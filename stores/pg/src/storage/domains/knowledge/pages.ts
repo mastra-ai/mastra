@@ -20,6 +20,8 @@ import {
   knowledgeSearchTermWeights,
   knowledgeSearchWords,
   KnowledgeInvalidCursorError,
+  checkPageRecordPlacement,
+  checkPageRecordMerge,
 } from '@internal/core/knowledge-compat';
 import type {
   KnowledgeIndexCommit,
@@ -206,6 +208,7 @@ export function pgKnowledgePagesDDL(schemaName?: string, fresh = true): string[]
     // no version bump; pins from before kinds stay page pins.
     `ALTER TABLE ${q(t.pins)} ADD COLUMN IF NOT EXISTS "kind" text NOT NULL DEFAULT 'page'`,
     // Page times arrived after schema 4 shipped: additive, idempotent; older pages have none.
+    `ALTER TABLE ${q(t.pages)} ADD COLUMN IF NOT EXISTS "pageRecord" text`,
     `ALTER TABLE ${q(t.pages)} ADD COLUMN IF NOT EXISTS "occurredAt" timestamptz`,
     `ALTER TABLE ${q(t.pins)} ADD COLUMN IF NOT EXISTS "depth" integer`,
     `ALTER TABLE ${q(t.pins)} DROP CONSTRAINT IF EXISTS "${t.pins}_pageId_key"`,
@@ -472,6 +475,7 @@ function parseJson<T>(value: unknown): T {
 
 function toPage(row: Row): KnowledgePage {
   return {
+    ...(row.pageRecord == null ? {} : JSON.parse(String(row.pageRecord))),
     id: String(row.id),
     scopeId: String(row.scopeId),
     parentId: row.parentId == null ? null : String(row.parentId),
@@ -1512,6 +1516,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         name: input.name,
         description: input.description,
         body: input.body,
+        record: input.record,
         position: input.position,
         occurredAt: input.occurredAt,
         provenance: input.provenance,
@@ -1532,6 +1537,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       name: string;
       description?: string;
       body?: string;
+      record?: CreateKnowledgePageInput['record'];
       position?: string;
       occurredAt?: Date;
       provenance: KnowledgeProvenance;
@@ -1539,6 +1545,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     },
   ): Promise<KnowledgePage> {
     const core = await loadPagesCore();
+    checkPageRecordPlacement(input.record, input.parent);
     const id = input.id ?? createKnowledgeUlid();
     const scopeId = input.parent.isScope ? input.parent.id : input.parent.scopeId;
     const depth = input.parent.isScope ? 1 : (await this.#depthOf(db, input.parent.id)) + 1;
@@ -1548,8 +1555,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
     try {
       const rows = await this.#rows(
         db,
-        `INSERT INTO ${this.#pages} ("id","scopeId","parentId","isScope","key","position","name","canonicalName","description","body","depth","version","createdBy","updatedBy","createdAt","updatedAt"${times ? ',"occurredAt"' : ''})
-         VALUES ($1,$2,$3,FALSE,$4,$5,$6,$7,$8,$9,$10,1,$11::jsonb,$11::jsonb,$12,$12${times ? ',$13' : ''}) RETURNING *`,
+        `INSERT INTO ${this.#pages} ("id","scopeId","parentId","isScope","key","position","name","canonicalName","description","body","depth","version","createdBy","updatedBy","createdAt","updatedAt"${input.record ? ',"pageRecord"' : ''}${times ? ',"occurredAt"' : ''})
+         VALUES ($1,$2,$3,FALSE,$4,$5,$6,$7,$8,$9,$10,1,$11::jsonb,$11::jsonb,$12,$12${input.record ? ',$13' : ''}${times ? (input.record ? ',$14' : ',$13') : ''}) RETURNING *`,
         [
           id,
           scopeId,
@@ -1563,6 +1570,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
           depth,
           JSON.stringify(input.provenance),
           iso(input.at),
+          ...(input.record ? [JSON.stringify(input.record)] : []),
           ...(times ? [pgTime(input.occurredAt)] : []),
         ],
       );
@@ -1595,6 +1603,14 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return this.#tx(async tx => {
       const page = await this.#requireLivePage(tx, input.id);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
+      const parentId = page.parentId;
+      // The page lock fixes its parent, whose collection policy is immutable. Locking the
+      // parent here would block edits to children while an importer holds the ancestor.
+      checkPageRecordPlacement(
+        input.record,
+        parentId ? await this.#requireLivePage(tx, parentId, false) : undefined,
+        page,
+      );
       const now = new Date();
       const sets = [`"version" = "version" + 1`, `"updatedAt" = $2`, `"updatedBy" = $3::jsonb`];
       const params = new Params();
@@ -1609,6 +1625,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       }
       if (input.description !== undefined)
         sets.push(`"description" = ${params.add(input.description === '' ? null : input.description)}`);
+      if (input.record) sets.push(`"pageRecord" = ${params.add(JSON.stringify(input.record))}`);
       if (input.body !== undefined) sets.push(`"body" = ${params.add(input.body)}`);
       if (input.occurredAt !== undefined && (await this.#hasPageTimes(tx)))
         sets.push(`"occurredAt" = ${params.add(pgTime(input.occurredAt))}`);
@@ -1637,6 +1654,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       }
       await this.#structuralFence(tx);
       const [parent, page] = await this.#lockPair(tx, input.parentId, input.id);
+      checkPageRecordPlacement(input.record, parent, page);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       if (page.isScope) throw new Error(`Knowledge scope page ${input.id} can't be moved`);
       if (input.key !== undefined) {
@@ -1723,6 +1741,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         throw new Error(`Knowledge page ${input.sourceId} can't merge into itself or its own subtree`);
       await this.#structuralFence(tx);
       const [target, source] = await this.#lockPair(tx, input.targetId, input.sourceId);
+      checkPageRecordMerge(source, target);
       if (source.version !== input.sourceVersion) throw new KnowledgeConflictError(input.sourceId);
       if (source.isScope || target.isScope) throw new Error("Knowledge scope pages can't be merged");
       if (await this.#isInSubtree(tx, source.id, target.id)) {
@@ -2100,7 +2119,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
              "version" = p."version" + 1, "updatedAt" = $1, "updatedBy" = v.by
            FROM unnest($2::text[], $3::int[], $4::boolean[], $5::text[], $6::text[], $7::boolean[], $8::text[], $9::boolean[], $10::text[], $11::jsonb[], $12::boolean[], $13::timestamptz[])
              AS v(id, ver, set_name, name, canonical, set_description, description, set_body, body, by, set_occurred, occurred)
-           WHERE p."id" = v.id AND p."version" = v.ver AND p."deletedAt" IS NULL RETURNING p."id"`,
+           WHERE p."id" = v.id AND p."version" = v.ver AND p."deletedAt" IS NULL AND (to_jsonb(p)->>'pageRecord') IS NULL RETURNING p."id"`,
           [
             at,
             round.map(w => w.id),
@@ -2137,7 +2156,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
              old AS (SELECT "depth", "parentId" FROM ${this.#pages} WHERE "id" = $1),
              moved AS (
                UPDATE ${this.#pages} SET "parentId" = $2, "scopeId" = $3, "depth" = $4, "position" = $5, "key" = COALESCE($10, "key"), "version" = "version" + 1, "updatedAt" = $6, "updatedBy" = $7::jsonb
-               WHERE "id" = $1 AND "version" = $8 AND "deletedAt" IS NULL AND NOT "isScope" RETURNING "id"
+               WHERE "id" = $1 AND "version" = $8 AND "deletedAt" IS NULL AND NOT "isScope"
+                 AND NOT EXISTS (SELECT 1 FROM ${this.#pages} src WHERE src."id" = $1 AND to_jsonb(src)->>'pageRecord' IS NOT NULL) RETURNING "id"
              ),
              carried AS (
                UPDATE ${this.#pages} SET "scopeId" = $3, "depth" = "depth" + ($4 - (SELECT "depth" FROM old))
@@ -2226,13 +2246,14 @@ export class PgKnowledgePages implements KnowledgePageStore {
       // rides on the activity insert's statement, so a batch that places nothing pays none for it.
       // It must stay a statement after the parent lock: its own snapshot is what sees a sequence
       // committed while the lock was awaited.
-      const placements = this.#pagesPlaced ? knowledgePageWritePlacements(writes, formerParents) : [];
-      const sequences = placements.length ? await this.#pagesPlaced!.table(tx) : null;
+      const placements = knowledgePageWritePlacements(writes, formerParents);
+      const sequences = placements.length ? await this.#pagesPlaced?.table(tx) : null;
       const placedAt = events.length ? 8 : 1;
-      const placedSql = sequences
+      const placedSql = placements.length
         ? `SELECT v."id" FROM unnest($${placedAt}::text[], $${placedAt + 1}::text[]) AS v("id", "from")
              JOIN ${this.#pages} p ON p."id" = v."id"
-             WHERE EXISTS (SELECT 1 FROM ${sequences} s WHERE s."pageId" = p."parentId" OR s."pageId" = v."from")
+             WHERE EXISTS (SELECT 1 FROM ${this.#pages} dest WHERE dest."id" = p."parentId" AND (to_jsonb(dest)->>'pageRecord')::jsonb->>'requireStrictPages' = 'true')
+             ${sequences ? `OR EXISTS (SELECT 1 FROM ${sequences} s WHERE s."pageId" = p."parentId" OR s."pageId" = v."from")` : ''}
              LIMIT 1`
         : null;
       const placedArgs = placedSql ? [placements.map(each => each.pageId), placements.map(each => each.from)] : [];

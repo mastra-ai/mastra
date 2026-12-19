@@ -560,6 +560,7 @@ export class Knowledge extends MastraBase {
       getStorage: () => this.getStorage(),
       semantic: this.#semantic,
       warn: (message: string) => this.logger.warn(message),
+      schemas: this.#schemas,
       schema: name => this.#schemas.schema(name),
       invalidateSchemas: () => this.#schemas.invalidate(),
     };
@@ -573,6 +574,47 @@ export class Knowledge extends MastraBase {
    */
   async reindexLinks(): Promise<number> {
     return reindexKnowledgeLinks(await this.getStorage());
+  }
+
+  /**
+   * Reconcile one host-owned source, or inspect its eligibility without paying for embeddings.
+   * Serialize calls for the same source. With inspectOnly, missing work returns retry without mutation.
+   * pauseOnError follows reembed semantics; 429 returns rateLimited, other unhandled errors throw.
+   * Retry the same reference after a pause. The manifest records the completed chunk prefix.
+   * Check the caller's generation and revision in isCurrent, then compare-and-set them again
+   * when acknowledging the result. This call does not activate a replacement index.
+   * Retirement calls isCurrent while holding source locks. Keep it nonblocking and independent
+   * of the storage pool and locked rows so it cannot wait on its own transaction.
+   * @experimental
+   */
+  async reconcileSearchSource(options: {
+    source: import('./semantic-manifest').Source;
+    isCurrent: () => Promise<boolean>;
+    inspectOnly?: boolean;
+    pauseOnError?: KnowledgeReembedOptions['pauseOnError'];
+  }): Promise<{
+    status: 'retry' | 'removed' | 'indexed' | 'unchanged';
+    storedChunks: number;
+    eligible: boolean;
+    digest?: string;
+    overChunkCap: boolean;
+    paused?: true;
+    rateLimited?: true;
+  }> {
+    if (!this.#semantic) throw new Error('Knowledge has no semantic index configured.');
+    await this.getStorage();
+    const index = this.#semantic.forBackfill(false, options.pauseOnError);
+    try {
+      return await index.reconcileSource(options.source, options.isCurrent, !!options.inspectOnly);
+    } catch (error) {
+      const reason = pauseReason(error);
+      if (!reason) throw error;
+      return {
+        ...(await index.reconcileSource(options.source, options.isCurrent, true)),
+        status: 'retry' as const,
+        [reason]: true,
+      };
+    }
   }
 
   /**

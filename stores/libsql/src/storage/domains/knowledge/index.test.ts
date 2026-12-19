@@ -20,6 +20,7 @@ import {
   createKnowledgeHostWriteTests,
   checkKnowledgeManifestUpgrade,
   createKnowledgePageStoreTests,
+  createKnowledgeTypedPageTests,
   createKnowledgeSequenceTests,
   createKnowledgeTransactionTests,
   createKnowledgeUnicodeCaseSearchTests,
@@ -67,6 +68,7 @@ describe('Knowledge Core compatibility', () => {
   });
 });
 
+createKnowledgeTypedPageTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 createKnowledgePageStoreTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 createKnowledgeHostWriteTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 createKnowledgeHeldScopeTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
