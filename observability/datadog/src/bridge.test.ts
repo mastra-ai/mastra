@@ -716,6 +716,35 @@ describe('DatadogBridge', () => {
       expect(mockTrace).not.toHaveBeenCalled();
     });
 
+    it('sends the provider-reported cost of a MODEL_INFERENCE span as total_cost', async () => {
+      const bridge = new DatadogBridge({ mlApp: 'test', agentless: false });
+      const spanResult = bridge.createSpan(
+        createMockSpanOptions({
+          type: SpanType.MODEL_INFERENCE as SpanTypeGeneric,
+        }),
+      )!;
+      const apmSpan = capturedApmSpans[0];
+
+      const span = createMockSpan({
+        id: spanResult.spanId,
+        traceId: spanResult.traceId,
+        type: SpanType.MODEL_INFERENCE,
+        attributes: {
+          usage: { inputTokens: 100, outputTokens: 50 },
+          costContext: { estimatedCost: 0.0012, costUnit: 'USD', costMetadata: { source: 'provider_reported' } },
+        },
+      });
+
+      await bridge.exportTracingEvent(createTracingEvent(TracingEventType.SPAN_ENDED, span));
+
+      expect(mockAnnotate).toHaveBeenCalledWith(
+        apmSpan,
+        expect.objectContaining({
+          metrics: expect.objectContaining({ inputTokens: 100, outputTokens: 50, total_cost: 0.0012 }),
+        }),
+      );
+    });
+
     it('drops empty user messages from MODEL_INFERENCE input annotations', async () => {
       const bridge = new DatadogBridge({ mlApp: 'test', agentless: false });
       const spanResult = bridge.createSpan(
