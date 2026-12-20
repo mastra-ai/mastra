@@ -2907,4 +2907,14 @@ describe('strip-foreign-provider-executed-tools reasoning-only turns (#33760)', 
       ['user', ['text']],
     ]);
   });
+
+  it('keeps a step whose surviving reasoning is signed by the destination provider', () => {
+    const signed = { type: 'reasoning', text: 'thinking', providerOptions: { google: { thoughtSignature: 'sig' } } };
+    const mixed = [prompt[0], { ...prompt[1], content: [signed, ...prompt[1].content.slice(1)] }, prompt[3]] as any;
+    const out = new ProviderHistoryCompat().processLLMRequest({
+      prompt: mixed,
+      model: { provider: 'google.vertex.chat', modelId: 'gemini-2.5-pro' },
+    } as any) as any;
+    expect(out.prompt[1]).toMatchObject({ role: 'assistant', content: [signed] });
+  });
 });
