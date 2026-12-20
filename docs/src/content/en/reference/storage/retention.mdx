@@ -21,7 +21,7 @@ Storage adapters use the shared core retention contract for `prune()`, or a data
 | PostgreSQL | `prune()` | All supported growth domains. vNext observability drops expired partitions or chunks |
 | MongoDB | `prune()` or native TTL | All supported growth domains. Native TTL indexes are also available |
 | DuckDB | `prune()` | Observability spans, metrics, logs, scores, and feedback |
-| MySQL | `prune()` | Observability spans, durable agent run fencing (`runOwnership`, `runFences`) |
+| MySQL | `prune()` | Observability spans, memory (`threads`, `messages`, `resources`), durable agent run fencing (`runOwnership`, `runFences`) |
 | Microsoft SQL Server | `prune()` | Observability spans, durable agent run fencing (`runOwnership`, `runFences`) |
 | Oracle Database | `prune()` | Observability spans and logs, durable agent run fencing (`runOwnership`, `runFences`) |
 | Amazon Aurora DSQL | `prune()` | Observability spans, durable agent run fencing (`runOwnership`, `runFences`) |

@@ -241,9 +241,9 @@ export class MemoryMySQL extends MemoryStorage {
    * never pruned.
    */
   static override readonly retentionTables: RetentionTablesDescriptor = {
-    messages: { table: TABLE_MESSAGES, column: 'createdAt', indexed: false },
-    resources: { table: TABLE_RESOURCES, column: 'createdAt', indexed: false },
-    threads: { table: TABLE_THREADS, column: 'createdAt', indexed: false },
+    messages: { table: TABLE_MESSAGES, column: 'createdAt', indexed: true },
+    resources: { table: TABLE_RESOURCES, column: 'createdAt', indexed: true },
+    threads: { table: TABLE_THREADS, column: 'createdAt', indexed: true },
     runFences: { table: TABLE_MEMORY_RUN_FENCES, column: 'retiredAt', indexed: false, anchorType: 'epoch-ms' },
   };
 
@@ -489,7 +489,28 @@ export class MemoryMySQL extends MemoryStorage {
     }
   }
 
+  /**
+   * Creates the createdAt index each pruned table needs so a bounded delete can find its rows
+   * without a full scan. Built on the prune path, not init, so only deployments that set
+   * retention pay for it. Best effort: a failure is logged and pruning proceeds.
+   */
+  private async ensureRetentionIndexes(policies: Record<string, TableRetentionPolicy>): Promise<void> {
+    for (const [key, entry] of Object.entries(MemoryMySQL.retentionTables)) {
+      if (!entry.indexed || !policies[key]) continue;
+      try {
+        await this.operations.createIndex({
+          name: `mastra_${key}_retention_idx`,
+          table: entry.table as TABLE_NAMES,
+          columns: [entry.column],
+        });
+      } catch (error) {
+        this.logger?.warn?.(`Failed to create retention index for ${entry.table}:`, error);
+      }
+    }
+  }
+
   async prune(policies: Record<string, TableRetentionPolicy>, options?: PruneOptions): Promise<PruneResult[]> {
+    await this.ensureRetentionIndexes(policies);
     const targets = resolveRetentionTargets({
       policies,
       descriptor: MemoryMySQL.retentionTables,

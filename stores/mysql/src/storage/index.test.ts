@@ -116,11 +116,13 @@ describe('retention', () => {
     }
   });
 
-  it('prunes expired memory threads and messages (#33066)', async () => {
+  it('prunes expired memory threads, messages and resources (#33066)', async () => {
     const retentionStore = new MySQLStore({
       ...TEST_CONFIG,
       id: 'mysql-memory-retention-test',
-      retention: { memory: { threads: { maxAge: '10d' }, messages: { maxAge: '10d' } } },
+      retention: {
+        memory: { threads: { maxAge: '10d' }, messages: { maxAge: '10d' }, resources: { maxAge: '10d' } },
+      },
     });
     const old = new Date(Date.now() - 11 * 86_400_000);
     const recent = new Date(Date.now() - 9 * 86_400_000);
@@ -148,12 +150,18 @@ describe('retention', () => {
             },
           ],
         });
+        await memory.saveResource({
+          resource: { id: `resource-${id}`, workingMemory: id, metadata: {}, createdAt, updatedAt: createdAt },
+        });
       }
 
       await expect(retentionStore.prune()).resolves.toEqual([
         { domain: 'memory', table: 'mastra_messages', deleted: 1, done: true },
+        { domain: 'memory', table: 'mastra_resources', deleted: 1, done: true },
         { domain: 'memory', table: 'mastra_threads', deleted: 1, done: true },
       ]);
+      await expect(memory.getResourceById({ resourceId: 'resource-old' })).resolves.toBeNull();
+      await expect(memory.getResourceById({ resourceId: 'resource-recent' })).resolves.not.toBeNull();
       await expect(memory.getThreadById({ threadId: 'thread-old' })).resolves.toBeNull();
       await expect(memory.getThreadById({ threadId: 'thread-recent' })).resolves.not.toBeNull();
       const { messages } = await memory.listMessagesById({ messageIds: ['message-old', 'message-recent'] });
