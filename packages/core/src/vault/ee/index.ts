@@ -257,7 +257,8 @@ export interface VaultOptions {
   serverId?: string;
   toolScope?: { projectId: string; environmentId: string };
   signer?: GrantSigner;
-  sources?: CredentialSource[];
+  /** Sources of any param type; Vault validates each grant's params with its source's schema before use. */
+  sources?: CredentialSource<any>[];
   allowedHosts?: string[];
   allowInsecureHttp?: boolean;
   onAudit?: VaultAuditHandler;
