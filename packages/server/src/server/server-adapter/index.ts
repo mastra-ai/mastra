@@ -1638,8 +1638,9 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
     route: ServerRoute,
     error: ZodError,
     context: ValidationErrorContext,
+    input?: unknown,
   ): ValidationErrorResponse {
-    return resolveRouteValidationError(this.mastra, route, error, context);
+    return resolveRouteValidationError(this.mastra, route, error, context, input);
   }
 }
 
@@ -1758,12 +1759,13 @@ export function resolveRouteValidationError(
   route: ServerRoute,
   error: ZodError,
   context: ValidationErrorContext,
+  input?: unknown,
 ): ValidationErrorResponse {
   const hook = route.onValidationError ?? mastra.getServer()?.onValidationError;
 
   if (hook) {
     try {
-      const result = hook(error, context);
+      const result = hook(error, context, input);
       if (result) {
         return result;
       }

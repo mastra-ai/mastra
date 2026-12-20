@@ -227,13 +227,13 @@ describe('A2A method names through the HTTP adapter', () => {
   });
 
   it.each([
-    { method: 'UnknownMethod', params: { id: 'task-1' } },
-    { method: 'GetTask', params: { id: 123 } },
-    { method: 'SendMessage', params: {} },
-  ])('rejects invalid HTTP payloads for $method', async ({ method, params }) => {
-    const response = await request(method, params);
-    expect(response.status).toBe(400);
+    { method: 'UnknownMethod', params: { id: 'task-1' }, code: -32601 },
+    { method: 'GetTask', params: { id: 123 }, code: -32602 },
+    { method: 'SendMessage', params: {}, code: -32602 },
+  ])('answers invalid payloads for $method with a JSON-RPC error', async ({ method, params, code }) => {
+    const response = await request(method, params, '', 'bad-payload');
+    expect(response.status).toBe(200);
     expect(response.headers.get('Content-Type')).toContain('application/json');
-    expect(await response.json()).toHaveProperty('error');
+    expect(await response.json()).toMatchObject({ jsonrpc: '2.0', id: 'bad-payload', error: { code } });
   });
 });

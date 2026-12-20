@@ -2698,21 +2698,22 @@ function isV1Method(method: string): method is keyof typeof a2aV1MethodMap {
 
 // Invalid JSON-RPC requests get a JSON-RPC error response, not the generic 400 body. The hook
 // can't see the request id, so `id` is null as JSON-RPC 2.0 requires when it can't be determined.
-const a2aValidationError: ValidationErrorHook = error => {
-  const issue = error.issues[0];
-  const field = issue?.path[0];
-  const code =
-    field === 'method' && issue?.code === 'invalid_union'
-      ? -32601
-      : field === 'params' && error.issues.every(i => i.path[0] === 'params')
-        ? -32602
-        : -32600;
+const a2aValidationError: ValidationErrorHook = (error, _context, input) => {
+  const body = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+  const id = typeof body.id === 'string' || typeof body.id === 'number' ? body.id : null;
+  const envelopeValid = body.jsonrpc === '2.0' && typeof body.method === 'string' && id !== null;
+  const unknownMethod = envelopeValid && error.issues.some(i => i.path[0] === 'method' && i.code === 'invalid_union');
+  const code = unknownMethod
+    ? -32601
+    : envelopeValid && error.issues.every(i => i.path[0] === 'params')
+      ? -32602
+      : -32600;
   const message = code === -32601 ? 'Method not found' : code === -32602 ? 'Invalid params' : 'Invalid Request';
   return {
     status: 200,
     body: {
       jsonrpc: '2.0',
-      id: null,
+      id,
       error: { code, message, data: error.issues.map(i => ({ path: i.path.map(String), message: i.message })) },
     },
   };
