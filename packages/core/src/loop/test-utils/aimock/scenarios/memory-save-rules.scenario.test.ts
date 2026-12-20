@@ -47,6 +47,53 @@ describeForAllEngines('AIMock loop scenario: memory save rules', engine => {
     expect(messages).toEqual([]);
   });
 
+  it('does not save the turn when readOnly is set on the Memory constructor (#33048)', async () => {
+    const memory = new MockMemory({ options: { readOnly: true } });
+    const threadId = 'ctor-readonly-thread';
+    const resourceId = 'ctor-readonly-resource';
+    await newThread(memory, threadId, resourceId);
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'CTOR_READONLY_PROMPT',
+      memory,
+      threadId,
+      resourceId,
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: 'CTOR_READONLY_REPLY' });
+      },
+    });
+
+    expect(await output.text).toBe('CTOR_READONLY_REPLY');
+    const { messages } = await memory.recall({ threadId, resourceId });
+    expect(messages).toEqual([]);
+  });
+
+  it('lets a per-call readOnly: false override a readOnly Memory constructor', async () => {
+    const memory = new MockMemory({ options: { readOnly: true } });
+    const threadId = 'ctor-readonly-override-thread';
+    const resourceId = 'ctor-readonly-override-resource';
+    await newThread(memory, threadId, resourceId);
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'CTOR_OVERRIDE_PROMPT',
+      memory,
+      threadId,
+      resourceId,
+      memoryOptions: { readOnly: false },
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: 'CTOR_OVERRIDE_REPLY' });
+      },
+    });
+
+    expect(await output.text).toBe('CTOR_OVERRIDE_REPLY');
+    const { messages } = await memory.recall({ threadId, resourceId });
+    expect(messages.map(m => m.role)).toEqual(['user', 'assistant']);
+  });
+
   it('saves the turn when observational memory is switched off', async () => {
     const memory = new MockMemory();
     const threadId = 'om-disabled-thread';
