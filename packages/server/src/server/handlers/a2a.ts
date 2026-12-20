@@ -51,6 +51,11 @@ import {
 } from './thread-branching';
 import { enforceThreadAccess, getServerlessOptions } from './utils';
 
+// A2A spec error code (not exported from @mastra/core/a2a)
+const ErrorCodeTaskNotFound = -32001;
+// A2A spec error code (not exported from @mastra/core/a2a)
+const ErrorCodeUnsupportedOperation = -32004;
+
 // Mirrors @a2a-js/sdk's Part discriminated union (text | file | data) and the
 // part shape already declared in ../schemas/a2a.ts. Before this widening, the
 // schema hard-coded `kind: z.enum(['text'])` which rejected every non-text
@@ -1664,7 +1669,8 @@ export async function handleGetTaskPushNotificationConfig({
   });
 
   if (!config) {
-    throw MastraA2AError.invalidParams(
+    throw new MastraA2AError(
+      ErrorCodeTaskNotFound,
       `Push notification config not found: ${params.pushNotificationConfigId ?? params.id}`,
     );
   }
@@ -1730,7 +1736,10 @@ export async function handleDeleteTaskPushNotificationConfig({
   });
 
   if (!deleted) {
-    throw MastraA2AError.invalidParams(`Push notification config not found: ${params.pushNotificationConfigId}`);
+    throw new MastraA2AError(
+      ErrorCodeTaskNotFound,
+      `Push notification config not found: ${params.pushNotificationConfigId}`,
+    );
   }
 
   return createSuccessResponse(requestId, null);
@@ -2547,6 +2556,14 @@ export async function getAgentExecutionHandler({
         const requestedTaskId = taskId || 'No task ID provided';
         const task = await loadTaskOrThrow({ taskStore, agentId, taskId: requestedTaskId });
         await authorizeA2ATask({ mastra, agent, requestContext, task });
+        if (isTerminalTaskState(task.status.state)) {
+          throw new MastraA2AError(
+            ErrorCodeUnsupportedOperation,
+            `Task ${requestedTaskId} is in terminal state ${task.status.state} and cannot be subscribed to.`,
+            undefined,
+            requestedTaskId,
+          );
+        }
         const result = handleTaskResubscribe({
           requestId,
           taskStore,
@@ -2621,7 +2638,8 @@ export async function getAgentExecutionHandler({
         return protocolVersion === '1.0' ? convertV1PushNotificationResponse(result, method, protocolParams) : result;
       }
       case 'agent/getAuthenticatedExtendedCard':
-        throw MastraA2AError.extendedAgentCardNotConfigured();
+        // Mastra agent cards never declare an extended card, so per spec this is unsupported, not unconfigured.
+        throw MastraA2AError.unsupportedOperation(method);
       default:
         throw MastraA2AError.methodNotFound(method);
     }

@@ -559,7 +559,7 @@ describe('A2A Handler', () => {
             agentId: 'test-agent',
             requestContext: new RequestContext(),
           }),
-        ).rejects.toMatchObject({ code: -32600 });
+        ).rejects.toMatchObject({ code: -32004 });
         expect((await mockTaskStore.load({ agentId: 'test-agent', taskId }))?.status.state).toBe(state);
         expect(mockAgent.generate).not.toHaveBeenCalled();
       },
@@ -3667,6 +3667,22 @@ describe('A2A Handler', () => {
         protocolVersion: '1.0',
       });
       expect(deleteResult).toEqual({ id: 'delete-push-2', jsonrpc: '2.0', result: null });
+
+      // #33694: an unknown config id is TaskNotFoundError (-32001), not InvalidParams.
+      for (const method of ['tasks/pushNotificationConfig/get', 'tasks/pushNotificationConfig/delete'] as const) {
+        const missing = await getAgentExecutionHandler({
+          requestId: 'missing-push',
+          mastra: mockMastra,
+          agentId: 'test-agent',
+          requestContext: new RequestContext(),
+          method,
+          params: { taskId: 'task-1', id: 'push-2' },
+          taskStore: mockTaskStore,
+          pushNotificationStore,
+          protocolVersion: '1.0',
+        });
+        expect(missing).toMatchObject({ error: { code: -32001 } });
+      }
     });
 
     it('returns task not found when configuring push notifications for an unknown task', async () => {
@@ -3691,7 +3707,7 @@ describe('A2A Handler', () => {
       });
     });
 
-    it('returns authenticated extended card not configured for agent/getAuthenticatedExtendedCard', async () => {
+    it('returns unsupported operation for agent/getAuthenticatedExtendedCard, since the card does not declare one (#33694)', async () => {
       const result = await getAgentExecutionHandler({
         requestId: 'test-request-id',
         mastra: mockMastra,
@@ -3704,15 +3720,14 @@ describe('A2A Handler', () => {
 
       expect(result).toMatchObject({
         error: {
-          code: -32007,
-          message: 'Extended agent card is not configured',
+          code: -32004,
         },
         id: 'test-request-id',
         jsonrpc: '2.0',
       });
     });
 
-    it('resubscribes to an existing terminal task by returning the current task snapshot and closing', async () => {
+    it('rejects resubscribing to a terminal task as an unsupported operation (#33694)', async () => {
       const task: Task = {
         id: 'task-1',
         contextId: 'context-1',
@@ -3743,15 +3758,7 @@ describe('A2A Handler', () => {
         taskStore: mockTaskStore,
       });
 
-      const first = await result.next();
-      expect(first.value).toEqual({
-        id: 'test-request-id',
-        jsonrpc: '2.0',
-        result: task,
-      });
-
-      const done = await result.next();
-      expect(done.done).toBe(true);
+      expect(result).toMatchObject({ id: 'test-request-id', jsonrpc: '2.0', error: { code: -32004 } });
     });
 
     it('returns the current task snapshot first, then streams live artifact and status updates', async () => {
