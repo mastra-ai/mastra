@@ -148,6 +148,8 @@ export interface ThreadAdmissionRun {
   /** The agent's fixed memory and its resolution, as `threadAdmissionStore` takes them. */
   memory: MastraMemory | undefined;
   resolveMemory: () => Promise<MastraMemory | undefined>;
+  /** The buses the agent's runs use besides Mastra's, as `threadAdmissionStore` takes them. */
+  buses: () => (PubSub | undefined)[];
   /** The thread's existing wait for a run that holds it, until that run ends. */
   waitForHolder: (thread: { threadId: string; resourceId: string }, runId: string) => Promise<unknown>;
   /** The existing nonforced recovery of a crashed run of the agent. Settles when that attempt is over. */
@@ -947,6 +949,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   threadAdmissionStore(
     memory: MastraMemory | undefined,
     resolveMemory: () => Promise<MastraMemory | undefined>,
+    _buses: () => (PubSub | undefined)[],
   ): SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined> {
     const mastraStorage = this.mastra?.getStorage();
     if (!memory || !mastraStorage) return undefined;
@@ -1062,7 +1065,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   ): Promise<ThreadAdmitter | undefined> {
     const { executionFence } = run;
     if (executionFence.generation === undefined) return undefined;
-    const store = await this.threadAdmissionStore(run.memory, run.resolveMemory);
+    const store = await this.threadAdmissionStore(run.memory, run.resolveMemory, run.buses);
     if (!store) return undefined;
     const fence = {
       runId: executionFence.runId,

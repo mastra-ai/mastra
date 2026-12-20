@@ -96,12 +96,6 @@ export abstract class AgentExecutionEngine {
   abstract getSuspendedRequestContextValue(lookup: SuspendedRequestContextLookup): Promise<unknown>;
 
   /**
-   * The memory store that admits this agent's runs to their threads, or `undefined` when they take the thread lease.
-   * `memory` is the agent's fixed memory instance; `resolveMemory` resolves it with Mastra's storage. Answered
-   * without a promise where the answer is known, so lease steps of runs that aren't admitted keep their timing.
-   * Read-only calls are never admitted, whatever this answers.
-   */
-  /**
    * Whether runs of this agent may keep their signals in storage. `admission` reads `threadAdmissionStore`. Without
    * a promise once that is known; a promise while the admission answer is still resolving.
    */
@@ -110,8 +104,16 @@ export abstract class AgentExecutionEngine {
     admission: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>,
   ): boolean | Promise<boolean>;
 
+  /**
+   * The memory store that admits this agent's runs to their threads, or `undefined` when they take the thread lease.
+   * `memory` is the agent's fixed memory instance; `resolveMemory` resolves it with Mastra's storage. `buses` reads
+   * the buses the agent's runs use besides Mastra's (its pubsub and its run stream bus) at the time of the call.
+   * Answered without a promise where the answer is known, so lease steps of runs that aren't admitted keep their
+   * timing. Read-only calls are never admitted, whatever this answers.
+   */
   abstract threadAdmissionStore(
     memory: MastraMemory | undefined,
     resolveMemory: () => Promise<MastraMemory | undefined>,
+    buses: () => (PubSub | undefined)[],
   ): SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>;
 }

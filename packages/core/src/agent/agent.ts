@@ -2250,7 +2250,16 @@ export class Agent<
     // Unregistered agents are never admitted, and never ask the engine, as `__usesSharedRunLog`.
     if (!this.#mastra) return undefined;
     // The memory is a fixed instance, so it is the same without the request context.
-    return this.#engine().threadAdmissionStore(this.__getFixedMemory(), () => this.getMemory({}));
+    return this.#engine().threadAdmissionStore(
+      this.__getFixedMemory(),
+      () => this.getMemory({}),
+      () => this.#admissionBuses(),
+    );
+  }
+
+  /** The buses this agent's runs use besides Mastra's, as thread admission reads them. */
+  #admissionBuses(): (PubSub | undefined)[] {
+    return [this.getPubSub(), this.__getStreamBus()?.pubsub];
   }
 
   /** Whether run frames are published by workers on Mastra's shared log. @internal */
@@ -14973,6 +14982,7 @@ export class Agent<
       // The memory is a fixed instance, so it is the same without the request context.
       memory: this.__getFixedMemory(),
       resolveMemory: () => this.getMemory({}),
+      buses: () => this.#admissionBuses(),
       waitForHolder: (thread, holder) =>
         agentThreadStreamRuntime.waitForThreadRunToEnd(
           this as unknown as Agent<any, any, any, any>,
