@@ -62,19 +62,18 @@ A durable agent run takes no thread lease when all of these are true:
   - The same `InMemoryStore` as Mastra, when Mastra's pubsub, the agent's pubsub, and its `durable.pubsub` all stay in the process, as the default `EventEmitterPubSub` does. Mastra instances in one process that share the store then run one turn at a time on a thread.
 - The call has a `threadId` and a `resourceId`, and its memory isn't `readOnly`. A `readOnly` run runs beside the thread's run, as it does with the lease.
 
-Memory storage records which run holds the thread. A new run checks that record before it reads the thread's history, and a resumed run checks it before it continues an approval. While the holder executes on any process, the new run waits for it to end, then reads its messages. Pass an `abortSignal` to stop waiting. When the holder ended, or is the same agent's run parked on an approval, the new run starts and the approval stays answerable.
+Memory storage records which run holds the thread. A new run checks that record before it reads the thread's history, and a resumed run checks it before it continues an approval. While the holder executes on any process, the new run waits for it to end, then reads its messages. Pass an `abortSignal` to stop waiting. When the holder ended, the new run starts. A run started directly while the same agent's run is parked on an approval also starts, and the approval stays answerable.
 
-The holder keeps the signals sent to it in memory storage, on both engines. A signal for the executing holder is stored for that run, which takes it at its next model request. When the holder ended before the signal was stored, the signal starts a new turn. [`abortThreadStream()`](/reference/agents/durable-agent#abortthreadstream-threadid-resourceid-expectedrunid-) finds the holder through the same record.
+The holder keeps the signals sent to it in memory storage, on both engines. A signal for the holder is stored for that run: an executing holder takes it at its next model request, and a holder parked on an approval takes it when it resumes. When the holder ended before the signal was stored, the signal starts a new turn. [`abortThreadStream()`](/reference/agents/durable-agent#abortthreadstream-threadid-resourceid-expectedrunid-) finds the holder through the same record.
 
 ### Crashes and recovery
 
 When the holder's process crashes, new runs wait until its claim lapses. See [run ownership](/docs/harness/durable-agents#run-ownership). The next run of the same agent then:
 
 - Takes over the thread when the crashed run saved no checkpoint, or ran on the default engine without `recovery.durableAgents: 'auto'`.
-- Starts the existing recovery of the crashed run, waits for it to end, then runs, when the crashed run ran on the default engine with `recovery.durableAgents: 'auto'`. Recovery restarts from the checkpoint, so it can repeat model and tool calls. See [make tools safe to repeat](/docs/harness/durable-agents#make-tools-safe-to-repeat).
-- Fails with a thread conflict error on the evented engine, until recovery continues the crashed run.
+- Starts the existing recovery of the crashed run, waits for it to end, then runs, when the crashed run ran on the default engine with `recovery.durableAgents: 'auto'`.
 
-Use the same `recovery.durableAgents` setting on every process.
+A crashed run on the evented engine is handled the same way: the next run takes over the thread once its claim lapses, or recovers it first with `recovery.durableAgents: 'auto'`.
 
 ## Route signals to another process
 
@@ -170,7 +169,5 @@ The lease settings are environment variables:
 
 - `MASTRA_AGENT_THREAD_LEASE_TTL_MS` sets the lease lifetime. The default is `15000` milliseconds.
 - `MASTRA_AGENT_THREAD_LEASE_RENEW_INTERVAL_MS` sets the renewal interval. The default is one third of the TTL, and a value that isn't shorter than the TTL falls back to it.
-
-Runs described in [durable agents on shared storage](#durable-agents-on-postgresql) take no thread lease, but `MASTRA_AGENT_THREAD_LEASE_TTL_MS` still sets when their run claim lapses.
 
 Keep both values consistent across instances. A shorter TTL frees a crashed owner's thread sooner but leaves less room for a slow renewal. A longer TTL does the opposite. Leave the defaults unless your deployment has a reason to change them. See the [`RedisStreamsPubSub` reference](/reference/pubsub/redis-streams) for other backends.

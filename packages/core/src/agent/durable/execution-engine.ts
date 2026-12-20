@@ -56,8 +56,8 @@ import { getRunRegistryEntry } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun, readConsumedSignalIds } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
-import { admissionStoreOf, endedRunStatus, STALE_FOLLOW_UP_ERROR_ID } from './thread-admission';
-import type { SignalRunAdmissionStore, StoredFollowUpInput } from './thread-admission';
+import { admissionStoreOf, endedRunStatus } from './thread-admission';
+import type { SignalRunAdmissionStore } from './thread-admission';
 import type {
   DurableAgentActiveRun,
   DurableAgentListActiveRunsOptions,
@@ -146,8 +146,6 @@ interface ThreadAdmission {
   logger?: IMastraLogger;
   /** `recovery`: one attempt, no wait and no retirement (a recovery of a run that already held the thread). */
   mode?: 'start' | 'resume' | 'recovery';
-  /** A follow-up's stored input, admitted only while the row is still pending or queued on the thread. */
-  storedInput?: StoredFollowUpInput;
 }
 
 /** What a start, resume or recovery passes to its engine's thread admission; see `threadAdmission`. */
@@ -164,7 +162,6 @@ export interface ThreadAdmissionRun {
   recoverHolder: (runId: string) => Promise<unknown>;
   abortSignal?: AbortSignal;
   logger?: IMastraLogger;
-  storedInput?: StoredFollowUpInput;
 }
 
 /** Admits a run to `thread`; see `DefaultAgentExecutionEngine.#admitThreadRun`. */
@@ -187,11 +184,7 @@ type HolderVerdict =
 // crashed run, not to the contender that found it.
 const runOutsideCallerContext = AsyncLocalStorage.snapshot();
 
-const admitArgs = (admission: ThreadAdmission) => {
-  const resume = admission.mode === 'resume';
-  const inputIds = !resume && admission.storedInput?.runId === admission.fence.runId ? [admission.storedInput.id] : [];
-  return { ...(resume ? { resume: true } : {}), ...(inputIds.length ? { inputIds } : {}) };
-};
+const admitArgs = (admission: ThreadAdmission) => (admission.mode === 'resume' ? { resume: true } : {});
 
 function admissionRefusal(admission: ThreadAdmission, holder: string, reason: string): Error {
   admission.logger?.debug?.('Thread admission refused', { threadId: admission.threadId, holder, reason });
@@ -204,16 +197,6 @@ function admissionRefusal(admission: ThreadAdmission, holder: string, reason: st
     });
   }
   return new AgentThreadLeaseConflictError(admission.fence.runId, holder);
-}
-
-function staleFollowUp(admission: ThreadAdmission): MastraError {
-  return new MastraError({
-    id: STALE_FOLLOW_UP_ERROR_ID,
-    domain: ErrorDomain.AGENT,
-    category: ErrorCategory.USER,
-    text: `Run ${admission.fence.runId} did not start: its stored input is no longer pending on thread ${admission.threadId}`,
-    details: { threadId: admission.threadId, runId: admission.fence.runId },
-  });
 }
 
 /** `waiting`, ended early with the abort's reason when `signal` aborts. */
@@ -949,12 +932,11 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
 
   /**
    * Admits the agent's runs only when its memory is a fixed instance, Mastra's workflows store claims runs with
-   * generations, and the memory store implements `tryAdmitSignalRun` and fences run writes. The memory store must
-   * also either share its signal rows across processes, or be the in-memory store over the same database as Mastra's
+   * generations, and the memory store implements `tryAdmitSignalRun` and fences run writes. The memory store also
+   * either shares its signal rows across processes, or is the in-memory store over the same database as Mastra's
    * workflows store, not declaring its rows shared, with Mastra's bus and every bus in `buses` staying in this
-   * process. Every process of a deployment must configure the agent and its stores the same way. What the storages
-   * say is kept per pair of Mastra and memory storages, so a swapped storage is asked again; the buses are read at
-   * every call. A storage failure rejects, is not kept, and is asked again.
+   * process. What the storages say is kept per pair of Mastra and memory storages, so a swapped storage is asked
+   * again; the buses are read at every call. A storage failure rejects, is not kept, and is asked again.
    */
   threadAdmissionStore(
     memory: MastraMemory | undefined,
@@ -1045,6 +1027,20 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     return store instanceof Promise ? store.then(admitting => admitting !== undefined) : store !== undefined;
   }
 
+  /** A lookup that fails reads as for a run that takes the lease. */
+  admittedOrLeased<T>(
+    admission: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>,
+    admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
+    leased: () => T | Promise<T>,
+  ): T | Promise<T> {
+    const store = admission();
+    if (!(store instanceof Promise)) return store ? admitted(store) : leased();
+    return store.then(
+      found => (found ? admitted(found) : leased()),
+      () => leased(),
+    );
+  }
+
   /**
    * The run a thread abort stops when no run here answered: the thread's signal run where `admission` admits this
    * agent's runs, else the thread lease owner. Like the lease key, the thread counts only under its own resource.
@@ -1063,10 +1059,9 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   /**
    * What a run that finds its thread held by a run of this agent that stopped while `running` does about it. With
    * automatic recovery it starts that run's recovery, as the next boot or re-check would; otherwise nothing ever
-   * continues the run, so it takes the thread over. The run's own rows don't record the setting, so every process
-   * must agree on it.
+   * continues the run, so it takes the thread over.
    */
-  strandedHolderVerdict(): 'recover' | 'retire' | 'refuse' {
+  strandedHolderVerdict(): 'recover' | 'retire' {
     return this.mastra?.recoveryConfig?.durableAgents === 'auto' ? 'recover' : 'retire';
   }
 
@@ -1148,8 +1143,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
    * An aborted caller is still admitted to a free thread; refused, it throws the signal's reason without taking over
    * or waiting for the holder. Throws `AgentThreadLeaseConflictError` (a recovery: a not-active recovery error) for a
    * holder it may neither wait for nor retire, that the caller runs inside, or that still holds the thread after the
-   * wait. Throws {@link STALE_FOLLOW_UP_ERROR_ID}, with nothing changed, when the run's stored follow-up input is no
-   * longer pending or queued on the thread.
+   * wait.
    */
   async #admitThreadRun(admission: ThreadAdmission): Promise<void> {
     const { store, threadId, resourceId, fence, abortSignal } = admission;
@@ -1167,7 +1161,6 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     for (;;) {
       let result = await store.tryAdmitSignalRun({ threadId, resourceId, fence, ...admitArgs(admission) });
       if (result.acquired) return;
-      if (result.inputGone) throw staleFollowUp(admission);
       abortSignal?.throwIfAborted();
       // `null`: the thread's signal run changed while the store answered.
       const holder = result.holder;
@@ -1183,7 +1176,6 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
         if (verdict.kind === 'retire') {
           result = await this.#retireAndAdmit(workflowsStore, holder, verdict, admission);
           if (result.acquired) return;
-          if (result.inputGone) throw staleFollowUp(admission);
         }
         once(verdict.kind, holder);
         // A declined retirement changed hands meanwhile: try again at once.
@@ -1245,10 +1237,11 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       return { kind: 'retire', reason: 'abandoned-before-checkpoint', snapshot, generation };
     }
     if (snapshot.status === 'running' && input?.agentId === this.id) {
-      const stranded = this.strandedHolderVerdict();
       // Nothing recovers it: it never leaves the thread otherwise.
-      if (stranded === 'retire') return { kind: 'retire', reason: 'stopped-unrecovered', snapshot, generation };
-      if (stranded === 'recover' && !claimed) return { kind: 'recover' };
+      if (this.strandedHolderVerdict() === 'retire') {
+        return { kind: 'retire', reason: 'stopped-unrecovered', snapshot, generation };
+      }
+      if (!claimed) return { kind: 'recover' };
     }
     return { kind: 'refuse', reason: `stopped-${snapshot.status}` };
   }
@@ -1912,11 +1905,6 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
 
   // On version 1, an evented run publishes megabytes of workflow events (#30236).
   override readonly defaultStorageVersion: 1 | 2 = 2;
-
-  /** Evented workers continue a run that stopped while `running`: it keeps the thread until they do. */
-  override strandedHolderVerdict(): 'recover' | 'retire' | 'refuse' {
-    return 'refuse';
-  }
 
   /** Evented workers may run in another process, which a `stopWhen` function cannot reach. */
   static override inheritedOptionWarnings(options: InheritedExecutionOptions): { kind: string; message: string }[] {

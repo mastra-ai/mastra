@@ -25,12 +25,17 @@
  * processing a `lookup` result fails, which fails the iteration that called it; with FAIL_ROOT_FINISH, the broker
  * refuses every root run outcome on `workflows-finish` (reported as finish-refused). With NOT_ADMITTED, the memory
  * store does not admit runs, so the agent takes the thread lease. With EXIT_BEFORE_ADMIT_PAST, the server exits as a
- * turn admits itself past a retired run (reported as exiting-before-admit-past).
+ * turn admits itself past a retired run (reported as exiting-before-admit-past). A turn admitted past a retired run is
+ * reported as admitted-past {holder}. With RECOVERY_AUTO, an evented server sets `recovery.durableAgents: 'auto'` too.
+ * With RECLAIM_IDLE_MS, the broker takes over a dead consumer's pending events after that idle time, checked every
+ * 100 ms, and each event delivered again is reported as redelivered {topic, event, runId, attempt}, then
+ * redelivery-settled {how} once its handler acks or nacks it.
  */
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { Agent } from '@mastra/core/agent';
+import type { EventCallback, SubscribeOptions } from '@mastra/core/events';
 import { Mastra } from '@mastra/core/mastra';
 import { createTool } from '@mastra/core/tools';
 import { Memory } from '@mastra/memory';
@@ -227,6 +232,33 @@ class ReportingPubSub extends RedisStreamsPubSub {
   #report(method: string, key: string) {
     if (isThreadLease(key)) emit('thread-lease', { method });
   }
+  #reporting = new WeakMap<EventCallback, EventCallback>();
+  #reportRedeliveries(topic: string, cb: EventCallback): EventCallback {
+    if (!env.RECLAIM_IDLE_MS) return cb;
+    let reporting = this.#reporting.get(cb);
+    if (!reporting) {
+      reporting = (event, ack, nack, extend) => {
+        const attempt = event.deliveryAttempt ?? 1;
+        if (attempt < 2) return cb(event, ack, nack, extend);
+        emit('redelivered', { topic, event: event.type, runId: event.runId, attempt });
+        const settle = (how: string, done?: () => Promise<void>) =>
+          done &&
+          (async () => {
+            await done();
+            emit('redelivery-settled', { topic, event: event.type, runId: event.runId, how });
+          });
+        return cb(event, settle('ack', ack), settle('nack', nack), extend);
+      };
+      this.#reporting.set(cb, reporting);
+    }
+    return reporting;
+  }
+  override async subscribe(topic: string, cb: EventCallback, options?: SubscribeOptions) {
+    return super.subscribe(topic, this.#reportRedeliveries(topic, cb), options);
+  }
+  override async unsubscribe(topic: string, cb: EventCallback) {
+    return super.unsubscribe(topic, this.#reporting.get(cb) ?? cb);
+  }
   // With FAIL_ROOT_FINISH, the broker refuses the outcome of a turn's root run on `workflows-finish`, every time and
   // marked as not worth redelivering, so the processor abandons the run's terminal delivery after its end was saved.
   override async publish(topic: string, event: any) {
@@ -295,8 +327,12 @@ const mastra = new Mastra({
   logger: false,
   agents: { support: agent },
   storage,
-  pubsub: new ReportingPubSub({ url: env.REDIS_URL, keyPrefix: env.KEY_PREFIX }),
-  ...(engine === 'default-auto' ? { recovery: { durableAgents: 'auto' as const } } : {}),
+  pubsub: new ReportingPubSub({
+    url: env.REDIS_URL,
+    keyPrefix: env.KEY_PREFIX,
+    ...(env.RECLAIM_IDLE_MS ? { reclaimIdleMs: Number(env.RECLAIM_IDLE_MS), reclaimIntervalMs: 100 } : {}),
+  }),
+  ...(engine === 'default-auto' || env.RECOVERY_AUTO ? { recovery: { durableAgents: 'auto' as const } } : {}),
   ...(env.PORT ? { server: { port: Number(env.PORT) } } : {}),
   // With NO_WORKERS, this server starts runs and reads their streams; the steps run on other servers.
   ...(env.NO_WORKERS ? { workers: false as const } : {}),
@@ -338,6 +374,9 @@ if (env.NOT_ADMITTED) {
     }
     const result = await admit(...args);
     if (!result?.acquired) emit('admission-refused', { holder: result?.holder ?? null, runId: args[0]?.fence?.runId });
+    else if (args[0]?.predecessor) {
+      emit('admitted-past', { holder: args[0].predecessor.fence.runId, runId: args[0]?.fence?.runId });
+    }
     return result;
   };
 }

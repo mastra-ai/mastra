@@ -105,6 +105,17 @@ export abstract class AgentExecutionEngine {
   ): boolean | Promise<boolean>;
 
   /**
+   * Decides between the two ways this agent's runs hold a thread: `admitted`, with the store that admits them, when
+   * this engine admits them, so they hold no thread lease; `leased` otherwise, as for every run that takes the lease.
+   * `admission` reads `threadAdmissionStore`; `leased` runs without waiting where its answer is known.
+   */
+  abstract admittedOrLeased<T>(
+    admission: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>,
+    admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
+    leased: () => T | Promise<T>,
+  ): T | Promise<T>;
+
+  /**
    * The memory store that admits this agent's runs to their threads, or `undefined` when they take the thread lease.
    * `memory` is the agent's fixed memory instance; `resolveMemory` resolves it with Mastra's storage. `buses` reads
    * the buses the agent's runs use besides Mastra's (its pubsub and its run stream bus) at the time of the call.

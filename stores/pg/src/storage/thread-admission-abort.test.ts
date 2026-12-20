@@ -174,7 +174,7 @@ describe('thread admission and the caller abort signal (Postgres)', () => {
     expect(world.modelCalls.some(call => call.includes('never mind'))).toBe(false);
   }, 60_000);
 
-  it('a message from another server while an approval is parked starts a turn, and the approval still pays', async () => {
+  it('a message from another server while an approval is parked is stored for the parked run, which takes it when approved', async () => {
     const world = newWorld();
     const executed = { pay: 0 };
     const memory = { thread: randomUUID(), resource: randomUUID() };
@@ -184,19 +184,17 @@ describe('thread admission and the caller abort signal (Postgres)', () => {
     const parked = await first.agent.stream('pay the invoice', { memory, maxSteps: 4 });
     expect((await drain(parked, true)).types).toContain('tool-call-approval');
 
-    // The same agent's parked run doesn't keep the thread from a new message: it starts a turn of its own.
     const sent = second.agent.sendSignal(
       { type: 'user-message', contents: 'are you there' },
       { resourceId: memory.resource, threadId: memory.thread, ifIdle: { behavior: 'wake' } },
     );
-    const accepted = await sent.accepted;
-    expect(accepted.action).toBe('wake');
-    expect((await drain((accepted as { output: { fullStream: AsyncIterable<any> } }).output)).text).toBe('ok');
-    expect(executed.pay).toBe(0);
+    expect(await sent.accepted).toMatchObject({ action: 'deliver', runId: parked.runId });
+    expect(world.modelCalls).toHaveLength(1);
 
     const approved = await first.agent.approveToolCall({ runId: parked.runId!, toolCallId: 'call-pay', memory });
     expect((await drain(approved)).text).toBe('paid');
     expect(executed.pay).toBe(1);
+    expect(world.prompts.slice(1).some(prompt => prompt.includes('are you there'))).toBe(true);
   }, 60_000);
 
   it('a message waiting for another server’s live run gives up when aborted, and the live run finishes', async () => {

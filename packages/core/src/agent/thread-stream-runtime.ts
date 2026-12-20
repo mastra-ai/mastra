@@ -38,7 +38,8 @@ import type { ActiveRunSignalQueues } from './active-run-signal-queues';
 import type { Agent } from './agent';
 import type { AgentExecutionOptions } from './agent.types';
 import { DurableStepIds } from './durable/constants';
-import { STALE_FOLLOW_UP_ERROR_ID, STORED_FOLLOW_UP_INPUT, threadAdmissionStore } from './durable/thread-admission';
+import type { SignalRunAdmissionStore } from './durable/thread-admission';
+import { admittedOrLeased, threadAdmissionStore } from './durable/thread-admission';
 import type { MessageListInput } from './message-list';
 import { createRecentRequests } from './recent-requests';
 import { RemoteStreamFilters } from './remote-stream-filters';
@@ -1414,15 +1415,21 @@ export class AgentThreadStreamRuntime {
     return since !== undefined && Date.now() - since < AGENT_THREAD_LEASE_TTL_MS;
   }
 
-  /** With `agent`, a run its memory store admitted, which holds no lease, is live while its execution claim is. */
-  async #hasLiveThreadLease(
+  /** Whether `runId` holds the thread: by its execution claim for a run `agent`'s engine admits, else by the lease. */
+  #hasLiveThreadRun(
     pubsub: PubSub,
     key: string,
     runId: string,
-    agent?: Agent<any, any, any, any>,
-  ): Promise<boolean> {
-    // Read only for an agent that may be admitted, so a lease read keeps its place among the thread's events.
-    if (agent && this.#mayBeAdmitted(agent)) return (await this.#readRunClaimInTime({ agent, runId })) === 'live';
+    agent: Agent<any, any, any, any>,
+  ): boolean | Promise<boolean> {
+    return admittedOrLeased(
+      agent,
+      async () => (await this.#readRunClaimInTime({ agent, runId })) === 'live',
+      () => this.#hasLiveThreadLease(pubsub, key, runId),
+    );
+  }
+
+  async #hasLiveThreadLease(pubsub: PubSub, key: string, runId: string): Promise<boolean> {
     const { provider, isFallback } = this.#resolveLeaseProvider(pubsub);
     if (isFallback) return true;
     // Subscribers process events in order, so a read that never answers would hold every later event, and
@@ -1722,6 +1729,50 @@ export class AgentThreadStreamRuntime {
       record => record.agent.getMastraInstance?.() === owner && !state.shutdownStreams.has(record.streamId),
     );
 
+    // An admitted run holds no lease: it is ended for its observers like any other run, and has nothing to release.
+    const handBackAdmitted = async (
+      record: AgentThreadRunRecord<any>,
+      executing: boolean,
+      abortController: AbortController | undefined,
+      preparedRun: PreparedThreadRun | undefined,
+      stepOwners: object[],
+    ) => {
+      const { runId, streamId } = record;
+      if (record.registeredElsewhere || record.lateRetakeHandoff) {
+        abortController?.abort();
+        return;
+      }
+      const key = state.threadKeysByRunId.get(runId) ?? this.#threadKey(record.resourceId, record.threadId);
+      state.shutdownStreams.set(streamId, 'ending');
+      abortController?.abort();
+      const stopped = executing
+        ? await this.#withinGrace(
+            Promise.allSettled([
+              preparedRun && (record.currentSegmentOutput ?? record.output)._waitUntilFinished(),
+              preparedRun && record.broadcastFinished,
+              ...stepOwners.map(owner => new Promise<void>(resolve => whenRunStepsSettle(owner, resolve))),
+            ]).then(() => true),
+            abortGraceMs,
+            false,
+          )
+        : true;
+      state.shutdownStreams.set(streamId, 'ended');
+      const event: AgentThreadStreamRuntimeEvent = this.#isParkedRun(state, runId)
+        ? { type: 'run-suspended', runId, streamId }
+        : hasDurableExecution(record.agent)
+          ? { type: 'run-completed', runId, streamId, persisted: false, status: 'interrupted' }
+          : { type: 'run-completed', runId, streamId, persisted: false };
+      await this.#publishAndWait(resolved, key, event).catch(() => {});
+      if (!stopped) {
+        // The run may still call tools: fail them, as for a run that holds the lease.
+        const handedBack = async () => {
+          throw new AgentThreadLeaseLostError(runId);
+        };
+        state.leaseFences.set(runId, handedBack);
+        setRunLeaseFence(runId, handedBack);
+      }
+    };
+
     const handBack = async (record: AgentThreadRunRecord<any>) => {
       const { runId, streamId } = record;
       // A run another process executes gets its end from that process; for a produced run a hand-back would put a
@@ -1744,12 +1795,8 @@ export class AgentThreadStreamRuntime {
       const executing =
         (!!preparedRun && record.lifecycle !== 'suspended') || stepOwners.some(owner => hasRunningRunStep(owner));
       const abortController = executing ? controller : undefined;
-      // An admitted run renews no lease, and is handed back like any run this process holds.
-      if (
-        (!record.admitted && !state.leaseRenewalTimers.has(runId)) ||
-        record.registeredElsewhere ||
-        record.lateRetakeHandoff
-      ) {
+      if (record.admitted) return handBackAdmitted(record, executing, abortController, preparedRun, stepOwners);
+      if (!state.leaseRenewalTimers.has(runId) || record.registeredElsewhere || record.lateRetakeHandoff) {
         // Another execution has the thread; it ends the run and releases the thread.
         abortController?.abort();
         this.#stopLeaseRenewal(resolved, runId);
@@ -1766,16 +1813,15 @@ export class AgentThreadStreamRuntime {
       // doesn't answer in time leaves the lease to expire. The run has stopped once its output finished and no step
       // of it, such as a tool call ignoring the abort, still executes.
       const [holdsLease, stopped] = await Promise.all([
-        !record.admitted &&
-          (isFallback ||
-            this.#withinGrace(
-              this.#readLeaseOwnerInTime(provider, key).then(
-                current => current === leaseOwner,
-                () => false,
-              ),
-              abortGraceMs,
-              false,
-            )),
+        isFallback ||
+          this.#withinGrace(
+            this.#readLeaseOwnerInTime(provider, key).then(
+              current => current === leaseOwner,
+              () => false,
+            ),
+            abortGraceMs,
+            false,
+          ),
         executing
           ? this.#withinGrace(
               Promise.allSettled([
@@ -1904,20 +1950,9 @@ export class AgentThreadStreamRuntime {
    * identical. Also stops the renewal timer if one is running for
    * this run.
    */
-  #releaseThreadLease(
-    pubsub: PubSub | undefined,
-    key: string,
-    runId: string,
-    owner?: string,
-    /** The run was admitted and holds no lease; defaults to what its record here says. */
-    admitted?: boolean,
-  ): void {
+  #releaseThreadLease(pubsub: PubSub | undefined, key: string, runId: string, owner?: string): void {
     const resolved = this.#getPubSub(pubsub);
     const state = this.#getState(resolved);
-    if (admitted ?? state.threadRunsById.get(runId)?.admitted) {
-      this.#releaseUnusedThreadControlSubscription(state, key);
-      return;
-    }
     const current = this.#threadLeaseOwner(pubsub, runId);
     // An execution whose run id a successor re-registered under its own owner gives back only what it held.
     if (owner !== undefined && owner !== current && state.leaseOwners.has(runId)) {
@@ -1954,7 +1989,6 @@ export class AgentThreadStreamRuntime {
     confirmedSentAt = Date.now(),
   ): void {
     const state = this.#getState(pubsub);
-    if (state.threadRunsById.get(runId)?.admitted) return;
     if (state.leaseRenewalTimers.has(runId)) {
       if (state.leaseOwners.get(runId) === owner) return;
       this.#stopLeaseRenewal(pubsub, runId);
@@ -2493,10 +2527,6 @@ export class AgentThreadStreamRuntime {
    *
    * On success the renewal timer is started for `toRunId`. On failure the
    * returned `owner` is the current holder so the caller can forward work to it.
-   *
-   * A run `starter` starts that its memory store admits when it starts takes no lease: this answers `admitted`
-   * without one, giving back only a lease `fromRunId` still renews here. A worker still settling an ended run
-   * releases its own.
    */
   async #acquireOrTransferThreadLease(
     pubsub: PubSub | undefined,
@@ -2505,18 +2535,8 @@ export class AgentThreadStreamRuntime {
     fromRunId?: string,
     /** The exact owner `fromRunId` holds the lease under, when it differs from its default owner. */
     fromOwner?: string,
-    /** The agent that starts `toRunId`, with the options it starts it with. */
-    starter?: { agent: Agent<any, any, any, any>; streamOptions?: AgentExecutionOptions<any> },
-  ): Promise<{ acquired: boolean; owner?: string; admitted?: true }> {
+  ): Promise<{ acquired: boolean; owner?: string }> {
     const resolved = this.#getPubSub(pubsub);
-    // Awaited only while the agent's admission is unresolved, so a drain that takes the lease keeps its timing.
-    const admits = starter ? this.#startsAdmittedRun(starter.agent, key, starter.streamOptions) : false;
-    if (typeof admits === 'boolean' ? admits : await admits) {
-      if (fromRunId && this.#getState(resolved).leaseOwners.has(fromRunId)) {
-        this.#releaseThreadLease(resolved, key, fromRunId);
-      }
-      return { acquired: true, admitted: true };
-    }
     if (fromRunId) {
       const transferred = await this.#transferThreadLease(pubsub, key, fromRunId, toRunId, fromOwner);
       if (transferred) return { acquired: true, owner: toRunId };
@@ -2728,6 +2748,31 @@ export class AgentThreadStreamRuntime {
         state.activeThreadStreamIds.delete(key);
         this.#notifyThreadEvents(state);
         await this.#drainPendingIdleSignals(state, resolvedPubSub, key, data.runId);
+      } else if (data?.type === 'run-abort-requested' && state.threadRunsById.get(data.runId)?.admitted) {
+        // An admitted run holds no lease, so it clears its queued input while it holds the thread here; the store
+        // keeps the rows of a successor whose preparation named it the thread's signal run.
+        if (
+          !active ||
+          state.threadKeysByRunId.get(data.runId) !== key ||
+          state.activeThreadRunIds.get(key) !== data.runId ||
+          (data.streamId !== undefined && state.activeThreadStreamIds.get(key) !== data.streamId)
+        ) {
+          return;
+        }
+        if (data.clearPendingSignals) {
+          this.#cancelPendingSignals(state, key, undefined, pubsub, this.#threadSignalsStore(state, key), data.runId);
+        }
+        const record = state.threadRunsById.get(data.runId)!;
+        if (this.#isParkedRun(state, data.runId) && record.produced) {
+          record.agent.abortRunStream?.(data.runId);
+        } else if (state.preparedRunsById.has(data.runId) || this.#isParkedRun(state, data.runId)) {
+          this.abortRun(data.runId, resolvedPubSub, {
+            closeStoredRun: runId => record.agent.__closeParkedRunSignals?.(runId),
+          });
+        } else {
+          record.agent.abortRunStream?.(data.runId);
+        }
+        if (data.clearPendingSignals) this.#notifyThreadEvents(state);
       } else if (data?.type === 'run-abort-requested') {
         const ownsRun = () =>
           active &&
@@ -2738,12 +2783,10 @@ export class AgentThreadStreamRuntime {
         // Queued input is cleared only while this run still holds the lease: after a
         // handover it may belong to the successor. The run itself is stopped either way,
         // since one that lost its lease keeps running until its renewal or deadline notices.
-        // An admitted run holds no lease; the store keeps a successor's rows (see below).
         const clearPendingSignals =
           ownsRun() &&
           data.clearPendingSignals &&
-          (state.threadRunsById.get(data.runId)?.admitted === true ||
-            (await this.#holdsThreadLeaseThroughRetake(resolvedPubSub, key, data.runId)));
+          (await this.#holdsThreadLeaseThroughRetake(resolvedPubSub, key, data.runId));
         if (ownsRun()) {
           if (clearPendingSignals) {
             // The lease can move before the store write runs; the store then keeps the rows of a successor whose
@@ -2871,7 +2914,6 @@ export class AgentThreadStreamRuntime {
           // handleEvent: their registration may still be queued behind `tail`.
           (awaitingForwards ||
             subscription.successorRunIds.has((event.data as { runId: string }).runId) ||
-            subscription.supersedingRunIds.has((event.data as { runId: string }).runId) ||
             this.#localActiveRunId(state, key) !== undefined)
         ) &&
         !((type === 'run-aborted' || type === 'run-discarded') && this.#localActiveRunId(state, key) !== undefined) &&
@@ -3854,7 +3896,10 @@ export class AgentThreadStreamRuntime {
               ? this.#preRunInsertWaiter(state, pendingAdmission.runId, (joinSignal ?? signal).id)
               : undefined;
           const admission = await pendingAdmission.outcome.catch(() => undefined);
-          if (admission?.action === 'local' && inserted) await inserted.catch(unclaimStored);
+          // Asked again once the run is decided: a run whose agent turned out not to store signals inserts nothing.
+          if (admission?.action === 'local' && inserted && maySignalsBeStored(owner.agent)) {
+            await inserted.catch(unclaimStored);
+          }
           if (queued.cancelled) {
             // Cancelled while waiting. It was admitted like queued input on an idle owner, so
             // this attempt is accepted; the message is ended so a retry learns it was cancelled.
@@ -3967,14 +4012,17 @@ export class AgentThreadStreamRuntime {
         failThreadAdmission = reject;
       });
       this.#trackPendingThreadAdmission(state, key, runId, owner.agent.id, threadAdmission);
-      let lease: { acquired: boolean; owner?: string; admitted?: true };
+      let lease: { acquired: boolean; owner?: string };
+      // A start its engine admits takes no lease.
+      let admitted = false;
       // A run that ended here can hold the lease until its worker settles it; take it over from its exact owner (COR-1676).
       const ended = state.storedSignals.endedRun(key);
       try {
-        lease = await this.#acquireOrTransferThreadLease(pubsub, key, runId, ended?.run.runId, ended?.leaseOwner, {
-          agent: owner.agent,
-          streamOptions,
-        });
+        const admits = this.#startsAdmittedRun(owner.agent, key, streamOptions);
+        admitted = typeof admits === 'boolean' ? admits : await admits;
+        lease = admitted
+          ? { acquired: true }
+          : await this.#acquireOrTransferThreadLease(pubsub, key, runId, ended?.run.runId, ended?.leaseOwner);
       } catch (error) {
         failThreadAdmission(error);
         // No run and no lease exist for this attempt yet, so unwind the run
@@ -4015,7 +4063,7 @@ export class AgentThreadStreamRuntime {
             : `Claimed thread owner acceptance expired for ${describeThreadKey(key)}`;
           releaseMessageIdentity(error);
           const drained = await this.#drainPendingIdleSignals(state, pubsub, key, lease.acquired ? runId : undefined);
-          if (lease.acquired && !drained) this.#releaseThreadLease(pubsub, key, runId, undefined, lease.admitted);
+          if (lease.acquired && !drained && !admitted) this.#releaseThreadLease(pubsub, key, runId);
           return { runId, error };
         }
         if (lease.owner && isRetakeLeaseOwner(lease.owner)) {
@@ -4099,8 +4147,8 @@ export class AgentThreadStreamRuntime {
           error: message,
         });
         this.#trimRunLater(pubsub, key, runId);
-        if (!(await this.#drainPendingIdleSignals(state, pubsub, key, runId, lease.admitted))) {
-          this.#releaseThreadLease(pubsub, key, runId, undefined, lease.admitted);
+        if (!(await this.#drainPendingIdleSignals(state, pubsub, key, runId)) && !admitted) {
+          this.#releaseThreadLease(pubsub, key, runId);
         }
         return { runId, error: message };
       }
@@ -4994,7 +5042,9 @@ export class AgentThreadStreamRuntime {
     if (key) {
       const streamId = state.activeThreadRunIds.get(key) === runId ? state.activeThreadStreamIds.get(key) : undefined;
       const record = streamId ? state.threadRunsByStreamId.get(streamId) : undefined;
-      this.#releaseThreadLease(pubsub, key, runId);
+      // An admitted run holds no lease to give up.
+      if (state.threadRunsById.get(runId)?.admitted) this.#releaseUnusedThreadControlSubscription(state, key);
+      else this.#releaseThreadLease(pubsub, key, runId);
       this.#publish(pubsub, key, {
         type: 'run-aborted',
         runId,
@@ -5064,6 +5114,10 @@ export class AgentThreadStreamRuntime {
         superseded: record.ownershipLost?.() || record.lateRetakeHandoff,
       });
     }
+    if (record.admitted) {
+      this.#endAdmittedRun(state, pubsub, key, record, closing);
+      return true;
+    }
     if (storageBacked) {
       // As at the end of any storage-backed run, the lease is released unless queued work here takes it, and the
       // check of the store acquires it fresh. A produced run counts as parked once its approval part is read, which
@@ -5085,7 +5139,7 @@ export class AgentThreadStreamRuntime {
     if (this.#hasPendingThreadWork(state, key)) {
       void this.#drainPendingSignals(state, pubsub, key, record);
     } else {
-      this.#releaseThreadLease(pubsub, key, runId, undefined, record.admitted);
+      this.#releaseThreadLease(pubsub, key, runId);
     }
     return true;
   }
@@ -5144,6 +5198,11 @@ export class AgentThreadStreamRuntime {
     state.activeThreadRunIds.delete(key);
     if (state.activeThreadStreamIds.get(key) === record.streamId) state.activeThreadStreamIds.delete(key);
     this.#stopReadingDisplacedRun(state, runId);
+    // An admitted run holds no lease, and a parked one stays resumable: nothing is handed on.
+    if (record.admitted) {
+      this.#releaseUnusedThreadControlSubscription(state, key);
+      return true;
+    }
     if (this.#hasPendingThreadWork(state, key)) {
       void this.#drainPendingSignals(state, pubsub, key, record);
     } else {
@@ -5307,6 +5366,10 @@ export class AgentThreadStreamRuntime {
       if (release.again && !released) {
         this.#startQueuedTurnAfterParkedRunLater(state, pubsub, key, record);
       }
+    }
+    if (record.admitted) {
+      this.#endAdmittedRun(state, pubsub, key, record);
+      return true;
     }
     // As at the end of any storage-backed run, the lease is released unless queued work here takes it, and the
     // check of the store acquires it fresh.
@@ -6038,7 +6101,7 @@ export class AgentThreadStreamRuntime {
       state.recentlyEndedStoredRunTimers.set(key, timer);
     };
     listen();
-    this.#releaseThreadLease(pubsub, key, run.runId, leaseOwner, run.admitted);
+    this.#releaseThreadLease(pubsub, key, run.runId, leaseOwner);
     // Only what a follow-up start and a late forward read, not the run's record.
     const { agent, streamOptions, runId, resourceId, threadId, signalsStore, resolveSignalsStore } = run;
     state.storedSignals.rememberEndedRun(
@@ -6049,21 +6112,65 @@ export class AgentThreadStreamRuntime {
   }
 
   /**
+   * The end here of a run its engine admitted to the thread. It holds no lease, so nothing is released or handed on.
+   * The run is remembered, so a signal forwarded to it late is kept for the thread's next turn, and that turn starts
+   * from the thread's oldest stored row, as any start does, once `settled` settled and a produced run's claim is
+   * released.
+   */
+  #endAdmittedRun(
+    state: AgentThreadRuntimeState,
+    pubsub: PubSub | undefined,
+    key: string,
+    run: EndedThreadRun & Pick<AgentThreadRunRecord<any>, 'produced'>,
+    settled?: Promise<unknown>,
+  ) {
+    // A sender in another process can still store a signal for the run while its execution claim is live.
+    const listen = () => {
+      clearTimeout(state.recentlyEndedStoredRunTimers.get(key));
+      const timer = setTimeout(async () => {
+        if (state.recentlyEndedStoredRunTimers.get(key) !== timer) return;
+        const claim = await this.#readRunClaimInTime(run);
+        if (state.recentlyEndedStoredRunTimers.get(key) !== timer) return;
+        if (claim === 'live' || claim === 'unknown') return listen();
+        state.recentlyEndedStoredRunTimers.delete(key);
+        this.#releaseUnusedThreadControlSubscription(state, key);
+      }, AGENT_THREAD_LEASE_TTL_MS);
+      timer.unref?.();
+      state.recentlyEndedStoredRunTimers.set(key, timer);
+    };
+    listen();
+    this.#releaseUnusedThreadControlSubscription(state, key);
+    const { agent, streamOptions, runId, resourceId, threadId, signalsStore, resolveSignalsStore } = run;
+    state.storedSignals.rememberEndedRun(
+      key,
+      { agent, streamOptions, runId, resourceId, threadId, signalsStore, resolveSignalsStore, admitted: true },
+      this.#threadLeaseOwner(pubsub, runId),
+    );
+    const store = this.#signalsStoreOf(run);
+    if (!store) return;
+    const check = () => void this.#checkStoredEndOfRun(state, pubsub, key, run, store, false);
+    if (!settled && !run.produced) return check();
+    const claimReleased = run.produced
+      ? this.#waitForRunClaimRelease(run, this.#claimWaitWanted(pubsub, state, key, run))
+      : undefined;
+    void Promise.allSettled([settled, claimReleased]).then(([, wait]) => {
+      if (wait.status !== 'fulfilled' || wait.value !== false) check();
+    });
+  }
+
+  /**
    * Whether a storage-backed run that ended here holds its thread lease, or may still take it back: its worker can
    * reclaim the lease while storage shows a live execution claim for the run, even after another owner held it for a
    * while. A read that fails or doesn't answer in time proves nothing, so it counts as held.
    */
   async #endedRunMayHoldThreadLease(provider: LeaseProvider, key: string, run: EndedThreadRun): Promise<boolean> {
-    // An admitted run holds no lease: only its execution claim answers.
-    if (!run.admitted) {
-      let owner: string | undefined;
-      try {
-        owner = await this.#readLeaseOwnerInTime(provider, key);
-      } catch {
-        return true;
-      }
-      if (owner !== undefined && threadLeaseRunId(owner) === run.runId) return true;
+    let owner: string | undefined;
+    try {
+      owner = await this.#readLeaseOwnerInTime(provider, key);
+    } catch {
+      return true;
     }
+    if (owner !== undefined && threadLeaseRunId(owner) === run.runId) return true;
     let giveUp: ReturnType<typeof setTimeout> | undefined;
     const readClaim = async () => {
       const store = await run.agent.getMastraInstance?.()?.getStorage?.()?.getStore('workflows');
@@ -6328,26 +6435,21 @@ export class AgentThreadStreamRuntime {
     return store?.store.pendingSignalsSharedAcrossProcesses ? store : undefined;
   }
 
-  /** Whether `agent`'s runs may be admitted to their threads, and so hold no thread lease. */
-  #mayBeAdmitted(agent: Agent<any, any, any, any>): boolean {
-    return threadAdmissionStore(agent) !== undefined;
-  }
-
   /**
-   * The thread's signal run, as `agent`'s admission store names it, while its execution claim is live and it is not
-   * parked, or, with `orParked`, while either holds. `undefined` for an agent that is not admitted, a free thread, or
-   * a store that fails: a wake then starts its run, and that run's admission decides, as a failed lease read starts
-   * one.
+   * The thread's signal run, as `store`, the store that admits `agent`'s runs, names it, while its execution claim is
+   * live and it is not parked, or, with `orParked`, while either holds. `undefined` for a free thread, or a store
+   * that fails: a wake then starts its run, and that run's admission decides, as a failed lease read starts one.
    */
   async #threadSignalRun(
+    store: SignalRunAdmissionStore,
     agent: Agent<any, any, any, any>,
     key: string,
     orParked: boolean,
   ): Promise<string | undefined> {
     const thread = threadOfKey(key);
-    if (!thread || !this.#mayBeAdmitted(agent)) return undefined;
+    if (!thread) return undefined;
     try {
-      const runId = await (await threadAdmissionStore(agent))?.getSignalRun({ threadId: thread.threadId });
+      const runId = await store.getSignalRun({ threadId: thread.threadId });
       if (!runId) return undefined;
       const live = (await this.#readRunClaimInTime({ agent, runId })) === 'live';
       if (!live && !orParked) return undefined;
@@ -6383,28 +6485,63 @@ export class AgentThreadStreamRuntime {
   }
 
   /**
-   * Whether the runs `agent` starts are admitted by its memory store when they start, and so take no thread lease.
-   * Decided from the agent alone, for a caller with no record of the thread's run. Without a promise when
-   * `threadAdmissionStore` answers without one; rejects when the storages can't tell, so no lease is taken then.
-   */
-  #admitsThreadRuns(agent: Agent<any, any, any, any>): boolean | Promise<boolean> {
-    const store = threadAdmissionStore(agent);
-    return store instanceof Promise ? store.then(admitting => admitting !== undefined) : store !== undefined;
-  }
-
-  /**
-   * Whether the run `agent` starts on the thread of `key` with `streamOptions` is admitted when it starts. Preparation
-   * admits no run without a resource, and none that is read-only for the call; such a run takes the lease.
+   * Whether `agent`'s engine admits the run it starts on the thread of `key` with `streamOptions`, so the run takes
+   * no thread lease. Without a promise where the engine answers without one.
    */
   #startsAdmittedRun(
     agent: Agent<any, any, any, any>,
     key: string,
     streamOptions: AgentExecutionOptions<any> | undefined,
   ): boolean | Promise<boolean> {
+    if (!this.#mayBeAdmitted(key, streamOptions)) return false;
+    return admittedOrLeased(
+      agent,
+      () => true,
+      () => false,
+    );
+  }
+
+  /** Preparation admits no run without a resource, and none that is read-only for the call; such a run takes the lease. */
+  #mayBeAdmitted(key: string, streamOptions: AgentExecutionOptions<any> | undefined): boolean {
     const memory = streamOptions?.memory;
     if (!threadOfKey(key)) return false;
-    if (memory && typeof memory === 'object' && 'options' in memory && memory.options?.readOnly) return false;
-    return this.#admitsThreadRuns(agent);
+    return !(memory && typeof memory === 'object' && 'options' in memory && memory.options?.readOnly);
+  }
+
+  /**
+   * The wake of a run `agent`'s engine admits through `store`: `signal` is stored for the thread's signal run, executing
+   * or parked on an approval, which takes it at its next model request or when resumed. `start` when no such run took
+   * it, so the woken turn starts without a lease; `undefined` for a run preparation never admits, which takes the lease.
+   */
+  async #wakeAdmitted(
+    state: AgentThreadRuntimeState,
+    pubsub: PubSub | undefined,
+    store: SignalRunAdmissionStore,
+    agent: Agent<any, any, any, any>,
+    key: string,
+    reservedRunId: string,
+    streamOptions: AgentExecutionOptions<any> | undefined,
+    signal: CreatedAgentSignal,
+    queued: boolean,
+    messageScopes: readonly string[] | undefined,
+  ): Promise<SendAgentSignalAccepted<any> | 'start' | undefined> {
+    if (!this.#mayBeAdmitted(key, streamOptions)) return undefined;
+    const holderRunId = await this.#threadSignalRun(store, agent, key, true);
+    if (!holderRunId) return 'start';
+    const scoped = messageScopes !== undefined;
+    if (!scoped && !(await this.#storeForSignalRun(state, pubsub, key, agent, holderRunId, signal, queued))) {
+      return 'start';
+    }
+    if (state.activeThreadRunIds.get(key) === reservedRunId) {
+      state.activeThreadRunIds.delete(key);
+      state.signalQueues.discardPreRunQueue(key);
+    }
+    state.threadKeysByRunId.delete(reservedRunId);
+    state.storedSignals.settlePreRunWaiters(reservedRunId);
+    // The holder's scopes are unknown here, so a signal naming scopes waits for it.
+    return scoped
+      ? { action: 'blocked' as const, reason: 'scope-mismatch' as const, runId: holderRunId }
+      : { action: 'deliver' as const, runId: holderRunId };
   }
 
   /** Whether `run` keeps its signals in storage, resolved or not. */
@@ -6588,8 +6725,8 @@ export class AgentThreadStreamRuntime {
     signal: CreatedAgentSignal,
     resourceId: string,
     threadId: string,
-    /** The broadcast's agent admits its runs to the thread: see {@link AgentThreadRunRecord.admitted}. */
-    admitted: boolean,
+    /** Gives the thread up once the broadcast ended. */
+    end: () => void,
   ) {
     let finish!: () => void;
     const finished = new Promise<void>(resolve => {
@@ -6681,7 +6818,7 @@ export class AgentThreadStreamRuntime {
           state.activeThreadStreamIds.delete(key);
         }
         if (state.shutdownStreams.has(streamId)) return;
-        this.#releaseThreadLease(pubsub, key, runId, undefined, admitted);
+        end();
         // The signal this run rebroadcasts is persisted by definition.
         // The signal this run rebroadcasts is persisted by definition, so once
         // run-completed lands its entries can leave the topic.
@@ -6714,11 +6851,14 @@ export class AgentThreadStreamRuntime {
     state.persistingIdleRunIds.add(runId);
     try {
       await this.#persistSignal(agent, signal, resourceId, threadId, requestContext);
-      // The broadcast takes no lease; on a thread its agent's runs are admitted to, its end releases none either.
-      const admission = threadAdmissionStore(agent);
-      const admitted =
-        (admission instanceof Promise ? await admission.catch(() => undefined) : admission) !== undefined;
-      this.#broadcastPersistedSignal(state, pubsub, key, runId, agent.id, signal, resourceId, threadId, admitted);
+      // On a thread its agent's runs are admitted to, the broadcast's end releases no lease.
+      const ends = admittedOrLeased<() => void>(
+        agent,
+        () => () => this.#releaseUnusedThreadControlSubscription(state, key),
+        () => () => this.#releaseThreadLease(pubsub, key, runId),
+      );
+      const end = ends instanceof Promise ? await ends : ends;
+      this.#broadcastPersistedSignal(state, pubsub, key, runId, agent.id, signal, resourceId, threadId, end);
     } finally {
       state.persistingIdleRunIds.delete(runId);
     }
@@ -6761,8 +6901,7 @@ export class AgentThreadStreamRuntime {
       state.threadKeysByRunId.delete(record.runId);
       this.#clearSuspendedRun(state, record.runId);
       this.#stopLeaseRenewal(this.#getPubSub(pubsub), record.runId);
-      // An admitted run keeps no lease past the sweep.
-      if (!record.admitted) state.sweptLeasedRunIds.set(record.runId, now);
+      state.sweptLeasedRunIds.set(record.runId, now);
       state.displacedRecords.set(record, 'moved-on');
       // A run parked across its suspension keeps its stream open, so subscribers
       // reading it would never reach the runs queued behind it. Only this record's
@@ -6922,8 +7061,7 @@ export class AgentThreadStreamRuntime {
   ): Promise<void> {
     const state = this.#getState(pubsub);
     const record = state.threadRunsById.get(runId);
-    // An admitted run parks without a lease, so its resume has none to take back.
-    if (!record || record.admitted) return;
+    if (!record) return;
     // Workers of a produced run renew the thread lease under the resume's claim, so the lease has to move to it even
     // when this process has not yet read the run's suspension (its reader lags the stored snapshot the resume
     // claimed), or a sibling suspension is still settling. A relayed run's workers never check that lease.
@@ -7465,11 +7603,7 @@ export class AgentThreadStreamRuntime {
       // skipping renewal would let the lease expire mid-run; renewal
       // self-stops when we don't own the key.
       if (record.admitted) {
-        // Its admission put the run on the thread, so it takes no lease. A parked run's lease would keep sends
-        // forwarding to that run, so it is given back; the parked run's resume takes it again.
-        if (takesLeaseFrom && state.leaseOwners.has(takesLeaseFrom)) {
-          this.#releaseThreadLease(resolvedPubSub, key, takesLeaseFrom);
-        }
+        // Its admission put the run on the thread, so it takes no lease.
       } else if (takesLeaseFrom) {
         // Starts the renewal under the owner it took the lease with.
         const taken = await this.#acquireOrTransferThreadLease(resolvedPubSub, key, output.runId, takesLeaseFrom);
@@ -7543,24 +7677,24 @@ export class AgentThreadStreamRuntime {
       throw new Error(`Cannot register run ${output.runId}: thread is already active with run ${activeRunId}`);
     }
     const resolvedPubSub = this.#getPubSub(pubsub);
-    // An admitted run takes no lease: `validate` still checks the claim its admission was made under.
-    const owner = registrationOptions.admitted
-      ? undefined
-      : this.#threadLeaseOwner(resolvedPubSub, output.runId, registrationOptions.generation);
-    if (owner !== undefined) {
+    const owner = this.#threadLeaseOwner(resolvedPubSub, output.runId, registrationOptions.generation);
+    if (registrationOptions.admitted) {
+      // Its admission put the run on the thread, so it takes no lease: `validate` checks the claim it was made under.
+      await registrationOptions.validate?.();
+    } else {
       const lease = await this.#acquireThreadLease(resolvedPubSub, key, output.runId, owner);
       if (!lease.acquired) {
         throw new AgentThreadLeaseConflictError(output.runId, lease.owner ?? 'another owner');
       }
+
+      // A failed external-ownership validation means another recovery attempt may
+      // already own this same runId. Do not release its indistinguishable thread
+      // lease; its TTL or the successor registration will take over renewal.
+      await registrationOptions.validate?.();
+
+      this.#stopLeaseRenewal(resolvedPubSub, output.runId);
+      this.#startLeaseRenewal(resolvedPubSub, key, output.runId, owner);
     }
-
-    // A failed external-ownership validation means another recovery attempt may
-    // already own this same runId. Do not release its indistinguishable thread
-    // lease; its TTL or the successor registration will take over renewal.
-    await registrationOptions.validate?.();
-
-    this.#stopLeaseRenewal(resolvedPubSub, output.runId);
-    if (owner !== undefined) this.#startLeaseRenewal(resolvedPubSub, key, output.runId, owner);
     const { record, streamId, streamSeq, startBroadcast, cancelBroadcast, setSuspensionBoundaryHandler } =
       this.#attachInvocationOutput(
         state,
@@ -7604,9 +7738,10 @@ export class AgentThreadStreamRuntime {
 
       // Renewal is keyed by runId, so only the current record may stop or
       // release it; an older rollback must not disturb a newer registration.
-      if (ownsCurrentRecord) {
+      // An admitted run took no lease to give back.
+      if (ownsCurrentRecord && !record.admitted) {
         this.#stopLeaseRenewal(resolvedPubSub, record.runId);
-        if (releaseLease && owner !== undefined) {
+        if (releaseLease) {
           await this.#getLeaseProvider(resolvedPubSub)
             .releaseLease(key, owner)
             .catch(() => {});
@@ -7979,6 +8114,8 @@ export class AgentThreadStreamRuntime {
             }
             this.#releaseUnusedThreadControlSubscription(state, key);
           }
+        } else if (record.admitted) {
+          this.#endAdmittedRun(state, pubsub, key, record);
         } else if (
           record.leaseNotAcquired &&
           (!this.#hasPendingThreadWork(state, key) ||
@@ -7993,12 +8130,7 @@ export class AgentThreadStreamRuntime {
           // A produced run's workers still finish it under the thread lease after this process read its end, and a
           // drain moves that lease to the follow-up: the workers' last steps would lose the run and fail it. Any other
           // run drains at once, in this turn: the drain claims the queued work before anything else can.
-          if (record.produced && record.admitted) {
-            // An admitted run's workers hold no lease to wait for, only its execution claim.
-            void this.#waitForRunClaimRelease(record, this.#claimWaitWanted(pubsub, state, key, record)).then(go => {
-              if (go) void this.#drainPendingSignals(state, pubsub, key, record);
-            });
-          } else if (record.produced) {
+          if (record.produced) {
             void this.#waitForProducedRunRelease(pubsub, key, record.runId).then(() =>
               this.#drainPendingSignals(state, pubsub, key, record),
             );
@@ -8019,7 +8151,7 @@ export class AgentThreadStreamRuntime {
             });
           } else check();
         } else {
-          this.#releaseThreadLease(pubsub, key, record.runId, record.leaseOwner, record.admitted);
+          this.#releaseThreadLease(pubsub, key, record.runId, record.leaseOwner);
         }
       });
     });
@@ -8121,8 +8253,6 @@ export class AgentThreadStreamRuntime {
     let signal: CreatedAgentSignal | undefined;
     let nextRunId: string | undefined;
     let draining: { signal: CreatedAgentSignal; cancelled: boolean; handedOff: boolean } | undefined;
-    // Whether the follow-up was started without a lease, for its admission.
-    let nextAdmitted: true | undefined;
     try {
       signal = state.signalQueues.takeNextPending(key);
       if (signal) {
@@ -8139,14 +8269,7 @@ export class AgentThreadStreamRuntime {
         state.threadKeysByRunId.set(reservedRunId, key);
         draining = { signal, cancelled: false, handedOff: false };
         state.drainingPendingSignalsByThread.set(key, draining);
-        const ownership = this.#acquireOrTransferThreadLease(
-          pubsub,
-          key,
-          reservedRunId,
-          previousRun.runId,
-          undefined,
-          previousRun,
-        );
+        const ownership = this.#acquireOrTransferThreadLease(pubsub, key, reservedRunId, previousRun.runId);
         this.#trackPendingThreadAdmission(
           state,
           key,
@@ -8155,17 +8278,14 @@ export class AgentThreadStreamRuntime {
           ownership.then(lease => this.#threadAdmissionOutcome(reservedRunId, lease)),
         );
         const owns = await ownership;
-        nextAdmitted = owns.admitted;
         if (draining.cancelled) {
           if (state.activeThreadRunIds.get(key) === nextRunId) state.activeThreadRunIds.delete(key);
           state.threadKeysByRunId.delete(nextRunId);
           this.#cleanupPreparedRun(state, nextRunId);
-          await this.#drainPendingSignals(
-            state,
-            pubsub,
-            key,
-            owns.acquired ? { ...previousRun, runId: nextRunId, admitted: owns.admitted } : previousRun,
-          );
+          await this.#drainPendingSignals(state, pubsub, key, {
+            ...previousRun,
+            runId: owns.acquired ? nextRunId : previousRun.runId,
+          });
           return;
         }
         // Selective cancellation ends here, but retain clear-on-abort intent through startup recovery.
@@ -8239,7 +8359,6 @@ export class AgentThreadStreamRuntime {
       // (that would tight-loop against a still-broken upstream); it delivers on
       // the next natural drain trigger instead.
       const failedRunId = nextRunId ?? previousRun.runId;
-      const failedRunAdmitted = nextRunId ? nextAdmitted : previousRun.admitted;
       if (nextRunId) {
         state.threadKeysByRunId.delete(nextRunId);
         this.#cleanupPreparedRun(state, nextRunId);
@@ -8266,20 +8385,16 @@ export class AgentThreadStreamRuntime {
         // gating this release on their outcome would leak the lease. Releasing
         // is owner-guarded, so this is a no-op when the transfer completed and
         // the failed run owned the lease.
-        this.#releaseThreadLease(pubsub, key, previousRun.runId, undefined, previousRun.admitted);
+        this.#releaseThreadLease(pubsub, key, previousRun.runId);
       }
       if (draining?.cancelled) {
-        await this.#drainPendingSignals(state, pubsub, key, {
-          ...previousRun,
-          runId: failedRunId,
-          admitted: failedRunAdmitted,
-        });
+        await this.#drainPendingSignals(state, pubsub, key, { ...previousRun, runId: failedRunId });
         return;
       }
       void this.#drainPendingContinuations(state, pubsub, key, failedRunId).then(async started => {
         if (started) return;
-        if (await this.#drainPendingIdleSignals(state, pubsub, key, failedRunId, failedRunAdmitted)) return;
-        this.#releaseThreadLease(pubsub, key, failedRunId, undefined, failedRunAdmitted);
+        if (await this.#drainPendingIdleSignals(state, pubsub, key, failedRunId)) return;
+        this.#releaseThreadLease(pubsub, key, failedRunId);
       });
       return;
     } finally {
@@ -8292,12 +8407,12 @@ export class AgentThreadStreamRuntime {
       return;
     }
 
-    if (await this.#drainPendingIdleSignals(state, pubsub, key, previousRun.runId, previousRun.admitted)) {
+    if (await this.#drainPendingIdleSignals(state, pubsub, key, previousRun.runId)) {
       return;
     }
 
     // Nothing left to drain: release the lease we kept held for the drain.
-    this.#releaseThreadLease(pubsub, key, previousRun.runId, undefined, previousRun.admitted);
+    this.#releaseThreadLease(pubsub, key, previousRun.runId);
   }
 
   /** Runs the end-of-run check of a storage-backed run after the thread's earlier checks in this process. */
@@ -8311,7 +8426,11 @@ export class AgentThreadStreamRuntime {
   ): Promise<void> {
     return state.storedSignals.runEndOfRunCheck(
       key,
-      () => this.#drainStoredLeftovers(state, pubsub, key, endedRun, store, freshLease),
+      // A run its engine admitted held no lease, so its next turn starts like any start.
+      () =>
+        endedRun.admitted
+          ? this.#startAdmittedFollowUp(state, pubsub, key, endedRun, store)
+          : this.#drainStoredLeftovers(state, pubsub, key, endedRun, store, freshLease),
       error => {
         endedRun.agent.__getLogger?.()?.warn?.('Could not check the thread for signals left by an ended run', {
           runId: endedRun.runId,
@@ -8345,9 +8464,198 @@ export class AgentThreadStreamRuntime {
     freshLease: boolean,
   ): Promise<void> {
     if (state.activeThreadRunIds.has(key)) return;
+    const chosen = await this.#takeStoredFollowUp(state, key, previousRun, storeRef);
+    if (!chosen) return;
+    const { next } = chosen;
+    // The run id holding the lease this check hands on, if any.
+    let leaseRunId: string | undefined = freshLease ? undefined : previousRun.runId;
+    if (next) {
+      const { runId: nextRunId, draining, store } = next;
+      const { signal } = draining;
+      let owns: { acquired: boolean; owner?: string } | undefined;
+      try {
+        // When the ended run is the thread's last run here, the lease is taken over from the exact owner it held,
+        // whether or not its release landed: a transfer that finds the lease released acquires it, and a release
+        // landing afterwards frees nothing the follow-up holds.
+        const ended = state.storedSignals.endedRun(key);
+        const from = leaseRunId
+          ? { runId: leaseRunId, owner: previousRun.leaseOwner }
+          : ended?.run.runId === previousRun.runId
+            ? { runId: ended.run.runId, owner: ended.leaseOwner }
+            : undefined;
+        const ownership = this.#acquireOrTransferThreadLease(pubsub, key, nextRunId, from?.runId, from?.owner).then(
+          async lease => {
+            // The ended run's worker can take its lease back under the same owner between the transfer and the
+            // acquire, until it settles the run. Only that exact owner is taken over: a newer generation of the run
+            // holding the lease took it over and keeps it.
+            for (let attempt = 0; attempt < 3; attempt++) {
+              if (lease.acquired || !from?.owner || lease.owner !== from.owner) break;
+              lease = await this.#acquireOrTransferThreadLease(pubsub, key, nextRunId, from.runId, from.owner);
+            }
+            return lease;
+          },
+        );
+        this.#trackPendingThreadAdmission(
+          state,
+          key,
+          nextRunId,
+          previousRun.agent.id,
+          ownership.then(lease => this.#threadAdmissionOutcome(nextRunId, lease)),
+        );
+        owns = await ownership;
+        if (owns.acquired) {
+          leaseRunId = nextRunId;
+          state.storedSignals.forgetEndedRunIfCurrent(key, ended);
+        }
+        if (draining.cancelled || !owns.acquired) {
+          if (state.activeThreadRunIds.get(key) === nextRunId) state.activeThreadRunIds.delete(key);
+          state.threadKeysByRunId.delete(nextRunId);
+          this.#cleanupPreparedRun(state, nextRunId);
+          if (!owns.acquired) {
+            // The rows stay pending. A run holding the thread that reads this store claims them at its next model
+            // request, or, past its last one, its own end-of-run check starts a follow-up with them; otherwise the
+            // thread's next run that reads this store claims them. This follow-up never started.
+            state.storedSignals.returnFollowUpInput(key, signal.id);
+            return;
+          }
+          return this.#drainStoredLeftovers(
+            state,
+            pubsub,
+            key,
+            { ...previousRun, runId: nextRunId, leaseOwner: undefined },
+            store,
+            false,
+          );
+        }
+        draining.handedOff = true;
+        state.startingQueuedRunIds.add(nextRunId);
+        const output = await previousRun.agent.stream(signal, {
+          ...(previousRun.streamOptions as any),
+          // Cancellation belongs to the finished run, not its follow-up.
+          abortSignal: undefined,
+          runId: nextRunId,
+          memory: withThreadMemory(
+            previousRun.streamOptions.memory,
+            previousRun.resourceId ?? '',
+            previousRun.threadId ?? '',
+          ),
+        });
+        const nextRecord = state.threadRunsById.get(output.runId);
+        if (nextRecord) this.#watchThreadRunCompletion(state, pubsub, key, nextRecord);
+        return;
+      } catch (err) {
+        // The leftovers stay stored and deliver on the thread's next turn, with what was sent to the follow-up
+        // while it started.
+        if (state.activeThreadRunIds.get(key) === nextRunId) {
+          void this.#moveQueuedSignalsToStore(
+            state,
+            pubsub,
+            key,
+            { ...previousRun, runId: nextRunId, leaseOwner: undefined },
+            store,
+          );
+        }
+        state.threadKeysByRunId.delete(nextRunId);
+        this.#cleanupPreparedRun(state, nextRunId);
+        if (state.activeThreadRunIds.get(key) === nextRunId) state.activeThreadRunIds.delete(key);
+        this.#publish(pubsub, key, {
+          type: 'run-failed',
+          runId: nextRunId,
+          error: `failed to start follow-up run for queued message: ${getErrorFromUnknown(err).message}${draining.cancelled ? '; the message was cancelled' : '; the message stays queued and will deliver on the next turn'}`,
+        });
+        this.#trimRunLater(pubsub, key, nextRunId);
+        if (!owns?.acquired && leaseRunId) {
+          // The lease call itself threw, so the ended run may still hold the lease under its own id. Queued work
+          // below then acquires it fresh; releasing is owner-guarded.
+          this.#releaseThreadLease(pubsub, key, leaseRunId);
+        }
+        leaseRunId = nextRunId;
+      } finally {
+        if (state.drainingPendingSignalsByThread.get(key) === draining)
+          state.drainingPendingSignalsByThread.delete(key);
+        state.startingQueuedRunIds.delete(nextRunId);
+        this.#releaseUnusedThreadControlSubscription(state, key);
+      }
+    }
+    if (!leaseRunId) return;
+    if (await this.#drainPendingContinuations(state, pubsub, key, leaseRunId)) return;
+    if (await this.#drainPendingIdleSignals(state, pubsub, key, leaseRunId)) return;
+    if (leaseRunId === previousRun.runId) this.#releaseEndedStoredRun(state, pubsub, key, previousRun);
+    else this.#releaseThreadLease(pubsub, key, leaseRunId);
+  }
+
+  /**
+   * The end-of-run check of a run its engine admitted: start the thread's next turn with its oldest pending row as
+   * input, like any start, without a lease. A follow-up that fails to start leaves its rows stored for the thread's
+   * next turn.
+   */
+  async #startAdmittedFollowUp(
+    state: AgentThreadRuntimeState,
+    pubsub: PubSub | undefined,
+    key: string,
+    previousRun: EndedThreadRun,
+    storeRef: SignalsStoreRef,
+  ): Promise<void> {
+    if (state.activeThreadRunIds.has(key)) return;
+    const next = (await this.#takeStoredFollowUp(state, key, previousRun, storeRef))?.next;
+    if (!next) return;
+    const { runId: nextRunId, draining, store } = next;
+    const { signal } = draining;
+    try {
+      if (draining.cancelled) {
+        if (state.activeThreadRunIds.get(key) === nextRunId) state.activeThreadRunIds.delete(key);
+        state.threadKeysByRunId.delete(nextRunId);
+        return this.#startAdmittedFollowUp(state, pubsub, key, previousRun, store);
+      }
+      state.storedSignals.forgetEndedRunIfCurrent(key, state.storedSignals.endedRun(key));
+      draining.handedOff = true;
+      state.startingQueuedRunIds.add(nextRunId);
+      const output = await previousRun.agent.stream(signal, {
+        ...(previousRun.streamOptions as any),
+        // Cancellation belongs to the finished run, not its follow-up.
+        abortSignal: undefined,
+        runId: nextRunId,
+        memory: withThreadMemory(
+          previousRun.streamOptions.memory,
+          previousRun.resourceId ?? '',
+          previousRun.threadId ?? '',
+        ),
+      });
+      const nextRecord = state.threadRunsById.get(output.runId);
+      if (nextRecord) this.#watchThreadRunCompletion(state, pubsub, key, nextRecord);
+    } catch (err) {
+      if (state.activeThreadRunIds.get(key) === nextRunId) {
+        void this.#moveQueuedSignalsToStore(state, pubsub, key, { ...previousRun, runId: nextRunId }, store);
+      }
+      state.threadKeysByRunId.delete(nextRunId);
+      this.#cleanupPreparedRun(state, nextRunId);
+      if (state.activeThreadRunIds.get(key) === nextRunId) state.activeThreadRunIds.delete(key);
+      this.#publish(pubsub, key, {
+        type: 'run-failed',
+        runId: nextRunId,
+        error: `failed to start follow-up run for queued message: ${getErrorFromUnknown(err).message}${draining.cancelled ? '; the message was cancelled' : '; the message stays queued and will deliver on the next turn'}`,
+      });
+      this.#trimRunLater(pubsub, key, nextRunId);
+    } finally {
+      if (state.drainingPendingSignalsByThread.get(key) === draining) state.drainingPendingSignalsByThread.delete(key);
+      state.startingQueuedRunIds.delete(nextRunId);
+      this.#releaseUnusedThreadControlSubscription(state, key);
+    }
+  }
+
+  /**
+   * Chooses the input of the thread's next turn after `previousRun` ended: its oldest pending row, reserved here for a
+   * new run id. `undefined` when another run took the thread meanwhile.
+   */
+  async #takeStoredFollowUp(
+    state: AgentThreadRuntimeState,
+    key: string,
+    previousRun: EndedThreadRun,
+    storeRef: SignalsStoreRef,
+  ) {
     // The read and the choice of input share one link of the thread's writes, so a cancel either deletes the row
     // before it is read or finds the follow-up it would start.
-    const chosen = await state.storedSignals.runWrite(key, async () => {
+    return state.storedSignals.runWrite(key, async () => {
       const store = storeRef instanceof Promise ? await storeRef : storeRef;
       if (store && !state.activeThreadRunIds.has(key)) {
         await this.#storeQueuedSignalsForThread(state, key, store, previousRun);
@@ -8381,136 +8689,6 @@ export class AgentThreadStreamRuntime {
       state.drainingPendingSignalsByThread.set(key, next.draining);
       return { next };
     });
-    if (!chosen) return;
-    const { next } = chosen;
-    // The run id holding the lease this check hands on, if any, and whether it was admitted instead.
-    let leaseRunId: string | undefined = freshLease ? undefined : previousRun.runId;
-    let leaseRunAdmitted = previousRun.admitted;
-    if (next) {
-      const { runId: nextRunId, draining, store } = next;
-      const { signal } = draining;
-      let owns: { acquired: boolean; owner?: string; admitted?: true } | undefined;
-      try {
-        // When the ended run is the thread's last run here, the lease is taken over from the exact owner it held,
-        // whether or not its release landed: a transfer that finds the lease released acquires it, and a release
-        // landing afterwards frees nothing the follow-up holds.
-        const ended = state.storedSignals.endedRun(key);
-        const from = leaseRunId
-          ? { runId: leaseRunId, owner: previousRun.leaseOwner }
-          : ended?.run.runId === previousRun.runId
-            ? { runId: ended.run.runId, owner: ended.leaseOwner }
-            : undefined;
-        const ownership = this.#acquireOrTransferThreadLease(
-          pubsub,
-          key,
-          nextRunId,
-          from?.runId,
-          from?.owner,
-          previousRun,
-        ).then(async lease => {
-          // The ended run's worker can take its lease back under the same owner between the transfer and the
-          // acquire, until it settles the run. Only that exact owner is taken over: a newer generation of the run
-          // holding the lease took it over and keeps it.
-          for (let attempt = 0; attempt < 3; attempt++) {
-            if (lease.acquired || !from?.owner || lease.owner !== from.owner) break;
-            lease = await this.#acquireOrTransferThreadLease(pubsub, key, nextRunId, from.runId, from.owner);
-          }
-          return lease;
-        });
-        this.#trackPendingThreadAdmission(
-          state,
-          key,
-          nextRunId,
-          previousRun.agent.id,
-          ownership.then(lease => this.#threadAdmissionOutcome(nextRunId, lease)),
-        );
-        owns = await ownership;
-        if (owns.acquired) {
-          leaseRunId = nextRunId;
-          leaseRunAdmitted = owns.admitted;
-          state.storedSignals.forgetEndedRunIfCurrent(key, ended);
-        }
-        if (draining.cancelled || !owns.acquired) {
-          if (state.activeThreadRunIds.get(key) === nextRunId) state.activeThreadRunIds.delete(key);
-          state.threadKeysByRunId.delete(nextRunId);
-          this.#cleanupPreparedRun(state, nextRunId);
-          if (!owns.acquired) {
-            // The rows stay pending. A run holding the thread that reads this store claims them at its next model
-            // request, or, past its last one, its own end-of-run check starts a follow-up with them; otherwise the
-            // thread's next run that reads this store claims them. This follow-up never started.
-            state.storedSignals.returnFollowUpInput(key, signal.id);
-            return;
-          }
-          return this.#drainStoredLeftovers(
-            state,
-            pubsub,
-            key,
-            { ...previousRun, runId: nextRunId, leaseOwner: undefined, admitted: owns.admitted },
-            store,
-            false,
-          );
-        }
-        draining.handedOff = true;
-        state.startingQueuedRunIds.add(nextRunId);
-        const output = await previousRun.agent.stream(signal, {
-          ...(previousRun.streamOptions as any),
-          // Admitted only while the stored row is still the thread's to deliver.
-          ...(owns.admitted ? { [STORED_FOLLOW_UP_INPUT]: { runId: nextRunId, id: signal.id } } : {}),
-          // Cancellation belongs to the finished run, not its follow-up.
-          abortSignal: undefined,
-          runId: nextRunId,
-          memory: withThreadMemory(
-            previousRun.streamOptions.memory,
-            previousRun.resourceId ?? '',
-            previousRun.threadId ?? '',
-          ),
-        });
-        const nextRecord = state.threadRunsById.get(output.runId);
-        if (nextRecord) this.#watchThreadRunCompletion(state, pubsub, key, nextRecord);
-        return;
-      } catch (err) {
-        // The leftovers stay stored and deliver on the thread's next turn, with what was sent to the follow-up
-        // while it started.
-        if (state.activeThreadRunIds.get(key) === nextRunId) {
-          void this.#moveQueuedSignalsToStore(
-            state,
-            pubsub,
-            key,
-            { ...previousRun, runId: nextRunId, leaseOwner: undefined },
-            store,
-          );
-        }
-        state.threadKeysByRunId.delete(nextRunId);
-        this.#cleanupPreparedRun(state, nextRunId);
-        if (state.activeThreadRunIds.get(key) === nextRunId) state.activeThreadRunIds.delete(key);
-        // Another run already delivered the stored input: the follow-up never started, so nothing failed.
-        if ((err as { id?: unknown } | undefined)?.id !== STALE_FOLLOW_UP_ERROR_ID) {
-          this.#publish(pubsub, key, {
-            type: 'run-failed',
-            runId: nextRunId,
-            error: `failed to start follow-up run for queued message: ${getErrorFromUnknown(err).message}${draining.cancelled ? '; the message was cancelled' : '; the message stays queued and will deliver on the next turn'}`,
-          });
-          this.#trimRunLater(pubsub, key, nextRunId);
-        }
-        if (!owns?.acquired && leaseRunId) {
-          // The lease call itself threw, so the ended run may still hold the lease under its own id. Queued work
-          // below then acquires it fresh; releasing is owner-guarded.
-          this.#releaseThreadLease(pubsub, key, leaseRunId, undefined, leaseRunAdmitted);
-        }
-        leaseRunId = nextRunId;
-        leaseRunAdmitted = owns?.admitted;
-      } finally {
-        if (state.drainingPendingSignalsByThread.get(key) === draining)
-          state.drainingPendingSignalsByThread.delete(key);
-        state.startingQueuedRunIds.delete(nextRunId);
-        this.#releaseUnusedThreadControlSubscription(state, key);
-      }
-    }
-    if (!leaseRunId) return;
-    if (await this.#drainPendingContinuations(state, pubsub, key, leaseRunId)) return;
-    if (await this.#drainPendingIdleSignals(state, pubsub, key, leaseRunId, leaseRunAdmitted)) return;
-    if (leaseRunId === previousRun.runId) this.#releaseEndedStoredRun(state, pubsub, key, previousRun);
-    else this.#releaseThreadLease(pubsub, key, leaseRunId, undefined, leaseRunAdmitted);
   }
 
   async #drainPendingContinuations(
@@ -8536,11 +8714,10 @@ export class AgentThreadStreamRuntime {
     // run, so it always carries a `fromRunId` to hand the held lease to. If the
     // old owner already lost the lease, re-queue the continuation and let the
     // new lease owner take over rather than starting a competing run here.
-    let admitted: true | undefined;
     if (fromRunId) {
       state.activeThreadRunIds.set(key, pending.runId);
       state.threadKeysByRunId.set(pending.runId, key);
-      const ownership = this.#acquireOrTransferThreadLease(pubsub, key, pending.runId, fromRunId, undefined, pending);
+      const ownership = this.#acquireOrTransferThreadLease(pubsub, key, pending.runId, fromRunId);
       this.#trackPendingThreadAdmission(
         state,
         key,
@@ -8559,10 +8736,9 @@ export class AgentThreadStreamRuntime {
         state.pendingContinuationsByThread.set(key, [pending, ...restored]);
         return false;
       }
-      admitted = owns.admitted;
     }
 
-    this.#startContinuation(state, pubsub, key, pending, admitted);
+    this.#startContinuation(state, pubsub, key, pending);
     return true;
   }
 
@@ -8571,8 +8747,6 @@ export class AgentThreadStreamRuntime {
     pubsub: PubSub | undefined,
     key: string,
     pending: PendingContinuation<any>,
-    /** Started without a lease, for its admission. */
-    admitted?: true,
   ) {
     state.activeThreadRunIds.set(key, pending.runId);
     state.threadKeysByRunId.set(pending.runId, key);
@@ -8606,8 +8780,8 @@ export class AgentThreadStreamRuntime {
         // going empty); only release once nothing is left to drain.
         void this.#drainPendingContinuations(state, pubsub, key, pending.runId).then(async started => {
           if (started) return;
-          if (await this.#drainPendingIdleSignals(state, pubsub, key, pending.runId, admitted)) return;
-          this.#releaseThreadLease(pubsub, key, pending.runId, undefined, admitted);
+          if (await this.#drainPendingIdleSignals(state, pubsub, key, pending.runId)) return;
+          this.#releaseThreadLease(pubsub, key, pending.runId);
         });
       });
   }
@@ -8681,8 +8855,6 @@ export class AgentThreadStreamRuntime {
     pubsub: PubSub | undefined,
     key: string,
     fromRunId?: string,
-    /** `fromRunId` took no thread lease: see {@link AgentThreadRunRecord.admitted}. */
-    fromRunAdmitted?: boolean,
   ): Promise<boolean> {
     if (state.activeThreadRunIds.has(key)) {
       return false;
@@ -8710,12 +8882,18 @@ export class AgentThreadStreamRuntime {
         this.#notifyThreadEvents(state);
         // Hand the finishing run's lease on to whatever drains next, and report
         // whether work actually started — the caller only keeps the lease if so.
-        return await this.#drainPendingIdleSignals(state, pubsub, key, fromRunId, fromRunAdmitted);
+        return await this.#drainPendingIdleSignals(state, pubsub, key, fromRunId);
       }
     }
 
     state.activeThreadRunIds.set(key, pendingIdle.runId);
     state.threadKeysByRunId.set(pendingIdle.runId, key);
+
+    // A start its engine admits takes no lease.
+    const admits = this.#startsAdmittedRun(pendingIdle.agent, key, pendingIdle.streamOptions);
+    if (typeof admits === 'boolean' ? admits : await admits) {
+      return this.#startAdmittedIdleRun(state, pubsub, key, pendingIdle, fromRunId, drainedIdentity);
+    }
 
     // A queued idle signal may be draining either in the process that just
     // finished a run (it still holds the lease — hand it over) or in a
@@ -8723,16 +8901,9 @@ export class AgentThreadStreamRuntime {
     // now wants to wake the thread (it holds no lease — it must win one). Either
     // way the run must only start if this process owns the cross-process lease,
     // otherwise two processes could each start a competing idle run.
-    let owns: { acquired: boolean; owner?: string; admitted?: true };
+    let owns: { acquired: boolean; owner?: string };
     try {
-      const ownership = this.#acquireOrTransferThreadLease(
-        pubsub,
-        key,
-        pendingIdle.runId,
-        fromRunId,
-        undefined,
-        pendingIdle,
-      );
+      const ownership = this.#acquireOrTransferThreadLease(pubsub, key, pendingIdle.runId, fromRunId);
       this.#trackPendingThreadAdmission(
         state,
         key,
@@ -8766,14 +8937,8 @@ export class AgentThreadStreamRuntime {
         error: getErrorFromUnknown(err).message,
       });
       this.#trimRunLater(pubsub, key, pendingIdle.runId);
-      if (!(await this.#drainPendingIdleSignals(state, pubsub, key, fromRunId, fromRunAdmitted))) {
-        this.#releaseThreadLease(
-          pubsub,
-          key,
-          fromRunId ?? pendingIdle.runId,
-          undefined,
-          fromRunId !== undefined ? fromRunAdmitted : undefined,
-        );
+      if (!(await this.#drainPendingIdleSignals(state, pubsub, key, fromRunId))) {
+        this.#releaseThreadLease(pubsub, key, fromRunId ?? pendingIdle.runId);
       }
       return true;
     }
@@ -8855,7 +9020,6 @@ export class AgentThreadStreamRuntime {
         pubsub,
         key,
         owns.acquired ? pendingIdle.runId : fromRunId,
-        owns.acquired ? owns.admitted : fromRunAdmitted,
       );
       if (owns.acquired && !drained) this.#releaseThreadLease(pubsub, key, pendingIdle.runId);
       return drained || owns.acquired;
@@ -8877,7 +9041,6 @@ export class AgentThreadStreamRuntime {
         resourceId: pendingIdle.resourceId,
         threadId: pendingIdle.threadId,
         streamOptions: pendingIdle.streamOptions ?? {},
-        admitted: owns.admitted,
       });
       return true;
     }
@@ -8928,8 +9091,63 @@ export class AgentThreadStreamRuntime {
         resourceId: pendingIdle.resourceId,
         threadId: pendingIdle.threadId,
         streamOptions: pendingIdle.streamOptions ?? {},
-        admitted: owns.admitted,
       });
+    } finally {
+      state.startingQueuedRunIds.delete(pendingIdle.runId);
+    }
+    return true;
+  }
+
+  /**
+   * Starts the run of a queued message whose engine admits it, without a lease. A lease `fromRunId` still renews here
+   * is given back, since nothing takes it over. A failed or cancelled start leaves the thread to the next queued
+   * message; input that joined this run stays queued for the thread's next run here.
+   */
+  async #startAdmittedIdleRun(
+    state: AgentThreadRuntimeState,
+    pubsub: PubSub | undefined,
+    key: string,
+    pendingIdle: PendingIdleSignal<any>,
+    fromRunId: string | undefined,
+    drainedIdentity: string | undefined,
+  ): Promise<boolean> {
+    if (fromRunId && state.leaseOwners.has(fromRunId)) this.#releaseThreadLease(pubsub, key, fromRunId);
+    state.drainingIdleSignalsByThread.delete(key);
+    if (pendingIdle.cancelled) {
+      state.threadKeysByRunId.delete(pendingIdle.runId);
+      if (state.activeThreadRunIds.get(key) === pendingIdle.runId) state.activeThreadRunIds.delete(key);
+      this.#notifyThreadEvents(state);
+      void this.#drainPendingIdleSignals(state, pubsub, key);
+      return true;
+    }
+    this.#notifyThreadEvents(state);
+    state.startingQueuedRunIds.add(pendingIdle.runId);
+    try {
+      const output = await pendingIdle.agent.stream(pendingIdle.signal, {
+        ...(pendingIdle.streamOptions as any),
+        runId: pendingIdle.runId,
+        memory: withThreadMemory(pendingIdle.streamOptions?.memory, pendingIdle.resourceId, pendingIdle.threadId),
+      });
+      if (state.pendingIdleSignalsByThread.get(key)?.length) {
+        const nextRecord = state.threadRunsById.get(output.runId);
+        if (nextRecord) this.#watchThreadRunCompletion(state, pubsub, key, nextRecord);
+      }
+    } catch (err) {
+      const message = getErrorFromUnknown(err).message;
+      if (drainedIdentity && state.acceptedIdleMessagesByIdentity.get(drainedIdentity)?.runId === pendingIdle.runId) {
+        state.acceptedIdleMessagesByIdentity.set(drainedIdentity, {
+          runId: pendingIdle.runId,
+          terminalReason: message,
+        });
+      }
+      state.threadKeysByRunId.delete(pendingIdle.runId);
+      this.#cleanupPreparedRun(state, pendingIdle.runId);
+      if (state.activeThreadRunIds.get(key) === pendingIdle.runId) state.activeThreadRunIds.delete(key);
+      this.#publish(pubsub, key, { type: 'run-failed', runId: pendingIdle.runId, error: message });
+      this.#trimRunLater(pubsub, key, pendingIdle.runId);
+      if (!(await this.#drainPendingIdleSignals(state, pubsub, key))) {
+        this.#releaseUnusedThreadControlSubscription(state, key);
+      }
     } finally {
       state.startingQueuedRunIds.delete(pendingIdle.runId);
     }
@@ -9237,21 +9455,29 @@ export class AgentThreadStreamRuntime {
     const checkLease = async () => {
       if (settled) return;
       if (isFallback) return;
-      // An admitted run holds no lease: its execution claim says whether it still runs.
-      const admitted = agent !== undefined && this.#mayBeAdmitted(agent);
-      const owner = admitted ? undefined : await provider.getLeaseOwner(key).catch(() => undefined);
+      const owner = await provider.getLeaseOwner(key).catch(() => undefined);
       if (settled) return;
       if (!owner || threadLeaseRunId(owner) !== runId || isRetakeLeaseOwner(owner)) {
-        const claim = admitted ? await this.#readRunClaimInTime({ agent, runId }) : undefined;
-        if (settled) return;
-        if (claim !== 'live' && claim !== 'unknown') {
-          clearRemoteActive();
-          finish();
-          return;
-        }
+        clearRemoteActive();
+        finish();
+        return;
       }
       timer = setTimeout(() => void checkLease(), AGENT_THREAD_LEASE_TTL_MS);
     };
+    // A run the waiting agent's engine admits holds no lease: its execution claim says whether it still runs, and a
+    // claim that can't be read says nothing.
+    const checkClaim = async (waiting: Agent<any, any, any, any>) => {
+      if (settled) return;
+      const claim = await this.#readRunClaimInTime({ agent: waiting, runId });
+      if (settled) return;
+      if (claim === 'released' || claim === 'unfenced') {
+        clearRemoteActive();
+        finish();
+        return;
+      }
+      timer = setTimeout(() => void check(), AGENT_THREAD_LEASE_TTL_MS);
+    };
+    const check = () => (agent ? admittedOrLeased(agent, () => checkClaim(agent), checkLease) : checkLease());
     const onEvent: EventCallback = async (event, ack) => {
       const data = event.data as AgentThreadStreamRuntimeEvent | undefined;
       const isTerminal =
@@ -9286,7 +9512,7 @@ export class AgentThreadStreamRuntime {
         outcome = 'suspended';
         finish();
       }
-      if (!isFallback) timer = setTimeout(() => void checkLease(), AGENT_THREAD_LEASE_TTL_MS);
+      if (!isFallback) timer = setTimeout(() => void check(), AGENT_THREAD_LEASE_TTL_MS);
       await wait;
     } catch {
       finish();
@@ -9522,7 +9748,7 @@ export class AgentThreadStreamRuntime {
       state.storedSignals.noteRemoteRun(runId, signalsStored);
     const markActiveIfLive = async (runId: string, streamId: string, local: boolean): Promise<boolean> => {
       if (!local && state.registeredStreamIds.get(streamId)) return false;
-      if (!local && !(await this.#hasLiveThreadLease(resolvedPubSub, key, runId, agent))) return false;
+      if (!local && !(await this.#hasLiveThreadRun(resolvedPubSub, key, runId, agent))) return false;
       state.activeThreadRunIds.set(key, runId);
       state.activeThreadStreamIds.set(key, streamId);
       if (!local) {
@@ -9642,7 +9868,13 @@ export class AgentThreadStreamRuntime {
           return;
         }
         // An admitted run holds no lease: its execution claim says whether it still runs.
-        if (this.#mayBeAdmitted(agent) && (await this.#readRunClaimInTime({ agent, runId })) === 'live') {
+        if (
+          await admittedOrLeased(
+            agent,
+            async () => (await this.#readRunClaimInTime({ agent, runId })) === 'live',
+            () => false,
+          )
+        ) {
           if (
             !done &&
             remoteRunLeaseWatchTokens.get(streamId) === watchToken &&
@@ -9929,7 +10161,7 @@ export class AgentThreadStreamRuntime {
           localRecord !== undefined
             ? this.#isThreadBlockingRun(state, localRecord) || sameSourceLive
             : !displacesActiveRun &&
-              (sameSourceLive || (await this.#hasLiveThreadLease(resolvedPubSub, key, data.runId, agent)));
+              (sameSourceLive || (await this.#hasLiveThreadRun(resolvedPubSub, key, data.runId, agent)));
         if (!local && data.agentId) remoteAgentIdsByRegisteredRunId.set(data.runId, data.agentId);
         // A later registration of the run (a recovery by another release) can say otherwise.
         if (!local && data.signalsStored === true) remoteStoredRegisteredRunIds.add(data.runId);
@@ -10021,7 +10253,7 @@ export class AgentThreadStreamRuntime {
           // Treat the first stream-part on this thread topic as proof of the remote run and
           // create the local proxy stream from that point forward.
           const record = createRemoteRun(data.runId, data.streamId, state.streamSeqByRunId.get(data.runId) ?? 1);
-          if (await this.#hasLiveThreadLease(resolvedPubSub, key, data.runId, agent)) {
+          if (await this.#hasLiveThreadRun(resolvedPubSub, key, data.runId, agent)) {
             enqueueRun(record);
           } else {
             deferredRunsByStreamId.set(data.streamId, record);
@@ -10477,14 +10709,17 @@ export class AgentThreadStreamRuntime {
         const leaseRunId =
           leaseOwner && !hasFallbackLeaseProvider && !localOwner ? threadLeaseRunId(leaseOwner) : leaseOwner;
         // An admitted run holds no lease: the thread's signal run answers, bounded like a lease read.
-        const ownerRunId =
-          leaseRunId || localOwner || !this.#mayBeAdmitted(agent)
-            ? leaseRunId
-            : await this.#withinGrace(
-                this.#threadSignalRun(agent, key, true),
-                AGENT_THREAD_LEASE_RENEW_INTERVAL_MS,
-                undefined,
+        const signalRun =
+          leaseRunId || localOwner
+            ? undefined
+            : admittedOrLeased(
+                agent,
+                store => this.#threadSignalRun(store, agent, key, true),
+                () => undefined,
               );
+        const ownerRunId = signalRun
+          ? await this.#withinGrace(Promise.resolve(signalRun), AGENT_THREAD_LEASE_RENEW_INTERVAL_MS, undefined)
+          : leaseRunId;
         const snapshotRunId = ownerRunId && !settledRunIds.has(ownerRunId) ? ownerRunId : null;
         historyChunk = {
           type: 'thread-history',
@@ -11417,8 +11652,9 @@ export class AgentThreadStreamRuntime {
               : undefined;
           const accepted = pendingAdmission.outcome.then(async admission => {
             if (admission.action === 'local') {
-              // The reserved run owns the lease and takes this signal from the pre-run queue.
-              if (inserted) await inserted;
+              // The reserved run owns the lease and takes this signal from the pre-run queue. Asked again once the run
+              // is decided: a run whose agent turned out not to store signals inserts nothing.
+              if (inserted && maySignalsBeStored(agent)) await inserted;
               return { action: 'deliver' as const, runId: admission.runId };
             }
             // This attempt never consumed the signal locally, so this caller drops
@@ -11433,11 +11669,15 @@ export class AgentThreadStreamRuntime {
               }
               // The reservation lost its lease; hand this signal to the same real
               // owner before acknowledging it. The signal run of an admitted agent gets a row, as the wake gave it.
-              if (this.#mayBeAdmitted(agent)) {
-                return (await this.#storeForSignalRun(state, pubsub, pendingKey, agent, admission.runId, signal, false))
-                  ? { action: 'deliver' as const, runId: admission.runId }
-                  : { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: admission.runId };
-              }
+              const stored = await admittedOrLeased(
+                agent,
+                async () =>
+                  (await this.#storeForSignalRun(state, pubsub, pendingKey, agent, admission.runId, signal, false))
+                    ? { action: 'deliver' as const, runId: admission.runId }
+                    : { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: admission.runId },
+                () => undefined,
+              );
+              if (stored) return stored;
               await this.#publishAndWait(pubsub, pendingKey, {
                 type: 'signal-enqueued',
                 runId: admission.runId,
@@ -11705,21 +11945,105 @@ export class AgentThreadStreamRuntime {
         }
       }
 
-      // A run this agent starts is admitted by its memory store instead, and takes no lease. Awaited only while the
-      // agent's admission is unresolved: a wake of a run that isn't admitted asks for the lease as soon as it did
-      // before admission, ahead of a run ending meanwhile. Storages that can't tell start nothing.
-      let admitting: boolean;
       try {
         await this.#ensureThreadControlSubscription(state, resolvedPubSub, reservedKey).ready;
-        const admits = this.#startsAdmittedRun(agent, reservedKey, target.ifIdle?.streamOptions);
-        admitting = typeof admits === 'boolean' ? admits : await admits;
       } catch (error) {
         this.releaseThreadRunReservation(reservedRunId, resolvedPubSub);
         throw error;
       }
-      // Lost the wake race to another run. Roll back our optimistic local reservation
-      // so we don't trip our own activeThreadRunIds check on a follow-up.
-      const releaseReservation = () => {
+
+      // Starts the woken turn; `failed` gives the thread up when it doesn't start.
+      const startWokenTurn = async (failed: () => void): Promise<SendAgentSignalAccepted<OUTPUT>> => {
+        try {
+          const output = toModelOutput<OUTPUT>(
+            await agent.stream(signal, {
+              // The woken run stays open until its background tasks finish, unless the app sets
+              // `backgroundTasks.wokenRunsEndAfterTurn`; its deferred tasks then report back through
+              // a `background-task` signal. The signal's own `untilIdle` wins either way.
+              // TODO(v2): make ending after the turn the default and remove `wokenRunsEndAfterTurn`.
+              untilIdle: !agent.getMastraInstance?.()?.backgroundTaskManager?.config.wokenRunsEndAfterTurn,
+              ...(target.ifIdle?.streamOptions as any),
+              runId: reservedRunId,
+              memory: withThreadMemory(target.ifIdle?.streamOptions?.memory, resourceId, threadId),
+            }),
+          );
+          return { action: 'wake' as const, runId: reservedRunId, output };
+        } catch (error) {
+          state.threadKeysByRunId.delete(reservedRunId);
+          this.#cleanupPreparedRun(state, reservedRunId);
+          if (state.activeThreadRunIds.get(reservedKey) === reservedRunId) {
+            state.activeThreadRunIds.delete(reservedKey);
+          }
+          failed();
+          this.#publish(pubsub, reservedKey, {
+            type: 'run-failed',
+            runId: reservedRunId,
+            error: getErrorFromUnknown(error).message,
+          });
+          this.#trimRunLater(pubsub, reservedKey, reservedRunId);
+          void this.#drainPendingIdleSignals(state, pubsub, reservedKey);
+          throw error;
+        }
+      };
+
+      // A wake its engine admits takes no lease. Its message goes to the thread's signal run, executing or parked,
+      // as a row stored for it; otherwise, or when that run closed before the row landed, the woken turn starts.
+      const admitted = admittedOrLeased(
+        agent,
+        store =>
+          this.#wakeAdmitted(
+            state,
+            pubsub,
+            store,
+            agent,
+            reservedKey,
+            reservedRunId,
+            target.ifIdle?.streamOptions,
+            signal,
+            waitForIdle,
+            messageScopes,
+          ),
+        () => undefined,
+      );
+      const wake = admitted instanceof Promise ? await admitted : admitted;
+      if (wake === 'start')
+        return startWokenTurn(() => this.#releaseUnusedThreadControlSubscription(state, reservedKey));
+      if (wake) return wake;
+
+      // Fail-open on pubsub errors: if the lease backend is unreachable we treat the
+      // call as "acquired" so the caller still gets a response. The tradeoff is that
+      // if multiple processes hit the same pubsub failure simultaneously they can each
+      // start a stream for the same thread (the bug this lease is supposed to prevent),
+      // but failing closed would silently drop user messages on any Redis blip which
+      // is the worse failure mode. Lease TTL + renewal still bound the duplicate
+      // window to a single run, and the next clean acquireLease re-serializes callers.
+      let lease = await this.#waitForRetakeOwner(
+        leaseProvider,
+        reservedKey,
+        await leaseProvider
+          .acquireLease(reservedKey, threadLeaseOwner(reservedRunId), AGENT_THREAD_LEASE_TTL_MS)
+          .catch(() => ({ acquired: true as boolean, owner: reservedRunId as string | undefined })),
+      );
+      // A run that ended here can hold the lease until its worker settles it. The message is for the next turn, so
+      // take the lease over from the ended run's exact owner and start that turn, rather than acknowledge delivery to
+      // a run that has ended (COR-1676). The worker's later owner-conditional release then frees nothing. A newer
+      // generation of the run holding the lease took the run over, and keeps it.
+      const endedOwner = state.storedSignals.endedRun(reservedKey)?.leaseOwner;
+      if (!lease.acquired && lease.owner && lease.owner === endedOwner) {
+        const taken = await leaseProvider
+          .transferLease(reservedKey, lease.owner, threadLeaseOwner(reservedRunId), AGENT_THREAD_LEASE_TTL_MS)
+          .catch(() => false);
+        // The worker may have released the lease since the first attempt; then the lease is free to take.
+        lease = taken
+          ? { acquired: true, owner: reservedRunId }
+          : await leaseProvider
+              .acquireLease(reservedKey, threadLeaseOwner(reservedRunId), AGENT_THREAD_LEASE_TTL_MS)
+              .catch(() => ({ acquired: true as boolean, owner: reservedRunId as string | undefined }));
+      }
+
+      if (!lease.acquired) {
+        // Lost the wake race to another process. Roll back our optimistic local reservation
+        // so we don't trip our own activeThreadRunIds check on a follow-up.
         if (state.activeThreadRunIds.get(reservedKey) === reservedRunId) {
           state.activeThreadRunIds.delete(reservedKey);
           // Only discard the queue while this reservation still owns the slot —
@@ -11730,129 +12054,46 @@ export class AgentThreadStreamRuntime {
         state.threadKeysByRunId.delete(reservedRunId);
         // Senders that joined this reservation answer from its outcome; no run registers to remove their waiters.
         state.storedSignals.settlePreRunWaiters(reservedRunId);
-      };
 
-      if (admitting) {
-        // The thread's running signal run takes the message as a row stored for it. Otherwise, or when that run
-        // closed before the row landed, the woken run starts; its admission decides, as for a direct start.
-        const holderRunId = await this.#threadSignalRun(agent, reservedKey, false);
-        if (holderRunId && messageScopes !== undefined) {
-          releaseReservation();
-          return { action: 'blocked' as const, reason: 'scope-mismatch' as const, runId: holderRunId };
+        // No holder to forward to, and no run started: the message was not taken.
+        if (!lease.owner)
+          return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: reservedRunId };
+        const winnerRunId = threadLeaseRunId(lease.owner);
+        if (isRetakeLeaseOwner(lease.owner)) {
+          return {
+            action: 'blocked' as const,
+            reason: 'thread-blocked' as const,
+            runId: winnerRunId!,
+          };
         }
+        if (winnerRunId && this.#isSweptLeaseOwner(state, winnerRunId)) {
+          // The lease still belongs to a suspended run the TTL sweep evicted. Nothing
+          // consumes a signal forwarded to it, so report the thread blocked rather
+          // than acknowledge a delivery that never happens.
+          return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: winnerRunId };
+        }
+
+        // The winner's scopes are unknown here, so a signal naming scopes waits for it.
+        if (winnerRunId && messageScopes !== undefined) {
+          return { action: 'blocked' as const, reason: 'scope-mismatch' as const, runId: winnerRunId };
+        }
+        // Forward the user signal to the winning runId so the message is not dropped.
+        // Await the publish so that callers using `accepted` resolution as their
+        // "safe to exit" boundary (e.g. a serverless Lambda holding the request open
+        // via waitUntil) don't tear down before the enqueue lands on the broker.
         if (
-          holderRunId &&
-          (await this.#storeForSignalRun(state, pubsub, reservedKey, agent, holderRunId, signal, waitForIdle))
+          winnerRunId &&
+          !(await this.#forwardToOwner(state, pubsub, reservedKey, agent, winnerRunId, signal, waitForIdle))
         ) {
-          releaseReservation();
-          return { action: 'deliver' as const, runId: holderRunId };
+          return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: winnerRunId };
         }
+        return { action: 'deliver' as const, runId: winnerRunId ?? reservedRunId };
       }
 
-      // Fail-open on pubsub errors: if the lease backend is unreachable we treat the
-      // call as "acquired" so the caller still gets a response. The tradeoff is that
-      // if multiple processes hit the same pubsub failure simultaneously they can each
-      // start a stream for the same thread (the bug this lease is supposed to prevent),
-      // but failing closed would silently drop user messages on any Redis blip which
-      // is the worse failure mode. Lease TTL + renewal still bound the duplicate
-      // window to a single run, and the next clean acquireLease re-serializes callers.
-      if (!admitting) {
-        let lease = await this.#waitForRetakeOwner(
-          leaseProvider,
-          reservedKey,
-          await leaseProvider
-            .acquireLease(reservedKey, threadLeaseOwner(reservedRunId), AGENT_THREAD_LEASE_TTL_MS)
-            .catch(() => ({ acquired: true as boolean, owner: reservedRunId as string | undefined })),
-        );
-        // A run that ended here can hold the lease until its worker settles it. The message is for the next turn, so
-        // take the lease over from the ended run's exact owner and start that turn, rather than acknowledge delivery
-        // to a run that has ended (COR-1676). The worker's later owner-conditional release then frees nothing. A newer
-        // generation of the run holding the lease took the run over, and keeps it.
-        const endedOwner = state.storedSignals.endedRun(reservedKey)?.leaseOwner;
-        if (!lease.acquired && lease.owner && lease.owner === endedOwner) {
-          const taken = await leaseProvider
-            .transferLease(reservedKey, lease.owner, threadLeaseOwner(reservedRunId), AGENT_THREAD_LEASE_TTL_MS)
-            .catch(() => false);
-          // The worker may have released the lease since the first attempt; then the lease is free to take.
-          lease = taken
-            ? { acquired: true, owner: reservedRunId }
-            : await leaseProvider
-                .acquireLease(reservedKey, threadLeaseOwner(reservedRunId), AGENT_THREAD_LEASE_TTL_MS)
-                .catch(() => ({ acquired: true as boolean, owner: reservedRunId as string | undefined }));
-        }
-
-        if (!lease.acquired) {
-          releaseReservation();
-
-          // No holder to forward to, and no run started: the message was not taken.
-          if (!lease.owner)
-            return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: reservedRunId };
-          const winnerRunId = threadLeaseRunId(lease.owner);
-          if (isRetakeLeaseOwner(lease.owner)) {
-            return {
-              action: 'blocked' as const,
-              reason: 'thread-blocked' as const,
-              runId: winnerRunId!,
-            };
-          }
-          if (winnerRunId && this.#isSweptLeaseOwner(state, winnerRunId)) {
-            // The lease still belongs to a suspended run the TTL sweep evicted. Nothing
-            // consumes a signal forwarded to it, so report the thread blocked rather
-            // than acknowledge a delivery that never happens.
-            return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: winnerRunId };
-          }
-
-          // The winner's scopes are unknown here, so a signal naming scopes waits for it.
-          if (winnerRunId && messageScopes !== undefined) {
-            return { action: 'blocked' as const, reason: 'scope-mismatch' as const, runId: winnerRunId };
-          }
-          // Forward the user signal to the winning runId so the message is not dropped.
-          // Await the publish so that callers using `accepted` resolution as their
-          // "safe to exit" boundary (e.g. a serverless Lambda holding the request open
-          // via waitUntil) don't tear down before the enqueue lands on the broker.
-          if (
-            winnerRunId &&
-            !(await this.#forwardToOwner(state, pubsub, reservedKey, agent, winnerRunId, signal, waitForIdle))
-          ) {
-            return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: winnerRunId };
-          }
-          return { action: 'deliver' as const, runId: winnerRunId ?? reservedRunId };
-        }
-
-        // We own the lease. Start the renewal timer so it survives runs
-        // that outlive the TTL, then kick off the stream.
-        this.#startLeaseRenewal(resolvedPubSub, reservedKey, reservedRunId, threadLeaseOwner(reservedRunId));
-      }
-      try {
-        const output = toModelOutput<OUTPUT>(
-          await agent.stream(signal, {
-            // The woken run stays open until its background tasks finish, unless the app sets
-            // `backgroundTasks.wokenRunsEndAfterTurn`; its deferred tasks then report back through
-            // a `background-task` signal. The signal's own `untilIdle` wins either way.
-            // TODO(v2): make ending after the turn the default and remove `wokenRunsEndAfterTurn`.
-            untilIdle: !agent.getMastraInstance?.()?.backgroundTaskManager?.config.wokenRunsEndAfterTurn,
-            ...(target.ifIdle?.streamOptions as any),
-            runId: reservedRunId,
-            memory: withThreadMemory(target.ifIdle?.streamOptions?.memory, resourceId, threadId),
-          }),
-        );
-        return { action: 'wake' as const, runId: reservedRunId, output };
-      } catch (error) {
-        state.threadKeysByRunId.delete(reservedRunId);
-        this.#cleanupPreparedRun(state, reservedRunId);
-        if (state.activeThreadRunIds.get(reservedKey) === reservedRunId) {
-          state.activeThreadRunIds.delete(reservedKey);
-        }
-        this.#releaseThreadLease(pubsub, reservedKey, reservedRunId, undefined, admitting);
-        this.#publish(pubsub, reservedKey, {
-          type: 'run-failed',
-          runId: reservedRunId,
-          error: getErrorFromUnknown(error).message,
-        });
-        this.#trimRunLater(pubsub, reservedKey, reservedRunId);
-        void this.#drainPendingIdleSignals(state, pubsub, reservedKey);
-        throw error;
-      }
+      // We own the lease. Start the renewal timer so it survives runs
+      // that outlive the TTL, then kick off the stream.
+      this.#startLeaseRenewal(resolvedPubSub, reservedKey, reservedRunId, threadLeaseOwner(reservedRunId));
+      return startWokenTurn(() => this.#releaseThreadLease(pubsub, reservedKey, reservedRunId));
     })();
     if (sharePendingAdmission) {
       this.#trackPendingThreadAdmission(

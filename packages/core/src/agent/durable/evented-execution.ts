@@ -429,10 +429,7 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
     // order the failure handler resolves it: a failure published for a delivery that ran out carries it only in
     // `stepResults.__state`. On storage v2 such a failure carries neither the run's input nor its state, so the
     // processor passes the event as its dispatch filled it in from the stored run, before the handler deleted it.
-    // The close takes no run fence: one that races a takeover of this run id comes from a run that lost its thread,
-    // which the thread lease and the step guards stop, and storage leaves a second live run on a thread unguarded.
-    // An admitted run holds no thread lease, so its close carries the captured claim's fence, which a successor's
-    // memory fence refuses.
+    // An admitted run's close carries the captured claim's fence, which a successor's memory fence refuses; any other close takes none.
     const data = event.data ?? {};
     const closing = closeStoredSignalRun({
       mastra,
