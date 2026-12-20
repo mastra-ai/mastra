@@ -2625,6 +2625,28 @@ export class Memory extends MastraMemory {
     if (this.vector) {
       this.trackVectorCleanup(this.deleteThreadVectors(threadId));
     }
+    await this.deleteThreadState(threadId);
+  }
+
+  /**
+   * Thread state is its own domain, so the memory store's deleteThread cannot reach it. Agents
+   * write it to the Mastra store, which can differ from this memory's store, so clear both.
+   */
+  private async deleteThreadState(threadId: string): Promise<void> {
+    const stores = new Set(
+      await Promise.all([
+        this.storage.getStore('threadState'),
+        this._mastraInstance?.getStorage()?.getStore('threadState'),
+      ]),
+    );
+    await Promise.all(
+      [...stores].map(store => {
+        if (!store) return;
+        // The peer range still admits @mastra/core versions without deleteAllStates.
+        if (typeof store.deleteAllStates === 'function') return store.deleteAllStates({ threadId });
+        return Promise.all(['task', 'goal'].map(type => store.deleteState({ threadId, type })));
+      }),
+    );
   }
 
   /**
