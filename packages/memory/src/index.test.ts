@@ -2661,9 +2661,15 @@ describe('Memory', () => {
   });
 
   describe('semantic recall topK counts distinct messages (#33621)', () => {
-    it('returns topK distinct messages when several chunks of one message rank first', async () => {
-      const resourceId = 'distinct-topk-resource';
-      const threadId = 'distinct-topk-thread';
+    const resourceId = 'distinct-topk-resource';
+    const threadId = 'distinct-topk-thread';
+    const chunk = (id: string, score: number, message: string, thread = threadId) => ({
+      id,
+      score,
+      metadata: { message_id: `distinct-${message}`, thread_id: thread },
+    });
+
+    async function recallIds(query: (args: { topK: number }) => Promise<unknown[]>, topK = 2) {
       const messages: MastraDBMessage[] = ['a', 'b', 'c'].map((name, i) => ({
         id: `distinct-${name}`,
         role: 'user',
@@ -2672,15 +2678,6 @@ describe('Memory', () => {
         resourceId,
         content: { format: 2, parts: [{ type: 'text', text: `message ${name}` }] },
       }));
-      // Chunk ranking: two chunks of A, then B, then C.
-      const ranked = [
-        { id: 'a-0', score: 0.95, metadata: { message_id: 'distinct-a', thread_id: threadId } },
-        { id: 'a-1', score: 0.9, metadata: { message_id: 'distinct-a', thread_id: threadId } },
-        { id: 'b-0', score: 0.8, metadata: { message_id: 'distinct-b', thread_id: threadId } },
-        { id: 'c-0', score: 0.7, metadata: { message_id: 'distinct-c', thread_id: threadId } },
-      ];
-      const query = vi.fn(async ({ topK }: { topK: number }) => ranked.slice(0, topK));
-
       const memory = new Memory({
         storage: new InMemoryStore(),
         vector: {
@@ -2700,16 +2697,34 @@ describe('Memory', () => {
         } as any,
         options: {
           lastMessages: false,
-          semanticRecall: { scope: 'thread', topK: 2, messageRange: 0 },
+          semanticRecall: { scope: 'thread', topK, messageRange: 0 },
           generateTitle: false,
         },
       });
       await memory.createThread({ threadId, resourceId });
       await memory.saveMessages({ messages });
-
       const result = await memory.recall({ threadId, resourceId, vectorSearchString: 'find it' });
+      return result.messages.map(m => m.id);
+    }
 
-      expect(result.messages.map(m => m.id)).toEqual(['distinct-a', 'distinct-b']);
+    it('returns topK distinct messages when several chunks of one message rank first', async () => {
+      const ranked = [chunk('a-0', 0.95, 'a'), chunk('a-1', 0.9, 'a'), chunk('b-0', 0.8, 'b'), chunk('c-0', 0.7, 'c')];
+      expect(await recallIds(async ({ topK }) => ranked.slice(0, topK))).toEqual(['distinct-a', 'distinct-b']);
+    });
+
+    it('keeps what it found when the store rejects a wider request', async () => {
+      // A store capped at 3 results, like Vectorize's 50 with metadata.
+      const ranked = [chunk('a-0', 0.95, 'a'), chunk('a-1', 0.9, 'a'), chunk('b-0', 0.8, 'b'), chunk('c-0', 0.7, 'c')];
+      const query = async ({ topK }: { topK: number }) => {
+        if (topK > 3) throw new Error('topK exceeds limit');
+        return ranked.slice(0, topK);
+      };
+      expect(await recallIds(query, 3)).toEqual(['distinct-a', 'distinct-b']);
+    });
+
+    it('does not let an out-of-scope hit from a filter-ignoring store take a slot', async () => {
+      const ranked = [chunk('a-0', 0.95, 'a'), chunk('x-0', 0.9, 'c', 'other-thread'), chunk('b-0', 0.8, 'b')];
+      expect(await recallIds(async ({ topK }) => ranked.slice(0, topK))).toEqual(['distinct-a', 'distinct-b']);
     });
   });
 

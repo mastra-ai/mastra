@@ -22,36 +22,43 @@ function branchPathFilter(segments: ThreadBranchSegment[], userFilter?: VectorFi
 
 /**
  * Semantic recall's topK counts messages, but stores rank chunks, so several chunks of one
- * message can fill the page. Widen the chunk query until topK distinct messages are found
- * or the store has no more, and keep each message's best chunk.
+ * message can fill the page. Widen the chunk query until topK eligible distinct messages are
+ * found, the store has no more, the query budget runs out, or the store rejects the wider
+ * request (some cap results, e.g. Vectorize at 50 with metadata); then keep each message's best
+ * chunk. Only the first, unwidened query may throw. Rows without a message ID are dropped.
  */
 export async function queryDistinctMessages(
   topK: number,
   query: (topK: number) => Promise<QueryResult[]>,
+  isEligible: (result: QueryResult) => boolean,
+  threshold?: number,
 ): Promise<QueryResult[]> {
   if (topK <= 0) return [];
-  const bestResultByMessageId = new Map<string, QueryResult>();
-  const withoutMessageId: QueryResult[] = [];
+  let best = new Map<string, QueryResult>();
   let requestedTopK = topK;
 
   for (let queryCount = 0; queryCount < BRANCH_SEMANTIC_RECALL_MAX_QUERIES; queryCount += 1) {
-    const results = await query(requestedTopK);
-    bestResultByMessageId.clear();
-    withoutMessageId.length = 0;
+    let results: QueryResult[];
+    try {
+      results = await query(requestedTopK);
+    } catch (error) {
+      if (queryCount === 0) throw error;
+      break;
+    }
+    best = new Map();
     for (const result of results) {
       const messageId = result.metadata?.message_id;
-      if (typeof messageId !== 'string') {
-        withoutMessageId.push(result);
-        continue;
-      }
-      const current = bestResultByMessageId.get(messageId);
-      if (!current || result.score > current.score) bestResultByMessageId.set(messageId, result);
+      if (typeof messageId !== 'string' || !isEligible(result)) continue;
+      const current = best.get(messageId);
+      if (!current || result.score > current.score) best.set(messageId, result);
     }
-    if (bestResultByMessageId.size + withoutMessageId.length >= topK || results.length < requestedTopK) break;
+    // Results are ranked, so once a page reaches below the threshold a wider one adds nothing eligible.
+    const reachedThreshold = threshold !== undefined && results.some(result => result.score < threshold);
+    if (best.size >= topK || results.length < requestedTopK || reachedThreshold) break;
     requestedTopK *= 2;
   }
 
-  return [...bestResultByMessageId.values(), ...withoutMessageId].sort((a, b) => b.score - a.score).slice(0, topK);
+  return [...best.values()].sort((a, b) => b.score - a.score).slice(0, topK);
 }
 
 export async function queryReachableVectorResults({

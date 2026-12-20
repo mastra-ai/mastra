@@ -62,7 +62,7 @@ import type {
 } from '@mastra/core/storage';
 import type { ToolAction } from '@mastra/core/tools';
 import { generateEmptyFromSchema } from '@mastra/core/utils';
-import type { VectorFilter } from '@mastra/core/vector';
+import type { QueryResult, VectorFilter } from '@mastra/core/vector';
 import { isStandardSchemaWithJSON, toStandardSchema } from '@mastra/schema-compat/schema';
 import { Mutex } from 'async-mutex';
 import type { JSONSchema7 } from 'json-schema';
@@ -1052,14 +1052,24 @@ export class Memory extends MastraMemory {
         const scopeFilter = resourceScope ? { resource_id: resourceId } : { thread_id: threadId };
         const userFilter = typeof config.semanticRecall === 'object' ? config.semanticRecall.filter : undefined;
         const combinedFilter = userFilter ? { $and: [scopeFilter, userFilter] } : scopeFilter;
+        const recallThreshold = typeof config.semanticRecall === 'object' ? config.semanticRecall.threshold : undefined;
+        // Checked before counting toward topK, so a store that ignores filters cannot let an
+        // out-of-scope or below-threshold hit take an eligible message's slot.
+        const isEligibleHit = (r: QueryResult) =>
+          (recallThreshold === undefined || r.score >= recallThreshold) &&
+          (resourceScope ? r.metadata?.resource_id === resourceId : r.metadata?.thread_id === threadId);
 
         if (this.isSelfEmbedding) {
           const { indexName } = await this.createEmbeddingIndex(undefined, config);
           // `queryText` is accepted only by self-embedding stores, which is the only kind
           // reached here, so it is not on the shared QueryVectorParams.
           vectorResults.push(
-            ...(await queryDistinctMessages(vectorConfig.topK, topK =>
-              this.vector!.query({ indexName, queryText: vectorSearchString, topK, filter: combinedFilter } as never),
+            ...(await queryDistinctMessages(
+              vectorConfig.topK,
+              topK =>
+                this.vector!.query({ indexName, queryText: vectorSearchString, topK, filter: combinedFilter } as never),
+              isEligibleHit,
+              recallThreshold,
             )),
           );
         } else {
@@ -1098,8 +1108,11 @@ export class Memory extends MastraMemory {
                 );
               } else {
                 vectorResults.push(
-                  ...(await queryDistinctMessages(vectorConfig.topK, topK =>
-                    this.vector!.query({ indexName, queryVector: embedding, topK, filter: combinedFilter }),
+                  ...(await queryDistinctMessages(
+                    vectorConfig.topK,
+                    topK => this.vector!.query({ indexName, queryVector: embedding, topK, filter: combinedFilter }),
+                    isEligibleHit,
+                    recallThreshold,
                   )),
                 );
               }
