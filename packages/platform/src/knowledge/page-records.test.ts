@@ -117,15 +117,21 @@ it('never retries a missing typed operation as an ordinary write', async () => {
   }
   expect(calls.map(c => c.operation)).toEqual(['createPageWithRecord', 'updatePageWithRecord', 'movePageWithRecord']);
 });
-it('keeps ordinary id and path summaries only when the detail operation is unknown', async () => {
-  const { store, calls } = await service({}, unknownOperation, {}, unknownOperation);
-  expect(await store.getPage({ id: 'p', read: 'all' })).toEqual(summary);
-  expect(await store.getPageByPath({ scopeId: 'org', path: ['ticket'], read: 'all' })).toEqual(summary);
-  expect(calls.map(c => c.operation)).toEqual(['getPage', 'getPageWithRecord', 'getPageByPath', 'getPageWithRecord']);
-});
+const writeRequired = { status: 403, body: { detail: 'Missing permission: knowledge:write' } };
+it.each([unknownOperation, writeRequired])(
+  'keeps ordinary id and path summaries when older services reject detail with $status',
+  async refusal => {
+    const { store, calls } = await service({}, refusal, {}, refusal);
+    expect(await store.getPage({ id: 'p', read: 'all' })).toEqual(summary);
+    expect(await store.getPageByPath({ scopeId: 'org', path: ['ticket'], read: 'all' })).toEqual(summary);
+    expect(calls.map(c => c.operation)).toEqual(['getPage', 'getPageWithRecord', 'getPageByPath', 'getPageWithRecord']);
+  },
+);
 it.each([
   [404, 'Page not found'],
   [403, 'Unavailable'],
+  [403, 'Missing permission: org:read'],
+  [401, 'Missing permission: knowledge:write'],
   [500, 'Knowledge operation not found'],
 ] as const)('propagates detail failure %i: %s', async (status, detail) => {
   const { store } = await service({}, { status, body: { detail } });
