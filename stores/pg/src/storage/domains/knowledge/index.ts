@@ -338,7 +338,14 @@ export class KnowledgePG extends KnowledgeStorage {
   }
   async #verify(migrate: boolean) {
     this.#pages.pageDepth = 10;
-    const active = await verifiedLinkIndexes(this.#client, this.#schemaName);
+    // A caller's transaction keeps its own lock settings; otherwise bound the read-only check like setup DDL.
+    const active =
+      this.#client instanceof TransactionDbClient
+        ? await verifiedLinkIndexes(this.#client, this.#schemaName)
+        : await runKnowledgeSetup(this.#client, this.#setupLockTimeoutMs, async tx => {
+            await tx.query('SET TRANSACTION READ ONLY');
+            return verifiedLinkIndexes(tx, this.#schemaName);
+          });
     if (active) {
       if (!coreFeatures.has('knowledge-page-limits'))
         throw new Error('Upgrade Core before using extended Knowledge limits');
