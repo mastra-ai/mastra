@@ -3,6 +3,13 @@
  * Handles primitives, arrays, objects, and Date, Map, Set and RegExp instances.
  */
 export function deepEqual(a: unknown, b: unknown): boolean {
+  return compare(a, b, new WeakMap());
+}
+
+// `inProgress` holds the Map pairs already being compared further up the stack, so a Map that
+// reaches itself treats the revisited pair as equal instead of recursing forever. Cyclic plain
+// objects and arrays still throw, which callers like the workflow engine rely on to mean "not comparable".
+function compare(a: unknown, b: unknown, inProgress: WeakMap<object, WeakSet<object>>): boolean {
   // Handle identical references and primitives
   if (a === b) return true;
 
@@ -28,7 +35,7 @@ export function deepEqual(a: unknown, b: unknown): boolean {
     // A plain loop, not `every`, so holes are compared too instead of skipped.
     for (let i = 0; i < a.length; i++) {
       if (i in a !== i in b) return false;
-      if (!deepEqual(a[i], b[i])) return false;
+      if (!compare(a[i], b[i], inProgress)) return false;
     }
     return true;
   }
@@ -44,19 +51,21 @@ export function deepEqual(a: unknown, b: unknown): boolean {
 
   if (a instanceof Map && b instanceof Map) {
     if (a.size !== b.size) return false;
+    let partners = inProgress.get(a);
+    if (partners?.has(b)) return true;
+    if (!partners) inProgress.set(a, (partners = new WeakSet()));
+    partners.add(b);
     for (const [key, value] of a) {
-      if (!b.has(key) || !deepEqual(value, b.get(key))) return false;
+      if (!b.has(key) || !compare(value, b.get(key), inProgress)) return false;
     }
     return true;
   }
 
   if (a instanceof Set && b instanceof Set) {
     if (a.size !== b.size) return false;
-    const unmatched = [...b];
+    // Set membership is by SameValueZero, so NaN matches NaN and objects match only by reference.
     for (const item of a) {
-      const index = unmatched.findIndex(other => deepEqual(item, other));
-      if (index === -1) return false;
-      unmatched.splice(index, 1);
+      if (!b.has(item)) return false;
     }
     return true;
   }
@@ -71,7 +80,9 @@ export function deepEqual(a: unknown, b: unknown): boolean {
     if (aKeys.length !== bKeys.length) return false;
 
     // Verify that bObj has the same keys as aObj before comparing values
-    return aKeys.every(key => Object.prototype.hasOwnProperty.call(bObj, key) && deepEqual(aObj[key], bObj[key]));
+    return aKeys.every(
+      key => Object.prototype.hasOwnProperty.call(bObj, key) && compare(aObj[key], bObj[key], inProgress),
+    );
   }
 
   return false;

@@ -131,8 +131,27 @@ describe('deepEqual Map, Set and RegExp (#33463)', () => {
     expect(deepEqual(new Set([1]), new Set([2]))).toBe(false);
     expect(deepEqual(new Set([1]), new Set([1, 2]))).toBe(false);
     expect(deepEqual(new Set([1, 2]), new Set([2, 1]))).toBe(true);
-    expect(deepEqual(new Set([{ a: 1 }, { a: 2 }]), new Set([{ a: 2 }, { a: 1 }]))).toBe(true);
-    expect(deepEqual(new Set([{ a: 1 }, { a: 1 }]), new Set([{ a: 1 }, { a: 2 }]))).toBe(false);
+  });
+
+  it('compares Set members by SameValueZero, like Set.has', () => {
+    expect(deepEqual(new Set([NaN]), new Set([NaN]))).toBe(true);
+    const shared = { a: 1 };
+    expect(deepEqual(new Set([shared]), new Set([shared]))).toBe(true);
+    expect(deepEqual(new Set([{ a: 1 }]), new Set([{ a: 1 }]))).toBe(false);
+  });
+
+  it('compares cyclic Maps without recursing forever', () => {
+    const a = new Map<string, unknown>();
+    a.set('self', a);
+    const b = new Map<string, unknown>();
+    b.set('self', b);
+    expect(deepEqual(a, b)).toBe(true);
+
+    const c = new Map<string, unknown>([['n', 1]]);
+    c.set('self', c);
+    const d = new Map<string, unknown>([['n', 2]]);
+    d.set('self', d);
+    expect(deepEqual(c, d)).toBe(false);
   });
 
   it('compares RegExps by source and flags', () => {
