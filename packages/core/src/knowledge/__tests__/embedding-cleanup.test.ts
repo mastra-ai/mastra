@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { InMemoryStore } from '../../storage';
+import { InMemoryStore, MastraCompositeStore } from '../../storage';
 import { Knowledge } from '../index';
 import { KnowledgeSemanticIndex } from '../semantic';
 import { conceptEmbedder, MemoryVector } from './semantic-fixtures';
@@ -277,6 +277,39 @@ describe('embedding retirement', () => {
     await knowledge.upsertPage({ ...page, body: 'changed' });
     await expect(knowledge.retireEmbeddings({ source, digest, isCurrent })).rejects.toThrow(/stale/i);
     expect(vector.sources()).toEqual(['page:' + saved.id, 'page:' + keep.id].sort());
+  });
+
+  it('clears stale indexed content on live exclusion, and stops a resumed job after a newer publication', async () => {
+    const { knowledge, vector, restart } = setup();
+    const { page: saved } = await knowledge.upsertPage(page);
+    const source = { kind: 'page' as const, id: saved.id };
+    const old = vector.ids();
+    // Change the live row through a non-indexing client, as a queued worker would see it.
+    const plain = new Knowledge({
+      storage: new MastraCompositeStore({ id: 'plain', domains: { knowledge: await knowledge.getStorage() } }),
+      scopes: { 'docs:$orgId': {} },
+    });
+    await plain.upsertPage({ ...page, body: 'not indexed' });
+    expect(vector.ids()).toEqual(old);
+    const { digest } = await knowledge.reconcileSearchSource({ source, isCurrent, inspectOnly: true });
+    const first = await knowledge.retireEmbeddings({ source, digest, isCurrent, limit: 1 });
+    expect(first.complete).toBe(false);
+    expect((await knowledge.reconcileSearchSource({ source, isCurrent, inspectOnly: true })).storedChunks).toBe(0);
+    await knowledge.upsertPage({ ...page, body: 'newest' });
+    await expect(restart().retireEmbeddings({ source, digest, isCurrent, cursor: first.nextCursor })).rejects.toThrow(
+      /cursor|stale/i,
+    );
+    expect(vector.ids()).toHaveLength(1);
+    expect(vector.ids()).not.toEqual(old);
+  });
+
+  it('refuses invalid limits and adapters without an exact vector probe before deleting', async () => {
+    const { knowledge, vector } = setup();
+    await knowledge.upsertPage(page);
+    await expect(knowledge.retireEmbeddings({ limit: 0, isCurrent })).rejects.toThrow(/limit/i);
+    Object.defineProperty(vector, 'hasKnowledgeVectors', { value: undefined });
+    await expect(knowledge.retireEmbeddings({ isCurrent })).rejects.toThrow(/verification/i);
+    expect(vector.ids()).toHaveLength(1);
   });
 
   it('keeps durable debt across false deletion acknowledgments and failed verification', async () => {
