@@ -125,6 +125,61 @@ it("lets a user's org-level grant follow them into any project binding, and no o
   expect(await check(token)).toMatchObject({ ok: false, rejection: 'no_credential' });
 });
 
+it("lets an agent's project-level grant back a server it binds in any environment of that project", async () => {
+  const { vault, check } = await setup();
+  const parent = await vault.grants.create({
+    orgId: scope.orgId,
+    projectId: scope.projectId,
+    agentId: 'deployer',
+    label: 'platform',
+    credential: { type: 'source', source: 'sa', secret: 'agent-key' },
+  });
+  const link = { label: 'platform', credential: { type: 'parent' as const, grantId: parent.id } };
+  const bindServer = (owner: { userId?: string; agentId?: string }, environmentId: string, serverId: string) =>
+    vault.bind({
+      ...scope,
+      environmentId,
+      ...owner,
+      proxyUrl: 'https://vault.example.com',
+      delivery: { type: 'remote' },
+      target: { type: 'server', serverId },
+      bindingId: serverId,
+    });
+
+  const server = await bindServer({ agentId: 'deployer' }, 'agent-env', 'agent-env');
+  await server.grants.add(link);
+  const token = server.config.env.MASTRA_VAULT_TOKEN;
+  expect(await check(token)).toMatchObject({ ok: true, headers: { authorization: 'minted-from:agent-key' } });
+
+  await expect((await bindServer({ agentId: 'other' }, 'agent-env', 's2')).grants.add(link)).rejects.toThrow(
+    'not usable',
+  );
+  await expect((await bindServer({ userId: 'alice' }, 'agent-env', 's3')).grants.add(link)).rejects.toThrow(
+    'not usable',
+  );
+  await expect(
+    (
+      await vault.bind({
+        orgId: scope.orgId,
+        projectId: 'another-project',
+        environmentId: 'e',
+        agentId: 'deployer',
+        proxyUrl: 'https://vault.example.com',
+        delivery: { type: 'remote' },
+        target: { type: 'server', serverId: 's4' },
+      })
+    ).grants.add(link),
+  ).rejects.toThrow('not usable');
+
+  await vault.grants.revoke({
+    orgId: scope.orgId,
+    projectId: scope.projectId,
+    agentId: 'deployer',
+    grantId: parent.id,
+  });
+  expect(await check(token)).toMatchObject({ ok: false, rejection: 'no_credential' });
+});
+
 it("lets a user's org-level grant cover an environment-only binding", async () => {
   const { vault } = await setup();
   const parent = await vault.grants.create({
