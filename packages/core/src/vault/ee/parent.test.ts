@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
+import { SecretBox } from './secret-box';
 import { Vault, HmacGrantSigner } from './index';
 import type { CredentialSourceRequest } from './index';
 
@@ -68,21 +69,10 @@ it('encrypts source grant secrets and hands them only to the source', async () =
   });
   expect(seen[0]!.secret).toBe('service-account-json');
 
-  // A ciphertext moved onto another grant does not decrypt: it is bound to the grant id.
-  const other = await vault.grants.create({
-    ...scope,
-    userId: 'bob',
-    label: 'x',
-    credential: { type: 'source', source: 'sa' },
-  });
-  const [bobRow] = await storage.listActiveGrants({ ...scope, ownerKind: 'user', ownerId: 'bob' });
-  tamper({ ...bobRow!, id: other.id, secretCiphertext: row!.secretCiphertext });
-  const bobToken = await vault.startSession({
-    ...scope,
-    principal: { userId: 'bob' },
-    target: { type: 'server', serverId: 'api' },
-  });
-  expect(await check(bobToken)).toMatchObject({ ok: false });
+  // Grant signatures stop a ciphertext being moved onto another row; the ciphertext is also bound to its grant id on its own.
+  const box = new SecretBox('e'.repeat(32));
+  await expect(box.open(row!.secretCiphertext!, grant.id)).resolves.toBe('service-account-json');
+  await expect(box.open(row!.secretCiphertext!, 'another-grant')).rejects.toThrow();
 });
 
 it('refuses source grant secrets without an encryption key', async () => {
@@ -194,4 +184,23 @@ it('fails closed when a parent row is tampered after the link is made', async ()
   const [row] = await storage.listActiveGrants({ ...scope, ownerKind: 'user', ownerId: 'alice' });
   tamper({ ...row!, hosts: ['*.evil.com', ...row!.hosts] });
   expect(await check(token)).toMatchObject({ ok: false, rejection: 'no_credential' });
+});
+
+it('rejects the removed authorization option and static grants without a secret', async () => {
+  const { storage, vault } = await setup();
+  const signer = new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]);
+  expect(() => new Vault({ storage, signer, authorization: { authorize: async () => true } } as never)).toThrow(
+    /no longer takes an authorization option/,
+  );
+  for (const secret of [undefined, ''])
+    await expect(
+      vault.grants.create({
+        ...scope,
+        userId: 'alice',
+        label: 'x',
+        hosts: ['api.example.com'],
+        credential: { type: 'static', secret } as never,
+      }),
+    ).rejects.toThrow(/require a non-empty secret/);
+  expect(await storage.listActiveGrants({ ...scope, ownerKind: 'user', ownerId: 'alice' })).toEqual([]);
 });

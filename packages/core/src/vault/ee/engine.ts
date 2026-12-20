@@ -174,6 +174,8 @@ export class Vault implements VaultBroker {
   readonly #pending = new Map<string, symbol>();
   constructor(opts: VaultOptions) {
     requireLicense();
+    if ('authorization' in opts)
+      throw new TypeError('Vault no longer takes an authorization option; create grants with vault.grants.create()');
     if (opts.maxBodyBytes !== undefined && (!Number.isSafeInteger(opts.maxBodyBytes) || opts.maxBodyBytes < 0))
       throw new Error('Invalid maxBodyBytes');
     this.#opts = { ...opts, allowedHosts: opts.allowedHosts?.slice(), sources: opts.sources?.slice() };
@@ -263,6 +265,8 @@ export class Vault implements VaultBroker {
         if (secret !== undefined && !this.#box) throw new Error('Vault grant secrets require an encryption key');
         if (secret !== undefined && typeof secret !== 'string')
           throw new TypeError('Vault grant secret must be a string');
+        if (credential.type === 'static' && (typeof credential.secret !== 'string' || !credential.secret))
+          throw new TypeError('Static Vault grants require a non-empty secret');
         if (credential.type === 'static')
           new Headers([[credential.header ?? 'authorization', (credential.prefix ?? '') + credential.secret]]);
         else if (credential.type === 'source' && credential.params !== undefined) {
