@@ -12,7 +12,7 @@ packages:
 
 When you run more than one Mastra process, a signal may arrive at a different process from the one running the agent. The processes need to pass input to each other and agree on which one may run a [thread](/docs/memory/message-history#threads-and-resources).
 
-Mastra carries signals between processes over a shared [PubSub](/docs/server/pubsub) backend and keeps the conversation history in shared storage. A [lease](/reference/pubsub/lease-provider), a time-limited ownership claim, tells the processes which one is responsible for a thread. [Some durable agents](#durable-agents-on-postgresql) record that in shared PostgreSQL or LibSQL storage instead.
+Mastra carries signals between processes over a shared [PubSub](/docs/server/pubsub) backend and keeps the conversation history in shared storage. A [lease](/reference/pubsub/lease-provider), a time-limited ownership claim, tells the processes which one is responsible for a thread. [Some durable agents](#durable-agents-on-postgresql) record that in their memory storage instead.
 
 ## Why you need a shared backend
 
@@ -56,7 +56,10 @@ If renewal fails and the local deadline passes, the owner stops the run. It can 
 A durable agent run takes no thread lease when all of these are true:
 
 - The agent is registered with Mastra, and its resolved execution engine is `'default'` or `'evented'`. The engine comes from the agent's own `durable.executionEngine` or from a Mastra `durable.executionEngine` default it inherits. Inngest agents aren't included.
-- The agent's `memory` is a `Memory` instance on `PostgresStore` from `@mastra/pg`, or on `LibSQLStore` from `@mastra/libsql` with a database file or a remote database, and Mastra's workflows storage supports [run fencing](/docs/harness/durable-agents#run-ownership). A LibSQL in-memory database, an embedded replica (`syncUrl`), and a local database passed in as `client` keep the thread lease.
+- Mastra's workflows storage supports [run fencing](/docs/harness/durable-agents#run-ownership), and the agent's `memory` is a `Memory` instance on one of these stores:
+  - `PostgresStore` from `@mastra/pg`.
+  - `LibSQLStore` from `@mastra/libsql` with a database file or a remote database. A LibSQL in-memory database, an embedded replica (`syncUrl`), and a local database passed in as `client` keep the thread lease.
+  - The same `InMemoryStore` as Mastra, when Mastra's pubsub, the agent's pubsub, and its `durable.pubsub` all stay in the process, as the default `EventEmitterPubSub` does. Mastra instances in one process that share the store then run one turn at a time on a thread.
 - The call has a `threadId` and a `resourceId`, and its memory isn't `readOnly`. A `readOnly` run runs beside the thread's run, as it does with the lease.
 
 Memory storage records which run holds the thread. A new run checks that record before it reads the thread's history, and a resumed run checks it before it continues an approval. While the holder executes on any process, the new run waits for it to end, then reads its messages. Pass an `abortSignal` to stop waiting. When the holder ended, or is the same agent's run parked on an approval, the new run starts and the approval stays answerable.
