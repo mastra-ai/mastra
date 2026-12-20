@@ -41,8 +41,8 @@ export interface ThreadAdmission {
   fence: RunFence;
   agentId: string;
   committedConsumedIds: CommittedConsumedIds;
-  /** Whether a run of `agentId` that stopped while `running` is continued without a caller. */
-  crashedRunsRecover: boolean;
+  /** The engine's verdict on a run of `agentId` that stopped while `running`. */
+  strandedHolder: 'recover' | 'retire' | 'refuse';
   /** The thread's existing wait for a run that holds it, until that run ends. */
   waitForHolder: (runId: string) => Promise<unknown>;
   abortSignal?: AbortSignal;
@@ -52,8 +52,8 @@ export interface ThreadAdmission {
   /** A follow-up's stored input, admitted only while the row is still pending or queued on the thread. */
   storedInput?: StoredFollowUpInput;
   /**
-   * Set where the agent's engine recovers crashed runs automatically (default engine, `recovery.durableAgents:
-   * 'auto'`): the existing nonforced recovery of a crashed run of the agent. Settles when that attempt is over.
+   * The existing nonforced recovery of a crashed run of the agent, for a `recover` verdict. Settles when that attempt
+   * is over. Unset for a recovery's own admission, which never starts another.
    */
   recoverHolder?: (runId: string) => Promise<unknown>;
 }
@@ -109,8 +109,10 @@ async function judgeHolder(holder: string, admission: ThreadAdmission, claimed: 
   }
   if (snapshot.status === 'running' && input?.agentId === agentId) {
     // Nothing recovers it: it never leaves the thread otherwise.
-    if (!admission.crashedRunsRecover) return { kind: 'retire', reason: 'stopped-unrecovered', snapshot, generation };
-    if (admission.recoverHolder && !claimed) return { kind: 'recover' };
+    if (admission.strandedHolder === 'retire') {
+      return { kind: 'retire', reason: 'stopped-unrecovered', snapshot, generation };
+    }
+    if (admission.strandedHolder === 'recover' && admission.recoverHolder && !claimed) return { kind: 'recover' };
   }
   return { kind: 'refuse', reason: `stopped-${snapshot.status}` };
 }

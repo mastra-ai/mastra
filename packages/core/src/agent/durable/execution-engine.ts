@@ -822,19 +822,13 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   };
 
   /**
-   * Whether a run of this agent that stopped while `running` is ever continued without a caller. On this engine only
-   * automatic recovery does that. The run's own rows don't record the setting, so every process must agree on it.
+   * What a run that finds its thread held by a run of this agent that stopped while `running` does about it. With
+   * automatic recovery it starts that run's recovery, as the next boot or re-check would; otherwise nothing ever
+   * continues the run, so it takes the thread over. The run's own rows don't record the setting, so every process
+   * must agree on it.
    */
-  crashedRunsRecover(): boolean {
-    return this.mastra?.recoveryConfig?.durableAgents === 'auto';
-  }
-
-  /**
-   * Whether a run that finds its thread held by a crashed `running` run of its agent starts that run's recovery (see
-   * `admitThreadRun`), as automatic recovery would at the next boot or re-check. Only where recovery is automatic.
-   */
-  recoversThreadHolderOnContact(): boolean {
-    return this.crashedRunsRecover();
+  strandedHolderVerdict(): 'recover' | 'retire' | 'refuse' {
+    return this.mastra?.recoveryConfig?.durableAgents === 'auto' ? 'recover' : 'retire';
   }
 
   async isRunCanceledInStorage(runId: string): Promise<boolean> {
@@ -1451,14 +1445,9 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
   // On version 1, an evented run publishes megabytes of workflow events (#30236).
   override readonly defaultStorageVersion: 1 | 2 = 2;
 
-  /** Evented workers continue a run that stopped while `running`, so such a run is never treated as abandoned. */
-  override crashedRunsRecover(): boolean {
-    return true;
-  }
-
-  /** Contact recovery covers default-engine runs only; an evented contender is refused as before. */
-  override recoversThreadHolderOnContact(): boolean {
-    return false;
+  /** Evented workers continue a run that stopped while `running`: it keeps the thread until they do. */
+  override strandedHolderVerdict(): 'recover' | 'retire' | 'refuse' {
+    return 'refuse';
   }
 
   /** Evented workers may run in another process, which a `stopWhen` function cannot reach. */

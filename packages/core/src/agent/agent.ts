@@ -15014,7 +15014,7 @@ export class Agent<
       },
       agentId: this.id,
       committedConsumedIds: this.executionEngine.committedConsumedSignalIds,
-      crashedRunsRecover: this.executionEngine.crashedRunsRecover(),
+      strandedHolder: this.executionEngine.strandedHolderVerdict(),
       waitForHolder: holder =>
         agentThreadStreamRuntime.waitForThreadRunToEnd(
           this as unknown as Agent<any, any, any, any>,
@@ -15024,9 +15024,7 @@ export class Agent<
         ),
       // The existing single-run recovery: nonforced, rebuilt from the crashed run's own stored input and context, and
       // deduplicated with any recovery of it already running here. A recovery's own admission never starts another.
-      ...(mode !== 'recovery' && this.executionEngine.recoversThreadHolderOnContact()
-        ? { recoverHolder: (runId: string) => this.#recoverThreadHolder(runId) }
-        : {}),
+      ...(mode !== 'recovery' ? { recoverHolder: (runId: string) => this.#recoverThreadHolder(runId) } : {}),
       logger: this.logger,
       mode,
     });
