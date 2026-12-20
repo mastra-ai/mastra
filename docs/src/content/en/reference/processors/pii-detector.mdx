@@ -53,7 +53,8 @@ const processor = new PIIDetector({
             {
               name: 'detectionTypes',
               type: 'string[]',
-              description: 'PII types to detect. If not specified, uses default types',
+              description:
+                'PII types to detect. If not specified, uses default types. Built-in types with a regex pattern are checked locally while streaming. `name`, `address`, `date-of-birth`, and custom types are checked by the model, so streamed text is held until that check runs',
               isOptional: true,
               default:
                 "['email', 'phone', 'credit-card', 'ssn', 'api-key', 'ip-address', 'name', 'address', 'date-of-birth', 'url', 'uuid', 'crypto-wallet', 'iban']",
