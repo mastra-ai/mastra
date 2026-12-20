@@ -429,7 +429,11 @@ export const stripForeignProviderExecutedTools: CompatRule = {
           part =>
             (part.type !== 'tool-call' && part.type !== 'tool-result') || !foreignToolCallIds.has(part.toolCallId),
         );
-        if (content.length > 0) rewritten.push({ ...message, content });
+        // A step that only reasoned and ran the foreign tool would be left as a reasoning-only
+        // turn, which providers like Google send as a content with no parts and reject.
+        const strippedToReasoning =
+          content.length < message.content.length && content.every(part => part.type === 'reasoning');
+        if (content.length > 0 && !strippedToReasoning) rewritten.push({ ...message, content });
         continue;
       }
 
