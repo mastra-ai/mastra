@@ -238,11 +238,18 @@ describe('Knowledge setup lock waits', () => {
         disableInit: true,
         knowledgeSetupLockTimeoutMs: 50,
       }).initKnowledge(),
+    current: () =>
+      new PostgresStore({
+        ...config,
+        id: 'current-wait',
+        disableInit: true,
+        knowledgeSetupLockTimeoutMs: 50,
+      }).getStore('knowledge'),
   };
-  it.each(['domain', 'store', 'verify'] as const)(
-    'bounds older Core %s layout checks queued behind another opener',
+  it.each(['domain', 'store', 'verify', 'current'] as const)(
+    'bounds %s layout checks queued behind another opener',
     async open => {
-      oldCore();
+      if (open !== 'current') oldCore();
       await new KnowledgePG(config).init();
       const reader = await pool.connect();
       const waiter = await pool.connect();
