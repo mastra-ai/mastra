@@ -13,6 +13,7 @@ import type {
 } from '@mastra/core/storage';
 
 import type { DbClient, TxClient } from '../../client';
+import { runKnowledgeSetup } from './setup';
 
 type Queryable = Pick<TxClient, 'none' | 'one' | 'oneOrNone' | 'any' | 'query'>;
 
@@ -218,20 +219,22 @@ const toBinding = (row: Row): KnowledgeImporterBindingRecord => ({
 export class PgKnowledgeImporters implements KnowledgeImportersStorage {
   readonly #client: DbClient;
   readonly #schemaName?: string;
+  readonly #setupLockTimeoutMs?: number;
   readonly #t: ReturnType<typeof tables>;
 
-  constructor(config: { client: DbClient; schemaName?: string }) {
+  constructor(config: { client: DbClient; schemaName?: string; setupLockTimeoutMs?: number }) {
+    this.#setupLockTimeoutMs = config.setupLockTimeoutMs;
     this.#client = config.client;
     this.#schemaName = config.schemaName;
     this.#t = tables(config.schemaName);
   }
 
   async init(): Promise<void> {
-    await this.#client.tx(async tx => {
+    await runKnowledgeSetup(this.#client, this.#setupLockTimeoutMs, async (tx, ddl) => {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `mastra-knowledge-importers-schema:${this.#schemaName ?? ''}`,
       ]);
-      for (const statement of pgKnowledgeImportersDDL(this.#schemaName)) await tx.query(statement);
+      for (const statement of pgKnowledgeImportersDDL(this.#schemaName)) await ddl(statement);
     });
   }
 

@@ -1,6 +1,7 @@
 import { KNOWLEDGE_PAGES_TABLE_NAMES, inspectKnowledgePagesSchema } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import type { DbClient } from '../../client';
+import { runKnowledgeSetup, schemaLockKey } from './setup';
 
 const page = 'mastra_knowledge_page_links';
 const item = 'mastra_knowledge_sequence_item_links';
@@ -142,7 +143,7 @@ export async function migrateLinkIndexes(
     // before touching the state or link tables so concurrent openers cannot lock them in reverse order.
     if (!background || !concurrent) {
       for (const prefix of ['mastra-knowledge-schema', 'mastra-knowledge-sequences-schema'])
-        await client.query(`SELECT pg_${lock}(hashtext($1))`, [`${prefix}:${schema ?? ''}`]);
+        await client.query(`SELECT pg_${lock}(${schemaLockKey})`, [prefix, schema ?? null]);
     }
     if (await verifiedLinkIndexes(client, schema)) return;
     // Dropping the old primary keys must not break replication or dependent foreign keys.
@@ -265,8 +266,22 @@ export async function checkLegacyLayout(db: Queryable, schema?: string, inspectO
       throw new KnowledgeCompatibilityError();
   } catch (error) {
     if (error instanceof KnowledgeCompatibilityError) throw error;
+    // Setup retries lock timeouts and deadlocks; they say nothing about the layout.
+    if (error && typeof error === 'object' && 'code' in error && (error.code === '55P03' || error.code === '40P01'))
+      throw error;
     throw new KnowledgeCompatibilityError('KNOWLEDGE_COMPATIBILITY_UNAVAILABLE');
   }
+}
+
+/** Startup admission for older Core, bounded like setup DDL so queued DDL cannot stall opening. */
+export async function admitLegacyLayout(
+  db: DbClient,
+  schema: string | undefined,
+  timeoutMs?: number,
+  inspectOnly = false,
+) {
+  if (coreFeatures.has('knowledge-page-limits')) return;
+  await runKnowledgeSetup(db, timeoutMs, tx => checkLegacyLayout(tx, schema, inspectOnly));
 }
 
 /** Only the legacy Knowledge domain pays for catalog checks; other PG domains share the original client. */
