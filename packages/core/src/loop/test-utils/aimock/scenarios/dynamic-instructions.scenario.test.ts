@@ -96,9 +96,11 @@ describeForAllEngines(
         const callOptions = instructions === undefined ? {} : { instructions };
 
         for (const call of ['generate', 'stream'] as const) {
+          const before = llm.getRequests().length;
           if (call === 'generate') await agent.generate('Hello.', callOptions);
           else await (await agent.stream('Hello.', callOptions)).text;
 
+          expect(llm.getRequests().length, call).toBe(before + 1);
           const systemPrompt = systemPromptOf(llm.getRequests().at(-1)!);
           expect(systemPrompt.includes('DEFAULT INSTRUCTIONS'), call).toBe(expected === 'DEFAULT INSTRUCTIONS');
           expect(systemPrompt.includes('CALL INSTRUCTIONS'), call).toBe(expected === 'CALL INSTRUCTIONS');
