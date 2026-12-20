@@ -127,48 +127,59 @@ describeForAllEngines('AIMock loop scenario: model fallback list', engine => {
 
   // #33459: a non-retryable error skips the entry's retries; a retryable one uses them.
   describe.each(['stream', 'generate'] as const)('through %s', method => {
-    async function callAgent(fixtures: (llm: LLMock) => void) {
+    async function callAgent(fixtures: (llm: LLMock) => void, expectStreamError: boolean) {
       const llm = getMock();
       const model = modelList(llm, [
         { id: 'primary-model', maxRetries: 1 },
         { id: 'fallback-model', maxRetries: 1 },
       ]);
       if (method === 'stream') {
-        const { requests } = await runLoopScenario({
+        const { output, requests, streamError } = await runLoopScenario({
           engine,
           errorProcessors: [],
           llm,
           prompt: 'hi',
           model,
           fixtures,
-          expectStreamError: true,
-        }).catch(() => ({ requests: llm.getRequests() }));
-        return calledModels(requests);
+          expectStreamError,
+        });
+        const text = expectStreamError ? undefined : await output.text;
+        return { called: calledModels(requests), text, error: streamError ?? output.error };
       }
       fixtures(llm);
       const shared = await createSharedAgent(llm, { engine, errorProcessors: [], model });
+      let text: string | undefined;
+      let error: unknown;
       try {
-        await shared.agent.generate('hi', { errorProcessors: [] }).catch(() => undefined);
+        const result = await shared.agent.generate('hi', { errorProcessors: [] });
+        text = result.text;
+        error = result.error;
+      } catch (e) {
+        error = e;
       } finally {
         if (engine !== 'inngest') await shared.mastra.shutdown({ drainTimeout: 1000 });
       }
-      return calledModels(llm.getRequests());
+      return { called: calledModels(llm.getRequests()), text, error };
     }
 
     it('moves straight to the next model on a non-retryable error', async () => {
-      const called = await callAgent(llm => {
+      const { called, text, error } = await callAgent(llm => {
         llm.on({ endpoint: 'chat', model: 'primary-model' }, UNAUTHORIZED);
         llm.on({ endpoint: 'chat', model: 'fallback-model' }, UNAUTHORIZED);
-      });
+      }, true);
       expect(called).toEqual(['primary-model', 'fallback-model']);
+      expect(text).toBeUndefined();
+      expect(String((error as any)?.message ?? JSON.stringify(error))).toContain('bad key');
     });
 
     it('uses the entry retries on a retryable error before falling back', async () => {
-      const called = await callAgent(llm => {
+      const { called, text, error } = await callAgent(llm => {
         llm.on({ endpoint: 'chat', model: 'primary-model' }, RATE_LIMITED);
         llm.on({ endpoint: 'chat', model: 'fallback-model' }, { content: 'Fallback used' });
-      });
+      }, false);
       expect(called).toEqual(['primary-model', 'primary-model', 'fallback-model']);
+      expect(error).toBeUndefined();
+      expect(text).toBe('Fallback used');
     });
   });
 

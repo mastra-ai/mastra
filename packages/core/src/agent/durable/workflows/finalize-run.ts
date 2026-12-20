@@ -151,8 +151,14 @@ function isMessageHistoryFailure(error: unknown): boolean {
  * unchecked answer is never saved. Drops the reply entirely if nothing else is left in it.
  */
 function dropUncheckedFinalText(messageList: MessageList): void {
-  const reply = messageList.get.response.db().findLast(message => message.role === 'assistant');
+  const reply = messageList.get.response
+    .db()
+    .findLast(message => message.role === 'assistant' && !message.content?.metadata?.completionResult);
   if (!reply) return;
+  if (reply.content.metadata && 'structuredOutput' in reply.content.metadata) {
+    const { structuredOutput: _rejected, ...metadata } = reply.content.metadata;
+    reply.content.metadata = metadata;
+  }
   const parts = reply.content.parts;
   const lastStepStart = parts.findLastIndex(part => part.type === 'step-start');
   reply.content.parts = parts.filter(
