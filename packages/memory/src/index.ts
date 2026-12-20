@@ -3022,17 +3022,18 @@ ${workingMemory}`;
     }
   >({ max: DEFAULT_EMBEDDING_CACHE_MAX_SIZE });
   private firstEmbed: Promise<any> | undefined;
-  protected async embedMessageContent(content: string) {
+  protected async embedMessageContent(content: string, { observationChunks = false } = {}) {
     // Key by the content hash (not the content itself) to keep keys small. Use the
     // 64-bit hash: h32 is only 32 bits, so distinct contents collide after ~tens of
     // thousands of entries, which would return another message's cached embeddings.
-    const key = (await this.hasher).h64(content);
+    // Observation rows keep their original fixed-size chunks so replays overwrite the same rows.
+    const key = (await this.hasher).h64(observationChunks ? `\u0000observation:${content}` : content);
     const cached = this.embeddingCache.get(key);
     if (cached) {
       this.logger.debug('Embedding cache hit', { contentHash: key.toString(), chunks: cached.chunks.length });
       return cached;
     }
-    const chunks = this.chunkForEmbedder(content);
+    const chunks = observationChunks ? this.chunkText(content) : this.chunkForEmbedder(content);
     const { embeddings, usage } = await this.embedValues(chunks);
 
     const result = {
@@ -4360,12 +4361,12 @@ Notes:
     let embeddings: number[][] = [];
     let dimension: number | undefined;
     if (this.isSelfEmbedding) {
-      chunks = this.chunkForEmbedder(text);
+      chunks = this.chunkText(text);
       if (chunks.length === 0) {
         return;
       }
     } else {
-      const embedResult = await this.embedMessageContent(text);
+      const embedResult = await this.embedMessageContent(text, { observationChunks: true });
       ({ chunks, embeddings, dimension } = embedResult);
       if (embeddings.length === 0 || dimension === undefined) {
         return;
