@@ -313,9 +313,14 @@ class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
   declare replaceItemLinks: KnowledgeSequencesStorage['replaceItemLinks'];
 }
 
+// Clients keep working while services are upgraded, without asking an older service on every search.
+const LEGACY_SEARCH_RETRY_MS = 5 * 60_000;
+
 class RemoteKnowledgeStorage extends KnowledgeStorage {
   #pageRecordsV1 = false;
-  readonly #unsupported = new Set<BatchOperation | ItemLinkOperation | 'getSchemas' | 'searchPagesHybrid'>();
+  readonly #unsupported = new Set<BatchOperation | ItemLinkOperation | 'getSchemas'>();
+  // When an older service last refused hosted search; it is tried again once the window passes.
+  #legacySearchAt?: number;
   readonly #sequences = new RemoteKnowledgeSequences(this);
   // Sequence operations an older service answered as unknown. Each is turned off on its own, so one
   // missing operation leaves the others usable; a service without getSequence has no sequences at all.
@@ -368,7 +373,10 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   }
 
   async request(operation: string, input?: unknown): Promise<unknown> {
-    if (operation === 'searchPages' && !this.#unsupported.has('searchPagesHybrid')) {
+    if (
+      operation === 'searchPages' &&
+      (this.#legacySearchAt === undefined || Date.now() - this.#legacySearchAt >= LEGACY_SEARCH_RETRY_MS)
+    ) {
       try {
         return await this.request('searchPagesHybrid', input);
       } catch (error) {
@@ -379,7 +387,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
           error.status === 403 &&
           error.message === 'Missing permission: knowledge:write';
         if (!legacyWriteCheck && !isUnknownOperation(error)) throw error;
-        this.#unsupported.add('searchPagesHybrid');
+        this.#legacySearchAt = Date.now();
       }
     }
     const token = typeof this.token === 'function' ? await this.token() : this.token;
