@@ -24,6 +24,16 @@ describe('jsonSchemaToTsString', () => {
     expect(jsonSchemaToTsString({ type: ['array', 'null'], items: { type: 'string' } })).toBe('string[] | null');
   });
 
+  it('keeps primitive members of a type array next to properties or items', () => {
+    expect(
+      jsonSchemaToTsString({ type: ['object', 'string'], properties: { id: { type: 'string' } }, required: ['id'] }),
+    ).toBe('{ id: string } | string');
+    expect(jsonSchemaToTsString({ type: ['array', 'number'], items: { type: 'string' } })).toBe('string[] | number');
+    expect(jsonSchemaToTsString({ type: ['string', 'null'], properties: { id: { type: 'string' } } })).toBe(
+      'string | null',
+    );
+  });
+
   it('maps primitives', () => {
     expect(jsonSchemaToTsString({ type: 'string' })).toBe('string');
     expect(jsonSchemaToTsString({ type: 'number' })).toBe('number');

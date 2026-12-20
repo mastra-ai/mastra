@@ -45,7 +45,11 @@ export function jsonSchemaToTsString(schema: JSONSchema7Definition | undefined):
   // e.g. ['string', 'null'] -> string | null
   if (Array.isArray(schema.type)) {
     if (!schema.type.length) return 'unknown';
-    const members = schema.type.map(type => (type === 'null' ? 'null' : jsonSchemaToTsString({ ...schema, type })));
+    const members = schema.type.map(type => {
+      if (type === 'object') return objectType(schema);
+      if (type === 'array') return arrayType(schema);
+      return jsonSchemaToTsString({ type });
+    });
     return [...new Set(members)].join(' | ');
   }
 
