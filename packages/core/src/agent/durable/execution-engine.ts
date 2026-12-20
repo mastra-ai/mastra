@@ -1138,8 +1138,9 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   }
 
   /**
-   * Makes the caller the thread's signal run. A live holder is waited for once with the thread's existing wait, then
-   * the caller tries once more. A holder that nothing existing ever moves off the thread (parked or ended on this
+   * Makes the caller the thread's signal run. Each live holder is waited for once with the thread's existing wait,
+   * then the caller tries again, so a caller that loses the thread to another waiter waits for that one next. A holder
+   * still there after its wait refuses the caller. A holder that nothing existing ever moves off the thread (parked or ended on this
    * agent, or stopped where nothing recovers it) is retired by a nonforced takeover of its run claim, as `tryRecover`
    * claims a run, a raised memory fence, a revalidation and an admission that names it as the exact predecessor with
    * its committed consumed signal ids. A crashed holder this engine recovers is recovered, then waited for.
@@ -1155,12 +1156,13 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
     // `threadAdmissionStore` named a store only where Mastra's workflows store claims runs with generations.
     if (!workflowsStore) throw new AgentThreadLeaseConflictError(fence.runId, 'an unknown run');
-    // Each step is taken at most once per caller: a live holder's wait, a crashed holder's recovery, a retry after a
-    // declined retirement or a changed answer.
-    const taken = new Set<HolderVerdict['kind'] | 'changed'>();
+    // Each step is taken at most once per holder: a live holder's wait, a crashed holder's recovery, a retry after a
+    // declined retirement. A holder still there after its step made no progress. A changed answer is retried once.
+    const taken = new Set<string>();
     const once = (step: HolderVerdict['kind'] | 'changed', holder: string) => {
-      if (taken.has(step)) throw admissionRefusal(admission, holder, `still-held-${step}`);
-      taken.add(step);
+      const key = `${step}:${holder}`;
+      if (taken.has(key)) throw admissionRefusal(admission, holder, `still-held-${step}`);
+      taken.add(key);
     };
     for (;;) {
       let result = await store.tryAdmitSignalRun({ threadId, resourceId, fence, ...admitArgs(admission) });
