@@ -20,6 +20,8 @@ describe('A2A invalid requests return JSON-RPC errors (#33694)', () => {
     ['numeric method', { jsonrpc: '2.0', id: 3, method: 5, params: {} }, -32600, 3],
     ['missing id', { jsonrpc: '2.0', method: 'message/send', params: {} }, -32600, null],
     ['non-object body', [], -32600, null],
+    // Adapters read an empty or whitespace-only JSON body as no body; it still isn't valid JSON.
+    ['empty body', undefined, -32700, null],
   ])('%s', (_name, body, code, id) => {
     expect(respond(body)).toMatchObject({ status: 200, body: { jsonrpc: '2.0', id, error: { code } } });
   });

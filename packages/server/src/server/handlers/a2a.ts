@@ -2699,6 +2699,10 @@ function isV1Method(method: string): method is keyof typeof a2aV1MethodMap {
 // Invalid JSON-RPC requests get a JSON-RPC error response, not the generic 400 body. The hook
 // can't see the request id, so `id` is null as JSON-RPC 2.0 requires when it can't be determined.
 const a2aValidationError: ValidationErrorHook = (error, _context, input) => {
+  // Adapters read an empty or whitespace-only JSON body as no body, but it is still not valid JSON.
+  if (input === undefined) {
+    return { status: 200, body: { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } } };
+  }
   const body = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
   const id = typeof body.id === 'string' || typeof body.id === 'number' ? body.id : null;
   const envelopeValid = body.jsonrpc === '2.0' && typeof body.method === 'string' && id !== null;
