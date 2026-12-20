@@ -73,6 +73,8 @@ type Turn = {
   arthur: boolean;
   /** The prompt carries the `first` turn's stored reply. */
   noted: boolean;
+  /** The assistant replies the prompt carries, in order. */
+  replies: string[];
 };
 function turnOf(prompt: Prompt): Turn {
   const all = JSON.stringify(prompt);
@@ -90,6 +92,7 @@ function turnOf(prompt: Prompt): Turn {
     transient: said('TRANSIENT_S'),
     arthur: said('my name is Arthur'),
     noted: prompt.some(m => m.role === 'assistant' && textOf(m.content).includes('noted')),
+    replies: prompt.filter(m => m.role === 'assistant').map(m => textOf(m.content)),
   };
   switch (own?.split(':')[0]) {
     case 'name':
@@ -334,7 +337,7 @@ if (env.NOT_ADMITTED) {
       return new Promise<never>(() => {});
     }
     const result = await admit(...args);
-    if (!result?.acquired) emit('admission-refused', { holder: result?.holder ?? null });
+    if (!result?.acquired) emit('admission-refused', { holder: result?.holder ?? null, runId: args[0]?.fence?.runId });
     return result;
   };
 }

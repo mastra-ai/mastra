@@ -265,6 +265,54 @@ describe('a thread runs one turn at a time across servers', () => {
       expect(d.events('model-open', 'second').map(call => call.at > firstClose)).toEqual([true]);
     }, 180_000);
 
+    // Two turns on other servers wait for the first; when it ends one of them takes the thread, and the other waits
+    // for that one in turn instead of failing.
+    it('three turns started on three servers run one after another, each reading the one before it', async () => {
+      const d = await start(engine);
+      const [a, b, c] = await Promise.all([d.server('a'), d.server('b'), d.server('c')]);
+      d.hold('first');
+      d.hold('second');
+      d.hold('Q');
+      a.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      await d.opened('first');
+      b.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      c.send({ cmd: 'stream', text: 'queued: and now?' });
+      const refusedRuns = () => new Set(d.events('admission-refused').map(event => event.runId)).size;
+      await until(() => refusedRuns() >= 2, 'both later turns to wait for the first');
+
+      const refusedBeforeEnd = d.events('admission-refused').length;
+      d.release('first');
+      // The turn that lost to the other one is refused again, this time by the winner, which is still running.
+      await until(() => d.events('model-open', 'second')[0] ?? d.events('model-open', 'Q')[0], 'a later turn to run');
+      await until(() => d.events('admission-refused').length > refusedBeforeEnd, 'the other turn to find the winner');
+      d.release('second');
+      d.release('Q');
+      // A turn refused at once reports its end before this reads it.
+      const doneOf = (server: Server) => until(() => server.all('done')[0], `${server.label} "done"`, 120_000);
+      const [first, second, third] = await Promise.all([doneOf(a), doneOf(b), doneOf(c)]);
+
+      expect([first.error, second.error, third.error]).toEqual([undefined, undefined, undefined]);
+      expect(first).toMatchObject({ reply: 'noted' });
+      expect(second).toMatchObject({ reply: 'name-known:true' });
+      expect(third).toMatchObject({ reply: 'queued answered' });
+      // One model call per turn, never two at once, each shown every reply saved before it.
+      const calls = d.events('model-open');
+      expect(calls.map(call => call.who).sort()).toEqual(['Q', 'first', 'second']);
+      const closes = d.events('model-close');
+      for (let i = 1; i < calls.length; i++) {
+        expect(calls[i]!.at).toBeGreaterThan(closes.find(close => close.who === calls[i - 1]!.who)!.at);
+      }
+      const replyOf = { first: 'noted', second: 'name-known:true', Q: 'queued answered' } as Record<string, string>;
+      expect(calls[1]!.replies).toEqual([replyOf[calls[0]!.who]]);
+      expect(calls[2]!.replies).toEqual([replyOf[calls[0]!.who], replyOf[calls[1]!.who]]);
+      // Each message was stored once.
+      const users = (await d.storedTexts()).filter(text => text.startsWith('user:'));
+      for (const text of ['name: my name is Arthur', 'ask: what is my name?', 'queued: and now?']) {
+        expect(users.filter(stored => stored.includes(text))).toHaveLength(1);
+      }
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 240_000);
+
     // A message sent to the thread from a server that never saw the parked run starts a turn of its own, as a direct
     // turn does; the approval stays answerable behind it.
     it.each([
