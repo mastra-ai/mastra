@@ -2951,19 +2951,21 @@ export class WorkflowsPG extends WorkflowsStorage {
   async loadWorkflowRunStatus({
     workflowName,
     runId,
+    storageVersion,
   }: {
     workflowName: string;
     runId: string;
+    /** @experimental Limits the lookup to one store, as on `loadWorkflowSnapshot`. */
+    storageVersion?: 1 | 2;
   }): Promise<WorkflowRunStatus | null> {
     try {
       const statusExpr = await this.#statusExpression('snapshot');
-      // A storage v2 run's header first, then a v1 snapshot, as `loadWorkflowSnapshot` looks.
+      const v2 = `(SELECT status FROM ${this.#runsTable()} WHERE workflow_name = $1 AND run_id = $2)`;
+      const v1 = `(SELECT ${statusExpr} FROM ${getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(this.#schema) })}
+            WHERE "workflow_name" = $1 AND "run_id" = $2 ORDER BY "createdAt" DESC LIMIT 1)`;
+      // Without a version, a storage v2 run's header first, then a v1 snapshot, as `loadWorkflowSnapshot` looks.
       const row = await this.#db.client.oneOrNone<{ status: unknown }>(
-        `SELECT COALESCE(
-           (SELECT status FROM ${this.#runsTable()} WHERE workflow_name = $1 AND run_id = $2),
-           (SELECT ${statusExpr} FROM ${getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(this.#schema) })}
-            WHERE "workflow_name" = $1 AND "run_id" = $2 ORDER BY "createdAt" DESC LIMIT 1)
-         ) AS status`,
+        `SELECT ${storageVersion === 1 ? v1 : storageVersion === 2 ? v2 : `COALESCE(${v2}, ${v1})`} AS status`,
         [workflowName, runId],
       );
       const status = row?.status;

@@ -93,6 +93,24 @@ describe.each(engines)('$engine engine: suspended run eviction', ({ createWorkfl
     expect(resumed.status).toBe('success');
   });
 
+  it('checks the stored status without reading the whole v1 snapshot when evicting (#33317)', async () => {
+    const { workflow } = await setup();
+    const store = (await storage!.getStore('workflows'))!;
+    const evictionReads: string[] = [];
+    for (const name of ['loadWorkflowSnapshot', 'loadWorkflowRunStatus'] as const) {
+      const read = (store[name] as (...args: any[]) => Promise<unknown>).bind(store);
+      (store as any)[name] = async (...args: any[]) => {
+        if (new Error().stack?.includes('releaseIfSuspended')) evictionReads.push(name);
+        return read(...args);
+      };
+    }
+    const run = await workflow.createRun();
+    expect((await run.start({ inputData: {} })).status).toBe('suspended');
+
+    await expect.poll(() => workflow.runs.has(run.runId)).toBe(false);
+    expect(evictionReads).toEqual(['loadWorkflowRunStatus']);
+  });
+
   it('keeps a suspended run cached on a runtime without WeakRef or FinalizationRegistry', async () => {
     // A workflow checks for WeakRef and FinalizationRegistry once, when it is built. Hide them only
     // while building it: the rest of the worker, undici's fetch included, still needs them.
@@ -405,15 +423,15 @@ describe.each(engines)('$engine engine: suspended run eviction', ({ createWorkfl
     const { workflow } = await setup();
     const run = await workflow.createRun();
     const runStorage = (run as any).runStorage;
-    const loadHeader = runStorage.loadHeader.bind(runStorage);
+    const loadStatus = runStorage.loadStatus.bind(runStorage);
     let failures = 0;
     let armed = false;
-    runStorage.loadHeader = async () => {
+    runStorage.loadStatus = async () => {
       if (armed && failures === 0) {
         failures++;
         throw new Error('storage unavailable');
       }
-      return loadHeader();
+      return loadStatus();
     };
     const unwatch = run.watch(() => {});
     expect((await run.start({ inputData: {} })).status).toBe('suspended');
