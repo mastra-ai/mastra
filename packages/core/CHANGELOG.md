@@ -1,5 +1,167 @@
 # @mastra/core
 
+## 1.92.0-alpha.3
+
+### Minor Changes
+
+- Vault binding grants can now borrow a credential from a live user- or agent-owned grant with `credential: { type: 'parent', grantId }` instead of copying it. Revoking the parent cuts off every binding that borrows it on the next request. ([#33902](https://github.com/mastra-ai/mastra/pull/33902))
+
+  Source grants can also store an encrypted `secret` (for example a service-account key). The source receives the decrypted value as `secret` in `resolve()`.
+
+  **Breaking (Enterprise Vault, alpha):** the `authorization` option is removed, and passing it now throws. Every request is now checked against stored, signed grants, so grant signatures, linked grants, and host rules always apply. Grants delegated to an agent are also kept separate from the user's own grants: a user acting alone uses only grants without a `delegateAgentId`, and an agent uses only grants delegated to it.
+
+  ```ts
+  // Before
+  new Vault({ storage, encryptionKey, signer, sources, authorization: { authorize } });
+
+  // After: create grants instead of approving requests in a hook
+  const vault = new Vault({ storage, encryptionKey, signer, sources, onAudit: record => log(record) });
+  const grant = await vault.grants.create({
+    orgId,
+    userId,
+    label: 'Acme',
+    hosts: ['api.acme.com'],
+    credential: { type: 'source', source: 'acme' },
+  });
+
+  // Source grants can carry an encrypted secret (needs `encryptionKey`)
+  await vault.grants.create({
+    orgId,
+    userId,
+    label: 'GCP',
+    credential: { type: 'source', source: 'gcp', secret: serviceAccountJson },
+  });
+  ```
+
+  Link a sandbox binding to that grant (bindings require `onAudit`):
+
+  ```ts
+  const binding = await vault.bind({
+    orgId,
+    userId,
+    proxyUrl,
+    delivery: { type: 'remote' },
+    target: { type: 'sandbox', sandboxId },
+  });
+  await binding.grants.add({ label: 'Acme', credential: { type: 'parent', grantId: grant.id } });
+  ```
+
+  Static grants now require a non-empty `secret` when they are created.
+
+- Added `validateKnowledgePageRecord` and `PageRecordInvalidError` to `@mastra/core/knowledge`. Server writers can validate page properties and resolve their schema binding without creating pages or requiring a path, and read `field` from a refused record to see which page field to fix. ([#33943](https://github.com/mastra-ai/mastra/pull/33943))
+
+- **Breaking (Enterprise Vault, alpha):** credential sources are now created with `new CredentialSource({...})` instead of plain objects. A source now declares its own parameter and secret schemas, can compute hosts from a grant's parameters, and says which runtimes (server, sandbox) it supports. Vault validates grants against these schemas when they are created. ([#33946](https://github.com/mastra-ai/mastra/pull/33946))
+
+  ```ts
+  // Before
+  const source = { id: 'acme', hosts: ['api.acme.com'], authorize, resolve };
+
+  // After
+  const source = new CredentialSource({
+    id: 'acme',
+    params: z.object({ host: z.string() }),
+    hosts: params => [params.host],
+    authorize,
+    resolve,
+    runtimes: { server: {} },
+  });
+  ```
+
+  Sandbox sources can also list setup commands (for example installing a CLI) that run when the sandbox template is built. Bare hostnames such as `localhost` are now accepted as source hosts.
+
+- **Breaking (Enterprise Vault, alpha):** `Vault` now requires an `encryption` option, and `encryptionKey` is removed. Pass `LocalEncryption` for a local key ring, or your own `VaultEncryption` subclass to use a key service such as a cloud KMS. A secret that can't be decrypted (for example because the key service is down or access is denied) is now denied with a 502 instead of throwing. ([#33968](https://github.com/mastra-ai/mastra/pull/33968))
+
+  ```ts
+  // Before
+  new Vault({ storage, signer, encryptionKey: process.env.VAULT_KEY });
+
+  // After
+  import { LocalEncryption, Vault } from '@mastra/core/vault/ee';
+
+  new Vault({
+    storage,
+    signer,
+    encryption: new LocalEncryption({ keys: [{ id: 'default', secret: process.env.VAULT_KEY! }] }),
+  });
+  ```
+
+  Keep the id `'default'` for a key you previously passed as a single `encryptionKey` string, or existing secrets will not decrypt.
+
+  To use a key service, extend `VaultEncryption` and implement `seal()` and `open()`. An optional `verify()` runs once before first use so misconfiguration fails early.
+
+- Added more ways to own and scope Enterprise Vault grants. ([#33947](https://github.com/mastra-ai/mastra/pull/33947))
+
+  - **Environment grants:** create a grant with `environmentOwned: true` and every agent in that environment can use it. An agent's own grant still takes priority.
+  - **Scoped user grants:** bindings inside an org, project, or environment can link a user grant created at that wider scope as a parent grant. Direct sessions still only see grants at their exact scope.
+  - **One grant per host:** each owner can have only one live grant per host. Creating a second one fails, and if more than one grant could match a request, Vault refuses it with `ambiguous_credential` instead of guessing. To replace a grant, revoke the old one before creating the new one (previously you could create first). Access to those hosts is unavailable in between.
+  - **Expiry on checks:** successful `vault.check()` results now include when the source credential expires, so callers know when to refresh.
+
+  ```ts
+  await vault.grants.create({
+    orgId,
+    projectId,
+    environmentId,
+    environmentOwned: true,
+    label: 'Shared Acme key',
+    credential: { type: 'source', source: 'acme' },
+  });
+  ```
+
+- **Breaking (Enterprise Vault, alpha):** Vault encryption keys can now be rotated. Pass `encryptionKey` as a list of keys; the first key encrypts new secrets and the others are still used to read existing ones. Secrets are now stored in a new format that records the key used, so secrets encrypted by earlier alpha versions can no longer be read and must be re-created. ([#33948](https://github.com/mastra-ai/mastra/pull/33948))
+
+  ```ts
+  // Before
+  new Vault({ storage, encryptionKey: process.env.VAULT_KEY });
+
+  // After. A single string still works and is the key with id 'default',
+  // so keep that id for your existing key when you add a new one.
+  new Vault({
+    storage,
+    encryptionKey: [
+      { id: '2026-12', secret: process.env.VAULT_KEY_NEXT! },
+      { id: 'default', secret: process.env.VAULT_KEY! },
+    ],
+  });
+  ```
+
+### Patch Changes
+
+- Fixed `instructions: ''` on `generate()`, `stream()`, `generateLegacy()` and `streamLegacy()` falling back to the agent's default instructions. An explicit empty string now overrides the default for that call, on `Agent` and `DurableAgent`. Omitting `instructions` still uses the default. ([#33954](https://github.com/mastra-ai/mastra/pull/33954))
+
+- Update provider registry and model documentation with latest models and providers ([`e6a46fa`](https://github.com/mastra-ai/mastra/commit/e6a46fabee375fe45e24d8db276f2a6463fe41a5))
+
+- Fixed Code Mode tool declarations dropping members of a JSON Schema `type` array. `{ type: ['string', 'null'] }` now declares `string | null` instead of `string`, and nullable objects and arrays keep their `| null`. ([#33961](https://github.com/mastra-ai/mastra/pull/33961))
+
+- Fixed `deepEqual` reporting different values as equal. Sparse arrays now compare holes in both operand orders, and `Map`, `Set` and `RegExp` values are compared by their contents (entries, members, or source and flags) instead of always matching each other and `{}`. ([#33957](https://github.com/mastra-ai/mastra/pull/33957))
+
+- Fixed `DurableAgent` behaving differently from `Agent` in two failure cases: ([#33951](https://github.com/mastra-ai/mastra/pull/33951))
+
+  - A failing output processor now fails the turn instead of being logged and returning the unchecked answer. A failed message history save is still retried.
+  - A model error marked non-retryable (for example a 401) now moves straight to the next fallback model instead of being retried `maxRetries` times.
+
+- Fixed a tool returning a bare `bigint` leaving an unserializable result. A top-level `bigint` is now converted to a string, the same as nested ones. ([#33952](https://github.com/mastra-ai/mastra/pull/33952))
+
+- Fixed `maskStreamTags` leaking the masked text when an opening tag was split across chunks and the chunk completing it also carried content, for example `['Hello <sec', 'ret>hidden</secret> world']`. A partial opening tag at the very end of a stream is now kept instead of dropped. ([#33960](https://github.com/mastra-ai/mastra/pull/33960))
+
+- Fixed one failed embedder call disabling semantic recall until restart. `Memory` cached a failed embedding dimension probe, so every later call returned the same error. A failed probe is now retried on the next call; a successful one is still cached. ([#33953](https://github.com/mastra-ai/mastra/pull/33953))
+
+- Fixed `PIIDetector` streaming custom `detectionTypes` (for example `'aadhaar'`) to the client unredacted. Custom types have no regex, so they were only checked after the stream ended. Streamed text is now held and checked by the model before release, as it already is for `name` and `address`. ([#33949](https://github.com/mastra-ai/mastra/pull/33949))
+
+- Fixed a type error when passing a Vault credential source with typed params to `sources`. Sources declared with a params schema now type-check: ([#33980](https://github.com/mastra-ai/mastra/pull/33980))
+
+  ```ts
+  const regional = new CredentialSource({
+    id: 'regional',
+    hosts: (params: { region: string }) => [`${params.region}.api.example.com`],
+    params: z.object({ region: z.string() }),
+    runtimes: { server: {} },
+    authorize: async ({ params }) => params.region.length > 0,
+    resolve: async ({ params }) => ({ headers: { 'x-region': params.region } }),
+  });
+
+  new Vault({ storage, encryption, sources: [regional] });
+  ```
+
 ## 1.92.0-alpha.2
 
 ### Minor Changes
