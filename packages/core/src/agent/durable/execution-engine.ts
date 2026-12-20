@@ -55,8 +55,8 @@ import { getRunRegistryEntry } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun, readConsumedSignalIds } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
-import { admissionStoreOf, endedRunStatus, STALE_FOLLOW_UP_ERROR_ID } from './thread-admission';
-import type { SignalRunAdmissionStore, StoredFollowUpInput } from './thread-admission';
+import { admissionStoreOf, endedRunStatus } from './thread-admission';
+import type { SignalRunAdmissionStore } from './thread-admission';
 import type {
   DurableAgentActiveRun,
   DurableAgentListActiveRunsOptions,
@@ -138,8 +138,6 @@ interface ThreadAdmission {
   logger?: IMastraLogger;
   /** `recovery`: one attempt, no wait and no retirement (a recovery of a run that already held the thread). */
   mode?: 'start' | 'resume' | 'recovery';
-  /** A follow-up's stored input, admitted only while the row is still pending or queued on the thread. */
-  storedInput?: StoredFollowUpInput;
 }
 
 /** What a start, resume or recovery passes to its engine's thread admission; see `threadAdmission`. */
@@ -154,7 +152,6 @@ export interface ThreadAdmissionRun {
   recoverHolder: (runId: string) => Promise<unknown>;
   abortSignal?: AbortSignal;
   logger?: IMastraLogger;
-  storedInput?: StoredFollowUpInput;
 }
 
 /** Admits a run to `thread`; see `DefaultAgentExecutionEngine.#admitThreadRun`. */
@@ -177,11 +174,7 @@ type HolderVerdict =
 // crashed run, not to the contender that found it.
 const runOutsideCallerContext = AsyncLocalStorage.snapshot();
 
-const admitArgs = (admission: ThreadAdmission) => {
-  const resume = admission.mode === 'resume';
-  const inputIds = !resume && admission.storedInput?.runId === admission.fence.runId ? [admission.storedInput.id] : [];
-  return { ...(resume ? { resume: true } : {}), ...(inputIds.length ? { inputIds } : {}) };
-};
+const admitArgs = (admission: ThreadAdmission) => (admission.mode === 'resume' ? { resume: true } : {});
 
 function admissionRefusal(admission: ThreadAdmission, holder: string, reason: string): Error {
   admission.logger?.debug?.('Thread admission refused', { threadId: admission.threadId, holder, reason });
@@ -194,16 +187,6 @@ function admissionRefusal(admission: ThreadAdmission, holder: string, reason: st
     });
   }
   return new AgentThreadLeaseConflictError(admission.fence.runId, holder);
-}
-
-function staleFollowUp(admission: ThreadAdmission): MastraError {
-  return new MastraError({
-    id: STALE_FOLLOW_UP_ERROR_ID,
-    domain: ErrorDomain.AGENT,
-    category: ErrorCategory.USER,
-    text: `Run ${admission.fence.runId} did not start: its stored input is no longer pending on thread ${admission.threadId}`,
-    details: { threadId: admission.threadId, runId: admission.fence.runId },
-  });
 }
 
 /** `waiting`, ended early with the abort's reason when `signal` aborts. */
@@ -1105,8 +1088,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
    * An aborted caller is still admitted to a free thread; refused, it throws the signal's reason without taking over
    * or waiting for the holder. Throws `AgentThreadLeaseConflictError` (a recovery: a not-active recovery error) for a
    * holder it may neither wait for nor retire, that the caller runs inside, or that still holds the thread after the
-   * wait. Throws {@link STALE_FOLLOW_UP_ERROR_ID}, with nothing changed, when the run's stored follow-up input is no
-   * longer pending or queued on the thread.
+   * wait.
    */
   async #admitThreadRun(admission: ThreadAdmission): Promise<void> {
     const { store, threadId, resourceId, fence, abortSignal } = admission;
@@ -1124,7 +1106,6 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     for (;;) {
       let result = await store.tryAdmitSignalRun({ threadId, resourceId, fence, ...admitArgs(admission) });
       if (result.acquired) return;
-      if (result.inputGone) throw staleFollowUp(admission);
       abortSignal?.throwIfAborted();
       // `null`: the thread's signal run changed while the store answered.
       const holder = result.holder;
@@ -1140,7 +1121,6 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
         if (verdict.kind === 'retire') {
           result = await this.#retireAndAdmit(workflowsStore, holder, verdict, admission);
           if (result.acquired) return;
-          if (result.inputGone) throw staleFollowUp(admission);
         }
         once(verdict.kind, holder);
         // A declined retirement changed hands meanwhile: try again at once.

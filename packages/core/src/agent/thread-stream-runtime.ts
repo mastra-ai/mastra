@@ -39,12 +39,7 @@ import type { Agent } from './agent';
 import type { AgentExecutionOptions } from './agent.types';
 import { DurableStepIds } from './durable/constants';
 import type { SignalRunAdmissionStore } from './durable/thread-admission';
-import {
-  readThread,
-  STALE_FOLLOW_UP_ERROR_ID,
-  STORED_FOLLOW_UP_INPUT,
-  threadAdmissionStore,
-} from './durable/thread-admission';
+import { readThread, threadAdmissionStore } from './durable/thread-admission';
 import type { MessageListInput } from './message-list';
 import { createRecentRequests } from './recent-requests';
 import { RemoteStreamFilters } from './remote-stream-filters';
@@ -8463,8 +8458,6 @@ export class AgentThreadStreamRuntime {
         state.startingQueuedRunIds.add(nextRunId);
         const output = await previousRun.agent.stream(signal, {
           ...(previousRun.streamOptions as any),
-          // Admitted only while the stored row is still the thread's to deliver.
-          ...(owns.admitted ? { [STORED_FOLLOW_UP_INPUT]: { runId: nextRunId, id: signal.id } } : {}),
           // Cancellation belongs to the finished run, not its follow-up.
           abortSignal: undefined,
           runId: nextRunId,
@@ -8492,15 +8485,12 @@ export class AgentThreadStreamRuntime {
         state.threadKeysByRunId.delete(nextRunId);
         this.#cleanupPreparedRun(state, nextRunId);
         if (state.activeThreadRunIds.get(key) === nextRunId) state.activeThreadRunIds.delete(key);
-        // Another run already delivered the stored input: the follow-up never started, so nothing failed.
-        if ((err as { id?: unknown } | undefined)?.id !== STALE_FOLLOW_UP_ERROR_ID) {
-          this.#publish(pubsub, key, {
-            type: 'run-failed',
-            runId: nextRunId,
-            error: `failed to start follow-up run for queued message: ${getErrorFromUnknown(err).message}${draining.cancelled ? '; the message was cancelled' : '; the message stays queued and will deliver on the next turn'}`,
-          });
-          this.#trimRunLater(pubsub, key, nextRunId);
-        }
+        this.#publish(pubsub, key, {
+          type: 'run-failed',
+          runId: nextRunId,
+          error: `failed to start follow-up run for queued message: ${getErrorFromUnknown(err).message}${draining.cancelled ? '; the message was cancelled' : '; the message stays queued and will deliver on the next turn'}`,
+        });
+        this.#trimRunLater(pubsub, key, nextRunId);
         if (!owns?.acquired && leaseRunId) {
           // The lease call itself threw, so the ended run may still hold the lease under its own id. Queued work
           // below then acquires it fresh; releasing is owner-guarded.

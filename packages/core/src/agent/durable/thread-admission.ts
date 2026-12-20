@@ -7,17 +7,6 @@ import type { MemoryStorage } from '../../storage/domains/memory/base';
 import type { WorkflowRunState } from '../../workflows/types';
 import { supportsRunFencing } from './execution-fence';
 
-/**
- * Per-call stream option: the stored row a follow-up run starts with. Set only by the thread runtime's end-of-run
- * check; caller inputs and in-process signals never carry it. It names the follow-up's run id, so a later run started
- * with the same options (an until-idle continuation) is not checked against it.
- */
-export const STORED_FOLLOW_UP_INPUT = Symbol('mastra.storedFollowUpInput');
-export type StoredFollowUpInput = { runId: string; id: string };
-
-/** Id of the error a follow-up start throws, changing nothing, when its stored input is no longer on the thread. */
-export const STALE_FOLLOW_UP_ERROR_ID = 'AGENT_STORED_FOLLOW_UP_INPUT_GONE';
-
 export type SignalRunAdmissionStore = MemoryStorage & Required<Pick<MemoryStorage, 'tryAdmitSignalRun'>>;
 
 type AdmissionAnswer = SignalRunAdmissionStore | undefined;

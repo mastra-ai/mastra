@@ -287,8 +287,7 @@ import {
 } from './durable/stream-adapter';
 import { threadPartsOfEvent } from './durable/stream-parts';
 import { toLiveStructuredOutputSchema } from './durable/structured-output-null-transform';
-import { STORED_FOLLOW_UP_INPUT } from './durable/thread-admission';
-import type { SignalRunAdmissionStore, StoredFollowUpInput } from './durable/thread-admission';
+import type { SignalRunAdmissionStore } from './durable/thread-admission';
 import type {
   DurableAgentRecoveredRun,
   DurableAgentListActiveRunsOptions,
@@ -14451,10 +14450,6 @@ export class Agent<
     // Preserve the marker when the until-idle wrapper spreads these options.
     Object.defineProperty(scopedOptions, RESOLVED_EXECUTION_OPTIONS, { value: true, enumerable: true });
     Object.defineProperty(scopedOptions, RESOLVED_DEFAULT_OPTIONS, { value: defaultOptions, enumerable: true });
-    // The merge above copies string keys only.
-    const storedInput = (options as { [STORED_FOLLOW_UP_INPUT]?: unknown } | undefined)?.[STORED_FOLLOW_UP_INPUT];
-    if (storedInput)
-      Object.defineProperty(scopedOptions, STORED_FOLLOW_UP_INPUT, { value: storedInput, enumerable: true });
     return scopedOptions;
   }
 
@@ -14974,10 +14969,7 @@ export class Agent<
   }
 
   /** What this execution passes to its engine's thread admission. */
-  #threadAdmissionRun(
-    executionFence: ExecutionFence,
-    options: { abortSignal?: AbortSignal; storedInput?: StoredFollowUpInput } = {},
-  ): ThreadAdmissionRun {
+  #threadAdmissionRun(executionFence: ExecutionFence, options: { abortSignal?: AbortSignal } = {}): ThreadAdmissionRun {
     return {
       executionFence,
       // The memory is a fixed instance, so it is the same without the request context.
@@ -15024,10 +15016,7 @@ export class Agent<
     let preparation: PreparationResult<TOutput>;
     try {
       const admitThread = await this.executionEngine.beforeHistoryRead(
-        this.#threadAdmissionRun(executionFence, {
-          abortSignal: options?.abortSignal,
-          storedInput: (options as { [STORED_FOLLOW_UP_INPUT]?: StoredFollowUpInput })[STORED_FOLLOW_UP_INPUT],
-        }),
+        this.#threadAdmissionRun(executionFence, { abortSignal: options?.abortSignal }),
       );
       preparation = await prepareForDurableExecution<TOutput>({
         agent: this.agentForExecution as Agent<string, any, TOutput>,
