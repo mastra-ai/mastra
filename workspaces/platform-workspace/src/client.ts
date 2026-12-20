@@ -114,8 +114,10 @@ export class PlatformApiError extends Error {
   readonly code: string | undefined;
   /** Human-readable proxy error message, when the response body matches `{ error: { message, type } }`. */
   readonly proxyMessage: string | undefined;
+  /** Delay the proxy asked for via `Retry-After` (delta-seconds form), in milliseconds. */
+  readonly retryAfterMs: number | undefined;
 
-  constructor(status: number, body: string) {
+  constructor(status: number, body: string, headers?: Headers) {
     const parsed = parseProxyError(body);
     const summary = parsed ? `${parsed.type}: ${parsed.message}` : body;
     super(`Platform proxy request failed with ${status}${summary ? `: ${summary}` : ''}`);
@@ -124,6 +126,8 @@ export class PlatformApiError extends Error {
     this.body = body;
     this.code = parsed?.type;
     this.proxyMessage = parsed?.message;
+    const retryAfter = Number(headers?.get('retry-after') ?? NaN);
+    this.retryAfterMs = Number.isFinite(retryAfter) && retryAfter >= 0 ? retryAfter * 1000 : undefined;
   }
 }
 
@@ -196,7 +200,7 @@ export class PlatformClient {
     const { query: _query, ...fetchOptions } = options;
     const response = await this.fetch(url, { ...fetchOptions, headers, signal });
     if (!response.ok) {
-      throw new PlatformApiError(response.status, await response.text());
+      throw new PlatformApiError(response.status, await response.text(), response.headers);
     }
     return response;
   }

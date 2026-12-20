@@ -647,6 +647,63 @@ describe('PlatformSandbox', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  const building = () =>
+    json(
+      { error: { message: 'still building', type: 'sandbox_template_building', templateId: 'tpl_1' } },
+      { status: 503, headers: { 'retry-after': '20' } },
+    );
+  const newSandbox = (fetchMock: typeof fetch) =>
+    new PlatformSandbox({ accessToken: 'sk_test', projectId: 'proj_123', environmentId: 'env_123', fetch: fetchMock });
+
+  it('waits out a required template build using Retry-After, beyond the transient attempt budget', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi.fn();
+      for (let i = 0; i < 5; i++) fetchMock.mockResolvedValueOnce(building());
+      fetchMock.mockResolvedValueOnce(json({ id: 'sbx_built', createdAt: '2026-06-26T00:00:00.000Z' }));
+      const sandbox = newSandbox(fetchMock);
+
+      const started = sandbox._start();
+      await vi.advanceTimersByTimeAsync(19_000);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(5 * 20_000);
+      await started;
+
+      expect(fetchMock).toHaveBeenCalledTimes(6);
+      expect(sandbox.templatePending).toBeUndefined();
+      expect(String(fetchMock.mock.calls[5]![0])).toBe('https://proxy.test/v1/e2b/projects/proj_123/sandbox');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives up waiting for a template build after the wait deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi.fn().mockImplementation(async () => building());
+      const started = newSandbox(fetchMock)._start();
+      const assertion = expect(started).rejects.toThrow('sandbox_template_building');
+      await vi.advanceTimersByTimeAsync(16 * 60_000);
+      await assertion;
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not retry when the required template build failed', async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(async () =>
+        json({ error: { message: 'failed', type: 'sandbox_template_failed' } }, { status: 502 }),
+      );
+    await expect(newSandbox(fetchMock)._start()).rejects.toThrow('sandbox_template_failed');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('gives up sandbox creation after exhausting transient retries', async () => {
     vi.useFakeTimers();
     try {

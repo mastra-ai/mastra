@@ -161,6 +161,11 @@ interface CreateSandboxResponse {
 const CREATE_MAX_ATTEMPTS = 3;
 /** Base delay between create retries; multiplied by the attempt number. */
 const CREATE_RETRY_BASE_DELAY_MS = 2_000;
+/** How long `start()` waits for a required template build (proxy 503 `sandbox_template_building`). */
+const TEMPLATE_BUILD_WAIT_MS = 15 * 60_000;
+/** Poll interval when the proxy omits `Retry-After`; also the floor/ceiling clamp below. */
+const TEMPLATE_BUILD_POLL_MS = 5_000;
+const TEMPLATE_BUILD_MAX_POLL_MS = 30_000;
 
 /**
  * Observability handle for a template that was requested but is still being
@@ -927,10 +932,14 @@ export class PlatformSandbox extends MastraSandbox {
     // a running sandbox on the best available fallback (a prior member of the
     // same template family if one exists, otherwise the provider base
     // template) and surfaces `templatePending` in the 201 body describing the
-    // build that continues in the background.
+    // build that continues in the background. The exception is a template
+    // whose credential source setup must run before boot: the proxy answers
+    // 503 `sandbox_template_building` with `Retry-After` until it is ready,
+    // and we poll for that (without spending transient attempts) up to
+    // TEMPLATE_BUILD_WAIT_MS. `sandbox_template_failed` is final.
     let response: Response | undefined;
     const requestStartedAt = Date.now();
-    for (let attempt = 1; ; attempt++) {
+    for (let attempt = 1; ;) {
       try {
         response = await this._request('/sandbox', {
           method: 'POST',
@@ -939,9 +948,22 @@ export class PlatformSandbox extends MastraSandbox {
         });
         break;
       } catch (error) {
-        const transient = error instanceof PlatformApiError && error.status >= 500;
+        if (!(error instanceof PlatformApiError)) throw error;
+        if (error.code === 'sandbox_template_building') {
+          const remaining = requestStartedAt + TEMPLATE_BUILD_WAIT_MS - Date.now();
+          if (remaining <= 0) throw error;
+          const delay = Math.min(
+            Math.max(error.retryAfterMs ?? TEMPLATE_BUILD_POLL_MS, 1_000),
+            TEMPLATE_BUILD_MAX_POLL_MS,
+            remaining,
+          );
+          await new Promise(resolve => setTimeout(resolve, delay));
+          continue;
+        }
+        const transient = error.status >= 500 && error.code !== 'sandbox_template_failed';
         if (!transient || attempt >= CREATE_MAX_ATTEMPTS) throw error;
         await new Promise(resolve => setTimeout(resolve, CREATE_RETRY_BASE_DELAY_MS * attempt));
+        attempt++;
       }
     }
     const requestMs = Date.now() - requestStartedAt;
