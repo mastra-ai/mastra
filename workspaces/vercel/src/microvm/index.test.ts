@@ -493,6 +493,19 @@ describe('VercelSandbox', () => {
       expect(runArgs.args).toEqual(['-c', 'echo hello && pwd']);
     });
 
+    it('runs a command string with an empty args array through a shell', async () => {
+      const fake = makeFakeSandbox({
+        runCommand: vi.fn().mockResolvedValue(makeFinished(0, 'hello\n')),
+      });
+      createMock.mockResolvedValue(fake);
+
+      await new VercelSandbox().executeCommand('echo hello && pwd', []);
+
+      const runArgs = (fake.runCommand as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+      expect(runArgs.cmd).toBe('sh');
+      expect(runArgs.args).toEqual(['-c', 'echo hello && pwd']);
+    });
+
     it('maps a failed result', async () => {
       const fake = makeFakeSandbox({
         runCommand: vi.fn().mockResolvedValue(makeFinished(1, '', 'boom')),
