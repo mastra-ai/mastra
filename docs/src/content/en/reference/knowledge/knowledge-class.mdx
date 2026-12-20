@@ -525,6 +525,23 @@ do {
 } while (cursor)
 ```
 
+#### `retireEmbeddings()`
+
+Use this experimental host method to remove a generation of embeddings without deleting Knowledge content. Configure `vector` and `embedder` as for indexing. Retirement doesn't call the embedding model.
+
+Give each generation a dedicated `vector.id`. Without `source`, retirement permanently blocks publications for that ID across all models in the store. Use a new ID when you enable indexing again or change models. Upgrade all writers before starting retirement.
+
+```typescript
+const result = await knowledge.retireEmbeddings({ isCurrent, cursor, limit: 100 })
+```
+
+- `isCurrent` is an async function. Check that the retirement job still owns the generation and, for a single source, its revision. A stale check throws.
+- To exclude one live page, note or sequence item, pass `source` and the `digest` from `reconcileSearchSource({ source, isCurrent, inspectOnly: true })`. A different live digest can publish again.
+- `limit` bounds the records scanned per call (default 50, range 1 to 500). A source exclusion can scan unrelated records in the same generation.
+- If `complete` is false, retry with `nextCursor` as `cursor`. The cursor identifies the job and can repeat. Knowledge saves progress in storage. Allow time for pending writers to finish between attempts.
+
+`complete: true` requires verified removal by vector ID. An unresolved writer or an ID without ownership records prevents completion. A failed deletion or verification throws. Retry the same job after resolving the failure.
+
 #### `cleanupEmbeddings()`
 
 Use this experimental method from host code to retry interrupted vector deletions. It requires `vector` and `embedder`, but doesn't call the embedding model. Each call scans up to `limit` records (default 50, range 1 to 500). Pass `nextCursor` as `cursor` until it returns `null`.

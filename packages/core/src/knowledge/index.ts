@@ -610,6 +610,31 @@ export class Knowledge extends MastraBase {
   }
 
   /**
+   * Retire a dedicated vector.id generation permanently, or exclude one live source at its
+   * inspected digest. Use a new vector.id on re-enable. The host checks its own generation
+   * and source revision in isCurrent. Retry incomplete calls with nextCursor. No model calls.
+   * @experimental
+   */
+  async retireEmbeddings(options: {
+    source?: import('./semantic-manifest').Source;
+    digest?: string;
+    isCurrent: () => Promise<boolean>;
+    limit?: number;
+    cursor?: string;
+  }): Promise<{ complete: boolean; nextCursor?: string }> {
+    if (!this.#semantic) throw new Error('Knowledge has no semantic index configured.');
+    const index = this.#semantic;
+    const { source, digest, isCurrent } = options;
+    if (source !== undefined ? !source || !source.id || !digest : digest !== undefined)
+      throw new Error('Expected a source and its inspected digest');
+    const manifest = await index.manifest();
+    return manifest.withdraw(options, async () => {
+      if (!(await isCurrent()) || (source && (await index.sourceDigest(source)) !== digest))
+        throw new Error('Stale embedding retirement');
+    });
+  }
+
+  /**
    * Retry removal without calling the embedder. Pass nextCursor back as cursor until complete.
    * Counts cover this page only. Sum remaining (retryable IDs), pending (possible late writes),
    * unverified (no exact readback), unresolved (failed checks), and restores (notes needing reindex).

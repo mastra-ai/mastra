@@ -139,6 +139,10 @@ export class KnowledgeSemanticIndex {
     return { digest: itemDigest(item), count: 1, write: () => this.indexItems(sequenceId, [item]) };
   }
 
+  async sourceDigest(source: Source) {
+    return (await this.sourceInput(source))?.digest;
+  }
+
   async reconcileSource(source: Source, isCurrent: () => Promise<boolean>, inspectOnly: boolean) {
     const manifest = await this.manifest();
     const state = await manifest.state();

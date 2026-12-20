@@ -11,6 +11,10 @@ type Batch = Revision & { ids: string[]; indexName: string; started: number };
 type State = { indexName: string; dimension: number; ready: boolean; generation: string; previous?: string[] };
 export const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const sourceKey = (s: Source) => hash([s.kind, s.kind === 'item' ? s.sequenceId : null, s.id]);
+const retired = 'retired';
+const exclusion = (source: Source) => `excluded:${sourceKey(source)}`;
+const absent = (key: string) => ({ key, expected: null, value: null });
+type Retirement = { digest?: string; token: string; phase: number; after?: string };
 // Allow rolling workers the same window as an in-flight vector reservation.
 const GRACE_MS = 300_000;
 const drop = (r: KnowledgeIndexRecord) => ({ key: r.key, expected: r.version, value: null });
@@ -379,6 +383,75 @@ export class SemanticManifest {
     return this.store.commitIndexRecords({ namespace: 'knowledgerestores', changes: [drop(row)] });
   }
 
+  // The cursor identifies a durable scan, not a client-supplied position. A lost response
+  // can be retried without skipping a failed batch or advancing another generation's scan.
+  async withdraw(
+    { source, digest, limit = 50, cursor }: { source?: Source; digest?: string; limit?: number; cursor?: string },
+    check: () => Promise<void>,
+  ) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error('Invalid retirement limit');
+    if (!this.vector.hasKnowledgeVectors) throw new Error('Knowledge retirement requires exact vector verification');
+    const key = source ? exclusion(source) : retired;
+    let [fence] = await this.read([key]);
+    let scan: Retirement | undefined = fence && JSON.parse(fence.value);
+    if (cursor !== undefined && (!scan || scan.token !== cursor || scan.digest !== digest))
+      throw new Error('Invalid retirement cursor');
+    await check();
+    if (!scan || scan.digest !== digest) {
+      scan = { digest, token: crypto.randomUUID(), phase: 0 };
+      if (!(await this.commit([{ ...add(key, scan), expected: fence?.version ?? null }])))
+        throw new Error('Retirement changed');
+      [fence] = await this.read([key]);
+    }
+    if (!fence || JSON.parse(fence.value).token !== scan.token) throw new Error('Retirement changed');
+    const target = source && sourceKey(source);
+    let version = fence.version;
+    // A reservation can turn into a watch or debt. A source can only turn into debt.
+    // Scan in that order, and never advance past an unresolved writer or orphan ID.
+    const phases = ['source', 'pending', 'watch', 'debt', 'unverified', 'hit'];
+    scanLoop: while (scan.phase < phases.length && limit) {
+      const kind = phases[scan.phase];
+      // Leave space for both changes per owner and the fence within the 1,000-key CAS.
+      const count = kind === 'source' ? Math.min(499, limit) : limit;
+      const detach: Parameters<SemanticManifest['commit']>[0] = [];
+      const rows = await this.store.listIndexRecords({
+        namespace: this.namespace,
+        prefix: kind + ':',
+        after: scan.after,
+        limit: count,
+      });
+      const exhausted = rows.length < count;
+      for (const row of rows) {
+        limit--;
+        const batch: Batch = JSON.parse(row.value);
+        if (!target || sourceKey(batch.source) === target) {
+          if (kind === 'source') {
+            detach.push(drop(row), add(`debt:${batch.indexName}:${batch.ids[0]}`, batch));
+          } else if (kind === 'debt' || kind === 'unverified') {
+            await this.clean(row);
+            if ((await this.read([row.key])).length) break scanLoop;
+          } else break scanLoop;
+        }
+        scan.after = row.key;
+      }
+      if (exhausted) {
+        scan.phase++;
+        scan.after = undefined;
+      }
+      if (detach.length) {
+        await check();
+        if (!(await this.commit([...detach, { ...add(key, scan), expected: version }])))
+          throw new Error('Retirement changed');
+        [fence] = await this.read([key]);
+        if (!fence || fence.value !== JSON.stringify(scan)) throw new Error('Retirement changed');
+        version = fence.version;
+      }
+    }
+    await check();
+    if (!(await this.commit([{ ...add(key, scan), expected: version }]))) throw new Error('Retirement changed');
+    return scan.phase === phases.length ? { complete: true } : { complete: false, nextCursor: scan.token };
+  }
+
   async sweep({ limit = 50, cursor }: { limit?: number; cursor?: string }) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error('Invalid cleanup limit');
     if (cursor === undefined) await this.maintain();
@@ -505,6 +578,11 @@ export class SemanticManifest {
     offset = 0,
     expectedGeneration?: string,
   ) {
+    const excluded = exclusion(revision.source);
+    const fences = await this.read([retired, excluded]);
+    const prior = fences.find(row => row.key === excluded);
+    if (fences.some(row => row.key === retired) || (prior && JSON.parse(prior.value).digest === revision.digest))
+      throw new Error(MIGRATE);
     const dimension = embeddings[0]!.length;
     if (embeddings.some(e => e.length !== dimension)) throw new Error('Inconsistent embedding dimensions');
     // A reconciler's prefix belongs only to the generation it inspected. Never reopen it on a replacement.
@@ -527,6 +605,9 @@ export class SemanticManifest {
     const pending = 'pending:' + indexName + ':' + nonce;
     if (
       !(await this.commitFor(indexName, [
+        // A different live revision can supersede an exclusion, never a generation fence.
+        absent(retired),
+        prior ? drop(prior) : absent(excluded),
         add(pending, next),
         ...ids.map(id => add('hit:' + indexName + ':' + id, revision)),
       ]))
@@ -579,6 +660,8 @@ export class SemanticManifest {
     const debt = 'debt:' + indexName + ':' + nonce;
     const replaced = batch?.ids.slice(before.length) ?? [];
     const changes = [
+      absent(retired),
+      absent(excluded),
       drop(reservation),
       { ...add(key, { ...next, ids: [...before, ...ids] }), expected: row?.version ?? null },
     ];
