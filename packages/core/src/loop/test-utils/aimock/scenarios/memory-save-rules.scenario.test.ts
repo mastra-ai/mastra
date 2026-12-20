@@ -52,6 +52,17 @@ describeForAllEngines('AIMock loop scenario: memory save rules', engine => {
     const threadId = 'ctor-readonly-thread';
     const resourceId = 'ctor-readonly-resource';
     await newThread(memory, threadId, resourceId);
+    const seed = (id: string, role: 'user' | 'assistant', text: string) => ({
+      id,
+      role,
+      threadId,
+      resourceId,
+      createdAt: new Date(Date.now() - (role === 'user' ? 2000 : 1000)),
+      content: { format: 2 as const, parts: [{ type: 'text' as const, text }] },
+    });
+    await memory.saveMessages({
+      messages: [seed('seed-user', 'user', 'EARLIER_QUESTION'), seed('seed-assistant', 'assistant', 'EARLIER_ANSWER')],
+    });
 
     const { output } = await runLoopScenario({
       engine,
@@ -66,8 +77,15 @@ describeForAllEngines('AIMock loop scenario: memory save rules', engine => {
     });
 
     expect(await output.text).toBe('CTOR_READONLY_REPLY');
+    const request = JSON.stringify(
+      getMock()
+        .getRequests()
+        .find(r => JSON.stringify(r.body).includes('CTOR_READONLY_PROMPT'))?.body,
+    );
+    expect(request).toContain('EARLIER_QUESTION');
+    expect(request).toContain('EARLIER_ANSWER');
     const { messages } = await memory.recall({ threadId, resourceId });
-    expect(messages).toEqual([]);
+    expect(messages.map(m => m.id)).toEqual(['seed-user', 'seed-assistant']);
   });
 
   it('lets a per-call readOnly: false override a readOnly Memory constructor', async () => {
