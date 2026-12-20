@@ -440,13 +440,6 @@ export abstract class MemoryStorage extends StorageDomain {
    * settlement returned, become queued in the same step: none was sent to this run, since a send to a
    * run needs it to be the signal run, so they wait for it to end and its close gives them to the
    * thread's next run.
-   *
-   * With `inputIds`, the caller starts with those stored rows as its input. When the run is recorded
-   * anew, every id must still be a pending or queued row of the thread; the rows then move to taken in
-   * the same step, as a claim would, so a later cancel no longer finds them. The caller lists them in
-   * its consumed ids, as it does for any input it starts with. Like any taken row, one it never
-   * consumed goes back to pending on its close or on a successor's settlement. When an id is not
-   * available, nothing changes and the answer is `{ acquired: false, holder, inputGone: true }`.
    * @experimental
    */
   tryAdmitSignalRun?(args: {
@@ -455,8 +448,7 @@ export abstract class MemoryStorage extends StorageDomain {
     fence: RunFence;
     predecessor?: { fence: RunFence; consumedIds: string[] };
     resume?: boolean;
-    inputIds?: string[];
-  }): Promise<{ acquired: true } | { acquired: false; holder: string | null; inputGone?: true }>;
+  }): Promise<{ acquired: true } | { acquired: false; holder: string | null }>;
 
   /**
    * The thread's signal run, or null when it has none or the thread does not exist.
