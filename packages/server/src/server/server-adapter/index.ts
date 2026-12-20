@@ -2140,7 +2140,13 @@ async function runRoutePipeline(
       return { value: await parse() };
     } catch (error) {
       if (isZodError(error)) {
-        const { status, body } = resolveRouteValidationError(mastra, route, error, kind);
+        const { status, body } = resolveRouteValidationError(
+          mastra,
+          route,
+          error,
+          kind,
+          kind === 'body' ? input.body : undefined,
+        );
         return { error: { ok: false, status, body } };
       }
       if (policy.nonZodParseError === 'throw') {
