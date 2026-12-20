@@ -187,7 +187,7 @@ function isEmbeddable(message: MastraDBMessage): boolean {
 /**
  * Text of a message as semantic recall embeds it, or `null` when the message is not embedded.
  * System messages and transient signals are never stored, working-memory tags are removed,
- * and text parts are joined with a space.
+ * and text parts are joined with a space. A message without text falls back to its tool results.
  *
  * @internal
  */
@@ -212,6 +212,18 @@ export function extractMessageEmbeddingText(message: MastraDBMessage): string | 
       .filter(Boolean)
       .join(' ');
     if (text) return text;
+
+    // A message with no text (e.g. only a tool result) is indexed by its tool results instead.
+    const toolText = content.parts
+      .map(part => {
+        if (part?.type !== 'tool-invocation' || part.toolInvocation?.state !== 'result') return '';
+        const { toolName, result } = part.toolInvocation;
+        const value = typeof result === 'string' ? result : JSON.stringify(result);
+        return value ? `${toolName}: ${value}` : '';
+      })
+      .filter(Boolean)
+      .join(' ');
+    if (toolText) return toolText;
   }
 
   return null;
