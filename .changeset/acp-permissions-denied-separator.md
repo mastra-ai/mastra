@@ -2,4 +2,8 @@
 '@mastra/code-sdk': patch
 ---
 
-Fixed three issues in the ACP server: read-only tools such as `view`, `find_files` and `search_content` no longer ask for approval, denied tool calls are reported as failed instead of completed, and text from successive assistant messages in one turn is separated by a blank line instead of running together.
+Fixed three problems in the ACP server:
+
+- Read-only tools such as `view`, `find_files` and `search_content` no longer ask for approval.
+- Denied tool calls are now reported as failed.
+- Text from successive assistant messages in one turn is now separated by a blank line.
