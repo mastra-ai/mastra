@@ -267,6 +267,12 @@ export function resolveMaxChunkChars({
   maxChunkChars?: number;
   embedder?: unknown;
 }): number {
+  const maxInputTokens = (embedder as MessageEmbeddingModelLimits | undefined)?.maxInputTokens;
+  const embedderLimit =
+    typeof maxInputTokens === 'number' && Number.isSafeInteger(maxInputTokens) && maxInputTokens > 0
+      ? Math.max(1, Math.floor(maxInputTokens * MESSAGE_EMBEDDING_CHARS_PER_TOKEN * EMBEDDER_LIMIT_HEADROOM))
+      : undefined;
+
   if (maxChunkChars !== undefined) {
     if (!Number.isSafeInteger(maxChunkChars) || maxChunkChars <= 0) {
       throw new MastraError({
@@ -276,15 +282,10 @@ export function resolveMaxChunkChars({
         text: `semanticRecall.maxChunkChars must be a positive integer, received ${String(maxChunkChars)}.`,
       });
     }
-    return maxChunkChars;
+    return embedderLimit === undefined ? maxChunkChars : Math.min(maxChunkChars, embedderLimit);
   }
 
-  const maxInputTokens = (embedder as MessageEmbeddingModelLimits | undefined)?.maxInputTokens;
-  if (typeof maxInputTokens === 'number' && Number.isSafeInteger(maxInputTokens) && maxInputTokens > 0) {
-    return Math.max(1, Math.floor(maxInputTokens * MESSAGE_EMBEDDING_CHARS_PER_TOKEN * EMBEDDER_LIMIT_HEADROOM));
-  }
-
-  return DEFAULT_MESSAGE_EMBEDDING_MAX_CHUNK_CHARS;
+  return embedderLimit ?? DEFAULT_MESSAGE_EMBEDDING_MAX_CHUNK_CHARS;
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

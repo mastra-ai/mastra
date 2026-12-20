@@ -1,14 +1,14 @@
 ---
-title: "Semantic recall | Memory"
-description: "Retrieve relevant messages from past Mastra conversations with semantic recall, vector search, embeddings, metadata filters, and configurable storage."
+title: 'Semantic recall | Memory'
+description: 'Retrieve relevant messages from past Mastra conversations with semantic recall, vector search, embeddings, metadata filters, and configurable storage.'
 packages:
-  - "@mastra/core"
-  - "@mastra/fastembed"
-  - "@mastra/memory"
+  - '@mastra/core'
+  - '@mastra/fastembed'
+  - '@mastra/memory'
 ---
 
-import Tabs from "@theme/Tabs";
-import TabItem from "@theme/TabItem";
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
 
 # Semantic recall
 
@@ -311,7 +311,7 @@ const agent = new Agent({
 
 The default is 16,384 characters, about 4,096 tokens of English text, which fits `__ROUTER_OPENAI_EMBEDDING_MODEL__` and its 8,191-token limit. The limit is in characters because each embedding provider uses its own tokenizer. Chinese, Japanese, and Korean text, and code, use more tokens per character than English, so lower `maxChunkChars` when that kind of text makes up most of your messages.
 
-When you don't set `maxChunkChars` and the embedder declares its input limit, Memory derives the chunk size from that limit. [FastEmbed](#using-fastembed-local) models declare their 512-token window, so they need no configuration.
+When the embedder declares its input limit, Memory derives the chunk size from that limit. It uses that size when you don't set `maxChunkChars`, and caps a larger `maxChunkChars` at it so no chunk goes over the limit. [FastEmbed](#using-fastembed-local) models declare their 512-token window, so they need no configuration.
 
 Each chunk row's ID comes from the message ID, so saving a message again replaces its rows. If you save a message again with shorter text through `memory.saveMessages()`, rows for chunks past the new end stay searchable until the message is updated with `memory.updateMessages()` or deleted.
 
