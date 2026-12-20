@@ -2999,6 +2999,14 @@ ${workingMemory}`;
     return chunkMessageText(text, tokenSize * MESSAGE_EMBEDDING_CHARS_PER_TOKEN);
   }
 
+  /** Splits text the way message saves do, so each chunk fits the embedder's input limit. */
+  private chunkForEmbedder(text: string) {
+    return chunkMessageText(
+      text,
+      resolveMaxChunkChars({ maxChunkChars: this.configuredMaxChunkChars, embedder: this.embedder }),
+    );
+  }
+
   private hasher = xxhash();
 
   // Embedding is computationally expensive, so cache content -> embeddings/chunks.
@@ -3024,7 +3032,7 @@ ${workingMemory}`;
       this.logger.debug('Embedding cache hit', { contentHash: key.toString(), chunks: cached.chunks.length });
       return cached;
     }
-    const chunks = this.chunkText(content);
+    const chunks = this.chunkForEmbedder(content);
     const { embeddings, usage } = await this.embedValues(chunks);
 
     const result = {
@@ -4352,7 +4360,7 @@ Notes:
     let embeddings: number[][] = [];
     let dimension: number | undefined;
     if (this.isSelfEmbedding) {
-      chunks = this.chunkText(text);
+      chunks = this.chunkForEmbedder(text);
       if (chunks.length === 0) {
         return;
       }
