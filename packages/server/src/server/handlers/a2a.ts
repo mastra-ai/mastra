@@ -19,6 +19,7 @@ import type { WaitUntilFn } from '@mastra/core/channels';
 import type { IMastraLogger } from '@mastra/core/logger';
 import type { Mastra } from '@mastra/core/mastra';
 import type { RequestContext } from '@mastra/core/request-context';
+import type { ValidationErrorHook } from '@mastra/core/server';
 import { z } from 'zod/v4';
 import { signAgentCard } from '../a2a/agent-card-signing';
 import { createV1AgentCard } from '../a2a/agent-card-v1';
@@ -2695,12 +2696,35 @@ function isV1Method(method: string): method is keyof typeof a2aV1MethodMap {
   return Object.hasOwn(a2aV1MethodMap, method);
 }
 
+// Invalid JSON-RPC requests get a JSON-RPC error response, not the generic 400 body. The hook
+// can't see the request id, so `id` is null as JSON-RPC 2.0 requires when it can't be determined.
+const a2aValidationError: ValidationErrorHook = error => {
+  const issue = error.issues[0];
+  const field = issue?.path[0];
+  const code =
+    field === 'method' && issue?.code === 'invalid_union'
+      ? -32601
+      : field === 'params' && error.issues.every(i => i.path[0] === 'params')
+        ? -32602
+        : -32600;
+  const message = code === -32601 ? 'Method not found' : code === -32602 ? 'Invalid params' : 'Invalid Request';
+  return {
+    status: 200,
+    body: {
+      jsonrpc: '2.0',
+      id: null,
+      error: { code, message, data: error.issues.map(i => ({ path: i.path.map(String), message: i.message })) },
+    },
+  };
+};
+
 export const AGENT_EXECUTION_ROUTE = createRoute({
   method: 'POST',
   path: '/a2a/:agentId',
   responseType: 'datastream-response',
   pathParamSchema: a2aAgentIdPathParams,
   bodySchema: agentExecutionBodySchema,
+  onValidationError: a2aValidationError,
   responseSchema: agentExecutionResponseSchema,
   summary: 'Execute agent',
   description: 'Executes an agent action via JSON-RPC 2.0 over A2A protocol',
