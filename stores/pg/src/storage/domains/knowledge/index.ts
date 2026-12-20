@@ -11,7 +11,7 @@ import type { DbClient, PgDomainConfig } from '../../db';
 import { resolvePgConfig } from '../../db';
 import { PgKnowledgeImporters, pgKnowledgeImportersDDL } from './importers';
 import {
-  checkLegacyLayout,
+  admitLegacyLayout,
   knowledgeClient,
   KnowledgeCompatibilityError,
   migrateLinkIndexes,
@@ -26,11 +26,15 @@ import {
   resetPgKnowledgePagesSchema,
 } from './pages-schema';
 import { PG_KNOWLEDGE_SEQUENCE_TABLES, PgKnowledgeSequences, pgKnowledgeSequencesDDL } from './sequences';
+import { runKnowledgeSetup } from './setup';
 
 const loadKnowledgePagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
 
 type KnowledgeConfig = PgDomainConfig &
-  Pick<PostgresBaseConfig, 'autoMigrateKnowledgeLinkIndexes' | 'knowledgeLinkIndexBuild'>;
+  Pick<
+    PostgresBaseConfig,
+    'knowledgeSetupLockTimeoutMs' | 'autoMigrateKnowledgeLinkIndexes' | 'knowledgeLinkIndexBuild'
+  >;
 
 type PgKnowledgeIsolationConfig = {
   schemaName?: string;
@@ -194,6 +198,7 @@ export class KnowledgePG extends KnowledgeStorage {
   }
 
   readonly #raw: DbClient;
+  readonly #setupLockTimeoutMs?: number;
   readonly #client: DbClient;
   readonly #schemaName?: string;
   readonly #pages: PgKnowledgePages;
@@ -211,12 +216,14 @@ export class KnowledgePG extends KnowledgeStorage {
     super({ storageIsolationKey: config.storageIsolationKey ?? getPgKnowledgeIsolationKey(config) });
     const { client: raw, schemaName } = resolvePgConfig(config);
     this.#raw = raw;
+    this.#setupLockTimeoutMs = config.knowledgeSetupLockTimeoutMs;
     const client = raw instanceof TransactionDbClient ? raw : knowledgeClient(raw, schemaName);
     this.#client = client;
     this.#schemaName = schemaName;
     this.#build = config.knowledgeLinkIndexBuild;
     this.#autoMigrate = config.autoMigrateKnowledgeLinkIndexes;
-    if (coreFeatures.has('knowledge-importers')) this.#importers = new PgKnowledgeImporters({ client, schemaName });
+    if (coreFeatures.has('knowledge-importers'))
+      this.#importers = new PgKnowledgeImporters({ client, schemaName, setupLockTimeoutMs: this.#setupLockTimeoutMs });
     this.#pages = new PgKnowledgePages({
       client,
       schemaName,
@@ -246,6 +253,7 @@ export class KnowledgePG extends KnowledgeStorage {
     });
     if (coreFeatures.has('knowledge-sequences')) {
       this.#sequences = new PgKnowledgeSequences({
+        setupLockTimeoutMs: this.#setupLockTimeoutMs,
         client,
         schemaName,
       });
@@ -321,7 +329,8 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#checkLimits(this.#autoMigrate === true);
   }
   #checkLimits(migrate: boolean) {
-    if (!coreFeatures.has('knowledge-page-limits')) return checkLegacyLayout(this.#raw, this.#schemaName, true);
+    if (!coreFeatures.has('knowledge-page-limits'))
+      return admitLegacyLayout(this.#raw, this.#schemaName, this.#setupLockTimeoutMs, true);
     return (this.#verification ??= this.#verify(migrate).catch(error => {
       this.#verification = undefined;
       throw error;
@@ -329,7 +338,14 @@ export class KnowledgePG extends KnowledgeStorage {
   }
   async #verify(migrate: boolean) {
     this.#pages.pageDepth = 10;
-    const active = await verifiedLinkIndexes(this.#client, this.#schemaName);
+    // A caller's transaction keeps its own lock settings; otherwise bound the read-only check like setup DDL.
+    const active =
+      this.#client instanceof TransactionDbClient
+        ? await verifiedLinkIndexes(this.#client, this.#schemaName)
+        : await runKnowledgeSetup(this.#client, this.#setupLockTimeoutMs, async tx => {
+            await tx.query('SET TRANSACTION READ ONLY');
+            return verifiedLinkIndexes(tx, this.#schemaName);
+          });
     if (active) {
       if (!coreFeatures.has('knowledge-page-limits'))
         throw new Error('Upgrade Core before using extended Knowledge limits');
@@ -349,19 +365,23 @@ export class KnowledgePG extends KnowledgeStorage {
     }
   }
   async init(): Promise<void> {
-    await checkLegacyLayout(this.#raw, this.#schemaName);
+    await admitLegacyLayout(this.#raw, this.#schemaName, this.#setupLockTimeoutMs);
     if (this.#sequences && this.#raw !== this.#client) {
       // Legacy admission requires both layouts. Never commit page tables alone on a failed first attempt.
-      const sequences = await this.#raw.tx(async tx => {
+      const sequences = await runKnowledgeSetup(this.#raw, this.#setupLockTimeoutMs, async tx => {
         const client = new TransactionDbClient(tx);
-        await initPgKnowledgePagesSchema(client, this.#schemaName);
-        const view = new PgKnowledgeSequences({ client, schemaName: this.#schemaName });
+        await initPgKnowledgePagesSchema(client, this.#schemaName, this.#setupLockTimeoutMs);
+        const view = new PgKnowledgeSequences({
+          client,
+          schemaName: this.#schemaName,
+          setupLockTimeoutMs: this.#setupLockTimeoutMs,
+        });
         await view.init();
         return view;
       });
       this.#sequences.sharesTablesWith(sequences);
     } else {
-      await initPgKnowledgePagesSchema(this.#raw, this.#schemaName);
+      await initPgKnowledgePagesSchema(this.#raw, this.#schemaName, this.#setupLockTimeoutMs);
       await this.#sequences?.init();
     }
     this.#verification = undefined;
@@ -380,6 +400,7 @@ export class KnowledgePG extends KnowledgeStorage {
           const view = new KnowledgePG({
             client: new TransactionDbClient(tx),
             schemaName: this.#schemaName,
+            knowledgeSetupLockTimeoutMs: this.#setupLockTimeoutMs,
             storageIsolationKey: this.getStorageIsolationKey(),
           });
           if (this.#sequences) view.#sequences?.sharesTablesWith(this.#sequences);
@@ -407,14 +428,18 @@ export class KnowledgePG extends KnowledgeStorage {
 
   /** Pages and importer rows go together, in one transaction: no node map outlives its pages. */
   override async dangerouslyReset(): Promise<void> {
-    await this.#client.tx(async tx => {
+    await runKnowledgeSetup(this.#client, this.#setupLockTimeoutMs, async tx => {
       const client = new TransactionDbClient(tx);
       if (this.#importers) await new PgKnowledgeImporters({ client, schemaName: this.#schemaName }).clearOnReset();
       const sequences = this.#sequences
-        ? new PgKnowledgeSequences({ client, schemaName: this.#schemaName }).sharesTablesWith(this.#sequences)
+        ? new PgKnowledgeSequences({
+            client,
+            schemaName: this.#schemaName,
+            setupLockTimeoutMs: this.#setupLockTimeoutMs,
+          }).sharesTablesWith(this.#sequences)
         : undefined;
       await sequences?.dropOnReset();
-      await resetPgKnowledgePagesSchema(client, this.#schemaName);
+      await resetPgKnowledgePagesSchema(client, this.#schemaName, this.#setupLockTimeoutMs);
       await sequences?.init();
     });
     this.#verification = undefined;

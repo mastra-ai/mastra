@@ -1020,6 +1020,14 @@ export class InternalMastraMCPClient extends MastraBase {
     }
   }
 
+  private assertToolExecutionAllowed(): void {
+    if (this.explicitlyDisconnected) {
+      throw new Error(
+        `MCP client is disconnected. Reconnect explicitly (for example via listTools()) before calling tools on server "${this.name}" again.`,
+      );
+    }
+  }
+
   /**
    * Change notifications the caller has asked for. The client keeps exactly one
    * `subscriptions/listen` stream open for this interest set, replaces it when the
@@ -1034,6 +1042,7 @@ export class InternalMastraMCPClient extends MastraBase {
   private subscriptionStream?: McpSubscription;
   private subscriptionUpdate: Promise<unknown> = Promise.resolve();
   private lifecycleGeneration = 0;
+  private explicitlyDisconnected = false;
   private readonly eventStreamRouter: EventStreamRouter;
   private onEventStreamSent?: (id: string) => void;
 
@@ -1092,6 +1101,10 @@ export class InternalMastraMCPClient extends MastraBase {
           }
         }
 
+        // An older handshake must not clear a newer explicit disconnect.
+        if (this.lifecycleGeneration === generation) {
+          this.explicitlyDisconnected = false;
+        }
         resolve(true);
         for (const subscription of this.eventSubscriptions) subscription.onReconnected();
 
@@ -1282,6 +1295,7 @@ export class InternalMastraMCPClient extends MastraBase {
   async disconnect() {
     // Invalidate tool calls that started before this explicit teardown. Their
     // recovery path must not establish a replacement connection afterwards.
+    this.explicitlyDisconnected = true;
     this.lifecycleGeneration++;
 
     // A connect that never finishes would otherwise hold the reconnect awaited below forever.
@@ -1425,6 +1439,7 @@ export class InternalMastraMCPClient extends MastraBase {
       if (this.lifecycleGeneration !== lifecycleGeneration) {
         throw new Error('MCP client was disconnected while recovering the failed transport');
       }
+      this.assertToolExecutionAllowed();
 
       const reconnectPromise = this.reconnectPromise;
       if (reconnectPromise) {
@@ -1442,6 +1457,7 @@ export class InternalMastraMCPClient extends MastraBase {
       if (this.lifecycleGeneration !== lifecycleGeneration) {
         throw new Error('MCP client was disconnected while recovering the failed transport');
       }
+      this.assertToolExecutionAllowed();
       return;
     }
   }
@@ -2039,6 +2055,7 @@ export class InternalMastraMCPClient extends MastraBase {
             workflow?: ToolSuspendHost;
           },
         ) => {
+          this.assertToolExecutionAllowed();
           const operationContext = context?.requestContext ?? null;
 
           // A hydrated tool was rebuilt from cache without ever opening a connection, so the
