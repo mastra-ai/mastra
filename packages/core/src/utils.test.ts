@@ -64,6 +64,20 @@ describe('maskStreamTags', () => {
     expect(onMask).toHaveBeenCalled();
   });
 
+  it.each([
+    // rejected prefix, then a complete opener in the same chunk
+    [['a <s', 'x <secret>hidden</secret> b'], 'a <sx  b'],
+    [['a <s<secret>hidden</secret> b'], 'a <s b'],
+    // rejected prefix, then a split opener
+    [['a <s', 'x <sec', 'ret>hidden</secret> b'], 'a <sx  b'],
+    [['a <sx <se', 'cret>hid', 'den</secret> b'], 'a <sx  b'],
+  ])('emits a rejected opening prefix and still masks a later opener: %j', async (input, expected) => {
+    const onStart = vi.fn();
+    const yielded = await collectStream(maskStreamTags(makeStream(input), 'secret', { onStart }));
+    expect(yielded).toBe(expected);
+    expect(onStart).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps a partial opening tag that ends the stream', async () => {
     const masked = maskStreamTags(makeStream(['Hello <s', 'ec']), 'secret');
     expect(await collectStream(masked)).toBe('Hello <sec');
