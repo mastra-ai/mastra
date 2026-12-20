@@ -114,9 +114,10 @@ export abstract class ThreadStateStorage extends MastraBase {
 
   /**
    * Delete every state value for a thread, whatever its type. Called when the thread is deleted.
+   * The default only clears the built-in `task` and `goal` types; adapters should override it.
    */
   async deleteAllStates({ threadId }: { threadId: string }): Promise<void> {
-    throw new Error(`${this.constructor.name} does not implement deleteAllStates (thread ${threadId})`);
+    await Promise.all(['task', 'goal'].map(type => this.deleteState({ threadId, type })));
   }
 
   /**

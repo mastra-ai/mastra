@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeEach } from 'vitest';
 
+import { ThreadStateStorage } from './base';
 import type { TaskRecord } from './base';
 import { InMemoryThreadStateStorage } from './inmemory';
 
@@ -86,6 +87,21 @@ describe('InMemoryThreadStateStorage', () => {
     for (const type of ['task', 'goal', 'workspace-reads']) {
       expect(await store.getState({ threadId: 'thread-1', type })).toBeUndefined();
       expect(await store.getState({ threadId: 'thread-2', type })).toEqual({ type });
+    }
+  });
+
+  it('falls back to clearing task and goal for an adapter without its own deleteAllStates', async () => {
+    class CustomStore extends InMemoryThreadStateStorage {
+      override deleteAllStates = ThreadStateStorage.prototype.deleteAllStates;
+    }
+    const custom = new CustomStore();
+    for (const threadId of ['thread-1', 'thread-2']) {
+      for (const type of ['task', 'goal']) await custom.setState({ threadId, type, value: { type } });
+    }
+    await expect(custom.deleteAllStates({ threadId: 'thread-1' })).resolves.toBeUndefined();
+    for (const type of ['task', 'goal']) {
+      expect(await custom.getState({ threadId: 'thread-1', type })).toBeUndefined();
+      expect(await custom.getState({ threadId: 'thread-2', type })).toEqual({ type });
     }
   });
 
