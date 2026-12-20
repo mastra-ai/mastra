@@ -96,12 +96,22 @@ describeForAllEngines(
         const callOptions = instructions === undefined ? {} : { instructions };
 
         for (const call of ['generate', 'stream'] as const) {
-          const before = llm.getRequests().length;
-          if (call === 'generate') await agent.generate('Hello.', callOptions);
-          else await (await agent.stream('Hello.', callOptions)).text;
+          const prompt = `Hello from ${call}.`;
+          if (call === 'generate') {
+            await agent.generate(prompt, callOptions);
+          } else {
+            // Durable engines wrap the stream in `{ output, cleanup }`.
+            const result: any = await agent.stream(prompt, callOptions);
+            for await (const _chunk of (result.output ?? result).fullStream) {
+              // drain
+            }
+            result.cleanup?.();
+          }
 
-          expect(llm.getRequests().length, call).toBe(before + 1);
-          const systemPrompt = systemPromptOf(llm.getRequests().at(-1)!);
+          // Find this call's own request so a call that sends none cannot pass on the other call's request.
+          const request = llm.getRequests().find(r => JSON.stringify(r.body?.messages).includes(prompt));
+          expect(request, call).toBeDefined();
+          const systemPrompt = systemPromptOf(request!);
           expect(systemPrompt.includes('DEFAULT INSTRUCTIONS'), call).toBe(expected === 'DEFAULT INSTRUCTIONS');
           expect(systemPrompt.includes('CALL INSTRUCTIONS'), call).toBe(expected === 'CALL INSTRUCTIONS');
         }
