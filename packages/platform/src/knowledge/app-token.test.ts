@@ -13,13 +13,13 @@ afterEach(() => {
 const options = { instanceId: 'scope-test', appToken: 'mkt_synthetic', apiUrl: 'http://localhost' };
 it('sends app-token calls only through the scoped endpoint and refuses raw storage', async () => {
   vi.stubEnv('MASTRA_PLATFORM_SECRET_KEY', 'owner');
-  const send = vi.fn(async () => new Response(encodeKnowledgeTransport({ result: [] })));
+  const send = vi.fn(async () => new Response(encodeKnowledgeTransport({ result: { mode: 'keyword', hits: [] } })));
   vi.stubGlobal('fetch', send);
   const k = new PlatformKnowledge(options);
   await expect(k.getStorage()).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
   await expect(k.searchPages({ query: 'acts', read: 'all' })).resolves.toEqual([]);
   expect(send).toHaveBeenCalledExactlyOnceWith(
-    'http://localhost/v1/knowledge/scope-test/app/operations/searchPages',
+    'http://localhost/v1/knowledge/scope-test/app/operations/searchPagesHybrid',
     expect.objectContaining({ headers: expect.objectContaining({ authorization: 'Bearer mkt_synthetic' }) }),
   );
 });
@@ -83,7 +83,12 @@ it('never downgrades an explicit missing app token to an owner credential', () =
 
 it('snapshots concrete run scopes and requires a narrowing-aware endpoint on every operation', async () => {
   const scopes = ['client:acme:matter-1'];
-  const send = vi.fn(async () => new Response(encodeKnowledgeTransport({ result: [] })));
+  const send = vi.fn(
+    async (url: string) =>
+      new Response(
+        encodeKnowledgeTransport({ result: url.endsWith('searchPagesHybrid') ? { mode: 'hybrid', hits: [] } : null }),
+      ),
+  );
   vi.stubGlobal('fetch', send);
   const client = new PlatformKnowledge({ ...options, scopes });
   scopes.push('client:acmecorp:matter-1');
@@ -92,7 +97,7 @@ it('snapshots concrete run scopes and requires a narrowing-aware endpoint on eve
   await client.getPage({ id: 'a', read: 'all' });
   expect(send).toHaveBeenCalledTimes(2);
   for (const [operation, args] of [
-    ['searchPages', input],
+    ['searchPagesHybrid', input],
     ['getPage', { id: 'a', read: 'all' }],
   ] as const) {
     expect(send).toHaveBeenCalledWith(

@@ -1,39 +1,76 @@
+import { createServer } from 'node:http';
 import { KnowledgeUnsupportedCapabilityError } from '@mastra/core/storage';
-import { afterEach, expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import { PlatformKnowledge } from './index';
-const options = { instanceId: 'search', accessToken: 'host', apiUrl: 'http://localhost' };
+
 const input = { query: 'refunds', read: 'all' as const, scopeIds: ['visible'], limit: 4 };
-afterEach(() => vi.unstubAllGlobals());
-it.each(['keyword', 'hybrid'])('opts into a guarded page search and accepts explicit %s results', async mode => {
-  const send = vi.fn(async () => Response.json({ result: { mode, hits: [] } }));
-  vi.stubGlobal('fetch', send);
-  await expect(new PlatformKnowledge({ ...options, hybridSearch: true }).searchPages(input)).resolves.toEqual([]);
-  expect(send).toHaveBeenCalledWith(
-    expect.stringMatching(/operations\/searchPagesHybrid$/),
-    expect.objectContaining({ body: JSON.stringify({ input }) }),
+const hits = [{ page: { id: 'refund-policy' } }];
+
+async function serve(...responses: { status: number; body: string }[]) {
+  const calls: { path?: string; body: unknown }[] = [];
+  const server = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    calls.push({ path: req.url, body: JSON.parse(body) });
+    const response = responses.shift();
+    res.writeHead(response?.status ?? 500, { 'content-type': 'application/json' });
+    res.end(response?.body);
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  onTestFinished(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP port');
+  return { calls, options: { instanceId: 'search', apiUrl: `http://127.0.0.1:${address.port}` } };
+}
+
+it('uses hosted search by default and keeps asking after a keyword response', async () => {
+  const { calls, options } = await serve(
+    { status: 200, body: JSON.stringify({ result: { mode: 'keyword', reason: 'indexing', hits: [] } }) },
+    { status: 200, body: JSON.stringify({ result: { mode: 'hybrid', hits } }) },
   );
+  const client = new PlatformKnowledge({ ...options, accessToken: 'host' });
+  await expect(client.searchPages(input)).resolves.toEqual([]);
+  await expect(client.searchPages(input)).resolves.toEqual(hits);
+  expect(calls.map(call => call.path)).toEqual(Array(2).fill('/v1/knowledge/search/operations/searchPagesHybrid'));
 });
-it('preserves app token scope restrictions', async () => {
-  const send = vi.fn(async () => Response.json({ result: { mode: 'hybrid', hits: [] } }));
-  vi.stubGlobal('fetch', send);
-  await new PlatformKnowledge({
-    appToken: 'mkt_test',
-    instanceId: 'search',
-    scopes: [],
-    hybridSearch: true,
-  }).searchPages(input);
-  expect(send).toHaveBeenCalledExactlyOnceWith(
-    expect.stringMatching(/app\/operations\/scoped.searchPagesHybrid$/),
-    expect.objectContaining({ body: JSON.stringify({ input: { scopes: [], input } }) }),
+
+it('remembers an unknown operation only on the calling client and retains scope restrictions', async () => {
+  const legacy = { status: 200, body: JSON.stringify({ result: hits }) };
+  const { calls, options } = await serve(
+    { status: 404, body: JSON.stringify({ detail: 'Knowledge operation not found' }) },
+    legacy,
+    legacy,
+    { status: 200, body: JSON.stringify({ result: { mode: 'hybrid', hits } }) },
   );
+  const app = { ...options, appToken: 'mkt_test', scopes: ['visible'] };
+  const client = new PlatformKnowledge(app);
+  const later = { ...input, query: 'returns' };
+  await expect(client.searchPages(input)).resolves.toEqual(hits);
+  await expect(client.searchPages(later)).resolves.toEqual(hits);
+  await expect(new PlatformKnowledge(app).searchPages(input)).resolves.toEqual(hits);
+  const path = '/v1/knowledge/search/app/operations/scoped.searchPages';
+  const body = { input: { scopes: app.scopes, input } };
+  expect(calls).toEqual([
+    { path: `${path}Hybrid`, body },
+    { path, body },
+    { path, body: { input: { scopes: app.scopes, input: later } } },
+    { path: `${path}Hybrid`, body },
+  ]);
 });
-it.each([404, 200])('never retries an unsupported search on a plain route (%i)', async status => {
-  const send = vi.fn(async () =>
-    Response.json(status === 404 ? { detail: 'Knowledge operation not found' } : { result: [] }, { status }),
-  );
-  vi.stubGlobal('fetch', send);
-  await expect(new PlatformKnowledge({ ...options, hybridSearch: true }).searchPages(input)).rejects.toBeInstanceOf(
+
+it.each(['null', 'not JSON', '{"result":[]}'])('rejects malformed search success without retrying: %s', async body => {
+  const { calls, options } = await serve({ status: 200, body });
+  await expect(new PlatformKnowledge({ ...options, accessToken: 'host' }).searchPages(input)).rejects.toBeInstanceOf(
     KnowledgeUnsupportedCapabilityError,
   );
-  expect(send).toHaveBeenCalledTimes(1);
+  expect(calls).toHaveLength(1);
+});
+
+it.each([403, 404, 500])('propagates unrelated HTTP %i without changing routes', async status => {
+  const { calls, options } = await serve({ status, body: JSON.stringify({ detail: 'Instance unavailable' }) });
+  await expect(new PlatformKnowledge({ ...options, accessToken: 'host' }).searchPages(input)).rejects.toMatchObject({
+    status,
+    message: 'Instance unavailable',
+  });
+  expect(calls.map(call => call.path)).toEqual(['/v1/knowledge/search/operations/searchPagesHybrid']);
 });
