@@ -425,8 +425,16 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     try {
       detail = await this.#send<PageResult>('getPageWithRecord', { id: page.id, read: input.read }, decodePage);
     } catch (error) {
-      // Older services can return the ordinary page but have no record detail operation.
-      if (isUnknownOperation(error)) return page;
+      // Older services check unknown POST operations as writes before dispatching them.
+      // A supported detail read requires read permission, so keep propagating read denials.
+      if (
+        isUnknownOperation(error) ||
+        (error instanceof Error &&
+          'status' in error &&
+          error.status === 403 &&
+          error.message === 'Missing permission: knowledge:write')
+      )
+        return page;
       throw error;
     }
     if (!detail || detail.id !== page.id || detail.version !== page.version) throw new KnowledgeConflictError(page.id);
