@@ -2,14 +2,20 @@
 '@mastra/core': minor
 ---
 
-Vault can now encrypt grant secrets with your own key service, such as a cloud KMS, through the new `encryption` option. A secret that can't be decrypted (for example because the key service is down or access is denied) is now denied with a 502 instead of throwing.
+**Breaking (Enterprise Vault, alpha):** `Vault` now requires an `encryption` option, and `encryptionKey` is removed. Pass `LocalEncryption` for a local key ring, or your own `VaultEncryption` subclass to use a key service such as a cloud KMS. A secret that can't be decrypted (for example because the key service is down or access is denied) is now denied with a 502 instead of throwing.
 
 ```ts
-const vault = new Vault({
+// Before
+new Vault({ storage, signer, encryptionKey: process.env.VAULT_KEY });
+
+// After
+import { LocalEncryption, Vault } from '@mastra/core/vault/ee';
+
+new Vault({
   storage,
-  encryption: {
-    seal: (plaintext, aad) => kms.encrypt(plaintext, aad),
-    open: (sealed, aad) => kms.decrypt(sealed, aad),
-  },
+  signer,
+  encryption: new LocalEncryption({ keys: [{ id: '2026-12', secret: process.env.VAULT_KEY! }] }),
 });
 ```
+
+To use a key service, extend `VaultEncryption` and implement `seal()` and `open()`. An optional `verify()` runs once before first use so misconfiguration fails early.
