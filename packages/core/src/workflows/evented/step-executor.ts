@@ -387,7 +387,7 @@ export class StepExecutor extends MastraBase {
                     },
                     outputWriter,
                   ),
-                  abort: () => {
+                  abort: (): InnerOutput => {
                     abortController?.abort();
                   },
                   [PUBSUB_SYMBOL]: this.getStepPubsub(),
@@ -715,7 +715,7 @@ export class StepExecutor extends MastraBase {
               },
               outputWriter,
             ),
-            abort: () => {
+            abort: (): InnerOutput => {
               abortController?.abort();
             },
             [PUBSUB_SYMBOL]: this.getStepPubsub(),
@@ -798,7 +798,7 @@ export class StepExecutor extends MastraBase {
               bail: (_result: any) => {
                 throw new Error('Not implemented');
               },
-              abort: () => {
+              abort: (): InnerOutput => {
                 abortController?.abort();
               },
               writer: new ToolStream(
@@ -893,7 +893,7 @@ export class StepExecutor extends MastraBase {
               bail: (_result: any) => {
                 throw new Error('Not implemented');
               },
-              abort: () => {
+              abort: (): InnerOutput => {
                 abortController?.abort();
               },
               writer: new ToolStream(
