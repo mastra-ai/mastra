@@ -3093,6 +3093,112 @@ describe('A2A Handler', () => {
     });
   });
 
+  describe('historyLength on message/send and tasks/get (#33695)', () => {
+    const message = (messageId: string, role: 'user' | 'agent' = 'user') => ({
+      kind: 'message' as const,
+      messageId,
+      role,
+      parts: [{ kind: 'text' as const, text: messageId }],
+    });
+
+    it('trims the history returned by tasks/get without changing the stored task', async () => {
+      const taskStore = new InMemoryTaskStore();
+      await taskStore.save({
+        agentId: 'test-agent',
+        data: {
+          id: 'task-1',
+          contextId: 'context-1',
+          kind: 'task',
+          status: { state: 'completed' },
+          history: [message('m1'), message('m2'), message('m3')],
+        },
+      });
+      const get = async (historyLength?: number) =>
+        (
+          (await handleTaskGet({
+            requestId: 1,
+            taskStore,
+            agentId: 'test-agent',
+            taskId: 'task-1',
+            historyLength,
+          })) as any
+        ).result.history.map((m: any) => m.messageId);
+
+      expect(await get(2)).toEqual(['m2', 'm3']);
+      expect(await get(0)).toEqual([]);
+      expect(await get()).toEqual(['m1', 'm2', 'm3']);
+    });
+
+    it('trims the history returned by message/send', async () => {
+      const reply = vi.fn().mockResolvedValue({ text: 'reply' });
+      const agent = { generate: reply, resumeGenerate: reply } as unknown as Agent;
+      const send = async (historyLength: number) => {
+        const taskStore = new InMemoryTaskStore();
+        await taskStore.save({
+          agentId: 'test-agent',
+          data: {
+            id: 'task-1',
+            contextId: 'context-1',
+            kind: 'task',
+            status: { state: 'input-required' },
+            history: [message('m1'), message('m2', 'agent')],
+          },
+        });
+        return (
+          (await handleMessageSend({
+            requestId: 1,
+            params: {
+              message: { ...message('m3'), taskId: 'task-1', contextId: 'context-1' },
+              configuration: { historyLength },
+            },
+            taskStore,
+            agent,
+            agentId: 'test-agent',
+            requestContext: new RequestContext(),
+          })) as any
+        ).result.history;
+      };
+
+      expect((await send(10)).length).toBeGreaterThan(1);
+      expect(await send(1)).toHaveLength(1);
+      expect(await send(0)).toEqual([]);
+    });
+
+    it('trims the history when a non-blocking send returns a task that is already working', async () => {
+      const agent = { generate: vi.fn() } as unknown as Agent;
+      const send = async (historyLength: number) => {
+        const taskStore = new InMemoryTaskStore();
+        await taskStore.save({
+          agentId: 'test-agent',
+          data: {
+            id: 'task-1',
+            contextId: 'context-1',
+            kind: 'task',
+            status: { state: 'working' },
+            history: [message('m1'), message('m2', 'agent'), message('m3')],
+          },
+        });
+        return (
+          (await handleMessageSend({
+            requestId: 1,
+            params: {
+              message: { ...message('m4'), taskId: 'task-1', contextId: 'context-1' },
+              configuration: { historyLength, blocking: false },
+            },
+            taskStore,
+            agent,
+            agentId: 'test-agent',
+            requestContext: new RequestContext(),
+          })) as any
+        ).result.history.map((m: any) => m.messageId);
+      };
+
+      expect(await send(2)).toEqual(['m2', 'm3']);
+      expect(await send(0)).toEqual([]);
+      expect(agent.generate).not.toHaveBeenCalled();
+    });
+  });
+
   describe('handleTaskGet', () => {
     it('should return the task', async () => {
       const requestId = 'test-request-id';
