@@ -141,7 +141,20 @@ describe('Knowledge compatibility admission', () => {
   it('refuses an unreadable catalog instead of inferring a fresh schema', async () => {
     oldCore();
     const domain = new KnowledgePG(config);
-    vi.spyOn(pool, 'query').mockRejectedValueOnce(new Error('catalog unavailable'));
+    // Fail the catalog read itself, on whichever connection runs it.
+    const query = Client.prototype.query;
+    let failed = false;
+    vi.spyOn(Client.prototype, 'query').mockImplementation(function (this: Client, ...args: any[]) {
+      if (!failed && /pg_class/.test(String(args[0]))) {
+        failed = true;
+        const error = new Error('catalog unavailable');
+        // pg.Pool#query passes a callback; direct clients use the promise.
+        const callback = args.find(arg => typeof arg === 'function');
+        if (callback) return void callback(error);
+        return Promise.reject(error);
+      }
+      return (query as (...a: any[]) => any).apply(this, args);
+    } as any);
     await expect(domain.verifyKnowledgeLimits()).rejects.toMatchObject({ code: 'KNOWLEDGE_COMPATIBILITY_UNAVAILABLE' });
   });
 });
@@ -217,6 +230,7 @@ describe('Knowledge setup lock waits', () => {
 
   const opens = {
     domain: () => new KnowledgePG({ ...config, knowledgeSetupLockTimeoutMs: 50 }).init(),
+    verify: () => new KnowledgePG({ ...config, knowledgeSetupLockTimeoutMs: 50 }).verifyKnowledgeLimits(),
     store: () =>
       new PostgresStore({
         ...config,
@@ -225,7 +239,7 @@ describe('Knowledge setup lock waits', () => {
         knowledgeSetupLockTimeoutMs: 50,
       }).initKnowledge(),
   };
-  it.each(['domain', 'store'] as const)(
+  it.each(['domain', 'store', 'verify'] as const)(
     'bounds older Core %s layout checks queued behind another opener',
     async open => {
       oldCore();
