@@ -269,15 +269,17 @@ function decodeHtmlEntities(text: string): string {
 /** Index of the `>` ending the tag at `from`, skipping any `>` inside a quoted attribute value; -1 if none. */
 function tagEnd(html: string, from: number): number {
   let quote = '';
+  let afterEquals = false;
   for (let i = from; i < html.length; i++) {
     const char = html[i]!;
     if (quote) {
       if (char === quote) quote = '';
-    } else if (char === '"' || char === "'") {
+    } else if (afterEquals && (char === '"' || char === "'")) {
       quote = char;
     } else if (char === '>') {
       return i;
     }
+    if (!quote && !/\s/.test(char)) afterEquals = char === '=';
   }
   return -1;
 }
@@ -302,6 +304,12 @@ function htmlDetail(html: string, summaryOnly: boolean, secrets: SentSecrets): s
     if (open < 0) {
       parts.push(html.slice(cursor));
       break;
+    }
+    if (!/[a-z/!?]/.test(lower[open + 1] ?? '')) {
+      // A `<` that cannot start a tag, like `a < b`, is page text.
+      parts.push(html.slice(cursor, open + 1));
+      cursor = open + 1;
+      continue;
     }
     parts.push(html.slice(cursor, open), ' ');
     let resume = -1;

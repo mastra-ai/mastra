@@ -158,6 +158,16 @@ describe('listing the models of a custom endpoint', () => {
       { kind: 'http', status: 503, detail: 'Unavailable: Retry later' },
     ],
     [
+      'an HTML error page with a literal "<" before an apostrophe',
+      async () =>
+        (
+          await startEndpoint(
+            text(503, `<html><body><p>Capacity < 10 and it's low.</p><p>Try again</p></body></html>`, 'text/html'),
+          )
+        ).url,
+      { kind: 'http', status: 503, detail: "Capacity < 10 and it's low. Try again" },
+    ],
+    [
       'a refused connection',
       async () => {
         const closed = await startEndpoint(() => {});
