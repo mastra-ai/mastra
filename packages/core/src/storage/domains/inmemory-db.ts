@@ -82,8 +82,8 @@ export class InMemoryDB {
     string,
     { generation: number; ownerId: string; leaseExpiresAt: Date | null; updatedAt: Date }
   >();
-  /** Memory-domain run fences, keyed by runId. */
-  readonly runFences = new Map<string, { generation: number; ownerId: string }>();
+  /** Memory-domain run fences, keyed by runId. `retired` is set once the fence's execution settled. */
+  readonly runFences = new Map<string, { generation: number; ownerId: string; retired?: true }>();
   readonly workflowDefinitions = new Map<string, WorkflowDefinition>();
   readonly scores = new Map<string, ScoreRowData>();
   readonly traces = new Map<string, TraceEntry>();
