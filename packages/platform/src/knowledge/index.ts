@@ -50,6 +50,8 @@ export interface PlatformKnowledgeOptions extends Omit<
   accessToken?: PlatformAccessToken;
   /** A scoped app token, instead of accessToken. Never falls back to host credentials. */
   appToken?: string;
+  /** Ask hosted Knowledge for hybrid page results. Older services reject this option. */
+  hybridSearch?: boolean;
   /** Concrete scopes for this app token run. Omit for all grants, or pass [] for none. */
   scopes?: readonly string[];
   projectId?: string;
@@ -329,6 +331,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     private readonly endpoint: string,
     private readonly token: PlatformAccessToken,
     private readonly runScopes?: readonly string[],
+    private readonly hybridSearch = false,
   ) {
     super({ storageIsolationKey: endpoint });
     // Forwarded operations are set on the instance itself, so every method, including ones it inherits
@@ -368,6 +371,22 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   }
 
   async request(operation: string, input?: unknown): Promise<unknown> {
+    if (operation === 'searchPages' && this.hybridSearch) {
+      const result = await this.request('searchPagesHybrid', input).catch(error => {
+        if (isUnknownOperation(error)) throw new KnowledgeUnsupportedCapabilityError('searchPagesHybrid');
+        throw error;
+      });
+      if (
+        result &&
+        typeof result === 'object' &&
+        'mode' in result &&
+        (result.mode === 'hybrid' || result.mode === 'keyword') &&
+        'hits' in result &&
+        Array.isArray(result.hits)
+      )
+        return result.hits;
+      throw new KnowledgeUnsupportedCapabilityError('searchPagesHybrid');
+    }
     const token = typeof this.token === 'function' ? await this.token() : this.token;
     // Older services must reject narrowed requests rather than silently use all grants.
     const route = this.runScopes ? `scoped.${operation}` : operation;
@@ -777,7 +796,9 @@ export class PlatformKnowledge extends Knowledge {
       throw new TypeError('Pass a valid appToken instead of accessToken');
     if (scoped)
       for (const key of Object.keys(options))
-        if (!['appToken', 'apiUrl', 'instanceId', 'id', 'tools', 'pinnedContext', 'scopes'].includes(key))
+        if (
+          !['appToken', 'apiUrl', 'instanceId', 'id', 'tools', 'pinnedContext', 'scopes', 'hybridSearch'].includes(key)
+        )
           throw new KnowledgeUnsupportedCapabilityError(key);
     const token = scoped
       ? options.appToken
@@ -801,6 +822,7 @@ export class PlatformKnowledge extends Knowledge {
       accessToken: _accessToken,
       appToken: _appToken,
       scopes,
+      hybridSearch,
       projectId: _projectId,
       instanceId: _instanceId,
       apiUrl: _apiUrl,
@@ -809,7 +831,12 @@ export class PlatformKnowledge extends Knowledge {
       ...config
     } = options;
     const endpoint = `${apiUrl.replace(/\/$/, '')}/v1/knowledge/${encodeURIComponent(instanceId)}`;
-    const remote = new RemoteKnowledgeStorage(scoped ? `${endpoint}/app` : endpoint, token, scopes && [...scopes]);
+    const remote = new RemoteKnowledgeStorage(
+      scoped ? `${endpoint}/app` : endpoint,
+      token,
+      scopes && [...scopes],
+      hybridSearch,
+    );
     const storage = new MastraCompositeStore({
       id: `platform-knowledge-${instanceId}`,
       domains: { knowledge: remote },
