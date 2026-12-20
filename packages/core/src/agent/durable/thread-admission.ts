@@ -41,6 +41,25 @@ export function threadAdmissionStore(agent: unknown): AdmissionAnswer | Promise<
 }
 
 /**
+ * `agent`'s `__readThread` (see `AgentExecutionEngine.readThread`), or `leased` for an object that is no agent.
+ */
+export function readThread<T>(
+  agent: unknown,
+  admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
+  leased: () => T | Promise<T>,
+): T | Promise<T> {
+  const owner = agent as
+    | {
+        __readThread?: <U>(
+          admitted: (store: SignalRunAdmissionStore) => U | Promise<U>,
+          leased: () => U | Promise<U>,
+        ) => U | Promise<U>;
+      }
+    | undefined;
+  return typeof owner?.__readThread === 'function' ? owner.__readThread(admitted, leased) : leased();
+}
+
+/**
  * The status a run's saved loop snapshot shows it ended with: its own status, or `failed` for a `running` snapshot
  * with a failed step, which fails the loop. A run whose terminal delivery was abandoned (evented) keeps such a
  * snapshot: the step's failure was saved, the run's end never was. `undefined` for a run that has not ended.

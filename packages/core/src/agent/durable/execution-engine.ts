@@ -988,6 +988,20 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     return store instanceof Promise ? store.then(admitting => admitting !== undefined) : store !== undefined;
   }
 
+  /** A lookup that fails reads as for a run that takes the lease. */
+  readThread<T>(
+    admission: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>,
+    admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
+    leased: () => T | Promise<T>,
+  ): T | Promise<T> {
+    const store = admission();
+    if (!(store instanceof Promise)) return store ? admitted(store) : leased();
+    return store.then(
+      found => (found ? admitted(found) : leased()),
+      () => leased(),
+    );
+  }
+
   /**
    * The run a thread abort stops when no run here answered: the thread's signal run where `admission` admits this
    * agent's runs, else the thread lease owner. Like the lease key, the thread counts only under its own resource.

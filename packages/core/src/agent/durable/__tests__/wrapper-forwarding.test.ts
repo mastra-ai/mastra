@@ -28,6 +28,7 @@ const RUNS_ON_WRAPPER = new Set([
   '__isStoredVersionApplied',
   '__markStoredVersionApplied',
   '__notifyBackgroundTaskFinished',
+  '__readThread',
   '__registerExecutionEnginePolicy',
   '__registerPrimitives',
   '__releaseEndedDurableRun',
