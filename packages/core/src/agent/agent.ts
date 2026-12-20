@@ -210,7 +210,6 @@ import type {
 import type { DelegationRefInput, DelegationRefRegistry } from './delegation-refs';
 import { createDelegationRefRegistry, resolveDelegationRefs } from './delegation-refs';
 import { releaseRemoteAbortListener } from './durable/abort-transport';
-import { admitThreadRun } from './durable/admit-thread-run';
 import {
   AgentStreamEventTypes,
   DurableStepIds,
@@ -227,6 +226,7 @@ import type {
   ExecutionCompletion,
   InheritedExecutionOptions,
   TerminalPublishWrapper,
+  ThreadAdmissionRun,
 } from './durable/execution-engine';
 import type { DurableExecutionClaim, ExecutionFence, UntrackedRunLiveness } from './durable/execution-fence';
 import {
@@ -287,7 +287,7 @@ import {
 } from './durable/stream-adapter';
 import { threadPartsOfEvent } from './durable/stream-parts';
 import { toLiveStructuredOutputSchema } from './durable/structured-output-null-transform';
-import { readThreadHolder, STORED_FOLLOW_UP_INPUT, threadAdmissionStore } from './durable/thread-admission';
+import { STORED_FOLLOW_UP_INPUT } from './durable/thread-admission';
 import type { SignalRunAdmissionStore, StoredFollowUpInput } from './durable/thread-admission';
 import type {
   DurableAgentRecoveredRun,
@@ -2245,6 +2245,14 @@ export class Agent<
     return this.#streamBus;
   }
 
+  /** The memory store that admits this agent's runs to their threads; see `threadAdmissionStore`. @internal */
+  __threadAdmissionStore(): SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined> {
+    // Unregistered agents are never admitted, and never ask the engine, as `__usesSharedRunLog`.
+    if (!this.#mastra) return undefined;
+    // The memory is a fixed instance, so it is the same without the request context.
+    return this.#engine().threadAdmissionStore(this.__getFixedMemory(), () => this.getMemory({}));
+  }
+
   /** Whether run frames are published by workers on Mastra's shared log. @internal */
   __usesSharedRunLog(): boolean {
     // Unregistered agents never ask the engine: resolving the workflow engine before registration
@@ -3555,7 +3563,7 @@ export class Agent<
 
   /**
    * The agent's memory when it is a fixed instance (see `__hasFixedMemory`), read without resolving it: thread
-   * admission keys its answer by the storage this memory reads (see `threadAdmissionStore`).
+   * admission keys its answer by the storage this memory reads (see `__threadAdmissionStore`).
    * @internal
    */
   __getFixedMemory(): MastraMemory | undefined {
@@ -11066,10 +11074,11 @@ export class Agent<
 
   /** Stop the lease owner even when this process has no thread subscription. */
   async #abortThreadLeaseOwner(options: AgentAbortThreadOptions): Promise<boolean> {
-    // On a thread its memory store admits runs to, the run it admitted holds the thread instead of a lease owner.
-    const runId = (await threadAdmissionStore(this))
-      ? (await readThreadHolder(this, options))?.runId
-      : await agentThreadStreamRuntime.getThreadLeaseOwnerRunId(this.getPubSub(), options);
+    const runId = await this.executionEngine.threadHolderRunId(
+      this.getPubSub(),
+      options,
+      await this.__threadAdmissionStore(),
+    );
     if (!runId) return false;
     // Never stop a successor run the caller didn't mean (#24422).
     if (options.expectedRunId !== undefined && options.expectedRunId !== runId) return false;
@@ -11188,12 +11197,29 @@ export class Agent<
 
   /**
    * Close the stored signals of a parked run being aborted. Reads its snapshot, so it starts before the delete.
-   * Runs of an agent that never stores signals read nothing. Whether a run of an evented agent stored them is in
-   * its snapshot: one without memory of its own stores them when a delegating agent hands it memory.
+   * Runs of an agent that never stores signals read nothing. Whether a run of an evented or admitted agent stored
+   * them is in its snapshot: an evented one without memory of its own stores them when a delegating agent hands it
+   * memory, and a read-only run of an admitted agent stores none.
    */
   #closeParkedRunSignals(runId: string): Promise<boolean> | undefined {
-    if (!this.__usesSharedRunLog()) return undefined;
-    return this.#resolveExecutionEngine()?.closeParkedRunSignals(runId);
+    const mayStore = this.#mayStoreSignals();
+    if (mayStore === false) return undefined;
+    if (mayStore === true) return this.#resolveExecutionEngine()?.closeParkedRunSignals(runId);
+    // A process that has not yet resolved the admission answer (one aborting a run it never ran) waits for it, so an
+    // agent that is not admitted still reads nothing. A failed lookup leaves the run open, as a failed close does.
+    return mayStore.then(
+      stores => (stores ? this.#resolveExecutionEngine()?.closeParkedRunSignals(runId) : undefined) ?? true,
+      () => false,
+    );
+  }
+
+  /**
+   * Whether runs of this agent may keep their signals in storage: evented, or admitted to their threads. Without a
+   * promise once that is known; a promise while the admission answer is still resolving.
+   */
+  #mayStoreSignals(): boolean | Promise<boolean> {
+    // Unregistered agents never ask the engine, as `__usesSharedRunLog`.
+    return !!this.#mastra && this.#engine().mayStoreSignals(this.logger, () => this.__threadAdmissionStore());
   }
 
   /**
@@ -11204,10 +11230,12 @@ export class Agent<
    * execution holds the run.
    */
   __closeParkedRunSignals(runId: string, options?: { exclusiveOfResume?: boolean }): Promise<boolean> | undefined {
-    if (!options?.exclusiveOfResume || !this.__usesSharedRunLog() || !this.#resolveExecutionEngine()) {
-      return this.#closeParkedRunSignals(runId);
-    }
-    return this.#closeParkedRunSignalsExclusively(runId);
+    if (!options?.exclusiveOfResume) return this.#closeParkedRunSignals(runId);
+    const exclusively = (stores: boolean) =>
+      stores && this.#resolveExecutionEngine() ? this.#closeParkedRunSignalsExclusively(runId) : undefined;
+    const mayStore = this.#mayStoreSignals();
+    // Nothing is claimed for an agent that turns out not to be admitted.
+    return mayStore instanceof Promise ? mayStore.then(stores => exclusively(stores) ?? true) : exclusively(mayStore);
   }
 
   async #closeParkedRunSignalsExclusively(runId: string): Promise<boolean> {
@@ -14083,21 +14111,12 @@ export class Agent<
       });
       // Memory is resolved from the rehydrated context; rehydration does not write to it.
       await this.#durableRuntime.coverMemory(executionFence, recoveryState.requestContext, true);
-      // After the raise, a writable recovered run must still be (or become) its thread's signal run. One attempt: a
-      // thread another run took is refused, never retired, from here.
-      const recoveredThread = readRunThread(workflowInput);
-      const recoveryAdmission =
-        recoveredThread.threadId && recoveredThread.resourceId && !workflowInput.state?.memoryConfig?.readOnly
-          ? await this.#threadAdmissionStoreFor(executionFence)
-          : undefined;
-      if (recoveryAdmission) {
-        await this.#admitThreadRun(recoveryAdmission, executionFence, 'recovery', {
-          threadId: recoveredThread.threadId!,
-          resourceId: recoveredThread.resourceId!,
-          requestContext: recoveryState.requestContext,
-        });
-        (recoveryState.registryEntry as unknown as RunRegistryEntry).threadAdmitted = true;
-      }
+      await this.executionEngine.beforeRecoveredRun(
+        this.#threadAdmissionRun(executionFence),
+        workflowInput,
+        claimedSnapshot,
+        recoveryState.registryEntry as unknown as RunRegistryEntry,
+      );
       this.#durableRuntime.trackRecoveredEntry(
         executionFence,
         recoveryState.registryEntry as unknown as RunRegistryEntry,
@@ -14944,59 +14963,39 @@ export class Agent<
     }
   }
 
-  /** The store that admits this execution's run to its thread, or `undefined` when it takes the thread lease. */
-  async #threadAdmissionStoreFor(executionFence: ExecutionFence): Promise<SignalRunAdmissionStore | undefined> {
-    return executionFence.generation === undefined ? undefined : threadAdmissionStore(this);
-  }
-
-  /** Makes this execution's run the signal run of its thread through `store`; see `admitThreadRun`. */
-  async #admitThreadRun(
-    store: SignalRunAdmissionStore,
+  /** What this execution passes to its engine's thread admission. */
+  #threadAdmissionRun(
     executionFence: ExecutionFence,
-    mode: 'start' | 'resume' | 'recovery',
-    target: {
-      threadId: string;
-      resourceId: string;
-      requestContext?: RequestContext;
-      abortSignal?: AbortSignal;
-      storedInput?: StoredFollowUpInput;
-    },
-  ): Promise<void> {
-    const workflowsStore = await this.#mastra?.getStorage()?.getStore('workflows');
-    // `threadAdmissionStore` named a store only where Mastra's workflows store claims runs with generations.
-    if (!workflowsStore || executionFence.generation === undefined) {
-      throw new AgentThreadLeaseConflictError(executionFence.runId, 'an unknown run');
-    }
-    await admitThreadRun({
-      store,
-      workflowsStore,
-      ...target,
-      fence: {
-        runId: executionFence.runId,
-        generation: executionFence.generation,
-        ownerId: executionFence.executionId,
-      },
-      agentId: this.id,
-      committedConsumedIds: this.executionEngine.committedConsumedSignalIds,
-      crashedRunsRecover: this.executionEngine.crashedRunsRecover(),
+    options: { abortSignal?: AbortSignal; storedInput?: StoredFollowUpInput } = {},
+  ): ThreadAdmissionRun {
+    return {
+      executionFence,
+      // The memory is a fixed instance, so it is the same without the request context.
+      memory: this.__getFixedMemory(),
+      resolveMemory: () => this.getMemory({}),
+      waitForHolder: (thread, holder) =>
+        agentThreadStreamRuntime.waitForThreadRunToEnd(
+          this as unknown as Agent<any, any, any, any>,
+          thread,
+          holder,
+          this.getPubSub(),
+        ),
       // The existing single-run recovery: nonforced, rebuilt from the crashed run's own stored input and context, and
-      // deduplicated with any recovery of it already running here. A recovery's own admission never starts another.
-      ...(mode !== 'recovery' && this.executionEngine.recoversThreadHolderOnContact()
-        ? { recoverHolder: (runId: string) => this.#recoverThreadHolder(runId) }
-        : {}),
+      // deduplicated with any recovery of it already running here.
+      recoverHolder: runId => this.#recoverThreadHolder(runId),
       logger: this.logger,
-      mode,
-    });
+      ...options,
+    };
   }
 
   /**
-   * Recovers a crashed run that holds a thread, with the existing single-run recovery. Settles once no recovery of the
-   * run is in progress here: one already in progress (a boot recovery, a re-check or another caller's) skips this
-   * attempt, and is the one to wait for.
+   * Recovers a crashed run that holds a thread, with the existing single-run recovery. Settles once the recovery
+   * attempt of the run here is over: one already in progress (a boot recovery, a re-check or another caller's) skips
+   * this attempt, and is the one awaited.
    */
   async #recoverThreadHolder(runId: string): Promise<void> {
     await this.recoverActiveRuns({ runId });
-    while (this.#durableRuntime.hasRecoveryAttempt(runId)) await new Promise(resolve => setTimeout(resolve, 50));
+    await this.#durableRuntime.recoveryAttempt(runId)?.catch(() => {});
   }
 
   async #prepareAndStartDurableRun(
@@ -15014,8 +15013,12 @@ export class Agent<
     // 1a. Prepare for durable execution (non-durable phase)
     let preparation: PreparationResult<TOutput>;
     try {
-      const admissionStore = await this.#threadAdmissionStoreFor(executionFence);
-      const storedInput = (options as { [STORED_FOLLOW_UP_INPUT]?: StoredFollowUpInput })[STORED_FOLLOW_UP_INPUT];
+      const admitThread = await this.executionEngine.beforeHistoryRead(
+        this.#threadAdmissionRun(executionFence, {
+          abortSignal: options?.abortSignal,
+          storedInput: (options as { [STORED_FOLLOW_UP_INPUT]?: StoredFollowUpInput })[STORED_FOLLOW_UP_INPUT],
+        }),
+      );
       preparation = await prepareForDurableExecution<TOutput>({
         agent: this.agentForExecution as Agent<string, any, TOutput>,
         messages,
@@ -15038,14 +15041,7 @@ export class Agent<
         // A run that holds no thread runs beside the thread's run and leaves its signals to it.
         signalsStored: holdsThread && this.__usesSharedRunLog(),
         durableAgentName: this.name,
-        admitThread: admissionStore
-          ? target =>
-              this.#admitThreadRun(admissionStore, executionFence, 'start', {
-                ...target,
-                abortSignal: options?.abortSignal,
-                storedInput,
-              })
-          : undefined,
+        admitThread,
       });
     } catch (error) {
       // The run never started: drop its owner record rather than leave it behind.
@@ -15897,15 +15893,13 @@ export class Agent<
       const resumedState = (current?.context?.input as DurableAgenticWorkflowInput | undefined)?.state;
       const resumeAdmission =
         memoryInfo?.threadId && memoryInfo.resourceId && !resumedState?.memoryConfig?.readOnly
-          ? await this.#threadAdmissionStoreFor(executionFence)
+          ? await this.executionEngine.threadAdmission(
+              this.#threadAdmissionRun(executionFence, { abortSignal: options?.abortSignal }),
+              'resume',
+            )
           : undefined;
       if (resumeAdmission) {
-        await this.#admitThreadRun(resumeAdmission, executionFence, 'resume', {
-          threadId: memoryInfo!.threadId!,
-          resourceId: memoryInfo!.resourceId!,
-          requestContext: resumeRequestContext,
-          abortSignal: options?.abortSignal,
-        });
+        await resumeAdmission({ threadId: memoryInfo!.threadId!, resourceId: memoryInfo!.resourceId! });
         for (const reg of new Set([entry, getRunRegistryEntry(runId, this.#mastra)])) {
           if (reg) reg.threadAdmitted = true;
         }

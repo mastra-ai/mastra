@@ -270,10 +270,12 @@ export interface PreparationOptions<OUTPUT = undefined> {
   resumedSignalsStored?: boolean;
   /**
    * Set when the agent's memory store admits its runs to their threads (see `threadAdmissionStore`). Makes a
-   * writable start the thread's signal run before input processors read history; throws when it may not be.
+   * writable start the thread's signal run before input processors read history; throws when it may not be. An
+   * admitted run keeps its signals in that store on every engine, so a sender that only knows the store's holder
+   * reaches it with a row.
    * @internal
    */
-  admitThread?: (args: { threadId: string; resourceId: string; requestContext: RequestContext }) => Promise<void>;
+  admitThread?: (args: { threadId: string; resourceId: string }) => Promise<void>;
 }
 
 /**
@@ -531,12 +533,13 @@ async function prepareInScope<OUTPUT>(
     // thread, so it runs beside the thread's run as it does under the thread lease, and a resume keeps what its
     // run decided.
     if (admitThread && resumedSignalsStored === undefined && !memoryConfig?.readOnly) {
-      await admitThread({ threadId, resourceId, requestContext });
+      await admitThread({ threadId, resourceId });
       threadAdmitted = true;
     }
     // A read-only run keeps the in-process queues and leaves the thread's signal run to the run that holds the
-    // thread, even when it was started on a thread held for it. A resume keeps what its run decided.
-    if (resumedSignalsStored ?? (signalsStoredOption && !memoryConfig?.readOnly)) {
+    // thread, even when it was started on a thread held for it. A resume keeps what its run decided. An admitted run
+    // stores its signals whatever its engine.
+    if (resumedSignalsStored ?? ((signalsStoredOption || threadAdmitted) && !memoryConfig?.readOnly)) {
       const store = await pendingSignalsStoreOf(memory);
       if (store) {
         signalsStore = { store, threadId, resourceId };

@@ -12,13 +12,20 @@
  *   {"cmd":"queue","text":...}             -> queued {id, accepted, error?}
  *   {"cmd":"cancel","ids":[...]}           -> cancelled {ids, error?}
  *   {"cmd":"abort","resourceId","threadId"} -> abort {aborted, error?}  (the method the abort route calls)
+ *   {"cmd":"recover-active"}               -> recovered-active {runs}   (what a boot with automatic recovery runs)
+ *   {"cmd":"recover","runId":...}          -> recovered {reply, types, error?}
  * and reports model-open/model-close {who, ...}, pay-executed, thread-lease {method} (any PubSub lease call on the
  * thread's key), and admission-refused (each time the store answers this process that another run holds the thread;
  * the test uses it only to know a turn reached the gate). It exits when stdin closes.
  *
  * The model is scripted by the turn's own user message; a model call for `who` is held open while `hold-<who>` exists
  * in DIR, until `release-<who>` exists or the call is aborted. Files are used because on evented any server's
- * workers may run a step. With PORT, the server also serves the Mastra HTTP API.
+ * workers may run a step. With PORT, the server also serves the Mastra HTTP API. With HOLDER_READ_DELAY_MS, its reads
+ * of the thread's signal run answer that much later, as from a slow store. With FAIL_REPLY_SAVE, saving a `noted` reply fails, which fails its turn; with FAIL_LOOKUP_RESULT,
+ * processing a `lookup` result fails, which fails the iteration that called it; with FAIL_ROOT_FINISH, the broker
+ * refuses every root run outcome on `workflows-finish` (reported as finish-refused). With NOT_ADMITTED, the memory
+ * store does not admit runs, so the agent takes the thread lease. With EXIT_BEFORE_ADMIT_PAST, the server exits as a
+ * turn admits itself past a retired run (reported as exiting-before-admit-past).
  */
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -77,7 +84,7 @@ function turnOf(prompt: Prompt): Turn {
     .filter(m => m.role === 'user')
     .map(m => textOf(m.content))
     .reverse()
-    .find(text => /^(name|ask|direct|pay|queued):/.test(text));
+    .find(text => /^(name|ask|direct|pay|queued|look|nest|inner):/.test(text));
   const flags = {
     signal: said('SIGNAL_T'),
     transient: said('TRANSIENT_S'),
@@ -93,6 +100,15 @@ function turnOf(prompt: Prompt): Turn {
       return { who: 'B', reply: `B aPaid=${said('A paid')}`, ...flags };
     case 'queued':
       return { who: 'Q', reply: 'queued answered', ...flags };
+    case 'look':
+      // Looks the invoice up once it was handed the message.
+      return flags.signal && !called('lookup')
+        ? { who: 'L', tool: 'lookup', ...flags }
+        : { who: 'L', reply: 'looked', ...flags };
+    case 'nest':
+      return called('nest') ? { who: 'N', reply: 'nest done', ...flags } : { who: 'N', tool: 'nest', ...flags };
+    case 'inner':
+      return { who: 'inner', reply: 'inner answered', ...flags };
     case 'pay':
       if (own!.startsWith('pay:signal') && !called('lookup')) return { who: 'A-first', tool: 'lookup', ...flags };
       if (!called('pay')) return { who: 'A-ask', tool: 'pay', ...flags };
@@ -125,6 +141,7 @@ const model = {
   async doStream({ prompt, abortSignal }: { prompt: Prompt; abortSignal?: AbortSignal }) {
     const turn = turnOf(prompt);
     emit('model-open', { ...turn, tool: undefined, reply: undefined });
+    if (turn.who === 'N' && turn.reply) await nestReported;
     if (existsSync(file(`hold-${turn.who}`))) {
       rmSync(file(`hold-${turn.who}`), { force: true });
       while (!existsSync(file(`release-${turn.who}`)) && !abortSignal?.aborted) await sleep(20);
@@ -167,6 +184,38 @@ const lookup = createTool({
   execute: async () => ({ found: true }),
 });
 
+// Starts a turn of this agent on the thread from inside the run that holds it, and reports what that turn got. With
+// NEST_START `timer` or `detached` the tool starts it from a timer or a promise it doesn't await; the holder's next
+// model call waits for the report, so the holder still holds the thread meanwhile.
+let nestReported: Promise<void> = Promise.resolve();
+const nest = createTool({
+  id: 'nest',
+  description: 'Starts another turn on this thread.',
+  inputSchema: z.object({}),
+  execute: async (_input, context) => {
+    const attempt = async () => {
+      const began = Date.now();
+      const result = await Promise.race([
+        (async () => {
+          const out = await agent.stream('inner: from the tool', {
+            ...options,
+            requestContext: context.requestContext,
+          });
+          return { admitted: true, ...(await drain(out)) };
+        })().catch(error => ({ name: (error as Error)?.name, ...errorOf(error) })),
+        // A turn that waits for its own holder would never end: report it as still waiting.
+        sleep(10_000).then(() => ({ waiting: true })),
+      ]);
+      emit('nested', { ...result, ms: Date.now() - began });
+    };
+    if (env.NEST_START === 'timer')
+      nestReported = new Promise(resolve => setTimeout(() => void attempt().then(resolve)));
+    else if (env.NEST_START === 'detached') nestReported = Promise.resolve().then(attempt);
+    else await attempt();
+    return { started: true };
+  },
+});
+
 // Reports every lease call on this thread's key (`resourceId NUL threadId`). Other keys, such as run claims and
 // `thread-claim:` session ownership, pass through unreported.
 const isThreadLease = (key: string) =>
@@ -174,6 +223,22 @@ const isThreadLease = (key: string) =>
 class ReportingPubSub extends RedisStreamsPubSub {
   #report(method: string, key: string) {
     if (isThreadLease(key)) emit('thread-lease', { method });
+  }
+  // With FAIL_ROOT_FINISH, the broker refuses the outcome of a turn's root run on `workflows-finish`, every time and
+  // marked as not worth redelivering, so the processor abandons the run's terminal delivery after its end was saved.
+  override async publish(topic: string, event: any) {
+    if (
+      env.FAIL_ROOT_FINISH &&
+      topic === 'workflows-finish' &&
+      event?.data?.workflowId === 'durable-agentic-loop' &&
+      (event.type === 'workflow.end' || event.type === 'workflow.fail')
+    ) {
+      emit('finish-refused', { runId: event.runId, event: event.type });
+      const error = new Error('broker refused the run outcome');
+      Object.defineProperty(error, Symbol.for('mastra.evented.nonRedeliverable'), { value: true });
+      throw error;
+    }
+    return super.publish(topic, event);
   }
   override async acquireLease(key: string, owner: string, ttlMs: number) {
     this.#report('acquireLease', key);
@@ -203,8 +268,24 @@ const agent = new Agent({
   name: 'support',
   instructions: 'Help the customer.',
   model: model as any,
-  tools: { pay, lookup },
+  tools: { pay, lookup, nest },
   memory: new Memory({ options: { lastMessages: 20, generateTitle: false } }),
+  // With FAIL_LOOKUP_RESULT, an output processor fails on the `lookup` result, which fails the iteration that called it.
+  ...(env.FAIL_LOOKUP_RESULT
+    ? {
+        outputProcessors: [
+          {
+            id: 'fail-lookup-result',
+            async processOutputStream({ part }: { part: any }) {
+              if (part.type === 'tool-result' && part.payload?.toolName === 'lookup') {
+                throw new Error('could not process the lookup result');
+              }
+              return part;
+            },
+          },
+        ],
+      }
+    : {}),
   durable: { executionEngine: engine === 'evented' ? 'evented' : 'default' },
 });
 const mastra = new Mastra({
@@ -214,21 +295,51 @@ const mastra = new Mastra({
   pubsub: new ReportingPubSub({ url: env.REDIS_URL, keyPrefix: env.KEY_PREFIX }),
   ...(engine === 'default-auto' ? { recovery: { durableAgents: 'auto' as const } } : {}),
   ...(env.PORT ? { server: { port: Number(env.PORT) } } : {}),
+  // With NO_WORKERS, this server starts runs and reads their streams; the steps run on other servers.
+  ...(env.NO_WORKERS ? { workers: false as const } : {}),
 });
 await storage.init();
 
 // Each refusal of the thread to a turn of this server: how the test knows a turn is waiting, not merely slow.
 const memoryStore = (await storage.getStore('memory')) as unknown as Record<string, (...args: any[]) => Promise<any>>;
+const holderReadDelay = Number(env.HOLDER_READ_DELAY_MS ?? 0);
+const getSignalRun = memoryStore.getSignalRun?.bind(memoryStore);
+if (holderReadDelay > 0 && getSignalRun) {
+  memoryStore.getSignalRun = async (...args: any[]) => {
+    await sleep(holderReadDelay);
+    return getSignalRun(...args);
+  };
+}
+// With FAIL_REPLY_SAVE, saving a turn's `noted` reply fails, so that turn fails at its end without saving it.
+const saveMessages = memoryStore.saveMessages!.bind(memoryStore);
+if (env.FAIL_REPLY_SAVE) {
+  memoryStore.saveMessages = async (args: { messages: Array<{ role: string; content: unknown }> }) => {
+    if (args.messages.some(m => m.role === 'assistant' && JSON.stringify(m.content).includes('noted'))) {
+      throw new Error('could not save the reply');
+    }
+    return saveMessages(args);
+  };
+}
 const admit = memoryStore.tryAdmitSignalRun?.bind(memoryStore);
-if (admit) {
+if (env.NOT_ADMITTED) {
+  // Without it the agent is not admitted: its runs take the thread lease, as on a store without admission.
+  Object.defineProperty(memoryStore, 'tryAdmitSignalRun', { value: undefined });
+} else if (admit) {
   memoryStore.tryAdmitSignalRun = async (...args: any[]) => {
+    // With EXIT_BEFORE_ADMIT_PAST, this server dies as its turn admits itself past a retired run, after the
+    // retirement's writes to that run and before the admission.
+    if (env.EXIT_BEFORE_ADMIT_PAST && args[0]?.predecessor) {
+      const line = `${JSON.stringify({ type: 'exiting-before-admit-past', at: Date.now(), holder: args[0].predecessor.fence.runId })}\n`;
+      process.stdout.write(line, () => process.exit(1));
+      return new Promise<never>(() => {});
+    }
     const result = await admit(...args);
     if (!result?.acquired) emit('admission-refused', { holder: result?.holder ?? null });
     return result;
   };
 }
 
-await mastra.startWorkers();
+if (!env.NO_WORKERS) await mastra.startWorkers();
 if (env.PORT) {
   const { createNodeServer } = await import('@mastra/deployer/server');
   await createNodeServer(mastra, { tools: {}, studio: false, isDev: false });
@@ -266,10 +377,12 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
     const out = await agent.approveToolCall({ runId: cmd.runId, toolCallId: 'call-pay', memory });
     emit('approved', await drain(out));
   },
+  // With `wake`, a signal to an idle thread starts a run, reported as `done` like a streamed one.
   async signal(cmd) {
-    emit('signal', {
-      accepted: decision(await agent.sendSignal({ type: 'user', contents: cmd.text }, target).accepted),
-    });
+    const ifIdle = cmd.wake ? { ifIdle: { behavior: 'wake' as const } } : {};
+    const accepted = await agent.sendSignal({ type: 'user', contents: cmd.text }, { ...target, ...ifIdle }).accepted;
+    emit('signal', { accepted: decision(accepted) });
+    if (accepted.action === 'wake') emit('done', { runId: accepted.runId, ...(await drain(accepted.output)) });
   },
   async queue(cmd) {
     const queued = agent.queueMessage(cmd.text, target);
@@ -284,6 +397,18 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
       aborted: await agent.__abortThreadStreamAcrossProcesses({ resourceId: cmd.resourceId, threadId: cmd.threadId }),
     });
   },
+  // What a boot with `recovery.durableAgents: 'auto'` runs, whatever this server's ENGINE: every run it finds active
+  // is restarted.
+  async 'recover-active'() {
+    const { recovered } = await agent.recoverActiveRuns();
+    emit('recovered-active', {
+      runs: recovered.map(run => ({ runId: run.runId, status: run.status, error: run.error?.message })),
+    });
+  },
+  async recover(cmd) {
+    const out = await agent.recover(cmd.runId);
+    emit('recovered', await drain(out));
+  },
 };
 
 // A failed command answers with the event its success would have used, carrying the error.
@@ -293,6 +418,7 @@ const answerOf: Record<string, string> = {
   approve: 'approved',
   queue: 'queued',
   cancel: 'cancelled',
+  recover: 'recovered',
 };
 createInterface({ input: process.stdin })
   .on('line', line => {

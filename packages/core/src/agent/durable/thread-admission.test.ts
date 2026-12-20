@@ -6,6 +6,7 @@ import { InMemoryStore } from '../../storage';
 import { InMemoryDB } from '../../storage/domains/inmemory-db';
 import { InMemoryMemory } from '../../storage/domains/memory/inmemory';
 import { Agent } from '../agent';
+import { maySignalsBeStored } from '../stored-signals';
 import { threadAdmissionStore } from './thread-admission';
 
 /** Storage whose memory store admits signal runs, as a shared database's adapter does. */
@@ -64,5 +65,66 @@ describe('threadAdmissionStore', () => {
 
     await expect(threadAdmissionStore(agent)).rejects.toThrow('storage unavailable');
     expect(await threadAdmissionStore(agent)).toBe(admitting.memory);
+  });
+
+  // `maySignalsBeStored` reads only a settled answer, so it starts a lookup it never awaits.
+  it('a failed lookup that only a non-waiting reader started is no unhandled rejection, and a waiting caller still gets it', async () => {
+    const admitting = admittingStorage();
+    const { agent } = nativeAgent(new MockMemory({ storage: admitting.storage }), new InMemoryStore());
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      vi.spyOn(admitting.storage, 'getStore').mockRejectedValueOnce(new Error('storage unavailable'));
+      expect(maySignalsBeStored(agent)).toBe(false);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+
+      vi.spyOn(admitting.storage, 'getStore').mockRejectedValueOnce(new Error('storage unavailable again'));
+      expect(maySignalsBeStored(agent)).toBe(false);
+      // The same lookup, still in flight.
+      await expect(threadAdmissionStore(agent)).rejects.toThrow('storage unavailable again');
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+});
+
+// An abort that releases a parked run closes its stored signals. Only an agent whose runs may store them reads the
+// run's snapshot or claims it for that; a process that never ran the run learns that from the admission answer.
+describe('closing the stored signals of a parked run being aborted', () => {
+  function workflowsCalls(storage: InMemoryStore) {
+    const workflows = storage.stores.workflows!;
+    return {
+      reads: vi.spyOn(workflows, 'loadWorkflowSnapshot'),
+      claims: vi.spyOn(workflows, 'claimRunOwnership'),
+    };
+  }
+
+  it('reads and claims nothing for a default-engine agent its memory store does not admit', async () => {
+    const storage = new InMemoryStore();
+    const { agent } = nativeAgent(new MockMemory({ storage }), storage);
+    const { reads, claims } = workflowsCalls(storage);
+
+    expect(await agent.__closeParkedRunSignals('parked-run', { exclusiveOfResume: true })).not.toBe(false);
+    expect(await agent.__closeParkedRunSignals('parked-run')).not.toBe(false);
+    expect(await threadAdmissionStore(agent)).toBeUndefined();
+    // Known now: answered without a promise, still reading nothing.
+    expect(agent.__closeParkedRunSignals('parked-run', { exclusiveOfResume: true })).toBeUndefined();
+    expect(reads).not.toHaveBeenCalled();
+    expect(claims).not.toHaveBeenCalled();
+  });
+
+  it('reads the run of an admitted agent in a process that has not resolved its admission yet', async () => {
+    const admitting = admittingStorage();
+    const mastraStorage = new InMemoryStore();
+    const { agent } = nativeAgent(new MockMemory({ storage: admitting.storage }), mastraStorage);
+    const { reads } = workflowsCalls(mastraStorage);
+
+    // No snapshot: the run stays open (`false`), but its snapshot was read.
+    expect(await agent.__closeParkedRunSignals('parked-run')).toBe(false);
+    expect(reads).toHaveBeenCalledWith(expect.objectContaining({ runId: 'parked-run' }));
   });
 });
