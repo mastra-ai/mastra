@@ -120,5 +120,45 @@ export function createVaultTests({ storage }: { storage: MastraStorage }) {
       expect(sandbox!.credential).toEqual(link.credential);
       expect(sandbox!.secretCiphertext).toBeUndefined();
     });
+
+    it('lists, resolves and revokes environment-owned grants', async ctx => {
+      const vault = await storage.getStore('vault');
+      if (!vault) return ctx.skip();
+      const scope = { orgId: randomUUID(), projectId: 'project', environmentId: 'prod' };
+      const owner = { ownerKind: 'environment' as const, ownerId: 'prod' };
+      const grant = {
+        ...scope,
+        ...owner,
+        id: randomUUID(),
+        label: 'env',
+        hosts: ['api.example.com'],
+        credential: { type: 'source' as const, source: 'src', params: {} },
+        createdAt: new Date(),
+        keyId: 'key',
+        mac: 'mac',
+      };
+      await vault.insertGrant(grant);
+      expect((await vault.listActiveGrants({ ...scope, ...owner })).map(g => g.ownerKind)).toEqual(['environment']);
+      const forOwners = await vault.listActiveGrantsForOwners({
+        ...scope,
+        owners: [
+          { kind: 'agent', id: 'marlow' },
+          { kind: 'environment', id: 'prod' },
+        ],
+      });
+      expect(forOwners.map(g => g.id)).toEqual([grant.id]);
+      expect(
+        await vault.revokeGrant({
+          ...scope,
+          ...owner,
+          id: grant.id,
+          revokedAt: new Date(),
+          expectedMac: 'mac',
+          keyId: 'key',
+          mac: 'mac2',
+        }),
+      ).toBe(true);
+      expect(await vault.listActiveGrants({ ...scope, ...owner })).toEqual([]);
+    });
   });
 }

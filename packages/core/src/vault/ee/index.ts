@@ -2,9 +2,14 @@
  * @license Mastra Enterprise License - see ee/LICENSE
  */
 import type { VaultStorage } from '../../storage/domains/vault/base';
+import type { VaultEncryption } from './encryption';
+import type { CredentialSource } from './source';
+export { LocalEncryption, VaultEncryption } from './encryption';
+export type { LocalEncryptionKey } from './encryption';
 
 /** Bindings use only their own grants. Other sessions check agent-owned, then user-owned grants. */
-export type VaultSubject = { kind: 'user' | 'agent' | 'sandbox' | 'server'; id: string };
+/** `environment` only owns grants: every agent in that environment may use them, after its own grants. */
+export type VaultSubject = { kind: 'user' | 'agent' | 'environment' | 'sandbox' | 'server'; id: string };
 
 export interface VaultScope {
   orgId: string;
@@ -112,23 +117,6 @@ export interface CredentialSourceRequest {
   forceRefresh: boolean;
 }
 
-/** Produces a credential at request time (OAuth brokers, cloud token exchange, agent identity, ...). */
-export interface CredentialSource {
-  /** Referenced by `{ type: 'source', source: id }` grants. */
-  readonly id: string;
-  /**
-   * Hosts this source's credentials are meant for. Grants can only narrow this list, and requests to hosts
-   * outside it are refused even if a stored grant lists them.
-   */
-  readonly hosts: readonly string[];
-  /**
-   * Called once when a grant is created. Return `true` only if `owner` controls the referenced credential
-   * (for example, owns the connection named in `params`). Throwing or returning anything else refuses the grant.
-   */
-  authorize(input: CredentialSourceAuthorization): Promise<boolean>;
-  resolve(input: CredentialSourceRequest): Promise<ResolvedCredential>;
-}
-
 export interface CredentialSourceAuthorization {
   scope: VaultScope;
   owner: VaultSubject;
@@ -143,11 +131,20 @@ export type VaultRejection =
   | 'inactive'
   | 'host_not_allowed'
   | 'no_credential'
+  | 'ambiguous_credential'
   | 'policy_denied'
+  | 'runtime_not_allowed'
   | 'source_failed';
 
 export type VaultDecision =
-  | { ok: true; session: VaultSession; grant: VaultGrant; headers: Record<string, string> }
+  | {
+      ok: true;
+      session: VaultSession;
+      grant: VaultGrant;
+      headers: Record<string, string>;
+      /** When the source said the headers stop working. Absent: no known expiry. */
+      expiresAt?: Date;
+    }
   | {
       ok: false;
       status: 401 | 403 | 502;
@@ -255,7 +252,8 @@ export type VaultAuditHandler = (record: VaultAuditRecord) => void | Promise<voi
 
 export interface VaultOptions {
   storage: VaultStorage;
-  encryptionKey?: string;
+  /** Encrypts grant secrets at rest, e.g. `new LocalEncryption({ keys })` or a KMS-backed `VaultEncryption`. */
+  encryption: VaultEncryption;
   serverId?: string;
   toolScope?: { projectId: string; environmentId: string };
   signer?: GrantSigner;
@@ -268,7 +266,13 @@ export interface VaultOptions {
 }
 
 /** A grant is owned by exactly one user or one agent. */
-type OwnerScope = VaultScope & ({ userId: string; agentId?: never } | { agentId: string; userId?: never });
+type OwnerScope = VaultScope &
+  (
+    | { userId: string; agentId?: never; environmentOwned?: never }
+    | { agentId: string; userId?: never; environmentOwned?: never }
+    /** Owned by `environmentId`; usable by every agent acting in that exact scope. */
+    | { environmentOwned: true; environmentId: string; userId?: never; agentId?: never }
+  );
 
 /** Trusted broker interface. Only the broker should see resolved credential headers. */
 export interface VaultBroker {
@@ -297,4 +301,16 @@ export interface VaultBroker {
 }
 
 export { Vault } from './engine';
+export { CredentialSource } from './source';
+export type {
+  CredentialParams,
+  CredentialRuntime,
+  CredentialRuntimes,
+  CredentialSourceConfig,
+  SandboxRoute,
+  SandboxRouteRequest,
+  SandboxRuntime,
+  SandboxSetupCommand,
+  ServerRuntime,
+} from './source';
 export { HmacGrantSigner } from './token';

@@ -1,5 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
+import { LocalEncryption } from './encryption';
+import { CredentialSource } from './source';
 import { Vault, HmacGrantSigner } from './index';
 
 it.each([
@@ -13,7 +15,7 @@ it.each([
   const broker = () =>
     new Vault({
       storage,
-      encryptionKey: 'e'.repeat(32),
+      encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
       signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
       onAudit: () => {},
     });
@@ -70,17 +72,18 @@ it('honors a longer finite sandbox lease across pause but checks policy and reti
   const broker = () =>
     new Vault({
       storage,
-      encryptionKey: 'e'.repeat(32),
+      encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
       signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
       sources: [
-        {
+        new CredentialSource({
+          runtimes: { server: {}, sandbox: { placeholder: 'vault' } },
           id: 'example',
           hosts: ['example.com', '*.example.com'],
           authorize: async () => true,
           async resolve() {
             return { headers: { authorization: 'private' } };
           },
-        },
+        }),
       ],
       onAudit: () => {},
     });
@@ -141,18 +144,20 @@ it('refreshes cached source grants, serializes rotation and clears grants on rev
   if (!storage) throw new Error('missing vault');
   let calls = 0;
   const vault = new Vault({
+    encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
     storage,
     signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
     onAudit: () => {},
     sources: [
-      {
+      new CredentialSource({
+        runtimes: { server: {}, sandbox: { placeholder: 'vault' } },
         id: 'example',
         hosts: ['example.com', '*.example.com'],
         authorize: async () => true,
         async resolve() {
           return { headers: { authorization: String(++calls) }, expiresAt: new Date(Date.now() + 3600000) };
         },
-      },
+      }),
     ],
   });
   const options = {
@@ -207,7 +212,7 @@ async function sandboxVault() {
     storage,
     signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
     onAudit: () => {},
-    encryptionKey: 'e'.repeat(32),
+    encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
   });
   const options = {
     orgId: 'org',
@@ -292,7 +297,7 @@ it('recovers the current lease without renewing it and fails closed on bad autho
   const broker = () =>
     new Vault({
       storage,
-      encryptionKey: 'e'.repeat(32),
+      encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
       signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
       onAudit: () => {},
     });

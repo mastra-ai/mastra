@@ -19,7 +19,12 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "MiniMax-M3.1-Flash": [
+    "MiniMax-M3": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "MiniMax-M3.1-Flash-Preview": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
@@ -31,15 +36,10 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "MiniMax-M3.1-Flash-Preview": [
+    "MiniMax-M3.1-Flash": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "MiniMax-M3": [
-      {
-        "type": "toggle"
       }
     ]
   }
