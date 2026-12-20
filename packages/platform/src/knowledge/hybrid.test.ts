@@ -66,11 +66,32 @@ it.each(['null', 'not JSON', '{"result":[]}'])('rejects malformed search success
   expect(calls).toHaveLength(1);
 });
 
-it.each([403, 404, 500])('propagates unrelated HTTP %i without changing routes', async status => {
-  const { calls, options } = await serve({ status, body: JSON.stringify({ detail: 'Instance unavailable' }) });
+const writeDenial = 'Missing permission: knowledge:write';
+it('remembers legacy services that classify unknown searches as writes for read-only credentials', async () => {
+  const legacy = { status: 200, body: JSON.stringify({ result: hits }) };
+  const { calls, options } = await serve(
+    { status: 403, body: JSON.stringify({ detail: writeDenial }) },
+    legacy,
+    legacy,
+  );
+  const client = new PlatformKnowledge({ ...options, accessToken: 'reader' });
+  await expect(client.searchPages(input)).resolves.toEqual(hits);
+  await expect(client.searchPages(input)).resolves.toEqual(hits);
+  const path = '/v1/knowledge/search/operations/searchPages';
+  expect(calls.map(call => call.path)).toEqual([`${path}Hybrid`, path, path]);
+});
+
+it.each([
+  [403, 'Missing permission: org:read'],
+  [401, writeDenial],
+  [403, 'Instance unavailable'],
+  [404, 'Instance unavailable'],
+  [500, 'Instance unavailable'],
+] as const)('propagates HTTP %i %s without changing routes', async (status, message) => {
+  const { calls, options } = await serve({ status, body: JSON.stringify({ detail: message }) });
   await expect(new PlatformKnowledge({ ...options, accessToken: 'host' }).searchPages(input)).rejects.toMatchObject({
     status,
-    message: 'Instance unavailable',
+    message,
   });
   expect(calls.map(call => call.path)).toEqual(['/v1/knowledge/search/operations/searchPagesHybrid']);
 });
