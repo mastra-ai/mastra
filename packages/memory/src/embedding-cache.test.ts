@@ -203,7 +203,7 @@ describe('observation chunk boundaries (#33683)', () => {
         specificationVersion: 'v3',
         provider: 'test',
         modelId: 'test-model',
-        doEmbed: vi.fn(),
+        doEmbed: vi.fn(async ({ values }: { values: string[] }) => ({ embeddings: values.map(() => [1, 0]) })),
       } as any,
       options: { semanticRecall: { topK: 2, messageRange: 1, maxChunkChars: 100_000 } },
     });
