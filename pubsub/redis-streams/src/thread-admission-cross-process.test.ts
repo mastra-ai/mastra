@@ -313,12 +313,8 @@ describe('a thread runs one turn at a time across servers', () => {
       expect(await d.pendingSignals()).toEqual([]);
     }, 240_000);
 
-    // A message sent to the thread from a server that never saw the parked run starts a turn of its own, as a direct
-    // turn does; the approval stays answerable behind it.
-    it.each([
-      ['a direct turn', { cmd: 'stream', text: 'direct: hello' }],
-      ['a turn woken by a message from another server', { cmd: 'signal', wake: true, text: 'direct: hello' }],
-    ])(
+    // A direct turn started from a server that never saw the parked run runs; the approval stays answerable behind it.
+    it.each([['a direct turn', { cmd: 'stream', text: 'direct: hello' }]])(
       'an approval given while %s runs waits for it, then runs once',
       async (_, startTurn) => {
         const d = await start(engine);
@@ -350,6 +346,33 @@ describe('a thread runs one turn at a time across servers', () => {
       },
       180_000,
     );
+
+    // A message woken from a server that never saw the parked run is stored for that run, as on the thread lease, and
+    // starts no turn; the approval given from another server takes it.
+    it('a message woken from a server that never saw a parked approval is delivered to it, and the approval takes it once and runs once', async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner');
+      owner.send({ cmd: 'park', text: 'pay: the invoice' });
+      const { runId } = await owner.next('parked');
+      // Started after the run parked, so it never saw the run.
+      const other = await d.server('other');
+      other.send({ cmd: 'signal', wake: true, text: 'direct: SIGNAL_T hello' });
+      expect(await other.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
+      const approvedAt = Date.now();
+      owner.send({ cmd: 'approve', runId });
+      expect((await owner.next('approved')).error).toBeUndefined();
+
+      expect(d.events('pay-executed')).toHaveLength(1);
+      // No turn ran for the message: the only model call before the approval is the parked turn's own.
+      const calls = d.events('model-open');
+      expect(calls.filter(call => call.at < approvedAt).map(call => call.who)).toEqual(['A-ask']);
+      const signalled = calls.filter(call => call.signal);
+      expect(signalled.length).toBeGreaterThan(0);
+      expect(signalled.every(call => call.at > approvedAt)).toBe(true);
+      expect(other.all('done')).toEqual([]);
+      expect((await d.storedTexts()).filter(text => text.includes('SIGNAL_T'))).toHaveLength(1);
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
 
     it('a direct turn started while an approved call runs waits for it and sees its result', async () => {
       const d = await start(engine);
@@ -794,31 +817,31 @@ describe('a thread runs one turn at a time across servers', () => {
       expect(await d.pendingSignals()).toEqual([]);
     }, 180_000);
 
-    // #30797 from a server that started after the turn parked, so it never saw the run: the message wakes the thread
-    // (the default for a signal), so it starts a turn of its own, which takes it, as a direct turn would. The approval
-    // stays answerable after the server that parked it died, and the approved turn is not handed the message again.
-    it('a message from a server that never saw a turn waiting for approval starts a turn that takes it once, and the approval still runs once', async () => {
+    // #30797 from a server that started after the turn parked, so it never saw the run: the message is stored for the
+    // parked turn, as on the thread lease, and starts no turn of its own. Approved from another server after the
+    // server that parked it died, the turn takes the message once.
+    it('a message from a server that never saw a turn waiting for approval is stored for that turn, which takes it once when approved', async () => {
       const d = await start(engine);
       const owner = await d.server('owner');
       owner.send({ cmd: 'park', text: 'pay: the invoice' });
       const { runId } = await owner.next('parked');
       const cold = await d.server('cold');
       cold.send({ cmd: 'signal', text: 'direct: SIGNAL_T also add a note' });
-      const sent = await cold.next('signal');
-      expect(sent.accepted.action).toBe('wake');
-      expect(sent.accepted.runId).not.toBe(runId);
-      expect((await cold.next('done', 90_000)).error).toBeUndefined();
+      expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
       await owner.kill();
 
       const other = await d.server('other');
+      const approvedAt = Date.now();
       other.send({ cmd: 'approve', runId });
-      expect(await other.next('approved')).toMatchObject({ reply: 'A paid' });
+      expect((await other.next('approved')).error).toBeUndefined();
 
       expect(d.events('pay-executed')).toHaveLength(1);
-      const signalled = d.events('model-open').filter(call => call.signal);
+      // No turn ran for the message: the only model call before the approval is the parked turn's own.
+      const calls = d.events('model-open');
+      expect(calls.filter(call => call.at < approvedAt).map(call => call.who)).toEqual(['A-ask']);
+      const signalled = calls.filter(call => call.signal);
       expect(signalled.length).toBeGreaterThan(0);
-      expect(signalled.every(call => call.server === 'cold')).toBe(true);
-      expect(d.events('model-open', 'A-resumed').map(call => call.signal)).not.toContain(true);
+      expect(signalled.every(call => call.at > approvedAt)).toBe(true);
       expect((await d.storedTexts()).filter(text => text.includes('SIGNAL_T'))).toHaveLength(1);
       expect(await d.pendingSignals()).toEqual([]);
     }, 180_000);

@@ -59,9 +59,9 @@ A durable agent run takes no thread lease when all of these are true:
 - The agent's `memory` is a `Memory` instance on `PostgresStore` from `@mastra/pg`, and Mastra's workflows storage supports [run fencing](/docs/harness/durable-agents#run-ownership).
 - The call has a `threadId` and a `resourceId`, and its memory isn't `readOnly`. A `readOnly` run runs beside the thread's run, as it does with the lease.
 
-Memory storage records which run holds the thread. A new run checks that record before it reads the thread's history, and a resumed run checks it before it continues an approval. While the holder executes on any process, the new run waits for it to end, then reads its messages. Pass an `abortSignal` to stop waiting. When the holder ended, or is the same agent's run parked on an approval, the new run starts and the approval stays answerable.
+Memory storage records which run holds the thread. A new run checks that record before it reads the thread's history, and a resumed run checks it before it continues an approval. While the holder executes on any process, the new run waits for it to end, then reads its messages. Pass an `abortSignal` to stop waiting. When the holder ended, the new run starts. A run started directly while the same agent's run is parked on an approval also starts, and the approval stays answerable.
 
-The holder keeps the signals sent to it in memory storage, on both engines. A signal for the executing holder is stored for that run, which takes it at its next model request. When the holder ended before the signal was stored, the signal starts a new turn. [`abortThreadStream()`](/reference/agents/durable-agent#abortthreadstream-threadid-resourceid-expectedrunid-) finds the holder through the same record.
+The holder keeps the signals sent to it in memory storage, on both engines. A signal for the holder is stored for that run: an executing holder takes it at its next model request, and a holder parked on an approval takes it when it resumes. When the holder ended before the signal was stored, the signal starts a new turn. [`abortThreadStream()`](/reference/agents/durable-agent#abortthreadstream-threadid-resourceid-expectedrunid-) finds the holder through the same record.
 
 ### Crashes and recovery
 
