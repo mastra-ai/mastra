@@ -60,7 +60,9 @@ it('remembers an unknown operation only on the calling client and retains scope 
 
 it('tries hosted search again after five minutes so existing clients pick up upgraded services', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
-  onTestFinished(() => vi.useRealTimers());
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const unknown = { status: 404, body: JSON.stringify({ detail: 'Knowledge operation not found' }) };
   const legacy = { status: 200, body: JSON.stringify({ result: hits }) };
   const hybrid = { status: 200, body: JSON.stringify({ result: { mode: 'hybrid', hits } }) };
