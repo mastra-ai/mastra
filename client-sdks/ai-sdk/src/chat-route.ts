@@ -947,9 +947,9 @@ export function chatRoute<OUTPUT = undefined, UI_MESSAGE extends SupportedUIMess
           | undefined;
         params.requestContext = new RequestContext(entries.filter(([key]) => !isReservedBodyContextKey(key)));
       } else {
-        bodyRequestContextResourceId = (params.requestContext as RequestContext | undefined)?.get<string>(
+        bodyRequestContextResourceId = (params.requestContext as RequestContext | undefined)?.get(
           MASTRA_RESOURCE_ID_KEY,
-        );
+        ) as string | undefined;
       }
       const mastra = c.get('mastra');
       const contextRequestContext = (c as any).get('requestContext') as RequestContext | undefined;
