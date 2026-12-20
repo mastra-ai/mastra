@@ -2748,6 +2748,31 @@ export class AgentThreadStreamRuntime {
         state.activeThreadStreamIds.delete(key);
         this.#notifyThreadEvents(state);
         await this.#drainPendingIdleSignals(state, resolvedPubSub, key, data.runId);
+      } else if (data?.type === 'run-abort-requested' && state.threadRunsById.get(data.runId)?.admitted) {
+        // An admitted run holds no lease, so it clears its queued input while it holds the thread here; the store
+        // keeps the rows of a successor whose preparation named it the thread's signal run.
+        if (
+          !active ||
+          state.threadKeysByRunId.get(data.runId) !== key ||
+          state.activeThreadRunIds.get(key) !== data.runId ||
+          (data.streamId !== undefined && state.activeThreadStreamIds.get(key) !== data.streamId)
+        ) {
+          return;
+        }
+        if (data.clearPendingSignals) {
+          this.#cancelPendingSignals(state, key, undefined, pubsub, this.#threadSignalsStore(state, key), data.runId);
+        }
+        const record = state.threadRunsById.get(data.runId)!;
+        if (this.#isParkedRun(state, data.runId) && record.produced) {
+          record.agent.abortRunStream?.(data.runId);
+        } else if (state.preparedRunsById.has(data.runId) || this.#isParkedRun(state, data.runId)) {
+          this.abortRun(data.runId, resolvedPubSub, {
+            closeStoredRun: runId => record.agent.__closeParkedRunSignals?.(runId),
+          });
+        } else {
+          record.agent.abortRunStream?.(data.runId);
+        }
+        if (data.clearPendingSignals) this.#notifyThreadEvents(state);
       } else if (data?.type === 'run-abort-requested') {
         const ownsRun = () =>
           active &&
@@ -2758,12 +2783,10 @@ export class AgentThreadStreamRuntime {
         // Queued input is cleared only while this run still holds the lease: after a
         // handover it may belong to the successor. The run itself is stopped either way,
         // since one that lost its lease keeps running until its renewal or deadline notices.
-        // An admitted run holds no lease; the store keeps a successor's rows (see below).
         const clearPendingSignals =
           ownsRun() &&
           data.clearPendingSignals &&
-          (state.threadRunsById.get(data.runId)?.admitted === true ||
-            (await this.#holdsThreadLeaseThroughRetake(resolvedPubSub, key, data.runId)));
+          (await this.#holdsThreadLeaseThroughRetake(resolvedPubSub, key, data.runId));
         if (ownsRun()) {
           if (clearPendingSignals) {
             // The lease can move before the store write runs; the store then keeps the rows of a successor whose
