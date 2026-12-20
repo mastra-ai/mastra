@@ -189,8 +189,16 @@ export class CredentialSource<P extends CredentialParams = CredentialParams> {
 }
 
 async function validate<T>(id: string, field: string, schema: StandardSchemaV1<any, T>, value: unknown): Promise<T> {
-  const result = await schema['~standard'].validate(value);
+  // Schema messages and thrown errors can echo the rejected value, so never surface them for a secret.
+  let result: StandardSchemaV1.Result<T>;
+  try {
+    result = await schema['~standard'].validate(value);
+  } catch (error) {
+    if (field === 'secret') throw new TypeError(`Invalid secret for credential source ${id}`);
+    throw error;
+  }
   if (result.issues) {
+    if (field === 'secret') throw new TypeError(`Invalid secret for credential source ${id}`);
     const detail = result.issues.map(i => i.message).join('; ');
     throw new TypeError(`Invalid ${field} for credential source ${id}: ${detail}`);
   }
@@ -198,7 +206,8 @@ async function validate<T>(id: string, field: string, schema: StandardSchemaV1<a
 }
 
 /** A bare lowercase hostname as `URL.hostname` yields it (no scheme, port or path), optionally `*.`-prefixed. */
-const HOST = /^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)*$/;
+// Hostnames as URL.hostname reports them: optional trailing dot, and bracketed IPv6 literals.
+const HOST = /^((\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)*\.?|\[[0-9a-f:.]+\])$/;
 
 function assertHosts(id: string, hosts: readonly string[]): void {
   if (hosts.length === 0) throw new TypeError(`Credential source ${id} declares no hosts`);

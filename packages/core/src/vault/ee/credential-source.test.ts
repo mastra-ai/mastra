@@ -55,6 +55,11 @@ it('rejects source definitions a host could not apply safely', () => {
   expect(() => base({ hosts: ['localhost:4410'] })).toThrow(/invalid host/);
   expect(() => base({ hosts: ['Logging.googleapis.com'] })).toThrow(/invalid host/);
   expect(() => base({ hosts: ['logging.googleapis.com', 'localhost', '127.0.0.1', '*.svc'] })).not.toThrow();
+  expect(() =>
+    base({ hosts: ['logging.googleapis.com', 'logging.googleapis.com.', '[::1]', '[2001:db8::1]'] }),
+  ).not.toThrow();
+  expect(() => base({ hosts: ['*.[::1]'] })).toThrow(/invalid host/);
+  expect(() => base({ hosts: ['::1'] })).toThrow(/invalid host/);
   const sandbox = (over: object) => base({ runtimes: { sandbox: { placeholder: 'p', ...over } } });
   expect(() => base({ runtimes: { sandbox: { placeholder: '' } } })).toThrow(/placeholder/);
   expect(() => sandbox({ routes: [{ name: 'r', path: '/x/', upstream: 'http://logging.googleapis.com' }] })).toThrow(
@@ -110,7 +115,11 @@ it('validates the secret before storing it and never stores an invalid one', asy
       credential: { type: 'source', source: 'gcp', secret },
     });
   await expect(create()).rejects.toThrow(/requires a secret/);
-  await expect(create('{"type":"authorized_user"}')).rejects.toThrow(/not a service account/);
+  await expect(create('{"type":"authorized_user"}')).rejects.toThrow(/^Invalid secret for credential source gcp$/);
+  // Neither schema issues nor errors thrown while parsing may carry the secret into the error.
+  const leak = await create('sk-live-12345').catch((e: Error) => e);
+  expect(leak).toBeInstanceOf(TypeError);
+  expect(String((leak as Error).message)).not.toContain('sk-live');
   await expect(create('{"type":"service_account"}')).resolves.toMatchObject({ hosts: ['logging.googleapis.com'] });
   expect(await vault.grants.list({ ...scope, userId: 'alice' })).toHaveLength(1);
 
