@@ -1667,7 +1667,8 @@ export class AgentController<TState = {}> {
     threadId: string;
     requestContext?: RequestContext;
   }): Promise<void> {
-    if (!this.#resolveStorage()) return;
+    const storage = this.#resolveStorage();
+    if (!storage) return;
     // Delete through memory first: Memory.deleteThread reads the row to find
     // the resourceId it needs for observational-memory cleanup, and if the
     // controller row goes first a failure here leaves nothing to retry against.
@@ -1681,6 +1682,8 @@ export class AgentController<TState = {}> {
     }
     const memoryStorage = await this.getMemoryStorage();
     if (await memoryStorage.getThreadById({ threadId })) await memoryStorage.deleteThread({ threadId });
+    // Agents write tasks and goals to this store; Memory only clears it when one is configured.
+    await (await storage.getStore('threadState'))?.deleteAllStates({ threadId });
   }
 
   /** Clone a thread (and messages) via the host's memory (gateway primitive for the Session thread domain). */

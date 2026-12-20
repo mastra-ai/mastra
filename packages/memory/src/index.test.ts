@@ -110,6 +110,7 @@ describe('Memory', () => {
         await memory.createThread({ threadId, resourceId: 'r' });
         await threadState.setState({ threadId, type: 'task', value: [{ id: 't' }] });
         await threadState.setState({ threadId, type: 'goal', value: { objective: 'o' } });
+        await threadState.setState({ threadId, type: 'workspace-reads', value: ['a.ts'] });
       }
 
       await memory.deleteThread('gone');
@@ -117,7 +118,33 @@ describe('Memory', () => {
       expect(await threadState.getState({ threadId: 'gone', type: 'task' })).toBeUndefined();
       expect(await threadState.getState({ threadId: 'gone', type: 'goal' })).toBeUndefined();
       expect(await threadState.getState({ threadId: 'kept', type: 'task' })).toEqual([{ id: 't' }]);
+      expect(await threadState.getState({ threadId: 'gone', type: 'workspace-reads' })).toBeUndefined();
       expect(await threadState.getState({ threadId: 'kept', type: 'goal' })).toEqual({ objective: 'o' });
+      expect(await threadState.getState({ threadId: 'kept', type: 'workspace-reads' })).toEqual(['a.ts']);
+    });
+
+    it('clears state the agent wrote to a separate Mastra store', async () => {
+      const mastraStorage = new InMemoryStore();
+      const memory = new Memory({ storage: new InMemoryStore() });
+      memory.__registerMastra({ getStorage: () => mastraStorage } as any);
+      const threadState = (await mastraStorage.getStore('threadState'))!;
+      await memory.createThread({ threadId: 'gone', resourceId: 'r' });
+      await threadState.setState({ threadId: 'gone', type: 'goal', value: { objective: 'o' } });
+
+      await memory.deleteThread('gone');
+
+      expect(await threadState.getState({ threadId: 'gone', type: 'goal' })).toBeUndefined();
+    });
+
+    it('still schedules vector cleanup when clearing state fails, and reports the error', async () => {
+      const storage = new InMemoryStore();
+      const memory = new Memory({ storage, vector: {} as any });
+      const deleteVectors = vi.spyOn(memory as any, 'deleteThreadVectors').mockResolvedValue(undefined);
+      vi.spyOn((await storage.getStore('threadState'))!, 'deleteAllStates').mockRejectedValue(new Error('state down'));
+      await memory.createThread({ threadId: 'gone', resourceId: 'r' });
+
+      await expect(memory.deleteThread('gone')).rejects.toThrow('state down');
+      expect(deleteVectors).toHaveBeenCalledWith('gone');
     });
   });
 

@@ -78,6 +78,17 @@ describe('InMemoryThreadStateStorage', () => {
     expect(await store.getState({ threadId: THREAD, type: 'goal' })).toEqual({ objective: 'x' });
   });
 
+  it('deletes every type of one thread and leaves other threads', async () => {
+    for (const threadId of ['thread-1', 'thread-2']) {
+      for (const type of ['task', 'goal', 'workspace-reads']) await store.setState({ threadId, type, value: { type } });
+    }
+    await store.deleteAllStates({ threadId: 'thread-1' });
+    for (const type of ['task', 'goal', 'workspace-reads']) {
+      expect(await store.getState({ threadId: 'thread-1', type })).toBeUndefined();
+      expect(await store.getState({ threadId: 'thread-2', type })).toEqual({ type });
+    }
+  });
+
   it('is a no-op to delete an unset (threadId, type)', async () => {
     await expect(store.deleteState({ threadId: THREAD, type: TASK })).resolves.toBeUndefined();
   });
