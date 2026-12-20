@@ -1678,12 +1678,12 @@ describe('PIIDetector', () => {
       expect(llmCallCount).toBe(1);
     });
 
-    it.each([[['aadhaar']], [['email', 'aadhaar']]])(
+    it.each([[['aadhaar']], [['email', 'aadhaar']], [['toString']], [['constructor']]])(
       'holds streamed text for a custom type with no regex (%j) until the LLM checks it (#33650)',
       async detectionTypes => {
         const detections: PIIDetection[] = [
           {
-            type: 'aadhaar',
+            type: detectionTypes.at(-1)!,
             value: '0123 4567 8901',
             confidence: 0.9,
             start: 14,
@@ -1691,7 +1691,9 @@ describe('PIIDetector', () => {
             redacted_value: '[REDACTED]',
           },
         ];
-        const model = setupMockModel(createMockPIIResult(['aadhaar'], detections, 'Your ID is on [REDACTED]'));
+        const model = setupMockModel(
+          createMockPIIResult([detectionTypes.at(-1)!], detections, 'Your ID is on [REDACTED]'),
+        );
         const detector = new PIIDetector({ model, strategy: 'block', detectionTypes });
         const state: Record<string, any> = {};
 
