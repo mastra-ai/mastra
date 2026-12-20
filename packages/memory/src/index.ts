@@ -1973,7 +1973,7 @@ export class Memory extends MastraMemory {
           perPage: false,
         })
       ).threads;
-    // Read the caller's page alongside the pending lookup, so the usual case costs one round trip.
+    // Read the caller's page alongside the pending lookup, so neither waits on the other.
     const [pendingBefore, result] = await Promise.all([
       listPending(),
       memoryStore.listThreads({ ...args, page, perPage }),

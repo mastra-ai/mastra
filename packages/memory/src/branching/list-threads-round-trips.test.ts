@@ -55,16 +55,26 @@ describe('Memory.listThreads round trips', () => {
       });
     }
     const listThreads = store.listThreads.bind(store);
-    // The branch leaves pending between the page read and the lookup, so the lookup sees none.
-    vi.spyOn(store, 'listThreads').mockImplementation(async input =>
-      input.filter?.metadata?.[MASTRA_THREAD_BRANCH_STATE_METADATA_KEY] === 'pending'
-        ? { threads: [], total: 0, page: 0, perPage: false, hasMore: false }
-        : listThreads(input),
-    );
+    let pageRead!: () => void;
+    const pageDone = new Promise<void>(resolve => (pageRead = resolve));
+    let calls = 0;
+    // The page read sees t5 pending; the branch then becomes ready before the lookup runs.
+    vi.spyOn(store, 'listThreads').mockImplementation(async input => {
+      if (input.filter?.metadata?.[MASTRA_THREAD_BRANCH_STATE_METADATA_KEY] === 'pending') {
+        await pageDone;
+        await store.saveThread({
+          thread: { id: 't5', resourceId: 'r', createdAt: new Date(1_005), updatedAt: new Date(1_005) },
+        });
+        return listThreads(input);
+      }
+      const result = await listThreads(input);
+      if (calls++ === 0) pageRead();
+      return result;
+    });
 
     const result = await memory.listThreads({ filter: { resourceId: 'r' }, page: 0, perPage: 10 });
 
     expect(result.threads).toHaveLength(10);
-    expect(result.total).toBe(10);
+    expect(result.total).toBe(11);
   });
 });
