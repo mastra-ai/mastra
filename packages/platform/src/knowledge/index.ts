@@ -209,17 +209,18 @@ function decode<T>(text: string): T {
   return JSON.parse(text, (_key, value: unknown) => (dateTag(value) ? new Date(value.__knowledgeDate) : value)) as T;
 }
 
-// Single-page operations return a page. Only its date fields are transport values;
-// the entire properties bag belongs to the caller, including objects that look like date tags.
-function decodePage(text: string) {
-  const { result } = JSON.parse(text) as { result: PageResult };
-  if (result) {
+// Revive only page dates. Properties can contain literal objects that look like date tags.
+function decodePages(text: string) {
+  const { result } = JSON.parse(text) as { result: PageResult | PageResult[] | { pages: PageResult[] } };
+  const pages = Array.isArray(result) ? result : result && 'pages' in result ? result.pages : [result];
+  for (const page of pages) {
+    if (!page) continue;
     for (const key of ['createdAt', 'updatedAt', 'occurredAt', 'deletedAt'] as const) {
-      const value: unknown = result[key];
-      if (dateTag(value)) result[key] = new Date(value.__knowledgeDate);
+      const value: unknown = page[key];
+      if (dateTag(value)) page[key] = new Date(value.__knowledgeDate);
     }
   }
-  return { result };
+  return result;
 }
 
 // Sequence reads whose whole result is a Map.
@@ -524,11 +525,16 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     if (
       operation === 'getPage' ||
       operation === 'getPageByPath' ||
+      operation === 'getPages' ||
+      operation === 'getPagesAtPaths' ||
+      operation === 'findPagesByName' ||
+      operation === 'listPages' ||
+      operation === 'listChildPages' ||
       operation === 'createPage' ||
       operation === 'updatePage' ||
       operation === 'movePage'
     )
-      return decodePage(text).result;
+      return decodePages(text);
     return decode<{ result?: unknown }>(text).result;
   }
 
