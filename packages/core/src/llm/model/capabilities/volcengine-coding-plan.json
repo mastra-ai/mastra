@@ -43,42 +43,7 @@
     "kimi-k3.1-pro"
   ],
   "reasoning": {
-    "doubao-seed-2.1-lite": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high"]
-      }
-    ],
     "kimi-k3.1-pro": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "deepseek-v4.1-flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "deepseek-v4-flash": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "glm-5.4": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "deepseek-v4.1-flash-economy": [
-      {
-        "type": "toggle"
-      },
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -93,9 +58,30 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-v4-pro": [
+    "glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "glm-5.4": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "deepseek-v4-flash": [
       {
         "type": "toggle"
+      }
+    ],
+    "deepseek-v4.1-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "kimi-k2.8-preview": [
@@ -104,10 +90,10 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "glm-5.3-flash": [
+    "doubao-seed-2.0-mini": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "high"]
       }
     ],
     "doubao-seed-evolving": [
@@ -116,10 +102,24 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "glm-5.3": [
+    "deepseek-v4.1-flash-economy": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "deepseek-v4-pro": [
+      {
+        "type": "toggle"
       }
     ],
     "doubao-seed-2.1-pro": [
@@ -128,7 +128,7 @@
         "values": ["none", "low", "high"]
       }
     ],
-    "doubao-seed-2.0-mini": [
+    "doubao-seed-2.1-lite": [
       {
         "type": "effort",
         "values": ["none", "low", "high"]
