@@ -241,6 +241,9 @@ export class MemoryMySQL extends MemoryStorage {
    * never pruned.
    */
   static override readonly retentionTables: RetentionTablesDescriptor = {
+    messages: { table: TABLE_MESSAGES, column: 'createdAt', indexed: false },
+    resources: { table: TABLE_RESOURCES, column: 'createdAt', indexed: false },
+    threads: { table: TABLE_THREADS, column: 'createdAt', indexed: false },
     runFences: { table: TABLE_MEMORY_RUN_FENCES, column: 'retiredAt', indexed: false, anchorType: 'epoch-ms' },
   };
 
@@ -490,13 +493,17 @@ export class MemoryMySQL extends MemoryStorage {
     const targets = resolveRetentionTargets({
       policies,
       descriptor: MemoryMySQL.retentionTables,
-      order: ['runFences'],
+      order: ['messages', 'resources', 'threads', 'runFences'],
     });
     return executeRetentionPrune({
       domain: 'memory',
       targets,
       options,
-      cutoffFor: (target, now) => retentionCutoffMs(target.policy, now),
+      // createdAt columns hold UTC DATETIME strings; run fences hold epoch ms.
+      cutoffFor: (target, now) => {
+        const cutoff = retentionCutoffMs(target.policy, now);
+        return target.anchorType === 'epoch-ms' ? cutoff : (transformToSqlValue(new Date(cutoff)) as string);
+      },
       deleteBatch: (target, cutoff, limit) =>
         this.operations.pruneBatch({ tableName: target.table as TABLE_NAMES, column: target.column, cutoff, limit }),
     });
