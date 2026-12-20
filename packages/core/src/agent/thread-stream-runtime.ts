@@ -1729,6 +1729,50 @@ export class AgentThreadStreamRuntime {
       record => record.agent.getMastraInstance?.() === owner && !state.shutdownStreams.has(record.streamId),
     );
 
+    // An admitted run holds no lease: it is ended for its observers like any other run, and has nothing to release.
+    const handBackAdmitted = async (
+      record: AgentThreadRunRecord<any>,
+      executing: boolean,
+      abortController: AbortController | undefined,
+      preparedRun: PreparedThreadRun | undefined,
+      stepOwners: object[],
+    ) => {
+      const { runId, streamId } = record;
+      if (record.registeredElsewhere || record.lateRetakeHandoff) {
+        abortController?.abort();
+        return;
+      }
+      const key = state.threadKeysByRunId.get(runId) ?? this.#threadKey(record.resourceId, record.threadId);
+      state.shutdownStreams.set(streamId, 'ending');
+      abortController?.abort();
+      const stopped = executing
+        ? await this.#withinGrace(
+            Promise.allSettled([
+              preparedRun && (record.currentSegmentOutput ?? record.output)._waitUntilFinished(),
+              preparedRun && record.broadcastFinished,
+              ...stepOwners.map(owner => new Promise<void>(resolve => whenRunStepsSettle(owner, resolve))),
+            ]).then(() => true),
+            abortGraceMs,
+            false,
+          )
+        : true;
+      state.shutdownStreams.set(streamId, 'ended');
+      const event: AgentThreadStreamRuntimeEvent = this.#isParkedRun(state, runId)
+        ? { type: 'run-suspended', runId, streamId }
+        : hasDurableExecution(record.agent)
+          ? { type: 'run-completed', runId, streamId, persisted: false, status: 'interrupted' }
+          : { type: 'run-completed', runId, streamId, persisted: false };
+      await this.#publishAndWait(resolved, key, event).catch(() => {});
+      if (!stopped) {
+        // The run may still call tools: fail them, as for a run that holds the lease.
+        const handedBack = async () => {
+          throw new AgentThreadLeaseLostError(runId);
+        };
+        state.leaseFences.set(runId, handedBack);
+        setRunLeaseFence(runId, handedBack);
+      }
+    };
+
     const handBack = async (record: AgentThreadRunRecord<any>) => {
       const { runId, streamId } = record;
       // A run another process executes gets its end from that process; for a produced run a hand-back would put a
@@ -1751,12 +1795,8 @@ export class AgentThreadStreamRuntime {
       const executing =
         (!!preparedRun && record.lifecycle !== 'suspended') || stepOwners.some(owner => hasRunningRunStep(owner));
       const abortController = executing ? controller : undefined;
-      // An admitted run renews no lease, and is handed back like any run this process holds.
-      if (
-        (!record.admitted && !state.leaseRenewalTimers.has(runId)) ||
-        record.registeredElsewhere ||
-        record.lateRetakeHandoff
-      ) {
+      if (record.admitted) return handBackAdmitted(record, executing, abortController, preparedRun, stepOwners);
+      if (!state.leaseRenewalTimers.has(runId) || record.registeredElsewhere || record.lateRetakeHandoff) {
         // Another execution has the thread; it ends the run and releases the thread.
         abortController?.abort();
         this.#stopLeaseRenewal(resolved, runId);
@@ -1773,16 +1813,15 @@ export class AgentThreadStreamRuntime {
       // doesn't answer in time leaves the lease to expire. The run has stopped once its output finished and no step
       // of it, such as a tool call ignoring the abort, still executes.
       const [holdsLease, stopped] = await Promise.all([
-        !record.admitted &&
-          (isFallback ||
-            this.#withinGrace(
-              this.#readLeaseOwnerInTime(provider, key).then(
-                current => current === leaseOwner,
-                () => false,
-              ),
-              abortGraceMs,
-              false,
-            )),
+        isFallback ||
+          this.#withinGrace(
+            this.#readLeaseOwnerInTime(provider, key).then(
+              current => current === leaseOwner,
+              () => false,
+            ),
+            abortGraceMs,
+            false,
+          ),
         executing
           ? this.#withinGrace(
               Promise.allSettled([
