@@ -287,7 +287,7 @@ import {
 } from './durable/stream-adapter';
 import { threadPartsOfEvent } from './durable/stream-parts';
 import { toLiveStructuredOutputSchema } from './durable/structured-output-null-transform';
-import { STORED_FOLLOW_UP_INPUT, threadAdmissionStore } from './durable/thread-admission';
+import { STORED_FOLLOW_UP_INPUT } from './durable/thread-admission';
 import type { SignalRunAdmissionStore, StoredFollowUpInput } from './durable/thread-admission';
 import type {
   DurableAgentRecoveredRun,
@@ -11074,14 +11074,11 @@ export class Agent<
 
   /** Stop the lease owner even when this process has no thread subscription. */
   async #abortThreadLeaseOwner(options: AgentAbortThreadOptions): Promise<boolean> {
-    // On a thread its memory store admits runs to, the thread's signal run holds the thread instead of a lease owner.
-    // Like the lease key, the thread counts only under its own resource.
-    const admission = await threadAdmissionStore(this);
-    const runId = admission
-      ? (await admission.getThreadById({ threadId: options.threadId }))?.resourceId === options.resourceId
-        ? ((await admission.getSignalRun({ threadId: options.threadId })) ?? undefined)
-        : undefined
-      : await agentThreadStreamRuntime.getThreadLeaseOwnerRunId(this.getPubSub(), options);
+    const runId = await this.executionEngine.threadHolderRunId(
+      this.getPubSub(),
+      options,
+      await this.__threadAdmissionStore(),
+    );
     if (!runId) return false;
     // Never stop a successor run the caller didn't mean (#24422).
     if (options.expectedRunId !== undefined && options.expectedRunId !== runId) return false;
@@ -11221,9 +11218,8 @@ export class Agent<
    * promise once that is known; a promise while the admission answer is still resolving.
    */
   #mayStoreSignals(): boolean | Promise<boolean> {
-    if (this.__usesSharedRunLog()) return true;
-    const admission = threadAdmissionStore(this);
-    return admission instanceof Promise ? admission.then(store => store !== undefined) : admission !== undefined;
+    // Unregistered agents never ask the engine, as `__usesSharedRunLog`.
+    return !!this.#mastra && this.#engine().mayStoreSignals(this.logger, () => this.__threadAdmissionStore());
   }
 
   /**

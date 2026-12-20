@@ -101,6 +101,15 @@ export abstract class AgentExecutionEngine {
    * without a promise where the answer is known, so lease steps of runs that aren't admitted keep their timing.
    * Read-only calls are never admitted, whatever this answers.
    */
+  /**
+   * Whether runs of this agent may keep their signals in storage. `admission` reads `threadAdmissionStore`. Without
+   * a promise once that is known; a promise while the admission answer is still resolving.
+   */
+  abstract mayStoreSignals(
+    logger: IMastraLogger,
+    admission: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>,
+  ): boolean | Promise<boolean>;
+
   abstract threadAdmissionStore(
     memory: MastraMemory | undefined,
     resolveMemory: () => Promise<MastraMemory | undefined>,

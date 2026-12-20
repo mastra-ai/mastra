@@ -20,6 +20,7 @@ import { memoryStorageOf, pendingSignalsStoreOf } from '../stored-signals';
 import type { AgentRunRecord } from '../streams/run-records';
 import { durableReplayOwnerKey, readAgentRunRecord, readDurableReplayOwner } from '../streams/run-records';
 import { AgentThreadLeaseConflictError, agentThreadStreamRuntime } from '../thread-stream-runtime';
+import type { AgentThreadIdentityOptions } from '../types';
 import {
   AGENT_STREAM_TOPIC,
   AgentStreamEventTypes,
@@ -975,6 +976,31 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     // must not surface as an unhandled rejection. Callers that await it still get the rejection.
     resolution.catch(() => {});
     return resolution;
+  }
+
+  /** Runs on Mastra's shared log, and runs admitted to their threads, keep their signals in storage. */
+  mayStoreSignals(
+    logger: IMastraLogger,
+    admission: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>,
+  ): boolean | Promise<boolean> {
+    if (this.usesSharedRunLog(logger)) return true;
+    const store = admission();
+    return store instanceof Promise ? store.then(admitting => admitting !== undefined) : store !== undefined;
+  }
+
+  /**
+   * The run a thread abort stops when no run here answered: the thread's signal run where `admission` admits this
+   * agent's runs, else the thread lease owner. Like the lease key, the thread counts only under its own resource.
+   */
+  async threadHolderRunId(
+    pubsub: PubSub | undefined,
+    thread: AgentThreadIdentityOptions,
+    admission: SignalRunAdmissionStore | undefined,
+  ): Promise<string | undefined> {
+    if (!admission) return agentThreadStreamRuntime.getThreadLeaseOwnerRunId(pubsub, thread);
+    if ((await admission.getThreadById({ threadId: thread.threadId }))?.resourceId !== thread.resourceId)
+      return undefined;
+    return (await admission.getSignalRun({ threadId: thread.threadId })) ?? undefined;
   }
 
   /**
