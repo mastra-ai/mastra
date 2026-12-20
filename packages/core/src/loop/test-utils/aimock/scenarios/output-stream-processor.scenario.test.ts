@@ -1061,9 +1061,9 @@ describeForAllEngines('Support agent output stream processors', engine => {
   // after a tool step, durable and evented keep the order lookup plus the error; the plain Agent
   // saves no assistant message at all, losing the completed lookup. (With only the stream hook
   // throwing, every engine already keeps both.) Pinned on plain until it matches.
-  // Every engine now fails the turn when processOutputResult throws (#33470), before history
-  // saves, so the lookup is lost too. Pinned until a failed turn keeps its earlier steps.
-  it.fails('a crash after an order lookup keeps the lookup and the error (COR-1414)', async () => {
+  // Durable engines still save the earlier steps when processOutputResult fails the turn (#33470).
+  const plain = engine === 'normal' || engine === 'fs';
+  (plain ? it.fails : it)('a crash after an order lookup keeps the lookup and the error (COR-1414)', async () => {
     const memory = new MockMemory();
     const lookupOrder = createTool({
       id: 'lookupOrder',
