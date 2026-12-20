@@ -2654,7 +2654,8 @@ describe('Memory', () => {
 
       const result = await memory.recall({ threadId, resourceId, vectorSearchString: 'remember this' });
 
-      expect(mockVector.query).toHaveBeenCalledTimes(1);
+      // Widening may re-query (scores are not guaranteed nested across sizes); filtering still applies to every page.
+      expect(mockVector.query).toHaveBeenCalled();
       expect(result.messages.some(m => m.id === messages[0]!.id)).toBe(false);
       expect(result.messages.some(m => m.id === messages[1]!.id)).toBe(true);
     });
@@ -2669,7 +2670,7 @@ describe('Memory', () => {
       metadata: { message_id: `distinct-${message}`, thread_id: thread },
     });
 
-    async function recallIds(query: (args: { topK: number }) => Promise<unknown[]>, topK = 2) {
+    async function recallIds(query: (args: { topK: number }) => Promise<unknown[]>, topK = 2, threshold?: number) {
       const messages: MastraDBMessage[] = ['a', 'b', 'c'].map((name, i) => ({
         id: `distinct-${name}`,
         role: 'user',
@@ -2697,7 +2698,7 @@ describe('Memory', () => {
         } as any,
         options: {
           lastMessages: false,
-          semanticRecall: { scope: 'thread', topK, messageRange: 0 },
+          semanticRecall: { scope: 'thread', topK, messageRange: 0, threshold },
           generateTitle: false,
         },
       });
@@ -2720,6 +2721,32 @@ describe('Memory', () => {
         return ranked.slice(0, topK);
       };
       expect(await recallIds(query, 3)).toEqual(['distinct-a', 'distinct-b']);
+    });
+
+    it('retries below a rejected size so a capped store can still fill topK', async () => {
+      // Doubling 3 -> 6 overshoots a cap of 5, but 4 results already hold three distinct messages.
+      const ranked = [chunk('a-0', 0.95, 'a'), chunk('a-1', 0.9, 'a'), chunk('b-0', 0.8, 'b'), chunk('c-0', 0.7, 'c')];
+      const query = async ({ topK }: { topK: number }) => {
+        if (topK > 5) throw new Error('topK exceeds limit');
+        return ranked.slice(0, topK);
+      };
+      expect(await recallIds(query, 3)).toEqual(['distinct-a', 'distinct-b', 'distinct-c']);
+    });
+
+    it('keeps the strongest earlier hit when a wider approximate result set omits it', async () => {
+      const query = async ({ topK }: { topK: number }) =>
+        topK <= 2
+          ? [chunk('a-0', 0.95, 'a'), chunk('a-1', 0.9, 'a')]
+          : [chunk('b-0', 0.8, 'b'), chunk('c-0', 0.7, 'c'), chunk('a-1', 0.6, 'a'), chunk('c-1', 0.5, 'c')];
+      expect(await recallIds(query)).toEqual(['distinct-a', 'distinct-b']);
+    });
+
+    it('widens past a below-threshold hit, since a wider search can surface a better one', async () => {
+      const query = async ({ topK }: { topK: number }) =>
+        topK <= 2
+          ? [chunk('a-0', 0.95, 'a'), chunk('c-0', 0.3, 'c')]
+          : [chunk('a-0', 0.95, 'a'), chunk('b-0', 0.8, 'b'), chunk('c-0', 0.3, 'c')];
+      expect(await recallIds(query, 2, 0.5)).toEqual(['distinct-a', 'distinct-b']);
     });
 
     it('does not let an out-of-scope hit from a filter-ignoring store take a slot', async () => {

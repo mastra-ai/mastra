@@ -1069,7 +1069,6 @@ export class Memory extends MastraMemory {
               topK =>
                 this.vector!.query({ indexName, queryText: vectorSearchString, topK, filter: combinedFilter } as never),
               isEligibleHit,
-              recallThreshold,
             )),
           );
         } else {
@@ -1112,7 +1111,6 @@ export class Memory extends MastraMemory {
                     vectorConfig.topK,
                     topK => this.vector!.query({ indexName, queryVector: embedding, topK, filter: combinedFilter }),
                     isEligibleHit,
-                    recallThreshold,
                   )),
                 );
               }

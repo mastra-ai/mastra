@@ -23,19 +23,21 @@ function branchPathFilter(segments: ThreadBranchSegment[], userFilter?: VectorFi
 /**
  * Semantic recall's topK counts messages, but stores rank chunks, so several chunks of one
  * message can fill the page. Widen the chunk query until topK eligible distinct messages are
- * found, the store has no more, the query budget runs out, or the store rejects the wider
- * request (some cap results, e.g. Vectorize at 50 with metadata); then keep each message's best
- * chunk. Only the first, unwidened query may throw. Rows without a message ID are dropped.
+ * found, the store has no more, or the query budget runs out, keeping each message's best chunk
+ * across requests. If the store rejects a wider request (some cap results, e.g. Vectorize at 50
+ * with metadata), retry between the last accepted and the rejected size. Only the first,
+ * unwidened query may throw. Rows without a message ID are dropped.
  */
 export async function queryDistinctMessages(
   topK: number,
   query: (topK: number) => Promise<QueryResult[]>,
   isEligible: (result: QueryResult) => boolean,
-  threshold?: number,
 ): Promise<QueryResult[]> {
   if (topK <= 0) return [];
-  let best = new Map<string, QueryResult>();
+  const best = new Map<string, QueryResult>();
   let requestedTopK = topK;
+  let accepted = 0;
+  let rejected = Infinity;
 
   for (let queryCount = 0; queryCount < BRANCH_SEMANTIC_RECALL_MAX_QUERIES; queryCount += 1) {
     let results: QueryResult[];
@@ -43,19 +45,21 @@ export async function queryDistinctMessages(
       results = await query(requestedTopK);
     } catch (error) {
       if (queryCount === 0) throw error;
-      break;
+      rejected = requestedTopK;
+      requestedTopK = Math.floor((accepted + rejected) / 2);
+      if (requestedTopK <= accepted) break;
+      continue;
     }
-    best = new Map();
+    accepted = requestedTopK;
     for (const result of results) {
       const messageId = result.metadata?.message_id;
       if (typeof messageId !== 'string' || !isEligible(result)) continue;
       const current = best.get(messageId);
       if (!current || result.score > current.score) best.set(messageId, result);
     }
-    // Results are ranked, so once a page reaches below the threshold a wider one adds nothing eligible.
-    const reachedThreshold = threshold !== undefined && results.some(result => result.score < threshold);
-    if (best.size >= topK || results.length < requestedTopK || reachedThreshold) break;
-    requestedTopK *= 2;
+    if (best.size >= topK || results.length < requestedTopK) break;
+    requestedTopK = Math.min(requestedTopK * 2, rejected - 1);
+    if (requestedTopK <= accepted) break;
   }
 
   return [...best.values()].sort((a, b) => b.score - a.score).slice(0, topK);
