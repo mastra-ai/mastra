@@ -228,6 +228,15 @@ function toV1Message(message: any) {
   };
 }
 
+function limitTaskHistory<T>(response: T, historyLength: number | undefined): T {
+  const result = (response as { result?: any } | undefined)?.result;
+  if (historyLength === undefined || result?.kind !== 'task' || !result.history) return response;
+  return {
+    ...response,
+    result: { ...result, history: historyLength === 0 ? [] : result.history.slice(-historyLength) },
+  };
+}
+
 function toV1Task(
   task: any,
   { includeArtifacts = true, historyLength }: { includeArtifacts?: boolean; historyLength?: number } = {},
@@ -1468,10 +1477,10 @@ export async function handleMessageSend({
     void execution.catch(error => {
       logger?.error(`Unexpected background failure for A2A task ${currentData.id}`, error);
     });
-    return createSuccessResponse(requestId, currentData);
+    return limitTaskHistory(createSuccessResponse(requestId, currentData), params.configuration.historyLength);
   }
 
-  return execution;
+  return limitTaskHistory(await execution, params.configuration?.historyLength);
 }
 
 export async function handleTaskGet({
@@ -1479,11 +1488,13 @@ export async function handleTaskGet({
   taskStore,
   agentId,
   taskId,
+  historyLength,
 }: {
   requestId: number | string;
   taskStore: InMemoryTaskStore;
   agentId: string;
   taskId: string;
+  historyLength?: number;
 }) {
   const task = await taskStore.load({ agentId, taskId });
 
@@ -1491,7 +1502,7 @@ export async function handleTaskGet({
     throw MastraA2AError.taskNotFound(taskId);
   }
 
-  return createSuccessResponse(requestId, task);
+  return limitTaskHistory(createSuccessResponse(requestId, task), historyLength);
 }
 
 export async function handleTaskList({
@@ -2480,6 +2491,7 @@ export async function getAgentExecutionHandler({
           taskStore,
           agentId,
           taskId: requestedTaskId,
+          historyLength: (protocolParams as { historyLength?: number } | undefined)?.historyLength,
         });
 
         return protocolVersion === '1.0' ? convertV1Response(result, method) : result;
