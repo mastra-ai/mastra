@@ -1,5 +1,5 @@
 import { coreFeatures } from '@mastra/core/features';
-import { Pool } from 'pg';
+import { Client, Pool } from 'pg';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PoolAdapter } from '../../client';
 import { PostgresStore } from '../../index';
@@ -72,8 +72,8 @@ describe('Knowledge compatibility admission', () => {
     await pool.query(`UPDATE ${state} SET "linkLimits"=$1`, [phase]);
     oldCore();
     const domain = new KnowledgePG(config);
-    const statements = vi.spyOn(pool, 'query');
-    const connections = vi.spyOn(pool, 'connect');
+    // Every statement on every connection, including the bounded setup transaction.
+    const statements = vi.spyOn(Client.prototype, 'query');
     const read = () => domain.getPage({ id: 'missing', read: 'all' });
     for (const call of [
       read,
@@ -88,9 +88,11 @@ describe('Knowledge compatibility admission', () => {
     ]) {
       await expect((async () => call())()).rejects.toMatchObject(incompatible);
     }
+    expect(statements).toHaveBeenCalled();
     for (const [sql] of statements.mock.calls)
-      expect(String(sql)).toMatch(/^\s*SELECT [\s\S]*?(pg_class|pg_index|mastra_knowledge_access_state)/i);
-    expect(connections.mock.calls.length).toBe(statements.mock.calls.length);
+      expect(String(sql)).toMatch(
+        /^\s*(SELECT [\s\S]*?(pg_class|pg_index|mastra_knowledge_access_state)|BEGIN|ROLLBACK|SET LOCAL lock_timeout = \d+)/i,
+      );
   });
   it.each(['automatic', 'option', 'environment'])('checks %s initialization before global DDL', async mode => {
     await new KnowledgePG(config).init();
@@ -209,6 +211,49 @@ describe('Knowledge setup lock waits', () => {
     });
     expect(attempts).toHaveBeenCalledTimes(3);
   });
+
+  it('bounds older Core layout checks queued behind another opener', async () => {
+    oldCore();
+    await new KnowledgePG(config).init();
+    const reader = await pool.connect();
+    const waiter = await pool.connect();
+    let queued: Promise<unknown> | undefined;
+    try {
+      await reader.query('BEGIN');
+      await reader.query(`SELECT * FROM ${state} LIMIT 1`);
+      await waiter.query('BEGIN');
+      queued = waiter.query(`LOCK TABLE ${state} IN ACCESS EXCLUSIVE MODE`);
+      await expect
+        .poll(async () => (await pool.query(`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted`)).rows[0].n)
+        .toBeGreaterThan(0);
+      const start = Date.now();
+      const watchdog = setTimeout(
+        () =>
+          void reader
+            .query('ROLLBACK')
+            .then(() => queued)
+            .then(() => waiter.query('ROLLBACK')),
+        3000,
+      );
+      try {
+        await expect(new KnowledgePG({ ...config, knowledgeSetupLockTimeoutMs: 50 }).init()).rejects.toMatchObject({
+          name: 'PgKnowledgeSetupLockTimeoutError',
+          attempts: 3,
+          cause: { code: '55P03' },
+        });
+        expect(Date.now() - start).toBeLessThan(3000);
+      } finally {
+        clearTimeout(watchdog);
+      }
+    } finally {
+      await reader.query('ROLLBACK');
+      await queued;
+      await waiter.query('ROLLBACK');
+      reader.release();
+      waiter.release();
+    }
+    await new KnowledgePG({ ...config, knowledgeSetupLockTimeoutMs: 50 }).init();
+  }, 15000);
 
   it.each(['pages', 'notes', 'sequence_items', 'importer_nodes'])(
     'bounds waits on %s and succeeds after release',
