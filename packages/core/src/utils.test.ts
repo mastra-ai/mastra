@@ -82,7 +82,7 @@ describe('maskStreamTags', () => {
     [['a </secret> <secret>hidden</secret> b']],
     [['a </secret> <sec', 'ret>hid', 'den</secret> b']],
     [['a </sec', 'ret> <secret>hid', 'den', '</secret> b']],
-    [['<s', 'e', 'x>public</secret>', ' <secret>hidden</secret> b'], '<sex>public</secret> b'],
+    [['<s', 'e', 'x>public</secret>', ' <secret>hidden</secret> b'], '<sex>public</secret>  b'],
   ])(
     'keeps a literal close before the opener and masks until the paired close: %j',
     async (input, expected = 'a </secret>  b') => {
@@ -180,10 +180,17 @@ describe('maskStreamTags', () => {
     expect(await collectStream(masked)).toBe('Before  after and more');
   });
 
+  it('gives the same output whether an opener after whitespace arrives whole or split', async () => {
+    const whole = await collectStream(maskStreamTags(makeStream(['a ', ' <secret>hidden</secret> b']), 'secret'));
+    const split = await collectStream(maskStreamTags(makeStream(['a ', ' <sec', 'ret>hidden</secret> b']), 'secret'));
+    expect(whole).toBe('a   b');
+    expect(split).toBe(whole);
+  });
+
   it('should handle whitespace around tags', async () => {
     const input = ['Before ', '  <secret>  ', 'hidden ', ' </secret>  ', ' after'];
     const masked = maskStreamTags(makeStream(input), 'secret');
-    expect(await collectStream(masked)).toBe('Before    after');
+    expect(await collectStream(masked)).toBe('Before      after');
   });
 });
 
