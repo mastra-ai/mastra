@@ -498,6 +498,9 @@ export const useChat = ({
     undefined,
   );
   const historyKey = `${agentId}:${resourceId ?? ''}:${threadId ?? ''}`;
+  // The thread this hook currently shows, so a late generate response for another thread is dropped (#33176).
+  const historyKeyRef = useRef(historyKey);
+  historyKeyRef.current = historyKey;
   const historyConfigKey = !withInitialHistory
     ? ''
     : withInitialHistory === true
@@ -1085,6 +1088,7 @@ export const useChat = ({
 
     const runId = uuid();
     _currentRunId.current = runId;
+    const requestHistoryKey = historyKeyRef.current;
 
     const response = await agent.generate(coreUserMessages, {
       model,
@@ -1109,6 +1113,13 @@ export const useChat = ({
       clientTools: resolvedClientTools,
       clientToolsResolver,
     });
+
+    // A newer request or a thread switch happened while this one was in flight; drop its reply.
+    if (_currentRunId.current !== runId) return;
+    if (historyKeyRef.current !== requestHistoryKey) {
+      setIsRunning(false);
+      return;
+    }
 
     // Check if suspended for tool approval
     if (response.finishReason === 'suspended' && response.suspendPayload) {
@@ -1705,11 +1716,16 @@ export const useChat = ({
 
     const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
     try {
+      const requestHistoryKey = historyKeyRef.current;
       const response = await agent.approveToolCallGenerate({
         runId: currentRunId,
         toolCallId,
         ...continuation,
       });
+      if (historyKeyRef.current !== requestHistoryKey) {
+        setIsRunning(false);
+        return;
+      }
 
       if (response && 'uiMessages' in response.response && response.response.uiMessages) {
         const dbMessages = dbFromServerUiMessages(response.response.uiMessages, { mode: 'generate' });
@@ -1744,11 +1760,16 @@ export const useChat = ({
 
     const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
     try {
+      const requestHistoryKey = historyKeyRef.current;
       const response = await agent.declineToolCallGenerate({
         runId: currentRunId,
         toolCallId,
         ...continuation,
       });
+      if (historyKeyRef.current !== requestHistoryKey) {
+        setIsRunning(false);
+        return;
+      }
 
       if (response && 'uiMessages' in response.response && response.response.uiMessages) {
         const dbMessages = dbFromServerUiMessages(response.response.uiMessages, { mode: 'generate' });

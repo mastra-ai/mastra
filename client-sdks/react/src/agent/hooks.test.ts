@@ -356,6 +356,49 @@ describe('useChat forwards clientTools', () => {
     expect(result.current.isRunning).toBe(false);
   });
 
+  it('drops a generate reply that arrives after switching threads (#33176)', async () => {
+    let resolveGenerate!: (value: unknown) => void;
+    generateMock.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveGenerate = resolve;
+        }) as any,
+    );
+    const threadBMessage = {
+      id: 'thread-b-message',
+      role: 'user',
+      createdAt: new Date(),
+      content: { format: 2, parts: [{ type: 'text', text: 'on thread b' }] },
+    } as any;
+    const { result, rerender } = renderHook(
+      ({ threadId, initialMessages }: { threadId: string; initialMessages?: any[] }) =>
+        useChat({ agentId: 'test-agent', threadId, initialMessages }),
+      { wrapper, initialProps: { threadId: 'thread-a' } as { threadId: string; initialMessages?: any[] } },
+    );
+
+    let send!: Promise<unknown>;
+    act(() => {
+      send = result.current.sendMessage({ mode: 'generate', message: 'hi', threadId: 'thread-a' });
+    });
+    await waitFor(() => expect(generateMock).toHaveBeenCalled());
+
+    rerender({ threadId: 'thread-b', initialMessages: [threadBMessage] });
+    await waitFor(() => expect(result.current.messages.map(m => m.id)).toEqual(['thread-b-message']));
+
+    await act(async () => {
+      resolveGenerate({
+        finishReason: 'stop',
+        response: {
+          uiMessages: [{ id: 'old-reply', role: 'assistant', parts: [{ type: 'text', text: 'reply for a' }] }],
+        },
+      });
+      await send;
+    });
+
+    expect(result.current.messages.map(m => m.id)).toEqual(['thread-b-message']);
+    expect(result.current.isRunning).toBe(false);
+  });
+
   it('rolls back a failed generate decline so the chat is not stuck running', async () => {
     const { result } = renderHook(() => useChat({ agentId: 'test-agent' }), { wrapper });
     const error = new Error('decline generate failed');
