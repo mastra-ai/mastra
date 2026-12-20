@@ -2,4 +2,4 @@
 '@mastra/core': patch
 ---
 
-`abort()` in a step's `execute` now has the same return type as `suspend()` and `bail()`, so `return abort()` typechecks in steps with an `outputSchema`.
+Fixed type errors when returning `abort()` from a step with an `outputSchema`. `abort()` now has the same return type as `suspend()` and `bail()`.
