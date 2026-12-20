@@ -971,7 +971,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   }
 
   /** A lookup that fails reads as for a run that takes the lease. */
-  readThread<T>(
+  admittedOrLeased<T>(
     admission: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>,
     admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
     leased: () => T | Promise<T>,

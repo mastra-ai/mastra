@@ -2252,14 +2252,14 @@ export class Agent<
     return this.#engine().threadAdmissionStore(this.__getFixedMemory(), () => this.getMemory({}));
   }
 
-  /** Reads a thread for one of this agent's runs; see `AgentExecutionEngine.readThread`. @internal */
-  __readThread<T>(
+  /** Whether this agent's runs are admitted to their threads or lease them; see `AgentExecutionEngine.admittedOrLeased`. @internal */
+  __admittedOrLeased<T>(
     admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
     leased: () => T | Promise<T>,
   ): T | Promise<T> {
     // Unregistered agents are never admitted, and never ask the engine, as `__usesSharedRunLog`.
     if (!this.#mastra) return leased();
-    return this.#engine().readThread(() => this.__threadAdmissionStore(), admitted, leased);
+    return this.#engine().admittedOrLeased(() => this.__threadAdmissionStore(), admitted, leased);
   }
 
   /** Whether run frames are published by workers on Mastra's shared log. @internal */

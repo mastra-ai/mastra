@@ -105,11 +105,11 @@ export abstract class AgentExecutionEngine {
   ): boolean | Promise<boolean>;
 
   /**
-   * Reads a thread for one of this agent's runs: `admitted`, with the store that admitted it, for a run this engine
-   * admits, which holds no thread lease; `leased` otherwise, as for every run that takes the lease. `admission` reads
-   * `threadAdmissionStore`; `leased` runs without waiting where its answer is known.
+   * Decides between the two ways this agent's runs hold a thread: `admitted`, with the store that admits them, when
+   * this engine admits them, so they hold no thread lease; `leased` otherwise, as for every run that takes the lease.
+   * `admission` reads `threadAdmissionStore`; `leased` runs without waiting where its answer is known.
    */
-  abstract readThread<T>(
+  abstract admittedOrLeased<T>(
     admission: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>,
     admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
     leased: () => T | Promise<T>,

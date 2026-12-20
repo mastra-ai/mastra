@@ -106,7 +106,7 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
   }
 
   /** Plain runs take the thread lease. */
-  readThread<T>(_admission: unknown, _admitted: unknown, leased: () => T | Promise<T>): T | Promise<T> {
+  admittedOrLeased<T>(_admission: unknown, _admitted: unknown, leased: () => T | Promise<T>): T | Promise<T> {
     return leased();
   }
 

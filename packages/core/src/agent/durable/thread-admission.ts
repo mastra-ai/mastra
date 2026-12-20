@@ -30,22 +30,23 @@ export function threadAdmissionStore(agent: unknown): AdmissionAnswer | Promise<
 }
 
 /**
- * `agent`'s `__readThread` (see `AgentExecutionEngine.readThread`), or `leased` for an object that is no agent.
+ * `agent`'s `__admittedOrLeased` (see `AgentExecutionEngine.admittedOrLeased`), or `leased` for an object that is no
+ * agent.
  */
-export function readThread<T>(
+export function admittedOrLeased<T>(
   agent: unknown,
   admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
   leased: () => T | Promise<T>,
 ): T | Promise<T> {
   const owner = agent as
     | {
-        __readThread?: <U>(
+        __admittedOrLeased?: <U>(
           admitted: (store: SignalRunAdmissionStore) => U | Promise<U>,
           leased: () => U | Promise<U>,
         ) => U | Promise<U>;
       }
     | undefined;
-  return typeof owner?.__readThread === 'function' ? owner.__readThread(admitted, leased) : leased();
+  return typeof owner?.__admittedOrLeased === 'function' ? owner.__admittedOrLeased(admitted, leased) : leased();
 }
 
 /**
