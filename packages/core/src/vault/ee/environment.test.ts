@@ -106,6 +106,32 @@ it('keeps one live grant per owner and host, and frees the host once revoked', a
   await expect(create({ agentId: 'marlow' }, 'two')).resolves.toMatchObject({ label: 'two' });
 });
 
+it('lets only one of two concurrent overlapping creates survive', async () => {
+  const { storage, vault, create, check } = await setup();
+  // Both creates pass the pre-insert check before either row exists.
+  const list = storage.listActiveGrants.bind(storage);
+  let waiting: (() => void) | undefined;
+  let calls = 0;
+  storage.listActiveGrants = async key => {
+    if (++calls <= 2) {
+      if (waiting) waiting();
+      else await new Promise<void>(r => (waiting = r));
+    }
+    return list(key);
+  };
+  const results = await Promise.allSettled([
+    create({ agentId: 'marlow' }, 'one'),
+    create({ agentId: 'marlow' }, 'two'),
+  ]);
+  expect(calls).toBeGreaterThanOrEqual(4);
+  expect(results.filter(r => r.status === 'fulfilled').length).toBeLessThanOrEqual(1);
+  const live = await vault.grants.list({ ...scope, agentId: 'marlow' });
+  expect(live.length).toBeLessThanOrEqual(1);
+  if (live.length) expect(await check({ agentId: 'marlow' })).toMatchObject({ ok: true });
+  // The host is never left blocked by a withdrawn grant.
+  if (!live.length) await expect(create({ agentId: 'marlow' }, 'three')).resolves.toMatchObject({ label: 'three' });
+});
+
 it('prefers the agent grant over the environment grant regardless of storage order', async () => {
   const { create, check } = await setup();
   await create({ environmentOwned: true }, 'env');

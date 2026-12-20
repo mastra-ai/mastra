@@ -370,19 +370,16 @@ export class Vault implements VaultBroker {
           if (ok !== true) throw new Error(`Credential source ${source.id} refused the grant`);
         }
         // One live grant per owner, scope, delegate and host, so a request never has two credentials to choose from.
-        const live = await this.#opts.storage.listActiveGrants({
-          orgId,
-          projectId,
-          environmentId,
-          ownerKind: owner.kind,
-          ownerId: owner.id,
-        });
-        const taken = live.find(
-          g =>
-            !g.revokedAt &&
-            g.delegateAgentId === delegateAgentId &&
-            g.hosts.some(a => grantHosts.some(b => hostCovers(a, b) || hostCovers(b, a))),
-        );
+        const ownerKey = { orgId, projectId, environmentId, ownerKind: owner.kind, ownerId: owner.id };
+        const clash = (rows: StorageVaultGrant[]) =>
+          rows.find(
+            g =>
+              g.id !== id &&
+              !g.revokedAt &&
+              g.delegateAgentId === delegateAgentId &&
+              g.hosts.some(a => grantHosts.some(b => hostCovers(a, b) || hostCovers(b, a))),
+          );
+        const taken = clash(await this.#opts.storage.listActiveGrants(ownerKey));
         if (taken) throw new Error(`A Vault grant for these hosts already exists: ${taken.label}`);
         const row: Omit<StorageVaultGrant, keyof VaultAuthority> = {
           id,
@@ -405,6 +402,20 @@ export class Vault implements VaultBroker {
         };
         const signed = { ...row, ...(await this.#sign('grant', row)) };
         await this.#opts.storage.insertGrant(signed);
+        // A concurrent create can pass the check above too. Each create re-reads after inserting, so the later
+        // read always sees the other row; whoever sees a clash withdraws its own grant. At most one survives.
+        const raced = clash(await this.#opts.storage.listActiveGrants(ownerKey));
+        if (raced) {
+          const revokedAt = new Date();
+          await this.#opts.storage.revokeGrant({
+            ...ownerKey,
+            id,
+            revokedAt,
+            expectedMac: signed.mac,
+            ...(await this.#sign('grant', { ...signed, revokedAt })),
+          });
+          throw new Error(`A Vault grant for these hosts already exists: ${raced.label}`);
+        }
         return publicGrant(signed);
       },
       list: async input => (await this.#activeGrants(input, bound)).map(publicGrant),
