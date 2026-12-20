@@ -1,1 +1,5 @@
-LS0tCidAbWFzdHJhL2UyYic6IHBhdGNoCi0tLQoKVHJlYXQgYnVpbGQgSURzIHRoYXQgYXJlIG5vdCBpbiBFMkIncyBjb21wb3NpdGUgZm9ybWF0IGFzIHVua25vd24gc28gRmFjdG9yaWVzIHN3aXRjaGluZyBzYW5kYm94IHByb3ZpZGVycyBjYW4gc3RhcnQgcmVwbGFjZW1lbnQgYnVpbGRzIGluc3RlYWQgb2YgZmFpbGluZyBvbiB0aGUgc3RhbGUgSUQuCg==
+---
+'@mastra/e2b': patch
+---
+
+Treat build IDs that are not in E2B's composite format as unknown so Factories switching sandbox providers can start replacement builds instead of failing on the stale ID.
