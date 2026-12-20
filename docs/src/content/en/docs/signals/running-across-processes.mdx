@@ -45,8 +45,6 @@ This table covers signal delivery and thread leases. Evented workflows and agent
 
 A run on a thread takes the thread's lease, except for the runs described in [durable agents on PostgreSQL](#durable-agents-on-postgresql). Other processes route signals to the holder.
 
-The lease doesn't prevent every overlap. A direct `stream()` or `generate()` call can start its run before it takes the lease, and the run can continue when another process holds the lease.
-
 By default, a lease lasts 15 seconds and the owner renews it every 5 seconds. The renewal interval is one-third of the lease's time to live (TTL). This gives the owner time to recover from a missed renewal before its claim expires. See [Configuration](#configuration) to change these values.
 
 If renewal fails and the local deadline passes, the owner stops the run. It can no longer prove another process hasn't claimed the thread, and continuing would mean two owners writing to one conversation. A new owner then starts the next run from storage.
@@ -61,36 +59,19 @@ A durable agent run takes no thread lease when all of these are true:
 - The agent's `memory` is a `Memory` instance on `PostgresStore` from `@mastra/pg`, and Mastra's workflows storage supports [run fencing](/docs/harness/durable-agents#run-ownership).
 - The call has a `threadId` and a `resourceId`, and its memory isn't `readOnly`. A `readOnly` run runs beside the thread's run, as it does with the lease.
 
-Memory storage records which run holds the thread. Every process that shares the database checks that record before a run reads the thread's history, and before a resumed run continues an approval. A new run waits while the holder executes on any process, then reads its messages. The wait has no time limit. Pass an `abortSignal` to stop waiting. When the holder ends or parks on an approval, the next run of the same agent starts.
+Memory storage records which run holds the thread. A new run checks that record before it reads the thread's history, and a resumed run checks it before it continues an approval. While the holder executes on any process, the new run waits for it to end, then reads its messages. Pass an `abortSignal` to stop waiting. When the holder ended, or is the same agent's run parked on an approval, the new run starts and the approval stays answerable.
 
-Signals read the same record. A signal for an executing holder of the same agent is routed as described in [route signals to another process](#route-signals-to-another-process). When the holder belongs to another agent, `accepted` resolves to `blocked` with reason `thread-blocked`. [`abortThreadStream()`](/reference/agents/durable-agent#abortthreadstream-threadid-resourceid-expectedrunid-) also finds the holder through the record.
-
-When the holder is the same agent's run parked on an approval, a signal sent with `ifIdle: { behavior: 'wake' }` starts a new turn, as a direct `stream()` call does. The approval stays answerable. An approval given while that turn runs waits for it, then runs the approved tool once. The resumed run continues from the context it saved when it parked, which doesn't include the messages of turns that ran after it parked.
-
-A run admitted this way keeps the signals sent to it in memory storage, on both engines. A signal for the holder is stored for that run while the record still names it, and the run takes it at its next model request. A PubSub event tells the holder to take it sooner, so the signal arrives even when that event doesn't reach the holder:
-
-- When the holder runs on a process that the sender's PubSub doesn't reach, for example two processes that each use their own `EventEmitterPubSub`, the signal is still delivered. `abortThreadStream()` doesn't ask that process to stop its run, and returns `false`.
-- When publishing the event to the holder fails, the signal is still delivered.
-- When the holder ended before the signal was stored, `accepted` resolves to `blocked` with reason `thread-blocked`.
-- A message sent to a run parked on an approval from the process that parked it stays stored for that run, and the run takes it when any process resumes it. When a new turn of the same agent starts on the thread first, that turn takes the message instead. From any other process, a signal with `ifIdle: { behavior: 'wake' }`, the default, starts that new turn itself. In both cases the approval stays answerable.
-- When reading the record fails, `accepted` rejects with the storage error and no run starts. A slow read is awaited, never treated as a free thread.
-- When the signal's `ifIdle.streamOptions.abortSignal` aborts while the record is being read, the wait stops. If another run holds the thread, `accepted` rejects with the signal's reason.
+The holder keeps the signals sent to it in memory storage, on both engines. A signal for the executing holder is stored for that run, which takes it at its next model request. When the holder ended before the signal was stored, the signal starts a new turn. [`abortThreadStream()`](/reference/agents/durable-agent#abortthreadstream-threadid-resourceid-expectedrunid-) finds the holder through the same record.
 
 ### Crashes and recovery
 
-When the holder's process crashes, new runs wait until its claim lapses, 15 seconds after the last renewal by default. See [run ownership](/docs/harness/durable-agents#run-ownership). The next run of the same agent then handles the crashed run according to its checkpoint and engine:
+When the holder's process crashes, new runs wait until its claim lapses. See [run ownership](/docs/harness/durable-agents#run-ownership). The next run of the same agent then:
 
-- If the crashed run saved no checkpoint, or ran on the default engine without `recovery.durableAgents: 'auto'`, the next run takes over the thread without recovering, replaying, or deleting the crashed run. A crashed run whose checkpoint still says `running` is saved as `failed` first. A later `recoverActiveRuns()` skips it, and `recover(runId)` reports the run's error instead of running it again.
-- If the crashed run has a checkpoint that recovery can restart and ran on the default engine with `recovery.durableAgents: 'auto'`, the next run starts the existing recovery of that run in its own process, without `force`. It waits for the recovered run to end, then runs and reads its messages. Recovery restarts from the checkpoint, so it can repeat model and tool calls the crashed process already made. See [make tools safe to repeat](/docs/harness/durable-agents#make-tools-safe-to-repeat). Aborting the waiting run ends only its own wait, not the recovery. If recovery fails, the waiting run fails with a thread conflict error.
-- On the evented engine, a crashed run with a checkpoint that recovery can restart keeps the thread. New runs fail at once with a thread conflict error until recovery claims the run again, and then wait for it.
+- Takes over the thread when the crashed run saved no checkpoint, or ran on the default engine without `recovery.durableAgents: 'auto'`.
+- Starts the existing recovery of the crashed run, waits for it to end, then runs, when the crashed run ran on the default engine with `recovery.durableAgents: 'auto'`. Recovery restarts from the checkpoint, so it can repeat model and tool calls. See [make tools safe to repeat](/docs/harness/durable-agents#make-tools-safe-to-repeat).
+- Fails with a thread conflict error on the evented engine, until recovery continues the crashed run.
 
-Each process reads its own `recovery.durableAgents` setting. Use the same setting on every process.
-
-### Limits
-
-A new run also waits for another eligible agent's executing run. It never takes over another agent's run that's parked on an approval or crashed after saving a checkpoint. New runs fail at once with a thread conflict error until that agent resumes or recovers its run.
-
-Runs that don't meet the conditions above keep their existing coordination. These include runs of a regular agent without `durable`, an Inngest agent, or an agent with function `memory`, and runs on a process where the conditions don't hold. They don't see runs coordinated through storage, and the two can overlap on one thread. Keep them on separate threads.
+Use the same `recovery.durableAgents` setting on every process.
 
 ## Route signals to another process
 
