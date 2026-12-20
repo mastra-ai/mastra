@@ -6901,8 +6901,7 @@ export class AgentThreadStreamRuntime {
       state.threadKeysByRunId.delete(record.runId);
       this.#clearSuspendedRun(state, record.runId);
       this.#stopLeaseRenewal(this.#getPubSub(pubsub), record.runId);
-      // An admitted run keeps no lease past the sweep.
-      if (!record.admitted) state.sweptLeasedRunIds.set(record.runId, now);
+      state.sweptLeasedRunIds.set(record.runId, now);
       state.displacedRecords.set(record, 'moved-on');
       // A run parked across its suspension keeps its stream open, so subscribers
       // reading it would never reach the runs queued behind it. Only this record's
@@ -7062,8 +7061,7 @@ export class AgentThreadStreamRuntime {
   ): Promise<void> {
     const state = this.#getState(pubsub);
     const record = state.threadRunsById.get(runId);
-    // An admitted run parks without a lease, so its resume has none to take back.
-    if (!record || record.admitted) return;
+    if (!record) return;
     // Workers of a produced run renew the thread lease under the resume's claim, so the lease has to move to it even
     // when this process has not yet read the run's suspension (its reader lags the stored snapshot the resume
     // claimed), or a sibling suspension is still settling. A relayed run's workers never check that lease.
