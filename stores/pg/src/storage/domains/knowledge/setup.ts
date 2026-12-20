@@ -1,12 +1,15 @@
 import type { DbClient, TxClient } from '../../client';
 
+// A search_path migration and an explicitly qualified opener must lock the same schema.
+export const schemaLockKey = `hashtext($1::text || ':' || coalesce($2::text, current_schema()::text, ''))`;
+
 export class PgKnowledgeSetupLockTimeoutError extends Error {
   constructor(
     readonly table: string,
     readonly attempts: number,
     cause: unknown,
   ) {
-    super(`Knowledge setup timed out waiting for a lock on ${table} after ${attempts} attempts.`, { cause });
+    super(`Knowledge setup could not acquire a lock on ${table} after ${attempts} attempts.`, { cause });
     this.name = 'PgKnowledgeSetupLockTimeoutError';
   }
 }
@@ -32,7 +35,13 @@ export async function runKnowledgeSetup<T>(
         });
       });
     } catch (error) {
-      if (!error || typeof error !== 'object' || !('code' in error) || error.code !== '55P03') throw error;
+      if (
+        !error ||
+        typeof error !== 'object' ||
+        !('code' in error) ||
+        (error.code !== '55P03' && error.code !== '40P01')
+      )
+        throw error;
       if (attempt === 3) {
         // PostgreSQL omits the relation name on lock_timeout. Use only our generated DDL.
         const target =

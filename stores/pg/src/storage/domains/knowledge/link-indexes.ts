@@ -1,6 +1,7 @@
 import { KNOWLEDGE_PAGES_TABLE_NAMES, inspectKnowledgePagesSchema } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import type { DbClient } from '../../client';
+import { schemaLockKey } from './setup';
 
 const page = 'mastra_knowledge_page_links';
 const item = 'mastra_knowledge_sequence_item_links';
@@ -142,7 +143,7 @@ export async function migrateLinkIndexes(
     // before touching the state or link tables so concurrent openers cannot lock them in reverse order.
     if (!background || !concurrent) {
       for (const prefix of ['mastra-knowledge-schema', 'mastra-knowledge-sequences-schema'])
-        await client.query(`SELECT pg_${lock}(hashtext($1))`, [`${prefix}:${schema ?? ''}`]);
+        await client.query(`SELECT pg_${lock}(${schemaLockKey})`, [prefix, schema ?? null]);
     }
     if (await verifiedLinkIndexes(client, schema)) return;
     // Dropping the old primary keys must not break replication or dependent foreign keys.

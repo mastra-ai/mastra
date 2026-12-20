@@ -9,7 +9,7 @@ import type { KnowledgePagesSchemaInspection } from '@internal/core/knowledge-co
 
 import type { DbClient, TxClient } from '../../client';
 import { PG_KNOWLEDGE_PAGES_TABLES, pgKnowledgePagesDDL } from './pages';
-import { runKnowledgeSetup } from './setup';
+import { runKnowledgeSetup, schemaLockKey } from './setup';
 
 type Queryable = Pick<DbClient, 'query'> | Pick<TxClient, 'query'>;
 
@@ -55,7 +55,7 @@ async function setupPages(
   mode: 'init' | 'reset',
 ) {
   await runKnowledgeSetup(client, timeoutMs, async (tx, ddl) => {
-    await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`mastra-knowledge-schema:${schemaName ?? ''}`]);
+    await tx.query(`SELECT pg_advisory_xact_lock(${schemaLockKey})`, ['mastra-knowledge-schema', schemaName ?? null]);
     if (mode === 'reset') {
       const tables = [...KNOWLEDGE_RESETTABLE_TABLE_NAMES, PG_KNOWLEDGE_PAGES_TABLES.links]
         .map(table => qualify(schemaName, table))

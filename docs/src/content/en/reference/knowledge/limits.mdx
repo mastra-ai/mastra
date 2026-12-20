@@ -61,7 +61,7 @@ With matching Core and adapter versions, Knowledge starts a background upgrade w
 
 By default, `knowledgeLinkIndexBuild: 'transaction'` builds and verifies the indexes in one transaction. This works with PgBouncer in transaction mode and pooled Neon connections. Writes to the link tables pause while PostgreSQL builds the indexes. If the transaction fails, PostgreSQL rolls back the build and activation together.
 
-A second store that opens the same schema during the build can wait in `init()` for the schema lock. By default, setup waits up to 2 seconds per lock and makes up to 3 attempts. If the same lock blocks all 3 attempts, setup throws `PgKnowledgeSetupLockTimeoutError` after about 6 seconds. Set `knowledgeSetupLockTimeoutMs` on `PostgresStore` or `KnowledgePG` to change the wait per lock, not the total setup time.
+A second store that opens the same schema during the build can wait in `init()` for the schema lock. By default, setup waits up to 2 seconds per lock. After a lock timeout or deadlock, setup retries the whole transaction, up to 3 attempts in total. If the same lock blocks all 3 attempts, setup throws `PgKnowledgeSetupLockTimeoutError` after about 6 seconds. Set `knowledgeSetupLockTimeoutMs` on `PostgresStore` or `KnowledgePG` to change the wait per lock, not the total setup time.
 
 For a direct connection or a pool that keeps the same PostgreSQL session, set `knowledgeLinkIndexBuild: 'concurrent'` to avoid holding the schema lock throughout the background build and allow writes during it. This mode uses session locks and `CREATE INDEX CONCURRENTLY`. Never select it for transaction pooling. The setting applies to `PostgresStore`, `KnowledgePG` and the first argument of `KnowledgePG.migrateKnowledgeLinkIndexes()`.
 

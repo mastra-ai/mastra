@@ -26,7 +26,7 @@ import type {
 import type { DbClient, TxClient } from '../../client';
 import { freshLinkIndexes } from './link-indexes';
 import { escapeLike, Params, PG_KNOWLEDGE_PAGES_TABLES, ReadFilter } from './pages';
-import { runKnowledgeSetup } from './setup';
+import { runKnowledgeSetup, schemaLockKey } from './setup';
 
 type Queryable = Pick<TxClient, 'none' | 'one' | 'oneOrNone' | 'any' | 'query'>;
 
@@ -364,8 +364,9 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
 
   async init(): Promise<void> {
     await runKnowledgeSetup(this.#client, this.#setupLockTimeoutMs, async (tx, ddl) => {
-      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-        `mastra-knowledge-sequences-schema:${this.#schemaName ?? ''}`,
+      await tx.query(`SELECT pg_advisory_xact_lock(${schemaLockKey})`, [
+        'mastra-knowledge-sequences-schema',
+        this.#schemaName ?? null,
       ]);
       const exists = await tx.query('SELECT to_regclass($1) IS NOT NULL AS present', [this.#t.itemLinks]);
       for (const statement of pgKnowledgeSequencesDDL(this.#schemaName, !exists.rows[0]?.present)) await ddl(statement);
