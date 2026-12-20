@@ -48,7 +48,7 @@ async function setup(source: Partial<CredentialSourceConfig> = {}) {
 }
 
 it('defaults source grants to the source hosts and lets grants only narrow them', async () => {
-  const { create } = await setup();
+  const create = async (hosts?: string[]) => (await setup()).create(hosts);
   expect((await create()).hosts).toEqual(['api.github.com', '*.githubusercontent.com']);
   expect((await create(['api.github.com'])).hosts).toEqual(['api.github.com']);
   expect((await create(['*.raw.githubusercontent.com'])).hosts).toEqual(['*.raw.githubusercontent.com']);
@@ -64,7 +64,7 @@ it('defaults source grants to the source hosts and lets grants only narrow them'
     ['*'],
     [],
   ])
-    await expect(create(hosts), JSON.stringify(hosts)).rejects.toThrow();
+    await expect(create(hosts), JSON.stringify(hosts)).rejects.toThrow(/Hosts not allowed|non-empty/);
 });
 
 it('refuses the grant unless the source confirms the owner controls the credential', async () => {
@@ -147,4 +147,19 @@ it('re-checks the grant on cache hits so revocation takes effect immediately', a
     ok: false,
     rejection: 'no_credential',
   });
+});
+
+it('reports when the source said its headers expire, fresh or cached', async () => {
+  const expiresAt = new Date(Date.now() + 3_600_000);
+  let resolved = 0;
+  const { create, vault, check, session } = await setup({
+    resolve: async () => ({ headers: { authorization: `token-${++resolved}` }, expiresAt }),
+  });
+  await create();
+  const token = await session(vault);
+  for (let i = 0; i < 2; i++) {
+    const decision = await check(vault, 'https://api.github.com/user', token);
+    expect(decision.ok && decision.expiresAt?.getTime()).toBe(expiresAt.getTime());
+  }
+  expect(resolved).toBe(1);
 });

@@ -131,6 +131,85 @@ it('lets a binding borrow its principal grant and loses it the moment the parent
   expect(await check(token)).toMatchObject({ ok: false, rejection: 'no_credential' });
 });
 
+it("lets a user's org-level grant follow them into any project binding, and no one else's", async () => {
+  const { vault, bind, check } = await setup();
+  const parent = await vault.grants.create({
+    orgId: scope.orgId,
+    userId: 'alice',
+    label: 'gcp',
+    credential: { type: 'source', source: 'sa', secret: 'org-key' },
+  });
+  const link = { label: 'gcp', credential: { type: 'parent' as const, grantId: parent.id } };
+  const binding = await bind({ userId: 'alice' });
+  await binding.grants.add(link);
+  const token = binding.config.env.MASTRA_VAULT_TOKEN;
+  expect(await check(token)).toMatchObject({ ok: true, headers: { authorization: 'minted-from:org-key' } });
+
+  await expect((await bind({ userId: 'bob' }, 'sb2')).grants.add(link)).rejects.toThrow('not usable');
+  await expect((await bind({ agentId: 'deployer' }, 'sb3')).grants.add(link)).rejects.toThrow('not usable');
+
+  await vault.grants.revoke({ orgId: scope.orgId, userId: 'alice', grantId: parent.id });
+  expect(await check(token)).toMatchObject({ ok: false, rejection: 'no_credential' });
+});
+
+it("lets a user's org-level grant cover an environment-only binding", async () => {
+  const { vault } = await setup();
+  const parent = await vault.grants.create({
+    orgId: scope.orgId,
+    userId: 'alice',
+    label: 'gcp',
+    credential: { type: 'source', source: 'sa', secret: 'org-key' },
+  });
+  const binding = await vault.bind({
+    orgId: scope.orgId,
+    environmentId: 'env-only',
+    userId: 'alice',
+    proxyUrl: 'https://vault.example.com',
+    delivery: { type: 'remote' },
+    target: { type: 'sandbox', sandboxId: 'sb-env' },
+  });
+  await expect(
+    binding.grants.add({ label: 'gcp', credential: { type: 'parent', grantId: parent.id } }),
+  ).resolves.toMatchObject({ credential: { type: 'parent', grantId: parent.id } });
+});
+
+it('lets a user narrow a grant to a project or environment', async () => {
+  const { vault, bind } = await setup();
+  const grant = (s: { projectId?: string; environmentId?: string }) =>
+    vault.grants.create({
+      orgId: scope.orgId,
+      ...s,
+      userId: 'alice',
+      label: 'gcp',
+      credential: { type: 'source', source: 'sa', secret: 'k' },
+    });
+  const link = async (grantId: string, s: Partial<typeof scope>, sandboxId: string) =>
+    (
+      await vault.bind({
+        ...scope,
+        ...s,
+        userId: 'alice',
+        proxyUrl: 'https://vault.example.com',
+        delivery: { type: 'remote' },
+        target: { type: 'sandbox', sandboxId },
+      })
+    ).grants.add({ label: 'l', credential: { type: 'parent', grantId } });
+
+  const project = await grant({ projectId: 'project' });
+  await expect(link(project.id, {}, 'a')).resolves.toBeTruthy();
+  await expect(link(project.id, { environmentId: 'staging' }, 'b')).resolves.toBeTruthy();
+  await expect(link(project.id, { projectId: 'other' }, 'c')).rejects.toThrow('not usable');
+
+  const env = await grant({ projectId: 'project', environmentId: 'prod' });
+  await expect(link(env.id, {}, 'd')).resolves.toBeTruthy();
+  await expect(link(env.id, { environmentId: 'staging' }, 'e')).rejects.toThrow('not usable');
+  await expect(
+    bind({ userId: 'bob' }, 'f').then(b =>
+      b.grants.add({ label: 'l', credential: { type: 'parent', grantId: env.id } }),
+    ),
+  ).rejects.toThrow('not usable');
+});
+
 it('refuses links to grants the binding principal cannot use', async () => {
   const { vault, bind } = await setup();
   const bobs = await vault.grants.create({

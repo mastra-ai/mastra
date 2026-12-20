@@ -233,7 +233,9 @@ it('preserves HEAD representation headers', async () => {
   expect(result.headers.get('content-length')).toBe('50');
 });
 it('validates stored credentials and matches wildcard subdomains only', async () => {
-  const { store, token } = await setup();
+  const { store, token, deny } = await setup();
+  // One live grant per owner and host: clear setup's grant before creating the wildcard one.
+  await deny();
   const engine = new Vault({
     storage: store,
     encryptionKey: 'e'.repeat(32),
