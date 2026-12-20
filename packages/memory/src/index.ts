@@ -2617,6 +2617,11 @@ export class Memory extends MastraMemory {
     if (resourceId && memoryStore.supportsObservationalMemory) {
       await memoryStore.clearObservationalMemory(threadId, resourceId);
     }
+    // Thread state is its own domain, so the memory store's deleteThread cannot reach it.
+    const threadStateStore = await this.storage.getStore('threadState');
+    if (threadStateStore) {
+      await Promise.all(['task', 'goal'].map(type => threadStateStore.deleteState({ threadId, type })));
+    }
     if (this.vector) {
       this.trackVectorCleanup(this.deleteThreadVectors(threadId));
     }

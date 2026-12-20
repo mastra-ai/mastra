@@ -101,6 +101,26 @@ describe('Memory', () => {
     });
   });
 
+  describe('deleteThread thread state (#32866)', () => {
+    it("removes the thread's task list and goal, and leaves other threads' state", async () => {
+      const storage = new InMemoryStore();
+      const memory = new Memory({ storage });
+      const threadState = (await storage.getStore('threadState'))!;
+      for (const threadId of ['gone', 'kept']) {
+        await memory.createThread({ threadId, resourceId: 'r' });
+        await threadState.setState({ threadId, type: 'task', value: [{ id: 't' }] });
+        await threadState.setState({ threadId, type: 'goal', value: { objective: 'o' } });
+      }
+
+      await memory.deleteThread('gone');
+
+      expect(await threadState.getState({ threadId: 'gone', type: 'task' })).toBeUndefined();
+      expect(await threadState.getState({ threadId: 'gone', type: 'goal' })).toBeUndefined();
+      expect(await threadState.getState({ threadId: 'kept', type: 'task' })).toEqual([{ id: 't' }]);
+      expect(await threadState.getState({ threadId: 'kept', type: 'goal' })).toEqual({ objective: 'o' });
+    });
+  });
+
   describe('settled', () => {
     it('resolves without instantiating an observational-memory engine when none exists', async () => {
       const memory = new Memory({ storage: new InMemoryStore() });
