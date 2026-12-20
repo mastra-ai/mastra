@@ -784,6 +784,11 @@ describe('ensureSerializable', () => {
     expect(ensureSerializable(true)).toBe(true);
   });
 
+  it('should convert a top-level bigint to a string, like nested ones', () => {
+    expect(ensureSerializable(10n)).toBe('10');
+    expect(JSON.stringify(ensureSerializable(10n))).toBe('"10"');
+  });
+
   it('should return serializable objects unchanged (same reference)', () => {
     const obj = { a: 1, b: [2, 3], c: { d: 'hello' } };
     const result = ensureSerializable(obj);
