@@ -141,6 +141,24 @@ export interface ThreadAdmission {
   storedInput?: StoredFollowUpInput;
 }
 
+/** What a start, resume or recovery passes to its engine's thread admission; see `threadAdmission`. */
+export interface ThreadAdmissionRun {
+  executionFence: ExecutionFence;
+  /** The agent's fixed memory and its resolution, as `threadAdmissionStore` takes them. */
+  memory: MastraMemory | undefined;
+  resolveMemory: () => Promise<MastraMemory | undefined>;
+  /** The thread's existing wait for a run that holds it, until that run ends. */
+  waitForHolder: (thread: { threadId: string; resourceId: string }, runId: string) => Promise<unknown>;
+  /** The existing nonforced recovery of a crashed run of the agent. Settles when that attempt is over. */
+  recoverHolder: (runId: string) => Promise<unknown>;
+  abortSignal?: AbortSignal;
+  logger?: IMastraLogger;
+  storedInput?: StoredFollowUpInput;
+}
+
+/** Admits a run to `thread`; see `DefaultAgentExecutionEngine.admitThreadRun`. */
+export type ThreadAdmitter = (thread: { threadId: string; resourceId: string }) => Promise<void>;
+
 type AdmitResult = Awaited<ReturnType<SignalRunAdmissionStore['tryAdmitSignalRun']>>;
 
 type HolderVerdict =
@@ -967,6 +985,42 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
    */
   strandedHolderVerdict(): 'recover' | 'retire' | 'refuse' {
     return this.mastra?.recoveryConfig?.durableAgents === 'auto' ? 'recover' : 'retire';
+  }
+
+  /**
+   * The admission a writable start makes before input processors read the thread's history, or `undefined` when the
+   * run takes the thread lease. Asked before preparation, which adds the input of a run that may wait after it.
+   */
+  beforeHistoryRead(run: ThreadAdmissionRun): Promise<ThreadAdmitter | undefined> {
+    return this.threadAdmission(run, 'start');
+  }
+
+  /**
+   * The admission that makes `run` its thread's signal run, or `undefined` when the run takes the thread lease: its
+   * claim has no generation, or `threadAdmissionStore` names no store.
+   */
+  async threadAdmission(
+    run: ThreadAdmissionRun,
+    mode: 'start' | 'resume' | 'recovery',
+  ): Promise<ThreadAdmitter | undefined> {
+    const { executionFence } = run;
+    if (executionFence.generation === undefined) return undefined;
+    const store = await this.threadAdmissionStore(run.memory, run.resolveMemory);
+    if (!store) return undefined;
+    const fence = {
+      runId: executionFence.runId,
+      generation: executionFence.generation,
+      ownerId: executionFence.executionId,
+    };
+    return thread =>
+      this.admitThreadRun({
+        ...run,
+        ...thread,
+        store,
+        fence,
+        mode,
+        waitForHolder: holder => run.waitForHolder(thread, holder),
+      });
   }
 
   /**

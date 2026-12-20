@@ -226,6 +226,7 @@ import type {
   ExecutionCompletion,
   InheritedExecutionOptions,
   TerminalPublishWrapper,
+  ThreadAdmissionRun,
 } from './durable/execution-engine';
 import type { DurableExecutionClaim, ExecutionFence, UntrackedRunLiveness } from './durable/execution-fence';
 import {
@@ -15032,6 +15033,31 @@ export class Agent<
     });
   }
 
+  /** What this execution passes to its engine's thread admission. */
+  #threadAdmissionRun(
+    executionFence: ExecutionFence,
+    options: { abortSignal?: AbortSignal; storedInput?: StoredFollowUpInput } = {},
+  ): ThreadAdmissionRun {
+    return {
+      executionFence,
+      // The memory is a fixed instance, so it is the same without the request context.
+      memory: this.__getFixedMemory(),
+      resolveMemory: () => this.getMemory({}),
+      waitForHolder: (thread, holder) =>
+        agentThreadStreamRuntime.waitForThreadRunToEnd(
+          this as unknown as Agent<any, any, any, any>,
+          thread,
+          holder,
+          this.getPubSub(),
+        ),
+      // The existing single-run recovery: nonforced, rebuilt from the crashed run's own stored input and context, and
+      // deduplicated with any recovery of it already running here.
+      recoverHolder: runId => this.#recoverThreadHolder(runId),
+      logger: this.logger,
+      ...options,
+    };
+  }
+
   /**
    * Recovers a crashed run that holds a thread, with the existing single-run recovery. Settles once the recovery
    * attempt of the run here is over: one already in progress (a boot recovery, a re-check or another caller's) skips
@@ -15057,8 +15083,12 @@ export class Agent<
     // 1a. Prepare for durable execution (non-durable phase)
     let preparation: PreparationResult<TOutput>;
     try {
-      const admissionStore = await this.#threadAdmissionStoreFor(executionFence);
-      const storedInput = (options as { [STORED_FOLLOW_UP_INPUT]?: StoredFollowUpInput })[STORED_FOLLOW_UP_INPUT];
+      const admitThread = await this.executionEngine.beforeHistoryRead(
+        this.#threadAdmissionRun(executionFence, {
+          abortSignal: options?.abortSignal,
+          storedInput: (options as { [STORED_FOLLOW_UP_INPUT]?: StoredFollowUpInput })[STORED_FOLLOW_UP_INPUT],
+        }),
+      );
       preparation = await prepareForDurableExecution<TOutput>({
         agent: this.agentForExecution as Agent<string, any, TOutput>,
         messages,
@@ -15081,14 +15111,7 @@ export class Agent<
         // A run that holds no thread runs beside the thread's run and leaves its signals to it.
         signalsStored: holdsThread && this.__usesSharedRunLog(),
         durableAgentName: this.name,
-        admitThread: admissionStore
-          ? target =>
-              this.#admitThreadRun(admissionStore, executionFence, 'start', {
-                ...target,
-                abortSignal: options?.abortSignal,
-                storedInput,
-              })
-          : undefined,
+        admitThread,
       });
     } catch (error) {
       // The run never started: drop its owner record rather than leave it behind.
