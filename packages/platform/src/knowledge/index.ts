@@ -372,7 +372,13 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       try {
         return await this.request('searchPagesHybrid', input);
       } catch (error) {
-        if (!isUnknownOperation(error)) throw error;
+        // Older services classify unknown POSTs as writes before routing read-only callers.
+        const legacyWriteCheck =
+          error instanceof Error &&
+          'status' in error &&
+          error.status === 403 &&
+          error.message === 'Missing permission: knowledge:write';
+        if (!legacyWriteCheck && !isUnknownOperation(error)) throw error;
         this.#unsupported.add('searchPagesHybrid');
       }
     }
