@@ -126,3 +126,29 @@ it('keeps date-shaped JSON literal in page properties but revives page dates', a
     expect(page?.properties).toEqual(properties);
   }
 });
+
+it('keeps properties literal across bulk page lookups and paginated lists', async () => {
+  const tag = { __knowledgeDate: '2025-01-01' };
+  const properties = { nested: [tag], updatedAt: tag };
+  const pages = ['p', 'q'].map(id => ({ id, properties, updatedAt: tag }));
+  const expected = pages.map(page => ({ ...page, updatedAt: new Date(tag.__knowledgeDate) }));
+  const batch = { body: { result: pages } };
+  const list = { body: { result: { pages, nextCursor: 'next' } } };
+  const { store } = await service(batch, batch, list, list);
+  expect(await store.getPages({ ids: ['p', 'q'], read: 'all' })).toEqual(expected);
+  expect(await store.findPagesByName({ name: 'Ticket', read: 'all' })).toEqual(expected);
+  const result = { pages: expected, nextCursor: 'next' };
+  expect(await store.listPages({ read: 'all' })).toEqual(result);
+  expect(await store.listChildPages({ parentId: 'root', read: 'all' })).toEqual(result);
+});
+
+it('preserves nulls and literal properties in path batches', async () => {
+  const tag = { __knowledgeDate: '2025-01-01' };
+  const properties = { nested: [tag] };
+  const { store } = await service({ body: { result: [null, { properties, createdAt: tag }] } });
+  const lookups = ['missing', 'ticket'].map(key => ({ scopeId: 'scope', path: [key] }));
+  expect(await store.getPagesAtPaths?.({ lookups, read: 'all' })).toEqual([
+    null,
+    { properties, createdAt: new Date(tag.__knowledgeDate) },
+  ]);
+});
