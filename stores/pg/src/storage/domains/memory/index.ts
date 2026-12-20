@@ -131,10 +131,7 @@ const READ_COMMITTED_READ_ONLY_UNTIL_BEGIN: TxOptions = { ...READ_COMMITTED, ...
 
 /** Thrown inside `tryAdmitSignalRun`'s transaction to roll it back and answer with the current signal run. */
 class SignalRunAdmissionRefused extends Error {
-  constructor(
-    readonly holder: string | null,
-    readonly inputGone = false,
-  ) {
+  constructor(readonly holder: string | null) {
     super('signal run admission refused');
   }
 }
@@ -2499,15 +2496,13 @@ export class MemoryPG extends MemoryStorage {
     fence,
     predecessor,
     resume = false,
-    inputIds = [],
   }: {
     threadId: string;
     resourceId: string;
     fence: RunFence;
     predecessor?: { fence: RunFence; consumedIds: string[] };
     resume?: boolean;
-    inputIds?: string[];
-  }): Promise<{ acquired: true } | { acquired: false; holder: string | null; inputGone?: true }> {
+  }): Promise<{ acquired: true } | { acquired: false; holder: string | null }> {
     assertNotQueueThreadId(threadId, 'tryAdmitSignalRun');
     if (predecessor?.fence.runId === fence.runId) {
       throw new MastraError({
@@ -2520,7 +2515,6 @@ export class MemoryPG extends MemoryStorage {
     }
     const threadsTable = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.#schema) });
     const messagesTable = getTableName({ indexName: TABLE_MESSAGES, schemaName: getSchemaName(this.#schema) });
-    const inputs = [...new Set(inputIds)];
     try {
       return await this.#db.client.tx(async t => {
         // Fence rows before the thread row, as every fenced write locks them. The two fence rows go in
@@ -2558,7 +2552,7 @@ export class MemoryPG extends MemoryStorage {
         } else if (holder !== null) {
           return { acquired: false as const, holder };
         }
-        const results = await runFlight(t, () => [
+        await runFlight(t, () => [
           // With a predecessor, its close and then the transfer: its unconsumed taken rows and the queued
           // rows go back to pending. Without one, queued rows go to pending as `setSignalRun` does.
           ...(predecessor
@@ -2576,39 +2570,17 @@ export class MemoryPG extends MemoryStorage {
             : this.#sendSignalRunSet(t, { threadsTable, messagesTable, threadId, runId: fence.runId, release: true })),
           // After the settlement, so what it returned to pending waits too.
           ...(resume ? [this.#holdPendingRows(t, messagesTable, threadId)] : []),
-          // Last, after the settlement, which may return an input to pending or delete it as consumed.
-          ...(inputs.length ? [this.#takeInputRows(t, messagesTable, threadId, inputs)] : []),
         ]);
-        if (inputs.length && (results.at(-1) as unknown[]).length < inputs.length) {
-          throw new SignalRunAdmissionRefused(holder, true);
-        }
         return { acquired: true as const };
       }, READ_COMMITTED);
     } catch (error) {
       if (error instanceof SignalRunAdmissionRefused) {
         if (error.holder === fence.runId) return { acquired: true };
-        return { acquired: false, holder: error.holder, ...(error.inputGone && { inputGone: true as const }) };
+        return { acquired: false, holder: error.holder };
       }
       if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
       throw this.#signalError('TRY_ADMIT_SIGNAL_RUN', error, { threadId, runId: fence.runId });
     }
-  }
-
-  /**
-   * Moves the run's input rows from pending or queued to taken, as a claim would, so a cancel no longer
-   * finds them. The caller holds the thread row exclusively and checks the count it returns.
-   */
-  #takeInputRows(t: Queryable, messagesTable: string, threadId: string, inputs: string[]): Promise<{ id: string }[]> {
-    return t.manyOrNone<{ id: string }>(
-      `WITH locked AS (
-         SELECT id FROM ${messagesTable} WHERE thread_id = ANY($1::text[]) AND id = ANY($2::text[])
-         ORDER BY ${MESSAGE_LOCK_ORDER} FOR UPDATE
-       )
-       UPDATE ${messagesTable} m SET thread_id = $3
-       FROM locked WHERE m.id = locked.id
-       RETURNING m.id`,
-      [[pendingQueueThreadId(threadId), queuedQueueThreadId(threadId)], inputs, takenQueueThreadId(threadId)],
-    );
   }
 
   /** Rejects unless `fence` is the run's current memory fence and its execution has not settled. */
