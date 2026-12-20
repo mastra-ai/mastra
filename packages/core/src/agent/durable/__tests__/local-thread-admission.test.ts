@@ -197,6 +197,38 @@ describe.each<Engine>(['default', 'evented'])('thread admission on one InMemoryS
     expect(seesInOrder(prompts[1]!, 'first question', 'second question')).toBe(true);
   }, 30_000);
 
+  // One Mastra with its default buses: a message to the thread's running turn joins that turn.
+  it.each(['sendSignal', 'sendMessage'] as const)(
+    'one Mastra: %s to a thread whose turn is running joins that turn',
+    async method => {
+      const storage = new InMemoryStore();
+      const prompts: Prompt[] = [];
+      let release!: () => void;
+      const holds = new Map([['first question', new Promise<void>(resolve => (release = resolve))]]);
+      const agent = startMastra(engine, storage, prompts, holds);
+      const { store: memoryStore, admit } = await watchAdmissions(storage);
+
+      const firstTurn = await agent.stream('first question', { memory });
+      const firstText = textOf(firstTurn);
+      await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(1);
+      const target = { resourceId: memory.resource, threadId: memory.thread, ifIdle: { behavior: 'wake' as const } };
+      const sent =
+        method === 'sendSignal'
+          ? agent.sendSignal({ type: 'user-message', contents: 'second question' }, target)
+          : agent.sendMessage('second question', target);
+      expect(await sent.accepted).toMatchObject({ action: 'deliver', runId: firstTurn.runId });
+      release();
+
+      // The running turn answers it: no other run was admitted, and one model request of that turn saw it.
+      expect(await firstText).toContain('answer to: second question');
+      expect(admit).toHaveBeenCalledTimes(1);
+      expect(prompts.filter(prompt => JSON.stringify(prompt).includes('second question'))).toHaveLength(1);
+      expect(await memoryStore.listPendingSignals({ threadId: memory.thread })).toEqual([]);
+      await expect.poll(() => memoryStore.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+    },
+    30_000,
+  );
+
   // A bus that reaches other processes means a run elsewhere may hold the thread, which a store kept in this process
   // can't see, so the turns stay on the thread lease. Evented run frames use Mastra's bus, never the agent's own
   // run stream bus, so only the default engine has one to check.
