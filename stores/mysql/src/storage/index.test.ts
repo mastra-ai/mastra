@@ -170,4 +170,38 @@ describe('retention', () => {
       await retentionStore.close();
     }
   });
+
+  it('creates a retention index only for memory tables with a policy, and reuses it', async () => {
+    const pool = createPool({ ...TEST_CONFIG, connectionLimit: 1 });
+    const retentionIndexes = async () => {
+      const [rows] = await pool.query(
+        `SELECT DISTINCT INDEX_NAME AS name FROM information_schema.STATISTICS
+         WHERE TABLE_SCHEMA = DATABASE() AND INDEX_NAME LIKE 'mastra\\_%\\_retention\\_idx'
+           AND TABLE_NAME IN ('mastra_threads', 'mastra_messages', 'mastra_resources')`,
+      );
+      return (rows as { name: string }[]).map(r => r.name).sort();
+    };
+    const retentionStore = new MySQLStore({
+      ...TEST_CONFIG,
+      id: 'mysql-memory-retention-index-test',
+      retention: { memory: { threads: { maxAge: '10d' } } },
+    });
+
+    try {
+      for (const name of await retentionIndexes()) {
+        const table = name.replace(/^mastra_(.*)_retention_idx$/, 'mastra_$1');
+        await pool.query(`DROP INDEX \`${name}\` ON \`${table}\``);
+      }
+      await retentionStore.init();
+
+      await retentionStore.prune();
+      expect(await retentionIndexes()).toEqual(['mastra_threads_retention_idx']);
+
+      await expect(retentionStore.prune()).resolves.toBeDefined();
+      expect(await retentionIndexes()).toEqual(['mastra_threads_retention_idx']);
+    } finally {
+      await retentionStore.close();
+      await pool.end();
+    }
+  });
 });
