@@ -119,9 +119,9 @@ const admissionAnswers = new WeakMap<
 
 /**
  * A start, resume or recovery that makes its run the thread's signal run before input processors read history (start)
- * or an approval is consumed (resume); see `DefaultAgentExecutionEngine.admitThreadRun`.
+ * or an approval is consumed (resume); see `DefaultAgentExecutionEngine.#admitThreadRun`.
  */
-export interface ThreadAdmission {
+interface ThreadAdmission {
   store: SignalRunAdmissionStore;
   threadId: string;
   resourceId: string;
@@ -130,9 +130,9 @@ export interface ThreadAdmission {
   waitForHolder: (runId: string) => Promise<unknown>;
   /**
    * The existing nonforced recovery of a crashed run of the agent, for a `recover` verdict. Settles when that attempt
-   * is over. Unset for a recovery's own admission, which never starts another.
+   * is over. A recovery's own admission refuses before it judges a holder, so it never starts another.
    */
-  recoverHolder?: (runId: string) => Promise<unknown>;
+  recoverHolder: (runId: string) => Promise<unknown>;
   abortSignal?: AbortSignal;
   logger?: IMastraLogger;
   /** `recovery`: one attempt, no wait and no retirement (a recovery of a run that already held the thread). */
@@ -156,7 +156,7 @@ export interface ThreadAdmissionRun {
   storedInput?: StoredFollowUpInput;
 }
 
-/** Admits a run to `thread`; see `DefaultAgentExecutionEngine.admitThreadRun`. */
+/** Admits a run to `thread`; see `DefaultAgentExecutionEngine.#admitThreadRun`. */
 export type ThreadAdmitter = (thread: { threadId: string; resourceId: string }) => Promise<void>;
 
 type AdmitResult = Awaited<ReturnType<SignalRunAdmissionStore['tryAdmitSignalRun']>>;
@@ -996,6 +996,37 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   }
 
   /**
+   * Runs before a recovered run continues, after its memory fence is raised. A writable recovered run of a thread
+   * must still be (or become) its thread's signal run, in one attempt: a thread another run took is refused, never
+   * retired, from here. A saved end is replayed without running a step, so no step closes the run's signals: they
+   * are closed here, so the run does not keep the thread after its end is replayed.
+   */
+  async beforeRecoveredRun(
+    run: ThreadAdmissionRun,
+    workflowInput: DurableAgenticWorkflowInput,
+    snapshot: WorkflowRunState,
+    entry: { threadAdmitted?: boolean },
+  ): Promise<void> {
+    const { threadId, resourceId } = readRunThread(workflowInput);
+    if (!threadId || !resourceId || workflowInput.state?.memoryConfig?.readOnly) return;
+    const admit = await this.threadAdmission(run, 'recovery');
+    if (!admit) return;
+    await admit({ threadId, resourceId });
+    entry.threadAdmitted = true;
+    const { executionFence } = run;
+    if (
+      executionFence.generation !== undefined &&
+      (snapshot.status === 'success' || snapshot.status === 'failed' || snapshot.status === 'tripwire')
+    ) {
+      await this.closeEndedRunSignals(executionFence.runId, snapshot, {
+        runId: executionFence.runId,
+        generation: executionFence.generation,
+        ownerId: executionFence.executionId,
+      });
+    }
+  }
+
+  /**
    * The admission that makes `run` its thread's signal run, or `undefined` when the run takes the thread lease: its
    * claim has no generation, or `threadAdmissionStore` names no store.
    */
@@ -1013,7 +1044,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       ownerId: executionFence.executionId,
     };
     return thread =>
-      this.admitThreadRun({
+      this.#admitThreadRun({
         ...run,
         ...thread,
         store,
@@ -1036,7 +1067,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
    * wait. Throws {@link STALE_FOLLOW_UP_ERROR_ID}, with nothing changed, when the run's stored follow-up input is no
    * longer pending or queued on the thread.
    */
-  async admitThreadRun(admission: ThreadAdmission): Promise<void> {
+  async #admitThreadRun(admission: ThreadAdmission): Promise<void> {
     const { store, threadId, resourceId, fence, abortSignal } = admission;
     const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
     // `threadAdmissionStore` named a store only where Mastra's workflows store claims runs with generations.
@@ -1074,7 +1105,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
         if (verdict.kind === 'retire') continue;
         if (verdict.kind === 'recover') {
           admission.logger?.info?.('Recovering the crashed signal run of a thread', { threadId, holder });
-          const recovering = runOutsideCallerContext(() => admission.recoverHolder!(holder)).catch(error =>
+          const recovering = runOutsideCallerContext(() => admission.recoverHolder(holder)).catch(error =>
             admission.logger?.warn?.('Could not recover the crashed signal run of a thread', {
               threadId,
               holder,
@@ -1132,7 +1163,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       const stranded = this.strandedHolderVerdict();
       // Nothing recovers it: it never leaves the thread otherwise.
       if (stranded === 'retire') return { kind: 'retire', reason: 'stopped-unrecovered', snapshot, generation };
-      if (stranded === 'recover' && admission.recoverHolder && !claimed) return { kind: 'recover' };
+      if (stranded === 'recover' && !claimed) return { kind: 'recover' };
     }
     return { kind: 'refuse', reason: `stopped-${snapshot.status}` };
   }

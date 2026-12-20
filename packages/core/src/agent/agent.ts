@@ -14115,34 +14115,12 @@ export class Agent<
       });
       // Memory is resolved from the rehydrated context; rehydration does not write to it.
       await this.#durableRuntime.coverMemory(executionFence, recoveryState.requestContext, true);
-      // After the raise, a writable recovered run must still be (or become) its thread's signal run. One attempt: a
-      // thread another run took is refused, never retired, from here.
-      const recoveredThread = readRunThread(workflowInput);
-      const recoveryAdmission =
-        recoveredThread.threadId && recoveredThread.resourceId && !workflowInput.state?.memoryConfig?.readOnly
-          ? await this.#threadAdmissionStoreFor(executionFence)
-          : undefined;
-      if (recoveryAdmission) {
-        await this.#admitThreadRun(recoveryAdmission, executionFence, 'recovery', {
-          threadId: recoveredThread.threadId!,
-          resourceId: recoveredThread.resourceId!,
-        });
-        (recoveryState.registryEntry as unknown as RunRegistryEntry).threadAdmitted = true;
-        // A saved end is replayed without running a step, so no step closes the run's signals: close them here, so
-        // the run does not keep the thread after its end is replayed.
-        if (
-          executionFence.generation !== undefined &&
-          (claimedSnapshot.status === 'success' ||
-            claimedSnapshot.status === 'failed' ||
-            claimedSnapshot.status === 'tripwire')
-        ) {
-          await this.executionEngine.closeEndedRunSignals(runId, claimedSnapshot, {
-            runId,
-            generation: executionFence.generation,
-            ownerId: executionFence.executionId,
-          });
-        }
-      }
+      await this.executionEngine.beforeRecoveredRun(
+        this.#threadAdmissionRun(executionFence),
+        workflowInput,
+        claimedSnapshot,
+        recoveryState.registryEntry as unknown as RunRegistryEntry,
+      );
       this.#durableRuntime.trackRecoveredEntry(
         executionFence,
         recoveryState.registryEntry as unknown as RunRegistryEntry,
@@ -14987,50 +14965,6 @@ export class Agent<
       if (reserved) agentThreadStreamRuntime.releaseThreadRunReservation(runId, pubsub);
       throw error;
     }
-  }
-
-  /** The store that admits this execution's run to its thread, or `undefined` when it takes the thread lease. */
-  async #threadAdmissionStoreFor(executionFence: ExecutionFence): Promise<SignalRunAdmissionStore | undefined> {
-    return executionFence.generation === undefined ? undefined : threadAdmissionStore(this);
-  }
-
-  /** Makes this execution's run the signal run of its thread through `store`; see the engine's `admitThreadRun`. */
-  async #admitThreadRun(
-    store: SignalRunAdmissionStore,
-    executionFence: ExecutionFence,
-    mode: 'start' | 'resume' | 'recovery',
-    target: {
-      threadId: string;
-      resourceId: string;
-      abortSignal?: AbortSignal;
-      storedInput?: StoredFollowUpInput;
-    },
-  ): Promise<void> {
-    // `threadAdmissionStore` named a store only where Mastra's workflows store claims runs with generations.
-    if (executionFence.generation === undefined) {
-      throw new AgentThreadLeaseConflictError(executionFence.runId, 'an unknown run');
-    }
-    await this.executionEngine.admitThreadRun({
-      store,
-      ...target,
-      fence: {
-        runId: executionFence.runId,
-        generation: executionFence.generation,
-        ownerId: executionFence.executionId,
-      },
-      waitForHolder: holder =>
-        agentThreadStreamRuntime.waitForThreadRunToEnd(
-          this as unknown as Agent<any, any, any, any>,
-          { threadId: target.threadId, resourceId: target.resourceId },
-          holder,
-          this.getPubSub(),
-        ),
-      // The existing single-run recovery: nonforced, rebuilt from the crashed run's own stored input and context, and
-      // deduplicated with any recovery of it already running here. A recovery's own admission never starts another.
-      ...(mode !== 'recovery' ? { recoverHolder: (runId: string) => this.#recoverThreadHolder(runId) } : {}),
-      logger: this.logger,
-      mode,
-    });
   }
 
   /** What this execution passes to its engine's thread admission. */
