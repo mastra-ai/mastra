@@ -332,9 +332,7 @@ export abstract class MemoryStorage extends StorageDomain {
   //   signal run, and not claimable until that run closes or another run
   //   replaces it, which moves the row to pending.
   // - message: under T, saved like any other message.
-  // Taken rows belong to T, not to the run that took them. The thread lease
-  // lets one run of T take signals at a time; a second live run taking on T
-  // is a bug outside storage, and nothing here guards against it. So a claim
+  // Taken rows belong to T, not to the run that took them. The thread lease, or the run fence a claim carries, lets one run of T take signals at a time. So a claim
   // by T's signal run also returns rows that an earlier run took and never
   // closed. The thread row records T's signal run, the only run allowed to
   // insert for a run or claim. A signal sent to T belongs to T whatever

@@ -44,7 +44,7 @@ type DurableRunInput = Partial<
 /**
  * The thread store of a run its memory store admitted to its thread, or `undefined` when the run takes the thread
  * lease. Decided as the run's start decided it, from the run's input and its agent's configuration: a writable run of
- * an agent `threadAdmissionStore` names a store for. Every process must configure the agent the same way.
+ * an agent `threadAdmissionStore` names a store for.
  */
 async function admittedRunThreadStore({
   mastra,

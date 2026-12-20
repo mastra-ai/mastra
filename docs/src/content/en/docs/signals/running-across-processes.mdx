@@ -68,10 +68,7 @@ The holder keeps the signals sent to it in memory storage, on both engines. A si
 When the holder's process crashes, new runs wait until its claim lapses. See [run ownership](/docs/harness/durable-agents#run-ownership). The next run of the same agent then:
 
 - Takes over the thread when the crashed run saved no checkpoint, or ran on the default engine without `recovery.durableAgents: 'auto'`.
-- Starts the existing recovery of the crashed run, waits for it to end, then runs, when the crashed run ran on the default engine with `recovery.durableAgents: 'auto'`. Recovery restarts from the checkpoint, so it can repeat model and tool calls. See [make tools safe to repeat](/docs/harness/durable-agents#make-tools-safe-to-repeat).
-- Fails with a thread conflict error on the evented engine, until recovery continues the crashed run.
-
-Use the same `recovery.durableAgents` setting on every process.
+- Starts the existing recovery of the crashed run, waits for it to end, then runs, when the crashed run ran on the default engine with `recovery.durableAgents: 'auto'`.
 
 ## Route signals to another process
 
@@ -167,7 +164,5 @@ The lease settings are environment variables:
 
 - `MASTRA_AGENT_THREAD_LEASE_TTL_MS` sets the lease lifetime. The default is `15000` milliseconds.
 - `MASTRA_AGENT_THREAD_LEASE_RENEW_INTERVAL_MS` sets the renewal interval. The default is one third of the TTL, and a value that isn't shorter than the TTL falls back to it.
-
-Runs described in [durable agents on PostgreSQL](#durable-agents-on-postgresql) take no thread lease, but `MASTRA_AGENT_THREAD_LEASE_TTL_MS` still sets when their run claim lapses.
 
 Keep both values consistent across instances. A shorter TTL frees a crashed owner's thread sooner but leaves less room for a slow renewal. A longer TTL does the opposite. Leave the defaults unless your deployment has a reason to change them. See the [`RedisStreamsPubSub` reference](/reference/pubsub/redis-streams) for other backends.

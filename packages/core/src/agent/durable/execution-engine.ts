@@ -923,9 +923,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   /**
    * Admits the agent's runs only when its memory is a fixed instance, Mastra's workflows store claims runs with
    * generations, and the memory store implements `tryAdmitSignalRun`, shares its signal rows across processes and
-   * fences run writes. Every process of a deployment must configure the agent and its stores the same way. The answer
-   * is kept per pair of Mastra and memory storages, so a swapped storage is asked again; a storage failure rejects, is
-   * not kept, and is asked again.
+   * fences run writes. The answer is kept per pair of Mastra and memory storages, so a swapped storage is asked again;
+   * a storage failure rejects, is not kept, and is asked again.
    */
   threadAdmissionStore(
     memory: MastraMemory | undefined,
@@ -1003,8 +1002,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   /**
    * What a run that finds its thread held by a run of this agent that stopped while `running` does about it. With
    * automatic recovery it starts that run's recovery, as the next boot or re-check would; otherwise nothing ever
-   * continues the run, so it takes the thread over. The run's own rows don't record the setting, so every process
-   * must agree on it.
+   * continues the run, so it takes the thread over.
    */
   strandedHolderVerdict(): 'recover' | 'retire' | 'refuse' {
     return this.mastra?.recoveryConfig?.durableAgents === 'auto' ? 'recover' : 'retire';
