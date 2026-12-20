@@ -8,6 +8,7 @@ import type { MastraMemory } from '../../memory/memory';
 import type { ObservabilityContext } from '../../observability';
 import type { RequestContext } from '../../request-context';
 import type { MemoryStorage, WorkflowsStorage } from '../../storage';
+import { hasInMemoryBacking, sameInMemoryBacking } from '../../storage/domains/inmemory-backing';
 import type { RunFence } from '../../storage/run-fencing';
 import { isUndispatched } from '../../workflows/evented/helpers';
 import { warnProcessLocalServerCache, warnUnsupportedEventedSetup } from '../../workflows/evented/setup-warning';
@@ -110,12 +111,19 @@ export type TerminalPublishWrapper = (
 ) => Promise<void>;
 
 /**
- * Answers of `threadAdmissionStore` by the storages they were read from: Mastra's storage, then the memory's. `null`
- * admits nothing; a promise is a resolution in flight, dropped if it rejects.
+ * What the storages say about admission: the store that admits, and whether it does so only within this process
+ * (`inProcess`), which then also needs every bus of the agent to stay in the process.
+ */
+type StorageAdmission = { store: SignalRunAdmissionStore; inProcess: boolean };
+
+/**
+ * Answers of the storages for `threadAdmissionStore` by the storages they were read from: Mastra's storage, then the
+ * memory's. `null` admits nothing; a promise is a resolution in flight, dropped if it rejects. The buses are not
+ * kept: an agent's pubsub can be set after registration, so they are read at every call.
  */
 const admissionAnswers = new WeakMap<
   object,
-  WeakMap<object, SignalRunAdmissionStore | null | Promise<SignalRunAdmissionStore | undefined>>
+  WeakMap<object, StorageAdmission | null | Promise<StorageAdmission | null>>
 >();
 
 /**
@@ -941,15 +949,17 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
 
   /**
    * Admits the agent's runs only when its memory is a fixed instance, Mastra's workflows store claims runs with
-   * generations, and the memory store implements `tryAdmitSignalRun`, shares its signal rows across processes and
-   * fences run writes. Every process of a deployment must configure the agent and its stores the same way. The answer
-   * is kept per pair of Mastra and memory storages, so a swapped storage is asked again; a storage failure rejects, is
-   * not kept, and is asked again.
+   * generations, and the memory store implements `tryAdmitSignalRun` and fences run writes. The memory store must
+   * also either share its signal rows across processes, or be the in-memory store over the same database as Mastra's
+   * workflows store, not declaring its rows shared, with Mastra's bus and every bus in `buses` staying in this
+   * process. Every process of a deployment must configure the agent and its stores the same way. What the storages
+   * say is kept per pair of Mastra and memory storages, so a swapped storage is asked again; the buses are read at
+   * every call. A storage failure rejects, is not kept, and is asked again.
    */
   threadAdmissionStore(
     memory: MastraMemory | undefined,
     resolveMemory: () => Promise<MastraMemory | undefined>,
-    _buses: () => (PubSub | undefined)[],
+    buses: () => (PubSub | undefined)[],
   ): SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined> {
     const mastraStorage = this.mastra?.getStorage();
     if (!memory || !mastraStorage) return undefined;
@@ -959,15 +969,33 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     let answers = admissionAnswers.get(mastraStorage);
     if (!answers) admissionAnswers.set(mastraStorage, (answers = new WeakMap()));
     const known = answers.get(memoryStorage);
-    if (known !== undefined) return known ?? undefined;
+    if (known instanceof Promise) return this.#admissionWhenSettled(known, buses);
+    if (known !== undefined) return this.#admissionOf(known, buses);
     const byMemory = answers;
-    const resolution: Promise<SignalRunAdmissionStore | undefined> = (async () => {
-      if (!(await supportsRunFencing(await mastraStorage.getStore('workflows')))) return undefined;
-      return admissionStoreOf(await pendingSignalsStoreOf(await resolveMemory()));
+    const resolution: Promise<StorageAdmission | null> = (async () => {
+      const workflowsStore = await mastraStorage.getStore('workflows');
+      if (!(await supportsRunFencing(workflowsStore))) return null;
+      const signalsStore = await pendingSignalsStoreOf(await resolveMemory());
+      if (!hasInMemoryBacking(signalsStore)) {
+        const shared = await admissionStoreOf(signalsStore);
+        return shared ? { store: shared, inProcess: false } : null;
+      }
+      // An in-memory store's thread pointers and fences stay in this process, so it admits only runs whose claims
+      // are in the same database, and never when it declares its rows shared across processes.
+      if (
+        !signalsStore ||
+        signalsStore.pendingSignalsSharedAcrossProcesses ||
+        typeof signalsStore.tryAdmitSignalRun !== 'function' ||
+        !sameInMemoryBacking(signalsStore, workflowsStore) ||
+        !(await supportsRunFencing(signalsStore))
+      ) {
+        return null;
+      }
+      return { store: signalsStore as SignalRunAdmissionStore, inProcess: true };
     })().then(
-      store => {
-        byMemory.set(memoryStorage, store ?? null);
-        return store;
+      answer => {
+        byMemory.set(memoryStorage, answer);
+        return answer;
       },
       error => {
         if (byMemory.get(memoryStorage) === resolution) byMemory.delete(memoryStorage);
@@ -975,10 +1003,36 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       },
     );
     byMemory.set(memoryStorage, resolution);
-    // A caller that only reads a settled answer (`maySignalsBeStored`) starts this without awaiting it; its failure
-    // must not surface as an unhandled rejection. Callers that await it still get the rejection.
-    resolution.catch(() => {});
-    return resolution;
+    return this.#admissionWhenSettled(resolution, buses);
+  }
+
+  /**
+   * `#admissionOf` once `resolution` settles. A caller that only reads a settled answer (`maySignalsBeStored`) starts
+   * this without awaiting it; its failure must not surface as an unhandled rejection. Callers that await it still get
+   * the rejection.
+   */
+  #admissionWhenSettled(
+    resolution: Promise<StorageAdmission | null>,
+    buses: () => (PubSub | undefined)[],
+  ): Promise<SignalRunAdmissionStore | undefined> {
+    const answer = resolution.then(settled => this.#admissionOf(settled, buses));
+    answer.catch(() => {});
+    return answer;
+  }
+
+  /**
+   * The store `answer` admits through, or `undefined` for an in-process store while any bus reaches other processes:
+   * a run of another process, which the in-process store can't see, could then hold the thread.
+   */
+  #admissionOf(
+    answer: StorageAdmission | null,
+    buses: () => (PubSub | undefined)[],
+  ): SignalRunAdmissionStore | undefined {
+    if (!answer) return undefined;
+    if (!answer.inProcess) return answer.store;
+    const mastraBus = this.mastra?.pubsub;
+    if (!mastraBus || reachesOtherProcesses(mastraBus)) return undefined;
+    return buses().every(bus => !bus || !reachesOtherProcesses(bus)) ? answer.store : undefined;
   }
 
   /** Runs on Mastra's shared log, and runs admitted to their threads, keep their signals in storage. */

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import type { MastraMemory } from '../../memory/memory';
 import { MockMemory } from '../../memory/mock';
@@ -12,7 +13,8 @@ import { threadAdmissionStore } from './thread-admission';
 /** Storage whose memory store admits signal runs, as a shared database's adapter does. */
 function admittingStorage() {
   const storage = new InMemoryStore();
-  const memory = new InMemoryMemory({ db: new InMemoryDB() });
+  // Derived from an in-memory store, but not one: an in-memory store never admits as a shared one, whatever it says.
+  const memory: InMemoryMemory = Object.create(new InMemoryMemory({ db: new InMemoryDB() }));
   Object.defineProperty(memory, 'pendingSignalsSharedAcrossProcesses', { value: true });
   memory.tryAdmitSignalRun = async () => {
     throw new Error('admission itself is not exercised here');
@@ -21,8 +23,15 @@ function admittingStorage() {
   return { storage, memory };
 }
 
+/** An in-process bus that says it reaches other processes, as a broker does. */
+class BrokerBus extends EventEmitterPubSub {
+  override get deliversAcrossProcesses() {
+    return true;
+  }
+}
+
 /** A native durable agent on the default engine, registered with a Mastra on `storage`. */
-function nativeAgent(memory: MastraMemory, storage: InMemoryStore) {
+function nativeAgent(memory: MastraMemory, storage: InMemoryStore, pubsub?: EventEmitterPubSub) {
   const agent = new Agent({
     id: 'admitted',
     name: 'admitted',
@@ -30,7 +39,13 @@ function nativeAgent(memory: MastraMemory, storage: InMemoryStore) {
     model: 'openai/gpt-4o-mini',
     memory,
   });
-  const mastra = new Mastra({ durable: { executionEngine: 'default' }, agents: { agent }, storage, logger: false });
+  const mastra = new Mastra({
+    durable: { executionEngine: 'default' },
+    agents: { agent },
+    storage,
+    ...(pubsub ? { pubsub } : {}),
+    logger: false,
+  });
   return { agent: mastra.getAgent('agent'), mastra };
 }
 
@@ -55,6 +70,38 @@ describe('threadAdmissionStore', () => {
     const unfenced = new InMemoryStore();
     unfenced.stores.workflows!.supportsRunFencing = () => false;
     mastra.setStorage(unfenced);
+    expect(await threadAdmissionStore(agent)).toBeUndefined();
+  });
+
+  // The in-memory store admits only within this process: its pointers, claims and fences are nobody else's. A run a
+  // broker bus carries to another process, or a memory kept apart from Mastra's workflows, is outside what it sees.
+  it('admits through the in-memory store only when memory and workflows share it and every bus stays in the process', async () => {
+    const storage = new InMemoryStore();
+    const memoryStore = await storage.getStore('memory');
+    const local = nativeAgent(new MockMemory({ storage }), storage);
+    expect(await threadAdmissionStore(local.agent)).toBe(memoryStore);
+
+    // Memory on a store of its own, apart from the store that holds the run claims.
+    const apart = nativeAgent(new MockMemory({ storage: new InMemoryStore() }), new InMemoryStore());
+    expect(await threadAdmissionStore(apart.agent)).toBeUndefined();
+
+    // Mastra's bus reaches other processes.
+    const brokered = new InMemoryStore();
+    const broker = nativeAgent(new MockMemory({ storage: brokered }), brokered, new BrokerBus());
+    expect(await threadAdmissionStore(broker.agent)).toBeUndefined();
+
+    // The agent's own bus changes after registration: read at every call, never kept.
+    local.agent.__setPubSub(new BrokerBus());
+    expect(threadAdmissionStore(local.agent)).toBeUndefined();
+    local.agent.__setPubSub(new EventEmitterPubSub());
+    expect(threadAdmissionStore(local.agent)).toBe(memoryStore);
+  });
+
+  it('keeps the thread lease for an in-memory store that declares its signals shared across processes', async () => {
+    const storage = new InMemoryStore();
+    const memoryStore = (await storage.getStore('memory'))!;
+    Object.defineProperty(memoryStore, 'pendingSignalsSharedAcrossProcesses', { value: true });
+    const { agent } = nativeAgent(new MockMemory({ storage }), storage);
     expect(await threadAdmissionStore(agent)).toBeUndefined();
   });
 
@@ -105,7 +152,8 @@ describe('closing the stored signals of a parked run being aborted', () => {
 
   it('reads and claims nothing for a default-engine agent its memory store does not admit', async () => {
     const storage = new InMemoryStore();
-    const { agent } = nativeAgent(new MockMemory({ storage }), storage);
+    // Memory on another in-memory store than Mastra's isn't admitted: its fences and pointers aren't the run claims'.
+    const { agent } = nativeAgent(new MockMemory({ storage: new InMemoryStore() }), storage);
     const { reads, claims } = workflowsCalls(storage);
 
     expect(await agent.__closeParkedRunSignals('parked-run', { exclusiveOfResume: true })).not.toBe(false);

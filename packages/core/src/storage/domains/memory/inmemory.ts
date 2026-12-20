@@ -39,6 +39,7 @@ import {
   storageMessageMatchesMetadataFilter,
   validateStorageMetadataFilter,
 } from '../../utils';
+import { recordInMemoryBacking } from '../inmemory-backing';
 import type { InMemoryDB } from '../inmemory-db';
 import { MemoryStorage } from './base';
 import type { PendingSignalEnqueueResult } from './base';
@@ -89,6 +90,7 @@ export class InMemoryMemory extends MemoryStorage {
   constructor({ db }: { db: InMemoryDB }) {
     super();
     this.db = db;
+    recordInMemoryBacking(this, db);
   }
 
   override get pendingSignalsSharedAcrossProcesses(): boolean {
