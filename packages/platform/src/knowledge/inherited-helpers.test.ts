@@ -31,11 +31,6 @@ async function service() {
     req.on('end', async () => {
       const operation = req.url!.split('/operations/')[1]!;
       calls.push(operation);
-      if (operation === 'getPageWithRecord') {
-        res.writeHead(404, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ detail: 'Knowledge operation not found' }));
-        return;
-      }
       const { input } = JSON.parse(body || '{}', dates) as { input?: unknown };
       const [target, method] = operation.startsWith('sequences.')
         ? [store.sequences!, operation.slice('sequences.'.length)]
@@ -110,7 +105,7 @@ describe('inherited storage helpers on PlatformKnowledge', () => {
       ['Readme', false],
       [expect.any(String), true],
     ]);
-    expect(calls).toEqual(['getPage', 'getPageWithRecord', 'getPage', 'getPageWithRecord']);
+    expect(calls).toEqual(['getPage', 'getPage']);
   });
 
   it('lockSubtree lists children from the service', async () => {
@@ -135,7 +130,7 @@ describe('inherited storage helpers on PlatformKnowledge', () => {
       const helper = (storage as unknown as { pageNameForTest(id: string): Promise<string | undefined> })
         .pageNameForTest;
       await expect(helper.call(storage, readme.page.id)).resolves.toBe('Readme');
-      expect(calls).toEqual(['getPage', 'getPageWithRecord']);
+      expect(calls).toEqual(['getPage']);
     } finally {
       delete proto.pageNameForTest;
     }
@@ -151,16 +146,6 @@ describe('inherited storage helpers on PlatformKnowledge', () => {
     await expect(getSchemas()).resolves.toEqual(expect.any(Object));
     await expect(listPageActivity({ read: 'all', limit: 1 } as never)).resolves.toBeDefined();
     await expect(listItemLinksTo({ pageId: readme.page.id, read: 'all' } as never)).resolves.toBeDefined();
-    expect(calls).toEqual([
-      'getPage',
-      'getPageWithRecord',
-      'getPage',
-      'getPageWithRecord',
-      'getPage',
-      'getPageWithRecord',
-      'getSchemas',
-      'listPageActivity',
-      'listItemLinksTo',
-    ]);
+    expect(calls).toEqual(['getPage', 'getPage', 'getPage', 'getSchemas', 'listPageActivity', 'listItemLinksTo']);
   });
 });

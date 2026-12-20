@@ -90,11 +90,10 @@ it('snapshots concrete run scopes and requires a narrowing-aware endpoint on eve
   const input = { query: 'rules', read: 'all' as const };
   await client.searchPages(input);
   await client.getPage({ id: 'a', read: 'all' });
-  expect(send).toHaveBeenCalledTimes(3);
+  expect(send).toHaveBeenCalledTimes(2);
   for (const [operation, args] of [
     ['searchPages', input],
     ['getPage', { id: 'a', read: 'all' }],
-    ['getPageWithRecord', { id: 'a', read: 'all' }],
   ] as const) {
     expect(send).toHaveBeenCalledWith(
       `http://localhost/v1/knowledge/scope-test/app/operations/scoped.${operation}`,

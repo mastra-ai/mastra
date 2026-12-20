@@ -35,11 +35,6 @@ async function service() {
     req.on('data', chunk => (body += chunk));
     req.on('end', async () => {
       const operation = req.url!.split('/operations/')[1]!;
-      if (operation === 'getPageWithRecord') {
-        res.writeHead(404, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ detail: 'Knowledge operation not found' }));
-        return;
-      }
       const { input } = JSON.parse(body || '{}', dates) as { input?: unknown };
       const [target, method] = operation.startsWith('sequences.')
         ? [store.sequences!, operation.slice('sequences.'.length)]
