@@ -1,5 +1,25 @@
 # @mastra/pg
 
+## 1.42.0-alpha.2
+
+### Minor Changes
+
+- Added storage for structured Knowledge pages. Existing pages retain their content and version when the store initializes. ([#33201](https://github.com/mastra-ai/mastra/pull/33201))
+
+- Added `lockTimeoutMs` to `KnowledgePG.migrateKnowledgeLinkIndexes` to bound each lock wait without changing the five-second default. ([#33923](https://github.com/mastra-ai/mastra/pull/33923))
+
+  Knowledge now upgrades legacy PostgreSQL link indexes in the background on initialization. Reopen existing handles after activation for depth 100. Set `autoMigrateKnowledgeLinkIndexes: false` to opt out before rolling upgrades. With `disableInit`, automatic migration requires explicit `true` or a call to `initKnowledge()` without the opt-out.
+
+  The upgrade uses one transaction by default so transaction poolers keep the lock and timeout for the entire build. Writes to the link tables pause during the build. Set `knowledgeLinkIndexBuild: 'concurrent'` only on direct or session-affine connections to allow writes during index creation.
+
+### Patch Changes
+
+- Refuse incompatible Knowledge layouts before older Core versions can read or modify them, including when initialization is disabled. With a compatible Core, normal initialization upgrades legacy link indexes in the background by default. After activation, older Core clients cannot access Knowledge. For rolling upgrades, set `autoMigrateKnowledgeLinkIndexes: false` on each upgraded store before initialization. Keep it set until you drain all older clients. ([#33893](https://github.com/mastra-ai/mastra/pull/33893))
+
+- Added a nullable text column for Knowledge note records. Existing notes keep their data and start with null records. ([#33934](https://github.com/mastra-ai/mastra/pull/33934))
+- Updated dependencies [[`d388b35`](https://github.com/mastra-ai/mastra/commit/d388b359e9960fc0b1db41be0d65cba3b6fb0fce), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`89148aa`](https://github.com/mastra-ai/mastra/commit/89148aae999bcfa2d479ba62ae53e5ec0737690e), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`a7e6614`](https://github.com/mastra-ai/mastra/commit/a7e6614cbc58bd2a8167dab2bd3caff41fd7c249), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8)]:
+  - @mastra/core@1.92.0-alpha.2
+
 ## 1.42.0-alpha.1
 
 ### Minor Changes

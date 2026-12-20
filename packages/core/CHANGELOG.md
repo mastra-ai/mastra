@@ -1,5 +1,23 @@
 # @mastra/core
 
+## 1.92.0-alpha.2
+
+### Minor Changes
+
+- Added strict validation and reviewed revisions to Knowledge property schemas. Importers can pin a definition so later runs reject conflicting changes instead of reinterpreting stored records. ([#33201](https://github.com/mastra-ai/mastra/pull/33201))
+
+- Hosted Knowledge importers with a `replay` method can re-read selected refused records without moving their cursor. Update both packages and redeploy the app to advertise support. If `replay` is a class field instead of a method, declare `static readonly supportsReplay = true` on the importer. ([#33935](https://github.com/mastra-ai/mastra/pull/33935))
+
+- Write and read structured Knowledge pages through scoped tools and importers. Hosts can reorder a child in a position sequence using its expected identity and version. ([#33201](https://github.com/mastra-ai/mastra/pull/33201))
+
+- Hosts can inspect or refresh a single Knowledge page, note or sequence item without embedding completed chunks again. `knowledge.reconcileSearchSource({ source: { kind: 'page', id }, isCurrent })` checks your async revision guard before publication. Check the revision again before recording completion. Retry the same reference after a pause. This experimental method does not replace a full backfill for a new index. ([#33809](https://github.com/mastra-ai/mastra/pull/33809))
+
+- Added structured Knowledge pages and strict child collections to the in-memory store. Hosts can replace page properties at an expected version while keeping page and sequence item schemas independent. Upgrade the adapter alongside core and check `pageRecordsV1` before enabling structured writes. Existing pages need no schema. New or replaced page properties accept up to 16 KiB of UTF-8 JSON. ([#33201](https://github.com/mastra-ai/mastra/pull/33201))
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`d388b35`](https://github.com/mastra-ai/mastra/commit/d388b359e9960fc0b1db41be0d65cba3b6fb0fce))
+
 ## 1.92.0-alpha.1
 
 ### Minor Changes

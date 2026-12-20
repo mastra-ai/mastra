@@ -1,5 +1,13 @@
 # @mastra/mcp
 
+## 2.13.3-alpha.1
+
+### Patch Changes
+
+- Fixed every disconnected MCP client slowing down the rest of the process on Node 22 and earlier. Each client kept three `AsyncLocalStorage` instances enabled forever, which adds work to every promise and timer in the process, so servers that create a client per request or session got slower over time. `disconnect()` now disables them. A client that connects again works as before. ([#33817](https://github.com/mastra-ai/mastra/pull/33817))
+- Updated dependencies [[`d388b35`](https://github.com/mastra-ai/mastra/commit/d388b359e9960fc0b1db41be0d65cba3b6fb0fce), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`89148aa`](https://github.com/mastra-ai/mastra/commit/89148aae999bcfa2d479ba62ae53e5ec0737690e), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`a7e6614`](https://github.com/mastra-ai/mastra/commit/a7e6614cbc58bd2a8167dab2bd3caff41fd7c249), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8)]:
+  - @mastra/core@1.92.0-alpha.2
+
 ## 2.13.3-alpha.0
 
 ### Patch Changes
