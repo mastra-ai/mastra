@@ -182,6 +182,8 @@ interface RouteConfig<
    */
   fga?: FGARouteConfig;
   onValidationError?: ValidationErrorHook;
+  /** Builds the response when the request body cannot be parsed (e.g. malformed JSON). */
+  onBodyParseError?: ServerRoute['onBodyParseError'];
   /** Exposes this route as a tool on the built-in Mastra MCP server. */
   mcp?: RouteMCPConfig;
   /** Accept credentials only from the `Authorization` header (see `ServerRoute.authTransport`). */

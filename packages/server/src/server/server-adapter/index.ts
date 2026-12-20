@@ -1641,6 +1641,10 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
   ): ValidationErrorResponse {
     return resolveRouteValidationError(this.mastra, route, error, context);
   }
+
+  protected resolveBodyParseError(route: ServerRoute, error: { message: string }): ValidationErrorResponse {
+    return resolveRouteBodyParseError(route, error);
+  }
 }
 
 /**
@@ -1778,6 +1782,15 @@ export function resolveRouteValidationError(
     status: 400,
     body: formatZodError(error, VALIDATION_CONTEXT_LABELS[context]),
   };
+}
+
+export function resolveRouteBodyParseError(route: ServerRoute, error: { message: string }): ValidationErrorResponse {
+  return (
+    route.onBodyParseError?.(error) ?? {
+      status: 400,
+      body: { error: 'Invalid request body', issues: [{ field: 'body', message: error.message }] },
+    }
+  );
 }
 
 type RouteAuthorizationError = { status: number; error: string; message: string };

@@ -579,10 +579,8 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
 
       // Return 400 Bad Request if body parsing failed (e.g., malformed multipart data)
       if (params.bodyParseError) {
-        return reply.status(400).send({
-          error: 'Invalid request body',
-          issues: [{ field: 'body', message: params.bodyParseError.message }],
-        });
+        const { status, body } = this.resolveBodyParseError(route, params.bodyParseError);
+        return reply.status(status).send(body);
       }
 
       if (params.queryParams) {
