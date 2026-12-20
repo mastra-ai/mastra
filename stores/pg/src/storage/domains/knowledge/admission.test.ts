@@ -1,8 +1,10 @@
 import { coreFeatures } from '@mastra/core/features';
 import { Pool } from 'pg';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PoolAdapter } from '../../client';
 import { PostgresStore } from '../../index';
 import { connectionString as defaultConnectionString } from '../../test-utils';
+import { runKnowledgeSetup } from './setup';
 import { KnowledgePG } from './index';
 
 const pool = new Pool({ connectionString: process.env.KNOWLEDGE_PG_URL ?? defaultConnectionString });
@@ -140,6 +142,74 @@ describe('Knowledge compatibility admission', () => {
 });
 
 describe('Knowledge setup lock waits', () => {
+  it('opens during a link migration using the same schema through search_path', async () => {
+    oldCore();
+    await new KnowledgePG(config).init();
+    vi.restoreAllMocks();
+    const links = `${schemaName}.mastra_knowledge_page_links`;
+    const items = `${schemaName}.mastra_knowledge_sequence_item_links`;
+    await pool.query(
+      `INSERT INTO ${links} ("fromPageId",ref,count) SELECT 'page', i::text, 1 FROM generate_series(1,1000) i`,
+    );
+    const client = new PoolAdapter(pool);
+    // Pin search_path to this transaction even on a transaction pooler. The migration's
+    // BEGIN joins the open transaction; its COMMIT or ROLLBACK ends it.
+    vi.spyOn(client, 'connect').mockImplementationOnce(async () => {
+      const session = await pool.connect();
+      await session.query(`BEGIN; SET LOCAL search_path TO ${schemaName}`);
+      return session;
+    });
+    const holder = await pool.connect();
+    const second = new KnowledgePG({ ...config, autoMigrateKnowledgeLinkIndexes: false });
+    let waitedOnLinks = false;
+    let migration: Promise<void> | undefined;
+    let opening: Promise<void> | undefined;
+    try {
+      // Pause item index creation after the migration has locked the page links.
+      await holder.query(`BEGIN; LOCK TABLE ${items} IN ROW EXCLUSIVE MODE`);
+      migration = KnowledgePG.migrateKnowledgeLinkIndexes({ client }, { activate: true, lockTimeoutMs: 10000 });
+      const waiting = async (condition: string) =>
+        (await holder.query(`SELECT 1 FROM pg_locks WHERE NOT granted AND (${condition})`)).rowCount;
+      await expect.poll(() => waiting(`relation='${items}'::regclass`), { timeout: 3000 }).toBe(1);
+      opening = second.init();
+      await expect
+        .poll(
+          () =>
+            waiting(
+              `relation='${links}'::regclass OR (locktype='advisory' AND objid=hashtext('mastra-knowledge-schema:${schemaName}')::oid)`,
+            ),
+          { timeout: 3000 },
+        )
+        .toBe(1);
+      waitedOnLinks = !!(await waiting(`relation='${links}'::regclass`));
+    } finally {
+      await holder.query('ROLLBACK');
+      holder.release();
+      await Promise.allSettled([opening, migration]);
+    }
+    await opening;
+    await migration;
+    expect(waitedOnLinks).toBe(false);
+    expect(second.knowledgeLimits?.pageDepth).toBe(100);
+    expect((await pool.query(`SELECT count(*) FROM ${links}`)).rows[0].count).toBe('1000');
+  }, 15000);
+
+  it('retries whole setup transactions on deadlock and bounds repeated failures', async () => {
+    const db = new PoolAdapter(pool);
+    const attempts = vi.spyOn(db, 'tx');
+    const failure = Object.assign(new Error('deadlock detected'), { code: '40P01' });
+    attempts.mockRejectedValueOnce(failure);
+    await expect(runKnowledgeSetup(db, 2000, async () => 'ready')).resolves.toBe('ready');
+    expect(attempts).toHaveBeenCalledTimes(2);
+    attempts.mockClear().mockRejectedValue(failure);
+    await expect(runKnowledgeSetup(db, 2000, async () => {})).rejects.toMatchObject({
+      name: 'PgKnowledgeSetupLockTimeoutError',
+      attempts: 3,
+      cause: failure,
+    });
+    expect(attempts).toHaveBeenCalledTimes(3);
+  });
+
   it.each(['pages', 'notes', 'sequence_items', 'importer_nodes'])(
     'bounds waits on %s and succeeds after release',
     async suffix => {
