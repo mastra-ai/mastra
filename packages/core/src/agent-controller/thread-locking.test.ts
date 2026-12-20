@@ -351,6 +351,20 @@ describe('AgentController thread locking', () => {
       expect(await threadState.getState({ threadId: thread.id, type: 'goal' })).toBeUndefined();
     });
 
+    it('keeps the thread so a failed state cleanup can be retried', async () => {
+      const thread = await session.thread.create({ title: 'retry' });
+      const threadState = (await (controller as any).config.storage.getStore('threadState'))!;
+      await threadState.setState({ threadId: thread.id, type: 'goal', value: { objective: 'ship' } });
+      vi.spyOn(threadState, 'deleteAllStates').mockRejectedValueOnce(new Error('state down'));
+
+      await expect(session.thread.delete({ threadId: thread.id })).rejects.toThrow('state down');
+      expect((await session.thread.list()).find(t => t.id === thread.id)).toBeDefined();
+
+      await session.thread.delete({ threadId: thread.id });
+      expect(await threadState.getState({ threadId: thread.id, type: 'goal' })).toBeUndefined();
+      expect((await session.thread.list()).find(t => t.id === thread.id)).toBeUndefined();
+    });
+
     it('releases lock when deleting the current thread', async () => {
       const thread = await session.thread.create({ title: 'current' });
       acquire.mockClear();
