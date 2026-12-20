@@ -2245,6 +2245,14 @@ export class Agent<
     return this.#streamBus;
   }
 
+  /** The memory store that admits this agent's runs to their threads; see `threadAdmissionStore`. @internal */
+  __threadAdmissionStore(): SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined> {
+    // Unregistered agents are never admitted, and never ask the engine, as `__usesSharedRunLog`.
+    if (!this.#mastra) return undefined;
+    // The memory is a fixed instance, so it is the same without the request context.
+    return this.#engine().threadAdmissionStore(this.__getFixedMemory(), () => this.getMemory({}));
+  }
+
   /** Whether run frames are published by workers on Mastra's shared log. @internal */
   __usesSharedRunLog(): boolean {
     // Unregistered agents never ask the engine: resolving the workflow engine before registration
@@ -3555,7 +3563,7 @@ export class Agent<
 
   /**
    * The agent's memory when it is a fixed instance (see `__hasFixedMemory`), read without resolving it: thread
-   * admission keys its answer by the storage this memory reads (see `threadAdmissionStore`).
+   * admission keys its answer by the storage this memory reads (see `__threadAdmissionStore`).
    * @internal
    */
   __getFixedMemory(): MastraMemory | undefined {

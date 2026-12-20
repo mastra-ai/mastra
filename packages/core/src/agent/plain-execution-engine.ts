@@ -95,6 +95,11 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
     return false;
   }
 
+  /** Plain runs take the thread lease. */
+  threadAdmissionStore(): undefined {
+    return undefined;
+  }
+
   getRunOwner(runId: string): AgentRunOwner | undefined {
     return this.getPublishedRunOwner(runId);
   }

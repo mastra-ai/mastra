@@ -3,6 +3,7 @@ import type { PubSub } from '../../events/pubsub';
 import { reachesOtherProcesses } from '../../events/reach';
 import type { IMastraLogger } from '../../logger';
 import type { Mastra } from '../../mastra';
+import type { MastraMemory } from '../../memory/memory';
 import type { ObservabilityContext } from '../../observability';
 import type { RequestContext } from '../../request-context';
 import type { MemoryStorage, WorkflowsStorage } from '../../storage';
@@ -14,6 +15,7 @@ import { AgentExecutionEngine } from '../execution-engine';
 import type { AgentRunLog, AgentRunOwner, SuspendedRequestContextLookup } from '../execution-engine';
 import type { DurableRunScopeGrant } from '../scopes';
 import { intersectDurableRunScopeGrants } from '../scopes';
+import { memoryStorageOf, pendingSignalsStoreOf } from '../stored-signals';
 import type { AgentRunRecord } from '../streams/run-records';
 import { durableReplayOwnerKey, readAgentRunRecord, readDurableReplayOwner } from '../streams/run-records';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
@@ -49,6 +51,8 @@ import { getRunRegistryEntry } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun, readConsumedSignalIds } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
+import { admissionStoreOf } from './thread-admission';
+import type { SignalRunAdmissionStore } from './thread-admission';
 import type {
   DurableAgentActiveRun,
   DurableAgentListActiveRunsOptions,
@@ -100,6 +104,15 @@ export type TerminalPublishWrapper = (
   publish: () => Promise<void>,
   event: { type: string; runId: string; data: unknown },
 ) => Promise<void>;
+
+/**
+ * Answers of `threadAdmissionStore` by the storages they were read from: Mastra's storage, then the memory's. `null`
+ * admits nothing; a promise is a resolution in flight, dropped if it rejects.
+ */
+const admissionAnswers = new WeakMap<
+  object,
+  WeakMap<object, SignalRunAdmissionStore | null | Promise<SignalRunAdmissionStore | undefined>>
+>();
 
 /** Recoveries in progress in this process, keyed by agent and run. */
 const localRecoveryClaims = new Map<string, string>();
@@ -820,6 +833,47 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     if (!states.length) return undefined;
     return [...new Set(states.flatMap(state => readConsumedSignalIds(state)))];
   };
+
+  /**
+   * Admits the agent's runs only when its memory is a fixed instance, Mastra's workflows store claims runs with
+   * generations, and the memory store implements `tryAdmitSignalRun`, shares its signal rows across processes and
+   * fences run writes. Every process of a deployment must configure the agent and its stores the same way. The answer
+   * is kept per pair of Mastra and memory storages, so a swapped storage is asked again; a storage failure rejects, is
+   * not kept, and is asked again.
+   */
+  threadAdmissionStore(
+    memory: MastraMemory | undefined,
+    resolveMemory: () => Promise<MastraMemory | undefined>,
+  ): SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined> {
+    const mastraStorage = this.mastra?.getStorage();
+    if (!memory || !mastraStorage) return undefined;
+    // A memory without storage of its own reads Mastra's, which `resolveMemory` gives it.
+    const memoryStorage = memory.hasOwnStorage ? memoryStorageOf(memory) : mastraStorage;
+    if (!memoryStorage) return undefined;
+    let answers = admissionAnswers.get(mastraStorage);
+    if (!answers) admissionAnswers.set(mastraStorage, (answers = new WeakMap()));
+    const known = answers.get(memoryStorage);
+    if (known !== undefined) return known ?? undefined;
+    const byMemory = answers;
+    const resolution: Promise<SignalRunAdmissionStore | undefined> = (async () => {
+      if (!(await supportsRunFencing(await mastraStorage.getStore('workflows')))) return undefined;
+      return admissionStoreOf(await pendingSignalsStoreOf(await resolveMemory()));
+    })().then(
+      store => {
+        byMemory.set(memoryStorage, store ?? null);
+        return store;
+      },
+      error => {
+        if (byMemory.get(memoryStorage) === resolution) byMemory.delete(memoryStorage);
+        throw error;
+      },
+    );
+    byMemory.set(memoryStorage, resolution);
+    // A caller that only reads a settled answer (`maySignalsBeStored`) starts this without awaiting it; its failure
+    // must not surface as an unhandled rejection. Callers that await it still get the rejection.
+    resolution.catch(() => {});
+    return resolution;
+  }
 
   /**
    * What a run that finds its thread held by a run of this agent that stopped while `running` does about it. With
