@@ -2237,7 +2237,7 @@ describe('MDocument', () => {
     });
 
     describe('long field names and escaped values (#30405)', () => {
-      it.each(['root', 'config'])('keeps a top-level %s key in every chunk (#33732)', async key => {
+      it.each(['root', 'config', '\u0000root'])('keeps a top-level %j key in every chunk (#33732)', async key => {
         const value = { a: 'x'.repeat(40), b: 'y'.repeat(40) };
         const doc = MDocument.fromJSON(JSON.stringify({ [key]: value }));
 
@@ -2245,6 +2245,14 @@ describe('MDocument', () => {
 
         const chunks = doc.getText().map(chunk => JSON.parse(chunk));
         expect(chunks).toEqual([{ [key]: { a: value.a } }, { [key]: { b: value.b } }]);
+      });
+
+      it.each(['root', '\u0000root'])('keeps a top-level %j key whose value is an empty object (#33732)', async key => {
+        const doc = MDocument.fromJSON(JSON.stringify({ [key]: {} }));
+
+        await doc.chunk({ strategy: 'json', maxSize: 60, minSize: 1 });
+
+        expect(doc.getText().map(chunk => JSON.parse(chunk))).toEqual([{ [key]: {} }]);
       });
 
       it('keeps string content when the field name exceeds the fixed split overhead', async () => {
