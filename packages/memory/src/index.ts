@@ -1978,16 +1978,19 @@ export class Memory extends MastraMemory {
       listPending(),
       memoryStore.listThreads({ ...args, page, perPage }),
     ]);
-    if (pendingBefore.length === 0) {
-      const threads = result.threads.filter(isVisible);
-      return { threads, total: result.total, page, perPage, hasMore: result.hasMore };
+    // The page read may have started before a branch left pending, so it can hold a pending row
+    // the lookup no longer sees. Only trust the page when neither read saw one.
+    const pageVisible = result.threads.filter(isVisible);
+    const pendingInPage = result.threads.length - pageVisible.length;
+    if (pendingBefore.length === 0 && pendingInPage === 0) {
+      return { threads: pageVisible, total: result.total, page, perPage, hasMore: result.hasMore };
     }
 
     // Visible row N sits at store row N plus the pending rows before it, so the page's rows are
     // within store rows [offset, offset + perPage + pending). Read one store page that covers them.
     // Pending state inside that read is exact; rows outside it are placed by (sort field, id).
     const offset = page * perPage;
-    const read = coveringStorePage(offset, perPage + pendingBefore.length);
+    const read = coveringStorePage(offset, perPage + Math.max(pendingBefore.length, pendingInPage));
     const window = await memoryStore.listThreads({ ...args, ...read });
     const windowStart = read.page * read.perPage;
     const windowIds = new Set(window.threads.map(thread => thread.id));
