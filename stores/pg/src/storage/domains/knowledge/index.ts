@@ -12,7 +12,6 @@ import { resolvePgConfig } from '../../db';
 import { PgKnowledgeImporters, pgKnowledgeImportersDDL } from './importers';
 import {
   admitLegacyLayout,
-  checkLegacyLayout,
   knowledgeClient,
   KnowledgeCompatibilityError,
   migrateLinkIndexes,
@@ -330,7 +329,8 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#checkLimits(this.#autoMigrate === true);
   }
   #checkLimits(migrate: boolean) {
-    if (!coreFeatures.has('knowledge-page-limits')) return checkLegacyLayout(this.#raw, this.#schemaName, true);
+    if (!coreFeatures.has('knowledge-page-limits'))
+      return admitLegacyLayout(this.#raw, this.#schemaName, this.#setupLockTimeoutMs, true);
     return (this.#verification ??= this.#verify(migrate).catch(error => {
       this.#verification = undefined;
       throw error;

@@ -274,9 +274,14 @@ export async function checkLegacyLayout(db: Queryable, schema?: string, inspectO
 }
 
 /** Startup admission for older Core, bounded like setup DDL so queued DDL cannot stall opening. */
-export async function admitLegacyLayout(db: DbClient, schema: string | undefined, timeoutMs?: number) {
+export async function admitLegacyLayout(
+  db: DbClient,
+  schema: string | undefined,
+  timeoutMs?: number,
+  inspectOnly = false,
+) {
   if (coreFeatures.has('knowledge-page-limits')) return;
-  await runKnowledgeSetup(db, timeoutMs, tx => checkLegacyLayout(tx, schema));
+  await runKnowledgeSetup(db, timeoutMs, tx => checkLegacyLayout(tx, schema, inspectOnly));
 }
 
 /** Only the legacy Knowledge domain pays for catalog checks; other PG domains share the original client. */
