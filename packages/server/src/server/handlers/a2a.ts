@@ -1352,7 +1352,11 @@ async function executeMessageSend({
   return createSuccessResponse(requestId, currentData);
 }
 
-export async function handleMessageSend({
+export async function handleMessageSend(args: Parameters<typeof sendMessage>[0]) {
+  return limitTaskHistory(await sendMessage(args), args.params.configuration?.historyLength);
+}
+
+async function sendMessage({
   mastra,
   requestId,
   params,
@@ -1477,10 +1481,10 @@ export async function handleMessageSend({
     void execution.catch(error => {
       logger?.error(`Unexpected background failure for A2A task ${currentData.id}`, error);
     });
-    return limitTaskHistory(createSuccessResponse(requestId, currentData), params.configuration.historyLength);
+    return createSuccessResponse(requestId, currentData);
   }
 
-  return limitTaskHistory(await execution, params.configuration?.historyLength);
+  return execution;
 }
 
 export async function handleTaskGet({
