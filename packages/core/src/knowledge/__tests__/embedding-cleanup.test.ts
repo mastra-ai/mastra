@@ -223,3 +223,89 @@ describe('embedding cleanup', () => {
     expect(await knowledge.cleanupEmbeddings()).toMatchObject({ unverified: 1 });
   });
 });
+
+describe('embedding retirement', () => {
+  const isCurrent = async () => true;
+
+  it('resumes after restart without a provider and leaves an enabled generation alone', async () => {
+    const { knowledge, restart, model, vector } = setup();
+    await knowledge.upsertPage(page);
+    await knowledge.upsertPage({ ...page, path: 'other' });
+    const old = vector.ids();
+    expect(old).toHaveLength(2);
+    const calls = model.calls;
+    model.fail = true;
+    const first = await knowledge.retireEmbeddings({ limit: 1, isCurrent });
+    expect(first.complete).toBe(false);
+    expect(first.nextCursor).toBeTruthy();
+    const next = new MemoryVector();
+    Object.defineProperty(next, 'id', { value: 'new-generation' });
+    next.indexes = vector.indexes;
+    const enabled = new Knowledge({
+      storage: new InMemoryStore({ id: 'other' }),
+      scopes: { 'docs:$orgId': {} },
+      vector: next,
+      embedder: conceptEmbedder({ calls: 0, fail: false }),
+    });
+    await expect(enabled.retireEmbeddings({ cursor: first.nextCursor, isCurrent })).rejects.toThrow(/cursor/i);
+    await enabled.upsertPage(page);
+    const keep = vector.ids().filter(id => !old.includes(id));
+    expect(keep).toHaveLength(1);
+    let result = first;
+    for (let i = 0; !result.complete && i < 12; i++)
+      result = await restart().retireEmbeddings({ cursor: result.nextCursor, limit: 1, isCurrent });
+    expect(result).toEqual({ complete: true });
+    expect(vector.ids()).toEqual(keep);
+    expect(model.calls).toBe(calls);
+    expect(await restart().retireEmbeddings({ isCurrent })).toEqual({ complete: true });
+  });
+
+  it('removes excluded live content but refuses stale exclusions after a revision changes', async () => {
+    const { knowledge, vector, model } = setup();
+    const { page: saved } = await knowledge.upsertPage(page);
+    const { page: keep } = await knowledge.upsertPage({ ...page, path: 'keep' });
+    const source = { kind: 'page' as const, id: saved.id };
+    const { digest } = await knowledge.reconcileSearchSource({ source, isCurrent, inspectOnly: true });
+    const calls = model.calls;
+    await expect(knowledge.retireEmbeddings({ source, digest, isCurrent: async () => false })).rejects.toThrow(
+      /stale/i,
+    );
+    expect(vector.ids()).toHaveLength(2);
+    expect(await knowledge.retireEmbeddings({ source, digest, isCurrent })).toEqual({ complete: true });
+    expect(model.calls).toBe(calls);
+    expect(vector.sources()).toEqual(['page:' + keep.id]);
+    await knowledge.upsertPage({ ...page, body: 'changed' });
+    await expect(knowledge.retireEmbeddings({ source, digest, isCurrent })).rejects.toThrow(/stale/i);
+    expect(vector.sources()).toEqual(['page:' + saved.id, 'page:' + keep.id].sort());
+  });
+
+  it('keeps durable debt across false deletion acknowledgments and failed verification', async () => {
+    const { knowledge, restart, vector } = setup();
+    await knowledge.upsertPage(page);
+    const remove = vi.spyOn(vector, 'deleteVectors').mockResolvedValue(undefined);
+    await expect(knowledge.retireEmbeddings({ isCurrent })).rejects.toThrow(/still present/i);
+    expect(vector.ids()).toHaveLength(1);
+    remove.mockRestore();
+    const probe = vi.spyOn(vector, 'hasKnowledgeVectors').mockRejectedValueOnce(new Error('probe failed'));
+    await expect(restart().retireEmbeddings({ isCurrent })).rejects.toThrow('probe failed');
+    expect(await restart().retireEmbeddings({ isCurrent })).toEqual({ complete: true });
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(vector.ids()).toEqual([]);
+  });
+
+  it('does not confirm absence while a reserved upsert can still arrive', async () => {
+    const { knowledge, restart, vector } = setup();
+    const upsert = vector.upsert.bind(vector);
+    let pending: boolean | undefined;
+    vi.spyOn(vector, 'upsert').mockImplementationOnce(async input => {
+      pending = (await restart().retireEmbeddings({ isCurrent })).complete;
+      return upsert(input);
+    });
+    await knowledge.upsertPage(page);
+    expect(pending).toBe(false);
+    expect(await restart().retireEmbeddings({ isCurrent })).toEqual({ complete: true });
+    await knowledge.upsertPage({ ...page, path: 'late' });
+    expect(vector.ids()).toEqual([]);
+    expect(vector.upserts).toBe(1);
+  });
+});
