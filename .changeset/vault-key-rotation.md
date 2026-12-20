@@ -8,12 +8,14 @@
 // Before
 new Vault({ storage, encryptionKey: process.env.VAULT_KEY });
 
-// After (a single string still works)
+// After. A single string still works and is the key with id 'default',
+// so keep that id for your existing key when you add a new one.
+
 new Vault({
   storage,
   encryptionKey: [
-    { id: '2026-12', secret: process.env.VAULT_KEY_NEW },
-    { id: '2026-06', secret: process.env.VAULT_KEY_OLD },
+    { id: '2026-12', secret: process.env.VAULT_KEY_NEXT },
+    { id: 'default', secret: process.env.VAULT_KEY },
   ],
 });
 ```
