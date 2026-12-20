@@ -1306,6 +1306,38 @@ describe('PgVector', () => {
           }
         });
 
+        it('keeps a finished createIndex cache entry when warmup lands afterwards', async () => {
+          const indexName = 'test_warmup_after_create';
+          try {
+            await vectorDB.deleteIndex({ indexName });
+          } catch {}
+
+          const options = { indexName, dimension: 3, metadataIndexes: ['thread_id'] };
+          await vectorDB.createIndex(options);
+
+          const restarted = new PgVector({ connectionString, id: 'pg-warmup-after-create' });
+          // Hold warmup's metadata read until the request below has cached its key.
+          let releaseWarmup!: () => void;
+          const warmupGate = new Promise<void>(resolve => (releaseWarmup = resolve));
+          const getIndexMetadata = restarted.getIndexMetadata.bind(restarted);
+          vi.spyOn(restarted, 'getIndexMetadata').mockImplementationOnce(async args => {
+            await warmupGate;
+            return getIndexMetadata(args);
+          });
+          try {
+            await restarted.createIndex(options);
+            releaseWarmup();
+            await (restarted as any).cacheWarmupPromise;
+            const connect = vi.spyOn(restarted.pool, 'connect');
+            await restarted.createIndex(options);
+            expect(connect).not.toHaveBeenCalled();
+          } finally {
+            releaseWarmup();
+            await restarted.disconnect();
+            await vectorDB.deleteIndex({ indexName });
+          }
+        });
+
         it('rebuilds for an explicit IVFFlat after an omitted-type call kept HNSW', async () => {
           const indexName = 'test_omitted_then_ivfflat';
           try {

@@ -246,7 +246,8 @@ export class PgVector extends MastraVector<PGVectorFilter> {
                 type: info.type,
                 vectorType: info.vectorType,
               });
-              if (invalidated.has(indexName)) return;
+              // A createIndex that finished meanwhile cached its own request key; keep it.
+              if (invalidated.has(indexName) || this.createdIndexes.has(indexName)) return;
               this.createdIndexes.set(indexName, key);
               this.indexVectorTypes.set(indexName, info.vectorType);
             }),
