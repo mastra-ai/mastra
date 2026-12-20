@@ -11,6 +11,7 @@ import type { DbClient, PgDomainConfig } from '../../db';
 import { resolvePgConfig } from '../../db';
 import { PgKnowledgeImporters, pgKnowledgeImportersDDL } from './importers';
 import {
+  admitLegacyLayout,
   checkLegacyLayout,
   knowledgeClient,
   KnowledgeCompatibilityError,
@@ -357,9 +358,7 @@ export class KnowledgePG extends KnowledgeStorage {
     }
   }
   async init(): Promise<void> {
-    // Older Core checks the layout first. Bound its catalog reads like setup DDL.
-    if (!coreFeatures.has('knowledge-page-limits'))
-      await runKnowledgeSetup(this.#raw, this.#setupLockTimeoutMs, tx => checkLegacyLayout(tx, this.#schemaName));
+    await admitLegacyLayout(this.#raw, this.#schemaName, this.#setupLockTimeoutMs);
     if (this.#sequences && this.#raw !== this.#client) {
       // Legacy admission requires both layouts. Never commit page tables alone on a failed first attempt.
       const sequences = await runKnowledgeSetup(this.#raw, this.#setupLockTimeoutMs, async tx => {

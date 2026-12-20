@@ -1,7 +1,7 @@
 import { KNOWLEDGE_PAGES_TABLE_NAMES, inspectKnowledgePagesSchema } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import type { DbClient } from '../../client';
-import { schemaLockKey } from './setup';
+import { runKnowledgeSetup, schemaLockKey } from './setup';
 
 const page = 'mastra_knowledge_page_links';
 const item = 'mastra_knowledge_sequence_item_links';
@@ -271,6 +271,12 @@ export async function checkLegacyLayout(db: Queryable, schema?: string, inspectO
       throw error;
     throw new KnowledgeCompatibilityError('KNOWLEDGE_COMPATIBILITY_UNAVAILABLE');
   }
+}
+
+/** Startup admission for older Core, bounded like setup DDL so queued DDL cannot stall opening. */
+export async function admitLegacyLayout(db: DbClient, schema: string | undefined, timeoutMs?: number) {
+  if (coreFeatures.has('knowledge-page-limits')) return;
+  await runKnowledgeSetup(db, timeoutMs, tx => checkLegacyLayout(tx, schema));
 }
 
 /** Only the legacy Knowledge domain pays for catalog checks; other PG domains share the original client. */
