@@ -70,6 +70,8 @@ When the holder's process crashes, new runs wait until its claim lapses. See [ru
 - Takes over the thread when the crashed run saved no checkpoint, or ran on the default engine without `recovery.durableAgents: 'auto'`.
 - Starts the existing recovery of the crashed run, waits for it to end, then runs, when the crashed run ran on the default engine with `recovery.durableAgents: 'auto'`.
 
+A crashed run on the evented engine is handled the same way: the next run takes over the thread once its claim lapses, or recovers it first with `recovery.durableAgents: 'auto'`.
+
 ## Route signals to another process
 
 When a signal arrives, the runtime looks for the thread's current owner. If one is advertised, the signal is published on the thread topic and the owner joins its active run or starts one from its queue.
