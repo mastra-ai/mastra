@@ -64,7 +64,7 @@ import {
   removeTrailingAssistantGuardContinuations,
 } from '../../../../processors/trailing-assistant-guard';
 import { getToolDefinitionsForTracing } from '../../../../stream/aisdk/v5/compat/prepare-tools';
-import { execute, sendsNativeResponseFormat } from '../../../../stream/aisdk/v5/execute';
+import { execute, isRetryableModelError, sendsNativeResponseFormat } from '../../../../stream/aisdk/v5/execute';
 import { isTruncatedToolCall, MastraModelOutput, persistProcessorDataChunk } from '../../../../stream/base/output';
 import { StructuredOutputAccumulator } from '../../../../stream/base/output-format-handlers';
 import type { StructuredOutputFinalization } from '../../../../stream/base/output-format-handlers';
@@ -3425,7 +3425,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 }
               }
 
-              if (attempt < maxRetries) continue; // retry same model
+              if (attempt < maxRetries && isRetryableModelError(lastError)) continue; // retry same model
               break; // exhausted retries, try next model
             } finally {
               releaseStreamActivity();
@@ -3486,7 +3486,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
               lastError = streamErrorObj;
               modelRejectedBeforeStream = modelRequestRejected;
-              if (attempt < maxRetries) continue; // retry same model
+              if (attempt < maxRetries && isRetryableModelError(lastError)) continue; // retry same model
               break; // exhausted retries, try next model
             }
 
