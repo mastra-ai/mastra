@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { z } from 'zod';
 import { InMemoryStore } from '../../storage/mock';
+import { LocalEncryption } from './encryption';
 import { CredentialSource, HmacGrantSigner, Vault } from './index';
 import type { CredentialSourceConfig, CredentialSourceRequest } from './index';
 
@@ -37,7 +38,7 @@ async function open(sources: CredentialSource[]) {
   const vault = new Vault({
     storage: (await db.getStore('vault'))!,
     signer: new HmacGrantSigner([{ id: 'k', secret: 'k'.repeat(32) }]),
-    encryptionKey: 'e'.repeat(32),
+    encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
     sources,
   });
   const token = (target: { type: 'server'; serverId: string } | { type: 'sandbox'; sandboxId: string }) =>

@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { InMemoryStore } from '../../storage/mock';
+import { LocalEncryption } from './encryption';
 import { CredentialSource, HmacGrantSigner, Vault } from './index';
 import type { CredentialSourceAuthorization, CredentialSourceConfig } from './index';
 
@@ -30,7 +31,13 @@ async function setup(source: Partial<CredentialSourceConfig> = {}) {
     }),
     ...source,
   });
-  const open = (sources = [src]) => new Vault({ storage, signer, sources });
+  const open = (sources = [src]) =>
+    new Vault({
+      encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
+      storage,
+      signer,
+      sources,
+    });
   const vault = open();
   const create = (hosts?: string[], userId = 'alice', connectionId = `conn-${userId}`) =>
     vault.grants.create({
@@ -99,7 +106,11 @@ it('refuses grants for unknown sources or sources without hosts', async () => {
 it('still requires explicit hosts on static grants', async () => {
   const db = new InMemoryStore();
   await db.init();
-  const vault = new Vault({ storage: (await db.getStore('vault'))!, signer, encryptionKey: 'k'.repeat(32) });
+  const vault = new Vault({
+    storage: (await db.getStore('vault'))!,
+    signer,
+    encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'k'.repeat(32) }] }),
+  });
   await expect(
     vault.grants.create({ ...scope, userId: 'alice', label: 'x', credential: { type: 'static', secret: 's' } }),
   ).rejects.toThrow(/require hosts/);
