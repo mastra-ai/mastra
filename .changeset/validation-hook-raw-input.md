@@ -8,7 +8,7 @@
 '@mastra/elysia': patch
 ---
 
-`onValidationError` hooks now receive the raw value that failed validation as an optional third argument (the request body for body errors), so a hook can build its response from the original request.
+Added an optional third argument to `onValidationError` hooks containing the original request body for body validation errors, so a hook can build its response from the original request. Query and path validation errors receive `undefined`.
 
 ```ts
 onValidationError: (error, context, input) => ({
