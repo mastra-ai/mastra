@@ -156,8 +156,8 @@ function ownersFor(scope: VaultScope, principal: VaultPrincipal): VaultSubject[]
 }
 /** Strictly wider scopes than `scope`, most specific first: its project, then its org. */
 function userScopesAbove({ orgId, projectId, environmentId }: VaultScope): VaultScope[] {
-  if (projectId === undefined) return [];
-  return [...(environmentId !== undefined ? [{ orgId, projectId }] : []), { orgId }];
+  if (projectId === undefined && environmentId === undefined) return [];
+  return [...(projectId !== undefined && environmentId !== undefined ? [{ orgId, projectId }] : []), { orgId }];
 }
 function ownerOf(input: {
   userId?: string;
@@ -404,8 +404,7 @@ export class Vault implements VaultBroker {
         await this.#opts.storage.insertGrant(signed);
         // A concurrent create can pass the check above too. Each create re-reads after inserting, so the later
         // read always sees the other row; whoever sees a clash withdraws its own grant. At most one survives.
-        const raced = clash(await this.#opts.storage.listActiveGrants(ownerKey));
-        if (raced) {
+        const withdraw = async () => {
           const revokedAt = new Date();
           await this.#opts.storage.revokeGrant({
             ...ownerKey,
@@ -414,6 +413,16 @@ export class Vault implements VaultBroker {
             expectedMac: signed.mac,
             ...(await this.#sign('grant', { ...signed, revokedAt })),
           });
+        };
+        let raced: ReturnType<typeof clash>;
+        try {
+          raced = clash(await this.#opts.storage.listActiveGrants(ownerKey));
+        } catch (error) {
+          await withdraw();
+          throw error;
+        }
+        if (raced) {
+          await withdraw();
           throw new Error(`A Vault grant for these hosts already exists: ${raced.label}`);
         }
         return publicGrant(signed);

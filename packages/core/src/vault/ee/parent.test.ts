@@ -152,6 +152,27 @@ it("lets a user's org-level grant follow them into any project binding, and no o
   expect(await check(token)).toMatchObject({ ok: false, rejection: 'no_credential' });
 });
 
+it("lets a user's org-level grant cover an environment-only binding", async () => {
+  const { vault } = await setup();
+  const parent = await vault.grants.create({
+    orgId: scope.orgId,
+    userId: 'alice',
+    label: 'gcp',
+    credential: { type: 'source', source: 'sa', secret: 'org-key' },
+  });
+  const binding = await vault.bind({
+    orgId: scope.orgId,
+    environmentId: 'env-only',
+    userId: 'alice',
+    proxyUrl: 'https://vault.example.com',
+    delivery: { type: 'remote' },
+    target: { type: 'sandbox', sandboxId: 'sb-env' },
+  });
+  await expect(
+    binding.grants.add({ label: 'gcp', credential: { type: 'parent', grantId: parent.id } }),
+  ).resolves.toMatchObject({ credential: { type: 'parent', grantId: parent.id } });
+});
+
 it('lets a user narrow a grant to a project or environment', async () => {
   const { vault, bind } = await setup();
   const grant = (s: { projectId?: string; environmentId?: string }) =>

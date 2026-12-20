@@ -132,6 +132,20 @@ it('lets only one of two concurrent overlapping creates survive', async () => {
   if (!live.length) await expect(create({ agentId: 'marlow' }, 'three')).resolves.toMatchObject({ label: 'three' });
 });
 
+it('withdraws its grant when the post-insert lookup fails, so a retry can succeed', async () => {
+  const { storage, vault, create } = await setup();
+  const list = storage.listActiveGrants.bind(storage);
+  let calls = 0;
+  storage.listActiveGrants = async key => {
+    if (++calls === 2) throw new Error('lookup failed');
+    return list(key);
+  };
+  await expect(create({ agentId: 'marlow' }, 'one')).rejects.toThrow('lookup failed');
+  storage.listActiveGrants = list;
+  expect(await vault.grants.list({ ...scope, agentId: 'marlow' })).toEqual([]);
+  await expect(create({ agentId: 'marlow' }, 'two')).resolves.toMatchObject({ label: 'two' });
+});
+
 it('prefers the agent grant over the environment grant regardless of storage order', async () => {
   const { create, check } = await setup();
   await create({ environmentOwned: true }, 'env');
