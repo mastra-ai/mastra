@@ -2,4 +2,4 @@
 '@mastra/platform': minor
 ---
 
-Set `hybridSearch: true` on `PlatformKnowledge` to request keyword and semantic page matches together. Hosted Knowledge can return keyword results while it indexes changes. Older services that lack the operation report an unsupported capability instead of silently switching routes.
+`PlatformKnowledge.searchPages()` now follows the instance's search setting automatically. Hosted Knowledge combines keyword and semantic matches when ready and returns keyword results otherwise. If an older service reports that the search operation is unknown, the client retries with keyword search and remembers that choice for its lifetime.
