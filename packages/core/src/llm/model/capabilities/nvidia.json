@@ -46,6 +46,18 @@
     "z-ai/glm-5.3-flash"
   ],
   "reasoning": {
+    "minimaxai/minimax-m3.1-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "moonshotai/kimi-k3.1-pro": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "thinkingmachines/inkling-2-mini": [
       {
         "type": "effort",
@@ -58,33 +70,31 @@
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "z-ai/glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "qwen/qwen4-35b-a3b": [
-      {
-        "type": "toggle"
-      }
-    ],
     "stepfun-ai/step-5-preview": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "minimaxai/minimax-m3.1-flash": [
+    "nvidia/nemotron-3.5-lightning-30b-a3b": [
       {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens",
+        "min": -1,
+        "max": 32768
       }
     ],
-    "moonshotai/kimi-k3.1-pro": [
+    "nvidia/nemotron-3.5-bolt-e4b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "nvidia/nemotron-3.5-super-vl-120b-a12b": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "high"]
       }
     ],
     "nvidia/nemotron-3-ultra-550b-a55b": [
@@ -98,27 +108,6 @@
         "max": 32768
       }
     ],
-    "nvidia/nemotron-3.5-lightning-30b-a3b": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens",
-        "min": -1,
-        "max": 32768
-      }
-    ],
-    "nvidia/nemotron-3.5-super-vl-120b-a12b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high"]
-      }
-    ],
-    "nvidia/nemotron-3.5-bolt-e4b": [
-      {
-        "type": "toggle"
-      }
-    ],
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": [
       {
         "type": "toggle"
@@ -127,6 +116,17 @@
         "type": "budget_tokens",
         "min": -1,
         "max": 32768
+      }
+    ],
+    "qwen/qwen4-35b-a3b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "z-ai/glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

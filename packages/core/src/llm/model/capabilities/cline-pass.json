@@ -49,39 +49,25 @@
     "cline-pass/qwen3.8-max"
   ],
   "reasoning": {
-    "cline-pass/muse-spark-1.3-contributor": [
-      {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "xhigh"]
-      }
-    ],
-    "cline-pass/kimi-k3": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "cline-pass/qwen3.7-plus": [
-      {
-        "type": "toggle"
-      }
-    ],
     "cline-pass/kimi-k3.1-pro": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "cline-pass/mimo-v2.6-flash": [
+    "cline-pass/minimax-m3": [
       {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh"]
+        "type": "toggle"
       }
     ],
-    "cline-pass/glm-5.3": [
+    "cline-pass/qwen3.7-max": [
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "type": "toggle"
+      }
+    ],
+    "cline-pass/qwen3.7-plus": [
+      {
+        "type": "toggle"
       }
     ],
     "cline-pass/deepseek-v4.1-flash-1017": [
@@ -90,7 +76,30 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "cline-pass/glm-5.2": [
+    "cline-pass/glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "cline-pass/kimi-k2.6": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "cline-pass/glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "cline-pass/minimax-m3.1-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "cline-pass/deepseek-v4-pro": [
       {
         "type": "effort",
         "values": ["none", "high", "max"]
@@ -102,14 +111,10 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "cline-pass/kimi-k2.6": [
+    "cline-pass/glm-5.2": [
       {
-        "type": "toggle"
-      }
-    ],
-    "cline-pass/qwen3.7-max": [
-      {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "high", "max"]
       }
     ],
     "cline-pass/deepseek-v4.1-flash": [
@@ -118,27 +123,22 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "cline-pass/glm-5.3-flash": [
+    "cline-pass/mimo-v2.6-flash": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "medium", "high", "xhigh"]
       }
     ],
-    "cline-pass/minimax-m3": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "cline-pass/deepseek-v4-pro": [
+    "cline-pass/kimi-k3": [
       {
         "type": "effort",
-        "values": ["none", "high", "max"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
-    "cline-pass/minimax-m3.1-flash": [
+    "cline-pass/muse-spark-1.3-contributor": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
+        "values": ["minimal", "low", "medium", "high", "xhigh"]
       }
     ],
     "cline-pass/qwen3.8-max": [
