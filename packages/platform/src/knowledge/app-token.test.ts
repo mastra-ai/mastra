@@ -83,17 +83,18 @@ it('never downgrades an explicit missing app token to an owner credential', () =
 
 it('snapshots concrete run scopes and requires a narrowing-aware endpoint on every operation', async () => {
   const scopes = ['client:acme:matter-1'];
-  const send = vi.fn(async () => new Response(encodeKnowledgeTransport({ result: [] })));
+  const send = vi.fn(async () => new Response(encodeKnowledgeTransport({ result: { id: 'a', version: 1 } })));
   vi.stubGlobal('fetch', send);
   const client = new PlatformKnowledge({ ...options, scopes });
   scopes.push('client:acmecorp:matter-1');
   const input = { query: 'rules', read: 'all' as const };
   await client.searchPages(input);
   await client.getPage({ id: 'a', read: 'all' });
-  expect(send).toHaveBeenCalledTimes(2);
+  expect(send).toHaveBeenCalledTimes(3);
   for (const [operation, args] of [
     ['searchPages', input],
     ['getPage', { id: 'a', read: 'all' }],
+    ['getPageWithRecord', { id: 'a', read: 'all' }],
   ] as const) {
     expect(send).toHaveBeenCalledWith(
       `http://localhost/v1/knowledge/scope-test/app/operations/scoped.${operation}`,

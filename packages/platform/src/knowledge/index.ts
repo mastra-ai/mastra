@@ -394,7 +394,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   }
 
   async request(operation: string, input?: unknown): Promise<unknown> {
-    return (await this.#send(operation, input)).result;
+    return this.#send(operation, input);
   }
 
   async #writePage(operation: PageWrite, input: Parameters<KnowledgeStorage[PageWrite]>[0]) {
@@ -406,29 +406,31 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       throw new TypeError('Typed page updates and moves require expectedVersion.');
     // A move preserves the server's facts. Only the server can bind a schema to its current definition.
     const { schema, type, properties } = record;
-    return this.#guardedPage(
-      `${operation}WithRecord`,
-      operation === 'movePage' ? page : { ...page, schema, type, properties },
-    );
-  }
-
-  async #readPage(operation: PageRead, input: Parameters<KnowledgeStorage[PageRead]>[0]) {
-    const { result: page, records } = await this.#send<PageResult>(operation, input);
-    if (!page || !records) return page;
-    const detail = await this.#guardedPage('getPageWithRecord', { id: page.id, read: input.read });
-    if (!detail || detail.id !== page.id || detail.version !== page.version) throw new KnowledgeConflictError(page.id);
-    return detail;
-  }
-
-  async #guardedPage(operation: string, input: unknown) {
     try {
-      const { result, records } = await this.#send<PageResult>(operation, input, decodePage);
-      if (!records) throw new KnowledgeUnsupportedCapabilityError('pageRecordsV1');
-      return result;
+      return await this.#send<PageResult>(
+        `${operation}WithRecord`,
+        operation === 'movePage' ? page : { ...page, schema, type, properties },
+        decodePage,
+      );
     } catch (error) {
       if (isUnknownOperation(error)) throw new KnowledgeUnsupportedCapabilityError('pageRecordsV1');
       throw error;
     }
+  }
+
+  async #readPage(operation: PageRead, input: Parameters<KnowledgeStorage[PageRead]>[0]) {
+    const page = await this.#send<PageResult>(operation, input);
+    if (!page) return page;
+    let detail: PageResult;
+    try {
+      detail = await this.#send<PageResult>('getPageWithRecord', { id: page.id, read: input.read }, decodePage);
+    } catch (error) {
+      // Older services can return the ordinary page but have no record detail operation.
+      if (isUnknownOperation(error)) return page;
+      throw error;
+    }
+    if (!detail || detail.id !== page.id || detail.version !== page.version) throw new KnowledgeConflictError(page.id);
+    return detail;
   }
 
   async #send<T = unknown>(operation: string, input: unknown, parse: (text: string) => { result: T } = decode) {
@@ -443,7 +445,6 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         // This client merges the instance's scope declarations (`getScopeDeclarations`) into its own, so
         // the service leaves its read views as they are rather than widening them for older clients.
         'x-mastra-knowledge-store-declarations': 'merged',
-        'x-mastra-knowledge-page-records': '1',
       },
       body: encode({ input: this.runScopes ? { scopes: this.runScopes, input } : input }),
       signal: AbortSignal.timeout(30_000),
@@ -555,8 +556,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       }
       throw Object.assign(new Error(message), { status: response.status });
     }
-    const { result } = parse(text);
-    return { result, records: response.headers.get('x-mastra-knowledge-page-records') === '1' };
+    return parse(text).result;
   }
 
   async sequenceRequest(operation: SequenceOperation, input: unknown): Promise<unknown> {
@@ -787,7 +787,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       supportsExplicitReset: false,
       // The service's stores keep a pin's kind and depth, so listing pins round-trip.
       supportsPinKinds: true,
-      // The adapter implements the guarded protocol. Each operation must prove server support itself.
+      // Typed writes use distinct operations so older services cannot silently drop properties.
       pageRecordsV1: true,
       // The service runs sequence page creation and item writes in its own transactions.
       supportsSequenceWrites: this.#writesSequences(),
