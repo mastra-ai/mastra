@@ -112,12 +112,17 @@ function arrayType(schema: JSONSchema7): string {
   return isTopLevelUnion(inner) ? `Array<${inner}>` : `${inner}[]`;
 }
 
-/** True if `ts` is a union at the top level (a ` | ` not nested in braces/brackets). */
+/** True if `ts` is a union at the top level (a ` | ` not nested in braces/brackets or inside a quoted key/literal). */
 function isTopLevelUnion(ts: string): boolean {
   let depth = 0;
   for (let i = 0; i < ts.length; i++) {
     const c = ts[i];
-    if (c === '{' || c === '[' || c === '(' || c === '<') depth++;
+    if (c === '"') {
+      // Skip the JSON-quoted string, including escaped quotes
+      for (i++; i < ts.length && ts[i] !== '"'; i++) {
+        if (ts[i] === '\\') i++;
+      }
+    } else if (c === '{' || c === '[' || c === '(' || c === '<') depth++;
     else if (c === '}' || c === ']' || c === ')' || c === '>') depth--;
     else if (c === '|' && depth === 0) return true;
   }

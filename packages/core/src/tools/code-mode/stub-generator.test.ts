@@ -24,6 +24,18 @@ describe('jsonSchemaToTsString', () => {
     expect(jsonSchemaToTsString({ type: ['array', 'null'], items: { type: 'string' } })).toBe('string[] | null');
   });
 
+  it('ignores delimiters inside quoted property names when wrapping array items', () => {
+    const items = {
+      type: ['object', 'null'],
+      properties: { 'a}|"b': { type: 'string' } },
+      required: ['a}|"b'],
+    } as const;
+    expect(jsonSchemaToTsString({ type: 'array', items })).toBe('Array<{ "a}|\\"b": string } | null>');
+    expect(jsonSchemaToTsString({ type: 'array', items: { ...items, type: 'object' } })).toBe(
+      '{ "a}|\\"b": string }[]',
+    );
+  });
+
   it('keeps primitive members of a type array next to properties or items', () => {
     expect(
       jsonSchemaToTsString({ type: ['object', 'string'], properties: { id: { type: 'string' } }, required: ['id'] }),
