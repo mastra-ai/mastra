@@ -3027,7 +3027,7 @@ ${workingMemory}`;
     // 64-bit hash: h32 is only 32 bits, so distinct contents collide after ~tens of
     // thousands of entries, which would return another message's cached embeddings.
     // Observation rows keep their original fixed-size chunks so replays overwrite the same rows.
-    const key = (await this.hasher).h64(observationChunks ? `\u0000observation:${content}` : content);
+    const key = (await this.hasher).h64(JSON.stringify([observationChunks, content]));
     const cached = this.embeddingCache.get(key);
     if (cached) {
       this.logger.debug('Embedding cache hit', { contentHash: key.toString(), chunks: cached.chunks.length });
