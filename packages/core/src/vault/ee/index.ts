@@ -2,7 +2,9 @@
  * @license Mastra Enterprise License - see ee/LICENSE
  */
 import type { VaultStorage } from '../../storage/domains/vault/base';
+import type { SecretBoxKey } from './secret-box';
 import type { CredentialSource } from './source';
+export type { SecretBoxKey } from './secret-box';
 
 /** Bindings use only their own grants. Other sessions check agent-owned, then user-owned grants. */
 /** `environment` only owns grants: every agent in that environment may use them, after its own grants. */
@@ -249,7 +251,11 @@ export type VaultAuditHandler = (record: VaultAuditRecord) => void | Promise<voi
 
 export interface VaultOptions {
   storage: VaultStorage;
-  encryptionKey?: string;
+  /**
+   * Encrypts grant secrets. Pass a key ring to rotate: the first key seals, any key opens.
+   * A bare string is the ring `[{ id: 'default', secret }]`.
+   */
+  encryptionKey?: string | readonly SecretBoxKey[];
   serverId?: string;
   toolScope?: { projectId: string; environmentId: string };
   signer?: GrantSigner;
