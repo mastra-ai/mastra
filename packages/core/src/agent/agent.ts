@@ -210,7 +210,6 @@ import type {
 import type { DelegationRefInput, DelegationRefRegistry } from './delegation-refs';
 import { createDelegationRefRegistry, resolveDelegationRefs } from './delegation-refs';
 import { releaseRemoteAbortListener } from './durable/abort-transport';
-import { admitThreadRun } from './durable/admit-thread-run';
 import {
   AgentStreamEventTypes,
   DurableStepIds,
@@ -14994,7 +14993,7 @@ export class Agent<
     return executionFence.generation === undefined ? undefined : threadAdmissionStore(this);
   }
 
-  /** Makes this execution's run the signal run of its thread through `store`; see `admitThreadRun`. */
+  /** Makes this execution's run the signal run of its thread through `store`; see the engine's `admitThreadRun`. */
   async #admitThreadRun(
     store: SignalRunAdmissionStore,
     executionFence: ExecutionFence,
@@ -15006,23 +15005,18 @@ export class Agent<
       storedInput?: StoredFollowUpInput;
     },
   ): Promise<void> {
-    const workflowsStore = await this.#mastra?.getStorage()?.getStore('workflows');
     // `threadAdmissionStore` named a store only where Mastra's workflows store claims runs with generations.
-    if (!workflowsStore || executionFence.generation === undefined) {
+    if (executionFence.generation === undefined) {
       throw new AgentThreadLeaseConflictError(executionFence.runId, 'an unknown run');
     }
-    await admitThreadRun({
+    await this.executionEngine.admitThreadRun({
       store,
-      workflowsStore,
       ...target,
       fence: {
         runId: executionFence.runId,
         generation: executionFence.generation,
         ownerId: executionFence.executionId,
       },
-      agentId: this.id,
-      committedConsumedIds: this.executionEngine.committedConsumedSignalIds,
-      strandedHolder: this.executionEngine.strandedHolderVerdict(),
       waitForHolder: holder =>
         agentThreadStreamRuntime.waitForThreadRunToEnd(
           this as unknown as Agent<any, any, any, any>,

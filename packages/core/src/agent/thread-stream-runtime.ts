@@ -9103,6 +9103,7 @@ export class AgentThreadStreamRuntime {
    * The wait `waitForCrossAgentThreadRun` makes for a run another process holds, for a run `agent`'s admission found
    * holding the thread: until that run's terminal event, or until a recheck finds it no longer holds the thread. A
    * run's settle gives the thread back before it releases its execution claim, so that release ends the wait.
+   * @internal
    */
   async waitForThreadRunToEnd(
     agent: Agent<any, any, any, any>,
