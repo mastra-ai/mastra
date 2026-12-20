@@ -15963,14 +15963,13 @@ export class Agent<
       const resumedState = (current?.context?.input as DurableAgenticWorkflowInput | undefined)?.state;
       const resumeAdmission =
         memoryInfo?.threadId && memoryInfo.resourceId && !resumedState?.memoryConfig?.readOnly
-          ? await this.#threadAdmissionStoreFor(executionFence)
+          ? await this.executionEngine.threadAdmission(
+              this.#threadAdmissionRun(executionFence, { abortSignal: options?.abortSignal }),
+              'resume',
+            )
           : undefined;
       if (resumeAdmission) {
-        await this.#admitThreadRun(resumeAdmission, executionFence, 'resume', {
-          threadId: memoryInfo!.threadId!,
-          resourceId: memoryInfo!.resourceId!,
-          abortSignal: options?.abortSignal,
-        });
+        await resumeAdmission({ threadId: memoryInfo!.threadId!, resourceId: memoryInfo!.resourceId! });
         for (const reg of new Set([entry, getRunRegistryEntry(runId, this.#mastra)])) {
           if (reg) reg.threadAdmitted = true;
         }
