@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { KnowledgeUnsupportedCapabilityError } from '@mastra/core/storage';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { PlatformKnowledge } from './index';
 
 const input = { query: 'refunds', read: 'all' as const, scopeIds: ['visible'], limit: 4 };
@@ -55,6 +55,37 @@ it('remembers an unknown operation only on the calling client and retains scope 
     { path, body },
     { path, body: { input: { scopes: app.scopes, input: later } } },
     { path: `${path}Hybrid`, body },
+  ]);
+});
+
+it('tries hosted search again after five minutes so existing clients pick up upgraded services', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  onTestFinished(() => vi.useRealTimers());
+  const unknown = { status: 404, body: JSON.stringify({ detail: 'Knowledge operation not found' }) };
+  const legacy = { status: 200, body: JSON.stringify({ result: hits }) };
+  const hybrid = { status: 200, body: JSON.stringify({ result: { mode: 'hybrid', hits } }) };
+  const { calls, options } = await serve(unknown, legacy, legacy, unknown, legacy, legacy, hybrid, hybrid);
+  const client = new PlatformKnowledge({ ...options, accessToken: 'host' });
+  await expect(client.searchPages(input)).resolves.toEqual(hits);
+  vi.advanceTimersByTime(299_000);
+  await expect(client.searchPages(input)).resolves.toEqual(hits);
+  vi.advanceTimersByTime(2_000);
+  await expect(client.searchPages(input)).resolves.toEqual(hits);
+  await expect(client.searchPages(input)).resolves.toEqual(hits);
+  vi.advanceTimersByTime(301_000);
+  await expect(client.searchPages(input)).resolves.toEqual(hits);
+  vi.advanceTimersByTime(600_000);
+  await expect(client.searchPages(input)).resolves.toEqual(hits);
+  const path = '/v1/knowledge/search/operations/searchPages';
+  expect(calls.map(call => call.path)).toEqual([
+    `${path}Hybrid`,
+    path,
+    path,
+    `${path}Hybrid`,
+    path,
+    path,
+    `${path}Hybrid`,
+    `${path}Hybrid`,
   ]);
 });
 
