@@ -82,14 +82,18 @@ describe('maskStreamTags', () => {
     [['a </secret> <secret>hidden</secret> b']],
     [['a </secret> <sec', 'ret>hid', 'den</secret> b']],
     [['a </sec', 'ret> <secret>hid', 'den', '</secret> b']],
-  ])('keeps a literal close before the opener and masks until the paired close: %j', async input => {
-    const onStart = vi.fn();
-    const onEnd = vi.fn();
-    const yielded = await collectStream(maskStreamTags(makeStream(input), 'secret', { onStart, onEnd }));
-    expect(yielded).toBe('a </secret>  b');
-    expect(onStart).toHaveBeenCalledTimes(1);
-    expect(onEnd).toHaveBeenCalledTimes(1);
-  });
+    [['<s', 'e', 'x>public</secret>', ' <secret>hidden</secret> b'], '<sex>public</secret> b'],
+  ])(
+    'keeps a literal close before the opener and masks until the paired close: %j',
+    async (input, expected = 'a </secret>  b') => {
+      const onStart = vi.fn();
+      const onEnd = vi.fn();
+      const yielded = await collectStream(maskStreamTags(makeStream(input), 'secret', { onStart, onEnd }));
+      expect(yielded).toBe(expected);
+      expect(onStart).toHaveBeenCalledTimes(1);
+      expect(onEnd).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('keeps a partial opening tag that ends the stream', async () => {
     const masked = maskStreamTags(makeStream(['Hello <s', 'ec']), 'secret');
