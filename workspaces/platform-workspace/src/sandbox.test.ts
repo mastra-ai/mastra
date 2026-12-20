@@ -693,6 +693,48 @@ describe('PlatformSandbox', () => {
     }
   });
 
+  it('honours a custom templateBuildTimeoutMs', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi.fn().mockImplementation(async () => building());
+      const sandbox = new PlatformSandbox({
+        accessToken: 'sk_test',
+        projectId: 'proj_123',
+        environmentId: 'env_123',
+        fetch: fetchMock,
+        templateBuildTimeoutMs: 30_000,
+      });
+      const assertion = expect(sandbox._start()).rejects.toThrow('sandbox_template_building');
+      await vi.advanceTimersByTimeAsync(31_000);
+      await assertion;
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails immediately on a building template when templateBuildTimeoutMs is 0', async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const fetchMock = vi.fn().mockImplementation(async () => building());
+    const sandbox = new PlatformSandbox({
+      accessToken: 'sk_test',
+      projectId: 'proj_123',
+      environmentId: 'env_123',
+      fetch: fetchMock,
+      templateBuildTimeoutMs: 0,
+    });
+    await expect(sandbox._start()).rejects.toThrow('sandbox_template_building');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a negative templateBuildTimeoutMs', () => {
+    expect(
+      () =>
+        new PlatformSandbox({ accessToken: 'sk_test', projectId: 'p', environmentId: 'e', templateBuildTimeoutMs: -1 }),
+    ).toThrow('templateBuildTimeoutMs');
+  });
+
   it('does not retry when the required template build failed', async () => {
     vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
     const fetchMock = vi

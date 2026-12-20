@@ -78,6 +78,12 @@ export interface PlatformSandboxOptions extends Omit<MastraSandboxOptions, 'proc
    * to the provider default and are retried on the next fresh provision.
    */
   template?: PlatformSandboxTemplate;
+  /**
+   * How long `start()` waits for a template that must finish building before
+   * the sandbox can boot (proxy 503 `sandbox_template_building`), in
+   * milliseconds. Set `0` to fail immediately. Defaults to 15 minutes.
+   */
+  templateBuildTimeoutMs?: number;
   idleTimeoutMinutes?: number;
   networkIsolation?: PlatformSandboxNetworkIsolation;
   /**
@@ -162,7 +168,7 @@ const CREATE_MAX_ATTEMPTS = 3;
 /** Base delay between create retries; multiplied by the attempt number. */
 const CREATE_RETRY_BASE_DELAY_MS = 2_000;
 /** How long `start()` waits for a required template build (proxy 503 `sandbox_template_building`). */
-const TEMPLATE_BUILD_WAIT_MS = 15 * 60_000;
+const DEFAULT_TEMPLATE_BUILD_TIMEOUT_MS = 15 * 60_000;
 /** Poll interval when the proxy omits `Retry-After`; also the floor/ceiling clamp below. */
 const TEMPLATE_BUILD_POLL_MS = 5_000;
 const TEMPLATE_BUILD_MAX_POLL_MS = 30_000;
@@ -622,6 +628,7 @@ export class PlatformSandbox extends MastraSandbox {
   private readonly _template?: PlatformSandboxTemplate;
   private _templateResolutionInFlight?: Promise<void>;
   private readonly _idleTimeoutMinutes?: number;
+  private readonly _templateBuildTimeoutMs: number;
   private readonly _networkIsolation?: PlatformSandboxNetworkIsolation;
   private readonly _publicPorts?: boolean;
   private readonly _env: Record<string, string>;
@@ -710,6 +717,11 @@ export class PlatformSandbox extends MastraSandbox {
     this._seedCheckpointName = options.seedCheckpointName;
     this._template = options.template;
     this._idleTimeoutMinutes = options.idleTimeoutMinutes;
+    const buildTimeout = options.templateBuildTimeoutMs ?? DEFAULT_TEMPLATE_BUILD_TIMEOUT_MS;
+    if (!Number.isFinite(buildTimeout) || buildTimeout < 0) {
+      throw new Error('templateBuildTimeoutMs must be a non-negative finite number');
+    }
+    this._templateBuildTimeoutMs = buildTimeout;
     this._networkIsolation = options.networkIsolation;
     this._publicPorts = options.publicPorts;
     this._env = options.env ?? {};
@@ -840,6 +852,7 @@ export class PlatformSandbox extends MastraSandbox {
       ...(seedCheckpointName !== undefined && { seedCheckpointName }),
       ...(this._template !== undefined && { template: this._template }),
       idleTimeoutMinutes: options.idleTimeoutMinutes ?? this._idleTimeoutMinutes,
+      templateBuildTimeoutMs: options.templateBuildTimeoutMs ?? this._templateBuildTimeoutMs,
       ...(this._networkIsolation !== undefined && { networkIsolation: this._networkIsolation }),
       ...(this._publicPorts !== undefined && { publicPorts: this._publicPorts }),
       env: options.env ?? this._env,
@@ -936,7 +949,7 @@ export class PlatformSandbox extends MastraSandbox {
     // whose credential source setup must run before boot: the proxy answers
     // 503 `sandbox_template_building` with `Retry-After` until it is ready,
     // and we poll for that (without spending transient attempts) up to
-    // TEMPLATE_BUILD_WAIT_MS. `sandbox_template_failed` is final.
+    // `templateBuildTimeoutMs`. `sandbox_template_failed` is final.
     let response: Response | undefined;
     const requestStartedAt = Date.now();
     for (let attempt = 1; ;) {
@@ -950,7 +963,7 @@ export class PlatformSandbox extends MastraSandbox {
       } catch (error) {
         if (!(error instanceof PlatformApiError)) throw error;
         if (error.code === 'sandbox_template_building') {
-          const remaining = requestStartedAt + TEMPLATE_BUILD_WAIT_MS - Date.now();
+          const remaining = requestStartedAt + this._templateBuildTimeoutMs - Date.now();
           if (remaining <= 0) throw error;
           const delay = Math.min(
             Math.max(error.retryAfterMs ?? TEMPLATE_BUILD_POLL_MS, 1_000),
