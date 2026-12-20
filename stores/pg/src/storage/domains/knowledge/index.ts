@@ -357,7 +357,9 @@ export class KnowledgePG extends KnowledgeStorage {
     }
   }
   async init(): Promise<void> {
-    await checkLegacyLayout(this.#raw, this.#schemaName);
+    // Older Core checks the layout first. Bound its catalog reads like setup DDL.
+    if (!coreFeatures.has('knowledge-page-limits'))
+      await runKnowledgeSetup(this.#raw, this.#setupLockTimeoutMs, tx => checkLegacyLayout(tx, this.#schemaName));
     if (this.#sequences && this.#raw !== this.#client) {
       // Legacy admission requires both layouts. Never commit page tables alone on a failed first attempt.
       const sequences = await runKnowledgeSetup(this.#raw, this.#setupLockTimeoutMs, async tx => {

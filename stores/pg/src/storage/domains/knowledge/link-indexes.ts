@@ -266,6 +266,9 @@ export async function checkLegacyLayout(db: Queryable, schema?: string, inspectO
       throw new KnowledgeCompatibilityError();
   } catch (error) {
     if (error instanceof KnowledgeCompatibilityError) throw error;
+    // Setup retries lock timeouts and deadlocks; they say nothing about the layout.
+    if (error && typeof error === 'object' && 'code' in error && (error.code === '55P03' || error.code === '40P01'))
+      throw error;
     throw new KnowledgeCompatibilityError('KNOWLEDGE_COMPATIBILITY_UNAVAILABLE');
   }
 }
