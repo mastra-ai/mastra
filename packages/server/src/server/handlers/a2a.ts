@@ -2714,6 +2714,10 @@ export const AGENT_EXECUTION_ROUTE = createRoute({
   pathParamSchema: a2aAgentIdPathParams,
   bodySchema: agentExecutionBodySchema,
   responseSchema: agentExecutionResponseSchema,
+  onBodyParseError: error => ({
+    status: 200,
+    body: { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error', data: error.message } },
+  }),
   summary: 'Execute agent',
   description: 'Executes an agent action via JSON-RPC 2.0 over A2A protocol',
   tags: ['Agent-to-Agent'],
