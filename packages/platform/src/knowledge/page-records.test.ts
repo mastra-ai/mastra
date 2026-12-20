@@ -21,7 +21,7 @@ const update = { id: 'p', expectedVersion: 3, body: 'Hi', provenance };
 const move = { id: 'p', expectedVersion: 3, parentId: 'dest', provenance };
 const summary = { id: 'p', version: 3 };
 const header = 'x-mastra-knowledge-page-records';
-async function service(...responses: { status?: number; echo?: boolean; body?: unknown }[]) {
+async function service(...responses: { status?: number; body?: unknown }[]) {
   const calls: { operation: string; input: unknown; protocol: unknown }[] = [];
   const server = createServer(async (req, res) => {
     let data = '';
@@ -31,8 +31,7 @@ async function service(...responses: { status?: number; echo?: boolean; body?: u
       input: JSON.parse(data).input,
       protocol: req.headers[header],
     });
-    const { status = 200, echo = true, body = { result: summary } } = responses.shift() ?? {};
-    if (echo) res.setHeader(header, '1');
+    const { status = 200, body = { result: summary } } = responses.shift() ?? {};
     res.writeHead(status, { 'content-type': 'application/json' });
     res.end(JSON.stringify(body));
   });
@@ -50,23 +49,22 @@ async function service(...responses: { status?: number; echo?: boolean; body?: u
 
 it('sends only public page facts to guarded writes and leaves facts unchanged on move', async () => {
   const { store, calls } = await service();
-  await store.createPage({ ...create, record });
+  expect(await store.createPage({ ...create, record })).toEqual(summary);
   await store.updatePage({ ...update, record });
   await store.movePage({ ...move, record });
   await store.createPage(create);
   await store.updatePage(update);
   await store.movePage(move);
   expect(calls).toEqual([
-    { operation: 'createPageWithRecord', input: { ...create, ...facts }, protocol: '1' },
-    { operation: 'updatePageWithRecord', input: { ...update, ...facts }, protocol: '1' },
-    { operation: 'movePageWithRecord', input: move, protocol: '1' },
-    { operation: 'createPage', input: create, protocol: '1' },
-    { operation: 'updatePage', input: update, protocol: '1' },
-    { operation: 'movePage', input: move, protocol: '1' },
+    { operation: 'createPageWithRecord', input: { ...create, ...facts }, protocol: undefined },
+    { operation: 'updatePageWithRecord', input: { ...update, ...facts }, protocol: undefined },
+    { operation: 'movePageWithRecord', input: move, protocol: undefined },
+    { operation: 'createPage', input: create, protocol: undefined },
+    { operation: 'updatePage', input: update, protocol: undefined },
+    { operation: 'movePage', input: move, protocol: undefined },
   ]);
 });
 it.each([
-  { echo: false },
   { status: 403, body: { name: 'KnowledgeUnsupportedCapabilityError', detail: 'Unavailable' } },
   { status: 404, body: { detail: 'Knowledge operation not found' } },
 ])('requires support on the write itself without falling back: %j', async failure => {
@@ -89,16 +87,15 @@ it.each([record, { requireStrictPages: true }])('refuses sequence pages with rec
   ).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
   expect(calls).toEqual([]);
 });
-it('hydrates echoed path and id hits with the server pin under the same read scope', async () => {
+it('hydrates path and id hits with the server pin under the same read scope', async () => {
   const detail = { body: { result: { ...summary, ...record } } };
-  const { store, calls } = await service({}, detail, {}, detail, { echo: false });
+  const { store, calls } = await service({}, detail, {}, detail);
   const read = { addresses: ['org:acme'], prefixes: [], children: [] };
   const input = { id: 'p', read };
   expect(await store.getPageByPath({ scopeId: 'org', path: ['ticket'], read })).toEqual(detail.body.result);
   expect(await store.getPage(input)).toEqual(detail.body.result);
-  expect(await store.getPage(input)).toEqual(summary);
   expect(calls.filter(c => c.operation === 'getPageWithRecord')).toEqual(
-    Array(2).fill({ operation: 'getPageWithRecord', input, protocol: '1' }),
+    Array(2).fill({ operation: 'getPageWithRecord', input, protocol: undefined }),
   );
 });
 it.each([{ id: 'other', version: 3 }, { id: 'p', version: 4 }, null])(
@@ -108,9 +105,31 @@ it.each([{ id: 'other', version: 3 }, { id: 'p', version: 4 }, null])(
     await expect(store.getPage({ id: 'p', read: 'all' })).rejects.toBeInstanceOf(KnowledgeConflictError);
   },
 );
-it('does not treat a detail response without an echo as a plain page', async () => {
-  const { store } = await service({}, { echo: false });
-  await expect(store.getPage({ id: 'p', read: 'all' })).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
+const unknownOperation = { status: 404, body: { detail: 'Knowledge operation not found' } };
+it('never retries a missing typed operation as an ordinary write', async () => {
+  const { store, calls } = await service(unknownOperation, unknownOperation, unknownOperation);
+  for (const write of [
+    () => store.createPage({ ...create, record }),
+    () => store.updatePage({ ...update, record }),
+    () => store.movePage({ ...move, record }),
+  ]) {
+    await expect(write()).rejects.toThrow(new KnowledgeUnsupportedCapabilityError('pageRecordsV1'));
+  }
+  expect(calls.map(c => c.operation)).toEqual(['createPageWithRecord', 'updatePageWithRecord', 'movePageWithRecord']);
+});
+it('keeps ordinary id and path summaries only when the detail operation is unknown', async () => {
+  const { store, calls } = await service({}, unknownOperation, {}, unknownOperation);
+  expect(await store.getPage({ id: 'p', read: 'all' })).toEqual(summary);
+  expect(await store.getPageByPath({ scopeId: 'org', path: ['ticket'], read: 'all' })).toEqual(summary);
+  expect(calls.map(c => c.operation)).toEqual(['getPage', 'getPageWithRecord', 'getPageByPath', 'getPageWithRecord']);
+});
+it.each([
+  [404, 'Page not found'],
+  [403, 'Unavailable'],
+  [500, 'Knowledge operation not found'],
+] as const)('propagates detail failure %i: %s', async (status, detail) => {
+  const { store } = await service({}, { status, body: { detail } });
+  await expect(store.getPage({ id: 'p', read: 'all' })).rejects.toMatchObject({ status, message: detail });
 });
 it('preserves the invalid field and version conflict from guarded writes', async () => {
   const { store } = await service(
