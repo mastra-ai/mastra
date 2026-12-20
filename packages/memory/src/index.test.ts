@@ -2660,6 +2660,59 @@ describe('Memory', () => {
     });
   });
 
+  describe('semantic recall topK counts distinct messages (#33621)', () => {
+    it('returns topK distinct messages when several chunks of one message rank first', async () => {
+      const resourceId = 'distinct-topk-resource';
+      const threadId = 'distinct-topk-thread';
+      const messages: MastraDBMessage[] = ['a', 'b', 'c'].map((name, i) => ({
+        id: `distinct-${name}`,
+        role: 'user',
+        createdAt: new Date(`2024-01-01T00:0${i}:00Z`),
+        threadId,
+        resourceId,
+        content: { format: 2, parts: [{ type: 'text', text: `message ${name}` }] },
+      }));
+      // Chunk ranking: two chunks of A, then B, then C.
+      const ranked = [
+        { id: 'a-0', score: 0.95, metadata: { message_id: 'distinct-a', thread_id: threadId } },
+        { id: 'a-1', score: 0.9, metadata: { message_id: 'distinct-a', thread_id: threadId } },
+        { id: 'b-0', score: 0.8, metadata: { message_id: 'distinct-b', thread_id: threadId } },
+        { id: 'c-0', score: 0.7, metadata: { message_id: 'distinct-c', thread_id: threadId } },
+      ];
+      const query = vi.fn(async ({ topK }: { topK: number }) => ranked.slice(0, topK));
+
+      const memory = new Memory({
+        storage: new InMemoryStore(),
+        vector: {
+          createIndex: vi.fn().mockResolvedValue(undefined),
+          upsert: vi.fn().mockResolvedValue(undefined),
+          query,
+          listIndexes: vi.fn().mockResolvedValue([]),
+          deleteVectors: vi.fn().mockResolvedValue(undefined),
+          describeIndex: vi.fn().mockResolvedValue({ dimension: 3 }),
+          id: 'distinct-topk-vector',
+        } as any,
+        embedder: {
+          doEmbed: vi.fn().mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]], usage: { tokens: 3 } }),
+          modelId: 'distinct-topk-embedder',
+          specificationVersion: 'v1',
+          provider: 'mock',
+        } as any,
+        options: {
+          lastMessages: false,
+          semanticRecall: { scope: 'thread', topK: 2, messageRange: 0 },
+          generateTitle: false,
+        },
+      });
+      await memory.createThread({ threadId, resourceId });
+      await memory.saveMessages({ messages });
+
+      const result = await memory.recall({ threadId, resourceId, vectorSearchString: 'find it' });
+
+      expect(result.messages.map(m => m.id)).toEqual(['distinct-a', 'distinct-b']);
+    });
+  });
+
   describe('toModelOutput persistence', () => {
     it('should preserve raw tool result and stored modelOutput through save/load cycle', async () => {
       const memory = new Memory({

@@ -107,7 +107,7 @@ import {
   resolveThreadBranchSegments,
 } from './branching/query';
 import type { ThreadBranchSegment } from './branching/query';
-import { queryReachableVectorResults } from './branching/semantic-recall';
+import { queryDistinctMessages, queryReachableVectorResults } from './branching/semantic-recall';
 import type { ObservationalMemory, ObservationalMemoryConfig } from './processors/observational-memory';
 import { withDurableObservationCursor } from './processors/observational-memory/message-utils';
 import { remapObservationalMemoryRecord } from './processors/observational-memory/remap-record';
@@ -1058,12 +1058,9 @@ export class Memory extends MastraMemory {
           // `queryText` is accepted only by self-embedding stores, which is the only kind
           // reached here, so it is not on the shared QueryVectorParams.
           vectorResults.push(
-            ...(await this.vector.query({
-              indexName,
-              queryText: vectorSearchString,
-              topK: vectorConfig.topK,
-              filter: combinedFilter,
-            } as never)),
+            ...(await queryDistinctMessages(vectorConfig.topK, topK =>
+              this.vector!.query({ indexName, queryText: vectorSearchString, topK, filter: combinedFilter } as never),
+            )),
           );
         } else {
           const result = await this.embedMessageContent(vectorSearchString!);
@@ -1101,12 +1098,9 @@ export class Memory extends MastraMemory {
                 );
               } else {
                 vectorResults.push(
-                  ...(await this.vector.query({
-                    indexName,
-                    queryVector: embedding,
-                    topK: vectorConfig.topK,
-                    filter: combinedFilter,
-                  })),
+                  ...(await queryDistinctMessages(vectorConfig.topK, topK =>
+                    this.vector!.query({ indexName, queryVector: embedding, topK, filter: combinedFilter }),
+                  )),
                 );
               }
             }),
