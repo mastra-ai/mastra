@@ -1,4 +1,4 @@
-import { Readable, Writable } from 'node:stream';
+import { Readable } from 'node:stream';
 import { AgentSideConnection, ndJsonStream } from '@agentclientprotocol/sdk';
 import { MastraCodeAcpAgent } from './agent.js';
 import type { AcpSessionFactory } from './agent.js';
@@ -6,7 +6,21 @@ import type { AcpSessionFactory } from './agent.js';
 /** Run the ACP server over stdio and release its sessions on disconnect. */
 export async function runAcpServer(createSession: AcpSessionFactory): Promise<void> {
   const input = Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>;
-  const output = Writable.toWeb(process.stdout) as WritableStream<Uint8Array>;
+  // stdout carries only JSON-RPC frames: the transport keeps the real write, and
+  // everything else written to stdout (console.log/info, raw writes) goes to stderr.
+  const originalStdoutWrite = process.stdout.write;
+  const writeFrame = originalStdoutWrite.bind(process.stdout);
+  const output = new WritableStream<Uint8Array>({
+    write: chunk =>
+      new Promise<void>((resolve, reject) => writeFrame(chunk, error => (error ? reject(error) : resolve()))),
+  });
+  process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
+  /* eslint-disable no-console */
+  const { log: originalLog, info: originalInfo } = console;
+  console.log = console.info = (...args: unknown[]) => {
+    process.stderr.write(args.map(String).join(' ') + '\n');
+  };
+  /* eslint-enable no-console */
   let agent: MastraCodeAcpAgent | undefined;
   let cleanupPromise: Promise<void> | undefined;
   let shutdownPromise: Promise<void> | undefined;
@@ -40,6 +54,11 @@ export async function runAcpServer(createSession: AcpSessionFactory): Promise<vo
       process.off('SIGINT', handleSignal);
       process.off('SIGTERM', handleSignal);
       process.off('SIGHUP', handleSignal);
+      process.stdout.write = originalStdoutWrite;
+      /* eslint-disable no-console */
+      console.log = originalLog;
+      console.info = originalInfo;
+      /* eslint-enable no-console */
     }
   }
 }
