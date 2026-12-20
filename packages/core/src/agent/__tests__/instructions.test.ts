@@ -451,6 +451,49 @@ function instructionTests(version: 'v1' | 'v2') {
         await agent.generate('Hello');
         expect(sentDefault()).toBe(true);
       });
+
+      it('should let an empty instructions override replace the default on the legacy methods (#33681)', async () => {
+        const prompts: unknown[] = [];
+        const model = new MockLanguageModelV1({
+          doGenerate: async ({ prompt }) => {
+            prompts.push(prompt);
+            return {
+              rawCall: { rawPrompt: null, rawSettings: {} },
+              finishReason: 'stop',
+              usage: { promptTokens: 1, completionTokens: 1 },
+              text: 'ok',
+            };
+          },
+          doStream: async ({ prompt }) => {
+            prompts.push(prompt);
+            return {
+              rawCall: { rawPrompt: null, rawSettings: {} },
+              stream: simulateReadableStream({
+                chunks: [
+                  { type: 'text-delta', textDelta: 'ok' },
+                  { type: 'finish', finishReason: 'stop', usage: { promptTokens: 1, completionTokens: 1 } },
+                ],
+              }),
+            };
+          },
+        });
+        const agent = new Agent({
+          id: 'empty-override-legacy',
+          name: 'Empty Override Legacy',
+          instructions: 'DEFAULT INSTRUCTIONS',
+          model,
+        });
+        const sentDefault = () => JSON.stringify(prompts.at(-1)).includes('DEFAULT INSTRUCTIONS');
+
+        await agent.generateLegacy('Hello', { instructions: '' });
+        expect(sentDefault()).toBe(false);
+
+        await (await agent.streamLegacy('Hello', { instructions: '' })).consumeStream();
+        expect(sentDefault()).toBe(false);
+
+        await agent.generateLegacy('Hello');
+        expect(sentDefault()).toBe(true);
+      });
     }
 
     it('should combine instructions with system option in generate', async () => {
