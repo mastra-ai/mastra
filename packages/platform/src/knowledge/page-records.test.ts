@@ -46,6 +46,7 @@ async function service(...responses: { status?: number; body?: unknown }[]) {
   }).getStorage();
   return { store, calls };
 }
+type Store = Awaited<ReturnType<typeof service>>['store'];
 
 it('sends public facts in record on ordinary page operations', async () => {
   const { store, calls } = await service();
@@ -140,6 +141,61 @@ it('keeps properties literal across bulk page lookups and paginated lists', asyn
   const result = { pages: expected, nextCursor: 'next' };
   expect(await store.listPages({ read: 'all' })).toEqual(result);
   expect(await store.listChildPages({ parentId: 'root', read: 'all' })).toEqual(result);
+});
+
+const literal = {
+  id: 'p',
+  properties: { nested: [{ __knowledgeDate: '2025-01-01' }] },
+  updatedAt: { __knowledgeDate: '2025-01-01' },
+};
+const revived = { ...literal, updatedAt: new Date('2025-01-01') };
+const note = { id: 'n', pageId: 'p', createdAt: { __knowledgeDate: '2025-01-01' } };
+it.each([
+  {
+    name: 'searchPages',
+    result: [
+      { type: 'page', page: literal },
+      { type: 'note', note, page: literal },
+    ],
+    call: (store: Store) => store.searchPages({ query: 'ticket', read: 'all' }),
+    expected: [
+      { type: 'page', page: revived },
+      { type: 'note', note: { ...note, createdAt: new Date('2025-01-01') }, page: revived },
+    ],
+  },
+  {
+    name: 'getScopesByAddress',
+    result: [literal],
+    call: (store: Store) => store.getScopesByAddress(['docs:a']),
+    expected: [revived],
+  },
+  {
+    name: 'listChildScopes',
+    result: { pages: [literal], nextCursor: 'next' },
+    call: (store: Store) => store.listChildScopes({ parentId: null }),
+    expected: { pages: [revived], nextCursor: 'next' },
+  },
+  {
+    name: 'mergePages',
+    result: literal,
+    call: (store: Store) => store.mergePages({ sourceId: 'q', sourceVersion: 1, targetId: 'p', provenance }),
+    expected: revived,
+  },
+  {
+    name: 'deletePage',
+    result: literal,
+    call: (store: Store) => store.deletePage({ id: 'p', expectedVersion: 3, deletedBy: 'host' }),
+    expected: revived,
+  },
+  {
+    name: 'materializeScope',
+    result: { scope: literal, created: false },
+    call: (store: Store) => store.materializeScope({ address: 'docs:a', declaration: 'docs', name: 'A', provenance }),
+    expected: { scope: revived, created: false },
+  },
+])('keeps properties literal in $name results', async ({ result, call, expected }) => {
+  const { store } = await service({ body: { result } });
+  expect(await call(store)).toEqual(expected);
 });
 
 it('preserves nulls and literal properties in path batches', async () => {
