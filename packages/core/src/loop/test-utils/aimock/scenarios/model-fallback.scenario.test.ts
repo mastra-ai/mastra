@@ -1,10 +1,10 @@
 import { createOpenAI } from '@ai-sdk/openai-v5';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible-v5';
-import { it, expect, onTestFinished, vi } from 'vitest';
+import { describe, it, expect, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/v4';
 import type { LLMock } from '@copilotkit/aimock';
 import { MockMemory } from '../../../../memory/mock';
-import { runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '../aimock-scenario';
+import { createSharedAgent, runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '../aimock-scenario';
 
 /**
  * Model-list fallback across engines (moved from durable-agent-model-fallback,
@@ -25,6 +25,11 @@ const FAILED = {
 const RATE_LIMITED = {
   error: { message: 'rate limited', type: 'rate_limit_error', code: 'rate_limit_exceeded' },
   status: 429,
+} as const;
+
+const UNAUTHORIZED = {
+  error: { message: 'bad key', type: 'invalid_request_error', code: 'invalid_api_key' },
+  status: 401,
 } as const;
 
 const SHORT_TIMEOUT_MS = 200;
@@ -118,6 +123,53 @@ describeForAllEngines('AIMock loop scenario: model fallback list', engine => {
 
     expect(await output.text).toBe('Fallback used');
     expect(calledModels(requests)).toEqual(['primary-model', 'primary-model', 'fallback-model']);
+  });
+
+  // #33459: a non-retryable error skips the entry's retries; a retryable one uses them.
+  describe.each(['stream', 'generate'] as const)('through %s', method => {
+    async function callAgent(fixtures: (llm: LLMock) => void) {
+      const llm = getMock();
+      const model = modelList(llm, [
+        { id: 'primary-model', maxRetries: 1 },
+        { id: 'fallback-model', maxRetries: 1 },
+      ]);
+      if (method === 'stream') {
+        const { requests } = await runLoopScenario({
+          engine,
+          errorProcessors: [],
+          llm,
+          prompt: 'hi',
+          model,
+          fixtures,
+          expectStreamError: true,
+        }).catch(() => ({ requests: llm.getRequests() }));
+        return calledModels(requests);
+      }
+      fixtures(llm);
+      const shared = await createSharedAgent(llm, { engine, errorProcessors: [], model });
+      try {
+        await shared.agent.generate('hi', { errorProcessors: [] }).catch(() => undefined);
+      } finally {
+        if (engine !== 'inngest') await shared.mastra.shutdown({ drainTimeout: 1000 });
+      }
+      return calledModels(llm.getRequests());
+    }
+
+    it('moves straight to the next model on a non-retryable error', async () => {
+      const called = await callAgent(llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, UNAUTHORIZED);
+        llm.on({ endpoint: 'chat', model: 'fallback-model' }, UNAUTHORIZED);
+      });
+      expect(called).toEqual(['primary-model', 'fallback-model']);
+    });
+
+    it('uses the entry retries on a retryable error before falling back', async () => {
+      const called = await callAgent(llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, RATE_LIMITED);
+        llm.on({ endpoint: 'chat', model: 'fallback-model' }, { content: 'Fallback used' });
+      });
+      expect(called).toEqual(['primary-model', 'primary-model', 'fallback-model']);
+    });
   });
 
   it('never calls a disabled entry', async () => {
