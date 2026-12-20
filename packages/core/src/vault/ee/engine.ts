@@ -16,6 +16,7 @@ import type {
   VaultSubject,
   VaultDecision,
   VaultGrant,
+  VaultGrantLink,
   VaultPrincipal,
   VaultScope,
   GrantSigner,
@@ -462,6 +463,25 @@ export class Vault implements VaultBroker {
           expectedMac: row.mac,
           ...(await this.#sign('grant', { ...row, revokedAt })),
         });
+      },
+      links: async ({ orgId, grantId }) => {
+        requireLicense();
+        if (!orgId || !grantId) throw new TypeError('Vault grant links need an orgId and grantId');
+        const links: VaultGrantLink[] = [];
+        for (const row of await this.#opts.storage.listActiveLinkedGrants({ orgId, parentGrantId: grantId })) {
+          // Only bindings borrow parents; skip anything else and any row the broker did not sign.
+          if ((row.ownerKind !== 'server' && row.ownerKind !== 'sandbox') || !(await this.#valid('grant', row)))
+            continue;
+          links.push({
+            grantId: row.id,
+            target: row.ownerKind,
+            bindingId: row.ownerId,
+            orgId: row.orgId,
+            ...(row.projectId !== undefined && { projectId: row.projectId }),
+            ...(row.environmentId !== undefined && { environmentId: row.environmentId }),
+          });
+        }
+        return links;
       },
     };
   }
