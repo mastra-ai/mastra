@@ -209,19 +209,56 @@ function decode<T>(text: string): T {
   return JSON.parse(text, (_key, value: unknown) => (dateTag(value) ? new Date(value.__knowledgeDate) : value)) as T;
 }
 
-// Revive only page dates. Properties can contain literal objects that look like date tags.
-function decodePages(text: string) {
-  const { result } = JSON.parse(text) as { result: PageResult | PageResult[] | { pages: PageResult[] } };
-  const pages = Array.isArray(result) ? result : result && 'pages' in result ? result.pages : [result];
-  for (const page of pages) {
-    if (!page) continue;
-    for (const key of ['createdAt', 'updatedAt', 'occurredAt', 'deletedAt'] as const) {
-      const value: unknown = page[key];
-      if (dateTag(value)) page[key] = new Date(value.__knowledgeDate);
-    }
-  }
-  return result;
+// Revive only page dates in the pages a result carries. Properties can contain literal objects that
+// look like date tags; the rest of the result revives as usual.
+function decodePages(text: string): unknown {
+  const { result } = JSON.parse(text) as { result: unknown };
+  const pages = new Set(pagesIn(result));
+  const revive = (value: unknown): unknown => {
+    if (dateTag(value)) return new Date(value.__knowledgeDate);
+    if (!value || typeof value !== 'object') return value;
+    const record = value as Record<string, unknown>;
+    const keys = pages.has(value) ? pageDates.filter(key => key in record) : Object.keys(record);
+    for (const key of keys) record[key] = revive(record[key]);
+    return value;
+  };
+  return revive(result);
 }
+
+const pageDates = ['createdAt', 'updatedAt', 'occurredAt', 'deletedAt'];
+
+// Where the pages are in a page-returning result: the result itself, a list, `{ pages }`,
+// `{ scope }`, or search hits that carry `page`.
+function pagesIn(result: unknown): unknown[] {
+  if (Array.isArray(result))
+    return result.map(entry => (entry && typeof entry === 'object' && 'page' in entry ? entry.page : entry));
+  if (result && typeof result === 'object') {
+    if ('pages' in result && Array.isArray(result.pages)) return result.pages;
+    if ('scope' in result) return [result.scope];
+  }
+  return [result];
+}
+
+// Operations whose results are or carry pages.
+const pageResults = new Set<string>([
+  'getPage',
+  'getPageByPath',
+  'getPages',
+  'getPagesAtPaths',
+  'findPagesByName',
+  'listPages',
+  'listChildPages',
+  'createPage',
+  'updatePage',
+  'movePage',
+  'mergePages',
+  'deletePage',
+  'searchPages',
+  'getScopesByAddress',
+  'listChildScopes',
+  'materializeScope',
+  'materializeScopeWithExpectedParent',
+]);
 
 // Sequence reads whose whole result is a Map.
 const mapResults = new Set<string>(['getItemsByExternalId', 'getItemLinkRevisions']);
@@ -328,7 +365,6 @@ class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
 }
 
 type PageWrite = 'createPage' | 'updatePage' | 'movePage';
-type PageResult = Awaited<ReturnType<KnowledgeStorage['getPage']>>;
 
 class RemoteKnowledgeStorage extends KnowledgeStorage {
   readonly #unsupported = new Set<BatchOperation | ItemLinkOperation | 'getSchemas'>();
@@ -522,19 +558,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       }
       throw Object.assign(new Error(message), { status: response.status });
     }
-    if (
-      operation === 'getPage' ||
-      operation === 'getPageByPath' ||
-      operation === 'getPages' ||
-      operation === 'getPagesAtPaths' ||
-      operation === 'findPagesByName' ||
-      operation === 'listPages' ||
-      operation === 'listChildPages' ||
-      operation === 'createPage' ||
-      operation === 'updatePage' ||
-      operation === 'movePage'
-    )
-      return decodePages(text);
+    if (pageResults.has(operation)) return decodePages(text);
     return decode<{ result?: unknown }>(text).result;
   }
 
