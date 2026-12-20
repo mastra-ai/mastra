@@ -2871,7 +2871,6 @@ export class AgentThreadStreamRuntime {
           // handleEvent: their registration may still be queued behind `tail`.
           (awaitingForwards ||
             subscription.successorRunIds.has((event.data as { runId: string }).runId) ||
-            subscription.supersedingRunIds.has((event.data as { runId: string }).runId) ||
             this.#localActiveRunId(state, key) !== undefined)
         ) &&
         !((type === 'run-aborted' || type === 'run-discarded') && this.#localActiveRunId(state, key) !== undefined) &&
