@@ -1320,8 +1320,9 @@ describe('PgVector', () => {
           let releaseWarmup!: () => void;
           const warmupGate = new Promise<void>(resolve => (releaseWarmup = resolve));
           const getIndexMetadata = restarted.getIndexMetadata.bind(restarted);
-          vi.spyOn(restarted, 'getIndexMetadata').mockImplementationOnce(async args => {
-            await warmupGate;
+          vi.spyOn(restarted, 'getIndexMetadata').mockImplementation(async args => {
+            // Hold only the target index's warmup read.
+            if (args.indexName === indexName) await warmupGate;
             return getIndexMetadata(args);
           });
           try {
@@ -1368,6 +1369,33 @@ describe('PgVector', () => {
               indexConfig: { type: 'hnsw', hnsw: { m: 32, efConstruction: 64 } },
             });
             expect((await vectorDB.describeIndex({ indexName })).config.m).toBe(32);
+          } finally {
+            await vectorDB.deleteIndex({ indexName });
+          }
+        });
+
+        it('reapplies a cached createIndex config after a standalone buildIndex changed it', async () => {
+          const indexName = 'test_build_after_create';
+          try {
+            await vectorDB.deleteIndex({ indexName });
+          } catch {}
+          const options = {
+            indexName,
+            dimension: 3,
+            metadataIndexes: ['thread_id'],
+            indexConfig: { type: 'hnsw' as const, hnsw: { m: 16, efConstruction: 64 } },
+          };
+          try {
+            await vectorDB.createIndex(options);
+            await vectorDB.createIndex(options);
+            await vectorDB.buildIndex({
+              indexName,
+              indexConfig: { type: 'hnsw', hnsw: { m: 32, efConstruction: 64 } },
+            });
+            expect((await vectorDB.describeIndex({ indexName })).config.m).toBe(32);
+
+            await vectorDB.createIndex(options);
+            expect((await vectorDB.describeIndex({ indexName })).config.m).toBe(16);
           } finally {
             await vectorDB.deleteIndex({ indexName });
           }

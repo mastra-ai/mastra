@@ -1519,6 +1519,8 @@ export class PgVector extends MastraVector<PGVectorFilter> {
         this.logger?.info(`Index ${vectorIndexName} configuration changed, rebuilding index`);
         await client.query(`DROP INDEX IF EXISTS ${vectorIndexName}`);
         this.invalidateIndexCaches(indexName);
+        // A standalone buildIndex rebuild makes any cached createIndex request stale.
+        if (requestCacheKey === undefined) this.createdIndexes.delete(indexName);
       } catch {
         this.logger?.debug(`Index ${indexName} doesn't exist yet, will create it`);
       }
