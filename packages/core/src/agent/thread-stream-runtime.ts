@@ -4099,7 +4099,7 @@ export class AgentThreadStreamRuntime {
           error: message,
         });
         this.#trimRunLater(pubsub, key, runId);
-        if (!(await this.#drainPendingIdleSignals(state, pubsub, key, runId))) {
+        if (!(await this.#drainPendingIdleSignals(state, pubsub, key, runId, lease.admitted))) {
           this.#releaseThreadLease(pubsub, key, runId, undefined, lease.admitted);
         }
         return { runId, error: message };
@@ -6588,6 +6588,8 @@ export class AgentThreadStreamRuntime {
     signal: CreatedAgentSignal,
     resourceId: string,
     threadId: string,
+    /** The broadcast's agent admits its runs to the thread: see {@link AgentThreadRunRecord.admitted}. */
+    admitted: boolean,
   ) {
     let finish!: () => void;
     const finished = new Promise<void>(resolve => {
@@ -6679,7 +6681,7 @@ export class AgentThreadStreamRuntime {
           state.activeThreadStreamIds.delete(key);
         }
         if (state.shutdownStreams.has(streamId)) return;
-        this.#releaseThreadLease(pubsub, key, runId);
+        this.#releaseThreadLease(pubsub, key, runId, undefined, admitted);
         // The signal this run rebroadcasts is persisted by definition.
         // The signal this run rebroadcasts is persisted by definition, so once
         // run-completed lands its entries can leave the topic.
@@ -6712,7 +6714,11 @@ export class AgentThreadStreamRuntime {
     state.persistingIdleRunIds.add(runId);
     try {
       await this.#persistSignal(agent, signal, resourceId, threadId, requestContext);
-      this.#broadcastPersistedSignal(state, pubsub, key, runId, agent.id, signal, resourceId, threadId);
+      // The broadcast takes no lease; on a thread its agent's runs are admitted to, its end releases none either.
+      const admission = threadAdmissionStore(agent);
+      const admitted =
+        (admission instanceof Promise ? await admission.catch(() => undefined) : admission) !== undefined;
+      this.#broadcastPersistedSignal(state, pubsub, key, runId, agent.id, signal, resourceId, threadId, admitted);
     } finally {
       state.persistingIdleRunIds.delete(runId);
     }
@@ -8272,7 +8278,7 @@ export class AgentThreadStreamRuntime {
       }
       void this.#drainPendingContinuations(state, pubsub, key, failedRunId).then(async started => {
         if (started) return;
-        if (await this.#drainPendingIdleSignals(state, pubsub, key, failedRunId)) return;
+        if (await this.#drainPendingIdleSignals(state, pubsub, key, failedRunId, failedRunAdmitted)) return;
         this.#releaseThreadLease(pubsub, key, failedRunId, undefined, failedRunAdmitted);
       });
       return;
@@ -8286,7 +8292,7 @@ export class AgentThreadStreamRuntime {
       return;
     }
 
-    if (await this.#drainPendingIdleSignals(state, pubsub, key, previousRun.runId)) {
+    if (await this.#drainPendingIdleSignals(state, pubsub, key, previousRun.runId, previousRun.admitted)) {
       return;
     }
 
@@ -8502,7 +8508,7 @@ export class AgentThreadStreamRuntime {
     }
     if (!leaseRunId) return;
     if (await this.#drainPendingContinuations(state, pubsub, key, leaseRunId)) return;
-    if (await this.#drainPendingIdleSignals(state, pubsub, key, leaseRunId)) return;
+    if (await this.#drainPendingIdleSignals(state, pubsub, key, leaseRunId, leaseRunAdmitted)) return;
     if (leaseRunId === previousRun.runId) this.#releaseEndedStoredRun(state, pubsub, key, previousRun);
     else this.#releaseThreadLease(pubsub, key, leaseRunId, undefined, leaseRunAdmitted);
   }
@@ -8600,7 +8606,7 @@ export class AgentThreadStreamRuntime {
         // going empty); only release once nothing is left to drain.
         void this.#drainPendingContinuations(state, pubsub, key, pending.runId).then(async started => {
           if (started) return;
-          if (await this.#drainPendingIdleSignals(state, pubsub, key, pending.runId)) return;
+          if (await this.#drainPendingIdleSignals(state, pubsub, key, pending.runId, admitted)) return;
           this.#releaseThreadLease(pubsub, key, pending.runId, undefined, admitted);
         });
       });
@@ -8675,6 +8681,8 @@ export class AgentThreadStreamRuntime {
     pubsub: PubSub | undefined,
     key: string,
     fromRunId?: string,
+    /** `fromRunId` took no thread lease: see {@link AgentThreadRunRecord.admitted}. */
+    fromRunAdmitted?: boolean,
   ): Promise<boolean> {
     if (state.activeThreadRunIds.has(key)) {
       return false;
@@ -8702,7 +8710,7 @@ export class AgentThreadStreamRuntime {
         this.#notifyThreadEvents(state);
         // Hand the finishing run's lease on to whatever drains next, and report
         // whether work actually started — the caller only keeps the lease if so.
-        return await this.#drainPendingIdleSignals(state, pubsub, key, fromRunId);
+        return await this.#drainPendingIdleSignals(state, pubsub, key, fromRunId, fromRunAdmitted);
       }
     }
 
@@ -8758,8 +8766,14 @@ export class AgentThreadStreamRuntime {
         error: getErrorFromUnknown(err).message,
       });
       this.#trimRunLater(pubsub, key, pendingIdle.runId);
-      if (!(await this.#drainPendingIdleSignals(state, pubsub, key, fromRunId))) {
-        this.#releaseThreadLease(pubsub, key, fromRunId ?? pendingIdle.runId);
+      if (!(await this.#drainPendingIdleSignals(state, pubsub, key, fromRunId, fromRunAdmitted))) {
+        this.#releaseThreadLease(
+          pubsub,
+          key,
+          fromRunId ?? pendingIdle.runId,
+          undefined,
+          fromRunId !== undefined ? fromRunAdmitted : undefined,
+        );
       }
       return true;
     }
@@ -8841,6 +8855,7 @@ export class AgentThreadStreamRuntime {
         pubsub,
         key,
         owns.acquired ? pendingIdle.runId : fromRunId,
+        owns.acquired ? owns.admitted : fromRunAdmitted,
       );
       if (owns.acquired && !drained) this.#releaseThreadLease(pubsub, key, pendingIdle.runId);
       return drained || owns.acquired;
