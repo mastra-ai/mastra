@@ -3668,9 +3668,8 @@ describe('A2A Handler', () => {
       });
       expect(deleteResult).toEqual({ id: 'delete-push-2', jsonrpc: '2.0', result: null });
 
-      // #33694: an unknown config id is TaskNotFoundError (-32001), not InvalidParams.
-      for (const method of ['tasks/pushNotificationConfig/get', 'tasks/pushNotificationConfig/delete'] as const) {
-        const missing = await getAgentExecutionHandler({
+      const callMissing = (method: 'tasks/pushNotificationConfig/get' | 'tasks/pushNotificationConfig/delete') =>
+        getAgentExecutionHandler({
           requestId: 'missing-push',
           mastra: mockMastra,
           agentId: 'test-agent',
@@ -3681,8 +3680,14 @@ describe('A2A Handler', () => {
           pushNotificationStore,
           protocolVersion: '1.0',
         });
-        expect(missing).toMatchObject({ error: { code: -32001 } });
-      }
+      // #33694: reading an unknown config id is TaskNotFoundError (-32001), not InvalidParams.
+      expect(await callMissing('tasks/pushNotificationConfig/get')).toMatchObject({ error: { code: -32001 } });
+      // Deleting an already-deleted config on an existing task is idempotent.
+      expect(await callMissing('tasks/pushNotificationConfig/delete')).toEqual({
+        id: 'missing-push',
+        jsonrpc: '2.0',
+        result: null,
+      });
     });
 
     it('returns task not found when configuring push notifications for an unknown task', async () => {

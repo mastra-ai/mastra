@@ -1730,17 +1730,11 @@ export async function handleDeleteTaskPushNotificationConfig({
   const { pushNotificationStore: resolvedPushNotificationStore } = resolvePushNotificationPair({
     pushNotificationStore,
   });
-  const deleted = resolvedPushNotificationStore.delete({
+  // Delete is idempotent: an already-absent config on an existing task succeeds.
+  resolvedPushNotificationStore.delete({
     agentId,
     params,
   });
-
-  if (!deleted) {
-    throw new MastraA2AError(
-      ErrorCodeTaskNotFound,
-      `Push notification config not found: ${params.pushNotificationConfigId}`,
-    );
-  }
 
   return createSuccessResponse(requestId, null);
 }
