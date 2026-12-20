@@ -1305,6 +1305,41 @@ describe('PgVector', () => {
             await vectorDB.deleteIndex({ indexName });
           }
         });
+
+        it('rebuilds for an explicit IVFFlat after an omitted-type call kept HNSW', async () => {
+          const indexName = 'test_omitted_then_ivfflat';
+          try {
+            await vectorDB.deleteIndex({ indexName });
+          } catch {}
+          try {
+            await vectorDB.createIndex({ indexName, dimension: 3, indexConfig: { type: 'hnsw' } });
+            await vectorDB.createIndex({ indexName, dimension: 3 });
+            expect((await vectorDB.describeIndex({ indexName })).type).toBe('hnsw');
+
+            await vectorDB.createIndex({ indexName, dimension: 3, indexConfig: { type: 'ivfflat' } });
+            expect((await vectorDB.describeIndex({ indexName })).type).toBe('ivfflat');
+          } finally {
+            await vectorDB.deleteIndex({ indexName });
+          }
+        });
+
+        it('applies changed HNSW params on a repeat createIndex', async () => {
+          const indexName = 'test_hnsw_params_change';
+          try {
+            await vectorDB.deleteIndex({ indexName });
+          } catch {}
+          try {
+            await vectorDB.createIndex({ indexName, dimension: 3, indexConfig: { type: 'hnsw', hnsw: { m: 16 } } });
+            await vectorDB.createIndex({
+              indexName,
+              dimension: 3,
+              indexConfig: { type: 'hnsw', hnsw: { m: 32, efConstruction: 64 } },
+            });
+            expect((await vectorDB.describeIndex({ indexName })).config.m).toBe(32);
+          } finally {
+            await vectorDB.deleteIndex({ indexName });
+          }
+        });
       });
 
       describe('Index Recreation Logic', () => {
