@@ -2,4 +2,4 @@
 '@mastra/platform': patch
 ---
 
-`PlatformKnowledge` sends typed page writes only to operations that validate properties on the server. If the service lacks the operation, the SDK throws `KnowledgeUnsupportedCapabilityError` instead of retrying an ordinary write. Ordinary page reads still work on older services.
+`PlatformKnowledge` now sends page properties in the existing create, update and move requests. Page lookups return the properties and schema binding in one request. Date-shaped JSON in properties stays unchanged.
