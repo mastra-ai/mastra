@@ -63,4 +63,23 @@ describe('getWorkspaceInformation when the app is the workspace root package', (
     expect(info.workspaceRoot).toBeUndefined();
     expect(info.workspaceMap.size).toBe(0);
   });
+
+  it('treats an undeclared root app that depends on a workspace package as a workspace package (#33451)', async () => {
+    await writeFile(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - "packages/*"\n');
+    await writePackage(root, {
+      name: 'app',
+      version: '0.1.0',
+      dependencies: { '@scope/shared': 'workspace:*' },
+    });
+    await writePackage(join(root, 'packages', 'shared'), { name: '@scope/shared', version: '0.1.0' });
+
+    const info = await getWorkspaceInformation({
+      dir: root,
+      mastraEntryFile: join(root, 'src', 'mastra', 'index.ts'),
+    });
+
+    expect(info.isWorkspacePackage).toBe(true);
+    expect(info.workspaceRoot).toBe(toPosix(root));
+    expect(info.workspaceMap.has('@scope/shared')).toBe(true);
+  });
 });
