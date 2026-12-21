@@ -6855,6 +6855,20 @@ export class WorkflowEventProcessor extends EventProcessor {
       return;
     }
 
+    // A schedule can omit input fields that have defaults, and no `run.start` parses its input
+    // on this engine, so apply the input schema here before the first step reads it.
+    if (
+      type === 'workflow.start' &&
+      workflow?.inputSchema &&
+      workflow.options.validateInputs !== false &&
+      !workflowData.parentWorkflow &&
+      scheduleTrigger &&
+      workflowData.prevResult?.status === 'success'
+    ) {
+      const parsed = await workflow.inputSchema['~standard'].validate(workflowData.prevResult.output);
+      if (!parsed.issues) workflowData.prevResult = { ...workflowData.prevResult, output: parsed.value };
+    }
+
     // Before anything of the start is seen: a start the caller already settled as failed is dropped whole.
     let admission: 'took' | 'repeat' | 'unchecked' | undefined;
     if (
