@@ -128,25 +128,22 @@ describe('A2A method names through the HTTP adapter', () => {
   });
 
   it.each(['SubscribeToTask', 'tasks/resubscribe'])(
-    'dispatches %s as SSE and closes for a completed task',
+    'rejects %s for a completed task with UnsupportedOperation',
     async method => {
       const response = await request(method, { id: 'task-1' }, '1.0', 'subscription');
       expect(response.status).toBe(200);
-      expect(response.headers.get('Content-Type')).toContain('text/event-stream');
-      const events = (await response.text())
-        .split('\n')
-        .filter(line => line.startsWith('data: '))
-        .map(line => JSON.parse(line.slice(6)));
-      expect(events).toEqual([
+      const text = await response.text();
+      const payloads = text.includes('data: ')
+        ? text
+            .split('\n')
+            .filter(line => line.startsWith('data: '))
+            .map(line => JSON.parse(line.slice(6)))
+        : [JSON.parse(text)];
+      expect(payloads).toEqual([
         expect.objectContaining({
           jsonrpc: '2.0',
           id: 'subscription',
-          result: {
-            task: expect.objectContaining({
-              id: 'task-1',
-              status: expect.objectContaining({ state: 'TASK_STATE_COMPLETED' }),
-            }),
-          },
+          error: expect.objectContaining({ code: -32004 }),
         }),
       ]);
     },
