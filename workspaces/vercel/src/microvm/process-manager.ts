@@ -34,6 +34,8 @@ class VercelSandboxProcessHandle extends ProcessHandle {
   private _exitCode: number | undefined;
   private _waitPromise: Promise<CommandResult> | null = null;
   private _streamingPromise: Promise<void> | null = null;
+  /** Aborts the `cmd.logs()` subscription. */
+  readonly logsAbort = new AbortController();
   private _killed = false;
 
   constructor(command: Command, startTime: number, options?: SpawnProcessOptions) {
@@ -131,6 +133,8 @@ class VercelSandboxProcessHandle extends ProcessHandle {
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([streaming, new Promise<void>(resolve => (timer = setTimeout(resolve, KILL_DRAIN_GRACE_MS)))]);
     clearTimeout(timer);
+    // Stop following output from a surviving child once the grace period ends.
+    this.logsAbort.abort();
   }
 
   async kill(): Promise<boolean> {
@@ -184,7 +188,7 @@ export class VercelSandboxProcessManager extends SandboxProcessManager<VercelSan
     const handle = new VercelSandboxProcessHandle(cmd, Date.now(), options);
 
     const streamingPromise = (async () => {
-      for await (const log of cmd.logs()) {
+      for await (const log of cmd.logs({ signal: handle.logsAbort.signal })) {
         if (log.stream === 'stdout') handle.emitStdout(log.data);
         else handle.emitStderr(log.data);
       }

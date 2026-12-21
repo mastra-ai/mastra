@@ -109,10 +109,15 @@ describe('VercelSandboxProcessManager', () => {
       let resolveWait!: (v: { exitCode: number }) => void;
       const command = {
         cmdId,
+        logsClosed: false,
         kill: vi.fn(async () => resolveWait({ exitCode: 137 })),
-        async *logs() {
-          yield { stream: 'stdout' as const, data: 'partial' };
-          await new Promise(() => {});
+        async *logs({ signal }: { signal?: AbortSignal } = {}) {
+          try {
+            yield { stream: 'stdout' as const, data: 'partial' };
+            await new Promise<void>((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason)));
+          } finally {
+            command.logsClosed = true;
+          }
         },
         wait: vi.fn().mockReturnValue(new Promise(resolve => (resolveWait = resolve))),
       };
@@ -121,7 +126,8 @@ describe('VercelSandboxProcessManager', () => {
 
     it('returns promptly after a spawn timeout', async () => {
       const pm = new VercelSandboxProcessManager();
-      pm.sandbox = makeSandboxStub(vi.fn().mockResolvedValue(makePipelineCommand('cmd-pipe-1')));
+      const command = makePipelineCommand('cmd-pipe-1');
+      pm.sandbox = makeSandboxStub(vi.fn().mockResolvedValue(command));
 
       const handle = await pm.spawn('sleep 30 | cat', { timeout: 50 });
       const start = Date.now();
@@ -129,11 +135,13 @@ describe('VercelSandboxProcessManager', () => {
 
       expect(Date.now() - start).toBeLessThan(3_000);
       expect(result).toMatchObject({ exitCode: 124, timedOut: true, killed: true, stdout: 'partial' });
+      await vi.waitFor(() => expect(command.logsClosed).toBe(true));
     });
 
     it('returns promptly from wait() after kill()', async () => {
       const pm = new VercelSandboxProcessManager();
-      pm.sandbox = makeSandboxStub(vi.fn().mockResolvedValue(makePipelineCommand('cmd-pipe-2')));
+      const command = makePipelineCommand('cmd-pipe-2');
+      pm.sandbox = makeSandboxStub(vi.fn().mockResolvedValue(command));
 
       const handle = await pm.spawn('sleep 30 | cat');
       await handle.kill();
@@ -142,6 +150,7 @@ describe('VercelSandboxProcessManager', () => {
 
       expect(Date.now() - start).toBeLessThan(3_000);
       expect(result).toMatchObject({ killed: true, timedOut: false, stdout: 'partial' });
+      await vi.waitFor(() => expect(command.logsClosed).toBe(true));
     });
   });
 
