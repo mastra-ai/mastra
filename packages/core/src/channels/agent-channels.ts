@@ -7,8 +7,10 @@ import type { MastraDBMessage } from '../agent/message-list';
 import type { MastraProviderMetadata } from '../agent/message-list/state/types';
 import { createSignal } from '../agent/signals';
 import type { AgentSignalContents, AgentSignalInput } from '../agent/signals';
+import { InMemoryServerCache } from '../cache/inmemory';
 import { MastraError } from '../error';
 import { getErrorFromUnknown } from '../error/utils';
+import { NoopLeaseProvider, resolveLeaseProvider } from '../events/pubsub';
 import { RegisteredLogger } from '../logger/constants';
 import type { IMastraLogger } from '../logger/logger';
 import type { Mastra } from '../mastra';
@@ -33,10 +35,20 @@ import { resolveToolConfig } from '../workspace/tools/tools';
 
 import { getChatModule } from './chat-lazy';
 import { createChatLogger } from './chat-logger';
+import { createChannelToolScope } from './chat-tools';
+import type { ChannelToolScope, ChannelToolsSettings } from './chat-tools';
 import { resolveSlackTopLevelThreadId } from './compat/slack';
 import { ChannelSessionRejectedError } from './errors';
 
-import { formatArgsSummary, formatToolApproved, formatToolDenied, stripToolPrefix } from './formatting';
+import {
+  CONTINUE_RUN_ACTION_ID,
+  CONTINUE_RUN_MESSAGE,
+  formatArgsSummary,
+  formatToolApproved,
+  formatToolDenied,
+  postedApprovalTool,
+  stripToolPrefix,
+} from './formatting';
 import { ChatChannelGenerativeUIProcessor, GENERATIVE_UI_PROCESSOR_ID, RENDER_CARD_TOOL_NAME } from './generative-ui';
 import {
   buildInlineMediaCheck,
@@ -47,9 +59,11 @@ import {
   normalizeInlineLinks,
 } from './inline-media';
 import type { InlineLinkRule } from './inline-media';
-import { ChatChannelOutputProcessor, CHAT_CHANNEL_RENDER_CONTEXT_KEY } from './output-processor';
+import { ChatChannelOutputProcessor, CHAT_CHANNEL_RENDER_CONTEXT_KEY, isUsableRenderContext } from './output-processor';
 import type { ChatChannelRenderContext } from './output-processor';
 import { ChatChannelProcessor } from './processor';
+import { ChannelReplyModeProcessor, channelReplyTypingStatus, threadLinkOptions } from './reply-mode';
+import { ChannelReplyStreamProcessor, REPLY_TOOL_NAME } from './reply-tool';
 import { MastraStateAdapter } from './state-adapter';
 import { extractErrorMessage } from './stream-helpers';
 import type { PendingApprovalRecord } from './stream-helpers';
@@ -61,6 +75,8 @@ import {
   messageText,
 } from './thread-history';
 import type { ThreadHistoryLogContext, ThreadHistoryWindow } from './thread-history';
+import { ChannelThreadLinkProcessor, markNewChannelThread } from './thread-link-processor';
+import { resolveChannelRenderContext } from './thread-lookup';
 import type {
   ChannelAdapterConfig,
   ChannelConfig,
@@ -69,6 +85,7 @@ import type {
   ChannelHandlerContext,
   ChannelHandlers,
   PostableMessage,
+  ResolveDispatchAgent,
   ResolveResourceId,
   ResolveThreadId,
   StreamingConfig,
@@ -90,14 +107,7 @@ export interface ChannelLogContext {
 
 type ChannelAgent = Pick<
   Agent<any, any, any, any>,
-  | 'id'
-  | 'getMastraInstance'
-  | 'sendMessage'
-  | 'approveToolCall'
-  | 'declineToolCall'
-  | 'listSuspendedRuns'
-  | 'getMemory'
-  | 'getWorkspace'
+  'id' | 'getMastraInstance' | 'sendMessage' | 'sendToolApproval' | 'getMemory' | 'getWorkspace'
 >;
 
 /** Messages read per page when recovering a pending approval from Memory. */
@@ -128,6 +138,9 @@ const ANSWERED_RESUME_ERROR_IDS = new Set([
   'AGENT_RESUME_TOOL_CALL_NOT_SUSPENDED',
   'AGENT_RESUME_RUN_FINISHED',
   'AGENT_RESUME_RUN_NOT_SUSPENDED',
+  // `sendToolApproval` found no run in the thread still waiting on this tool call.
+  'AGENT_SEND_TOOL_APPROVAL_NO_ACTIVE_THREAD_RUN',
+  'AGENT_SEND_STREAM_RESUME_NO_SUSPENDED_THREAD_RUN',
 ]);
 /** Run statuses a durable `AGENT_RESUME_RUN_NOT_SUSPENDED` reports while another resume is still running it. */
 const RESUMING_RUN_STATUSES = new Set(['running', 'pending']);
@@ -151,6 +164,9 @@ const classifyResumeError = (err: unknown): 'answered' | 'in-progress' | undefin
 };
 
 /** The persisted pending-approval entry an agent stores on its assistant message. */
+/** A tool call's arguments as stored, or none when they aren't an object. */
+const storedToolArgsSchema = z.record(z.string(), z.unknown());
+
 type PersistedPendingApproval = {
   toolCallId: string;
   runId: string;
@@ -168,6 +184,8 @@ type ApprovalLookupResult =
       args: Record<string, unknown>;
       /** Platform user ids that spoke in the user turn that led to the approval. */
       authors: string[];
+      /** A message in that turn names no author, so `authors` may be missing who asked. */
+      unattributed: boolean;
     }
   | { status: 'answered' }
   | { status: 'missing' };
@@ -237,6 +255,10 @@ export class AgentChannels {
   private botDisplayNames = new Map<string, Promise<string | undefined>>();
   /** Optional hook to resolve the internal thread id for newly-created channel threads. */
   private resolveThreadId: ResolveThreadId | undefined;
+  /** Optional hook to pick the execution target per mapped thread. */
+  protected resolveDispatchAgent: ResolveDispatchAgent | undefined;
+  /** Errors thrown by `resolveDispatchAgent`, so approval handling never reads them as a resume outcome. */
+  private dispatchAgentHookErrors = new WeakSet<object>();
   /**
    * The original `ChannelConfig` passed to the constructor.
    *
@@ -300,7 +322,7 @@ export class AgentChannels {
       if (value && typeof value === 'object' && 'adapter' in value) {
         const cfg = value as ChannelAdapterConfig;
         adapters[name] = cfg.adapter;
-        adapterConfigs[name] = cfg;
+        adapterConfigs[name] = cfg.replyMode ? withReplyModeDefaults(cfg) : cfg;
       } else {
         adapters[name] = value as Adapter;
         adapterConfigs[name] = { adapter: value as Adapter };
@@ -320,10 +342,13 @@ export class AgentChannels {
     this.toolsEnabled = config.tools !== false;
     this.resolveResourceId = config.resolveResourceId;
     this.resolveThreadId = config.resolveThreadId;
+    this.resolveDispatchAgent = config.dispatchAgent;
     this.channelConfig = config;
     this.channelToolNames = new Set(Object.keys(this.getTools()));
     // The card itself is the output; a tool card for the call would duplicate it.
     if (this.generativeUIEnabled) this.channelToolNames.add(RENDER_CARD_TOOL_NAME);
+    // Its post is the reply; a tool card for the call would duplicate it.
+    if (this.replyModeEnabled) this.channelToolNames.add(REPLY_TOOL_NAME);
   }
 
   /**
@@ -344,6 +369,26 @@ export class AgentChannels {
 
   private getDispatchAgent(): ChannelAgent {
     return this.dispatchAgent ?? this.agent;
+  }
+
+  /** The `dispatchAgent` hook's agent for a mapped thread, else {@link getDispatchAgent}. */
+  private async getThreadDispatchAgent(
+    memory: { thread: string; resource: string },
+    requestContext: RequestContext,
+  ): Promise<ChannelAgent> {
+    let agent: ChannelAgent | undefined;
+    try {
+      agent = await this.resolveDispatchAgent?.({
+        threadId: memory.thread,
+        resourceId: memory.resource,
+        requestContext,
+      });
+    } catch (err) {
+      this.log('error', 'dispatchAgent hook failed', { threadId: memory.thread, error: err });
+      if (typeof err === 'object' && err !== null) this.dispatchAgentHookErrors.add(err);
+      throw err;
+    }
+    return agent ?? this.getDispatchAgent();
   }
 
   /**
@@ -443,6 +488,8 @@ export class AgentChannels {
     /** The mapped Mastra thread for the chat thread this message arrived on. */
     thread: StorageThreadType;
     memory: { thread: string; resource: string };
+    /** The agent selected for this event. */
+    agent: ChannelAgent;
     /** Set when the adapter can't render approval buttons, to avoid runs parking forever. */
     autoResumeSuspendedTools: true | undefined;
   }): Promise<void> {
@@ -453,10 +500,11 @@ export class AgentChannels {
       providerOptions,
       requestContext,
       memory,
+      agent,
       autoResumeSuspendedTools,
     } = args;
 
-    const result = this.getDispatchAgent().sendMessage(
+    const result = agent.sendMessage(
       {
         contents: signalContents,
         attributes,
@@ -513,47 +561,56 @@ export class AgentChannels {
     }
   }
 
-  /**
-   * Resume a suspended run with an approval and drive the resumed stream to
-   * completion (serverless safety).
-   */
-  protected async dispatchApproval(args: {
-    runId: string;
-    toolCallId: string;
-    requestContext: RequestContext;
-    memory: { thread: string; resource: string };
-  }): Promise<void> {
-    const resumed = await this.getDispatchAgent().approveToolCall({
-      runId: args.runId,
-      toolCallId: args.toolCallId,
-      requestContext: args.requestContext,
-      memory: args.memory,
-    });
-    // Drive the run to completion so serverless runtimes don't kill it.
-    void resumed.consumeStream().catch(err => {
-      this.log('error', 'Error consuming resumed approval stream', { error: err });
-    });
-  }
+  /** Set by a subclass whose dispatch needs the card's run id even when this instance didn't post it. */
+  protected readonly dispatchNeedsRunId: boolean = false;
 
   /**
-   * Resume a suspended run with a denial and drive the resumed stream to
-   * completion (serverless safety).
+   * Answer a pending tool call through `sendToolApproval`, which resumes the
+   * thread's paused run wherever it was started. `runId` is set when this
+   * instance remembers the run, which saves core a lookup.
    */
-  protected async dispatchDecline(args: {
-    runId: string;
+  protected async dispatchApproval(args: {
+    runId?: string;
     toolCallId: string;
     requestContext: RequestContext;
     memory: { thread: string; resource: string };
   }): Promise<void> {
-    const resumed = await this.getDispatchAgent().declineToolCall({
-      runId: args.runId,
-      toolCallId: args.toolCallId,
-      requestContext: args.requestContext,
-      memory: args.memory,
-    });
-    // Drive the run to completion so serverless runtimes don't kill it.
-    void resumed.consumeStream().catch(err => {
-      this.log('error', 'Error consuming resumed decline stream', { error: err });
+    await this.sendToolApproval(args, true);
+  }
+
+  /** Decline a pending tool call; see {@link dispatchApproval}. */
+  protected async dispatchDecline(args: {
+    runId?: string;
+    toolCallId: string;
+    requestContext: RequestContext;
+    memory: { thread: string; resource: string };
+  }): Promise<void> {
+    await this.sendToolApproval(args, false);
+  }
+
+  private async sendToolApproval(
+    {
+      runId,
+      toolCallId,
+      requestContext,
+      memory,
+    }: {
+      runId?: string;
+      toolCallId: string;
+      requestContext: RequestContext;
+      memory: { thread: string; resource: string };
+    },
+    approved: boolean,
+  ): Promise<void> {
+    const agent = await this.getThreadDispatchAgent(memory, requestContext);
+    await agent.sendToolApproval({
+      threadId: memory.thread,
+      resourceId: memory.resource,
+      toolCallId,
+      approved,
+      requestContext,
+      memory,
+      runId,
     });
   }
 
@@ -602,7 +659,23 @@ export class AgentChannels {
             'Channels require storage to be configured on the Mastra instance. Configure a storage provider like LibSQLStore.',
           );
         }
-        this.stateAdapter = new MastraStateAdapter(memoryStore, () => this.getOwnerId());
+        const leaseProvider = resolveLeaseProvider(mastra.pubsub);
+        if (leaseProvider === NoopLeaseProvider) {
+          this.log(
+            'warn',
+            'The configured pubsub cannot lease, so message dedup is per process: workers behind a load balancer may reply to the same message twice. Use a pubsub that supports leasing (e.g. @mastra/redis-streams) to share it.',
+          );
+        }
+        // The default InMemoryServerCache is per process and capped, so the
+        // adapter's own maps hold state better than it would.
+        const serverCache = mastra.serverCache;
+        this.stateAdapter = new MastraStateAdapter(
+          memoryStore,
+          () => this.getOwnerId(),
+          this.logger,
+          leaseProvider === NoopLeaseProvider ? undefined : leaseProvider,
+          serverCache instanceof InMemoryServerCache ? undefined : serverCache,
+        );
         this.log('info', 'Using MastraStateAdapter (subscriptions persist across restarts)');
       }
 
@@ -798,10 +871,54 @@ export class AgentChannels {
 
       if (onAction !== false) {
         chat.onAction(event => {
-          const { handlerContext } = beginMessage();
+          const { defaultHandler: handleMessage, handlerContext } = beginMessage();
           // Tool approval buttons — id is "tool_approve:<toolCallId>" or "tool_deny:<toolCallId>"
           const defaultHandler = async () => {
             const { actionId } = event;
+            if (actionId === CONTINUE_RUN_ACTION_ID) {
+              // A continue button on an error card: the clicker asks the agent to continue,
+              // as if they had replied in the thread, so the reply route's gates still apply.
+              const clickedThread = event.thread as Thread | null;
+              if (!clickedThread || onSubscribedMessage === false) return;
+              // A card posted at the top level of a conversation reports itself as the thread.
+              const threadId = this.resolveExternalThreadId({
+                platform: event.adapter.name,
+                chatThread: clickedThread,
+                messageId: event.messageId,
+              });
+              const text = CONTINUE_RUN_MESSAGE;
+              const message = new ChatMessage({
+                attachments: [],
+                author: event.user,
+                formatted: {
+                  type: 'root',
+                  children: [{ type: 'paragraph', children: [{ type: 'text', value: text }] }],
+                },
+                id: event.triggerId ?? crypto.randomUUID(),
+                isMention: true,
+                metadata: { dateSent: new Date(), edited: false },
+                raw: event.raw,
+                text,
+                threadId,
+              });
+              const chatThread =
+                threadId === clickedThread.id
+                  ? clickedThread
+                  : new ThreadImpl({
+                      adapter: event.adapter,
+                      channelId: clickedThread.channelId,
+                      channelVisibility: clickedThread.channelVisibility,
+                      currentMessage: message,
+                      id: threadId,
+                      isDM: clickedThread.isDM,
+                      stateAdapter: this.stateAdapter,
+                    });
+              // The click's own scope, so context a custom onAction set reaches the run.
+              if (typeof onSubscribedMessage === 'function') {
+                return onSubscribedMessage(chatThread, message, handleMessage, handlerContext);
+              }
+              return handleMessage(chatThread, message);
+            }
             if (!actionId.startsWith('tool_approve:') && !actionId.startsWith('tool_deny:')) return;
             const platform = event.adapter.name;
             const messageId = event.messageId;
@@ -854,53 +971,62 @@ export class AgentChannels {
                 return;
               }
 
-              // Look up the runId for this toolCallId. Prefer the in-memory
-              // `pendingApprovalCards` map (set when the approval card was posted)
-              // because it's keyed by toolCallId and survives parallel same-tool
-              // approvals. Fall back to the persisted `pendingToolApprovals`
-              // metadata for cases where the bot restarted between card post and
-              // click (the metadata path is lossy for parallel same-tool calls
-              // since core keys those by toolName — only the latest survives).
-              let runId: string | undefined;
-              let toolName: string | undefined;
-              let toolArgs: Record<string, unknown> | undefined;
-
+              // `sendToolApproval` finds the paused run itself, here or on any other
+              // instance, so the click needs no run id. A card this instance posted
+              // still names the tool, and who asked for it.
               const stashed = this.pendingApprovalCards.get(toolCallId);
+              let runId = stashed?.runId;
+              let toolName = stashed?.toolName;
+              let toolArgs = stashed?.args;
               let requesterId = stashed?.requesterId;
-              if (stashed?.runId) {
-                runId = stashed.runId;
-                toolName = stashed.toolName;
-                toolArgs = stashed.args;
-              } else {
-                const { result: lookup } = await this.lookupPersistedApproval({ mastra, card, platform });
+              const posted = postedApprovalTool(event.value);
+
+              // Opt-in: only the person whose message triggered the call may answer.
+              // A card this instance didn't post finds them, and a subclass that
+              // needs the run finds it, in the thread's history. In a shared channel
+              // the request is checked there even when this instance knows who asked,
+              // so every instance refuses the same unclear request.
+              const requesterOnly = adapterConfig?.toolApprovers === 'requester';
+              if ((requesterOnly && (!requesterId || !chatThread.isDM)) || (this.dispatchNeedsRunId && !runId)) {
+                const { result: lookup } = await this.lookupPersistedApproval({
+                  mastra,
+                  card,
+                  platform,
+                  knownRunId: runId,
+                });
                 if (lookup.status === 'answered') {
                   this.log('info', 'Tool approval already answered', actionEventContext);
                   return;
                 }
+                if (lookup.status === 'missing' && !runId) {
+                  this.log('info', 'No pending approval found', actionEventContext);
+                  return;
+                }
                 if (lookup.status === 'pending') {
-                  runId = lookup.runId;
-                  toolName = lookup.toolName;
-                  toolArgs = lookup.args;
                   // If the user turn that led to the approval has messages from
                   // more than one author we can't tell who triggered the tool, so
                   // no one may answer the card.
-                  if (adapterConfig?.toolApprovers !== 'anyone' && !requesterId && lookup.authors.length > 1) {
+                  if (requesterOnly && lookup.authors.length > 1) {
                     this.log('info', 'Ignoring tool approval action: requester is ambiguous', actionEventContext);
                     return;
                   }
+                  // A message with no author may be the one that asked. In a shared
+                  // channel that leaves the requester unconfirmed, so no one may answer;
+                  // a direct message has only its one person.
+                  if (requesterOnly && lookup.unattributed && !chatThread.isDM) {
+                    this.log('info', 'Ignoring tool approval action: requester is unconfirmed', actionEventContext);
+                    return;
+                  }
                   requesterId ??= lookup.authors[0];
+                  runId ??= lookup.runId;
+                  toolName ??= lookup.toolName;
+                  toolArgs ??= lookup.args;
                 }
               }
 
-              if (!runId) {
-                this.log('info', 'No pending approval found', actionEventContext);
-                return;
-              }
-
-              // Only the user whose message triggered the tool call may answer
-              // its approval card. Skip the check when either identity is unknown.
+              // Skip the check when either identity is unknown.
               const actorId = event.user?.userId;
-              if (adapterConfig?.toolApprovers !== 'anyone' && requesterId && actorId && requesterId !== actorId) {
+              if (requesterOnly && requesterId && actorId && requesterId !== actorId) {
                 this.log('info', `Ignoring tool approval action from ${actorId}: only ${requesterId} may answer`, {
                   ...actionEventContext,
                   requesterId,
@@ -920,32 +1046,9 @@ export class AgentChannels {
               this.approvalsInFlight.add(cardKey);
               inFlightKey = cardKey;
 
-              // Every target can be stale: a remembered one can outlive its approval,
-              // and a fresh history scan can read pages written before another
-              // instance answered the card. Check before resuming.
-              if (
-                await this.isAnsweredElsewhere({
-                  runId,
-                  toolCallId,
-                  memory: { thread: mastraThread.id, resource: mastraThread.resourceId },
-                })
-              ) {
-                // Resuming would answer the run's newer tool call instead.
-                this.setApprovalLookup(cardKey, {
-                  result: { status: 'answered' },
-                  expiresAt: Date.now() + APPROVAL_LOOKUP_TTL_MS,
-                });
-                if (stashed) this.pendingApprovalCards.delete(toolCallId);
-                this.log('info', 'Ignoring stale tool approval action (run waits on another tool call)', {
-                  ...actionEventContext,
-                  runId,
-                });
-                return;
-              }
-
               // Build the card header with tool name and args
-              const displayName = toolName ? stripToolPrefix(toolName) : 'tool';
-              const argsSummary = toolArgs ? formatArgsSummary(toolArgs) : '';
+              const displayName = stripToolPrefix(toolName ?? posted?.toolName ?? 'tool');
+              const argsSummary = toolArgs ? formatArgsSummary(toolArgs) : (posted?.argsSummary ?? '');
               // Resolve the tool display mode so the approve/deny edit matches
               // the original card's rendering (cards → Block Kit, text → plain).
               // Streaming is irrelevant here — we're outside the agent loop.
@@ -996,17 +1099,6 @@ export class AgentChannels {
               };
 
               if (!approved) {
-                try {
-                  await adapter.editMessage(
-                    chatThread.id,
-                    messageId,
-                    renderResolved({ kind: 'denied', byUser }) ??
-                      formatToolDenied(displayName, argsSummary, byUser, useCards),
-                  );
-                } catch (err) {
-                  this.log('debug', 'Failed to edit denied card', { ...actionEventContext, error: err });
-                }
-
                 // Resume the suspended run with a denial so the agent can produce a
                 // follow-up message (e.g. acknowledging the rejection). Stash the
                 // render context so `ChatChannelOutputProcessor` renders the output
@@ -1039,19 +1131,18 @@ export class AgentChannels {
                   // won't emit a tool-result for this call.
                   this.pendingApprovalCards.delete(toolCallId);
                 }
+                // Edited once core takes the answer, so a refused click leaves the card as it was.
+                try {
+                  await adapter.editMessage(
+                    chatThread.id,
+                    messageId,
+                    renderResolved({ kind: 'denied', byUser }) ??
+                      formatToolDenied(displayName, argsSummary, byUser, useCards),
+                  );
+                } catch (err) {
+                  this.log('debug', 'Failed to edit denied card', { ...actionEventContext, error: err });
+                }
                 return;
-              }
-
-              // Immediately edit the card to show "Approved" and remove the buttons
-              try {
-                await adapter.editMessage(
-                  chatThread.id,
-                  messageId,
-                  renderResolved({ kind: 'approved', byUser }) ??
-                    formatToolApproved(displayName, argsSummary, useCards, byUser),
-                );
-              } catch (err) {
-                this.log('debug', 'Failed to edit approved card', { ...actionEventContext, error: err });
               }
 
               // Build request context for the resumed stream. Stash the render
@@ -1067,8 +1158,12 @@ export class AgentChannels {
               const { requestContext } = handlerContext;
               requestContext.set('channel', channelContext);
 
+              // A stream of this run still open in this process (an inbound
+              // message's, kept until idle) renders the result, so mark the card
+              // it holds too; the resumed run's own stream gets `approvalContext`.
+              if (stashed) this.pendingApprovalCards.set(toolCallId, { ...stashed, messageId, approval: { byUser } });
               const renderContext = this._buildRenderContext(chatThread, platform, {
-                approvalContext: { toolCallId, messageId },
+                approvalContext: { toolCallId, messageId, byUser },
                 requesterId,
               });
               requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, renderContext);
@@ -1082,6 +1177,20 @@ export class AgentChannels {
                   resource: mastraThread.resourceId,
                 },
               });
+
+              // Show "Approved" and remove the buttons once core takes the answer, so a
+              // refused click leaves the card as it was. The resumed run edits it again
+              // with the result.
+              try {
+                await adapter.editMessage(
+                  chatThread.id,
+                  messageId,
+                  renderResolved({ kind: 'approved', byUser }) ??
+                    formatToolApproved(displayName, argsSummary, useCards, byUser),
+                );
+              } catch (err) {
+                this.log('debug', 'Failed to edit approved card', { ...actionEventContext, error: err });
+              }
             } catch (err) {
               // The resolver also runs on approval continuations, so a refusal
               // here means this clicker isn't allowed to act — same silence as the
@@ -1095,7 +1204,9 @@ export class AgentChannels {
                 });
                 return;
               }
-              const resumeError = classifyResumeError(err);
+              // A hook failure says nothing about the run: the card stays answerable.
+              const hookError = typeof err === 'object' && err !== null && this.dispatchAgentHookErrors.has(err);
+              const resumeError = hookError ? undefined : classifyResumeError(err);
               if (resumeError === 'answered') {
                 // Remember it, so later clicks on this card neither resume nor read history.
                 if (card) {
@@ -1117,10 +1228,11 @@ export class AgentChannels {
                 if (thread) {
                   const error = err instanceof Error ? err : new Error(String(err));
                   const adapterConfig = this.adapterConfigs[event.adapter.name];
-                  const errorMessage = adapterConfig?.formatError
-                    ? adapterConfig.formatError(error, { requestContext: handlerContext.requestContext })
-                    : `❌ Error: ${error.message}`;
-                  await thread.post(errorMessage);
+                  const formatted = adapterConfig?.formatError?.(error, {
+                    requestContext: handlerContext.requestContext,
+                  });
+                  const errorMessage = formatted === undefined ? `❌ Error: ${error.message}` : formatted;
+                  if (errorMessage !== null) await thread.post(errorMessage);
                 }
               } catch (err) {
                 this.log('warn', 'Failed to post error message for action', { ...actionEventContext, error: err });
@@ -1284,7 +1396,38 @@ export class AgentChannels {
     if (this.generativeUIEnabled && !has(GENERATIVE_UI_PROCESSOR_ID)) {
       processors.push(new ChatChannelGenerativeUIProcessor(this));
     }
+    if (this.replyModeEnabled && !has(REPLY_MODE_PROCESSOR_ID)) {
+      processors.push(
+        new ChannelReplyModeProcessor({
+          resolveRender: (requestContext, state) => this.resolveRunRender(requestContext, state),
+          adapter: platform => this.adapterConfigs[platform],
+          memoryStore: async () => this.getMastra()?.getStorage()?.getStore('memory'),
+        }),
+      );
+    }
     return processors;
+  }
+
+  private get replyModeEnabled(): boolean {
+    return Object.values(this.adapterConfigs).some(cfg => cfg.replyMode);
+  }
+
+  /**
+   * The chat thread a run posts to: the one it came in on, else the one its
+   * thread (the controller's, or memory's) is linked to. Cached on `state`
+   * when given; `null` remembers a thread that isn't channel-backed.
+   */
+  private async resolveRunRender(
+    requestContext: RequestContext | undefined,
+    state?: Record<string, unknown>,
+  ): Promise<ChatChannelRenderContext | undefined> {
+    const inbound = requestContext?.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY);
+    // A replica restores this entry from JSON as a method-less husk; rebuild from the thread instead.
+    if (isUsableRenderContext(inbound)) return inbound;
+    if (state && 'render' in state) return (state.render as ChatChannelRenderContext | null) ?? undefined;
+    const render = await resolveChannelRenderContext(requestContext, () => this);
+    if (state) state.render = render ?? null;
+    return render;
   }
 
   /** Whether the Slack adapter opted into `generativeUI` (the only platform it supports). */
@@ -1311,9 +1454,39 @@ export class AgentChannels {
   }
 
   getOutputProcessors(configuredProcessors: OutputProcessorOrWorkflow[] = []): OutputProcessor[] {
-    const hasProcessor = configuredProcessors.some(p => !isProcessorWorkflow(p) && p.id === 'chat-channel-render');
-    if (hasProcessor) return [];
-    return [new ChatChannelOutputProcessor(this)];
+    const has = (id: string) => configuredProcessors.some(p => !isProcessorWorkflow(p) && p.id === id);
+    const processors: OutputProcessor[] = [];
+    // Ahead of the render processor, so the link's text reaches the thread.
+    if (Object.values(this.adapterConfigs).some(cfg => cfg.threadLink) && !has(THREAD_LINK_PROCESSOR_ID)) {
+      processors.push(
+        new ChannelThreadLinkProcessor(requestContext => {
+          // `channel` survives the request-context snapshot a replica restores; the
+          // render context does not, so read the platform from the entry that does
+          // and a restored run still links the thread it answers in (#31310). For
+          // the same reason the text display comes from the adapter config: hidden
+          // text never reaches the thread, so there is nothing to link.
+          const platform =
+            (requestContext.get('channel') as ChannelContext | undefined)?.platform ??
+            (requestContext.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY) as ChatChannelRenderContext | undefined)?.platform;
+          const cfg = platform ? this.adapterConfigs[platform] : undefined;
+          return cfg && cfg.textDisplay !== 'hidden' ? threadLinkOptions(cfg.threadLink) : undefined;
+        }),
+      );
+    }
+    if (!has('chat-channel-render')) processors.push(new ChatChannelOutputProcessor(this));
+    if (this.replyModeEnabled && !has(REPLY_STREAM_PROCESSOR_ID)) {
+      processors.push(
+        new ChannelReplyStreamProcessor(
+          requestContext => this.resolveRunRender(requestContext),
+          requestContext => {
+            const platform = (requestContext.get('channel') as ChannelContext | undefined)?.platform;
+            return !!platform && !!this.adapterConfigs[platform]?.replyMode;
+          },
+          async () => this.getMastra()?.getStorage()?.getStore('memory'),
+        ),
+      );
+    }
+    return processors;
   }
 
   /**
@@ -1336,6 +1509,20 @@ export class AgentChannels {
   getTools(): Record<string, unknown> {
     if (!this.toolsEnabled) return {};
     return this.makeChannelTools();
+  }
+
+  /**
+   * The conversation a channel tool call runs in, for `createChannelTools`.
+   * @internal
+   */
+  async __resolveToolScope(
+    context: { requestContext?: RequestContext; agent?: { threadId?: string } } | undefined,
+    settings: ChannelToolsSettings,
+  ): Promise<ChannelToolScope> {
+    const { adapter, threadId } = await this.getAdapterFromContext(context ?? {});
+    if (!this.chat) throw new Error('Channels are not initialized yet.');
+    const platform = Object.keys(this.adapters).find(key => this.adapters[key] === adapter) ?? adapter.name;
+    return createChannelToolScope({ chat: this.chat, adapter, platform, threadId, settings });
   }
 
   // ---------------------------------------------------------------------------
@@ -1584,10 +1771,9 @@ export class AgentChannels {
     this.log('error', `Error handling message ${JSON.stringify(diagnostic)}`, diagnostic);
     try {
       const adapterConfig = this.adapterConfigs[chatThread.adapter.name];
-      const errorMessage = adapterConfig?.formatError
-        ? adapterConfig.formatError(error, { requestContext })
-        : `❌ Error: ${error.message}`;
-      await chatThread.post(errorMessage);
+      const formatted = adapterConfig?.formatError?.(error, { requestContext });
+      const errorMessage = formatted === undefined ? `❌ Error: ${error.message}` : formatted;
+      if (errorMessage !== null) await chatThread.post(errorMessage);
     } catch (postErr) {
       this.log('warn', 'Failed to post error message to thread', {
         platform: chatThread.adapter.name,
@@ -1673,6 +1859,7 @@ export class AgentChannels {
               requestContext,
             })
         : undefined,
+      onCreate: () => markNewChannelThread(requestContext),
       mastra,
     });
 
@@ -1680,6 +1867,10 @@ export class AgentChannels {
     // In multi-user threads (e.g. Slack channels), the thread is owned by whoever
     // started it. Other participants' messages are still part of that thread's history.
     const threadResourceId = mastraThread.resourceId;
+    const threadMemory = { thread: mastraThread.id, resource: threadResourceId };
+    // Resolved once so history, attachments, and execution all use the same
+    // agent, and a failing hook stops the event before anything is persisted.
+    const agent = await this.getThreadDispatchAgent(threadMemory, requestContext);
 
     if (!message.author.isMe) {
       await this.rememberThreadFacts(mastraThread, chatThread, message, mastra).catch(error =>
@@ -1715,10 +1906,18 @@ export class AgentChannels {
         if (hasHistory) {
           const persisted = await this.persistThreadHistorySignals({
             buildSignals: () =>
-              this.buildThreadHistorySignals({ history, chatThread, platform, mastraThread, requestContext }),
+              this.buildThreadHistorySignals({
+                history,
+                chatThread,
+                platform,
+                mastraThread,
+                agent,
+                requestContext,
+              }),
+            agent,
             requestContext,
             thread: mastraThread,
-            memory: { thread: mastraThread.id, resource: threadResourceId },
+            memory: threadMemory,
             logContext,
           });
           if (!persisted) legacyHistoryBlock = formatLegacyHistoryBlock(history, chatThread, platform);
@@ -1749,7 +1948,7 @@ export class AgentChannels {
     });
     const parts: Exclude<AgentSignalContents, string> = [
       { type: 'text', text },
-      ...(await this.attachmentsToParts(attachments, requestContext)),
+      ...(await this.attachmentsToParts(attachments, requestContext, agent)),
     ];
 
     // Promote URLs in message text to file parts based on `inlineLinks` config.
@@ -1832,10 +2031,8 @@ export class AgentChannels {
       providerOptions,
       requestContext,
       thread: mastraThread,
-      memory: {
-        thread: mastraThread.id,
-        resource: threadResourceId,
-      },
+      memory: threadMemory,
+      agent,
       autoResumeSuspendedTools: canRenderApprovalButtons ? undefined : true,
     });
   }
@@ -1861,6 +2058,7 @@ export class AgentChannels {
   private async attachmentsToParts(
     attachments: Attachment[],
     requestContext: RequestContext,
+    agent: ChannelAgent,
   ): Promise<Exclude<AgentSignalContents, string>> {
     const parts: Exclude<AgentSignalContents, string> = [];
     let filesystem: Promise<WorkspaceFilesystem | undefined> | undefined;
@@ -1940,7 +2138,7 @@ export class AgentChannels {
         // fallback: some adapters with fetchData (Discord) have public URLs.
         let savedPath: string | undefined;
         if (att.fetchData && !(att.size !== undefined && att.size > MAX_ATTACHMENT_DOWNLOAD_BYTES)) {
-          filesystem ??= this.resolveAttachmentFilesystem(requestContext);
+          filesystem ??= this.resolveAttachmentFilesystem(requestContext, agent);
           const fs = await filesystem;
           if (fs) savedPath = await this.saveAttachmentToWorkspace(fs, att, att.fetchData, filename, mimeType);
         }
@@ -1961,9 +2159,12 @@ export class AgentChannels {
    * the same policy as the write tool so a deployer who disables or gates
    * writes doesn't get channel participants' files written anyway.
    */
-  private async resolveAttachmentFilesystem(requestContext: RequestContext): Promise<WorkspaceFilesystem | undefined> {
+  private async resolveAttachmentFilesystem(
+    requestContext: RequestContext,
+    agent: ChannelAgent,
+  ): Promise<WorkspaceFilesystem | undefined> {
     try {
-      const workspace = await this.getDispatchAgent()?.getWorkspace?.({ requestContext });
+      const workspace = await agent?.getWorkspace?.({ requestContext });
       if (!workspace) return undefined;
       const writeConfig = await resolveToolConfig(workspace.getToolsConfig(), WORKSPACE_TOOLS.FILESYSTEM.WRITE_FILE, {
         requestContext: Object.fromEntries(requestContext.entries()),
@@ -2037,9 +2238,10 @@ export class AgentChannels {
     chatThread: Thread;
     platform: string;
     mastraThread: Pick<StorageThreadType, 'id'>;
+    agent: ChannelAgent;
     requestContext: RequestContext;
   }): Promise<AgentSignalInput[]> {
-    const { history, chatThread, platform, mastraThread, requestContext } = args;
+    const { history, chatThread, platform, mastraThread, agent, requestContext } = args;
     const ordered: Array<{ message: Message; gapAfter: boolean }> = [];
     if (history.root) ordered.push({ message: history.root, gapAfter: history.omitted > 0 });
     for (const message of history.recent) ordered.push({ message, gapAfter: false });
@@ -2068,7 +2270,7 @@ export class AgentChannels {
       const text = messageText(message);
       const parts: Exclude<AgentSignalContents, string> = [
         ...(text ? [{ type: 'text' as const, text }] : []),
-        ...(await this.attachmentsToParts(message.attachments ?? [], requestContext)),
+        ...(await this.attachmentsToParts(message.attachments ?? [], requestContext, agent)),
       ];
       if (parts.length > 0) {
         const { attributes, providerOptions } = await this.buildEventContext({
@@ -2131,13 +2333,15 @@ export class AgentChannels {
   protected async persistThreadHistorySignals(args: {
     /** Builds the rows (downloads attachments); call only after deciding persistence is possible. */
     buildSignals: () => Promise<AgentSignalInput[]>;
+    /** The agent selected for this event. */
+    agent: ChannelAgent;
     requestContext: RequestContext;
     thread: StorageThreadType;
     memory: { thread: string; resource: string };
     /** Platform and message identifiers for log lines. */
     logContext: ThreadHistoryLogContext;
   }): Promise<boolean> {
-    const memory = await this.getDispatchAgent().getMemory({ requestContext: args.requestContext });
+    const memory = await args.agent.getMemory({ requestContext: args.requestContext });
     if (!memory) return false;
     return this.saveThreadHistorySignals({ ...args, memory, target: args.memory });
   }
@@ -2201,7 +2405,7 @@ export class AgentChannels {
     {
       approvalContext,
       requesterId,
-    }: { approvalContext?: { toolCallId: string; messageId: string }; requesterId?: string } = {},
+    }: { approvalContext?: { toolCallId: string; messageId: string; byUser?: string }; requesterId?: string } = {},
   ): ChatChannelRenderContext {
     const adapter = this.adapters[platform]!;
     const adapterConfig = this.adapterConfigs[platform];
@@ -2329,6 +2533,9 @@ export class AgentChannels {
     if (typeof externalThreadId !== 'string' || externalThreadId.length === 0) return null;
     if (!this.adapters[platform]) return null;
 
+    // `Mastra` starts initialization without awaiting it, so a run that starts right after the
+    // agent is registered (a signal or schedule wake) can get here first.
+    if (platform === 'slack' && !this.chat && this.initPromise) await this.initPromise.catch(() => {});
     const chat = this.chat;
     if (!chat) return null;
 
@@ -2390,11 +2597,11 @@ export class AgentChannels {
     }
     const memoryStore = await mastra.getStorage()?.getStore('memory');
     if (!memoryStore) return;
-    // Re-read so keys other writers set since `thread` was loaded survive.
-    const current = (await memoryStore.getThreadById({ threadId: thread.id }))?.metadata ?? metadata;
-    await memoryStore.patchThread({
+    // Only these two keys: the stores merge them into the latest metadata, so keys other
+    // writers set meanwhile (reply claims, the reply reminder's clock) survive.
+    await memoryStore.updateThreadMetadata({
       id: thread.id,
-      metadata: { ...current, [LAST_SENDER_KEY]: sender, [IS_DM_KEY]: chatThread.isDM },
+      update: () => ({ [LAST_SENDER_KEY]: sender, [IS_DM_KEY]: chatThread.isDM }),
     });
   }
 
@@ -2425,7 +2632,8 @@ export class AgentChannels {
    * normally in cards/hidden modes.
    *
    * When the run's stream ends, an empty status is sent to clear any status
-   * this run set, so runs that end without posting a message (e.g. terminated
+   * left on the thread — set by this run or by a channel handler before it
+   * dispatched — so runs that end without posting a message (e.g. terminated
    * by `stopWhen` on a tool call, or aborted) don't leave a stale status
    * pinned to the thread.
    */
@@ -2445,7 +2653,6 @@ export class AgentChannels {
           : defaultTypingStatus;
 
     let currentTypingStatus: string | undefined;
-    let statusSent = false;
 
     try {
       for await (const chunk of stream) {
@@ -2469,7 +2676,6 @@ export class AgentChannels {
           }
           if (typeof result === 'string' && result.length > 0 && result !== currentTypingStatus) {
             currentTypingStatus = result;
-            statusSent = true;
             chatThread.startTyping(result).catch(e => {
               this.log('debug', 'Typing indicator failed (best-effort)', {
                 platform,
@@ -2491,12 +2697,15 @@ export class AgentChannels {
       // End of the run's stream (the session queue closed on the terminal
       // step-finish / error / abort, or the driver stopped consuming). Slack's
       // `assistant.threads.setStatus` only auto-clears on `chat.postMessage`,
-      // so a run that set a status but never posted a message would leave it
+      // so a status left by a run that never posted a message would stay
       // pinned on the thread indefinitely. Send an empty status to clear it —
-      // a no-op when a post already cleared it. Skip the clear while the
-      // streaming gate is active: the in-flight streaming post clears the
-      // status when it completes.
-      if (statusSent && !typingGate.active) {
+      // a no-op when a post already cleared it. Clear even when this run's
+      // stream set no status itself: a channel handler may have set one before
+      // dispatching (e.g. an early "is thinking..." acknowledgement), and a
+      // custom `typingStatus` that ignores every chunk of the run would never
+      // replace it. Skip the clear while the streaming gate is active: the
+      // in-flight streaming post clears the status when it completes.
+      if (typingStatusFn && !typingGate.active) {
         chatThread.startTyping('').catch(e => {
           this.log('debug', 'Typing clear failed (best-effort)', { platform, threadId: chatThread.id, error: e });
         });
@@ -2514,6 +2723,8 @@ export class AgentChannels {
     mastra: Mastra;
     card: ApprovalCardKey;
     platform: string;
+    /** The run this instance saw post the card; see {@link readPersistedApproval}. */
+    knownRunId?: string;
   }): Promise<{ result: ApprovalLookupResult; cached: boolean }> {
     const key = approvalCardKey(args.card);
     const cached = this.getApprovalLookup(key);
@@ -2523,7 +2734,12 @@ export class AgentChannels {
 
     // Entries are per card, so a card posted later for a reused toolCallId
     // gets its own key and needs no invalidation.
-    const promise = this.readPersistedApproval({ mastra: args.mastra, platform: args.platform, ...args.card });
+    const promise = this.readPersistedApproval({
+      mastra: args.mastra,
+      platform: args.platform,
+      knownRunId: args.knownRunId,
+      ...args.card,
+    });
     this.approvalLookupsInFlight.set(key, promise);
     try {
       const result = await promise;
@@ -2535,37 +2751,6 @@ export class AgentChannels {
     } finally {
       this.approvalLookupsInFlight.delete(key);
     }
-  }
-
-  /**
-   * Whether a card's tool call was answered elsewhere: its run is suspended
-   * again, but on other tool calls. A target from the lookup cache or from
-   * posting the card can outlive its approval, and a history scan can race
-   * another instance's answer; a `DurableAgent` resume would then apply the old
-   * answer to the run's newer tool call. One read of the thread's suspended
-   * runs, no history scan.
-   *
-   * A run that is not suspended (finished, aborted, still resuming, or whose
-   * suspension is not stored yet) is left to the resume, which reports those
-   * cases itself. This matches core's own rule for a stale `toolCallId`.
-   */
-  private async isAnsweredElsewhere(args: {
-    runId: string;
-    toolCallId: string;
-    memory: { thread: string; resource: string };
-  }): Promise<boolean> {
-    // AgentControllerChannels sets no agent: its session's armed approval gate
-    // rejects a stale target itself.
-    const agent = this.getDispatchAgent() as ChannelAgent | undefined;
-    if (!agent) return false;
-    const { runs } = await agent.listSuspendedRuns({
-      threadId: args.memory.thread,
-      resourceId: args.memory.resource,
-    });
-    const suspendedToolCallIds = (runs.find(run => run.runId === args.runId)?.toolCalls ?? [])
-      .map(toolCall => toolCall.toolCallId)
-      .filter((id): id is string => id !== undefined);
-    return suspendedToolCallIds.length > 0 && !suspendedToolCallIds.includes(args.toolCallId);
   }
 
   /** The cached entry for a card, or undefined when missing or expired. */
@@ -2602,11 +2787,19 @@ export class AgentChannels {
     threadId,
     toolCallId,
     platform,
+    knownRunId,
   }: {
     mastra: Mastra;
     threadId: string;
     toolCallId: string;
     platform: string;
+    /**
+     * Set when this instance posted the card. A store that never updates a saved
+     * message keeps the tool call without its pending entry, so history can't
+     * tell whether it was answered; the read then only finds who asked, and core
+     * decides whether the run still waits.
+     */
+    knownRunId?: string;
   }): Promise<ApprovalLookupResult> {
     const storage = mastra.getStorage();
     const memoryStore = storage ? await storage.getStore('memory') : undefined;
@@ -2645,12 +2838,19 @@ export class AgentChannels {
           // Agents store the pending entry on the newest assistant message that
           // carries the tool call, so reaching that message without one means
           // the approval was answered; older history cannot hold it.
-          const answered =
-            msg.role === 'assistant' &&
-            (msg.content?.parts ?? []).some(
-              part => part.type === 'tool-invocation' && part.toolInvocation.toolCallId === toolCallId,
-            );
-          if (answered) return { status: 'answered' };
+          const call =
+            msg.role === 'assistant'
+              ? (msg.content?.parts ?? []).find(
+                  part => part.type === 'tool-invocation' && part.toolInvocation.toolCallId === toolCallId,
+                )
+              : undefined;
+          if (call?.type === 'tool-invocation') {
+            if (!knownRunId) return { status: 'answered' };
+            const { toolName, args } = call.toolInvocation;
+            found = { toolCallId, runId: knownRunId, toolName, args: storedToolArgsSchema.safeParse(args).data ?? {} };
+            earlier = messages.slice(index + 1);
+            break;
+          }
         }
       }
       // Stop once the user turn that led to the approval is fully read.
@@ -2663,24 +2863,25 @@ export class AgentChannels {
 
     // Recover the card's owner from the user turn that led to it.
     const turn = turnBounds();
-    const authors = new Set(
-      (turn.start === -1 ? [] : earlier.slice(turn.start, turn.end === -1 ? undefined : turn.end))
-        .map(
-          m =>
-            (
-              m.content?.providerMetadata?.mastra as
-                | { channels?: Record<string, { author?: { userId?: string } }> }
-                | undefined
-            )?.channels?.[platform]?.author?.userId,
-        )
-        .filter((id): id is string => !!id),
+    const turnAuthors = (
+      turn.start === -1 ? [] : earlier.slice(turn.start, turn.end === -1 ? undefined : turn.end)
+    ).map(
+      m =>
+        // SAFETY: inbound channel messages store their author here; optional chaining handles any other shape.
+        (
+          m.content?.providerMetadata?.mastra as
+            | { channels?: Record<string, { author?: { userId?: string } }> }
+            | undefined
+        )?.channels?.[platform]?.author?.userId,
     );
+    const authors = new Set(turnAuthors.filter((id): id is string => !!id));
     return {
       status: 'pending',
       runId: found.parentRunId ?? found.runId,
       toolName: found.toolName,
       args: found.args,
       authors: [...authors],
+      unattributed: turnAuthors.some(id => !id),
     };
   }
 
@@ -2767,6 +2968,50 @@ export class AgentChannels {
   }
 
   /**
+   * Map a chat thread to a Mastra thread (creating the mapping if needed) and
+   * subscribe to it, so follow-up replies reach the agent without a mention.
+   *
+   * Use this for threads the bot started itself, e.g. a scheduled digest posted
+   * to Slack. Inbound messages create the mapping automatically, but a thread
+   * the bot opened has none until someone mentions it. An existing mapping is
+   * reused and keeps its original owner.
+   *
+   * @example
+   * ```ts
+   * const sent = await channel.post('Daily digest');
+   * await agent.getChannels()!.subscribeThread({ thread: sent.thread, resourceId: 'digest-bot' });
+   * ```
+   */
+  async subscribeThread({
+    thread,
+    resourceId,
+    threadId,
+  }: {
+    thread: Thread;
+    /** Owner of the Mastra thread when a new mapping is created. */
+    resourceId: string;
+    /** Id for a newly created Mastra thread. Defaults to a random UUID. */
+    threadId?: string;
+  }): Promise<StorageThreadType> {
+    const mastra = this.getMastra();
+    if (!mastra) {
+      throw new Error('subscribeThread requires the agent to be registered with a Mastra instance.');
+    }
+    await this.initialize(mastra);
+
+    const mastraThread = await this.getOrCreateThread({
+      externalThreadId: thread.id,
+      channelId: thread.channelId,
+      platform: thread.adapter.name,
+      resourceId,
+      threadId: threadId ? () => threadId : undefined,
+      mastra,
+    });
+    await this.stateAdapter.subscribe(thread.id);
+    return mastraThread;
+  }
+
+  /**
    * Resolves an existing Mastra thread for the given external IDs, or creates one.
    */
   private async getOrCreateThread({
@@ -2775,6 +3020,7 @@ export class AgentChannels {
     platform,
     resourceId,
     threadId,
+    onCreate,
     mastra,
   }: {
     externalThreadId: string;
@@ -2792,6 +3038,8 @@ export class AgentChannels {
      * Omitted: a random UUID.
      */
     threadId?: (resolvedResourceId: string, defaultThreadId: string) => string | Promise<string>;
+    /** Called once when a new thread is created, never when one is reused. */
+    onCreate?: () => void;
     mastra: Mastra;
   }): Promise<StorageThreadType> {
     const {
@@ -2805,6 +3053,7 @@ export class AgentChannels {
       mastra,
     });
     if (existingThread) return existingThread;
+    onCreate?.();
 
     const resolvedResourceId = typeof resourceId === 'function' ? await resourceId() : resourceId;
     const defaultThreadId = crypto.randomUUID();
@@ -3068,4 +3317,22 @@ async function storedAttachmentBytes(fs: WorkspaceFilesystem, dir: string, root 
     else total += entry.size ?? (await fs.stat(path)).size;
   }
   return total;
+}
+
+const REPLY_MODE_PROCESSOR_ID = 'channel-reply-mode';
+const REPLY_STREAM_PROCESSOR_ID = 'channel-reply-stream';
+const THREAD_LINK_PROCESSOR_ID = 'channel-thread-link';
+
+/** Reply mode keeps reply text and tool calls out of the thread and shows progress in the status, unless set. */
+function withReplyModeDefaults(cfg: ChannelAdapterConfig): ChannelAdapterConfig {
+  const legacyCards = 'cards' in cfg && cfg.cards !== undefined;
+  // An explicit `undefined` means "not set", so it must not clear a default.
+  const set = Object.fromEntries(Object.entries(cfg).filter(([, value]) => value !== undefined));
+  const textDisplay = cfg.textDisplay ?? 'hidden';
+  return {
+    textDisplay,
+    ...(legacyCards ? {} : { toolDisplay: 'hidden' }),
+    typingStatus: channelReplyTypingStatus(textDisplay),
+    ...set,
+  } as ChannelAdapterConfig;
 }

@@ -30,7 +30,7 @@ export function AskUserOptions({ children, className, ...props }: ComponentProps
 
   if (context.selectionMode === 'multi_select') {
     return (
-      <Fieldset aria-label="Answer options" {...props} className={cn('gap-2', className)}>
+      <Fieldset aria-label="Answer options" {...props} className={className}>
         {children}
       </Fieldset>
     );
@@ -43,7 +43,7 @@ export function AskUserOptions({ children, className, ...props }: ComponentProps
   return (
     <Fieldset
       {...props}
-      className={cn('gap-2', className)}
+      className={className}
       render={
         <RadioGroup
           aria-labelledby={context.questionId}
@@ -62,6 +62,7 @@ export interface AskUserOptionItemProps {
   value: string;
   children: ReactNode;
   description?: string;
+  recommended?: boolean;
   disabled?: boolean;
   className?: string;
 }
@@ -70,6 +71,7 @@ export function AskUserOptionItem({
   value,
   children,
   description,
+  recommended,
   disabled = false,
   className,
 }: AskUserOptionItemProps) {
@@ -84,6 +86,7 @@ export function AskUserOptionItem({
     <AskUserOptionRow
       label={children}
       description={description}
+      recommended={recommended}
       disabled={isDisabled}
       className={className}
       control={
@@ -171,7 +174,7 @@ export function AskUserCustomAnswer({
       disabled={context.disabled}
       onClick={handleRowClick}
       className={cn(
-        'items-start gap-2.5 rounded-lg px-3 py-2 data-disabled:opacity-50',
+        'items-start gap-2 rounded-lg px-3 py-2 data-disabled:opacity-50',
         !context.isCustomAnswerSelected && 'state-layer',
         className,
       )}
@@ -194,12 +197,12 @@ export function AskUserCustomAnswer({
           onBlur={context.unselectEmptyCustomAnswer}
           placeholder={label}
           variant="unstyled"
-          className={cn('h-auto min-w-0 flex-1 px-0', 'text-body')}
+          className={cn('h-auto min-w-0 flex-1 px-0', 'text-body-sm')}
           autoFocus
         />
       ) : (
         <FieldLabel className="flex-1">
-          <Txt as="span" variant="body" tone="ink">
+          <Txt as="span" variant="body-sm" tone="ink">
             {label}
           </Txt>
         </FieldLabel>

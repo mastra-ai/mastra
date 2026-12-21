@@ -160,74 +160,55 @@ export async function* maskStreamTags(
   let isMasking = false;
   let isBuffering = false;
 
-  // used for checking in chunks that include tags or partial tags + some other non-tag text
-  // eg: "o <tag_name" or "name> w", can trim before-start to get "<tag_name" or after-end to get "name>"
-  const trimOutsideDelimiter = (text: string, delimiter: string, trim: 'before-start' | 'after-end') => {
+  // trims text after the first delimiter, eg "name> w" -> "name>"
+  const trimAfterDelimiter = (text: string, delimiter: string) => {
     if (!text.includes(delimiter)) {
       return text;
     }
-
-    const parts = text.split(delimiter);
-
-    if (trim === `before-start`) {
-      return `${delimiter}${parts[1]}`;
-    }
-
-    return `${parts[0]}${delimiter}`;
+    return `${text.split(delimiter)[0]}${delimiter}`;
   };
 
-  // Helper to check if text starts with pattern (ignoring whitespace)
-  // When checking partial tags: startsWith(buffer, openTag) checks if buffer could be start of tag
-  // When checking full tags: startsWith(chunk, openTag) checks if chunk starts with full tag
-  const startsWith = (text: string, pattern: string) => {
-    // check start of opening tag
-    if (pattern.includes(openTag.substring(0, 3))) {
-      // our pattern for checking the start is always based on xml-like tags
-      // if the pattern looks like our opening tag and the pattern also includes
-      // some other chunked text before it, we just wanted to check the xml part of the pattern
-      pattern = trimOutsideDelimiter(pattern, `<`, `before-start`);
+  // Find the first complete opening tag in `text`, or else a trailing partial one that later chunks could complete.
+  // Each '<' is a candidate, so a rejected prefix like "<s" in "<sx <secret>" doesn't hide a later opener.
+  const findOpenTag = (text: string) => {
+    for (let i = text.indexOf('<'); i !== -1; i = text.indexOf('<', i + 1)) {
+      const candidate = text.slice(i);
+      if (candidate.startsWith(openTag)) return { kind: 'open' as const, prefix: text.slice(0, i) };
+      if (openTag.startsWith(candidate)) return { kind: 'partial' as const, prefix: text.slice(0, i), rest: candidate };
     }
-
-    return text.trim().startsWith(pattern.trim());
+    return { kind: 'text' as const };
   };
 
   for await (const chunk of stream) {
     fullContent += chunk;
 
-    if (isBuffering) buffer += chunk;
-
-    const chunkHasTag = startsWith(chunk, openTag);
-    const bufferHasTag = !chunkHasTag && isBuffering && startsWith(openTag, buffer);
-
     let toYieldBeforeMaskedStartTag = ``;
-    // Check if we should start masking chunks
-    if (!isMasking && (chunkHasTag || bufferHasTag)) {
-      isMasking = true;
+    if (!isMasking) {
+      const pending = buffer + chunk;
+      buffer = '';
       isBuffering = false;
+      const found = findOpenTag(pending);
 
-      // check if the buffered text includes text before the start tag. ex "o <tag_name", "o" should be yielded and not masked
-      const taggedTextToMask = trimOutsideDelimiter(buffer, `<`, `before-start`);
-      if (taggedTextToMask !== buffer.trim()) {
-        toYieldBeforeMaskedStartTag = buffer.replace(taggedTextToMask, ``);
+      if (found.kind === 'text') {
+        yield pending;
+        continue;
       }
 
-      buffer = '';
+      // Hold a possible opening tag (eg "<sec" could become "<secret>") and release the text before it
+      if (found.kind === 'partial') {
+        if (found.prefix) yield found.prefix;
+        buffer = found.rest;
+        isBuffering = true;
+        continue;
+      }
+
+      isMasking = true;
+      // Look for the close only from the opener on, so a literal "</tag>" before it can't end masking early
+      fullContent = pending.slice(found.prefix.length);
+      // text before the start tag, ex "o <tag_name", should be yielded and not masked. Whitespace is kept too, so the
+      // output doesn't depend on whether the opener arrived split (where the prefix was already released) or whole.
+      toYieldBeforeMaskedStartTag = found.prefix;
       onStart?.();
-    }
-
-    // Check if we should start buffering (looks like part of the opening tag but it's not the full <tag> yet eg <ta - could be <table> but we don't know yet)
-    if (!isMasking && !isBuffering && startsWith(openTag, chunk) && chunk.trim() !== '') {
-      isBuffering = true;
-      buffer += chunk;
-      continue;
-    }
-
-    // We're buffering, need to check again if our buffer has deviated from the opening <tag> eg <tag2>
-    if (isBuffering && buffer && !startsWith(openTag, buffer)) {
-      yield buffer;
-      buffer = '';
-      isBuffering = false;
-      continue;
     }
 
     // Check if we should stop masking chunks (since the content includes the closing </tag>)
@@ -238,8 +219,12 @@ export async function* maskStreamTags(
       const lastFullContent = fullContent;
       fullContent = ``; // reset to handle streams with multiple full tags that have text inbetween
 
+      if (toYieldBeforeMaskedStartTag) {
+        yield toYieldBeforeMaskedStartTag;
+      }
+
       // check to see if we have a partial chunk outside the close tag. if we do we need to yield it so it isn't swallowed with the masked text
-      const textUntilEndTag = trimOutsideDelimiter(lastFullContent, closeTag, 'after-end');
+      const textUntilEndTag = trimAfterDelimiter(lastFullContent, closeTag);
       if (textUntilEndTag !== lastFullContent) {
         yield lastFullContent.replace(textUntilEndTag, ``);
       }
@@ -260,6 +245,11 @@ export async function* maskStreamTags(
 
     // default yield the chunk
     yield chunk;
+  }
+
+  // The stream ended on what looked like the start of an opening tag, so it was ordinary text
+  if (isBuffering && buffer) {
+    yield buffer;
   }
 }
 
@@ -291,6 +281,11 @@ export interface ToolOptions extends Partial<ObservabilityContext> {
   agentName?: string;
   agentId?: string;
   model?: MastraLanguageModel | MastraLegacyLanguageModel;
+  /**
+   * Set to `false` to send the tool's input schema as written, without provider schema compat
+   * rewrites. Set from the agent's `toolSchemaCompat` option.
+   */
+  toolSchemaCompat?: boolean;
   /**
    * Optional async writer used to stream tool output chunks back to the caller. Tools should treat this as fire-and-forget I/O.
    */
@@ -495,6 +490,28 @@ export function rebindProcessorTools<T extends Record<string, unknown>>(tools: T
     if (rebind) rebound[name] = rebind(requestContext);
   }
   return rebound as T;
+}
+
+/**
+ * Rebuilds a suspended step's tools for the caller resuming it, so nothing built for an earlier
+ * caller runs for this one. Tools a processor added are rebuilt for `requestContext` (#27544).
+ * Every other tool is replaced by the caller's own, or dropped when the caller's build lacks it.
+ * Tools the step did not offer stay out: the model already chose its call.
+ */
+export function refreshStepToolsForCaller<T extends Record<string, unknown>>(
+  stepTools: T,
+  callerTools: Record<string, unknown>,
+  requestContext: RequestContext,
+): T {
+  const next: Record<string, unknown> = {};
+  for (const [name, tool] of Object.entries(stepTools)) {
+    const rebind = (tool as { [rebindToRequestContext]?: (rc: RequestContext) => unknown } | undefined)?.[
+      rebindToRequestContext
+    ];
+    if (rebind) next[name] = rebind(requestContext);
+    else if (name in callerTools) next[name] = callerTools[name];
+  }
+  return next as T;
 }
 
 export function makeCoreToolV5(

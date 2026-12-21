@@ -1,25 +1,36 @@
-import { describe, expect, it } from 'vitest';
+import {
+  pullRequestSourceNumber,
+  reviewedPullRequest,
+  workingPullRequest,
+  workItemBranch,
+} from '@internal/factory-contract';
 
+import type { WorkItemSourceRow } from '@internal/factory-contract';
+import { describe, expect, it } from 'vitest';
 import type { Card } from '../storage/domains/work-items/base.js';
-import type { WorkItemSourceRow } from '../storage/domains/work-items/work-item-schema.js';
 import { createProviderWorkItemForTests } from '../storage/test-utils.js';
-import { workItemBranch } from '../work-item-branch.js';
-import { pullRequestSourceNumber, reviewedPullRequest, workingPullRequest } from '../work-items/change-requests.js';
 import { defineBoard } from './define-board.js';
 import { boardRegistryOf, createBoardRegistry } from './registry.js';
 import {
+  authoringPhase,
   awaitsAcceptance,
-  boardFlow,
   boardForWorkItem,
   boundChangeRequestNumber,
   cardOwnsBranch,
+  changeRequestAuthorContext,
   isTerminalWorkItem,
-  resolveBoardClosure,
+  pullRequestReviewPhase,
+  closingPhases,
   resolveBoardToolRule,
   resolvePhaseSemantics,
+  reviewedChangeRequest,
+  selfReviewPhase,
+  triagePhase,
   workItemPhaseSemantics,
+  withPullRequestLoop,
 } from './semantics.js';
 import { createTestBoard } from './test-utils.js';
+import { workBoard } from './work.js';
 
 describe('boardForWorkItem', () => {
   it('prefers the persisted board', () => {
@@ -101,7 +112,44 @@ describe('workItemPhaseSemantics', () => {
   });
 });
 
-describe('boardFlow', () => {
+describe("a board's loop phases", () => {
+  it('keeps self-review on the phase ending with factory_self_review when an earlier review phase grants opening change requests too', () => {
+    const board = (qaGrants: boolean, exit = 'factory_self_review') =>
+      defineBoard({
+        id: 'ship',
+        name: 'Ship',
+        initialPhase: 'inbox',
+        phases: {
+          inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['make'] },
+          make: { name: 'Make', kind: 'working', runner: { context: 'work' }, nextPhases: ['qa'] },
+          qa: {
+            name: 'QA',
+            kind: 'working',
+            runner: { context: 'review' },
+            nextPhases: ['self-review'],
+            ...(qaGrants ? { tools: ['source_control_create_change_request'] } : {}),
+          },
+          'self-review': {
+            name: 'Self-review',
+            kind: 'working',
+            runner: { context: 'review' },
+            tools: ['source_control_create_change_request'],
+            exitTool: exit === 'factory_self_review' ? { id: exit, autoApprove: true } : { id: exit, approved: 'ship' },
+            outcomes: [
+              { key: 'fix', label: 'Needs fixes', to: 'make' },
+              { key: 'ship', label: 'Ship', to: 'shipped' },
+            ],
+            nextPhases: ['make', 'shipped'],
+          },
+          shipped: { name: 'Shipped', kind: 'terminal' },
+        },
+      });
+    expect(selfReviewPhase(board(false))).toBe('self-review');
+    expect(selfReviewPhase(board(true))).toBe('self-review');
+    // A self-review that ends by opening the change request keeps the part too.
+    expect(selfReviewPhase(board(true, 'source_control_create_change_request'))).toBe('self-review');
+  });
+
   it('never takes a second pull request review phase for self-review', () => {
     const board = defineBoard({
       id: 'ship',
@@ -114,21 +162,38 @@ describe('boardFlow', () => {
           name: 'PR',
           kind: 'working',
           runner: { context: 'review' },
-          tools: ['factory_record_review_verdict', 'factory_review_source'],
+          outcomes: [{ key: 'approve', label: 'Approved', to: 'pr' }],
           nextPhases: ['recheck', 'shipped'],
         },
         recheck: {
           name: 'Recheck',
           kind: 'working',
           runner: { context: 'review' },
-          tools: ['factory_record_review_verdict', 'factory_review_source'],
+          outcomes: [{ key: 'approve', label: 'Approved', to: 'recheck' }],
           nextPhases: ['shipped'],
         },
         shipped: { name: 'Shipped', kind: 'terminal' },
       },
     });
-    expect(boardFlow(board)).toMatchObject({ pullRequestReview: 'pr', build: 'make' });
-    expect(boardFlow(board).selfReview).toBeUndefined();
+    expect(pullRequestReviewPhase(board)).toBe('pr');
+    expect(authoringPhase(board)).toBe('make');
+    expect(selfReviewPhase(board)).toBeUndefined();
+  });
+
+  it('takes a review phase whose outcomes never keep the card as a step, not a pull request review', () => {
+    const board = defineBoard({
+      id: 'qa',
+      name: 'QA',
+      initialPhase: 'inbox',
+      phases: {
+        inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['make'] },
+        make: { name: 'Make', kind: 'working', runner: { context: 'work' }, nextPhases: ['check'] },
+        check: { name: 'Check', kind: 'working', runner: { context: 'review' }, nextPhases: ['make', 'shipped'] },
+        shipped: { name: 'Shipped', kind: 'terminal' },
+      },
+    });
+    expect(pullRequestReviewPhase(board)).toBeUndefined();
+    expect(selfReviewPhase(board)).toBeUndefined();
   });
 
   it('marks no triage phase on a board that builds nothing', () => {
@@ -143,9 +208,143 @@ describe('boardFlow', () => {
         done: { name: 'Done', kind: 'terminal' },
       },
     });
-    expect(boardFlow(board).triage).toBeUndefined();
+    expect(triagePhase(board)).toBeUndefined();
     expect(awaitsAcceptance(board, 'draft')).toBe(false);
     expect(awaitsAcceptance(board, 'inbox')).toBe(true);
+  });
+});
+
+describe("a card's pull request loop", () => {
+  const delivery = defineBoard({
+    id: 'delivery',
+    name: 'Delivery',
+    initialPhase: 'todo',
+    phases: {
+      todo: { name: 'To do', kind: 'resting', nextPhases: ['spec', 'make'] },
+      spec: { name: 'Spec', kind: 'working', runner: { context: 'dev' }, nextPhases: ['make'] },
+      make: { name: 'Make', kind: 'working', runner: { context: 'dev' }, nextPhases: ['pr', 'done'] },
+      pr: {
+        name: 'PR',
+        kind: 'working',
+        runner: { context: 'review' },
+        outcomes: [
+          { key: 'fix', label: 'Needs fixes', to: 'make' },
+          { key: 'ok', label: 'Looks good', to: 'pr' },
+        ],
+        nextPhases: ['make', 'done'],
+      },
+      done: { name: 'Done', kind: 'terminal' },
+    },
+  });
+  const boards = createBoardRegistry({ boards: [delivery] });
+  const session = (id: string) => ({ sessionId: id, threadId: id, branch: 'factory/x' });
+  const card = (overrides: Partial<Pick<Card, 'metadata' | 'sessions' | 'stages' | 'stageHistory'>> = {}) => ({
+    board: 'delivery',
+    metadata: {},
+    sessions: {},
+    stages: ['pr'],
+    stageHistory: [],
+    ...overrides,
+  });
+  const visited = (...stages: string[]) => stages.map(stage => ({ stage, enteredAt: '2030-01-01', by: 'user-1' }));
+
+  it("reads the board's own phases: where pull requests open from, are reviewed, and go back to", () => {
+    expect(withPullRequestLoop(boards, card()).pullRequestLoop).toEqual({
+      initialPhase: 'todo',
+      pullRequestReview: 'pr',
+      authorPhases: ['make'],
+      sendBack: 'make',
+      authorContext: 'dev',
+    });
+  });
+
+  it('sends feedback to the context recorded as the change request author', () => {
+    const recorded = card({ metadata: { changeRequestAuthorContext: 'dev' }, sessions: { review: session('r') } });
+    expect(withPullRequestLoop(boards, recorded).pullRequestLoop?.authorContext).toBe('dev');
+  });
+
+  it('falls back to the most recently visited context outside review that holds a session, then to the authoring phase', () => {
+    const sessions = { triage: session('t'), dev: session('d'), review: session('r') };
+    const stored = { metadata: {}, sessions, stages: ['pr'], stageHistory: visited('todo', 'make', 'pr') };
+    expect(changeRequestAuthorContext(delivery, stored)).toBe('dev');
+    // A card whose history names no such phase still has its sessions outside review.
+    expect(changeRequestAuthorContext(delivery, { ...stored, stageHistory: [] })).toBe('triage');
+    // Only a review session: feedback goes to the context of the phase pull requests open from.
+    expect(changeRequestAuthorContext(delivery, { ...stored, sessions: { review: session('r') } })).toBe('dev');
+  });
+
+  it('falls back to the phase that builds the work when self-review sits between it and the pull request review', () => {
+    const checked = defineBoard({
+      id: 'checked',
+      name: 'Checked',
+      initialPhase: 'todo',
+      phases: {
+        todo: { name: 'To do', kind: 'resting', nextPhases: ['make'] },
+        make: { name: 'Make', kind: 'working', runner: { context: 'dev' }, nextPhases: ['self'] },
+        self: {
+          name: 'Self-review',
+          kind: 'working',
+          runner: { context: 'review' },
+          tools: ['source_control_create_change_request'],
+          outcomes: [
+            { key: 'approve', label: 'Approved', to: 'self' },
+            { key: 'fix', label: 'Needs fixes', to: 'make' },
+          ],
+          exitTool: { id: 'factory_self_review', approved: 'approve', refused: 'fix' },
+          nextPhases: ['make', 'pr'],
+        },
+        pr: {
+          name: 'PR',
+          kind: 'working',
+          runner: { context: 'review' },
+          outcomes: [
+            { key: 'fix', label: 'Needs fixes', to: 'make' },
+            { key: 'ok', label: 'Looks good', to: 'pr' },
+          ],
+          nextPhases: ['make', 'done'],
+        },
+        done: { name: 'Done', kind: 'terminal' },
+      },
+    });
+    const reviewOnly = { metadata: {}, sessions: { review: session('r') }, stages: ['self'], stageHistory: [] };
+
+    expect(changeRequestAuthorContext(checked, reviewOnly)).toBe('dev');
+  });
+});
+
+describe('the phases a board makes and sorts work in', () => {
+  it('reads them from runner contexts and moves, not phase keys', () => {
+    const board = defineBoard({
+      id: 'pipeline',
+      name: 'Pipeline',
+      initialPhase: 'inbox',
+      phases: {
+        inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['sort'] },
+        sort: { name: 'Sort', kind: 'working', runner: { context: 'sorter' }, nextPhases: ['spec'] },
+        spec: { name: 'Spec', kind: 'working', runner: { context: 'dev' }, nextPhases: ['make'] },
+        make: { name: 'Make', kind: 'working', runner: { context: 'dev' }, nextPhases: ['qa'] },
+        qa: { name: 'QA', kind: 'working', runner: { context: 'review' }, nextPhases: ['make', 'done'] },
+        done: { name: 'Done', kind: 'terminal' },
+      },
+    });
+    expect(authoringPhase(board)).toBe('make');
+    expect(triagePhase(board)).toBe('sort');
+  });
+
+  it('finds neither on a board that hands nothing to review', () => {
+    const board = defineBoard({
+      id: 'post',
+      name: 'Post',
+      initialPhase: 'inbox',
+      phases: {
+        inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['sort'] },
+        sort: { name: 'Sort', kind: 'working', runner: { context: 'sorter' }, nextPhases: ['draft'] },
+        draft: { name: 'Draft', kind: 'working', runner: { context: 'writer' }, nextPhases: ['done'] },
+        done: { name: 'Done', kind: 'terminal' },
+      },
+    });
+    expect(authoringPhase(board)).toBeUndefined();
+    expect(triagePhase(board)).toBeUndefined();
   });
 });
 
@@ -194,51 +393,28 @@ describe('isTerminalWorkItem', () => {
   });
 });
 
-describe('resolveBoardClosure', () => {
-  const release = createTestBoard();
-  const closingRelease = defineBoard({
-    id: 'closing',
-    title: 'Closing release',
-    initialPhase: 'queued',
-    sourceClosed: { completed: 'shipped', canceled: 'dropped' },
-    phases: {
-      queued: { title: 'Queued', kind: 'resting', outcomes: { ship: 'shipped', drop: 'dropped' } },
-      shipped: { title: 'Shipped', kind: 'terminal' },
-      dropped: { title: 'Dropped', kind: 'terminal' },
-    },
-  });
-  const boards = createBoardRegistry({ boards: [release, closingRelease] });
+describe('closingPhases', () => {
+  const board = (terminals: string[]) =>
+    defineBoard({
+      id: 'release',
+      name: 'Release',
+      initialPhase: 'queued',
+      phases: {
+        queued: { name: 'Queued', kind: 'resting', nextPhases: terminals },
+        ...Object.fromEntries(terminals.map(key => [key, { name: key, kind: 'terminal' as const }])),
+      },
+    } as never);
 
-  it('reads Work’s mapping for legacy and persisted Work rows', () => {
-    expect(resolveBoardClosure(boards, { board: null, externalSource: null, stages: ['execute'] })).toEqual({
-      boardTitle: 'Work',
-      completed: { phase: 'done', title: 'Done' },
-      canceled: { phase: 'canceled', title: 'Canceled' },
-      itemTerminal: false,
-    });
-    expect(resolveBoardClosure(boards, { board: 'work', externalSource: null, stages: ['canceled'] })).toEqual({
-      boardTitle: 'Work',
-      completed: { phase: 'done', title: 'Done' },
-      canceled: { phase: 'canceled', title: 'Canceled' },
-      itemTerminal: true,
+  it("reads the board's first terminal phase as completed and the next as canceled", () => {
+    expect(closingPhases(workBoard)).toEqual({ completed: 'done', canceled: 'canceled' });
+    expect(closingPhases(board(['shipped', 'dropped', 'archived']))).toEqual({
+      completed: 'shipped',
+      canceled: 'dropped',
     });
   });
 
-  it('reads a custom board’s mapping and judges terminal phases by kind', () => {
-    expect(resolveBoardClosure(boards, { board: 'closing', externalSource: null, stages: ['queued'] })).toEqual({
-      boardTitle: 'Closing release',
-      completed: { phase: 'shipped', title: 'Shipped' },
-      canceled: { phase: 'dropped', title: 'Dropped' },
-      itemTerminal: false,
-    });
-    expect(
-      resolveBoardClosure(boards, { board: 'closing', externalSource: null, stages: ['dropped'] })?.itemTerminal,
-    ).toBe(true);
-  });
-
-  it('is undefined for boards that declare no mapping or are not installed', () => {
-    expect(resolveBoardClosure(boards, { board: 'release', externalSource: null, stages: ['queued'] })).toBeUndefined();
-    expect(resolveBoardClosure(boards, { board: 'gone', externalSource: null, stages: ['queued'] })).toBeUndefined();
+  it('reads a single terminal phase as both', () => {
+    expect(closingPhases(board(['shipped']))).toEqual({ completed: 'shipped', canceled: 'shipped' });
   });
 });
 
@@ -278,6 +454,19 @@ describe('the number of an attached change request', () => {
 
     expect(attached && pullRequestSourceNumber(attached)).toBe(17);
     expect(/(\d+)$/.exec(key)?.[1]).not.toBe('17');
+  });
+
+  it("reads a GitHub pull request card's number from its key when its facts don't carry one", () => {
+    const card = (externalId: string, metadata: Record<string, unknown>) => ({
+      source: 'github-pr',
+      externalSource: { externalId },
+      metadata: {},
+      workItem: { metadata },
+    });
+
+    expect(reviewedChangeRequest(card('github-pr:34', {}))?.number).toBe(34);
+    expect(reviewedChangeRequest(card('github-pr:34', { githubPullRequestNumber: 35 }))?.number).toBe(35);
+    expect(reviewedChangeRequest({ ...card('gitlab-pr:abc12', {}), source: 'gitlab-pr' })?.number).toBeUndefined();
   });
 });
 

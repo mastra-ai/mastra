@@ -33,29 +33,38 @@ flowchart LR
   class stop accent
 ```
 
-```typescript {30-31} title="src/mastra/workflows/test-workflow.ts"
+```typescript {39-40} title="src/mastra/workflows/test-workflow.ts"
 import { createWorkflow, createStep } from '@mastra/core/workflows'
 import { z } from 'zod'
 
 const step1 = createStep({
+  id: 'step-1',
   inputSchema: z.object({
     message: z.string(),
   }),
   outputSchema: z.object({
     formatted: z.string(),
   }),
+  execute: async ({ inputData }) => ({
+    formatted: inputData.message.toUpperCase(),
+  }),
 })
 
 const step2 = createStep({
+  id: 'step-2',
   inputSchema: z.object({
     formatted: z.string(),
   }),
   outputSchema: z.object({
     emphasized: z.string(),
   }),
+  execute: async ({ inputData }) => ({
+    emphasized: `${inputData.formatted}!`,
+  }),
 })
 
 export const testWorkflow = createWorkflow({
+  id: 'test-workflow',
   inputSchema: z.object({
     message: z.string(),
   }),
@@ -85,16 +94,26 @@ flowchart LR
   class stop accent
 ```
 
-```typescript {42} title="src/mastra/workflows/test-workflow.ts"
+```typescript {53-54} title="src/mastra/workflows/test-workflow.ts"
 import { createWorkflow, createStep } from '@mastra/core/workflows'
 import { z } from 'zod'
 
 const step1 = createStep({
   id: 'step-1',
+  inputSchema: z.object({ message: z.string() }),
+  outputSchema: z.object({ formatted: z.string() }),
+  execute: async ({ inputData }) => ({
+    formatted: inputData.message.toUpperCase(),
+  }),
 })
 
 const step2 = createStep({
   id: 'step-2',
+  inputSchema: z.object({ message: z.string() }),
+  outputSchema: z.object({ emphasized: z.string() }),
+  execute: async ({ inputData }) => ({
+    emphasized: `${inputData.message}!`,
+  }),
 })
 
 const step3 = createStep({
@@ -120,6 +139,7 @@ const step3 = createStep({
 })
 
 export const testWorkflow = createWorkflow({
+  id: 'test-workflow',
   inputSchema: z.object({
     message: z.string(),
   }),

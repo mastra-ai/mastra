@@ -3,9 +3,17 @@ import { uploadArtifact } from '../../utils/deploy-bundle-size.js';
 import type { DeployLogWriter, LogCollector } from '../../utils/deploy-log-format.js';
 import { bestEffortCancel, confirmUploadWithRetry } from '../../utils/deploy-upload.js';
 import { abortableDelay, withPollingRetries } from '../../utils/polling.js';
-import { authHeaders, createApiClient, MASTRA_PLATFORM_API_URL, platformFetch, throwApiError } from '../auth/client.js';
+import {
+  authHeaders,
+  createApiClient,
+  isEnvApiToken,
+  MASTRA_PLATFORM_API_URL,
+  platformFetch,
+  throwApiError,
+} from '../auth/client.js';
 import { getToken } from '../auth/credentials.js';
 import type { DeployDiagnosis, DeployDiagnosisLookup } from '../deploy-suggestions.js';
+import { projectNameHeader } from '../project/project-name-header.js';
 
 export interface Project {
   id: string;
@@ -34,7 +42,7 @@ export async function fetchProjects(token: string, orgId: string): Promise<Proje
   const { data, error, response } = await client.GET('/v1/studio/projects');
 
   if (error) {
-    throwApiError('Failed to fetch projects', response.status, error.detail);
+    throwApiError('Failed to fetch projects', response.status, token, error.detail);
   }
 
   return data.projects;
@@ -47,7 +55,7 @@ export async function createProject(token: string, orgId: string, name: string):
   });
 
   if (error) {
-    throwApiError('Failed to create project', response.status, error.detail);
+    throwApiError('Failed to create project', response.status, token, error.detail);
   }
 
   return data.project;
@@ -69,7 +77,7 @@ export async function fetchDeployStatus(deployId: string, token: string, orgId?:
   });
 
   if (error) {
-    throwApiError('Failed to fetch deploy status', response.status, error.detail);
+    throwApiError('Failed to fetch deploy status', response.status, token, error.detail);
   }
 
   return data.deploy;
@@ -96,7 +104,7 @@ export async function fetchDeployDiagnosis(
     } catch {
       detail = undefined;
     }
-    throwApiError('Failed to fetch deploy diagnosis', resp.status, detail);
+    throwApiError('Failed to fetch deploy diagnosis', resp.status, token, detail);
   }
 
   const data = (await resp.json()) as { diagnosis: DeployDiagnosis | null };
@@ -125,7 +133,7 @@ export async function startDeployDiagnosis(deployId: string, token: string, orgI
     detail = undefined;
   }
 
-  throwApiError('Failed to start deploy diagnosis', resp.status, detail);
+  throwApiError('Failed to start deploy diagnosis', resp.status, token, detail);
 }
 
 export async function uploadDeploy(
@@ -148,7 +156,7 @@ export async function uploadDeploy(
     params: {
       header: {
         'x-project-id': projectId,
-        'x-project-name': meta?.projectName,
+        'x-project-name': projectNameHeader(meta?.projectName),
         'x-git-branch': meta?.gitBranch,
         'x-mastra-version': meta?.mastraVersion,
       },
@@ -163,7 +171,7 @@ export async function uploadDeploy(
   });
 
   if (error) {
-    throwApiError('Deploy failed', response.status, error.detail);
+    throwApiError('Deploy failed', response.status, token, error.detail);
   }
 
   const { id, status, uploadUrl } = data.deploy;
@@ -192,6 +200,7 @@ export async function uploadDeploy(
     postUploadComplete: c => c.POST('/v1/studio/deploys/{id}/upload-complete', { params: { path: { id } } }),
     cancelDeploy: cancel,
     client,
+    token,
     orgId,
   });
 
@@ -301,12 +310,12 @@ export async function pollDeploy(
       const { data, error, response } = result;
 
       if (error) {
-        if (response.status === 401) {
+        if (response.status === 401 && !isEnvApiToken(currentToken)) {
           currentToken = await getToken();
           client = createApiClient(currentToken, orgId);
           continue;
         }
-        throwApiError('Poll failed', response.status, error.detail);
+        throwApiError('Poll failed', response.status, currentToken, error.detail);
       }
 
       const { deploy } = data;

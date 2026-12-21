@@ -4,6 +4,7 @@ import { getErrorFromUnknown } from '../../error/utils.js';
 import type { PubSub } from '../../events/pubsub';
 import type { Event } from '../../events/types';
 import type { Mastra } from '../../mastra';
+import { getWorkflowResumeTracingContext } from '../../observability';
 import type { Span, SpanType } from '../../observability';
 import { executionFailureTermination } from '../../observability/execution-outcome';
 import { ExecutionEngine } from '../../workflows/execution-engine';
@@ -19,6 +20,7 @@ import type {
   WorkflowRunStatus,
   WorkflowStepResults,
   NestedWorkflowParent,
+  WorkflowStateTracingContext,
 } from '../types';
 import { cleanStepResult, hydrateSerializedStepErrors } from '../utils';
 import type { ParentWorkflow, WorkflowEventProcessor } from './workflow-event-processor';
@@ -66,13 +68,15 @@ export class EventedExecutionEngine extends ExecutionEngine {
    * are resolvable from the workflow event processor but `Mastra.getWorkflow`
    * intentionally only sees public ones. The `execute` resume/time-travel
    * branches need access to the workflow's step graph by id, so prefer the
-   * internal registry when present.
+   * internal registry when present. Public workflows are looked up by id:
+   * `workflowId` is the workflow's `id`, which can differ from the key it is
+   * registered under in `new Mastra({ workflows })`.
    */
   private resolveWorkflow(workflowId: string, runId?: string) {
     if (this.mastra?.__hasInternalWorkflow(workflowId, runId)) {
       return this.mastra.__getInternalWorkflow(workflowId, runId);
     }
-    return this.mastra!.getWorkflow(workflowId);
+    return this.mastra!.getWorkflowById(workflowId);
   }
 
   /**
@@ -224,16 +228,33 @@ export class EventedExecutionEngine extends ExecutionEngine {
     storageVersion?: 1 | 2;
     workflowSpan?: Span<SpanType.WORKFLOW_RUN>;
     /**
+     * The resume tracing context of the run span the caller holds for this resume, restart or time
+     * travel. Sent with its event, so a worker in another process nests its step spans under that span.
+     */
+    runTracingContext?: WorkflowStateTracingContext;
+    /**
      * Called once the start/resume event is published. `Run.startAsync()` returns at this point
      * and leaves the returned promise to settle in the background, so lifecycle callbacks still
      * run when the worker reports the finish.
      */
     onDispatched?: () => void;
+    /**
+     * Called when the publish of a fresh start (not a resume, restart or time travel) rejects. A
+     * broker can store an event and still reject its publish (a lost reply, a retry budget that ran
+     * out while the write was in flight), so a worker may already run the start. Resolves true when
+     * the caller settled the run as never dispatched: the rejection stands. Resolves false when a
+     * worker had taken the start first: the run is dispatched after all, and the caller waits for its
+     * finish as for a publish that succeeded.
+     */
+    settleRejectedStart?: (error: unknown) => Promise<boolean>;
   }): Promise<TOutput> {
     const { workflowSpan, ...executeParams } = params;
     if (workflowSpan) {
       return this.executeInRunSpan(params.runId, workflowSpan, () =>
-        this.execute<TState, TInput, TOutput>(executeParams),
+        this.execute<TState, TInput, TOutput>({
+          ...executeParams,
+          runTracingContext: getWorkflowResumeTracingContext(workflowSpan),
+        }),
       );
     }
 
@@ -333,6 +354,7 @@ export class EventedExecutionEngine extends ExecutionEngine {
     // Wrap in try/catch to ensure proper cleanup and rejection on errors
     // The processor reads a run's storage version off each event; it can't look it up.
     const storageVersionTag = params.storageVersion === 2 ? { storageVersion: 2 as const } : {};
+    const runTracingContext = params.runTracingContext && { runTracingContext: params.runTracingContext };
     try {
       if (params.resume) {
         const prevStepId = getStepId(this.resolveWorkflow(params.workflowId, params.runId), params.resume.resumePath);
@@ -359,11 +381,11 @@ export class EventedExecutionEngine extends ExecutionEngine {
             actor: params.actor,
             format: params.format,
             perStep: params.perStep,
-            initialState: resumeState,
             state: resumeState,
             outputOptions: params.outputOptions,
             forEachIndex: params.resume.forEachIndex,
             ...storageVersionTag,
+            ...runTracingContext,
           },
         });
       } else if (params.timeTravel) {
@@ -388,6 +410,7 @@ export class EventedExecutionEngine extends ExecutionEngine {
             perStep: params.perStep,
             state: params.timeTravel.state,
             ...storageVersionTag,
+            ...runTracingContext,
           },
         });
       } else if (params.restart) {
@@ -420,6 +443,7 @@ export class EventedExecutionEngine extends ExecutionEngine {
             perStep: params.perStep,
             state: params.restart.state,
             ...storageVersionTag,
+            ...runTracingContext,
           },
         });
       } else {
@@ -441,11 +465,16 @@ export class EventedExecutionEngine extends ExecutionEngine {
         });
       }
     } catch (err) {
-      // Stop waiting and reject the promise on error
-      finish.remove();
-      rejectResult(err);
-      releaseTracking();
-      throw err;
+      // A worker may have taken a start whose publish rejected: then the run is dispatched after all.
+      const freshStart = !params.resume && !params.timeTravel && !params.restart;
+      const takenByWorker = freshStart && params.settleRejectedStart ? !(await params.settleRejectedStart(err)) : false;
+      if (!takenByWorker) {
+        // Stop waiting and reject the promise on error
+        finish.remove();
+        rejectResult(err);
+        releaseTracking();
+        throw err;
+      }
     }
     params.onDispatched?.();
 

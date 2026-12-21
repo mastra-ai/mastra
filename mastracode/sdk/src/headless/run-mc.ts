@@ -13,9 +13,9 @@
 import { isSessionStartupCancelledError } from '@mastra/core/agent-controller';
 import type { AgentControllerEvent, Session } from '@mastra/core/agent-controller';
 
-import { MODEL_FALLBACK_STATE_KEY } from '../auth/account-rotation-processor.js';
 import { GoalManager } from '../goal-manager.js';
 import { createGoalReminderSignal } from '../goal-signal.js';
+import { MODEL_FALLBACK_STATE_KEY } from '../model-fallback.js';
 import { THREAD_ACTIVE_MODEL_PACK_ID_KEY } from '../onboarding/settings.js';
 import { parseCodexModelSelection } from '../providers/model-ids.js';
 
@@ -232,6 +232,8 @@ export function runMC<TState extends Record<string, unknown>>(options: RunMCOpti
       return true;
     }
     if ('abort' in outcome) {
+      // The reason is the result's error, which every output mode reports.
+      if (outcome.reason && !acc.error) acc.error = { name: 'SuspensionAborted', message: outcome.reason };
       abort();
       // This run has already ended suspended, so no further agent_end is due.
       finish('aborted');

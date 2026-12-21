@@ -50,12 +50,14 @@ const countCalls = (storage: KnowledgeStorage) => {
   for (const method of [
     'getPage',
     'getPages',
+    'getPageChains',
     'getPageByPath',
     'getScopesByAddress',
     'listPins',
+    'listPinsByTier',
     'countNotes',
   ] as const) {
-    const original = storage[method].bind(storage) as (...args: unknown[]) => unknown;
+    const original = storage[method]!.bind(storage) as (...args: unknown[]) => unknown;
     vi.spyOn(storage, method).mockImplementation(((...args: unknown[]) => {
       calls.push(method);
       return original(...args);
@@ -70,20 +72,13 @@ describe('Knowledge pin delivery cost', () => {
     const calls = countCalls(storage);
     const pins = await knowledge.__deliveredPins(context as never);
 
-    // One listing per pinnedContextPriority tier the run holds (role, thread, resource, org), one count, one
-    // batched page fetch, one batched note count, and one batched fetch per tree level above the pins (here
-    // only their scope pages); never a page read per pin (run start may read scope pages; that is checked
-    // below by comparing with a run that has few pins).
-    expect(calls.filter(call => ['listPins', 'getPages', 'countNotes'].includes(call))).toEqual([
-      'listPins',
-      'listPins',
-      'listPins',
-      'listPins',
-      'listPins',
-      'getPages',
-      'countNotes',
-      'getPages',
-    ]);
+    // One ranked listing over every pinnedContextPriority tier the run holds (role, thread, resource, org)
+    // with its count, one batched page fetch, one batched note count, and one batched ancestor fetch
+    // above the pins (here only their scope pages); never a page read per pin (run start may read scope
+    // pages; that is checked below by comparing with a run that has few pins).
+    expect(
+      calls.filter(call => ['listPins', 'listPinsByTier', 'getPages', 'getPageChains', 'countNotes'].includes(call)),
+    ).toEqual(['listPinsByTier', 'getPages', 'countNotes', 'getPageChains']);
     // And the same store calls as a run with a handful of pins.
     const few = await seed(25);
     const fewCalls = countCalls(few.storage);

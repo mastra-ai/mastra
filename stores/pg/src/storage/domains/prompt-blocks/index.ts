@@ -25,6 +25,7 @@ import type {
 import { schemaNamePrefix } from '../../../shared/schema-name';
 import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL } from '../../db';
 import type { DbClient, PgDomainConfig } from '../../db';
+import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { toPgJson } from '../../db/sanitize-json';
 import { getTableName, getSchemaName, parseJsonResilient } from '../utils';
 
@@ -52,14 +53,14 @@ export class PromptBlocksPG extends PromptBlocksStorage {
    * @param schemaPrefix - Prefix for index names (e.g. "my_schema_" or "")
    */
   static getDefaultIndexDefs(schemaPrefix: string): CreateIndexOptions[] {
-    return [
+    return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}idx_prompt_block_versions_block_version`,
         table: TABLE_PROMPT_BLOCK_VERSIONS,
         columns: ['blockId', 'versionNumber'],
         unique: true,
       },
-    ];
+    ]);
   }
 
   /**

@@ -23,6 +23,7 @@ import type {
   StateRef,
   StateVersion,
   WorkflowRunAppendHeader,
+  WorkflowRunContinuingAppend,
   WorkflowRunEntry,
   WorkflowRunHeader,
   WorkflowStepCompletionGuard,
@@ -58,6 +59,7 @@ import {
   WorkflowsStorage,
 } from '@mastra/core/storage';
 import type { WorkflowRunState, WorkflowRunStatus, StepResult } from '@mastra/core/workflows';
+import { readsAreGated } from '../../../shared/single-connection-client';
 import { LibSQLDB, resolveClient } from '../../db';
 import type { LibSQLDomainConfig } from '../../db';
 import type {
@@ -68,13 +70,26 @@ import type {
   SqliteTransaction,
   SqliteValue,
 } from '../../db/client';
-import { assertRunFence, DB_NOW_MS, inWriteTransaction, withRunFence } from '../../db/run-fencing';
+import {
+  assertRunFence,
+  DB_NOW_MS,
+  gateOnRunFence,
+  inWriteTransaction,
+  runFenceArgs,
+  runFenceCondition,
+  runFencedBatch,
+  serializeFenced,
+  withRunFence,
+} from '../../db/run-fencing';
 import type { RunFenceCheck } from '../../db/run-fencing';
 import { createExecuteWriteOperationWithRetry, safeStringify } from '../../db/utils';
 import { withClientWriteLock } from '../../db/write-lock';
 import { runPrune, resolveTargets } from '../../retention';
 
-const RUN_OWNER_COLUMNS = `generation, ownerId, leaseExpiresAt, ${DB_NOW_MS} AS nowMs`;
+/** Bounds the compare-and-swap retries of a snapshot or header update that keeps losing to concurrent writes. */
+const MAX_SNAPSHOT_WRITE_ATTEMPTS = 50;
+
+const RUN_OWNER_COLUMNS = `generation, ownerId, leaseExpiresAt, updatedAt, ${DB_NOW_MS} AS nowMs`;
 
 /** Run ids per query in `getRunOwnerships`, under the bound-variable limit of older SQLite builds (999). */
 const RUN_OWNERSHIP_BATCH_SIZE = 500;
@@ -84,6 +99,8 @@ interface EntryInput {
   kind: WorkflowRunEntry['kind'];
   step_id: string | null;
   payload: unknown;
+  /** A `step` entry without a payload: `insertEntries` copies the step's stored one, marked continued. */
+  continued?: true;
 }
 
 /** A storage v2 entry as read back by `entriesSql`, `stateEntriesSql` or `loadWorkflowRunSteps`. */
@@ -153,12 +170,14 @@ type DraftPayload = { state: Record<string, any> } | { on: StateVersion; ops: St
  * the `runToken` (picked when the write creates the run, otherwise the stored one). A checkpoint's
  * state entries come last, so its `startStateSeq` is the new `lastSeq`; an append keeps the stored
  * one unless given `startStateSeq`. A new run's state columns start empty, for
- * {@link updateStateColumns} to apply the write to.
+ * {@link updateStateColumns} to apply the write to. With `gate`, nothing is written unless its fence
+ * is the run's current claim.
  */
 function upsertHeader(
   run: RunWrite,
   entryCount: number,
   write: { checkpoint: true } | { checkpoint: false; startStateSeq?: number },
+  gate?: RunFenceCheck,
 ): SqliteStatement {
   const now = new Date().toISOString();
   const startStateSeq = write.checkpoint
@@ -168,10 +187,11 @@ function upsertHeader(
         update: `COALESCE(?, ${TABLE_WORKFLOW_RUNS}.startStateSeq)`,
         args: [write.startStateSeq ?? null],
       };
+  const row = `?, ?, ?, ?, ?, jsonb(?), ?, ${startStateSeq.insert}, 0, 0, 0, 0, NULL, ?, ?, ?`;
   return {
     sql: `INSERT INTO ${TABLE_WORKFLOW_RUNS}
         (workflow_name, run_id, resourceId, threadId, status, header, lastSeq, startStateSeq, stateShared, ${STATE_COLUMNS}, runToken, createdAt, updatedAt)
-      VALUES (?, ?, ?, ?, ?, jsonb(?), ?, ${startStateSeq.insert}, 0, 0, 0, 0, NULL, ?, ?, ?)
+      ${gate ? `SELECT ${row} WHERE ${runFenceCondition(gate)}` : `VALUES (${row})`}
       ON CONFLICT(workflow_name, run_id) DO UPDATE SET
         resourceId = COALESCE(excluded.resourceId, ${TABLE_WORKFLOW_RUNS}.resourceId), threadId = excluded.threadId,
         status = excluded.status, header = excluded.header, lastSeq = ${TABLE_WORKFLOW_RUNS}.lastSeq + excluded.lastSeq,
@@ -189,6 +209,7 @@ function upsertHeader(
       crypto.randomUUID(),
       now,
       now,
+      ...(gate ? runFenceArgs(gate) : []),
       ...(write.checkpoint ? [] : startStateSeq.args),
     ],
   };
@@ -199,11 +220,23 @@ function upsertHeader(
  * their count, numbering them up to the header's `lastSeq`. A `step` entry's `first_seq` is the
  * first-write position of the step's earlier entries (null when it has none), which an append then
  * deletes (`deleteReplacedSteps`). `-> '$.payload'` keeps a JSON null apart from an undefined
- * payload (dropped by `JSON.stringify`), which becomes SQL NULL.
+ * payload (dropped by `JSON.stringify`), which becomes SQL NULL. A `continued` entry takes the
+ * payload of the step's latest stored `step` entry with `metadata.__continuationStarted` set, so
+ * that result never leaves the database. Like `continuedResult`, a `metadata` that isn't an object
+ * (absent or null on a row an older worker wrote) counts as `{}`. The select reads the table before
+ * the insert writes it.
  * Args: entry count, entries JSON, workflow name, run id.
  */
 const INSERT_ENTRIES = `INSERT INTO ${TABLE_WORKFLOW_RUN_ENTRIES} (workflow_name, run_id, seq, kind, step_id, payload, first_seq)
-  SELECT h.workflow_name, h.run_id, h.lastSeq - ? + j.key + 1, j.value ->> '$.kind', j.value ->> '$.step_id', jsonb(j.value -> '$.payload'),
+  SELECT h.workflow_name, h.run_id, h.lastSeq - ? + j.key + 1, j.value ->> '$.kind', j.value ->> '$.step_id',
+    CASE WHEN j.value ->> '$.continued' THEN (
+      SELECT jsonb_set(o.payload, '$.metadata', json_patch(
+        CASE WHEN json_type(o.payload, '$.metadata') = 'object' THEN o.payload -> '$.metadata' ELSE '{}' END,
+        '{"__continuationStarted":true}'
+      )) FROM ${TABLE_WORKFLOW_RUN_ENTRIES} o
+      WHERE o.workflow_name = h.workflow_name AND o.run_id = h.run_id AND o.kind = 'step' AND o.step_id = j.value ->> '$.step_id'
+      ORDER BY o.seq DESC LIMIT 1
+    ) ELSE jsonb(j.value -> '$.payload') END,
     CASE WHEN j.value ->> '$.kind' = 'step' THEN (
       SELECT MIN(COALESCE(o.first_seq, o.seq)) FROM ${TABLE_WORKFLOW_RUN_ENTRIES} o
       WHERE o.workflow_name = h.workflow_name AND o.run_id = h.run_id AND o.kind = 'step' AND o.step_id = j.value ->> '$.step_id'
@@ -275,6 +308,9 @@ function storedHeader(row: Record<string, SqliteValue>): StoredWorkflowRunHeader
 
 /** What a header-less append returns: the run's new `lastSeq`, its `runToken` and state columns. */
 type AppendedRow = { lastSeq: number; runToken: string } & StoredStateColumns;
+
+/** With a header patch, an append also returns whether it applied and the header after the write. */
+type PatchedAppendRow = AppendedRow & { headerApplied?: boolean; header?: WorkflowRunHeader };
 
 /**
  * The run a `state-base` entry's payload names: the expressions of the state base index, which
@@ -445,10 +481,63 @@ function retiredPreviousStep(
   startGuard: WorkflowStepStartGuard | undefined,
 ): [string, StepResult<any, any, any, any>] | undefined {
   const previous = startGuard?.previousStep;
-  if (!previous || previous.stepId === stepId) return undefined;
+  if (!previous) return undefined;
   const stored = context[previous.stepId] as StepResult<any, any, any, any> | undefined;
-  if (stored?.status !== 'success' || stored.metadata?.startedBy !== previous.eventId) return undefined;
+  if (!isRetiredBy(stored, stepId, previous)) return undefined;
   return [previous.stepId, continuedResult(stored, previous.result)];
+}
+
+/**
+ * The arguments of `appendWorkflowRunEntriesContinuing`, as `WorkflowRunContinuingAppend` in
+ * `@mastra/core` declares them. Declared here from types every core in the peer range exports, so
+ * the emitted declarations still type-check against a core older than that type. The check below
+ * keeps the two the same.
+ */
+type ContinuingAppendArgs = {
+  workflowName: string;
+  runId: string;
+  steps: Record<string, StepResult<any, any, any, any>>;
+  statePatch?: StatePatchOp[];
+  requestContext?: Record<string, any>;
+  headerPatch?: UpdateWorkflowStateOptions;
+  fence?: RunFence;
+} & (
+  | {
+      continued: { stepId: string; eventId: string };
+      startGuard: Omit<WorkflowStepStartGuard, 'previousStep'>;
+      completionGuard?: undefined;
+    }
+  | {
+      continued: { stepId: string; eventId?: never };
+      completionGuard: WorkflowStepCompletionGuard & { pruneOnly: true };
+      startGuard?: undefined;
+    }
+);
+
+// Identical types, not only mutually assignable ones: an optional field on one side only differs.
+type SameType<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+// Fails the build (`tsc -p tsconfig.build.json`) when the two types differ. It names core's type
+// only in an expression, so the emitted declarations don't import it.
+void (true satisfies SameType<ContinuingAppendArgs, WorkflowRunContinuingAppend>);
+
+/**
+ * Sets `key` as an own property, so a step id such as `__proto__` stays a key of the record
+ * rather than setting its prototype.
+ */
+function setOwn<T>(record: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(record, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+/**
+ * Whether starting `stepId` retires the stored predecessor `previous` names: only while the stored
+ * predecessor is still the successful occurrence `previous.eventId` started.
+ */
+function isRetiredBy(
+  stored: { status?: unknown; metadata?: Record<string, any> | null } | null | undefined,
+  stepId: string,
+  previous: { stepId: string; eventId: string },
+): boolean {
+  return previous.stepId !== stepId && stored?.status === 'success' && stored.metadata?.startedBy === previous.eventId;
 }
 
 type Queryable = { execute: Client['execute'] };
@@ -461,6 +550,7 @@ function toRunOwnershipRecord(runId: string, row: Record<string, SqliteValue>): 
     ownerId: String(row.ownerId),
     leaseExpiresAt: leaseExpiresAt === null ? null : new Date(leaseExpiresAt),
     live: leaseExpiresAt !== null && leaseExpiresAt > Number(row.nowMs),
+    updatedAt: new Date(Number(row.updatedAt)),
   };
 }
 
@@ -480,6 +570,13 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
 
   #db: LibSQLDB;
   #client: Client;
+  /**
+   * A client passed in by the caller may be a raw single-connection client (`:memory:` or an
+   * embedded replica) that fails a call with `TRANSACTION_ACTIVE` while a store transaction is
+   * open, instead of waiting. Clients the store built (gated local clients, remote clients) don't
+   * need this, so their reads stay unlocked.
+   */
+  #gateReads: boolean;
   private readonly executeWithRetry: <T>(operationFn: () => Promise<T>, operationDescription: string) => Promise<T>;
 
   constructor(config: LibSQLDomainConfig) {
@@ -489,6 +586,7 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     const initialBackoffMs = config.initialBackoffMs ?? 500;
 
     this.#client = client;
+    this.#gateReads = !readsAreGated(client);
     this.#db = new LibSQLDB({ client, maxRetries, initialBackoffMs, getLogger: () => this.logger });
     this.executeWithRetry = createExecuteWriteOperationWithRetry({
       getLogger: () => this.logger,
@@ -572,6 +670,12 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
           // Backs finding the runs built on a run's state, to detach them when it is deleted.
           `CREATE INDEX IF NOT EXISTS mastra_workflow_run_entries_state_base_idx ON ${TABLE_WORKFLOW_RUN_ENTRIES}
             (${STATE_BASE_WORKFLOW_EXPR}, ${STATE_BASE_RUN_EXPR}) WHERE kind = 'state-base'`,
+          // Backs resource-filtered listings and pagination counts over v1 snapshots and storage v2 runs.
+          `CREATE INDEX IF NOT EXISTS mastra_workflow_snapshot_resourceid_createdat_idx ON ${TABLE_WORKFLOW_SNAPSHOT} (resourceId, createdAt DESC)`,
+          // Backs status-filtered v1 listings and counts; the expression is `listWorkflowRuns`' v1 status predicate.
+          `CREATE INDEX IF NOT EXISTS mastra_workflow_snapshot_status_createdat_idx ON ${TABLE_WORKFLOW_SNAPSHOT} (json_extract(snapshot, '$.status'), createdAt DESC)`,
+          `CREATE INDEX IF NOT EXISTS mastra_workflow_runs_resourceid_createdat_idx ON ${TABLE_WORKFLOW_RUNS} (resourceId, createdAt DESC)`,
+          `CREATE INDEX IF NOT EXISTS mastra_workflow_runs_status_createdat_idx ON ${TABLE_WORKFLOW_RUNS} (status, createdAt DESC)`,
         ].map(sql => ({ sql, args: [] })),
         'write',
       ),
@@ -594,6 +698,14 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     return true;
   }
 
+  supportsVersionedRunStatus(): boolean {
+    return true;
+  }
+
+  supportsAppendHeaderPatch(): boolean {
+    return true;
+  }
+
   supportsWorkflowStepGuards(): boolean {
     return true;
   }
@@ -603,29 +715,85 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     return resolved && { claimsTable: TABLE_WORKFLOW_RUN_OWNERS, fence: resolved, operation };
   }
 
+  /** The fence to gate a storage v2 write's statements on: set when `#writeRun` sends them as one fenced batch. */
+  #batchGate(
+    check: RunFenceCheck | undefined,
+    {
+      expectedStatus,
+      stateBase,
+      expectedLastTriggerEventId,
+      requireStoredRun,
+      expectedRunToken,
+    }: {
+      expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+      stateBase?: StateRef;
+      expectedLastTriggerEventId?: string | null;
+      requireStoredRun?: boolean;
+      expectedRunToken?: string;
+    },
+  ): RunFenceCheck | undefined {
+    return expectedStatus === undefined &&
+      stateBase === undefined &&
+      expectedLastTriggerEventId === undefined &&
+      !requireStoredRun &&
+      expectedRunToken === undefined
+      ? check
+      : undefined;
+  }
+
   /**
    * Runs a storage v2 write's statements behind the run's fence. With `expectedStatus` or
-   * `stateBase`, in a write transaction that first reads the stored run: it writes nothing
-   * (resolving to null) when the run is stored and its status doesn't match `expectedStatus`, and
-   * throws when the state version `stateBase` names isn't stored.
+   * `stateBase` or `expectedLastTriggerEventId`, in a write transaction that first reads the stored
+   * run: it writes nothing (resolving to null) when the run is stored and its status doesn't match
+   * `expectedStatus` or its last applied trigger event isn't `expectedLastTriggerEventId`, or when
+   * `requireStoredRun` is set and the run isn't stored, or when the stored run's `runToken` isn't
+   * `expectedRunToken` (its id reused after a delete), and throws when the state version
+   * `stateBase` names isn't stored. Without any of them, a fenced write is one batch, its
+   * statements gated on `#batchGate`'s fence.
    */
   #writeRun(
     check: RunFenceCheck | undefined,
     run: RunWrite,
-    { expectedStatus, stateBase }: { expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[]; stateBase?: StateRef },
+    guards: {
+      expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+      stateBase?: StateRef;
+      expectedLastTriggerEventId?: string | null;
+      requireStoredRun?: boolean;
+      expectedRunToken?: string;
+    },
     statements: SqliteStatement[],
   ): Promise<SqliteResultSet[] | null> {
-    if (expectedStatus === undefined && stateBase === undefined) {
-      return withRunFence(this.#client, check, writer => writer.batch(statements));
+    const { expectedStatus, stateBase, expectedLastTriggerEventId, requireStoredRun, expectedRunToken } = guards;
+    const gate = this.#batchGate(check, guards);
+    if (gate) return runFencedBatch(this.#client, gate, statements);
+    const readsRun =
+      expectedStatus !== undefined ||
+      expectedLastTriggerEventId !== undefined ||
+      requireStoredRun ||
+      expectedRunToken !== undefined;
+    if (stateBase === undefined && !readsRun) {
+      return withRunFence(this.#client, undefined, writer => writer.batch(statements));
     }
     return inWriteTransaction(this.#client, async tx => {
       if (check) await assertRunFence(tx, check);
-      if (expectedStatus !== undefined) {
+      if (readsRun) {
         const { rows } = await tx.execute({
-          sql: `SELECT status FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?`,
+          sql: `SELECT status, runToken, json_extract(header, '$.appliedTriggerEventIds[#-1]') AS lastTriggerEventId
+            FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?`,
           args: [run.workflowName, run.runId],
         });
-        if (rows[0] && !matchesExpectedWorkflowStatus(rows[0].status as WorkflowRunStatus, expectedStatus)) return null;
+        const stored = rows[0];
+        // A run read and then deleted (finished, its snapshot declined) isn't created again.
+        if (!stored && requireStoredRun) return null;
+        if (stored && expectedRunToken !== undefined && stored.runToken !== expectedRunToken) return null;
+        if (stored && !matchesExpectedWorkflowStatus(stored.status as WorkflowRunStatus, expectedStatus)) return null;
+        if (
+          stored &&
+          expectedLastTriggerEventId !== undefined &&
+          (stored.lastTriggerEventId ?? null) !== expectedLastTriggerEventId
+        ) {
+          return null;
+        }
       }
       if (stateBase !== undefined) {
         // Up to the base run's `lastSeq` as stored before this write: a run can only build on state
@@ -982,6 +1150,9 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
   async writeWorkflowRunCheckpoint({
     fence,
     expectedStatus,
+    expectedLastTriggerEventId,
+    requireStoredRun,
+    expectedRunToken,
     steps,
     state,
     stateBase,
@@ -994,30 +1165,44 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     statePatch?: StatePatchOp[];
     fence?: RunFence;
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedLastTriggerEventId?: string | null;
+    requireStoredRun?: boolean;
+    expectedRunToken?: string;
   }): Promise<{ lastSeq: number; runToken: string } | null> {
     const entries = journalEntries(steps, { state, stateBase, statePatch }, true);
     const check = this.#runFenceCheck(fence, run.runId, 'writeWorkflowRunCheckpoint');
     try {
       const base = state === undefined ? stateBase : undefined;
+      const guards = {
+        expectedStatus,
+        stateBase: base,
+        expectedLastTriggerEventId,
+        requireStoredRun,
+        expectedRunToken,
+      };
+      const gate = this.#batchGate(check, guards);
+      const gated = (statement: SqliteStatement) => (gate ? gateOnRunFence(statement, gate) : statement);
       const statements: SqliteStatement[] = [];
       if (base) {
-        statements.push({
-          sql: `UPDATE ${TABLE_WORKFLOW_RUNS} SET stateShared = 1 WHERE workflow_name = ? AND run_id = ? AND NOT stateShared`,
-          args: [base.workflowName, base.runId],
-        });
+        statements.push(
+          gated({
+            sql: `UPDATE ${TABLE_WORKFLOW_RUNS} SET stateShared = 1 WHERE workflow_name = ? AND run_id = ? AND NOT stateShared`,
+            args: [base.workflowName, base.runId],
+          }),
+        );
       }
-      const upsert = statements.push(upsertHeader(run, entries.length, { checkpoint: true })) - 1;
+      const upsert = statements.push(upsertHeader(run, entries.length, { checkpoint: true }, gate)) - 1;
       statements.push(
-        updateStateColumns(run, stateColumnsWrite({ state, stateBase, statePatch }, true)!),
-        {
+        gated(updateStateColumns(run, stateColumnsWrite({ state, stateBase, statePatch }, true)!)),
+        gated({
           sql: `DELETE FROM ${TABLE_WORKFLOW_RUN_ENTRIES} WHERE workflow_name = ? AND run_id = ?
             AND (kind IN ('step', 'step-patch') OR NOT (SELECT stateShared FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?))`,
           args: [run.workflowName, run.runId, run.workflowName, run.runId],
-        },
-        insertEntries(run, entries),
+        }),
+        gated(insertEntries(run, entries)),
       );
       const results = await this.executeWithRetry(
-        () => this.#writeRun(check, run, { expectedStatus, stateBase: base }, statements),
+        () => this.#writeRun(check, run, guards, statements),
         'writeWorkflowRunCheckpoint',
       );
       if (!results) return null;
@@ -1033,7 +1218,8 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
    * With a header, one batch behind the write lock (see `#writeRun` for `expectedStatus`): the
    * header upsert adds the entry count to `lastSeq`, and the insert numbers the entries up to it,
    * so writes to one run never interleave. Header-less, `#appendWithoutHeader` in a write
-   * transaction, or `#appendGuarded` when the write carries step guards.
+   * transaction, or `#appendGuarded` when the write carries step guards; a header patch is applied
+   * in the same transaction.
    */
   async appendWorkflowRunEntries(
     args: {
@@ -1049,14 +1235,15 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       startGuard?: WorkflowStepStartGuard;
       completionGuard?: WorkflowStepCompletionGuard;
     } & WorkflowRunAppendHeader,
-  ): Promise<{ lastSeq: number; runToken: string } | null> {
+  ): Promise<{ lastSeq: number; runToken: string; headerApplied?: boolean; header?: WorkflowRunHeader } | null> {
     const { workflowName, runId, steps, stepPatches, state, statePatch, startStateSeq, expectedStatus } = args;
     const entries = journalEntries(steps, { state, statePatch }, false, stepPatches);
     const write = stateColumnsWrite({ state, statePatch }, false);
     const check = this.#runFenceCheck(args.fence, runId, 'appendWorkflowRunEntries');
     const guarded = !!(args.startGuard || args.completionGuard);
     if (guarded && args.header) throw new Error('Step guards apply to header-less appends');
-    let row: AppendedRow | null;
+    if (args.headerPatch && args.header) throw new Error('A header patch applies to header-less appends');
+    let row: PatchedAppendRow | null;
     try {
       if (args.header) {
         const run: RunWrite = {
@@ -1066,11 +1253,13 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
           threadId: args.threadId,
           header: args.header,
         };
-        const statements = [upsertHeader(run, entries.length, { checkpoint: false, startStateSeq })];
-        if (write) statements.push(updateStateColumns(run, write));
-        statements.push(insertEntries(run, entries));
+        const gate = this.#batchGate(check, { expectedStatus });
+        const gated = (statement: SqliteStatement) => (gate ? gateOnRunFence(statement, gate) : statement);
+        const statements = [upsertHeader(run, entries.length, { checkpoint: false, startStateSeq }, gate)];
+        if (write) statements.push(gated(updateStateColumns(run, write)));
+        statements.push(gated(insertEntries(run, entries)));
         const replaced = deleteReplacedSteps(run, entries);
-        if (replaced) statements.push(replaced);
+        if (replaced) statements.push(gated(replaced));
         const results = await this.executeWithRetry(
           () => this.#writeRun(check, run, { expectedStatus }, statements),
           'appendWorkflowRunEntries',
@@ -1092,6 +1281,7 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
               requestContext: args.requestContext,
               startStateSeq,
               expectedStatus,
+              headerPatch: args.headerPatch,
             });
           }),
         'appendWorkflowRunEntries',
@@ -1101,9 +1291,38 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       throw this.#runError('APPEND_WORKFLOW_RUN_ENTRIES', workflowName, runId, error);
     }
     if (!row) return null;
-    const { lastSeq, runToken, ...columns } = row;
+    const { lastSeq, runToken, headerApplied, header, ...columns } = row;
     await this.checkpointStateIfDue({ workflowName, runId, columns });
-    return { lastSeq, runToken };
+    return { lastSeq, runToken, ...(args.headerPatch && { headerApplied: !!headerApplied, header }) };
+  }
+
+  /**
+   * `#appendGuarded` in a write transaction, with the marked step's entry copied from its stored
+   * one by `insertEntries`, so its result is never read here.
+   */
+  async appendWorkflowRunEntriesContinuing(
+    args: ContinuingAppendArgs,
+  ): Promise<{ lastSeq: number; runToken: string; headerApplied?: boolean; header?: WorkflowRunHeader } | null> {
+    const { workflowName, runId } = args;
+    const check = this.#runFenceCheck(args.fence, runId, 'appendWorkflowRunEntriesContinuing');
+    let row: PatchedAppendRow | null;
+    try {
+      row = await this.executeWithRetry(
+        () =>
+          inWriteTransaction(this.#client, async tx => {
+            if (check) await assertRunFence(tx, check);
+            return this.#appendGuarded(tx, args);
+          }),
+        'appendWorkflowRunEntriesContinuing',
+      );
+    } catch (error) {
+      if (isRunFenceConflictError(error) || isWorkflowStepConflictError(error)) throw error;
+      throw this.#runError('APPEND_WORKFLOW_RUN_ENTRIES', workflowName, runId, error);
+    }
+    if (!row) return null;
+    const { lastSeq, runToken, headerApplied, header, ...columns } = row;
+    await this.checkpointStateIfDue({ workflowName, runId, columns });
+    return { lastSeq, runToken, ...(args.headerPatch && { headerApplied: !!headerApplied, header }) };
   }
 
   /**
@@ -1111,6 +1330,15 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
    * `updateWorkflowResults` checks a v1 snapshot. The write transaction holds the database's write
    * lock from the read through the append, so no other write lands between the check and the
    * write. Every statement goes through `tx`, or a single-connection client deadlocks.
+   *
+   * With `continued` (`appendWorkflowRunEntriesContinuing`), the step it names is written as its
+   * stored result marked continued: under `startGuard` the predecessor, on the condition
+   * `retiredPreviousStep` uses; under a prune, the guarded step itself. That step is read as
+   * `status` and `metadata` only, which is what the condition and the prune's guard look at,
+   * unless step patches follow its latest entry or its payload isn't a JSON object: then its stored
+   * result is read as the guard read on `main` gives it, decides, and is written as
+   * `continuedResult` makes it. Otherwise its entry is copied from the stored one in
+   * SQL. A prune rejected as `stale` reads the step in full, for the result the rejection reports.
    */
   async #appendGuarded(
     tx: SqliteTransaction,
@@ -1126,6 +1354,8 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       expectedStatus,
       startGuard,
       completionGuard,
+      headerPatch,
+      continued,
     }: {
       workflowName: string;
       runId: string;
@@ -1138,35 +1368,97 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
       startGuard?: WorkflowStepStartGuard;
       completionGuard?: WorkflowStepCompletionGuard;
+      headerPatch?: UpdateWorkflowStateOptions;
+      continued?: { stepId: string; eventId?: string };
     },
-  ): Promise<AppendedRow | null> {
-    const [stepId, ...others] = Object.keys(steps);
+  ): Promise<PatchedAppendRow | null> {
+    const pruneOnly = completionGuard?.pruneOnly;
+    // A prune by name writes no step of its own: it guards the step it marks.
+    const pruneByName = !!(pruneOnly && continued);
+    const [stepId, ...others] = pruneByName ? [continued!.stepId] : Object.keys(steps);
     if (!stepId || others.length) throw new Error('A guarded append writes exactly one step');
     const previousStepId = startGuard?.previousStep?.stepId;
-    const run = await this.#readGuardedRun(tx, workflowName, runId, [
-      stepId,
-      ...(previousStepId ? [previousStepId] : []),
-    ]);
+    const run = await this.#readGuardedRun(
+      tx,
+      workflowName,
+      runId,
+      pruneByName ? [] : [stepId, ...(previousStepId ? [previousStepId] : [])],
+      (startGuard || pruneByName) && continued ? continued.stepId : undefined,
+    );
     if (run && !matchesExpectedWorkflowStatus(run.header.status, expectedStatus)) return null;
-    // Throws `missing` when the run isn't stored.
-    await this.#assertStepGuard(tx, { workflowName, runId, run, stepId, startGuard, completionGuard });
+    // The stored step `continued` names: its `status` and `metadata` only, or its full result
+    // (`continuedFull`) when step patches follow its latest entry, since a patch can change
+    // either, or when its payload isn't an object, which the guard must see as it is.
+    let continuedStored: StepResult<any, any, any, any> | undefined;
+    const continuedFull = !!run?.continued && (run.continued.patched || !run.continued.object);
+    if (continuedFull) {
+      const full = await this.#readGuardedRun(tx, workflowName, runId, [continued!.stepId]);
+      continuedStored = full!.snapshot.context[continued!.stepId];
+    } else if (run?.continued) {
+      const { status, metadata } = run.continued;
+      continuedStored = { status, metadata } as StepResult<any, any, any, any>;
+    }
+    if (pruneByName && continuedStored !== undefined) setOwn(run!.snapshot.context, stepId, continuedStored);
+    try {
+      // Throws `missing` when the run isn't stored.
+      await this.#assertStepGuard(tx, { workflowName, runId, run, stepId, startGuard, completionGuard });
+    } catch (error) {
+      if (!pruneByName || !isWorkflowStepConflictError(error) || error.reason !== 'stale') throw error;
+      if (!continuedStored || continuedFull) throw error;
+      // The rejection reports the stored result, which the read above left out.
+      const full = await this.#readGuardedRun(tx, workflowName, runId, [stepId]);
+      throw new WorkflowStepConflictError('stale', full!.snapshot.context[stepId]);
+    }
     if (!run) return null;
+    // A core in the peer range older than its own-key lookup lets the guard pass an unstored step named
+    // like an `Object.prototype` member as an unstamped row; there is then no stored result to mark.
+    if (pruneByName && continuedStored === undefined) throw new WorkflowStepConflictError('stale');
 
     const { context } = run.snapshot;
-    const pruneOnly = completionGuard?.pruneOnly;
-    const result = steps[stepId]!;
-    const written = { [stepId]: pruneOnly ? continuedResult(context[stepId], result) : result };
+    const written: Record<string, StepResult<any, any, any, any>> = {};
+    // The step whose entry `insertEntries` copies from its stored one.
+    let copied: string | undefined;
+    // Copying the `step` entry alone would drop the patches after it, so a result read in full is
+    // written from here, as `main` wrote it.
+    const markContinued = (id: string) => {
+      if (continuedFull) setOwn(written, id, continuedResult(continuedStored, continuedStored!));
+      else copied = id;
+    };
+    if (pruneByName) {
+      markContinued(stepId);
+    } else {
+      const result = steps[stepId]!;
+      setOwn(written, stepId, pruneOnly ? continuedResult(context[stepId], result) : result);
+    }
     const retired = retiredPreviousStep(context, stepId, startGuard);
-    if (retired) written[retired[0]] = retired[1];
+    if (retired) setOwn(written, retired[0], retired[1]);
+    if (
+      startGuard &&
+      continued?.eventId !== undefined &&
+      isRetiredBy(continuedStored, stepId, { stepId: continued.stepId, eventId: continued.eventId })
+    ) {
+      markContinued(continued.stepId);
+    }
     // A prune only marks the step; like `updateWorkflowResults`, it leaves state and request context as stored.
     const stateWrite = pruneOnly ? {} : { state, statePatch };
+    const entries = journalEntries(written, stateWrite, false, stepPatches);
+    // After the step entries, where `journalEntries` would have put it.
+    if (copied) {
+      entries.splice(Object.keys(written).length, 0, {
+        kind: 'step',
+        step_id: copied,
+        payload: undefined,
+        continued: true,
+      });
+    }
     return this.#appendWithoutHeader(tx, {
       workflowName,
       runId,
-      entries: journalEntries(written, stateWrite, false, stepPatches),
+      entries,
       write: stateColumnsWrite(stateWrite, false),
       requestContext: pruneOnly ? undefined : requestContext,
       startStateSeq,
+      headerPatch,
     });
   }
 
@@ -1174,25 +1466,50 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
    * The run's header and a snapshot holding only `stepIds`' latest results, in one statement on
    * `tx`, or null when the run isn't stored. Step guards only read the guarded step and its
    * predecessor, so the read under the write lock doesn't grow with the run.
+   *
+   * With `continuedStepId`, `continued` holds only that step's latest entry's `status` and
+   * `metadata`, whether step patches follow it, and whether its payload is a JSON object (null when
+   * it has no entry): what deciding whether to mark it, or the guard of a prune by name, takes
+   * without its result.
    */
   async #readGuardedRun(
     tx: SqliteTransaction,
     workflowName: string,
     runId: string,
     stepIds: string[],
-  ): Promise<{ header: WorkflowRunHeader; snapshot: WorkflowRunState } | null> {
+    continuedStepId?: string,
+  ): Promise<{
+    header: WorkflowRunHeader;
+    snapshot: WorkflowRunState;
+    continued: { status?: unknown; metadata?: Record<string, any> | null; object: boolean; patched: boolean } | null;
+  } | null> {
     // `stepEntriesSql`'s `seq` limit, bound twice: none, so each step's latest entry.
     const noSeqLimit = null;
     const result = await tx.execute({
-      sql: `SELECT json(r.header) AS header, ${stepEntriesSql('r')} AS entries
+      sql: `SELECT json(r.header) AS header, ${stepEntriesSql('r')} AS entries,
+          (SELECT json_object('status', o.payload -> '$.status', 'metadata', o.payload -> '$.metadata',
+              'object', COALESCE(json_type(o.payload) = 'object', 0),
+              'patched', EXISTS (
+                SELECT 1 FROM ${TABLE_WORKFLOW_RUN_ENTRIES} p
+                WHERE p.workflow_name = o.workflow_name AND p.run_id = o.run_id AND p.kind = 'step-patch'
+                  AND p.step_id = o.step_id AND p.seq > o.seq
+              ))
+            FROM ${TABLE_WORKFLOW_RUN_ENTRIES} o
+            WHERE o.workflow_name = r.workflow_name AND o.run_id = r.run_id AND o.kind = 'step' AND o.step_id = ?
+            ORDER BY o.seq DESC LIMIT 1) AS continued
         FROM ${TABLE_WORKFLOW_RUNS} r WHERE r.workflow_name = ? AND r.run_id = ?`,
-      args: [JSON.stringify(stepIds), noSeqLimit, noSeqLimit, workflowName, runId],
+      args: [JSON.stringify(stepIds), noSeqLimit, noSeqLimit, continuedStepId ?? null, workflowName, runId],
     });
     const row = result.rows[0];
     if (!row) return null;
     const header: WorkflowRunHeader = JSON.parse(row.header as string);
-    // No state base: the guards read step results only.
-    return { header, snapshot: materializeWorkflowRun(header, toEntries(entryRows(row.entries as string))) };
+    const continued = row.continued === null ? null : JSON.parse(row.continued as string);
+    return {
+      header,
+      // No state base: the guards read step results only.
+      snapshot: materializeWorkflowRun(header, toEntries(entryRows(row.entries as string))),
+      continued: continued && { ...continued, object: !!continued.object, patched: !!continued.patched },
+    };
   }
 
   /**
@@ -1234,7 +1551,9 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
    * A header-less append (`WorkflowRunAppendHeader`), inside a write transaction: adds the entries
    * after the run's `lastSeq`, merges `requestContext` into the header's (read and written here,
    * since SQLite's JSON merge is deep), and applies `write` to the state columns. Null when the run
-   * isn't stored, or when its status doesn't match `expectedStatus`.
+   * isn't stored, or when its status doesn't match `expectedStatus`. With `headerPatch`, also
+   * patches the header (and its status) when the stored status matches the patch's
+   * `expectedStatus`, and returns whether it did and the header as written.
    */
   async #appendWithoutHeader(
     tx: SqliteTransaction,
@@ -1246,6 +1565,7 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       requestContext,
       startStateSeq,
       expectedStatus,
+      headerPatch,
     }: {
       workflowName: string;
       runId: string;
@@ -1254,27 +1574,45 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       requestContext?: Record<string, any>;
       startStateSeq?: number;
       expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+      headerPatch?: UpdateWorkflowStateOptions;
     },
-  ): Promise<AppendedRow | null> {
+  ): Promise<PatchedAppendRow | null> {
     const run = { workflowName, runId };
     let header: string | undefined;
-    if (requestContext !== undefined) {
+    let patchedStatus: WorkflowRunStatus | undefined;
+    let patched: Pick<PatchedAppendRow, 'headerApplied' | 'header'> = {};
+    if (requestContext !== undefined || headerPatch) {
       const stored = await tx.execute({
         sql: `SELECT json(header) AS header FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?`,
         args: [workflowName, runId],
       });
       if (!stored.rows[0]) return null;
-      const current: WorkflowRunHeader = JSON.parse(stored.rows[0].header as string);
-      header = safeStringify({ ...current, requestContext: { ...current.requestContext, ...requestContext } });
+      let next: WorkflowRunHeader = JSON.parse(stored.rows[0].header as string);
+      if (requestContext !== undefined) {
+        next = { ...next, requestContext: { ...next.requestContext, ...requestContext } };
+      }
+      if (headerPatch) {
+        const { expectedStatus: expectedHeaderStatus, ...patch } = headerPatch;
+        // The write transaction holds the database's write lock, so the status read above is still current.
+        if (matchesExpectedWorkflowStatus(next.status, expectedHeaderStatus)) {
+          next = { ...next, ...patch };
+          patchedStatus = next.status;
+        }
+      }
+      const json = safeStringify(next);
+      if (requestContext !== undefined || patchedStatus !== undefined) header = json;
+      // Parsed back, so the header returned is the one stored, without what JSON drops.
+      if (headerPatch) patched = { headerApplied: patchedStatus !== undefined, header: JSON.parse(json) };
     }
     const bumped = await tx.execute({
       sql: `UPDATE ${TABLE_WORKFLOW_RUNS} SET lastSeq = lastSeq + ?, startStateSeq = COALESCE(?, startStateSeq),
-          ${header === undefined ? '' : 'header = jsonb(?),'} updatedAt = ?
+          ${header === undefined ? '' : 'header = jsonb(?),'}${patchedStatus === undefined ? '' : ' status = ?,'} updatedAt = ?
         WHERE workflow_name = ? AND run_id = ? AND (? IS NULL OR status IN (SELECT value FROM json_each(?)))`,
       args: [
         entries.length,
         startStateSeq ?? null,
         ...(header === undefined ? [] : [header]),
+        ...(patchedStatus === undefined ? [] : [patchedStatus]),
         new Date().toISOString(),
         workflowName,
         runId,
@@ -1291,7 +1629,7 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       args: [workflowName, runId],
     });
     const row = result.rows[0]!;
-    return { lastSeq: Number(row.lastSeq), runToken: row.runToken as string, ...stateColumnsOf(row) };
+    return { lastSeq: Number(row.lastSeq), runToken: row.runToken as string, ...stateColumnsOf(row), ...patched };
   }
 
   async mergeWorkflowRunStepResult({
@@ -1426,24 +1764,33 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
         ? { state: args.state }
         : { on: args.on.draft ? { seq: args.on.seq, draft: true } : { seq: args.on.seq }, ops: args.ops };
     let row: Record<string, SqliteValue> | undefined;
+    const check = this.#runFenceCheck(undefined, runId, 'appendWorkflowRunStateDraft');
+    const gate = check ? ` AND ${runFenceCondition(check)}` : '';
+    const gateArgs = check ? runFenceArgs(check) : [];
     try {
+      const statements = [
+        {
+          sql: `UPDATE ${TABLE_WORKFLOW_RUNS} SET lastSeq = lastSeq + 1, stateShared = 1
+                  WHERE workflow_name = ? AND run_id = ?${gate} RETURNING lastSeq`,
+          args: [workflowName, runId, ...gateArgs],
+        },
+        {
+          sql: `INSERT INTO ${TABLE_WORKFLOW_RUN_ENTRIES} (workflow_name, run_id, seq, kind, step_id, payload)
+                  SELECT workflow_name, run_id, lastSeq, 'state-draft', NULL, jsonb(?)
+                  FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?${gate}`,
+          args: [
+            await serializeFenced(this.#client, check, () => safeStringify(payload)),
+            workflowName,
+            runId,
+            ...gateArgs,
+          ],
+        },
+      ];
       const [header] = await this.executeWithRetry(
         () =>
-          withRunFence(this.#client, this.#runFenceCheck(undefined, runId, 'appendWorkflowRunStateDraft'), writer =>
-            writer.batch([
-              {
-                sql: `UPDATE ${TABLE_WORKFLOW_RUNS} SET lastSeq = lastSeq + 1, stateShared = 1
-                  WHERE workflow_name = ? AND run_id = ? RETURNING lastSeq`,
-                args: [workflowName, runId],
-              },
-              {
-                sql: `INSERT INTO ${TABLE_WORKFLOW_RUN_ENTRIES} (workflow_name, run_id, seq, kind, step_id, payload)
-                  SELECT workflow_name, run_id, lastSeq, 'state-draft', NULL, jsonb(?)
-                  FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?`,
-                args: [safeStringify(payload), workflowName, runId],
-              },
-            ]),
-          ),
+          check
+            ? runFencedBatch(this.#client, check, statements)
+            : withRunFence(this.#client, undefined, writer => writer.batch(statements)),
         'appendWorkflowRunStateDraft',
       );
       row = header!.rows[0];
@@ -1519,13 +1866,20 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     }
   }
 
-  async #readRunOwner(q: { execute: Client['execute'] }, runId: string): Promise<RunOwnershipRecord | null> {
-    const result = await q.execute({
+  #runOwnerStatement(runId: string): SqliteStatement {
+    return {
       sql: `SELECT ${RUN_OWNER_COLUMNS} FROM ${TABLE_WORKFLOW_RUN_OWNERS} WHERE runId = ?`,
       args: [runId],
-    });
+    };
+  }
+
+  #runOwnerFromResult(runId: string, result: SqliteResultSet): RunOwnershipRecord | null {
     const row = result.rows[0];
     return row ? toRunOwnershipRecord(runId, row) : null;
+  }
+
+  async #readRunOwner(q: { execute: Client['execute'] }, runId: string): Promise<RunOwnershipRecord | null> {
+    return this.#runOwnerFromResult(runId, await q.execute(this.#runOwnerStatement(runId)));
   }
 
   #ownershipError(operation: string, runId: string, error: unknown): MastraError {
@@ -1540,9 +1894,9 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     );
   }
 
-  // Claims, renewals and releases run in write transactions: the read that
-  // judges the current claim and the write that replaces it hold the
-  // database's write lock together, so racing claimers resolve one at a time.
+  // Claims and renewals send the guarded write and current-owner read in one
+  // write batch. SQLite applies the statements atomically without an interactive
+  // transaction, so the writer lock never spans separate client requests.
 
   async claimRunOwnership({
     runId,
@@ -1554,28 +1908,37 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     try {
       return await this.executeWithRetry(
         () =>
-          inWriteTransaction(this.#client, async tx => {
-            const current = await this.#readRunOwner(tx, runId);
-            const generation = current?.generation ?? 0;
-            if (expectedGeneration !== undefined && expectedGeneration !== generation) {
-              return { acquired: false, record: current };
-            }
-            if (current?.live && !force) {
-              return { acquired: false, record: current };
-            }
-            // A run's first generation is the database clock, so a run claimed
-            // again after its record was pruned still gets a higher generation.
-            await tx.execute({
-              sql: `INSERT INTO ${TABLE_WORKFLOW_RUN_OWNERS} (runId, generation, ownerId, leaseExpiresAt, updatedAt)
-                VALUES (?, COALESCE(?, MAX(1, ${DB_NOW_MS})), ?, ${DB_NOW_MS} + ?, ${DB_NOW_MS})
-                ON CONFLICT(runId) DO UPDATE SET
-                  generation = excluded.generation,
-                  ownerId = excluded.ownerId,
-                  leaseExpiresAt = excluded.leaseExpiresAt,
-                  updatedAt = excluded.updatedAt`,
-              args: [runId, current ? generation + 1 : null, ownerId, leaseMs],
-            });
-            return { acquired: true, record: (await this.#readRunOwner(tx, runId))! };
+          withClientWriteLock(this.#client, async () => {
+            const [claimed, current] = await this.#client.batch(
+              [
+                {
+                  // A run's first generation is the database clock, so a run
+                  // claimed again after its record was pruned still gets a higher
+                  // generation. INSERT ... SELECT keeps ON CONFLICT unambiguous.
+                  sql: `INSERT INTO ${TABLE_WORKFLOW_RUN_OWNERS} (runId, generation, ownerId, leaseExpiresAt, updatedAt)
+                    SELECT :runId, MAX(1, ${DB_NOW_MS}), :ownerId, ${DB_NOW_MS} + :leaseMs, ${DB_NOW_MS}
+                    WHERE :expectedGeneration IS NULL OR :expectedGeneration = 0 OR EXISTS (SELECT 1 FROM ${TABLE_WORKFLOW_RUN_OWNERS} WHERE runId = :runId)
+                    ON CONFLICT(runId) DO UPDATE SET
+                      generation = ${TABLE_WORKFLOW_RUN_OWNERS}.generation + 1,
+                      ownerId = excluded.ownerId,
+                      leaseExpiresAt = excluded.leaseExpiresAt,
+                      updatedAt = excluded.updatedAt
+                    WHERE (:expectedGeneration IS NULL OR ${TABLE_WORKFLOW_RUN_OWNERS}.generation = :expectedGeneration)
+                      AND (:force OR ${TABLE_WORKFLOW_RUN_OWNERS}.leaseExpiresAt IS NULL OR ${TABLE_WORKFLOW_RUN_OWNERS}.leaseExpiresAt <= ${DB_NOW_MS})`,
+                  args: {
+                    runId,
+                    ownerId,
+                    leaseMs,
+                    expectedGeneration: expectedGeneration ?? null,
+                    force: force === true,
+                  },
+                },
+                this.#runOwnerStatement(runId),
+              ],
+              'write',
+            );
+            const record = this.#runOwnerFromResult(runId, current!);
+            return claimed!.rowsAffected > 0 ? { acquired: true, record: record! } : { acquired: false, record };
           }),
         'claimRunOwnership',
       );
@@ -1588,14 +1951,20 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     try {
       return await this.executeWithRetry(
         () =>
-          inWriteTransaction(this.#client, async tx => {
-            const renewed = await tx.execute({
-              sql: `UPDATE ${TABLE_WORKFLOW_RUN_OWNERS} SET leaseExpiresAt = ${DB_NOW_MS} + ?, updatedAt = ${DB_NOW_MS}
-                WHERE runId = ? AND generation = ? AND ownerId = ? AND leaseExpiresAt IS NOT NULL`,
-              args: [leaseMs, fence.runId, fence.generation, fence.ownerId],
-            });
-            const record = await this.#readRunOwner(tx, fence.runId);
-            return renewed.rowsAffected > 0 ? { renewed: true, record: record! } : { renewed: false, record };
+          withClientWriteLock(this.#client, async () => {
+            const [renewed, current] = await this.#client.batch(
+              [
+                {
+                  sql: `UPDATE ${TABLE_WORKFLOW_RUN_OWNERS} SET leaseExpiresAt = ${DB_NOW_MS} + ?, updatedAt = ${DB_NOW_MS}
+                    WHERE runId = ? AND generation = ? AND ownerId = ? AND leaseExpiresAt IS NOT NULL`,
+                  args: [leaseMs, fence.runId, fence.generation, fence.ownerId],
+                },
+                this.#runOwnerStatement(fence.runId),
+              ],
+              'write',
+            );
+            const record = this.#runOwnerFromResult(fence.runId, current!);
+            return renewed!.rowsAffected > 0 ? { renewed: true, record: record! } : { renewed: false, record };
           }),
         'renewRunOwnership',
       );
@@ -1744,6 +2113,47 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     }
   }
 
+  /**
+   * Runs a short read for a read-merge-write cycle. Store transactions run under the client write
+   * lock, so taking it here makes a raw client's read wait for them; the merge stays unlocked.
+   */
+  #read<T>(fn: () => Promise<T>): Promise<T> {
+    return this.#gateReads ? withClientWriteLock(this.#client, fn) : fn();
+  }
+
+  /**
+   * Writes `next` over a row only if its `column` still holds `previous` (and, when fenced,
+   * the run is still claimed by the fence), in one statement. Returns `false` when another
+   * write changed the row first; throws when the fence was lost.
+   *
+   * The read-merge-write cycle runs outside any transaction so the database write lock is
+   * never held across client round trips (#33146); this single statement keeps the write
+   * atomic and catches concurrent writers instead.
+   */
+  async #compareAndSwap(
+    table: string,
+    column: 'snapshot' | 'header',
+    workflowName: string,
+    runId: string,
+    previous: string,
+    next: string,
+    check: RunFenceCheck | undefined,
+    extraSet: { sql: string; args: InValue[] } = { sql: '', args: [] },
+  ): Promise<boolean> {
+    // `updatedAt` is taken once the lock is held, so a queued write cannot move it backward.
+    const result = await withClientWriteLock(this.#client, () => {
+      let statement: SqliteStatement = {
+        sql: `UPDATE ${table} SET ${column} = jsonb(?), updatedAt = ?${extraSet.sql} WHERE workflow_name = ? AND run_id = ? AND json(${column}) = ?`,
+        args: [next, new Date().toISOString(), ...extraSet.args, workflowName, runId, previous],
+      };
+      if (check) statement = gateOnRunFence(statement, check);
+      return this.#client.execute(statement);
+    });
+    if (result.rowsAffected > 0) return true;
+    if (check) await this.#read(() => assertRunFence(this.#client, check));
+    return false;
+  }
+
   async updateWorkflowResults({
     workflowName,
     runId,
@@ -1766,70 +2176,60 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     completionGuard?: WorkflowStepCompletionGuard;
   }): Promise<Record<string, StepResult<any, any, any, any>>> {
     const check = this.#runFenceCheck(explicitFence, runId, 'updateWorkflowResults');
-    return this.executeWithRetry(
-      () =>
-        // Serialize the interactive transaction against all other writes on the shared
-        // connection so a concurrent autocommit write can't leak into this open BEGIN.
-        withClientWriteLock(this.#client, async () => {
-          // Use a transaction to ensure atomicity
-          const tx = await this.#client.transaction('write');
-          try {
-            if (check) await assertRunFence(tx, check);
-            // Load existing snapshot within transaction
-            const existingSnapshotResult = await tx.execute({
-              sql: `SELECT json(snapshot) as snapshot FROM ${TABLE_WORKFLOW_SNAPSHOT} WHERE workflow_name = ? AND run_id = ?`,
+    return this.executeWithRetry(async () => {
+      for (let attempt = 0; attempt < MAX_SNAPSHOT_WRITE_ATTEMPTS; attempt++) {
+        if (check) await this.#read(() => assertRunFence(this.#client, check));
+        const existing = await this.#read(() =>
+          this.#client.execute({
+            sql: `SELECT json(snapshot) as snapshot FROM ${TABLE_WORKFLOW_SNAPSHOT} WHERE workflow_name = ? AND run_id = ?`,
+            args: [workflowName, runId],
+          }),
+        );
+
+        if (!existing.rows?.[0]) {
+          const v2 = await this.#read(() =>
+            this.#client.execute({
+              sql: `SELECT 1 FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?`,
               args: [workflowName, runId],
-            });
-
-            if (!existingSnapshotResult.rows?.[0]) {
-              const v2 = await tx.execute({
-                sql: `SELECT 1 FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?`,
-                args: [workflowName, runId],
-              });
-              if (v2.rows.length > 0) {
-                throw new Error(`updateWorkflowResults does not support storage v2 runs (run ${runId})`);
-              }
-              assertWorkflowStepGuard({ snapshot: null, stepId, startGuard, completionGuard });
-              await tx.rollback();
-              return {};
-            }
-
-            const existingSnapshot = existingSnapshotResult.rows[0].snapshot;
-            const snapshot: WorkflowRunState =
-              typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot;
-            assertWorkflowStepGuard({ snapshot, stepId, startGuard, completionGuard });
-
-            if (completionGuard?.pruneOnly) {
-              snapshot.context[stepId] = continuedResult(snapshot.context[stepId], result);
-            } else {
-              // Merge the new step result using element-wise array merging
-              // (critical for concurrent foreach iteration results)
-              mergeWorkflowStepResult({ snapshot, stepId, result, requestContext, state });
-            }
-            const retired = retiredPreviousStep(snapshot.context, stepId, startGuard);
-            if (retired) snapshot.context[retired[0]] = retired[1];
-
-            // Upsert the snapshot within the same transaction
-            const now = new Date().toISOString();
-            await tx.execute({
-              sql: `INSERT INTO ${TABLE_WORKFLOW_SNAPSHOT} (workflow_name, run_id, snapshot, createdAt, updatedAt)
-                VALUES (?, ?, jsonb(?), ?, ?)
-                ON CONFLICT(workflow_name, run_id)
-                DO UPDATE SET snapshot = excluded.snapshot, updatedAt = excluded.updatedAt`,
-              args: [workflowName, runId, safeStringify(snapshot), now, now],
-            });
-
-            await tx.commit();
-            return snapshot.context;
-          } catch (error) {
-            if (!tx.closed) {
-              await tx.rollback();
-            }
-            throw error;
+            }),
+          );
+          if (v2.rows.length > 0) {
+            throw new Error(`updateWorkflowResults does not support storage v2 runs (run ${runId})`);
           }
-        }),
-      'updateWorkflowResults',
-    );
+          assertWorkflowStepGuard({ snapshot: null, stepId, startGuard, completionGuard });
+          return {};
+        }
+
+        const previous = existing.rows[0].snapshot as string;
+        const snapshot: WorkflowRunState = JSON.parse(previous);
+        assertWorkflowStepGuard({ snapshot, stepId, startGuard, completionGuard });
+
+        if (completionGuard?.pruneOnly) {
+          snapshot.context[stepId] = continuedResult(snapshot.context[stepId], result);
+        } else {
+          // Merge the new step result using element-wise array merging
+          // (critical for concurrent foreach iteration results)
+          mergeWorkflowStepResult({ snapshot, stepId, result, requestContext, state });
+        }
+        const retired = retiredPreviousStep(snapshot.context, stepId, startGuard);
+        if (retired) snapshot.context[retired[0]] = retired[1];
+
+        if (
+          await this.#compareAndSwap(
+            TABLE_WORKFLOW_SNAPSHOT,
+            'snapshot',
+            workflowName,
+            runId,
+            previous,
+            safeStringify(snapshot),
+            check,
+          )
+        ) {
+          return snapshot.context;
+        }
+      }
+      throw new Error(`updateWorkflowResults kept conflicting with concurrent writes (run ${runId})`);
+    }, 'updateWorkflowResults');
   }
 
   async updateWorkflowState({
@@ -1846,94 +2246,100 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     storageVersion?: 1 | 2;
   }): Promise<WorkflowRunState | undefined> {
     const check = this.#runFenceCheck(explicitFence, runId, 'updateWorkflowState');
-    return this.executeWithRetry(
-      () =>
-        // Serialize the interactive transaction against all other writes on the shared
-        // connection so a concurrent autocommit write can't leak into this open BEGIN.
-        withClientWriteLock(this.#client, async () => {
-          // Use a transaction to ensure atomicity
-          const tx = await this.#client.transaction('write');
-          try {
-            if (check) await assertRunFence(tx, check);
+    const { expectedStatus, ...patch } = opts;
+    // Set once a v2 header write commits. The returned run is read after the retried section, so a
+    // lock error on that read can't re-run a write that already committed.
+    let committedV2 = false;
+    const result = await this.executeWithRetry(async () => {
+      for (let attempt = 0; attempt < MAX_SNAPSHOT_WRITE_ATTEMPTS; attempt++) {
+        if (check) await this.#read(() => assertRunFence(this.#client, check));
 
-            if (storageVersion !== 1) {
-              const run = await tx.execute({
-                sql: `SELECT json(header) AS header FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?`,
-                args: [workflowName, runId],
-              });
-              const row = run.rows[0];
-              if (row) {
-                const current: WorkflowRunHeader = JSON.parse(row.header as string);
-                const { expectedStatus, ...patch } = opts;
-                if (!matchesExpectedWorkflowStatus(current.status, expectedStatus)) {
-                  await tx.rollback();
-                  return undefined;
-                }
-                const header = { ...current, ...patch };
-                await tx.execute({
-                  sql: `UPDATE ${TABLE_WORKFLOW_RUNS} SET header = jsonb(?), status = ?, updatedAt = ? WHERE workflow_name = ? AND run_id = ?`,
-                  args: [safeStringify(header), header.status, new Date().toISOString(), workflowName, runId],
-                });
-                const entries = await tx.execute({
-                  sql: `SELECT ${entriesSql('r')} AS entries FROM ${TABLE_WORKFLOW_RUNS} r WHERE r.workflow_name = ? AND r.run_id = ?`,
-                  args: [workflowName, runId],
-                });
-                const snapshot = await this.#materializeRun(tx, header, entries.rows[0]!.entries as string);
-                await tx.commit();
-                return snapshot;
-              }
-              if (storageVersion === 2) {
-                await tx.rollback();
-                return undefined;
-              }
-            }
-
-            // Load existing snapshot within transaction
-            const existingSnapshotResult = await tx.execute({
-              sql: `SELECT json(snapshot) as snapshot FROM ${TABLE_WORKFLOW_SNAPSHOT} WHERE workflow_name = ? AND run_id = ?`,
+        if (storageVersion !== 1) {
+          const run = await this.#read(() =>
+            this.#client.execute({
+              sql: `SELECT json(header) AS header FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?`,
               args: [workflowName, runId],
-            });
-
-            if (!existingSnapshotResult.rows?.[0]) {
-              await tx.rollback();
-              return undefined;
-            }
-
-            // Parse existing snapshot
-            const existingSnapshot = existingSnapshotResult.rows[0].snapshot;
-            const snapshot = typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot;
-
-            if (!snapshot || !snapshot?.context) {
-              await tx.rollback();
-              throw new Error(`Snapshot not found for runId ${runId}`);
-            }
-
-            const { expectedStatus, ...state } = opts;
-            if (!matchesExpectedWorkflowStatus(snapshot.status, expectedStatus)) {
-              await tx.rollback();
-              return undefined;
-            }
-
-            // Merge the new options with the existing snapshot
-            const updatedSnapshot = { ...snapshot, ...state };
-
-            // Update the snapshot within the same transaction
-            await tx.execute({
-              sql: `UPDATE ${TABLE_WORKFLOW_SNAPSHOT} SET snapshot = jsonb(?), updatedAt = ? WHERE workflow_name = ? AND run_id = ?`,
-              args: [safeStringify(updatedSnapshot), new Date().toISOString(), workflowName, runId],
-            });
-
-            await tx.commit();
-            return updatedSnapshot;
-          } catch (error) {
-            if (!tx.closed) {
-              await tx.rollback();
-            }
-            throw error;
+            }),
+          );
+          const row = run.rows[0];
+          if (row) {
+            const previous = row.header as string;
+            const current: WorkflowRunHeader = JSON.parse(previous);
+            if (!matchesExpectedWorkflowStatus(current.status, expectedStatus)) return undefined;
+            const header = { ...current, ...patch };
+            const written = await this.#compareAndSwap(
+              TABLE_WORKFLOW_RUNS,
+              'header',
+              workflowName,
+              runId,
+              previous,
+              safeStringify(header),
+              check,
+              { sql: ', status = ?', args: [header.status] },
+            );
+            if (!written) continue;
+            committedV2 = true;
+            return undefined;
           }
-        }),
-      'updateWorkflowState',
-    );
+          if (storageVersion === 2) return undefined;
+        }
+
+        const existing = await this.#read(() =>
+          this.#client.execute({
+            sql: `SELECT json(snapshot) as snapshot FROM ${TABLE_WORKFLOW_SNAPSHOT} WHERE workflow_name = ? AND run_id = ?`,
+            args: [workflowName, runId],
+          }),
+        );
+        if (!existing.rows?.[0]) return undefined;
+
+        const previous = existing.rows[0].snapshot as string;
+        const snapshot = JSON.parse(previous);
+        if (!snapshot || !snapshot?.context) {
+          throw new Error(`Snapshot not found for runId ${runId}`);
+        }
+        if (!matchesExpectedWorkflowStatus(snapshot.status, expectedStatus)) return undefined;
+
+        const updatedSnapshot = { ...snapshot, ...patch };
+        if (
+          await this.#compareAndSwap(
+            TABLE_WORKFLOW_SNAPSHOT,
+            'snapshot',
+            workflowName,
+            runId,
+            previous,
+            safeStringify(updatedSnapshot),
+            check,
+          )
+        ) {
+          return updatedSnapshot;
+        }
+      }
+      throw new Error(`updateWorkflowState kept conflicting with concurrent writes (run ${runId})`);
+    }, 'updateWorkflowState');
+    return committedV2 ? this.#readStoredRun(workflowName, runId) : result;
+  }
+
+  /**
+   * Reads a storage v2 run back after a committed write, in one read transaction so its header,
+   * entries and inherited state all come from the same stored state. `undefined` if the run was
+   * deleted since.
+   */
+  #readStoredRun(workflowName: string, runId: string): Promise<WorkflowRunState | undefined> {
+    return this.#read(async () => {
+      const tx = await this.#client.transaction('read');
+      try {
+        const stored = await tx.execute({
+          sql: `SELECT json(r.header) AS header, ${entriesSql('r')} AS entries
+            FROM ${TABLE_WORKFLOW_RUNS} r WHERE r.workflow_name = ? AND r.run_id = ?`,
+          args: [workflowName, runId],
+        });
+        const row = stored.rows[0];
+        if (!row) return undefined;
+        return await this.#materializeRun(tx, row.header as string, row.entries as string);
+      } finally {
+        tx.close();
+      }
+    });
   }
 
   async persistWorkflowSnapshot({
@@ -1945,6 +2351,8 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     updatedAt,
     fence,
     expectedStatus,
+    expectedLastTriggerEventId,
+    requireStoredRun,
   }: {
     workflowName: string;
     runId: string;
@@ -1954,6 +2362,8 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     updatedAt?: Date;
     fence?: RunFence;
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedLastTriggerEventId?: string | null;
+    requireStoredRun?: boolean;
   }): Promise<boolean> {
     const now = new Date();
     const createdAtValue = (createdAt ?? now).toISOString();
@@ -1970,44 +2380,86 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     const expected =
       expectedStatus === undefined ? [] : Array.isArray(expectedStatus) ? expectedStatus : [expectedStatus];
     // An explicit empty list matches no status, so an existing row is never overwritten.
-    const guard =
-      expectedStatus === undefined
-        ? ''
-        : expected.length
-          ? ` WHERE json_extract(${TABLE_WORKFLOW_SNAPSHOT}.snapshot, '$.status') IN (${expected.map(() => '?').join(', ')})`
-          : ' WHERE 0';
+    const conditions: string[] = [];
+    const guardArgs: (string | null)[] = [...expected];
+    if (expectedStatus !== undefined) {
+      conditions.push(
+        expected.length
+          ? `json_extract(${TABLE_WORKFLOW_SNAPSHOT}.snapshot, '$.status') IN (${expected.map(() => '?').join(', ')})`
+          : '0',
+      );
+    }
+    if (expectedLastTriggerEventId !== undefined) {
+      conditions.push(`json_extract(${TABLE_WORKFLOW_SNAPSHOT}.snapshot, '$.appliedTriggerEventIds[#-1]') IS ?`);
+      guardArgs.push(expectedLastTriggerEventId);
+    }
+    const guard = conditions.length ? ` WHERE ${conditions.join(' AND ')}` : '';
+    // Only an update of the stored row, so a run deleted first isn't created again. One statement,
+    // so no delete lands between the check and the write.
+    const stored = requireStoredRun
+      ? {
+          sql: `EXISTS (SELECT 1 FROM ${TABLE_WORKFLOW_SNAPSHOT} WHERE workflow_name = ? AND run_id = ?)`,
+          args: [workflowName, runId],
+        }
+      : undefined;
     const check = this.#runFenceCheck(fence, runId, 'persistWorkflowSnapshot');
-    const result = await this.executeWithRetry(
-      () =>
-        withRunFence(this.#client, check, writer =>
-          writer.execute({
-            sql: `INSERT INTO ${TABLE_WORKFLOW_SNAPSHOT} (workflow_name, run_id, resourceId, snapshot, createdAt, updatedAt)
-                VALUES (?, ?, ?, jsonb(?), ?, ?)
+    const row = await serializeFenced(this.#client, check, () => [
+      workflowName,
+      runId,
+      resourceId ?? null,
+      safeStringify(snapshot),
+      createdAtValue,
+      updatedAtValue,
+    ]);
+    // `INSERT ... SELECT` needs its WHERE before `ON CONFLICT`, which the fence gate supplies.
+    const upsert = (
+      rows: string,
+    ) => `INSERT INTO ${TABLE_WORKFLOW_SNAPSHOT} (workflow_name, run_id, resourceId, snapshot, createdAt, updatedAt)
+                ${rows}
                 ON CONFLICT(workflow_name, run_id)
-                DO UPDATE SET resourceId = COALESCE(excluded.resourceId, ${TABLE_WORKFLOW_SNAPSHOT}.resourceId), snapshot = excluded.snapshot, updatedAt = excluded.updatedAt${guard}`,
-            args: [
-              workflowName,
-              runId,
-              resourceId ?? null,
-              safeStringify(snapshot),
-              createdAtValue,
-              updatedAtValue,
-              ...expected,
-            ],
-          }),
-        ),
-      'persistWorkflowSnapshot',
-    );
+                DO UPDATE SET resourceId = COALESCE(excluded.resourceId, ${TABLE_WORKFLOW_SNAPSHOT}.resourceId), snapshot = excluded.snapshot, updatedAt = excluded.updatedAt${guard}`;
+    const result = await this.executeWithRetry(async () => {
+      if (!check) {
+        const rows = stored ? `SELECT ?, ?, ?, jsonb(?), ?, ? WHERE ${stored.sql}` : 'VALUES (?, ?, ?, jsonb(?), ?, ?)';
+        return withRunFence(this.#client, undefined, writer =>
+          writer.execute({ sql: upsert(rows), args: [...row, ...(stored?.args ?? []), ...guardArgs] }),
+        );
+      }
+      // Rows affected stays 0 both when the fence refuses and when the status guard does; the
+      // batch's fence read tells them apart.
+      const [written] = await runFencedBatch(this.#client, check, [
+        {
+          sql: upsert(
+            `SELECT ?, ?, ?, jsonb(?), ?, ? WHERE ${runFenceCondition(check)}${stored ? ` AND ${stored.sql}` : ''}`,
+          ),
+          args: [...row, ...runFenceArgs(check), ...(stored?.args ?? []), ...guardArgs],
+        },
+      ]);
+      return written!;
+    }, 'persistWorkflowSnapshot');
     return result.rowsAffected > 0;
   }
 
   async loadWorkflowRunStatus({
     workflowName,
     runId,
+    storageVersion,
   }: {
     workflowName: string;
     runId: string;
+    /** @experimental Limits the lookup to one store, as on `loadWorkflowSnapshot`. */
+    storageVersion?: 1 | 2;
   }): Promise<WorkflowRunStatus | null> {
+    if (storageVersion === 2) {
+      return (await this.loadWorkflowRunHeader({ workflowName, runId }))?.header.status ?? null;
+    }
+    if (storageVersion === 1) {
+      const v1 = await this.#client.execute({
+        sql: `SELECT json_extract(snapshot, '$.status') AS status FROM ${TABLE_WORKFLOW_SNAPSHOT} WHERE workflow_name = ? AND run_id = ?`,
+        args: [workflowName, runId],
+      });
+      return (v1.rows?.[0]?.status ?? null) as WorkflowRunStatus | null;
+    }
     // A storage v2 run's header first, then a v1 snapshot, as `loadWorkflowSnapshot` looks.
     const result = await this.#client.execute({
       sql: `SELECT COALESCE(
@@ -2100,36 +2552,65 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     }
   }
 
+  supportsGuardedRunDeletes(): boolean {
+    return true;
+  }
+
   async deleteWorkflowRunById({
     runId,
     workflowName,
     storageVersion,
     fence,
+    expectedStatus,
+    expectedGuardedOnlySnapshotId,
   }: {
     runId: string;
     workflowName: string;
     storageVersion?: 1 | 2;
     fence?: RunFence;
+    expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedGuardedOnlySnapshotId?: string;
   }): Promise<void> {
     const check = this.#runFenceCheck(fence, runId, 'deleteWorkflowRunById');
+    const guarded = expectedStatus !== undefined || expectedGuardedOnlySnapshotId !== undefined;
+    const matches = (record: Record<string, unknown>) =>
+      (expectedStatus === undefined ||
+        matchesExpectedWorkflowStatus(record.status as WorkflowRunStatus, expectedStatus)) &&
+      (expectedGuardedOnlySnapshotId === undefined || record.guardedOnlySnapshotId === expectedGuardedOnlySnapshotId);
     return this.executeWithRetry(async () => {
       try {
-        if (storageVersion === 1) {
-          await withRunFence(this.#client, check, writer =>
-            writer.execute({
-              sql: `DELETE FROM ${TABLE_WORKFLOW_SNAPSHOT} WHERE workflow_name = ? AND run_id = ?`,
-              args: [workflowName, runId],
-            }),
-          );
+        if (storageVersion === 1 && !guarded) {
+          const del = {
+            sql: `DELETE FROM ${TABLE_WORKFLOW_SNAPSHOT} WHERE workflow_name = ? AND run_id = ?`,
+            args: [workflowName, runId],
+          };
+          if (check) await runFencedBatch(this.#client, check, [gateOnRunFence(del, check)]);
+          else await withRunFence(this.#client, undefined, writer => writer.execute(del));
           return;
         }
         // Detaches the runs built on its state first, while its entries are still there to read.
+        // The write lock covers the guard checks too, so the record checked is the one deleted.
         await inWriteTransaction(this.#client, async tx => {
           if (check) await assertRunFence(tx, check);
+          if (guarded && storageVersion !== 2) {
+            const { rows } = await tx.execute({
+              sql: `SELECT json_extract(snapshot, '$.status') AS status, json_extract(snapshot, '$.guardedOnlySnapshotId') AS guardedOnlySnapshotId FROM ${TABLE_WORKFLOW_SNAPSHOT} WHERE workflow_name = ? AND run_id = ?`,
+              args: [workflowName, runId],
+            });
+            if (rows[0] && !matches(rows[0])) return;
+            if (storageVersion === 1) {
+              await tx.execute({
+                sql: `DELETE FROM ${TABLE_WORKFLOW_SNAPSHOT} WHERE workflow_name = ? AND run_id = ?`,
+                args: [workflowName, runId],
+              });
+              return;
+            }
+          }
           const run = await tx.execute({
-            sql: `SELECT stateShared FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?`,
+            sql: `SELECT stateShared, status, json_extract(header, '$.guardedOnlySnapshotId') AS guardedOnlySnapshotId FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?`,
             args: [workflowName, runId],
           });
+          if (guarded && run.rows[0] && !matches(run.rows[0])) return;
           if (Number(run.rows[0]?.stateShared)) await this.#detachStateChildren(tx, workflowName, runId);
           for (const table of [
             TABLE_WORKFLOW_RUNS,

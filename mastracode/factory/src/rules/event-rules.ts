@@ -1,35 +1,35 @@
-import type { BoardEventFacts, PullRequestEvent } from '../boards/board-events.js';
 import {
-  closeReason,
   eventMovesCard,
+  isPullRequestCard,
   isPullRequestEvent,
   isUpdateEvent,
   listChange,
   updateEventFacts,
-} from '../boards/board-events.js';
+} from '@internal/factory-contract';
+import type {
+  BoardEventFacts,
+  FactoryRouteEventDecision,
+  FactoryRuleHandler,
+  FactoryTransitionDecision,
+  PullRequestEvent,
+} from '@internal/factory-contract';
 import { WorkItemUpdateConflictError } from '../storage/domains/work-items/base.js';
 import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
-import { isPullRequestCard } from '../work-items/change-requests.js';
-import type { FactoryRouteEventDecision, FactoryRuleHandler, FactoryTransitionDecision } from './types.js';
 
 type EventRuleTable<E extends string, TContext> = Readonly<Record<E, FactoryRuleHandler<TContext> | null>>;
 type BoardEventRuleMap<E extends string, TContext> = Readonly<Partial<Record<E, FactoryRuleHandler<TContext> | null>>>;
 
-const explicitOverrides = new WeakMap<object, ReadonlySet<string>>();
-
 /**
- * Records which events a deployment set explicitly on an integration's `rules`. Those handlers keep
- * precedence over board event handlers, so integration-level wrappers behave exactly as before.
+ * Integrations no longer take per-event handler overrides. Fails a config that still passes one, so a
+ * deployment that filtered intake in code doesn't silently start filing everything.
  */
-export function recordExplicitRuleOverrides<T extends object>(
-  rules: T,
-  overrides: Readonly<Record<string, unknown>> | undefined,
-): T {
-  const keys = Object.entries(overrides ?? {})
-    .filter(([, handler]) => handler !== undefined)
-    .map(([event]) => event);
-  explicitOverrides.set(rules, Object.freeze(new Set(keys)));
-  return rules;
+export function assertNoRuleOverrides(owner: string, config: object | undefined): void {
+  if (config && 'rules' in config) {
+    throw new Error(
+      `${owner}: 'rules' was removed. Intake rules decide which items become cards and where they go: ` +
+        'add one to the board (for example on `item.labels`) instead.',
+    );
+  }
 }
 
 /**
@@ -52,35 +52,26 @@ export function composeEventRule<TContext>(
 }
 
 /**
- * Handler that answers one integration event: a handler the deployment set explicitly on the
- * integration, else the card's board handler composed over the integration default.
+ * Handler that answers one integration event: the card's board handler composed over the
+ * integration default.
  */
 export function selectEventRule<E extends string, TContext>(
   rules: EventRuleTable<E, TContext>,
   boardRules: BoardEventRuleMap<E, TContext> | undefined,
   event: E,
 ): FactoryRuleHandler<TContext> | null {
-  const base = rules[event];
-  if (hasExplicitRuleOverride(rules, event)) return base;
-  return composeEventRule(boardRules?.[event], base);
+  return composeEventRule(boardRules?.[event], rules[event]);
 }
 
 /**
- * Whether the deployment answers the event itself: with a handler or `null` set explicitly on the
- * integration's `rules`, or with `null` on the card's board handlers. Intake routes then stay out
- * of it, so an override that moves nothing really moves nothing.
+ * Whether the card's board answers the event itself by switching its handler off with `null`.
+ * Intake routes then stay out of it, so a board that moves nothing really moves nothing.
  */
 export function deploymentOwnsEvent<E extends string, TContext>(
-  rules: EventRuleTable<E, TContext>,
   boardRules: BoardEventRuleMap<E, TContext> | undefined,
   event: E,
 ): boolean {
-  return hasExplicitRuleOverride(rules, event) || boardRules?.[event] === null;
-}
-
-/** Whether the deployment set this event explicitly on the integration's `rules`. */
-export function hasExplicitRuleOverride(rules: object, event: string): boolean {
-  return explicitOverrides.get(rules)?.has(event) ?? false;
+  return boardRules?.[event] === null;
 }
 
 function isPromiseLike<T>(value: T | PromiseLike<T>): value is PromiseLike<T> {
@@ -325,9 +316,13 @@ export interface NotRoutedLookup {
 /** A pull or merge request's own card on a board with no pull request loop: Factory doesn't review it there. */
 export function unreviewedPullRequestCard(context: {
   item?: { readonly source: string };
-  flow?: { pullRequestReview?: string };
+  pullRequestLoop?: { pullRequestReview?: string };
 }): boolean {
-  return context.item !== undefined && isPullRequestCard(context.item) && context.flow?.pullRequestReview === undefined;
+  return (
+    context.item !== undefined &&
+    isPullRequestCard(context.item) &&
+    context.pullRequestLoop?.pullRequestReview === undefined
+  );
 }
 
 /**
@@ -343,20 +338,9 @@ export function routedOnly(
 }
 
 /**
- * A default close handler's answer: the board's `sourceClosed` move, which the project's intake
- * routes replace when a route on the card's board handles closes.
- */
-export function closedByRoutes<T extends Omit<FactoryTransitionDecision, 'type' | 'event'>>(
-  canceled: boolean,
-  move: T,
-): FactoryTransitionDecision {
-  return { type: 'transition', ...move, event: { type: 'work_item.closed', reason: closeReason(canceled) } };
-}
-
-/**
- * A default pull request handler's answer: the move it decided on, which a route on the card's
- * board naming the event sends elsewhere. A route to the same phase keeps the move as it is
- * (its message, its re-entry).
+ * A default pull request handler's answer: the move it proposes, which the routes on the card's
+ * board decide. A route to the same phase keeps the move as it is (its message, its re-entry).
+ * No matching route means no move.
  */
 export function pullRequestMoveByRoutes<T extends Omit<FactoryTransitionDecision, 'type' | 'event'>>(
   event: PullRequestEvent,
@@ -366,19 +350,27 @@ export function pullRequestMoveByRoutes<T extends Omit<FactoryTransitionDecision
 }
 
 /**
- * A decision carrying a pull request event, tagged with whether that pull request's author has
- * write access (or is Factory) — what a route's `pullRequest.trusted` tests — and with whether
- * the actor who caused the event does, which run approval reads.
+ * A decision carrying a pull request event, tagged with what a route's conditions test about it:
+ * whether that pull request's author has write access or is Factory (`pullRequest.trusted`),
+ * whether the actor who caused the event does (`actor.trusted`), and whether it is the pull
+ * request the card works on (`pullRequest.working`).
  */
 export function withPullRequestTrust(
   entry: Record<string, unknown>,
-  trusted: boolean,
-  actorTrusted: boolean,
+  facts: { trusted: boolean; actorTrusted: boolean; working: boolean },
 ): Record<string, unknown> {
   if (entry.type !== 'transition' && entry.type !== 'routeEvent') return entry;
   const event = entry.event as BoardEventFacts | undefined;
   if (!event || !isPullRequestEvent(event.type)) return entry;
-  return { ...entry, event: { ...event, pullRequestTrusted: trusted, actorTrusted } };
+  return {
+    ...entry,
+    event: {
+      ...event,
+      pullRequestTrusted: facts.trusted,
+      actorTrusted: facts.actorTrusted,
+      pullRequestWorking: facts.working,
+    },
+  };
 }
 
 /**

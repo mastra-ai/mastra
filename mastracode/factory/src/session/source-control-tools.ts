@@ -1,32 +1,52 @@
+import {
+  CREATE_CHANGE_REQUEST_TOOL,
+  HAND_OFF_CHANGE_REQUEST_TOOL,
+  isPullRequestCard,
+  legacyGithubWorkItemBranch,
+  mergeRequestNumberFromBranch,
+  workItemBranch,
+  workItemBranchSource,
+} from '@internal/factory-contract';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import type { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
 import type { WorkspaceSandbox } from '@mastra/core/workspace';
-import { z } from 'zod';
 
+import { z } from 'zod';
 import { getFactoryAuthOrgId, getFactoryAuthUserFromContext, getFactoryAuthUserId } from '../auth.js';
-import type { CommitCheck, CommitCheckStatus, VersionControl } from '../capabilities/version-control.js';
+import { boardForWorkItem } from '../boards/semantics.js';
+import type { IntegrationConnection } from '../capabilities/connection.js';
+import type { CommitCheck, CommitCheckStatus, PullRequest, VersionControl } from '../capabilities/version-control.js';
 import type { IntegrationTools } from '../integrations/base.js';
 import {
   ensureLocalBranch,
   isCheckoutOf,
+  isValidGitRef,
+  pushExistingRepositoryHead,
   pushRepositoryBranch,
   refreshMergeRequestCheckout,
 } from '../integrations/github/sandbox.js';
-import { normalizedVerdictLine } from '../review-verdict.js';
+import { normalizedVerdictLine, REVIEW_EXIT_OUTCOMES, reviewVerdict } from '../review-verdict.js';
+import { findSessionRunBinding } from '../rules/binding-context.js';
+import { exitOutcome, exitRefused } from '../rules/exit-result.js';
 import type { ExecutableSandbox } from '../sandbox/materialization.js';
 import { resolveSessionWorkdir } from '../sandbox/session-sandbox.js';
 import type { AuditAgentEmitter } from '../storage/domains/audit/domain.js';
+import type { IntakeStorage } from '../storage/domains/intake/base.js';
+import { isFactoryPrincipalId } from '../storage/domains/projects/base.js';
 import type {
   ProjectRepository,
   SourceControlRepository,
   SourceControlSession,
   SourceControlStorageHandle,
 } from '../storage/domains/source-control/base.js';
-import { mergeRequestNumberFromBranch } from '../work-item-branch.js';
+import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { environmentSlugs, findEnvironmentRepository, resolveSessionRepositories } from './environment-repositories.js';
 import { updateSessionEnvironmentRepository } from './environment-state-processor.js';
+import { slackPullRequestRequester, pullRequestAssigneeUserId } from './pull-request-assignees.js';
 import type { ChangeTarget } from './self-review-gate.js';
+import { isPerson, resolveWorkItemHumanUserId } from './work-item-human.js';
+import { resolveWorkItemRepository } from './work-item-repository.js';
 
 type RepositorySessionState = {
   factoryProjectId?: string;
@@ -47,15 +67,18 @@ interface SessionTarget {
   repository: SourceControlRepository;
   orgId: string;
   userId: string;
-  /** True when the target is the link the session is filed under, the default. */
+  factoryProjectId: string;
+  /** True when this is the session's own repository. */
   ownRepository: boolean;
 }
 
 type ReviewEvent = 'approve' | 'request-changes' | 'comment';
 
+const VERDICT_LINE = /^verdict: ?(approve|request changes|changes requested)\b/;
+
 /** Returns why a review's leading `Verdict:` line contradicts the submitted event, if it does. */
 export function verdictEventMismatch(event: ReviewEvent, body: string | undefined): string | undefined {
-  const match = /^verdict: ?(approve|request changes|changes requested)\b/.exec(normalizedVerdictLine(body) ?? '');
+  const match = VERDICT_LINE.exec(normalizedVerdictLine(body) ?? '');
   if (!match) return undefined;
   const verdict = match[1] === 'approve' ? 'approve' : 'request changes';
   // GitLab has no request-changes state, so a blocking verdict is published as a comment review.
@@ -82,6 +105,34 @@ export function reviewedHeadFromBody(body: string | undefined): string | null | 
   if (shas.size === 0) return undefined;
   if (shas.size > 1) return null;
   return [...shas][0];
+}
+
+/** GitHub refuses approve and request-changes reviews from the change request's own author with a 422. */
+function isOwnChangeRequestRejection(err: unknown): boolean {
+  const { status, message } = (err ?? {}) as { status?: unknown; message?: unknown };
+  return (
+    status === 422 &&
+    typeof message === 'string' &&
+    /can ?not (?:approve|request changes on) your own pull request/i.test(message)
+  );
+}
+
+export const OWN_CHANGE_REQUEST_WARNING =
+  '> ⚠️ **Factory misconfiguration:** the review token is the PR author, so GitHub cannot record this verdict as a review or count it toward branch protection. Configure a separate reviewer token for Factory reviews.';
+
+/**
+ * Puts the misconfiguration warning after the verdict and `Reviewed head:` lines, which must stay
+ * first. A comment carries no review state, so a body that names no verdict gets one.
+ */
+function withOwnChangeRequestWarning(body: string | undefined, verdict: 'approve' | 'request-changes'): string {
+  const lines = (body ?? '').split('\n');
+  if (!VERDICT_LINE.test(normalizedVerdictLine(body) ?? '')) {
+    lines.unshift(verdict === 'approve' ? '## Verdict: approve' : '## Verdict: request changes');
+  }
+  let at = lines.findIndex(line => line.trim().length > 0) + 1;
+  if (/^\s*reviewed head:/i.test(lines[at] ?? '')) at++;
+  lines.splice(at, 0, OWN_CHANGE_REQUEST_WARNING);
+  return lines.join('\n');
 }
 
 function authIdentity(requestContext: RequestContext) {
@@ -158,6 +209,7 @@ async function resolveSessionTarget(
       repository: match.repository,
       orgId,
       userId,
+      factoryProjectId: ownConnection.factoryProjectId,
       ownRepository: match.link.id === ownRepository.id,
     };
   }
@@ -172,6 +224,7 @@ async function resolveSessionTarget(
     repository,
     orgId,
     userId,
+    factoryProjectId: ownConnection.factoryProjectId,
     ownRepository: true,
   };
 }
@@ -237,26 +290,72 @@ const changeRequestSchema = repositorySchema.extend({
   changeRequestId: z.union([z.string().trim().min(1), z.number().int().positive()]),
 });
 
+/**
+ * The person behind the session's card run. A Factory-scoped stage session runs
+ * as the Factory principal, so its GitHub writes are credited to this person.
+ */
+async function sessionWorkItem(
+  requestContext: RequestContext,
+  workItems: Pick<WorkItemsStorage, 'findActiveRunBindingByThread' | 'get'> | undefined,
+) {
+  if (!workItems) return undefined;
+  try {
+    const binding = await findSessionRunBinding(requestContext, workItems);
+    if (!binding) return undefined;
+    const item = await workItems.get({ orgId: binding.orgId, id: binding.workItemId });
+    return item?.factoryProjectId === binding.factoryProjectId ? item : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The card's person, who stands in for the Factory principal a stage session runs as. */
+async function sessionWorkItemHumanUserId(
+  requestContext: RequestContext,
+  workItems: Pick<WorkItemsStorage, 'findActiveRunBindingByThread' | 'get'> | undefined,
+): Promise<string | undefined> {
+  const item = await sessionWorkItem(requestContext, workItems);
+  return item ? resolveWorkItemHumanUserId(item) : undefined;
+}
+
 export async function createSourceControlTools({
   requestContext,
   providers,
   audit,
+  workItems,
+  intake,
   workItem,
 }: {
   requestContext: RequestContext;
   providers: readonly SourceControlToolProvider[];
   audit: AuditAgentEmitter;
+  workItems?: Pick<
+    WorkItemsStorage,
+    'findActiveRunBindingByThread' | 'get' | 'getForProject' | 'listSessionSubscriptions'
+  >;
+  intake?: Pick<IntakeStorage, 'getConfig'>;
   /** The session's card, when it is bound to one. */
   workItem?: {
     /**
-     * Self-review gate for opening a change request in `target`. `undefined` means
-     * it is not gated (no Work item, another repository than the card's, or its
-     * change request predates Self-review); `null` means Self-review has not
-     * approved; a SHA is the approved head.
+     * Why the card's phase refuses `tool` for `target`; `undefined` when the call may go ahead
+     * (the phase grants it, another repository than the card's, or its change request is already open).
      */
-    selfReviewApprovedHead(target: ChangeTarget): Promise<string | null | undefined>;
+    phaseToolRefusal(tool: string, target: ChangeTarget): Promise<string | undefined>;
     /** Records `target` as the card's repository when the card names none. */
     recordRepository(sourceControl: SourceControlStorageHandle, target: ChangeTarget): Promise<void>;
+    /** Records this run's context as the author of the card's change request, when `target` is the card's repository. */
+    recordChangeRequestAuthor(target: ChangeTarget): Promise<void>;
+    /**
+     * The connection a brokered review must be authored with, resolved for the
+     * session at call time. Only GitHub consults it: a verdict posted in an
+     * active Review session must come from the configured reviewer credential,
+     * while a missing binding or credential returns `undefined` and the review
+     * goes out as the App. A binding or credential lookup that fails throws, so
+     * a review is never silently published as the wrong identity.
+     */
+    reviewConnection?(input: { providerId: string; orgId: string }): Promise<IntegrationConnection | undefined>;
+    /** The change request the session's Review run is bound to, in the session's own repository; `undefined` outside one. */
+    reviewedChangeRequestId?(): Promise<string | undefined>;
   };
 }): Promise<IntegrationTools> {
   if (!requestContext || typeof (requestContext as { get?: unknown }).get !== 'function') return {};
@@ -270,6 +369,33 @@ export async function createSourceControlTools({
   // execute re-resolves, so a failure here only drops the descriptions' detail.
   const sessionMatch = await resolveProviderSession(controller.sessionId, providers).catch(() => undefined);
   const repositoryArgument = repositoryArgumentDescription(await describeSessionRepositories(sessionMatch));
+  const item = await sessionWorkItem(requestContext, workItems);
+  const factoryScoped = isFactoryPrincipalId(identity.userId);
+  const human = factoryScoped && item ? resolveWorkItemHumanUserId(item) : undefined;
+  const onBehalfOf = <T extends string | undefined>(userId: T): string | T =>
+    isFactoryPrincipalId(userId) ? (human ?? userId) : userId;
+  // Every session assigns the card's creator; a Factory-scoped stage session
+  // also assigns the card's person, who it credits in place of the principal.
+  const cardAssigneeUserIds = factoryScoped
+    ? [...new Set([...(human ? [human] : []), ...(item && isPerson(item.createdBy) ? [item.createdBy] : [])])]
+    : item
+      ? [item.createdBy]
+      : [];
+  const requester = slackPullRequestRequester(requestContext);
+  const guidanceUsers = [...new Set([...(requester ? [requester.userId] : []), ...cardAssigneeUserIds])];
+  const logins =
+    guidanceUsers.length && sessionMatch?.provider.versionControl.getPullRequestAssigneeLogins
+      ? await sessionMatch.provider.versionControl
+          .getPullRequestAssigneeLogins({ orgId: identity.orgId, userIds: guidanceUsers })
+          .catch(() => [])
+      : [];
+  const assignmentGuidance = logins.length
+    ? ' Verified linked GitHub participants: ' +
+      logins.join(', ') +
+      '. When using gh pr create, include --assignee ' +
+      logins.join(',') +
+      '; for an existing PR add these assignees without removing others. Do not infer other accounts from names.'
+    : '';
   // Checkout refresh only works in a GitLab merge-request review session.
   const offersCheckoutRefresh =
     sessionMatch?.provider.id === 'gitlab' && mergeRequestNumberFromBranch(sessionMatch.session.branch) !== undefined;
@@ -281,8 +407,53 @@ export async function createSourceControlTools({
       orgId: target.orgId,
       repositoryId: target.repository.id,
     })),
-    actingUserId: target.userId,
+    actingUserId: onBehalfOf(target.userId),
   });
+
+  const resolveWorkItemPush = async (target: SessionTarget, workItemId: string) => {
+    const { orgId, factoryProjectId, provider, session, repository, projectRepository } = target;
+    if (!workItems || provider.id !== 'github') {
+      throw new Error('Pushing to a work item requires a GitHub-backed Factory with work items enabled.');
+    }
+    const scope = { orgId, factoryProjectId };
+    const subscriptions = await workItems.listSessionSubscriptions({ ...scope, sessionId: session.sessionId });
+    if (!subscriptions.some(subscription => subscription.workItemId === workItemId)) {
+      throw new Error('This session does not follow that work item.');
+    }
+    const item = await workItems.getForProject(orgId, factoryProjectId, workItemId);
+    const source = workItemBranchSource(item?.externalSource);
+    if (!item || boardForWorkItem(item) !== 'work' || isPullRequestCard({ source })) {
+      throw new Error('The followed card is not a Work item that owns a pull request.');
+    }
+    const intakeConfig = await intake?.getConfig({ orgId, integrationIds: ['linear'] });
+    const link = await resolveWorkItemRepository({
+      ...scope,
+      sourceControl: provider.storage,
+      item,
+      linearRepositoryMap: intakeConfig?.linear?.repositoryByLinearProject,
+    });
+    if (link.status !== 'resolved' || link.projectRepositoryId !== projectRepository.id) {
+      throw new Error('The work item does not resolve to the selected repository.');
+    }
+    const number = item.metadata?.openPullRequestNumber;
+    if (typeof number !== 'number' || !Number.isSafeInteger(number) || number <= 0) {
+      throw new Error('The work item has no recorded open pull request.');
+    }
+    const pr = await provider.versionControl.getPullRequest({
+      ...(await reference(target)),
+      pullRequestId: String(number),
+    });
+    if (!pr || pr.state !== 'open' || pr.merged || pr.headRepositoryExternalId !== repository.externalId) {
+      throw new Error('The work item has no open pull request with a head in the selected repository.');
+    }
+    const branch = workItemBranch({ id: item.id, source, metadata: item.workItem.metadata });
+    const legacy = pr.headBranch === legacyGithubWorkItemBranch(branch) && item.sessions.work?.branch === pr.headBranch;
+    if ((pr.headBranch !== branch && !legacy) || !isValidGitRef(pr.headBranch) || !/^[0-9a-f]{40}$/.test(pr.headSha)) {
+      throw new Error('The pull request head does not match the work item branch.');
+    }
+    return { branch: pr.headBranch, expectedHead: pr.headSha };
+  };
+
   // Gated by `offersCheckoutRefresh`; execute still checks the binding it resolves at call time.
   const createRefreshCheckoutTool = () =>
     createTool({
@@ -319,14 +490,133 @@ export async function createSourceControlTools({
       },
     });
 
+  /**
+   * Open the session branch's change request for `tool`, the tool the session called: the opening rules
+   * (card repository, self-review) apply to both, and each is checked against its own grant.
+   */
+  const openChangeRequest = async (
+    tool: typeof CREATE_CHANGE_REQUEST_TOOL | typeof HAND_OFF_CHANGE_REQUEST_TOOL,
+    target: SessionTarget,
+    input: { title: string; body?: string; draft?: boolean; headSha?: string },
+  ) => {
+    const refusal = await workItem?.phaseToolRefusal(tool, changeTarget(target));
+    if (refusal) throw new Error(refusal);
+    const baseBranch = target.ownRepository
+      ? target.session.baseBranch
+      : (target.projectRepository.branch ?? target.repository.defaultBranch);
+    const created = await target.provider.versionControl.createPullRequest({
+      ...(await reference(target)),
+      assigneeUserId: onBehalfOf(pullRequestAssigneeUserId(requestContext)),
+      ...(cardAssigneeUserIds.length ? { additionalAssigneeUserIds: cardAssigneeUserIds } : {}),
+      title: input.title,
+      ...(input.body !== undefined ? { body: input.body } : {}),
+      baseBranch,
+      headBranch: target.session.branch,
+      ...(input.draft !== undefined ? { draft: input.draft } : {}),
+    });
+    // Another push can land between the review and the open; never leave a request open at a commit nobody reviewed.
+    if (input.headSha && created.headSha.toLowerCase() !== input.headSha.toLowerCase()) {
+      await target.provider.versionControl.closePullRequest({
+        ...(await reference(target)),
+        pullRequestId: created.id,
+      });
+      throw new Error(
+        `The change request was to open at ${input.headSha.toLowerCase()}, but the pushed branch is at ${created.headSha}; it was closed. Push the reviewed commit, or review the new one.`,
+      );
+    }
+    await target.provider.storage.sessionRepositories.upsert({
+      sessionId: target.session.sessionId,
+      projectRepositoryId: target.projectRepository.id,
+      // Opening a change request pushes nothing: an existing row keeps its
+      // `pushedAt`; the branch only seeds a row no push wrote yet.
+      fallbackBranch: target.session.branch,
+      changeRequestId: changeRequestId(created.id),
+      changeRequestUrl: created.url,
+    });
+    updateSessionEnvironmentRepository(target.session.sessionId, target.repository.slug, {
+      changeRequestUrl: created.url,
+    });
+    // The change request exists now: a failed card write must not report it as not opened.
+    try {
+      await workItem?.recordRepository(target.provider.storage, changeTarget(target));
+      await workItem?.recordChangeRequestAuthor(changeTarget(target));
+    } catch (error) {
+      console.warn('[Factory] Opened a change request but could not record it on the card', {
+        url: created.url,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    await emitAgentAudit(audit, requestContext, {
+      action: 'factory.agent.pr_opened',
+      targets: [
+        { type: 'pull_request', id: created.url },
+        { type: 'repository', id: target.repository.slug },
+      ],
+      metadata: { url: created.url, provider: target.provider.id, repository: target.repository.slug },
+    });
+    return created;
+  };
+
+  /**
+   * The open change request from the session branch of this repository, if there is one. A recorded one is
+   * checked first; otherwise every open one is listed, and a lookup that can't rule one out fails rather than
+   * open a second.
+   */
+  const openChangeRequestFor = async (target: SessionTarget) => {
+    const ref = await reference(target);
+    const isOurs = (pr: PullRequest | null): pr is PullRequest =>
+      !!pr &&
+      pr.state === 'open' &&
+      !pr.merged &&
+      pr.headBranch === target.session.branch &&
+      // A request whose source repository the provider doesn't name could be a fork's.
+      pr.headRepositoryExternalId === target.repository.externalId;
+    const rows = await target.provider.storage.sessionRepositories.listBySession({
+      sessionId: target.session.sessionId,
+    });
+    const recorded = rows.find(row => row.projectRepositoryId === target.projectRepository.id)?.changeRequestId;
+    if (recorded) {
+      const pr = await target.provider.versionControl.getPullRequest({ ...ref, pullRequestId: recorded });
+      if (isOurs(pr)) return pr;
+    }
+    const found: PullRequest[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 20; page++) {
+      const { pullRequests, nextCursor } = await target.provider.versionControl.listPullRequests({
+        ...ref,
+        state: 'open',
+        includeDrafts: true,
+        ...(cursor !== undefined ? { cursor } : {}),
+      });
+      // Offset pages shift as requests update, so one request can show up on two pages.
+      for (const pr of pullRequests.filter(isOurs)) if (!found.some(seen => seen.id === pr.id)) found.push(pr);
+      if (!nextCursor) {
+        if (found.length > 1) {
+          throw new Error(
+            `${found.length} open change requests come from ${target.session.branch} (${found.map(pr => pr.url).join(', ')}); close the extra ones, then hand off again.`,
+          );
+        }
+        if (!found[0]) return undefined;
+        // A page can show a request as it was before a push; the head check needs it as it is now.
+        const current = await target.provider.versionControl.getPullRequest({ ...ref, pullRequestId: found[0].id });
+        return isOurs(current) ? current : undefined;
+      }
+      cursor = nextCursor;
+    }
+    throw new Error(
+      `${target.repository.slug} has more open change requests than Factory checks, so it can't tell whether one comes from ${target.session.branch}; ask the person which change request to update.`,
+    );
+  };
+
   return {
     ...(offersCheckoutRefresh ? { source_control_refresh_change_request_checkout: createRefreshCheckoutTool() } : {}),
     source_control_push_branch: createTool({
       id: 'source_control_push_branch',
-      description: `Push the active Factory session branch to its connected source-control provider. Credentials are resolved and scrubbed server-side; this tool takes no token, remote, or branch arguments. Returns the pushed \`commit\`; \`upToDate: true\` means the remote already had it and nothing new was pushed, so check that commit is the one you meant to push. Commit before pushing, not in parallel with it. ${repositoryArgument}`,
-      inputSchema: repositorySchema,
+      description: `Push the active Factory session branch to its connected source-control provider. Credentials are resolved and scrubbed server-side; this tool takes no token, remote, or branch arguments. Pass the UUID of a Work card this session follows as workItem to fast-forward its existing same-repository GitHub PR instead. Returns the pushed \`commit\`; \`upToDate: true\` means the remote already had it and nothing new was pushed, so check that commit is the one you meant to push. Commit before pushing, not in parallel with it. ${repositoryArgument}`,
+      inputSchema: repositorySchema.extend({ workItem: z.string().uuid().optional() }),
       execute: async (input, { workspace }) => {
         const target = await targetFor(input);
+        const destination = input.workItem ? await resolveWorkItemPush(target, input.workItem) : undefined;
         const sandbox = executableSandbox(workspace?.sandbox);
         const workdir = await resolveSessionWorkdir(target.session.id, sandbox, target.repository.slug);
         const access = await target.provider.versionControl.getRepositoryAccess({
@@ -336,8 +626,36 @@ export async function createSourceControlTools({
         // Another environment repository's directory may not be its checkout:
         // a boot skips a link whose directory name collides with another's, and
         // a session that booted single-repository has no siblings at all.
-        if (!target.ownRepository && !(await isCheckoutOf(sandbox, workdir, access.cloneUrl))) {
+        if ((destination || !target.ownRepository) && !(await isCheckoutOf(sandbox, workdir, access.cloneUrl))) {
           throw new Error(`There is no checkout of ${target.repository.slug} in this session.`);
+        }
+        if (destination) {
+          const { branch, expectedHead } = destination;
+          const { commit, upToDate } = await pushExistingRepositoryHead(sandbox, workdir, {
+            branch,
+            expectedHead,
+            access,
+          });
+          await emitAgentAudit(audit, requestContext, {
+            action: 'factory.agent.push',
+            targets: [{ type: 'repository', id: target.repository.slug }],
+            metadata: {
+              branch,
+              commit,
+              upToDate,
+              workItemId: input.workItem,
+              provider: target.provider.id,
+              repository: target.repository.slug,
+            },
+          });
+          return {
+            pushed: true,
+            branch,
+            repository: target.repository.slug,
+            workItemId: input.workItem,
+            commit,
+            upToDate,
+          };
         }
         const branch = target.session.branch;
         // Materialize the session branch at the active HEAD without discarding
@@ -357,6 +675,7 @@ export async function createSourceControlTools({
         });
         updateSessionEnvironmentRepository(target.session.sessionId, target.repository.slug, { branch });
         await workItem?.recordRepository(target.provider.storage, changeTarget(target));
+        await workItem?.recordChangeRequestAuthor(changeTarget(target));
         await emitAgentAudit(audit, requestContext, {
           action: 'factory.agent.push',
           targets: [{ type: 'repository', id: target.repository.slug }],
@@ -392,62 +711,80 @@ export async function createSourceControlTools({
     }),
     source_control_create_change_request: createTool({
       id: 'source_control_create_change_request',
-      description: `Open a pull request or merge request from the active Factory session branch into the repository's base branch (the session's persisted base branch in its own repository, the linked or default branch elsewhere). Push the branch with source_control_push_branch first. ${repositoryArgument}`,
+      description: `Open a pull request or merge request from the active Factory session branch into the repository's base branch (the session's persisted base branch in its own repository, the linked or default branch elsewhere). Push the branch with source_control_push_branch first. ${repositoryArgument}${assignmentGuidance}`,
       inputSchema: repositorySchema.extend({
         title: z.string().trim().min(1),
         body: z.string().optional(),
         draft: z.boolean().optional(),
+        headSha: z
+          .string()
+          .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i)
+          .optional()
+          .describe(
+            'The full commit the change request must open at, such as the one you reviewed. If the pushed branch is elsewhere, the change request is closed and the call fails.',
+          ),
       }),
-      execute: async (input, execution) => {
+      execute: async input => openChangeRequest(CREATE_CHANGE_REQUEST_TOOL, await targetFor(input), input),
+    }),
+    source_control_hand_off_change_request: createTool({
+      id: HAND_OFF_CHANGE_REQUEST_TOOL,
+      description: `Hand the pushed work to review. Opens the change request from the session branch when none is open, as source_control_create_change_request does; when one is already open, such as after review asked for changes, comments on it with your summary of what you changed and the head it is at. Push the branch with source_control_push_branch first. ${repositoryArgument}`,
+      inputSchema: repositorySchema.extend({
+        title: z.string().trim().min(1).describe('The change request title, used when it opens one.'),
+        body: z.string().optional().describe('The change request description, used when it opens one.'),
+        summary: z
+          .string()
+          .trim()
+          .min(1)
+          .describe(
+            'What you changed and why, and the checks you ran: commented on an already-open change request, so a reviewer knows what to look at again.',
+          ),
+        draft: z.boolean().optional(),
+        headSha: z
+          .string()
+          .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i)
+          .describe('The full commit you pushed. The call fails when the change request is at another commit.'),
+      }),
+      execute: async input => {
         const target = await targetFor(input);
-        const approvedHead = await workItem?.selfReviewApprovedHead(changeTarget(target));
-        if (approvedHead === null) {
+        const open = await openChangeRequestFor(target);
+        if (!open) {
+          const created = await openChangeRequest(HAND_OFF_CHANGE_REQUEST_TOOL, target, input);
+          return {
+            handedOff: 'opened' as const,
+            url: created.url,
+            changeRequestId: created.id,
+            headSha: created.headSha,
+          };
+        }
+        if (open.headSha.toLowerCase() !== input.headSha.toLowerCase()) {
           throw new Error(
-            'Self-review has not approved this branch. Move the work item to Self-review; the change request opens after it approves.',
+            `The change request is at ${open.headSha}, not ${input.headSha.toLowerCase()}. Push your work, then hand it off again.`,
           );
         }
-        const baseBranch = target.ownRepository
-          ? target.session.baseBranch
-          : (target.projectRepository.branch ?? target.repository.defaultBranch);
-        const created = await target.provider.versionControl.createPullRequest({
-          ...(await reference(target)),
-          title: input.title,
-          ...(input.body !== undefined ? { body: input.body } : {}),
-          baseBranch,
-          headBranch: target.session.branch,
-          ...(input.draft !== undefined ? { draft: input.draft } : {}),
-        });
-        if (approvedHead !== undefined && created.headSha.toLowerCase() !== approvedHead.toLowerCase()) {
-          await target.provider.versionControl.closePullRequest({
-            ...(await reference(target)),
-            pullRequestId: created.id,
-          });
-          throw new Error(
-            `Self-review approved ${approvedHead}, but the pushed branch is at ${created.headSha}; the change request was closed. Push the approved head, or move the work item back to Self-review to review the new commits.`,
-          );
-        }
+        // Record it, so a session that opened it before a failed write, or another session's, links it again.
         await target.provider.storage.sessionRepositories.upsert({
           sessionId: target.session.sessionId,
           projectRepositoryId: target.projectRepository.id,
-          // Opening a change request pushes nothing: an existing row keeps its
-          // `pushedAt`; the branch only seeds a row no push wrote yet.
           fallbackBranch: target.session.branch,
-          changeRequestId: changeRequestId(created.id),
-          changeRequestUrl: created.url,
+          changeRequestId: changeRequestId(open.id),
+          changeRequestUrl: open.url,
         });
         updateSessionEnvironmentRepository(target.session.sessionId, target.repository.slug, {
-          changeRequestUrl: created.url,
+          changeRequestUrl: open.url,
         });
-        await workItem?.recordRepository(target.provider.storage, changeTarget(target));
-        await emitAgentAudit(audit, requestContext, {
-          action: 'factory.agent.pr_opened',
-          targets: [
-            { type: 'pull_request', id: created.url },
-            { type: 'repository', id: target.repository.slug },
-          ],
-          metadata: { url: created.url, provider: target.provider.id, repository: target.repository.slug },
+        const comment = await target.provider.versionControl.createComment({
+          ...(await reference(target)),
+          pullRequestId: open.id,
+          body: `Updated at ${open.headSha}.\n\n${input.summary}`,
         });
-        return created;
+        return {
+          handedOff: 'commented' as const,
+          url: open.url,
+          changeRequestId: open.id,
+          headSha: open.headSha,
+          commentUrl: comment.url,
+        };
       },
     }),
     source_control_update_change_request: createTool({
@@ -646,12 +983,14 @@ export async function createSourceControlTools({
     }),
     source_control_review_change_request: createTool({
       id: 'source_control_review_change_request',
-      description: `Submit an approve, request-changes, or comment review to a change request. Provider limitations are returned explicitly. Submit only findings you checked yourself against the change request's current diff: a side session's report is not a check. ${repositoryArgument}`,
+      description: `Submit an approve, request-changes, or comment review to a change request. Provider limitations are returned explicitly. Submit only findings you checked yourself against the change request's current diff: a side session's report is not a check. A review phase that ends with this tool reports the published verdict (the body's leading "Verdict:" line, else the event) as its outcome: approve, request-changes when Factory opened the change request, or author-changes when someone else did; a comment without a verdict reports nothing. ${repositoryArgument}`,
       inputSchema: changeRequestSchema
         .extend({
           event: z.enum(['approve', 'request-changes', 'comment']),
           body: z.string().optional(),
           commitId: z.string().trim().min(1).optional(),
+          /** The verdict's one-sentence summary, recorded with the outcome. */
+          reason: z.string().trim().min(1).max(1_000).optional(),
         })
         .refine(input => input.event === 'approve' || Boolean(input.body?.trim()), {
           path: ['body'],
@@ -678,37 +1017,115 @@ export async function createSourceControlTools({
       execute: async input => {
         const target = await targetFor(input);
         const reviewedHead = reviewedHeadFromBody(input.body);
-        if (reviewedHead) {
-          const pullRequest = await target.provider.versionControl.getPullRequest({
+        const verdict = reviewVerdict(input.event, input.body);
+        // A Review run's verdict ends the bound card's phase, so it may only land on the change
+        // request that card is bound to.
+        const bound = verdict ? await workItem?.reviewedChangeRequestId?.() : undefined;
+        if (bound !== undefined && (!target.ownRepository || changeRequestId(input.changeRequestId) !== bound)) {
+          throw new Error(
+            `This Review is bound to change request ${bound} in ${target.repository.slug}; a verdict on ${target.ownRepository ? '' : `${target.repository.slug} `}${input.changeRequestId} would end it. Nothing was posted.`,
+          );
+        }
+        // Read before posting: the head a verdict names, and who opened the change request, decide
+        // whether anything is posted and which outcome it reports. A verdict is pinned to the head
+        // read here, so a push before it posts can't attach it to a commit the outcome doesn't name.
+        let pullRequest: PullRequest | null | undefined;
+        if (reviewedHead || verdict) {
+          pullRequest = await target.provider.versionControl.getPullRequest({
             ...(await reference(target)),
             pullRequestId: changeRequestId(input.changeRequestId),
           });
           if (!pullRequest) {
             throw new Error(`Change request ${input.changeRequestId} was not found; nothing was posted.`);
           }
+        }
+        if (reviewedHead && pullRequest) {
           if (pullRequest.headSha && pullRequest.headSha.toLowerCase() !== reviewedHead) {
             throw new Error(
               `Review body says "Reviewed head: ${reviewedHead}" but the current change-request head is ${pullRequest.headSha}. Nothing was posted. Re-review the current head and regenerate the body before publishing.`,
             );
           }
+        } else if (verdict && input.commitId && pullRequest?.headSha) {
+          if (pullRequest.headSha.toLowerCase() !== input.commitId.toLowerCase()) {
+            throw new Error(
+              `commitId is ${input.commitId} but the current change-request head is ${pullRequest.headSha}. Nothing was posted. Re-review the current head before publishing a verdict.`,
+            );
+          }
         }
+        // GitHub only: an active Review session signs its verdict with the
+        // configured reviewer credential, resolved after the head check so a
+        // stale review never consults it. A throw here means the binding or
+        // credential could not be resolved, and nothing is posted.
+        const reviewConnection =
+          target.provider.id === 'github' && workItem?.reviewConnection
+            ? await workItem.reviewConnection({ providerId: target.provider.id, orgId: target.orgId })
+            : undefined;
         const base = {
           ...(await reference(target)),
+          ...(reviewConnection ? { connection: reviewConnection } : {}),
           pullRequestId: changeRequestId(input.changeRequestId),
           ...(input.commitId !== undefined
             ? { commitId: input.commitId }
             : reviewedHead
               ? { commitId: reviewedHead }
-              : {}),
+              : pullRequest?.headSha
+                ? { commitId: pullRequest.headSha }
+                : {}),
         };
-        if (input.event === 'approve') {
-          return target.provider.versionControl.createReview({
+        // Changes go back to Factory's builder only on a change request Factory opened; anyone
+        // else's waits for its author.
+        const outcome =
+          verdict === 'approve'
+            ? REVIEW_EXIT_OUTCOMES.approve
+            : verdict === 'request-changes'
+              ? pullRequest?.author &&
+                (await target.provider.versionControl.isFactoryAuthor?.({
+                  connection: base.connection,
+                  login: pullRequest.author,
+                }))
+                ? REVIEW_EXIT_OUTCOMES.requestChanges
+                : REVIEW_EXIT_OUTCOMES.authorChanges
+              : undefined;
+        let review: Awaited<ReturnType<VersionControl['createReview']>>;
+        let publishedAs: 'comment' | undefined;
+        try {
+          review =
+            input.event === 'approve'
+              ? await target.provider.versionControl.createReview({
+                  ...base,
+                  event: 'approve',
+                  ...(input.body !== undefined ? { body: input.body } : {}),
+                })
+              : await target.provider.versionControl.createReview({ ...base, event: input.event, body: input.body! });
+        } catch (err) {
+          // The token posting is the change request's author (no separate reviewer token on
+          // Factory's own pull request): the verdict still lands, as a comment review that says
+          // why it can't count toward branch protection, and still ends the phase.
+          if (input.event === 'comment' || !verdict || !isOwnChangeRequestRejection(err)) throw err;
+          review = await target.provider.versionControl.createReview({
             ...base,
-            event: 'approve',
-            ...(input.body !== undefined ? { body: input.body } : {}),
+            event: 'comment',
+            body: withOwnChangeRequestWarning(input.body, verdict),
           });
+          publishedAs = 'comment';
         }
-        return target.provider.versionControl.createReview({ ...base, event: input.event, body: input.body! });
+        // A phase that ends with this tool reads its result: the verdict's outcome ends the phase,
+        // and a comment with no verdict leaves the review going.
+        const headSha = base.commitId ?? pullRequest?.headSha;
+        const findings = {
+          reason: input.reason ?? (verdict === 'approve' ? 'Approved.' : verdict ? 'Changes requested.' : 'Commented.'),
+          ...(headSha ? { headSha } : {}),
+        };
+        return {
+          ...review,
+          ...(publishedAs
+            ? {
+                publishedAs,
+                note: 'GitHub refused this verdict as a review from the change request’s author, so it was posted as a comment that cannot count toward branch protection. Report the misconfiguration in your handoff.',
+              }
+            : {}),
+          ...(outcome ? exitOutcome({ ...findings, outcome }) : exitRefused(findings)),
+        };
       },
     }),
     source_control_request_reviewers: createTool({
@@ -789,10 +1206,12 @@ export async function resolveReviewedChangeRequest({
   requestContext,
   providers,
   boundChangeRequestId,
+  workItems,
 }: {
   requestContext: RequestContext;
   providers: readonly SourceControlToolProvider[];
   boundChangeRequestId: () => Promise<string | undefined>;
+  workItems?: Pick<WorkItemsStorage, 'findActiveRunBindingByThread' | 'get'>;
 }): Promise<ReviewedChangeRequest | undefined> {
   const changeRequestId = await boundChangeRequestId();
   if (changeRequestId === undefined) return undefined;
@@ -802,7 +1221,9 @@ export async function resolveReviewedChangeRequest({
       orgId: target.orgId,
       repositoryId: target.repository.id,
     })),
-    actingUserId: target.userId,
+    actingUserId: isFactoryPrincipalId(target.userId)
+      ? ((await sessionWorkItemHumanUserId(requestContext, workItems)) ?? target.userId)
+      : target.userId,
   };
   const read = async () => {
     const pullRequest = await target.provider.versionControl.getPullRequest({ ...ref, pullRequestId: changeRequestId });

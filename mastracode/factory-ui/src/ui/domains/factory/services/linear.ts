@@ -1,11 +1,23 @@
 /**
  * Browser-side helpers for the Linear intake source.
  *
- * All requests go to the server's `/web/linear/*` and `/auth/linear/*` routes,
- * which sit behind the WorkOS auth gate and are scoped to the caller's
- * organization. The Linear OAuth token never reaches the browser — the server
- * talks to Linear's GraphQL API on the org's behalf.
+ * All requests go to the server's `/web/linear/*` routes, which sit behind the
+ * WorkOS auth gate and are scoped to the caller's organization. A self-managed
+ * server connects through its own `/auth/linear/*` OAuth routes; a Platform
+ * server connects through Mastra Connect (`platformConnect.ts`). The Linear
+ * token never reaches the browser — the server talks to Linear's GraphQL API on
+ * the org's behalf.
  */
+
+import type { LinearProject, LinearTeam } from '@mastra/playground-ui/domains/factory';
+
+export {
+  LINEAR_TEAM_SOURCE_PREFIX,
+  isLinearTeamSourceId,
+  linearSourceWorkspaceId,
+  linearTeamSourceId,
+} from '@mastra/playground-ui/domains/factory';
+export type { LinearProject, LinearProjectTeam, LinearTeam } from '@mastra/playground-ui/domains/factory';
 
 import { RequestError } from './request';
 
@@ -15,7 +27,26 @@ export type LinearStatusReason =
   | 'organization_required'
   | 'not_connected'
   | 'ready'
-  | 'unavailable';
+  | 'unavailable'
+  | 'migration_required';
+
+/** Platform servers move workspaces from the platform's legacy Linear tokens onto Mastra Connect. */
+export interface LinearMigrationStatus {
+  /** Workspaces are still waiting to move. */
+  required: boolean;
+  /** Linear workspace ids still waiting. */
+  pending: string[];
+  /** Workspaces the platform couldn't move, with why. */
+  skipped: Array<{ linearWorkspaceId: string; reason: string }>;
+  lastError?: { message: string; at: string } | null;
+}
+
+/** A Connect connection that can't be reconnected in place: it needs a fresh connect. */
+export interface LinearFreshConnect {
+  connectionId: string;
+  accountLabel: string | null;
+  linearWorkspaceId: string | null;
+}
 
 export interface LinearStatus {
   mode?: 'platform';
@@ -25,6 +56,12 @@ export interface LinearStatus {
   connected: boolean;
   workspace: { name: string | null; urlKey: string | null } | null;
   reason?: LinearStatusReason;
+  /** Platform servers only. */
+  migration?: LinearMigrationStatus;
+  /** Platform servers only: connections Linear revoked, which only a fresh connect restores. */
+  requiresFreshConnect?: LinearFreshConnect[];
+  /** Platform servers only: connections whose workspace Linear didn't name on the last check. */
+  unidentified?: Array<{ connectionId: string; error: string }>;
 }
 
 export interface LinearWorkspaceConnection {
@@ -39,22 +76,6 @@ export interface LinearIssueDetail {
   title: string;
   url: string;
   description: string | null;
-}
-
-export interface LinearProjectTeam {
-  id: string;
-  /** Short team key, e.g. `ENG`. */
-  key: string;
-  name: string;
-}
-
-export interface LinearProject {
-  id: string;
-  name: string;
-  /** Project state, e.g. `planned` / `started` / `paused` / `completed`. */
-  state: string;
-  /** Teams the project belongs to (the Settings picker groups by these). */
-  teams: LinearProjectTeam[];
 }
 
 /**
@@ -79,7 +100,7 @@ export async function fetchLinearStatus(baseUrl: string): Promise<LinearStatus> 
   }
 }
 
-/** Begin the Linear OAuth connect flow (full-page redirect). */
+/** Begin a self-managed server's Linear OAuth connect flow (full-page redirect). */
 export function connectLinear(baseUrl: string, workspaceId?: string): void {
   const params = new URLSearchParams({ return_to: `${window.location.pathname}${window.location.search}` });
   if (workspaceId) params.set('workspace_id', workspaceId);
@@ -108,6 +129,27 @@ async function getLinearResource<T>(baseUrl: string, path: string): Promise<T> {
     throw err;
   }
   return (await res.json()) as T;
+}
+
+export interface LinearMigrateResult {
+  migration: LinearMigrationStatus;
+}
+
+/**
+ * Retry moving the org's legacy Linear workspaces onto Mastra Connect. The
+ * server does this on its own; this is the organization admin's manual retry.
+ */
+export async function migrateLinearWorkspaces(baseUrl: string): Promise<LinearMigrateResult> {
+  const res = await fetch(`${baseUrl}/web/integrations/platform/linear/migrate`, {
+    method: 'POST',
+    headers: { Accept: 'application/json' },
+    credentials: 'include',
+  });
+  const body = (await res.json().catch(() => ({}))) as LinearMigrateResult & { error?: string; message?: string };
+  if (!res.ok) {
+    throw new RequestError(body.message ?? body.error ?? `Request failed (${res.status})`, res.status);
+  }
+  return body;
 }
 
 /**
@@ -148,18 +190,6 @@ export function listLinearProjects(baseUrl: string): Promise<LinearProjectListin
   return getLinearResource<LinearProjectListing>(baseUrl, '/web/linear/projects');
 }
 
-/** A Linear team, selectable as an intake source in its own right. */
-export interface LinearTeam {
-  id: string;
-  /** Short team key, e.g. `ENG`. */
-  key: string;
-  name: string;
-  /** Opaque backend-generated intake source id. */
-  sourceId?: string;
-  /** Present when a backend spans more than one Linear workspace. */
-  workspaceId?: string;
-}
-
 export interface LinearTeamListing {
   teams: LinearTeam[];
   workspaceErrors?: LinearWorkspaceListingError[];
@@ -168,37 +198,4 @@ export interface LinearTeamListing {
 /** List the connected workspaces' teams (Settings intake-source picker). */
 export function listLinearTeams(baseUrl: string): Promise<LinearTeamListing> {
   return getLinearResource<LinearTeamListing>(baseUrl, '/web/linear/teams');
-}
-
-/**
- * Resolve the opaque intake source id for a whole Linear team. New backends
- * provide it explicitly; the raw-id form preserves older self-managed DTOs.
- */
-export const LINEAR_TEAM_SOURCE_PREFIX = 'linear-team:';
-
-export function linearTeamSourceId(team: Pick<LinearTeam, 'id' | 'sourceId'>): string {
-  return team.sourceId ?? `${LINEAR_TEAM_SOURCE_PREFIX}${team.id}`;
-}
-
-/**
- * Workspace a platform-managed Linear source belongs to. Those source IDs are
- * `linear-project:` / `linear-team:` followed by base64url JSON carrying
- * `workspaceId`; any other shape yields `null`.
- */
-export function linearSourceWorkspaceId(sourceId: string): string | null {
-  const encoded = /^linear-(?:project|team):(.+)$/.exec(sourceId)?.[1];
-  if (!encoded) return null;
-  try {
-    const value: unknown = JSON.parse(atob(encoded.replace(/-/g, '+').replace(/_/g, '/')));
-    if (value && typeof value === 'object' && 'workspaceId' in value && typeof value.workspaceId === 'string') {
-      return value.workspaceId || null;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-export function isLinearTeamSourceId(sourceId: string): boolean {
-  return sourceId.startsWith(LINEAR_TEAM_SOURCE_PREFIX);
 }

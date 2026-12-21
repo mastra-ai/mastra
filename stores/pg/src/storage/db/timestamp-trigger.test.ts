@@ -1,6 +1,6 @@
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PostgresStore } from '..';
+import { PostgresStore } from '../index';
 import { TEST_CONFIG, connectionString } from '../test-utils';
 
 /**

@@ -3,6 +3,7 @@
  */
 
 import type { ChatSpacingKind } from './chat-spacing.js';
+import type { CodeModePause } from './code-mode-result.js';
 
 export type CompactToolLabelColor = 'toolTitle' | 'error';
 
@@ -47,6 +48,8 @@ export interface IToolExecutionComponent {
   setCompactToolContinuation?(continuation: boolean, previousSummary?: string): void;
   setCompactToolHasFollowingContinuation?(hasFollowingContinuation: boolean): void;
   isComplete?(): boolean;
+  /** What a paused Code Mode call waits on (a nested suspend or approval). */
+  setCodeModePause?(pause: CodeModePause | undefined): void;
   /** Append streaming output for shell commands */
   appendStreamingOutput?(output: string): void;
 }

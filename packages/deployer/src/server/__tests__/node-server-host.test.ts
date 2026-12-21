@@ -81,7 +81,7 @@ describe('createNodeServer host binding', () => {
 
     serveMock.mockImplementation((options: any, callback?: () => void) => {
       callback?.();
-      // Mock server needs `on` method for @hono/node-ws injectWebSocket
+      // Mock server needs `on` method for injectWebSocket
       return { close: vi.fn(), on: vi.fn(), options };
     });
 

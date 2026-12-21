@@ -5,6 +5,7 @@ import { createMastraCode } from '../index.js';
 import type { MastraCodeConfig } from '../index.js';
 import type { McpServerConfig } from '../mcp/types.js';
 import { loadSettings, resolveDefaultThinkingLevel } from '../onboarding/settings.js';
+import { DEFAULT_POLICIES } from '../permissions.js';
 import type { AcpSessionRuntime } from './agent.js';
 import { withCleanupFailure } from './errors.js';
 
@@ -37,7 +38,8 @@ export async function createAcpSession(
     initialState: {
       projectPath: request.cwd,
       yolo: false,
-      permissionRules: { categories: {}, tools: { ask_user: 'deny' } },
+      // Read-only tools run without asking, like the TUI's default policies.
+      permissionRules: { categories: { ...DEFAULT_POLICIES }, tools: { ask_user: 'deny' } },
     },
     mcpServers: Object.fromEntries(servers),
     // ACP clients can answer permission requests, but have no free-text tool response method.
@@ -46,6 +48,8 @@ export async function createAcpSession(
     planApprovalStartsGoal: false,
     unixSocketPubSub: false,
     disableMcp: false,
+    // runAcpServer owns SIGINT/SIGTERM and disconnects MCP during dispose.
+    mcpProcessHooks: false,
     disableHooks: false,
     // Project environment files must not mutate other ACP sessions.
     disableEnvFile: true,

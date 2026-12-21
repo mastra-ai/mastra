@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { MastraDBMessage } from '../';
 import { persistProcessorDataChunk } from '../../../stream/base/output';
 import { CacheKeyGenerator } from '../cache/CacheKeyGenerator';
+import type { MastraDBMessage } from '../index';
 import { MessageList } from '../index';
 import { MessageMerger } from './MessageMerger';
 
@@ -34,6 +34,57 @@ function expectParts(list: MessageList, expected: Part[]) {
   expect(parts).toHaveLength(expected.length);
   expect(parts).toMatchObject(expected);
 }
+
+describe('MessageMerger tool approval (#32197)', () => {
+  it.each([undefined, { id: 'approval-1', approved: false }])(
+    'keeps incoming result approval when stored approval is %j',
+    storedApproval => {
+      const call: Extract<Part, { type: 'tool-invocation' }> = {
+        type: 'tool-invocation',
+        toolInvocation: {
+          state: 'call',
+          toolCallId: 'c1',
+          toolName: 'lookup',
+          args: { id: 'item-1' },
+          approval: storedApproval,
+        },
+      };
+      const result: typeof call = {
+        type: 'tool-invocation',
+        toolInvocation: {
+          state: 'result',
+          toolCallId: 'c1',
+          toolName: 'lookup',
+          args: { id: 'item-1' },
+          result: { value: 'item-1' },
+          approval: { id: 'approval-1', approved: true, reason: 'Confirmed by the user' },
+        },
+      };
+
+      expectParts(merge([step, call], [result]), [step, result]);
+    },
+  );
+
+  // Guard: already passes on main; an incoming result without approval must not erase stored approval.
+  it('keeps stored approval when the incoming result omits it', () => {
+    const call: Extract<Part, { type: 'tool-invocation' }> = {
+      type: 'tool-invocation',
+      toolInvocation: {
+        state: 'call',
+        toolCallId: 'c1',
+        toolName: 'lookup',
+        args: { id: 'item-1' },
+        approval: { id: 'approval-1', approved: true },
+      },
+    };
+    const result = tool('c1', true);
+    const list = merge([step, call], [result]);
+    expect(list.get.all.db()[0]!.content.parts[1]).toMatchObject({
+      type: 'tool-invocation',
+      toolInvocation: { state: 'result', approval: call.toolInvocation.approval },
+    });
+  });
+});
 
 describe('MessageMerger insertion positions', () => {
   it('keeps a tool anchor after inserted text and before its following text', () => {

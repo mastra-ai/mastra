@@ -1,4 +1,5 @@
 import * as crypto from 'node:crypto';
+import { coreFeatures } from '@mastra/core/features';
 import type { Mastra } from '@mastra/core/mastra';
 import {
   type ChannelProvider,
@@ -11,13 +12,17 @@ import {
   resolveWaitUntil,
 } from '@mastra/core/channels';
 import type { AgentController } from '@mastra/core/agent-controller';
+import { EntityType, SpanType, getOrCreateSpan } from '@mastra/core/observability';
+import type { AIBaseAttributes } from '@mastra/core/observability';
 import type { ApiRoute, ContextWithMastra } from '@mastra/core/server';
-import { type ChannelsStorage, type ChannelInstallation } from '@mastra/core/storage';
+import type { ChannelsStorage, ChannelInstallation, MastraCompositeStore } from '@mastra/core/storage';
 import { createSlackAdapter, type SlackAdapter } from '@chat-adapter/slack';
 
-import { SlackManifestClient } from './client';
+import { SlackManifestClient, slackApiUrl } from './client';
 import { verifySlackRequest, parseSlackFormBody, encrypt, decrypt } from './crypto';
-import { buildManifest } from './manifest';
+import { buildManifest, DEFAULT_BOT_SCOPES } from './manifest';
+import type { ApprovalCardStore } from './block-kit';
+import { withNativeCards } from './native-cards';
 import {
   SlackInstallationDataSchema,
   SlackPendingDataSchema,
@@ -31,6 +36,21 @@ import {
 import type { SlackProviderConfig, SlashCommandConfig, SlackConnectOptions, SlackAdapterChannelConfig } from './types';
 
 const PLATFORM = 'slack';
+
+const NO_STORAGE_MESSAGE =
+  '[Slack] No storage available. SlackProvider requires persistent storage, configure a storage backend on your Mastra instance. See https://mastra.ai/docs/storage';
+
+/**
+ * Which branch a config-drift check took. Recorded on the installation's
+ * restore span so a slow initialization names its work in a trace.
+ */
+type DriftCheckOutcome =
+  | 'skipped_agent_controller'
+  | 'skipped_no_agent'
+  | 'matched'
+  | 'updated'
+  | 'removed_stale'
+  | 'failed';
 
 /**
  * Remove trailing slashes from a base URL so callback paths like
@@ -66,6 +86,8 @@ export function resolveSlackAdapterConfig(channelConfig: SlackProviderConfig): S
     toolApprovers,
     toolDisplay: topLevelToolDisplay,
     generativeUI,
+    replyMode,
+    threadLink,
   } = channelConfig;
   const topLevel = {
     cors,
@@ -78,6 +100,8 @@ export function resolveSlackAdapterConfig(channelConfig: SlackProviderConfig): S
     toolApprovers,
     toolDisplay: topLevelToolDisplay,
     generativeUI,
+    replyMode,
+    threadLink,
   };
   const filteredTopLevel = Object.fromEntries(Object.entries(topLevel).filter(([, value]) => value !== undefined));
   const filteredAdapterConfig = Object.fromEntries(
@@ -91,8 +115,9 @@ export function resolveSlackAdapterConfig(channelConfig: SlackProviderConfig): S
   // Keep in sync with the `@default` JSDoc on `SlackAdapterChannelConfig` in ./types.ts.
   const merged = { ...filteredAdapterConfig, ...filteredTopLevel } as Partial<SlackAdapterChannelConfig>;
   const streaming = merged.streaming ?? true;
-  // `'grouped'` requires streaming; fall back to `'cards'` when streaming is off.
-  const toolDisplay = merged.toolDisplay ?? (streaming ? 'grouped' : 'cards');
+  // Reply mode keeps tool calls out of the thread. Otherwise `'grouped'`, which
+  // requires streaming; fall back to `'cards'` when streaming is off.
+  const toolDisplay = merged.toolDisplay ?? (merged.replyMode ? 'hidden' : streaming ? 'grouped' : 'cards');
   return {
     ...merged,
     streaming,
@@ -103,20 +128,34 @@ export function resolveSlackAdapterConfig(channelConfig: SlackProviderConfig): S
 /**
  * Create a hash of the agent config for change detection.
  * Uses the resolved app name (config.name ?? agentName) to detect renames.
+ * Includes the default bot scope set so scope additions in a new @mastra/slack
+ * version trigger a manifest drift update for existing apps.
  */
 export function hashConfig(
   opts: { description?: string; slashCommands?: SlackConnectOptions['slashCommands'] },
   baseUrl: string,
   resolvedAppName: string,
   resolvedDescription: string,
+  scopes: readonly string[] = DEFAULT_BOT_SCOPES,
 ): string {
   const normalized = JSON.stringify({
     name: resolvedAppName,
     description: resolvedDescription,
     slashCommands: opts.slashCommands,
     baseUrl,
+    scopes: [...scopes],
   });
   return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+}
+
+/**
+ * Resolve the channels storage domain from a Mastra-level store, creating the
+ * tables if needed. Shared by the runtime path ({@link SlackProvider.initialize})
+ * and the storage-only listing, which must not build the runtime.
+ */
+async function resolveChannelsStorage(storage: MastraCompositeStore): Promise<ChannelsStorage | undefined> {
+  await storage.init();
+  return (await storage.getStore('channels')) as ChannelsStorage | undefined;
 }
 
 /**
@@ -163,9 +202,6 @@ export class SlackProvider implements ChannelProvider {
   #storageResolved = false;
   #manifestClient?: SlackManifestClient;
 
-  /** Slash command configs keyed by webhookId (restored from installation data) */
-  readonly #slashCommands = new Map<string, StoredSlashCommand[]>();
-
   /** SlackAdapter instances keyed by installation ID */
   readonly #adapters = new Map<string, SlackAdapter>();
 
@@ -174,6 +210,11 @@ export class SlackProvider implements ChannelProvider {
   #initPromise: Promise<void> | null = null;
 
   constructor(config: SlackProviderConfig = {}) {
+    // The peer range admits cores that accept dispatchAgent and ignore it, which would
+    // silently run every thread on the default agent.
+    if (config.dispatchAgent && !coreFeatures.has('channel-dispatch-agent')) {
+      throw new Error('dispatchAgent requires a newer @mastra/core. Upgrade @mastra/core alongside @mastra/slack.');
+    }
     this.#channelConfig = config;
     this.#baseUrl = config.baseUrl;
 
@@ -416,9 +457,7 @@ export class SlackProvider implements ChannelProvider {
         const store = this.#mastra.getStorage?.();
         if (store) {
           // Ensure storage is initialized (creates tables if needed)
-          await store.init();
-
-          const channelsStorage = (await store.getStore('channels')) as ChannelsStorage | undefined;
+          const channelsStorage = await resolveChannelsStorage(store);
           if (channelsStorage) {
             this.#storage = channelsStorage;
             this.#storageResolved = true;
@@ -433,9 +472,7 @@ export class SlackProvider implements ChannelProvider {
       }
     }
 
-    throw new Error(
-      '[Slack] No storage available. SlackProvider requires persistent storage, configure a storage backend on your Mastra instance. See https://mastra.ai/docs/storage',
-    );
+    throw new Error(NO_STORAGE_MESSAGE);
   }
 
   // ===========================================================================
@@ -517,6 +554,7 @@ export class SlackProvider implements ChannelProvider {
         name: installation.name,
         description: installation.description,
         slashCommands: installation.slashCommands,
+        approvalCard: installation.approvalCard,
       },
       createdAt: installation.installedAt,
       updatedAt: new Date(),
@@ -695,43 +733,67 @@ export class SlackProvider implements ChannelProvider {
   }
 
   async #doInitialize(): Promise<void> {
-    // Load stored tokens if available (these are fresher than constructor
-    // tokens). Skipped in delegated mode — the tokenResolver is the single
-    // source of truth and stored tokens must not override it.
-    const storedTokensEncrypted = this.#channelConfig.tokenResolver ? null : await this.#getConfigTokens();
-    if (storedTokensEncrypted) {
-      const storedTokens = this.#decryptConfigTokens(storedTokensEncrypted);
-      console.log(`[Slack] Using stored config tokens (updated ${storedTokens.updatedAt.toISOString()})`);
-      if (this.#manifestClient) {
-        this.#manifestClient.setTokens({
-          token: storedTokens.token ?? '',
-          refreshToken: storedTokens.refreshToken,
-        });
-      } else {
-        // No constructor credentials — bootstrap from storage
-        this.#initManifestClient(storedTokens.token ?? '', storedTokens.refreshToken);
-      }
-    }
+    // A cold initialization is the expensive path in a trace (adapter restore
+    // plus a drift check per installation). The span is a no-op when the
+    // attached Mastra has no observability instance configured.
+    const span = getOrCreateSpan({
+      type: SpanType.GENERIC,
+      name: 'slack.initialize',
+      attributes: { provider: PLATFORM } as AIBaseAttributes,
+      mastra: this.#mastra,
+    });
 
-    // Restore all active installations from storage
-    const baseUrl = this.#getBaseUrl();
-    const allInstallations = await this.#listInstallations();
-    for (const installationEncrypted of allInstallations) {
-      try {
-        const installation = this.#decryptInstallation(installationEncrypted);
-        await this.#activateAdapter(installation);
-
-        // Check if the agent config has changed since last connect
-        if (baseUrl) {
-          await this.#checkConfigDrift(installation, baseUrl);
+    try {
+      // Load stored tokens if available (these are fresher than constructor
+      // tokens). Skipped in delegated mode — the tokenResolver is the single
+      // source of truth and stored tokens must not override it.
+      const storedTokensEncrypted = this.#channelConfig.tokenResolver ? null : await this.#getConfigTokens();
+      if (storedTokensEncrypted) {
+        const storedTokens = this.#decryptConfigTokens(storedTokensEncrypted);
+        console.log(`[Slack] Using stored config tokens (updated ${storedTokens.updatedAt.toISOString()})`);
+        if (this.#manifestClient) {
+          this.#manifestClient.setTokens({
+            token: storedTokens.token ?? '',
+            refreshToken: storedTokens.refreshToken,
+          });
+        } else {
+          // No constructor credentials — bootstrap from storage
+          this.#initManifestClient(storedTokens.token ?? '', storedTokens.refreshToken);
         }
-
-        console.log(
-          `[Slack] ✓ App "${installation.name ?? installation.agentId}" (${installation.appId}) connected to workspace "${installation.teamName ?? installation.teamId}"`,
-        );
-      } catch (err) {
-        console.error(`[Slack] Failed to restore installation "${installationEncrypted.id}":`, err);
       }
+
+      // Restore all active installations from storage
+      const baseUrl = this.#getBaseUrl();
+      const allInstallations = await this.#listInstallations();
+      for (const installationEncrypted of allInstallations) {
+        const installationSpan = span?.createChildSpan({
+          type: SpanType.GENERIC,
+          name: 'slack.installation.restore',
+          entityId: installationEncrypted.id,
+          attributes: { provider: PLATFORM } as AIBaseAttributes,
+        });
+
+        try {
+          const installation = this.#decryptInstallation(installationEncrypted);
+          await this.#activateAdapter(installation);
+
+          // Check if the agent config has changed since last connect
+          const drift = baseUrl ? await this.#checkConfigDrift(installation, baseUrl) : 'not_checked';
+          installationSpan?.end({ output: { drift } });
+
+          console.log(
+            `[Slack] ✓ App "${installation.name ?? installation.agentId}" (${installation.appId}) connected to workspace "${installation.teamName ?? installation.teamId}"`,
+          );
+        } catch (err) {
+          installationSpan?.error({ error: err as Error, endSpan: true });
+          console.error(`[Slack] Failed to restore installation "${installationEncrypted.id}":`, err);
+        }
+      }
+
+      span?.end({ output: { installations: allInstallations.length } });
+    } catch (err) {
+      span?.error({ error: err as Error, endSpan: true });
+      throw err;
     }
   }
 
@@ -747,20 +809,9 @@ export class SlackProvider implements ChannelProvider {
     // Resolve display name: override > agent name > owner id
     const displayName = installation.name || agent?.name || installation.agentId;
 
-    const adapter = createSlackAdapter({
-      ...this.#forwardedAdapterOptions(),
-      botToken: installation.botToken,
-      botUserId: installation.botUserId,
-      signingSecret: installation.signingSecret,
-      userName: displayName,
-    });
+    const adapter = this.#createAdapter(installation, displayName);
 
     this.#adapters.set(installation.id, adapter);
-
-    // Restore slash commands from installation data
-    if (installation.slashCommands?.length) {
-      this.#slashCommands.set(installation.webhookId, installation.slashCommands);
-    }
 
     // Create/get channels and register the adapter. Controllers route inbound
     // messages into controller sessions via AgentControllerChannels; plain
@@ -778,12 +829,12 @@ export class SlackProvider implements ChannelProvider {
    * Check if the agent's config has drifted from the stored installation hash.
    * If it has, update the Slack app manifest to match the current agent state.
    */
-  async #checkConfigDrift(installation: SlackInstallation, baseUrl: string): Promise<void> {
+  async #checkConfigDrift(installation: SlackInstallation, baseUrl: string): Promise<DriftCheckOutcome> {
     // Controller-owned installs don't derive manifest config from an agent yet;
     // skip drift checks for them.
-    if (installation.ownerType === 'agentController') return;
+    if (installation.ownerType === 'agentController') return 'skipped_agent_controller';
     const agent = this.#resolveAgent(installation.agentId);
-    if (!agent) return;
+    if (!agent) return 'skipped_no_agent';
 
     // Resolve current values: stored overrides (from connect()) > code-defined > defaults
     const resolvedAppName = installation.name ?? agent.name ?? installation.agentId;
@@ -795,7 +846,7 @@ export class SlackProvider implements ChannelProvider {
       resolvedDescription,
     );
 
-    if (currentHash === installation.configHash) return;
+    if (currentHash === installation.configHash) return 'matched';
 
     console.log(`[Slack] Config drift detected for "${installation.agentId}" — updating manifest...`);
 
@@ -822,6 +873,7 @@ export class SlackProvider implements ChannelProvider {
       console.log(
         `[Slack] ✓ Manifest updated for app "${installation.name ?? installation.agentId}" (${installation.appId})`,
       );
+      return 'updated';
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       const isAppGone = errMsg.includes('app_not_found') || errMsg.includes('no_permission');
@@ -832,22 +884,44 @@ export class SlackProvider implements ChannelProvider {
         );
         // Clean up local state
         this.#adapters.delete(installation.id);
-        this.#slashCommands.delete(installation.webhookId);
         await this.#deleteInstallation(installation.id);
       } else {
         console.error(`[Slack] Failed to update manifest for "${installation.agentId}":`, err);
       }
+      return isAppGone ? 'removed_stale' : 'failed';
     }
   }
 
   /**
-   * Extract the SlackAdapter fields the provider forwards to every
-   * `createSlackAdapter()` call. Installation-managed credentials/identity are
-   * applied separately.
+   * The installation's saved approval card, read from storage on every approval
+   * so a card saved on one server shows on all of them.
    */
-  #forwardedAdapterOptions() {
-    const { logger } = this.#channelConfig;
-    return { logger };
+  #approvalCardStore(installationId: string): ApprovalCardStore {
+    const load = async () => {
+      const record = await (await this.#getStorage()).getInstallation(installationId);
+      return record?.status === 'active' && record.platform === PLATFORM ? this.#parseInstallation(record) : null;
+    };
+    return {
+      get: async () => (await load())?.approvalCard,
+      set: async approvalCard => {
+        const installation = await load();
+        if (!installation) throw new Error('This Slack app is no longer installed.');
+        // Stored as it is: the record is already encrypted.
+        await this.#saveInstallation({ ...installation, approvalCard });
+      },
+    };
+  }
+
+  /** Create the SlackAdapter for an installation with the provider's forwarded options. */
+  #createAdapter(installation: SlackInstallation, userName: string): SlackAdapter {
+    const adapter = createSlackAdapter({
+      logger: this.#channelConfig.logger,
+      botToken: installation.botToken,
+      botUserId: installation.botUserId,
+      signingSecret: installation.signingSecret,
+      userName,
+    });
+    return withNativeCards(adapter, this.#channelConfig.nativeCards ?? true, this.#approvalCardStore(installation.id));
   }
 
   /**
@@ -857,7 +931,17 @@ export class SlackProvider implements ChannelProvider {
    * clobber options preserved from an existing `AgentChannels`.
    */
   #forwardedChannelOptions() {
-    const { handlers, inlineMedia, inlineLinks, state, threadContext, tools, chatOptions } = this.#channelConfig;
+    const {
+      handlers,
+      inlineMedia,
+      inlineLinks,
+      state,
+      threadContext,
+      tools,
+      chatOptions,
+      resolveResourceId,
+      resolveThreadId,
+    } = this.#channelConfig;
     const candidate = {
       handlers,
       inlineMedia,
@@ -866,6 +950,8 @@ export class SlackProvider implements ChannelProvider {
       threadContext,
       tools,
       chatOptions,
+      resolveResourceId,
+      resolveThreadId,
     };
     return Object.fromEntries(Object.entries(candidate).filter(([, value]) => value !== undefined));
   }
@@ -895,9 +981,11 @@ export class SlackProvider implements ChannelProvider {
       | SlackAdapter;
     const existing = agent.getChannels() as AgentChannels | undefined;
     const existingConfig = existing?.channelConfig;
+    const { dispatchAgent } = this.#channelConfig;
     const agentChannels = new AgentChannels({
       ...existingConfig,
       ...this.#forwardedChannelOptions(),
+      ...(dispatchAgent ? { dispatchAgent } : {}),
       adapters: { ...existingConfig?.adapters, slack: slackEntry },
       userName: agent.name,
     });
@@ -1182,14 +1270,7 @@ export class SlackProvider implements ChannelProvider {
     // Set app icon if provided
     if (config.iconUrl) {
       try {
-        const iconResponse = await fetch(config.iconUrl, {
-          signal: AbortSignal.timeout(30_000),
-        });
-        if (!iconResponse.ok) {
-          throw new Error(`Icon fetch failed: ${iconResponse.status} ${iconResponse.statusText}`);
-        }
-        const iconData = await iconResponse.arrayBuffer();
-        await client.setAppIcon(appCredentials.appId, iconData);
+        await this.#uploadIcon(client, appCredentials.appId, config.iconUrl);
       } catch (error) {
         // Log but don't fail app creation if icon upload fails
         console.warn(`[Slack] Failed to set app icon for "${agentId}":`, error);
@@ -1203,7 +1284,7 @@ export class SlackProvider implements ChannelProvider {
     const scopes = manifest.oauth_config?.scopes?.bot?.join(',') ?? '';
     const slackBaseUrl =
       appCredentials.oauthAuthorizeUrl ??
-      `https://slack.com/oauth/v2/authorize?client_id=${appCredentials.clientId}&scope=${encodeURIComponent(scopes)}`;
+      `${new URL('../oauth/v2/authorize', slackApiUrl('')).toString()}?client_id=${appCredentials.clientId}&scope=${encodeURIComponent(scopes)}`;
 
     // Append our redirect_uri and state to the URL
     const authUrl = new URL(slackBaseUrl);
@@ -1238,11 +1319,6 @@ export class SlackProvider implements ChannelProvider {
     });
     await this.#savePendingInstallation(pendingInstallation);
 
-    // Store slash command configs for this webhook
-    if (normalizedCommands.length) {
-      this.#slashCommands.set(webhookId, normalizedCommands);
-    }
-
     return {
       type: 'oauth' as const,
       installationId,
@@ -1275,9 +1351,8 @@ export class SlackProvider implements ChannelProvider {
           console.warn(`[Slack] Failed to delete Slack app ${installation.appId}:`, err);
         }
 
-        // Remove adapter and command handlers
+        // Remove adapter
         this.#adapters.delete(installation.id);
-        this.#slashCommands.delete(installation.webhookId);
       } else if (record.status === 'pending') {
         // A pending installation already minted a real Slack app via the
         // manifest API (OAuth was just never completed). Delete that app too,
@@ -1296,6 +1371,41 @@ export class SlackProvider implements ChannelProvider {
   }
 
   /**
+   * Set the icon of the agent's Slack app, e.g. after the agent's avatar changes.
+   * `iconUrl` must be an inline `data:image/png` or `data:image/jpeg` base64 URL;
+   * Slack wants a square image between 512x512px and 2000x2000px.
+   * Throws when the agent has no Slack app or Slack rejects the image.
+   */
+  async setIcon(agentId: string, iconUrl: string): Promise<void> {
+    // Inline only, so a caller passing user-supplied avatars can't make the server fetch arbitrary URLs.
+    if (!/^data:image\/(?:png|jpeg);base64,/.test(iconUrl)) {
+      throw new Error('setIcon expects a data:image/png or data:image/jpeg base64 URL');
+    }
+    const client = this.#requireManifestClient();
+    const storage = await this.#getStorage();
+    const record = await storage.getInstallationByAgent(PLATFORM, agentId);
+    // A pending installation's app already exists in Slack, so it takes the icon too.
+    const appId =
+      record?.status === 'active'
+        ? this.#decryptInstallation(this.#parseInstallation(record)).appId
+        : record?.status === 'pending'
+          ? this.#decryptPendingInstallation(this.#parsePendingInstallation(record)).appId
+          : undefined;
+    if (!appId) {
+      throw new Error(`No Slack installation found for agent "${agentId}"`);
+    }
+    await this.#uploadIcon(client, appId, iconUrl);
+  }
+
+  async #uploadIcon(client: SlackManifestClient, appId: string, iconUrl: string): Promise<void> {
+    const iconResponse = await fetch(iconUrl, { signal: AbortSignal.timeout(30_000) });
+    if (!iconResponse.ok) {
+      throw new Error(`Icon fetch failed: ${iconResponse.status} ${iconResponse.statusText}`);
+    }
+    await client.setAppIcon(appId, await iconResponse.arrayBuffer(), { throwOnError: true });
+  }
+
+  /**
    * Get the Slack installation for an agent.
    */
   async getInstallation(agentId: string): Promise<SlackInstallation | null> {
@@ -1304,11 +1414,52 @@ export class SlackProvider implements ChannelProvider {
   }
 
   /**
+   * Get the decrypted bot token of an agent's active Slack installation.
+   *
+   * Returns null when the agent has no active installation (none, pending, or
+   * error). The token is a live credential: callers must never log it,
+   * serialize it, or embed it in error messages.
+   */
+  async getAgentBotToken(agentId: string): Promise<string | null> {
+    const installationEncrypted = await this.#getInstallation(agentId);
+    if (!installationEncrypted) return null;
+    return this.#decryptInstallation(installationEncrypted).botToken;
+  }
+
+  /**
    * List all Slack installations (public info only).
    * Includes both active and pending installations.
+   *
+   * Reaches storage through the attached Mastra, so it needs the provider
+   * runtime. Prefer {@link listInstallationsFromStorage} for a read that must
+   * not build or initialize the runtime.
    */
   async listInstallations(): Promise<ChannelInstallationInfo[]> {
-    const storage = await this.#getStorage();
+    return this.#projectInstallations(await this.#getStorage());
+  }
+
+  /**
+   * List all Slack installations (public info only) straight from the given
+   * storage, without attaching to a Mastra or initializing this provider.
+   *
+   * A listing is a storage read plus a projection onto the public fields, so
+   * it needs no adapters, agents or config-drift checks. Active rows are
+   * decrypted to resolve their display name; tokens and decrypted
+   * configuration never leave this method.
+   */
+  async listInstallationsFromStorage(storage: MastraCompositeStore): Promise<ChannelInstallationInfo[]> {
+    const channelsStorage = await resolveChannelsStorage(storage);
+    if (!channelsStorage) {
+      throw new Error(NO_STORAGE_MESSAGE);
+    }
+    return this.#projectInstallations(channelsStorage);
+  }
+
+  /**
+   * Project stored installation rows onto the public listing shape.
+   * Shared by the runtime read and the storage-only read so both answer alike.
+   */
+  async #projectInstallations(storage: ChannelsStorage): Promise<ChannelInstallationInfo[]> {
     const records = await storage.listInstallations(PLATFORM);
     const results: ChannelInstallationInfo[] = [];
 
@@ -1457,7 +1608,7 @@ export class SlackProvider implements ChannelProvider {
 
     try {
       // Exchange code for tokens
-      const tokenResponse = await fetch('https://slack.com/api/oauth.v2.access', {
+      const tokenResponse = await fetch(slackApiUrl('oauth.v2.access'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
@@ -1523,19 +1674,8 @@ export class SlackProvider implements ChannelProvider {
       }
 
       const displayName = installation.name || agent?.name || pending.agentId;
-      const adapter = createSlackAdapter({
-        ...this.#forwardedAdapterOptions(),
-        botToken: installation.botToken,
-        botUserId: installation.botUserId,
-        signingSecret: installation.signingSecret,
-        userName: displayName,
-      });
+      const adapter = this.#createAdapter(installation, displayName);
       this.#adapters.set(installation.id, adapter);
-
-      // Load slash commands into memory
-      if (installation.slashCommands?.length) {
-        this.#slashCommands.set(installation.webhookId, installation.slashCommands);
-      }
 
       // Notify callback
       if (this.#channelConfig.onInstall) {
@@ -1624,15 +1764,7 @@ export class SlackProvider implements ChannelProvider {
 
     // Resolve the current adapter for this installation
     const displayName = installation.name || installation.agentId;
-    const currentAdapter =
-      this.#adapters.get(installation.id) ??
-      createSlackAdapter({
-        ...this.#forwardedAdapterOptions(),
-        botToken: installation.botToken,
-        botUserId: installation.botUserId,
-        signingSecret: installation.signingSecret,
-        userName: displayName,
-      });
+    const currentAdapter = this.#adapters.get(installation.id) ?? this.#createAdapter(installation, displayName);
 
     // Resolve the channels instance (agent or controller) for this installation.
     const agentChannels = await this.#resolveChannelsForInstallation(installation, currentAdapter);
@@ -1702,8 +1834,9 @@ export class SlackProvider implements ChannelProvider {
     const params = parseSlackFormBody(rawBody);
     const command = params.command;
 
-    const commands = this.#slashCommands.get(webhookId);
-    const commandConfig = commands?.find(cmd => cmd.command === command);
+    // Read commands from the stored installation, not process memory: another worker
+    // may have completed the install after this one started.
+    const commandConfig = installation.slashCommands?.find(cmd => cmd.command === command);
 
     if (!commandConfig) {
       return c.json({ response_type: 'ephemeral', text: `Unknown command: ${command}` });

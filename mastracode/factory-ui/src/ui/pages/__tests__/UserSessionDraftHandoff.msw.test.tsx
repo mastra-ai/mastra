@@ -39,7 +39,7 @@ describe('a user session draft on the real thread route', () => {
       expect(router.state.location.pathname).toBe(`/factories/${FACTORY_ID}/user/threads/${DRAFT_SESSION_ID}`),
     );
     await waitFor(() => expect(route.posted).toEqual(['fix the login bug']));
-    expect(route.bindingsBeforePrompt).toEqual([]);
+    expect(route.modelSwitchRequests).toBe(0);
     const thread = within(screen.getByRole('main'));
     // The title lands in the header breadcrumb as well; the transcript renders the message as a paragraph.
     await waitFor(() => expect(thread.getByText('fix the login bug', { selector: 'p' })).toBeInTheDocument());
@@ -125,7 +125,7 @@ describe('a user session draft on the real thread route', () => {
     const modelPicker = await screen.findByLabelText('Session model');
     await waitFor(() => expect(modelPicker).toBeEnabled());
     await user.click(modelPicker);
-    await screen.findByRole('group', { name: 'Thinking: Medium (Built-in default)' });
+    await screen.findByRole('group', { name: 'Thinking: Medium (Personal pack)' });
     const ramp = screen.getByRole('slider', { name: 'Thinking' });
     fireEvent.change(ramp, { target: { value: '3' } });
     fireEvent.keyUp(ramp);
@@ -139,7 +139,7 @@ describe('a user session draft on the real thread route', () => {
     await waitForMutationsIdle(client);
   });
 
-  it('starts the session on the defaults when the draft level is reset before the first message', async () => {
+  it('starts the session on the draft model at its default level when the draft level is reset before the first message', async () => {
     const route = stubDraftRoute({ defaultModelId: 'openai/gpt-4o-mini' });
     const user = userEvent.setup();
     const router = createMemoryRouter(createAppRoutes(), {
@@ -152,7 +152,7 @@ describe('a user session draft on the real thread route', () => {
     const modelPicker = await screen.findByLabelText('Session model');
     await waitFor(() => expect(modelPicker).toBeEnabled());
     await user.click(modelPicker);
-    await screen.findByRole('group', { name: 'Thinking: Medium (Built-in default)' });
+    await screen.findByRole('group', { name: 'Thinking: Medium (Personal pack)' });
     const ramp = screen.getByRole('slider', { name: 'Thinking' });
     fireEvent.change(ramp, { target: { value: '3' } });
     fireEvent.keyUp(ramp);
@@ -162,7 +162,7 @@ describe('a user session draft on the real thread route', () => {
     await user.keyboard('{Enter}');
 
     await waitFor(() => expect(route.posted).toEqual(['use the default']));
-    expect(route.bindingsBeforePrompt).toEqual([]);
+    expect(route.bindingsBeforePrompt).toEqual(['model:openai/gpt-4o-mini']);
 
     route.finishWorkspace();
     await waitForMutationsIdle(client);
@@ -188,7 +188,8 @@ describe('a user session draft on the real thread route', () => {
     await user.keyboard('{Enter}');
 
     expect(await screen.findByRole('button', { name: 'Send message' })).toHaveAttribute('title', 'Starting session…');
-    expect(message).toBeDisabled();
+    expect(message).toBeEnabled();
+    expect(message).toHaveAttribute('readonly');
     expect(route.createBodies).toEqual([]);
 
     releaseModelDefaults();
@@ -295,6 +296,8 @@ describe('a user session draft on the real thread route', () => {
       expect(screen.queryByText('fix the login bug', { selector: 'main p' })).not.toBeInTheDocument(),
     );
     await router.navigate(`/factories/${FACTORY_ID}/user/threads/${DRAFT_SESSION_ID}`);
+    // A draft's composer is a thread composer too: type only once the other draft has left the page.
+    await waitFor(() => expect(screen.queryByRole('heading', { name: /What should we ship/ })).not.toBeInTheDocument());
     const composer = await screen.findByRole('region', { name: 'Thread composer' });
     await user.type(within(composer).getByRole('textbox', { name: 'Message' }), 'and the logout one');
     finishCreate();
@@ -373,7 +376,7 @@ describe('a user session draft on the real thread route', () => {
 
     const otherDraftPath = `/factories/${FACTORY_ID}/user/new/${OTHER_DRAFT_SESSION_ID}`;
     await router.navigate(otherDraftPath);
-    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).not.toHaveAttribute('readonly'));
     await user.type(screen.getByRole('textbox', { name: 'Message' }), 'a second idea');
 
     releaseModelDefaults();
@@ -427,7 +430,7 @@ describe('a user session draft on the real thread route', () => {
     const message = await screen.findByRole('textbox', { name: 'Message' });
     await waitFor(() => expect(message).toBeEnabled());
     const modelPicker = await screen.findByLabelText('Session model');
-    await waitFor(() => expect(modelPicker).toHaveAttribute('title', expect.stringContaining('gpt-4o-mini')));
+    await waitFor(() => expect(modelPicker).toHaveTextContent('GPT-4o Mini'));
     await user.click(modelPicker);
     await user.click(await screen.findByRole('option', { name: /GPT-5\.4 Mini/ }));
     await waitFor(() => expect(modelPicker).toBeEnabled());
@@ -473,7 +476,7 @@ describe('a user session draft on the real thread route', () => {
     const message = await screen.findByRole('textbox', { name: 'Message' });
     await waitFor(() => expect(message).toBeEnabled());
     const modelPicker = await screen.findByLabelText('Session model');
-    await waitFor(() => expect(modelPicker).toHaveAttribute('title', expect.stringContaining('gpt-4o-mini')));
+    await waitFor(() => expect(modelPicker).toHaveTextContent('GPT-4o Mini'));
     await user.click(modelPicker);
     await user.click(await screen.findByRole('option', { name: /GPT-5\.4 Mini/ }));
     await waitFor(() => expect(modelPicker).toBeEnabled());

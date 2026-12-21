@@ -11,21 +11,85 @@ interface Tokenizer {
   encode: (text: string) => number[];
 }
 
+const REPLACEMENT_CHARACTER = '\uFFFD';
+
+/**
+ * Splits `text` into windows of at most `tokenizer.tokensPerChunk` tokens.
+ *
+ * Windows are aligned to character boundaries. Decoding a window that is cut
+ * through the middle of a character turns its partial bytes into U+FFFD, which
+ * corrupts the chunk and breaks `addStartIndex` lookups, so a window is
+ * shortened until it ends on a complete character and the next window starts on
+ * a complete character as well. A literal U+FFFD in the source is preserved:
+ * only an incomplete character decoded as a replacement character is rejected.
+ */
 export function splitTextOnTokens({ text, tokenizer }: { text: string; tokenizer: Tokenizer }): string[] {
   const splits: string[] = [];
   const inputIds = tokenizer.encode(text);
+  /** Decoded source, computed lazily so ordinary text pays no extra full decode. */
+  let canonicalSource: string | undefined;
+
+  /**
+   * Decodes the token range `[from, to)` and reports whether it ends on a
+   * character boundary. `fromTextOffset` is the offset of the range's first
+   * character in the decoded source.
+   */
+  const decodeRange = (
+    from: number,
+    to: number,
+    fromTextOffset: number,
+  ): { chunk: string; endsOnCharacter: boolean } => {
+    const chunk = tokenizer.decode(inputIds.slice(from, to));
+    if (!chunk.endsWith(REPLACEMENT_CHARACTER)) {
+      return { chunk, endsOnCharacter: true };
+    }
+    // The range ends in U+FFFD: accept it only when the source really holds that
+    // text there, which keeps a literal U+FFFD and rejects a partial character.
+    canonicalSource ??= tokenizer.decode(inputIds);
+    return { chunk, endsOnCharacter: canonicalSource.startsWith(chunk, fromTextOffset) };
+  };
+
   let startIdx = 0;
-  let curIdx = Math.min(startIdx + tokenizer.tokensPerChunk, inputIds.length);
-  let chunkIds = inputIds.slice(startIdx, curIdx);
+  /** Offset in the decoded source of the window that starts at `startIdx`. */
+  let startTextOffset = 0;
 
   while (startIdx < inputIds.length) {
-    splits.push(tokenizer.decode(chunkIds));
-    if (curIdx === inputIds.length) {
+    let endIdx = Math.min(startIdx + tokenizer.tokensPerChunk, inputIds.length);
+    let window = decodeRange(startIdx, endIdx, startTextOffset);
+
+    // Shorten the window until it ends on a complete character. A window always
+    // keeps at least one token, so a single character needing more tokens than
+    // the chunk size is reported instead of emitted partially.
+    while (!window.endsOnCharacter && endIdx - startIdx > 1) {
+      endIdx -= 1;
+      window = decodeRange(startIdx, endIdx, startTextOffset);
+    }
+
+    if (!window.endsOnCharacter) {
+      throw new Error(
+        `Token chunk maxSize (${tokenizer.tokensPerChunk}) is too small to hold a complete character at offset ${startTextOffset}. Increase maxSize so every chunk can hold at least one complete character.`,
+      );
+    }
+
+    splits.push(window.chunk);
+
+    if (endIdx === inputIds.length) {
       break;
     }
-    startIdx += tokenizer.tokensPerChunk - tokenizer.overlap;
-    curIdx = Math.min(startIdx + tokenizer.tokensPerChunk, inputIds.length);
-    chunkIds = inputIds.slice(startIdx, curIdx);
+
+    // Overlap the previous window, then advance the start until it also lands on
+    // a complete character. `startIdx + 1` keeps the traversal progressing when
+    // the overlap does not fit in the shortened window.
+    let nextStartIdx = Math.max(startIdx + 1, endIdx - tokenizer.overlap);
+    let prefix = decodeRange(startIdx, nextStartIdx, startTextOffset);
+
+    while (!prefix.endsOnCharacter && nextStartIdx < endIdx) {
+      nextStartIdx += 1;
+      prefix = decodeRange(startIdx, nextStartIdx, startTextOffset);
+    }
+
+    startTextOffset += prefix.chunk.length;
+    startIdx = nextStartIdx;
   }
 
   return splits;
@@ -68,24 +132,21 @@ export class TokenTransformer extends TextTransformer {
   }
 
   splitText({ text }: { text: string }): string[] {
-    const encode = (text: string): number[] => {
-      const processedText = this.stripWhitespace ? text.trim() : text;
-      return Array.from(this.tokenizer.encode(processedText, this.allowedArray, this.disallowedArray));
-    };
-
-    const decode = (tokens: number[]): string => {
-      const text = this.tokenizer.decode(tokens);
-      return this.stripWhitespace ? text.trim() : text;
-    };
+    const processedText = this.stripWhitespace ? text.trim() : text;
 
     const tokenizer: Tokenizer = {
       overlap: this.overlap,
       tokensPerChunk: this.maxSize,
-      decode,
-      encode,
+      // Chunks stay raw while splitting so window boundaries can be compared
+      // against the source; whitespace is stripped once on the way out.
+      decode: (tokens: number[]): string => this.tokenizer.decode(tokens),
+      encode: (text: string): number[] =>
+        Array.from(this.tokenizer.encode(text, this.allowedArray, this.disallowedArray)),
     };
 
-    return splitTextOnTokens({ text, tokenizer });
+    const splits = splitTextOnTokens({ text: processedText, tokenizer });
+
+    return this.stripWhitespace ? splits.map(chunk => chunk.trim()) : splits;
   }
 
   static fromTikToken({

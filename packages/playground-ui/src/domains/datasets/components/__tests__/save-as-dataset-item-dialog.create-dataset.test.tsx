@@ -7,9 +7,9 @@ import { http, HttpResponse } from 'msw';
 import type { ChangeEvent } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { SaveAsDatasetItemDialog } from '../save-as-dataset-item-dialog';
 import type { CreateDatasetDialogRenderProps } from '../save-as-dataset-item-dialog';
 import { buildDataset, buildListDatasetsResponse } from './fixtures/datasets';
+import { StudioSaveAsDatasetItemDialog } from './studio-save-as-dataset-item-dialog';
 import { server } from '@/test/msw-server';
 
 const BASE_URL = 'http://localhost:4111';
@@ -70,9 +70,8 @@ describe('SaveAsDatasetItemDialog with the real Select', () => {
           <QueryClientProvider
             client={new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })}
           >
-            <SaveAsDatasetItemDialog
-              initialInput="{}"
-              initialGroundTruth=""
+            <StudioSaveAsDatasetItemDialog
+              initialValues={{ input: '{}', groundTruth: '' }}
               breadcrumb={<span>Trace</span>}
               isOpen
               onClose={vi.fn()}
@@ -82,16 +81,16 @@ describe('SaveAsDatasetItemDialog with the real Select', () => {
         </MastraReactProvider>,
       );
 
-      const trigger = await screen.findByRole('combobox');
-      await waitFor(() => expect(trigger.getAttribute('data-disabled')).toBeNull());
-      fireEvent.click(trigger);
+      // The host swaps its skeleton picker for the picker once the datasets are listed.
+      await waitFor(() => expect(screen.getByRole('combobox').getAttribute('data-disabled')).toBeNull());
+      fireEvent.click(screen.getByRole('combobox'));
       await screen.findByRole('option', { name: 'Dataset 1' });
       pressOption('Create dataset');
       fireEvent.click(await screen.findByRole('button', { name: 'Create dataset' }));
 
-      await waitFor(() => expect(trigger.textContent).toContain('Fresh dataset'));
+      await waitFor(() => expect(screen.getByRole('combobox').textContent).toContain('Fresh dataset'));
       await waitFor(() =>
-        expect((screen.getByRole('button', { name: 'Save item' }) as HTMLButtonElement).disabled).toBe(false),
+        expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save item' }).disabled).toBe(false),
       );
     });
   });

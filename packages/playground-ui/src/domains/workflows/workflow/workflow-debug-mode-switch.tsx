@@ -9,9 +9,9 @@ export function WorkflowDebugModeSwitch() {
   return (
     <Field orientation="horizontal" className="min-w-0">
       <Switch checked={debugMode} onCheckedChange={setDebugMode} />
-      <FieldContent className="gap-0.5">
+      <FieldContent>
         <FieldLabel size="smaller">Step by step</FieldLabel>
-        <FieldDescription className="text-meta text-muted-foreground">Pause to inspect outputs</FieldDescription>
+        <FieldDescription>Pause to inspect outputs</FieldDescription>
       </FieldContent>
     </Field>
   );

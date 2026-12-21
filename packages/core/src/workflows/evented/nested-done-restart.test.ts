@@ -246,6 +246,53 @@ describe.each(['default', 'evented'] as Engine[])('%s restart after a nested wor
   }, 60_000);
 });
 
+// The parent saves its nested step as running before the child run saves anything. On the default
+// engine, a crash in between left a parent that failed on restart with "This workflow run was not
+// active" (COR-1348). The evented engine already recovers this case; the loop case above still
+// fails on it.
+describe.each(['default', 'evented'] as Engine[])('%s restart before the nested run was saved', engine => {
+  it('starts the nested workflow with the input the parent recorded', async () => {
+    const log: Entry[] = [];
+    const runId = `nested-unsaved-${engine}`;
+    const scenario = createRestartScenario({
+      kind: 'workflow',
+      runId,
+      hold: { when: s => (s.context as any)?.['unsaved-child']?.status === 'running' },
+      build: ({ core, generation }) => {
+        const { createWorkflow } = factories(core, engine);
+        const child = createWorkflow({ id: 'unsaved-child', inputSchema: N, outputSchema: N })
+          .then(inc(core, engine, log, generation, 'inner'))
+          .commit();
+        return createWorkflow({ id: 'unsaved-parent', inputSchema: N, outputSchema: N })
+          .then(inc(core, engine, log, generation, 'first'))
+          .then(child)
+          .then(inc(core, engine, log, generation, 'last'))
+          .commit();
+      },
+    });
+    scenarios.push(scenario);
+    const original = await scenario.start(async ({ workflow }) =>
+      (await workflow.createRun({ runId })).start({ inputData: { n: 1 } }),
+    );
+    const held = await Promise.race([original.held!.then(() => true), original.settled.then(() => false)]);
+    expect(held, 'not exercised: the parent never saved the nested step as running').toBe(true);
+    const checkpoint = await original.checkpoint();
+    original.releaseHold();
+    expect(checkpoint.rows.filter(row => row.workflowName === 'unsaved-child')).toEqual([]);
+    expect((findRow(checkpoint, 'unsaved-parent', runId)?.snapshot.context as any)['unsaved-child']).toMatchObject({
+      status: 'running',
+      payload: { n: 2 },
+    });
+    const { result } = await scenario.restart(checkpoint);
+
+    expect(result.status).toBe('success');
+    expect(result.result).toEqual({ n: 4 });
+    expect(starts(log, 'first')).toEqual([]);
+    expect(starts(log, 'inner')).toEqual([{ n: 2 }]);
+    expect(starts(log, 'last')).toEqual([{ n: 3 }]);
+  }, 60_000);
+});
+
 describe('evented restart does not reuse a finished child from another occurrence (COR-1351)', () => {
   // Only a parent that was restarted before carries iteration 1's child id into
   // iteration 2's record: a first run hands the loop the snapshot it had before
@@ -355,4 +402,132 @@ describe('evented restart does not reuse a finished child from another occurrenc
     },
     60_000,
   );
+});
+
+// #29759: a finished run stores its output as `result`. Rows stored before that hold the
+// last step's success record there instead, and restart must still hand its output up.
+describe('evented restart after a nested workflow finished, by stored result shape', () => {
+  async function restartWithFinishedChild(
+    name: string,
+    childOutput: (n: number) => any,
+    editChildRow?: (snapshot: any) => void,
+  ) {
+    const runId = `nested-done-evented-result-${name}`;
+    const log: Entry[] = [];
+    const scenario = createRestartScenario({
+      kind: 'workflow',
+      runId,
+      hold: { workflowName: 'shape-child', when: s => s.status === 'success' },
+      build: ({ core, generation }) => {
+        const { createStep, createWorkflow } = factories(core, 'evented');
+        const inner = createStep({
+          id: 'inner',
+          inputSchema: N,
+          outputSchema: z.any(),
+          execute: async ({ inputData }: any) => {
+            log.push({ generation, step: 'inner', input: inputData });
+            return childOutput(inputData.n);
+          },
+        });
+        const last = createStep({
+          id: 'last',
+          inputSchema: z.any(),
+          outputSchema: z.any(),
+          execute: async ({ inputData }: any) => {
+            log.push({ generation, step: 'last', input: inputData });
+            return { got: inputData };
+          },
+        });
+        const child = createWorkflow({ id: 'shape-child', inputSchema: N, outputSchema: z.any() }).then(inner).commit();
+        return createWorkflow({ id: 'shape-parent', inputSchema: N, outputSchema: z.any() })
+          .then(child)
+          .then(last)
+          .commit();
+      },
+    });
+    scenarios.push(scenario);
+    const original = await scenario.start(async ({ workflow }) =>
+      (await workflow.createRun({ runId })).start({ inputData: { n: 1 } }),
+    );
+    const held = await Promise.race([original.held!.then(() => true), original.settled.then(() => false)]);
+    expect(held, 'not exercised: the child never finished').toBe(true);
+    const checkpoint = await original.checkpoint();
+    original.releaseHold();
+    const childRow = checkpoint.rows.find(row => row.workflowName === 'shape-child');
+    expect(childRow?.snapshot.status).toBe('success');
+    editChildRow?.(childRow!.snapshot);
+    const { result } = await scenario.restart(checkpoint);
+    return { result, log };
+  }
+
+  it("hands up a legacy row's step record output", async () => {
+    const { result, log } = await restartWithFinishedChild(
+      'legacy',
+      n => ({ n: n + 1 }),
+      snapshot => {
+        expect(snapshot.result).toEqual({ n: 2 });
+        // A legacy row stored a copy of the last step's record, without the format marker.
+        snapshot.result = { ...snapshot.context.inner };
+        delete snapshot.resultFormat;
+      },
+    );
+    expect(result).toMatchObject({ status: 'success', result: { got: { n: 2 } } });
+    expect(starts(log, 'inner')).toEqual([]);
+  }, 60_000);
+
+  it('hands up an output shaped like a step record as it is', async () => {
+    const output = { status: 'success', output: { n: 2 }, startedAt: 1, endedAt: 2 };
+    const { result, log } = await restartWithFinishedChild(
+      'record-shaped',
+      () => output,
+      snapshot => {
+        expect(snapshot.result).toEqual(output);
+      },
+    );
+    expect(result).toMatchObject({ status: 'success', result: { got: output } });
+    expect(starts(log, 'inner')).toEqual([]);
+  }, 60_000);
+
+  it("hands up a legacy row's empty aggregate output", async () => {
+    const { result, log } = await restartWithFinishedChild(
+      'legacy-empty',
+      n => ({ n: n + 1 }),
+      snapshot => {
+        // A conditional with no selected branch stored an empty aggregate.
+        snapshot.result = { status: 'success', output: {} };
+        delete snapshot.resultFormat;
+      },
+    );
+    expect(result).toMatchObject({ status: 'success', result: { got: {} } });
+    expect(starts(log, 'inner')).toEqual([]);
+  }, 60_000);
+
+  it.each([
+    ['bare status', { status: 'success' }],
+    ['step-keyed aggregate', { status: 'success', output: { inner: { status: 'success' } } }],
+    ['empty aggregate', { status: 'success', output: {} }],
+  ])(
+    'hands up an output shaped like a legacy %s as it is',
+    async (_name, output) => {
+      const { result, log } = await restartWithFinishedChild(
+        `shaped-${_name.replace(/ /g, '-')}`,
+        () => output,
+        snapshot => {
+          expect(snapshot.result).toEqual(output);
+          expect(snapshot.resultFormat).toBe('output');
+        },
+      );
+      expect(result).toMatchObject({ status: 'success', result: { got: output } });
+      expect(starts(log, 'inner')).toEqual([]);
+    },
+    60_000,
+  );
+
+  it("keeps the nested step's timing when it hands up the output", async () => {
+    const { result } = await restartWithFinishedChild('timing', n => ({ n: n + 1 }));
+    const record = (result as any).steps?.['shape-child'];
+    expect(record).toMatchObject({ status: 'success', output: { n: 2 }, payload: { n: 1 } });
+    expect(record.startedAt).toEqual(expect.any(Number));
+    expect(record.endedAt).toBeGreaterThanOrEqual(record.startedAt);
+  }, 60_000);
 });

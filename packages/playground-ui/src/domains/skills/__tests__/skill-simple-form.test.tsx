@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SkillSimpleForm } from '../skill-simple-form';
@@ -10,7 +11,15 @@ const skill = {
   instructions: '# Release notes\n\nGroup merged PRs by package.',
 };
 
-function EditableForm({ readOnly, nameReadOnly }: { readOnly?: boolean; nameReadOnly?: boolean }) {
+function EditableForm({
+  readOnly,
+  nameReadOnly,
+  files,
+}: {
+  readOnly?: boolean;
+  nameReadOnly?: boolean;
+  files?: string[];
+}) {
   const [name, setName] = useState(skill.name);
   const [description, setDescription] = useState(skill.description);
   const [instructions, setInstructions] = useState(skill.instructions);
@@ -25,8 +34,10 @@ function EditableForm({ readOnly, nameReadOnly }: { readOnly?: boolean; nameRead
         onInstructionsChange={setInstructions}
         readOnly={readOnly}
         nameReadOnly={nameReadOnly}
+        files={files}
       />
       <output data-testid="current-name">{name}</output>
+      <output data-testid="current-instructions">{instructions}</output>
     </>
   );
 }
@@ -35,12 +46,25 @@ describe('SkillSimpleForm', () => {
   afterEach(cleanup);
 
   describe('when the skill is editable', () => {
-    it('shows the SKILL.md instructions as source in the markdown editor', () => {
-      const { container } = render(<EditableForm />);
+    it('edits the instructions in the labelled markdown editor, reading as formatted text', () => {
+      render(<EditableForm />);
 
-      const editor = container.querySelector('[data-testid="skill-instructions-input"] .cm-content');
-      expect(editor?.textContent).toContain('# Release notes');
-      expect(editor?.getAttribute('contenteditable')).toBe('true');
+      const editor = screen.getByRole('textbox', { name: 'Instructions' });
+      expect(editor.textContent).toBe('Release notesGroup merged PRs by package.');
+      expect(editor.getAttribute('contenteditable')).toBe('true');
+    });
+
+    it("points the instructions at one of the skill's files with @", async () => {
+      const user = userEvent.setup();
+      render(<EditableForm files={['SKILL.md', 'examples/table.md']} />);
+
+      await user.click(screen.getByRole('textbox', { name: 'Instructions' }));
+      await user.keyboard('{Control>}{End}{/Control} See @table');
+      await user.click(await screen.findByRole('option', { name: /examples\/table\.md/ }));
+
+      expect(screen.getByTestId('current-instructions').textContent).toBe(
+        `${skill.instructions} See \`examples/table.md\``,
+      );
     });
 
     it('reports name edits back to the owner', () => {
@@ -58,7 +82,7 @@ describe('SkillSimpleForm', () => {
 
       expect(screen.getByRole('group', { name: 'Name' }).textContent).toContain(skill.name);
       expect(screen.queryByDisplayValue(skill.name)).toBeNull();
-      expect((screen.getByDisplayValue(skill.description) as HTMLInputElement).disabled).toBe(false);
+      expect(screen.getByDisplayValue<HTMLInputElement>(skill.description).disabled).toBe(false);
       expect(container.querySelector('.cm-content')?.getAttribute('contenteditable')).toBe('true');
     });
   });

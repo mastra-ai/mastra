@@ -369,6 +369,30 @@ export function applyStateDelta(state: Record<string, any>, delta: Record<string
   }
 }
 
+/**
+ * A change set that crosses storage or a broker. JSON drops `undefined`, so the deleted keys travel
+ * as a list beside the written values, where no user value can be mistaken for a deletion.
+ * Stored deltas written before this format are plain change sets.
+ */
+export type PortableStateDelta = [set: Record<string, unknown>, deleted: string[]] | Record<string, unknown>;
+
+export function toPortableStateDelta(delta: Record<string, unknown>): PortableStateDelta {
+  const set: Record<string, unknown> = {};
+  const deleted: string[] = [];
+  for (const [key, value] of Object.entries(delta)) {
+    if (value === undefined) deleted.push(key);
+    else set[key] = value;
+  }
+  return [set, deleted];
+}
+
+export function applyPortableStateDelta(state: Record<string, any>, delta: PortableStateDelta): void {
+  if (!Array.isArray(delta)) return applyStateDelta(state, delta);
+  const [set, deleted] = delta;
+  Object.assign(state, set);
+  for (const key of deleted) delete state[key];
+}
+
 const SINGLE_STEP_TYPES = ['step', 'agent', 'tool', 'classifier', 'mapping'] as const;
 
 /**
@@ -496,6 +520,43 @@ export const assertTimeTravelGraphMatchesSnapshot = (params: {
   }
 };
 
+// Takes only the stored step result, so caller-supplied context cannot choose another run.
+const nestedRunIdentity = (stored: Record<string, any> | undefined, isForeach: boolean) => {
+  const metadata = stored?.metadata;
+  const foreachNestedRunIds =
+    metadata?.foreachNestedRunIds && typeof metadata.foreachNestedRunIds === 'object'
+      ? metadata.foreachNestedRunIds
+      : undefined;
+  // A foreach's `nestedRunId` names only its last-started iteration. Without per-iteration ids it is
+  // kept only when the stored foreach input has one item, so it can only be item 0's.
+  const keepNestedRunId =
+    !isForeach || (!foreachNestedRunIds && Array.isArray(stored?.payload) && stored.payload.length === 1);
+  const identity = removeUndefinedValues({
+    nestedRunId: keepNestedRunId && typeof metadata?.nestedRunId === 'string' ? metadata.nestedRunId : undefined,
+    foreachNestedRunIds,
+  });
+  return Object.keys(identity).length > 0 ? identity : undefined;
+};
+
+// The evented engine keeps each foreach iteration's output in its own slot, but concurrent
+// iterations rewrite the whole per-iteration record list and can drop each other's entries.
+// Time travel replays every iteration without a success record, so fill those gaps from the
+// slots: a settled slot that is neither empty nor suspended holds a successful iteration.
+const withSettledForeachRecords = (suspendPayload: any, output: unknown) => {
+  const records = suspendPayload?.__workflow_meta?.foreachOutput;
+  if (!Array.isArray(records) || !Array.isArray(output)) return suspendPayload;
+  let changed = false;
+  const foreachOutput = output.map((slot: any, index) => {
+    const record = records[index];
+    if (record || slot === null || slot === undefined || slot?.status === 'suspended') return record ?? null;
+    changed = true;
+    return { status: 'success', output: slot };
+  });
+  return changed
+    ? { ...suspendPayload, __workflow_meta: { ...suspendPayload.__workflow_meta, foreachOutput } }
+    : suspendPayload;
+};
+
 export const createTimeTravelExecutionParams = (params: {
   steps: string[];
   inputData?: any;
@@ -611,12 +672,14 @@ export const createTimeTravelExecutionParams = (params: {
           ? (context?.[stepId]?.output ?? stepOutput ?? snapshotContext[stepId]?.output ?? {})
           : undefined,
         resumePayload: stepContext?.resumePayload,
-        suspendPayload: stepContext?.suspendPayload,
+        suspendPayload: withSettledForeachRecords(stepContext?.suspendPayload, stepContext?.output),
         suspendOutput: stepContext?.suspendOutput,
         startedAt: stepContext?.startedAt ?? Date.now(),
         endedAt: isCompleteStatus ? (stepContext?.endedAt ?? Date.now()) : undefined,
         suspendedAt: stepContext?.suspendedAt,
         resumedAt: stepContext?.resumedAt,
+        // The evented engine reuses the recorded nested run (and its snapshot) only when these ids survive.
+        metadata: nestedRunIdentity(snapshotContext[stepId], entry.type === 'foreach'),
       };
       const execPathLengthToUse = perStep ? executionPath.length : currentExecPathLength;
       if (
@@ -674,7 +737,8 @@ export const createRestartExecutionParams = ({
       snapshot.status === 'pending' &&
       snapshot.context &&
       Object.prototype.hasOwnProperty.call(snapshot.context, 'input');
-    if (hasPendingInput) {
+    // An evented start no worker took yet is `pending` and marked as started, with or without input.
+    if (hasPendingInput || (snapshot.status === 'pending' && snapshot.startRequested === true)) {
       //possible the server died just before the nested workflow execution started.
       //only nested workflows have input data in context when it's still pending
       nestedWorkflowPending = true;

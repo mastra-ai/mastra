@@ -125,8 +125,8 @@ const AgentMetadataReadOnlyModelList = ({
       </Txt>
     )}
     {modelList.map(modelConfig => (
-      <div key={modelConfig.id} className="flex items-center gap-2 rounded-lg bg-sidebar p-2">
-        <Txt as="span" variant="caption" tone="ink" className="min-w-0 flex-1 truncate">
+      <div key={modelConfig.id} className="flex items-center gap-2 rounded-lg bg-nested p-2">
+        <Txt as="span" variant="caption" tone="ink" truncate className="min-w-0 flex-1">
           {modelConfig.model.provider}/{modelConfig.model.modelId}
         </Txt>
         <Txt as="span" variant="meta" tone="muted" className="shrink-0">
@@ -153,7 +153,7 @@ const AgentMetadataModelListItem = ({
   isLastEnabled,
 }: AgentMetadataModelListItemProps) => {
   return (
-    <div className="rounded-lg bg-sidebar state-layer">
+    <div className="rounded-lg bg-nested state-layer">
       <div className="flex items-center gap-2 p-2">
         {showDragHandle && (
           <div {...dragHandleProps} className="shrink-0 cursor-grab text-muted-foreground active:cursor-grabbing">
@@ -167,7 +167,6 @@ const AgentMetadataModelListItem = ({
             defaultProvider={modelConfig.model.provider}
             defaultModel={modelConfig.model.modelId}
             updateModel={params => updateModelInModelList({ modelConfigId: modelConfig.id, model: params })}
-            autoSave
           />
         </div>
         {isLastEnabled ? (

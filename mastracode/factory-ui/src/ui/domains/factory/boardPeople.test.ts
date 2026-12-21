@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { boardFiltersFromParams } from './boardFilters';
-import { boardParticipants, boardPersonIdentity, withPeopleFolded, withPeopleUnfolded } from './boardPeople';
-import type { AuditEventPage } from './services/audit';
+import {
+  boardFiltersFromParams,
+  boardParticipants,
+  boardPersonIdentity,
+  withPeopleFolded,
+  withPeopleUnfolded,
+} from '@mastra/playground-ui/domains/factory';
+import type { AuditEventPage } from '@mastra/playground-ui/domains/factory';
 
 const activityPage: AuditEventPage = {
   events: [],

@@ -6,7 +6,7 @@ import { DateRangeTimeline } from './DateRangeTimeline';
 import type { DateRangeValue } from './types';
 
 const meta: Meta<typeof DateRangeTimeline> = {
-  title: 'Forms/DateRangeTimeline',
+  title: 'Design System/Forms/DateRangeTimeline',
   component: DateRangeTimeline,
   parameters: { layout: 'centered' },
   args: {
@@ -24,7 +24,7 @@ function TimelinePreview({ value: initialValue, onCommit, ...props }: React.Comp
   const [value, setValue] = useState<DateRangeValue>(initialValue);
 
   return (
-    <div className="grid w-[min(52rem,calc(100vw-3rem))] gap-5 rounded-xl border border-border bg-background p-6">
+    <div className="grid w-[min(52rem,calc(100vw-3rem))] gap-4 rounded-xl border border-border bg-background p-6">
       <div className="flex items-center justify-between gap-4 text-caption">
         <span className="text-muted-foreground">Selected range</span>
         <span className="font-mono text-foreground">

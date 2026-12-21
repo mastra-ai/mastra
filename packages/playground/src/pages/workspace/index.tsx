@@ -1,12 +1,10 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
+import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Combobox } from '@mastra/playground-ui/components/Combobox';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
-import { WorkspaceTreeView } from '@mastra/playground-ui/domains/workspace';
 import type { WorkspaceSkillInstallParams } from '@mastra/playground-ui/domains/workspace';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
 import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
@@ -26,9 +24,11 @@ import type { WorkspaceItem } from '@mastra/react/hooks/workspace';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSearchParams, useParams, useNavigate } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { usePermissions } from '@/domains/auth/hooks/use-permissions';
 import { navCrumb } from '@/domains/navigation/crumbs';
 import { NoWorkspacesInfo } from '@/domains/workspace/components/no-workspaces-info';
+import { WorkspaceBrowser } from '@/domains/workspace/components/workspace-browser/workspace-browser';
 import { WorkspaceNotConfigured } from '@/domains/workspace/components/workspace-not-configured';
 import { WorkspaceNotSupported } from '@/domains/workspace/components/workspace-not-supported';
 import { WorkspaceNotices } from '@/domains/workspace/components/workspace-notices';
@@ -226,7 +226,7 @@ export default function Workspace() {
     return (
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">Workspaces</h1>
-        <Spinner fill />
+        <BrandLoader fill />
       </PageLayout>
     );
   }
@@ -236,7 +236,7 @@ export default function Workspace() {
     return (
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">Workspaces</h1>
-        <SessionExpired variant="fill" />
+        <StudioSessionExpired variant="fill" />
       </PageLayout>
     );
   }
@@ -353,7 +353,7 @@ export default function Workspace() {
         )}
         {hasFilesystem && effectiveWorkspaceId && (
           <div className="min-h-0 flex-1">
-            <WorkspaceTreeView
+            <WorkspaceBrowser
               key={effectiveWorkspaceId}
               workspaceId={effectiveWorkspaceId}
               activeFilePath={selectedFile}
@@ -384,10 +384,10 @@ export default function Workspace() {
                     variant="ghost"
                     size="icon-sm"
                     tooltip="Update skills"
-                    disabled={updateSkills.isPending}
                     onClick={() => void handleUpdateSkills()}
+                    loading={updateSkills.isPending}
                   >
-                    <IconArrowRotateClockwise className={updateSkills.isPending ? 'animate-spin' : undefined} />
+                    <IconArrowRotateClockwise />
                   </Button>
                 ) : undefined
               }

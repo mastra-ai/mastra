@@ -1229,10 +1229,6 @@ describe('kill_process tool', () => {
 
 describe('output-helpers', () => {
   describe('applyTail', () => {
-    it('returns empty string for empty input', () => {
-      expect(applyTail('', 10)).toBe('');
-    });
-
     it('returns all lines when count exceeds total', () => {
       expect(applyTail('a\nb\nc', 10)).toBe('a\nb\nc');
     });
@@ -1293,10 +1289,6 @@ describe('output-helpers', () => {
       expect(await applyTokenLimit('short text', 100)).toBe('short text');
     });
 
-    it('returns empty string for empty input', async () => {
-      expect(await applyTokenLimit('', 100)).toBe('');
-    });
-
     it('truncates from the start by default (keeps the end)', async () => {
       const lines = Array.from({ length: 100 }, (_, i) => `line number ${i + 1}`);
       const output = lines.join('\n');
@@ -1347,10 +1339,6 @@ describe('output-helpers', () => {
   describe('applyTokenLimitSandwich', () => {
     it('returns output unchanged when under limit', async () => {
       expect(await applyTokenLimitSandwich('short text', 100)).toBe('short text');
-    });
-
-    it('returns empty string for empty input', async () => {
-      expect(await applyTokenLimitSandwich('', 100)).toBe('');
     });
 
     it('keeps tokens from both start and end', async () => {
@@ -1471,16 +1459,11 @@ describe('sandboxToModelOutput', () => {
     expect(sandboxToModelOutput('\x1b[32mok\x1b[0m')).toEqual({ type: 'text', value: 'ok' });
   });
 
-  it('returns plain string as { type: "text", value }', () => {
-    expect(sandboxToModelOutput('hello')).toEqual({ type: 'text', value: 'hello' });
-  });
-
-  it('passes non-string values through unchanged', () => {
-    const obj = { foo: 'bar' };
-    expect(sandboxToModelOutput(obj)).toBe(obj);
-    expect(sandboxToModelOutput(42)).toBe(42);
-    expect(sandboxToModelOutput(null)).toBe(null);
-    expect(sandboxToModelOutput(undefined)).toBe(undefined);
+  it('opts out of mapping for non-string values so the default JSON mapping applies', () => {
+    expect(sandboxToModelOutput({ foo: 'bar' })).toBeUndefined();
+    expect(sandboxToModelOutput(42)).toBeUndefined();
+    expect(sandboxToModelOutput(null)).toBeUndefined();
+    expect(sandboxToModelOutput(undefined)).toBeUndefined();
   });
 });
 

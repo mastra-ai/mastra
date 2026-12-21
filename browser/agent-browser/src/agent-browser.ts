@@ -241,6 +241,12 @@ export class AgentBrowser extends MastraBrowser {
     if (localConfig.cdpHeaders) {
       launchOptions.cdpHeaders = localConfig.cdpHeaders;
     }
+    // Launch arguments only apply to a browser we start ourselves — a resolved
+    // `cdpUrl` attaches to an existing browser instead.
+    const launchArgs = [...(launchOptions.args ?? []), ...(localConfig.args ?? [])];
+    if (launchArgs.length && !launchOptions.cdpUrl) {
+      launchOptions.args = launchArgs;
+    }
 
     await this.sharedManager.launch(launchOptions);
 
@@ -692,6 +698,12 @@ export class AgentBrowser extends MastraBrowser {
   override async getBrowserState(threadId?: string): Promise<BrowserState | null> {
     if (!this.isBrowserRunning(threadId)) {
       return null;
+    }
+    // Reading state must never open a browser: in 'thread' scope a thread
+    // without one has no state, and opening one would launch (or, for remote
+    // providers, provision) a browser only to read its empty tabs.
+    if (this.threadManager.getScope() === 'thread') {
+      return this.getBrowserStateForThread(threadId);
     }
     try {
       const manager = await this.getManagerForThread(threadId);

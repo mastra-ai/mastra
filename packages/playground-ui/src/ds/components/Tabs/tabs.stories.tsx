@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import type { ComponentProps, CSSProperties } from 'react';
 import { Button } from '../Button/Button';
+import { Txt } from '../Txt';
 import { TabContent } from './tabs-content';
 import { TabList } from './tabs-list';
 import { Tabs } from './tabs-root';
@@ -11,7 +12,7 @@ import { IconElectrocardiogram } from '@/ds/icons/central/IconElectrocardiogram'
 import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
 
 const meta: Meta<typeof Tabs> = {
-  title: 'Navigation/Tabs',
+  title: 'Design System/Navigation/Tabs',
   component: Tabs,
   parameters: {
     layout: 'centered',
@@ -98,7 +99,7 @@ function ContainedExample({
         }
       : undefined;
   return (
-    <main className="min-h-screen bg-sidebar p-4 sm:p-10">
+    <main className="min-h-screen bg-sidebar p-4 sm:p-8">
       <div className="mx-auto w-full max-w-5xl">
         <Tabs defaultTab="activity" value={activeTab} onValueChange={setActiveTab} appearance="contained" frame="inset">
           <TabList>
@@ -312,7 +313,7 @@ export const OverflowMenu: Story = {
 /** `size="sm"`: the compact 24px tab with 12px labels, for card toolbars. */
 /**
  * Tabs take the shared control rung: a `pill` track and a `pill-ghost` tab are as tall as a
- * Button of the same size, so they line up in one toolbar row. See Foundations/Control sizes.
+ * Button of the same size, so they line up in one toolbar row. See Design System/Foundations/Control sizes.
  */
 export const Sizes: Story = {
   render: () => (
@@ -330,6 +331,59 @@ export const Sizes: Story = {
           <Button size={size}>Button {size}</Button>
         </div>
       ))}
+    </div>
+  ),
+};
+
+export const FillLayout: Story = {
+  parameters: {
+    docs: {
+      description: {
+        story:
+          '`layout="fill"` keeps the tab list in place and gives the rest of the root’s height to the open panel, which scrolls on its own.',
+      },
+    },
+  },
+  render: () => (
+    <Tabs defaultTab="logs" layout="fill" className="h-60 w-100">
+      <TabList variant="pill">
+        <Tab value="logs">Logs</Tab>
+        <Tab value="metrics">Metrics</Tab>
+      </TabList>
+      <TabContent value="logs">
+        <div className="flex flex-col gap-2">
+          {Array.from({ length: 20 }, (_, index) => (
+            <Txt key={index} variant="body-sm">
+              Log line {index + 1}
+            </Txt>
+          ))}
+        </div>
+      </TabContent>
+      <TabContent value="metrics">
+        <Txt variant="body-sm">Metrics content</Txt>
+      </TabContent>
+    </Tabs>
+  ),
+};
+
+export const FloatingOverCanvas: Story = {
+  parameters: {
+    docs: {
+      description: {
+        story:
+          '`floating` backs the pill track with the page background, so tabs floating over a canvas stay legible. `instant` makes the active pill jump instead of sliding, for a body that swaps at once. `layout="flow"` keeps the tabs from clipping anything.',
+      },
+    },
+  },
+  render: () => (
+    <div className="relative h-40 w-100 bg-[repeating-linear-gradient(45deg,var(--border)_0_2px,transparent_2px_12px)] p-4">
+      <Tabs defaultTab="graph" layout="flow" className="w-fit">
+        <TabList variant="pill" size="sm" floating instant>
+          <Tab value="graph">Graph</Tab>
+          <Tab value="list">List</Tab>
+          <Tab value="page">Page</Tab>
+        </TabList>
+      </Tabs>
     </div>
   ),
 };

@@ -1,6 +1,8 @@
 import { createScorer } from '@mastra/core/evals';
+import type { ScorerRunInputForAgent, ScorerRunOutputForAgent } from '@mastra/core/evals';
 import stringSimilarity from 'string-similarity';
 import { extractToolCalls, getTextContentFromMastraDBMessage, mergeToolInvocations } from '../../utils';
+import { getStepOutputText, isAgentRun } from '../step-text';
 
 // ─── Output Text Checks ───────────────────────────────────────────────────────
 
@@ -27,10 +29,7 @@ export function includes(expected: string, options: IncludesOptions = {}) {
     type: 'agent',
   })
     .preprocess(async ({ run }) => {
-      let output = run.output
-        .filter(m => m.role === 'assistant')
-        .map(m => getTextContentFromMastraDBMessage(m))
-        .join(' ');
+      let output = getOutputText(run, ' ');
       let target = expected;
       if (ignoreCase) {
         output = output.toLowerCase();
@@ -61,10 +60,7 @@ export function excludes(unwanted: string, options: IncludesOptions = {}) {
     type: 'agent',
   })
     .preprocess(async ({ run }) => {
-      let output = run.output
-        .filter(m => m.role === 'assistant')
-        .map(m => getTextContentFromMastraDBMessage(m))
-        .join(' ');
+      let output = getOutputText(run, ' ');
       let target = unwanted;
       if (ignoreCase) {
         output = output.toLowerCase();
@@ -95,10 +91,7 @@ export function equals(expected: string, options: IncludesOptions = {}) {
     type: 'agent',
   })
     .preprocess(async ({ run }) => {
-      let output = run.output
-        .filter(m => m.role === 'assistant')
-        .map(m => getTextContentFromMastraDBMessage(m))
-        .join('');
+      let output = getOutputText(run, '');
       let target = expected;
       if (ignoreCase) {
         output = output.toLowerCase();
@@ -134,11 +127,8 @@ export function matches(pattern: RegExp, options: MatchesOptions = {}) {
     type: 'agent',
   })
     .preprocess(async ({ run }) => {
-      const output = run.output
-        .filter(m => m.role === 'assistant')
-        .map(m => getTextContentFromMastraDBMessage(m))
-        .join('');
-      const regex = exact ? new RegExp(`^${pattern.source}$`, pattern.flags) : pattern;
+      const output = getOutputText(run, '');
+      const regex = exact ? new RegExp(`^(?:${pattern.source})$`, pattern.flags) : pattern;
       // g/y regexes keep lastIndex between calls, and the scorer is reused across items
       regex.lastIndex = 0;
       const matched = regex.test(output);
@@ -175,10 +165,7 @@ export function similarity(expected: string, options: SimilarityOptions = {}) {
     type: 'agent',
   })
     .preprocess(async ({ run }) => {
-      let output = run.output
-        .filter(m => m.role === 'assistant')
-        .map(m => getTextContentFromMastraDBMessage(m))
-        .join(' ');
+      let output = getOutputText(run, ' ');
       let target = expected;
       if (ignoreCase) {
         output = output.toLowerCase();
@@ -369,6 +356,16 @@ export function noToolErrors() {
 }
 
 // ─── Internal helpers ──────────────────────────────────────────────────────────
+
+/** Text of the assistant messages of an agent run, or of the output of a workflow step */
+function getOutputText(run: { input?: ScorerRunInputForAgent; output: ScorerRunOutputForAgent }, separator: string) {
+  return isAgentRun(run)
+    ? run.output
+        .filter(m => m.role === 'assistant')
+        .map(m => getTextContentFromMastraDBMessage(m))
+        .join(separator)
+    : getStepOutputText(run.output);
+}
 
 /**
  * True when an invocation represents a tool failure rather than a success.

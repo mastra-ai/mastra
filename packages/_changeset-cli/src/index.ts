@@ -1,177 +1,76 @@
 #!/usr/bin/env node
-
-import * as p from '@clack/prompts';
-import mri from 'mri';
-import color from 'picocolors';
-import { createCustomChangeset } from './changeset/createCustomChangeset.js';
-import { getChangesetMessage } from './changeset/getChangesetMessage.js';
-import { getVersionBumps } from './changeset/getVersionBumps.js';
+import { spawnSync } from 'node:child_process';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseChangesetFile } from '@changesets/parse';
+import { parseArguments } from './args.js';
+import { promptForVersionBumps } from './changeset/getVersionBumps.js';
+import { rootDir } from './config.js';
 import { getChangedPackages } from './git/getChangedPackages.js';
-import type { CliArgs, VersionBumps, UpdatedPeerDependencies, ChangedPackage } from './types.js';
-import { getSummary } from './ui/getSummary.js';
-import { getDefaultUpdatedPeerDependencies, updatePeerDependencies } from './versions/updatePeerDependencies.js';
+import type { VersionBumps } from './types.js';
+import { updatePeerDependencies } from './versions/updatePeerDependencies.js';
 
-function onCancel(message = 'Interrupted...'): never {
-  p.cancel(message);
-  process.exit(0);
+function run(args: string[]) {
+  const cli = fileURLToPath(import.meta.resolve('@changesets/cli/bin.js'));
+  const result = spawnSync(process.execPath, [cli, ...args], { cwd: rootDir, stdio: 'inherit' });
+  if (result.error) throw result.error;
+  if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
-function nonEmptyArray(arr: string[]): boolean {
-  return arr.filter(Boolean).length > 0;
-}
-
-function parseArguments(args: string[]): CliArgs {
-  const parsedArgs = mri<{
-    message: string;
-    skipPrompt: boolean;
-    major: string | string[];
-    minor: string | string[];
-    patch: string | string[];
-  }>(args, {
-    alias: {
-      message: 'm',
-      skipPrompt: 's',
-    },
-    default: {
-      skipPrompt: false,
-      message: '',
-      major: [],
-      minor: [],
-      patch: [],
-    },
-    boolean: ['skipPrompt'],
-    string: ['message', 'major', 'minor', 'patch'],
-  });
-
-  const ensureArray = (value: string | string[]): string[] => {
-    return ([] as string[]).concat(value);
-  };
-
-  return {
-    message: parsedArgs.message,
-    skipPrompt: parsedArgs.skipPrompt,
-    major: ensureArray(parsedArgs.major),
-    minor: ensureArray(parsedArgs.minor),
-    patch: ensureArray(parsedArgs.patch),
-  };
-}
-
-async function detectChangedPackages(): Promise<ChangedPackage[]> {
-  const s = p.spinner();
-  s.start('Finding changed packages');
-
-  const changedPackages = await getChangedPackages();
-
-  s.stop(
-    `Found ${changedPackages.length} changed package(s): ${color.dim(changedPackages.map(pkg => pkg.name).join(', '))}`,
-  );
-
-  return changedPackages;
-}
-
-function prepareVersionBumpInputs(changedPackages: ChangedPackage[], parsedArgs: CliArgs) {
-  return {
-    major: parsedArgs.major,
-    minor: parsedArgs.minor.filter(pkg => !parsedArgs.major.includes(pkg)),
-    patch: Array.from(new Set(changedPackages.map(pkg => pkg.name).concat(parsedArgs.patch))).filter(
-      pkg => !parsedArgs.major.includes(pkg) && !parsedArgs.minor.includes(pkg),
+// Bare `pnpm changeset` retains Mastra's preselected public packages and patch defaults.
+async function creationArgs({ major, minor, patch, message, skipPrompt }: ReturnType<typeof parseArguments>) {
+  if (skipPrompt && (!message.trim() || !(major.length || minor.length || patch.length))) {
+    throw new Error('Provide a message and at least one of --major, --minor or --patch with --skipPrompt.');
+  }
+  const changed = await getChangedPackages();
+  const selected = {
+    major,
+    minor: minor.filter(name => !major.includes(name)),
+    patch: [...new Set([...patch, ...changed.map(pkg => pkg.name)])].filter(
+      name => !major.includes(name) && !minor.includes(name),
     ),
   };
-}
-
-async function createChangesetWithMessage(
-  versionBumps: VersionBumps,
-  message: string | undefined,
-  skipPrompt: boolean,
-  onCancel: (message?: string) => never,
-): Promise<string> {
-  let finalMessage = message;
-
-  if (!finalMessage && !skipPrompt) {
-    finalMessage = await getChangesetMessage(versionBumps, onCancel);
+  const bumps = skipPrompt ? selected : await promptForVersionBumps(selected);
+  const flags = ['add'];
+  for (const type of ['major', 'minor', 'patch'] as const) {
+    if (bumps[type].length) flags.push(`--${type}`, bumps[type].join(','));
   }
-
-  if (!finalMessage) {
-    p.log.error('No changeset message provided');
-    process.exit(1);
-  }
-
-  const s = p.spinner();
-  s.start('Creating changeset');
-  const changesetId = await createCustomChangeset(versionBumps, finalMessage);
-  s.stop(`Created changeset: ${changesetId}`);
-
-  return changesetId;
+  if (message) flags.push(`--message=${message}`);
+  return flags;
 }
 
-function displaySummary(versionBumps: VersionBumps, updatedPeerDeps: UpdatedPeerDependencies): void {
-  const updatedPackagesList = Object.entries(versionBumps).map(([pkg, bump]) => `${pkg}: ${bump}`);
+async function main(args: string[]) {
+  const [command] = args;
+  if (args.some(arg => ['--help', '-h', '--version', '-v'].includes(arg))) return run(args);
+  if (command && !command.startsWith('-') && command !== 'add') return run(args);
 
-  const summaryOutput = getSummary(updatedPackagesList, updatedPeerDeps);
-  p.note(summaryOutput, 'Summary');
-}
+  const legacy =
+    !command || command.startsWith('-m') || /^(-s|--(message|(?:no-)?skipPrompt|major|minor|patch))(=|$)/.test(command);
+  const parsed = parseArguments(args);
+  const flags = legacy ? await creationArgs(parsed) : args;
+  const dir = join(rootDir, '.changeset');
+  const existing = new Set(await readdir(dir));
+  run(flags);
 
-async function main() {
-  p.intro('Mastra Changesets');
-
-  const parsedArgs = parseArguments(process.argv.slice(2));
-
-  try {
-    // Detect changed packages
-    const changedPackages = await detectChangedPackages();
-
-    // No changes detected, exit early
-    if (changedPackages.length === 0) {
-      p.outro('No changed packages detected. Exiting.');
-      process.exit(0);
+  // Only inspect new files, not pending or archived releases.
+  for (const file of await readdir(dir)) {
+    if (existing.has(file) || !file.endsWith('.md')) continue;
+    const path = join(dir, file);
+    const contents = await readFile(path, 'utf8');
+    const change = parseChangesetFile(contents);
+    // The upstream argument parser coerces numeric messages like "00123" to 123.
+    const message = parsed.message.trim();
+    if (message && message !== change.summary && String(Number(message)) === change.summary) {
+      await writeFile(path, contents.slice(0, contents.lastIndexOf(change.summary)) + message + '\n');
     }
-
-    // Error early if --skipPrompt is used but no --major, --minor, or --patch flags are provided
-    if (parsedArgs.skipPrompt) {
-      const hasVersionBumps =
-        nonEmptyArray(parsedArgs.major) || nonEmptyArray(parsedArgs.minor) || nonEmptyArray(parsedArgs.patch);
-
-      if (!hasVersionBumps) {
-        p.cancel(`Please provide at least one of --major, --minor, or --patch flags when using --skipPrompt.`);
-        process.exit(1);
-      }
+    if (!change.releases.some(release => release.type === 'major')) continue;
+    const bumps: VersionBumps = {};
+    for (const { name, type } of change.releases) {
+      if (type !== 'none') bumps[name] = type;
     }
-
-    // Prepare version bump inputs
-    const versionBumpInputs = prepareVersionBumpInputs(changedPackages, parsedArgs);
-
-    // Get version bumps from user
-    const versionBumps = await getVersionBumps(versionBumpInputs, onCancel, parsedArgs.skipPrompt);
-
-    // Initialize peer dependency tracking
-    let updatedPeerDeps: UpdatedPeerDependencies = getDefaultUpdatedPeerDependencies();
-
-    // Process changesets if there are version bumps
-    if (Object.keys(versionBumps).length > 0) {
-      await createChangesetWithMessage(versionBumps, parsedArgs.message, parsedArgs.skipPrompt, onCancel);
-
-      // Handle peer dependencies updates
-      updatedPeerDeps = await updatePeerDependencies(versionBumps);
-    }
-
-    // Display summary
-    displaySummary(versionBumps, updatedPeerDeps);
-
-    p.outro('✨ Changeset process completed successfully!');
-  } catch (error) {
-    if (error instanceof Error) {
-      p.cancel(`Unexpected error: ${error.message}`);
-      if (error.stack) {
-        p.log.error(error.stack);
-      }
-    } else {
-      p.cancel('An unknown error occurred');
-    }
-    process.exit(1);
+    await updatePeerDependencies(bumps);
   }
 }
 
-main().catch(error => {
-  console.error('Fatal error:', error);
-  process.exit(1);
-});
+await main(process.argv.slice(2));

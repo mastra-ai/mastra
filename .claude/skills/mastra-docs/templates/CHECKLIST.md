@@ -4,7 +4,7 @@ Run these checks on every new or rewritten page, then run the checklist in the p
 
 ## Frontmatter
 
-- [ ] Does the frontmatter include `title`, `description`, and `packages`?
+- [ ] Does the frontmatter include `title`, `description`, and `packages` (omitted on Mastra platform pages about the hosted product, as `docs/CONTRIBUTING.md` says)?
 - [ ] Does `packages` follow `docs/CONTRIBUTING.md`: the package that owns the documented API, `@mastra/core` only for broader framework guides or core-owned APIs, the shared interface package on adapter overviews, and four entries or fewer?
 - [ ] Does the `description` summarize what readers will understand or accomplish, without repeating the title?
 - [ ] Does the title follow the template's title grammar and the established pattern of neighboring pages?
@@ -21,7 +21,7 @@ Run these checks on every new or rewritten page, then run the checklist in the p
 - [ ] Does every code block have a language, such as `typescript`, `bash`, `json`, or `mdx`?
 - [ ] Do code blocks that represent a file in the reader's project have a `title="<path>"` attribute?
 - [ ] Do package install commands use `bash npm2yarn`?
-- [ ] Do model names and IDs use tokens from `docs/src/plugins/remark-model-tokens/models.ts`, such as `__GATEWAY_OPENAI_MODEL__`, instead of literal model IDs?
+- [ ] Do model names and IDs use tokens from `docs/src/plugins/remark-model-tokens/models.ts`, such as `__ROUTER_OPENAI_MODEL__`, instead of literal model IDs?
 - [ ] Are imports, option names, defaults, and environment variables current?
 
 ## Components and links

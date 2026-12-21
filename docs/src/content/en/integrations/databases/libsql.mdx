@@ -22,11 +22,13 @@ npm install @mastra/libsql@latest
 
 ## Usage
 
-```typescript
+Register the store as `storage` on the Mastra instance. Agents with memory, workflows, and Studio use it by default:
+
+```typescript title="src/mastra/index.ts"
 import { LibSQLStore } from '@mastra/libsql'
 import { Mastra } from '@mastra/core'
 
-const mastra = new Mastra({
+export const mastra = new Mastra({
   storage: new LibSQLStore({
     id: 'libsql-storage',
     url: 'file:./storage.db',
@@ -34,7 +36,24 @@ const mastra = new Mastra({
 })
 ```
 
-Agent-level file storage:
+A local `file:` database needs no credentials. For a remote database such as [Turso](https://turso.tech), add its URL and auth token to `.env` and read them in the constructor:
+
+```bash title=".env"
+TURSO_DATABASE_URL=libsql://your-db-name.aws-ap-northeast-1.turso.io
+TURSO_AUTH_TOKEN=your-auth-token
+```
+
+```typescript title="src/mastra/index.ts"
+storage: new LibSQLStore({
+  id: 'libsql-storage',
+  url: process.env.TURSO_DATABASE_URL!,
+  authToken: process.env.TURSO_AUTH_TOKEN,
+})
+```
+
+`LibSQLStore` reads only the options you pass. It doesn't read environment variables itself.
+
+Storage for a single agent's memory:
 
 ```typescript
 import { Memory } from '@mastra/memory'
@@ -55,16 +74,6 @@ export const agent = new Agent({
 :::warning
 File storage doesn't work with serverless platforms that have ephemeral file systems. For serverless deployments, use [Turso](https://turso.tech) or a different database engine.
 :::
-
-Production with remote database:
-
-```typescript
-storage: new LibSQLStore({
-  id: 'libsql-storage',
-  url: 'libsql://your-db-name.aws-ap-northeast-1.turso.io',
-  authToken: process.env.TURSO_AUTH_TOKEN,
-})
-```
 
 For local development and testing, you can store data in memory:
 
@@ -91,37 +100,72 @@ storage: new LibSQLStore({
 })
 ```
 
-## Options
+## Verify the setup
+
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check the `url` and, for a remote database, `TURSO_AUTH_TOKEN`.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
-  {
-    name: 'url',
-    type: 'string',
-    description:
-      'Database URL. Use `:memory:` for in-memory database, `file:filename.db` for a file database, or a libSQL connection string (e.g., `libsql://your-database.turso.io`) for remote storage.',
-    isOptional: false,
-  },
-  {
-    name: 'authToken',
-    type: 'string',
-    description: 'Authentication token for remote libSQL databases.',
-    isOptional: true,
-  },
-  {
-    name: 'syncUrl',
-    type: 'string',
-    description:
-      'URL of the remote primary database to sync from, enabling an embedded replica. Requires a local `file:` url.',
-    isOptional: true,
-  },
-  {
-    name: 'syncInterval',
-    type: 'number',
-    description: 'Interval in seconds for automatic sync with the remote primary. Only applies when `syncUrl` is set.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'url',
+      type: 'string',
+      description:
+        'Database URL. Use `:memory:` for in-memory database, `file:filename.db` for a file database, or a libSQL connection string (e.g., `libsql://your-database.turso.io`) for remote storage.',
+      isOptional: false,
+    },
+    {
+      name: 'authToken',
+      type: 'string',
+      description: 'Authentication token for remote libSQL databases.',
+      isOptional: true,
+    },
+    {
+      name: 'syncUrl',
+      type: 'string',
+      description:
+        'URL of the remote primary database to sync from, enabling an embedded replica. Requires a local `file:` url.',
+      isOptional: true,
+    },
+    {
+      name: 'syncInterval',
+      type: 'number',
+      description: 'Interval in seconds for automatic sync with the remote primary. Only applies when `syncUrl` is set.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Managed tables
@@ -129,6 +173,22 @@ storage: new LibSQLStore({
 The storage implementation creates the core storage tables automatically, including `mastra_notifications` for notification inbox records and delivery metadata.
 
 `LibSQLStore` exposes notification storage through `getStore('notifications')`.
+
+### Pending signals
+
+The memory domain keeps the [pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) of evented agents as rows of `mastra_messages` under the reserved thread ID `mastra-queue:pending:<threadId>`, and under `mastra-queue:taken:<threadId>` once a run takes them, without a resource ID. When the run saves its messages, the row moves to its thread and becomes a normal message. Message reads by thread or resource, `updateMessages`, `deleteMessages`, and thread cloning never act on a queued signal, and deleting a thread deletes its queued signals with its messages. Thread IDs that start with `mastra-queue:` are reserved: saving such a thread, cloning to it, or saving or listing its messages fails. Processes share pending signals when the store opens a file or a remote database. An in-memory database (`:memory:`), an embedded replica (`syncUrl`), and a local `client` you pass in keep them to one process. A `file:` URL is shared only by processes on the same machine.
+
+`init()` adds one nullable column for pending signals, `signalRunId` on `mastra_threads`. Existing messages and threads are unchanged. A store created with `disableInit: true` reads and saves messages before its migration, because those methods don't use the new column, but it needs `init()` or your own migration run against the database before it sends or claims pending signals.
+
+For Knowledge importers, `initKnowledge()` adds three nullable columns to `mastra_knowledge_importer_nodes` when the table lacks them: `template`, `fingerprint` and `bodyHash`. A store created with `disableInit: true` keeps importing into an older table, but items written without `bodyHash` have no baseline, so `ctx.items.lookup` can't report an edit to a plain body. Run `initKnowledge()` once (`init()` skips Knowledge), or add the columns yourself. Run only the statements for columns the table lacks, because SQLite has no `ADD COLUMN IF NOT EXISTS`:
+
+```sql
+ALTER TABLE mastra_knowledge_importer_nodes ADD COLUMN template TEXT;
+ALTER TABLE mastra_knowledge_importer_nodes ADD COLUMN fingerprint TEXT;
+ALTER TABLE mastra_knowledge_importer_nodes ADD COLUMN bodyHash TEXT;
+```
+
+Items get a baseline the next time the importer writes them.
 
 ## Initialization
 
@@ -167,6 +227,6 @@ const thread = await memoryStore?.getThreadById({ threadId: '...' })
 
 ## Observability
 
-libSQL supports observability and is ideal for local development. Use the `realtime` [tracing strategy](/docs/observability/integrations/exporters/mastra-storage#tracing-strategies) for immediate visibility while debugging.
+libSQL supports observability and is ideal for local development. By default, the exporter uses the `batch-with-updates` [tracing strategy](/docs/observability/integrations/exporters/mastra-storage#tracing-strategies), which shows in-progress traces while you debug.
 
 For production environments with higher trace volumes, consider using [PostgreSQL](/integrations/databases/postgresql) or [ClickHouse via composite storage](/reference/storage/composite#specialized-storage-for-observability).

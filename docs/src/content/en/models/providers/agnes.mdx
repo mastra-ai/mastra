@@ -9,7 +9,7 @@ description: "Browse Agnes AI model IDs, capabilities, context windows, and pric
 
 Access 4 Agnes AI models through Mastra's model router. Authentication is handled automatically using the `AGNES_API_KEY` environment variable.
 
-Learn more in the [Agnes AI documentation](https://agnes-ai.com/doc).
+Learn more in the [Agnes AI documentation](https://agnes-ai.com/en/docs/overview).
 
 ```bash title=".env"
 AGNES_API_KEY=your-api-key
@@ -30,14 +30,14 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
 
 :::note
 
-Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-specific features may not be available. Check the [Agnes AI documentation](https://agnes-ai.com/doc) for details.
+Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-specific features may not be available. Check the [Agnes AI documentation](https://agnes-ai.com/en/docs/overview) for details.
 
 :::
 
@@ -96,6 +96,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://apihub.agnes-ai.com/v1",
     id: "agnes/agnes-2.0-flash",
@@ -115,8 +116,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "agnes/agnes-3.0-flash"
       : "agnes/agnes-2.0-flash";

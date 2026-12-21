@@ -752,6 +752,11 @@ export async function refreshOpenAICodexToken(
   };
 }
 
+function openaiCodexOwner(credentials: OAuthCredentials): string | undefined {
+  const email = credentials.email;
+  return typeof email === 'string' && email.length > 0 ? email : undefined;
+}
+
 export const openaiCodexOAuthProvider: OAuthProviderInterface = {
   id: 'openai-codex',
   name: 'ChatGPT Plus/Pro (Codex Subscription)',
@@ -783,9 +788,10 @@ export const openaiCodexOAuthProvider: OAuthProviderInterface = {
   },
 
   getAccountLabel(credentials: OAuthCredentials): Promise<string | undefined> {
-    const email = credentials.email;
-    return Promise.resolve(typeof email === 'string' && email.length > 0 ? email : undefined);
+    return Promise.resolve(openaiCodexOwner(credentials));
   },
+
+  getAccountOwner: openaiCodexOwner,
 
   /**
    * The ChatGPT account/workspace id from the token, when present — stable

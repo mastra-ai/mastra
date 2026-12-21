@@ -141,7 +141,7 @@ export function AppSidebar() {
       <ImpersonationBanner />
 
       <Sidebar.Nav>
-        <Sidebar.Sections sections={sections} visibilityStorageKey="mastra:studio:sidebar-visibility" />
+        <Sidebar.Sections sections={sections} visibilityStorageKey="mastra:studio:sidebar-visibility" customizable />
       </Sidebar.Nav>
 
       <Sidebar.Footer>

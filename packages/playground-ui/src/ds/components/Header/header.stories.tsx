@@ -9,7 +9,7 @@ import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
 import { MainCard } from '@/ds/new/layout/app-shell/main-card';
 
 const meta: Meta<typeof Header> = {
-  title: 'Layout/Header',
+  title: 'Design System/Layout/Header',
   component: Header,
   parameters: {
     layout: 'fullscreen',
@@ -59,8 +59,7 @@ export const WithActions: Story = {
         <Button variant="ghost" size="icon-md">
           <IconMagnifyingGlass className="size-4" />
         </Button>
-        <Button size="md">
-          <IconPlusMedium className="size-4" />
+        <Button icon={<IconPlusMedium />} size="md">
           New agent
         </Button>
       </HeaderAction>
@@ -92,6 +91,27 @@ export const NoBorder: Story = {
   ),
 };
 
+/** `clip` keeps a long title inside the bar. */
+export const Clipped: Story = {
+  render: () => (
+    <Header clip className="w-80">
+      <HeaderTitle>A workspace name long enough to run past the end of a narrow header bar</HeaderTitle>
+    </Header>
+  ),
+};
+
+/** `layout="subgrid"` puts the header's parts on the columns of the grid around it, unpadded. */
+export const Subgrid: Story = {
+  render: () => (
+    <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 ps-3">
+      <Header border={false} layout="subgrid" className="col-span-full">
+        <HeaderTitle>Session</HeaderTitle>
+        <Button size="sm">Share</Button>
+      </Header>
+    </div>
+  ),
+};
+
 export const ComplexHeader: Story = {
   render: () => (
     <Header>
@@ -105,8 +125,7 @@ export const ComplexHeader: Story = {
         <Button variant="ghost" size="icon-md">
           <IconSettingsGear5 className="size-4" />
         </Button>
-        <Button size="md">
-          <IconPlusMedium className="size-4" />
+        <Button icon={<IconPlusMedium />} size="md">
           Create
         </Button>
       </HeaderAction>

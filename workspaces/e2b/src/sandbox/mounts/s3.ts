@@ -220,6 +220,10 @@ export async function mountS3(mountPath: string, config: E2BS3MountConfig, ctx: 
     : `sudo ${s3fsCmd}`;
   logger.debug(`${LOG_PREFIX} Mounting S3:`, hasCredentials ? mountCmd.replace(credentialsPath, '***') : mountCmd);
 
+  // Last chance to notice that this mount lost the path while it was preparing:
+  // a stale call must not issue its FUSE mount after a newer one succeeded.
+  ctx.assertMountStillOwned?.();
+
   try {
     const result = await sandbox.commands.run(mountCmd, { timeoutMs: 60_000 });
     logger.debug(`${LOG_PREFIX} s3fs result:`, {

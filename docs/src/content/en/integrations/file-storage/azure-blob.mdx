@@ -12,30 +12,55 @@ Stores files in Azure Blob Storage containers. For interface details, see [Works
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/azure
+npm install @mastra/azure@latest
 ```
 
 ## Usage
 
-Add an `AzureBlobFilesystem` to a workspace and assign it to an agent:
+Add the container name and the storage account's connection string to `.env`. For other authentication methods, see the sections below:
 
-```typescript
-import { Agent } from '@mastra/core/agent'
+```bash title=".env"
+AZURE_STORAGE_CONTAINER=my-container
+AZURE_STORAGE_CONNECTION_STRING=DefaultEndpointsProtocol=https;AccountName=myaccount;AccountKey=your-account-key;EndpointSuffix=core.windows.net
+```
+
+Create the workspace in its own file so agents and scripts can share it:
+
+```typescript title="src/mastra/workspace.ts"
 import { Workspace } from '@mastra/core/workspace'
 import { AzureBlobFilesystem } from '@mastra/azure/blob'
 
-const workspace = new Workspace({
+export const workspace = new Workspace({
   filesystem: new AzureBlobFilesystem({
-    container: 'my-container',
+    container: process.env.AZURE_STORAGE_CONTAINER!,
     connectionString: process.env.AZURE_STORAGE_CONNECTION_STRING,
   }),
 })
+```
 
-const agent = new Agent({
+Assign the workspace to an agent:
+
+```typescript title="src/mastra/agents/file-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { workspace } from '../workspace'
+
+export const fileAgent = new Agent({
   id: 'file-agent',
-  name: 'file-agent',
-  model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
+  name: 'File Agent',
+  instructions: 'You manage files in the workspace.',
+  model: '__ROUTER_ANTHROPIC_MODEL_OPUS__',
   workspace,
+})
+```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { fileAgent } from './agents/file-agent'
+
+export const mastra = new Mastra({
+  agents: { fileAgent },
 })
 ```
 
@@ -87,118 +112,141 @@ Install `@azure/identity` when you use `DefaultAzureCredential`:
 npm install @azure/identity
 ```
 
+## Verify the setup
+
+Run a short script that writes a file through the workspace, reads it back, and deletes it:
+
+```typescript title="src/verify-filesystem.ts"
+import { workspace } from './mastra/workspace'
+
+await workspace.init()
+const filesystem = workspace.filesystem
+if (!filesystem) throw new Error('The workspace has no filesystem')
+
+await filesystem.writeFile('/mastra-verify.txt', 'Filesystem works')
+console.log(await filesystem.readFile('/mastra-verify.txt', { encoding: 'utf-8' }))
+await filesystem.deleteFile('/mastra-verify.txt')
+await workspace.destroy()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-filesystem.ts
+```
+
+The script prints `Filesystem works`. If it throws, check the connection string, that the container exists, and that the credentials can read, write, and delete blobs.
+
 ## Constructor parameters
 
 <PropertiesTable
   content={[
-  {
-    name: 'container',
-    type: 'string',
-    description: 'Azure Blob Storage container name',
-  },
-  {
-    name: 'connectionString',
-    type: 'string',
-    description: 'Full Azure Storage connection string. Takes priority over other authentication options.',
-    isOptional: true,
-  },
-  {
-    name: 'accountName',
-    type: 'string',
-    description: 'Azure Storage account name. Required unless you use connectionString or endpoint.',
-    isOptional: true,
-  },
-  {
-    name: 'accountKey',
-    type: 'string',
-    description: 'Azure Storage account key.',
-    isOptional: true,
-  },
-  {
-    name: 'sasToken',
-    type: 'string',
-    description: 'Shared access signature token. Requires accountName or endpoint.',
-    isOptional: true,
-  },
-  {
-    name: 'useDefaultCredential',
-    type: 'boolean',
-    description: 'Use DefaultAzureCredential from @azure/identity.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-  {
-    name: 'endpoint',
-    type: 'string',
-    description: 'Custom Blob service endpoint URL. Used for local development with Azurite.',
-    isOptional: true,
-  },
-  {
-    name: 'prefix',
-    type: 'string',
-    description: 'Optional prefix for all keys (acts like a subdirectory).',
-    isOptional: true,
-  },
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this filesystem instance.',
-    isOptional: true,
-    defaultValue: 'Auto-generated',
-  },
-  {
-    name: 'displayName',
-    type: 'string',
-    description: 'Human-friendly display name for the UI.',
-    isOptional: true,
-  },
-  {
-    name: 'icon',
-    type: 'FilesystemIcon',
-    description: 'Icon identifier for the UI.',
-    isOptional: true,
-  },
-  {
-    name: 'description',
-    type: 'string',
-    description: 'Short description of this filesystem for the UI.',
-    isOptional: true,
-  },
-  {
-    name: 'readOnly',
-    type: 'boolean',
-    description: 'When true, all write operations are blocked.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-]}
+    {
+      name: 'container',
+      type: 'string',
+      description: 'Azure Blob Storage container name',
+    },
+    {
+      name: 'connectionString',
+      type: 'string',
+      description: 'Full Azure Storage connection string. Takes priority over other authentication options.',
+      isOptional: true,
+    },
+    {
+      name: 'accountName',
+      type: 'string',
+      description: 'Azure Storage account name. Required unless you use connectionString or endpoint.',
+      isOptional: true,
+    },
+    {
+      name: 'accountKey',
+      type: 'string',
+      description: 'Azure Storage account key.',
+      isOptional: true,
+    },
+    {
+      name: 'sasToken',
+      type: 'string',
+      description: 'Shared access signature token. Requires accountName or endpoint.',
+      isOptional: true,
+    },
+    {
+      name: 'useDefaultCredential',
+      type: 'boolean',
+      description: 'Use DefaultAzureCredential from @azure/identity.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'endpoint',
+      type: 'string',
+      description: 'Custom Blob service endpoint URL. Used for local development with Azurite.',
+      isOptional: true,
+    },
+    {
+      name: 'prefix',
+      type: 'string',
+      description: 'Optional prefix for all keys (acts like a subdirectory).',
+      isOptional: true,
+    },
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this filesystem instance.',
+      isOptional: true,
+      defaultValue: 'Auto-generated',
+    },
+    {
+      name: 'displayName',
+      type: 'string',
+      description: 'Human-friendly display name for the UI.',
+      isOptional: true,
+    },
+    {
+      name: 'icon',
+      type: 'FilesystemIcon',
+      description: 'Icon identifier for the UI.',
+      isOptional: true,
+    },
+    {
+      name: 'description',
+      type: 'string',
+      description: 'Short description of this filesystem for the UI.',
+      isOptional: true,
+    },
+    {
+      name: 'readOnly',
+      type: 'boolean',
+      description: 'When true, all write operations are blocked.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Filesystem instance identifier.',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: "Provider name ('AzureBlobFilesystem').",
-  },
-  {
-    name: 'provider',
-    type: 'string',
-    description: "Provider identifier ('azure-blob').",
-  },
-  {
-    name: 'readOnly',
-    type: 'boolean | undefined',
-    description: 'Whether the filesystem is in read-only mode.',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Filesystem instance identifier.',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: "Provider name ('AzureBlobFilesystem').",
+    },
+    {
+      name: 'provider',
+      type: 'string',
+      description: "Provider identifier ('azure-blob').",
+    },
+    {
+      name: 'readOnly',
+      type: 'boolean | undefined',
+      description: 'Whether the filesystem is in read-only mode.',
+    },
+  ]}
 />
 
 ## Methods

@@ -52,12 +52,7 @@ const renderWithRouter = (initialPath: string) => {
       {
         path: '/experiments/:experimentId',
         element: (
-          <ExperimentRouteItemPanelProvider
-            experimentId="exp-1"
-            datasetId="ds-1"
-            results={results}
-            isLoadingResults={false}
-          >
+          <ExperimentRouteItemPanelProvider experimentId="exp-1" datasetId="ds-1" results={results}>
             <Probe />
             <Outlet />
           </ExperimentRouteItemPanelProvider>

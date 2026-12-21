@@ -5,10 +5,10 @@
  * resumable streams. If a client disconnects and reconnects, they can
  * receive missed events from the cache.
  *
- * ## Factory Functions
+ * ## Execution engines
  *
- * - `createDurableAgent({ agent })` - Local execution with resumable streams
- * - `createEventedAgent({ agent })` - Built-in evented workflow engine (fire-and-forget)
+ * - `new Agent({ ..., durable: { executionEngine: 'default' } })` - Local execution with resumable streams
+ * - `new Agent({ ..., durable: { executionEngine: 'evented' } })` - Built-in evented workflow engine (fire-and-forget)
  * - `createInngestAgent({ agent, inngest })` - Inngest durable execution (from @mastra/inngest)
  *
  * ## Class Hierarchy
@@ -29,20 +29,19 @@
  * @example Basic usage with resumable streams
  * ```typescript
  * import { Agent } from '@mastra/core/agent';
- * import { createDurableAgent } from '@mastra/core/agent/durable';
  *
  * const agent = new Agent({
  *   id: 'my-agent',
+ *   name: 'My Agent',
  *   instructions: 'You are a helpful assistant',
- *   model: openai('gpt-4'),
+ *   model: 'openai/gpt-6.2-sol',
+ *   durable: { executionEngine: 'default' },
  * });
  *
- * // Wrap with resumable streams
- * const durableAgent = createDurableAgent({ agent });
+ * const mastra = new Mastra({ agents: { myAgent: agent }, storage });
  *
- * const { output, runId, cleanup } = await durableAgent.stream('Hello!');
- * const text = await output.text;
- * cleanup();
+ * const stream = await agent.stream('Hello!');
+ * const text = await stream.text;
  * ```
  *
  * @example Custom cache backend (e.g., Redis)
@@ -50,9 +49,12 @@
  * import { RedisServerCache } from '@mastra/redis';
  * import Redis from 'ioredis';
  *
- * const durableAgent = createDurableAgent({
- *   agent,
- *   cache: new RedisServerCache({ client: new Redis('redis://...') }),
+ * const agent = new Agent({
+ *   ...config,
+ *   durable: {
+ *     executionEngine: 'default',
+ *     cache: new RedisServerCache({ client: new Redis('redis://...') }),
+ *   },
  * });
  * ```
  *
@@ -61,7 +63,8 @@
  * const mastra = new Mastra({
  *   cache: new RedisServerCache({ client: new Redis('redis://...') }),
  *   agents: {
- *     myAgent: createDurableAgent({ agent }), // Inherits Redis cache from Mastra
+ *     // Inherits the Redis cache from Mastra
+ *     myAgent: new Agent({ ...config, durable: { executionEngine: 'default' } }),
  *   },
  * });
  * ```
@@ -77,12 +80,8 @@ export {
 } from './create-durable-agent';
 
 // DurableAgent class (base class for durable agents)
-export {
-  DurableAgent,
-  type DurableAgentConfig,
-  type DurableAgentStreamOptions,
-  type DurableAgentStreamResult,
-} from './durable-agent';
+export { DurableAgent } from './durable-agent';
+export type { DurableAgentConfig, DurableAgentStreamOptions, DurableAgentStreamResult } from './types';
 export { applyReservedMemoryContextKeys } from '../helpers';
 
 // EventedAgent class (extends DurableAgent with fire-and-forget execution)
@@ -124,7 +123,10 @@ export {
 export { normalizeResumeGenerateArgs } from './utils/resume-generate-args';
 
 // Lets shared test suites simulate a process crash
+export { DURABLE_CONTEXT_SEGMENT_KEY } from './run-registry';
 export { __resetExecutionFencesForTests } from './execution-fence';
+// Lets shared test suites hold a cold build until every step meant to share it is waiting for it
+export { __coldBuildWaitersForTests } from './run-registry';
 
 // Shared thread-stream runtime, so durable-agent integrations outside core
 // (e.g. @mastra/inngest) can register their runs the same way DurableAgent does.
@@ -149,8 +151,8 @@ export {
   emitErrorEvent,
   emitAbortEvent,
   emitSuspendedEvent,
-  type DurableAgentStreamOptions as StreamAdapterOptions,
-  type DurableAgentStreamResult as StreamAdapterResult,
+  type DurableStreamAdapterOptions as StreamAdapterOptions,
+  type DurableStreamAdapterResult as StreamAdapterResult,
 } from './stream-adapter';
 
 // Detach an observer's fullStream subscription when its consumer stops reading,
@@ -281,6 +283,13 @@ export { pruneAgentLoopSnapshot } from '../../loop/workflows/prune-snapshot';
 // Shared runtime outcome classification for external durable engines.
 export { endRunSpansWithError } from './run-registry';
 /** @internal The span pair a resumed or recovered execution reports under, shared with external durable engines. */
-export { carrySegmentSpans, liveSegmentSpan, segmentSpanData, type SegmentSpanData } from './segment-spans';
+export {
+  carrySegmentSpans,
+  endFailedSegmentSpans,
+  liveSegmentSpan,
+  segmentEndedBySuspension,
+  segmentSpanData,
+  type SegmentSpanData,
+} from './segment-spans';
 /** @internal Runtime instrumentation helpers. */
 export { agentLoopTermination, executionFailureTermination } from '../../loop/shared/execution-outcome';

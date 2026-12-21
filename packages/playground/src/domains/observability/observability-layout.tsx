@@ -1,6 +1,11 @@
-import { ObservabilityPageLayout, observabilityViewCrumbLabel } from '@mastra/playground-ui/domains/observability';
-import type { ObservabilityView } from '@mastra/playground-ui/domains/observability';
-import { useObservabilityViews } from '@mastra/playground-ui/domains/observability/hooks/use-observability-views';
+import { ObservabilityPageLayout } from '@mastra/playground-ui/domains/observability/components/observability-page-layout';
+import { observabilityViewCrumbLabel } from '@mastra/playground-ui/domains/observability/observability-crumbs';
+import {
+  TracesSpansSwitch,
+  TracesSpansSwitchSkeleton,
+} from '@mastra/playground-ui/domains/traces/components/traces-spans-switch';
+import type { ObservabilityView } from '@mastra/playground-ui/domains/traces/components/traces-spans-switch';
+import { useObservabilityViews } from '@mastra/react/hooks/observability';
 import type { ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
@@ -22,16 +27,20 @@ export function ObservabilityLayout({ children }: { children: ReactNode }) {
   const current = viewFromPathname(pathname);
   // The store's capabilities decide which views Studio offers.
   const views = useObservabilityViews({ current, features: STUDIO_TRACES_FEATURES });
+  const label = observabilityViewCrumbLabel({ current, isLoading: views.isLoading, showSwitch: views.showSwitch });
 
   return (
     <ObservabilityPageLayout
-      current={current}
-      views={views}
-      onViewChange={view => navigate(`/${view}`)}
-      breadcrumbs={state => {
-        const label = observabilityViewCrumbLabel(state);
-        return <PageBreadcrumbs crumbs={label ? [tracesCrumb, { id: state.current, label }] : [tracesCrumb]} />;
-      }}
+      breadcrumbs={<PageBreadcrumbs crumbs={label ? [tracesCrumb, { id: current, label }] : [tracesCrumb]} />}
+      viewSwitch={
+        views.isLoading ? (
+          <TracesSpansSwitchSkeleton />
+        ) : (
+          views.showSwitch && (
+            <TracesSpansSwitch current={current} views={views.views} onViewChange={view => navigate(`/${view}`)} />
+          )
+        )
+      }
     >
       {children}
     </ObservabilityPageLayout>

@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PgDB } from './db';
 import type { ObservabilityPG } from './domains/observability';
 import { TEST_CONFIG, connectionString } from './test-utils';
-import { PostgresStore } from '.';
+import { PostgresStore } from './index';
 
 /**
  * PostgreSQL-specific migration tests that verify the spans table migration

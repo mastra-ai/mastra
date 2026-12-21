@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import '@/test/inert-resize-observer';
 import { fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { FeedbackThread } from '../feedback-thread';
-import { SpanDataPanelView } from '../span-data-panel-view';
+import { SpanDataPanel } from '../span-data-panel';
 import {
   toolCallsGenerationSpan,
   toolCallsTrace,
@@ -18,9 +19,9 @@ import { spanADetail, traceASpans, traceBSpans } from '../thread-trace/__tests__
 import type { TraceNavigation } from '../trace-navigation';
 import { TracePanel } from '../trace-panel';
 import { agentTraceWithSubAgent, agentTraceWithTools, TRACE_THREAD_ITEM_ID } from './fixtures/trace-thread-item';
+import { renderRecordedToolCall } from './recorded-tool-call';
 import { buildScore, listedScorers, scoresResponse } from '@/domains/scores/components/__tests__/fixtures/trace-scores';
 import { TraceScoresListView } from '@/domains/scores/components/trace-scores-list-view';
-import { TraceScoresTabView } from '@/domains/scores/components/trace-scores-tab-view';
 import { feedbackRecord, listFeedbackResponse } from '@/domains/traces/hooks/__tests__/fixtures/trace-feedback';
 import { LinkComponentProvider } from '@/lib/framework';
 import type { LinkComponentProviderProps } from '@/lib/framework';
@@ -82,47 +83,74 @@ function AppTracePanel({ navigation = appNavigation() }: { navigation?: TraceNav
           <TracePanel.Header
             navigation={<TracePanel.Navigation onPrevious={() => {}} onNext={() => {}} />}
             title={<TracePanel.TraceId />}
-            actions={
-              <>
-                <TracePanel.ScoreButton />
-                <TracePanel.DatasetButton onSaveAsDatasetItem={() => {}} />
-                <TracePanel.OpenPageButton />
-                <TracePanel.DownloadButton onDownload={() => {}} />
-              </>
+            meta={
+              <TracePanel.Meta
+                entity={<TracePanel.Entity />}
+                status={<TracePanel.Status />}
+                stats={<TracePanel.Stats />}
+              />
             }
+            actions={<TracePanel.CloseButton />}
           />
         }
-        summary={
-          <TracePanel.Summary
-            entity={<TracePanel.Entity />}
-            status={<TracePanel.Status />}
-            stats={<TracePanel.Stats />}
-          />
+        toolbar={
+          <TracePanel.Toolbar
+            end={
+              <>
+                <TracePanel.DatasetButton onSaveAsDatasetItem={() => {}} />
+                <TracePanel.OpenPageButton />
+                <TracePanel.DownloadButton onDownload={async () => {}} />
+              </>
+            }
+          >
+            <TracePanel.Scores count={traceScores.pagination.total} action={<TracePanel.ScoreButton />}>
+              <TraceScoresListView scores={traceScores} onScoreSelect={() => {}} onPageChange={() => {}} />
+            </TracePanel.Scores>
+            <TracePanel.Feedback count={traceFeedback.pagination.total}>
+              <FeedbackThread>
+                <FeedbackThread.Composer onSubmit={async () => {}} />
+                <FeedbackThread.Items items={traceFeedback.feedback} />
+              </FeedbackThread>
+            </TracePanel.Feedback>
+          </TracePanel.Toolbar>
         }
         body={
           <TracePanel.Body
-            side={
-              <TracePanel.Side
-                messages={<TracePanel.Messages spans={turnSpans} onHighlightSpans={() => {}} />}
-                feedback={<FeedbackThread feedbackData={traceFeedback} onSubmit={() => {}} />}
-                feedbackCount={traceFeedback.pagination.total}
-                scores={<TraceScoresTabView scores={traceScores} onScoreSelect={() => {}} onPageChange={() => {}} />}
-                actions={<TracePanel.OpenFullThreadButton onClick={() => {}} />}
-              />
-            }
             main={
               <TracePanel.Main
-                toolbar={
-                  <TracePanel.SpansToolbar search={<TracePanel.Search />} actions={<TracePanel.SpanViewSwitch />} />
-                }
+                search={<TracePanel.Search />}
                 notices={<TracePanel.RootError />}
                 spans={<TracePanel.Spans traceSpans={turnSpans} />}
+                messages={
+                  <TracePanel.Messages
+                    renderToolCall={renderRecordedToolCall}
+                    spans={turnSpans}
+                    onHighlightSpans={() => {}}
+                    leading={<TracePanel.OpenFullThreadButton onClick={() => {}} />}
+                  />
+                }
               />
             }
-            span={<TracePanel.SpanDetail span={rootRecord} traceSpans={turnSpans} onShowTrace={() => {}} />}
+            span={
+              <TracePanel.SpanDetail span={rootRecord}>
+                <SpanDataPanel.Tab value="details">
+                  <SpanDataPanel.Details />
+                </SpanDataPanel.Tab>
+                <SpanDataPanel.Tab value="input">
+                  <SpanDataPanel.Input />
+                </SpanDataPanel.Tab>
+                <SpanDataPanel.Tab value="output">
+                  <SpanDataPanel.Output renderToolCall={renderRecordedToolCall} traceSpans={turnSpans} />
+                </SpanDataPanel.Tab>
+              </TracePanel.SpanDetail>
+            }
           />
         }
-        dialogs={<TracePanel.ScoreDialog scorers={listedScorers} onTriggerScorer={async () => {}} />}
+        dialogs={
+          <TracePanel.ScoreDialog>
+            <TracePanel.ScorerPicker scorers={listedScorers} onTriggerScorer={async () => {}} />
+          </TracePanel.ScoreDialog>
+        }
       />
     </TracePanel>
   );
@@ -139,7 +167,16 @@ function AppThread({ navigation = appNavigation() }: { navigation?: TraceNavigat
       selectedSpan={selected}
       onSelectedSpanChange={setSelected}
       onLoadOlder={() => {}}
-      spanDetail={<ThreadTrace.SpanDetail span={spanADetail.span} traceSpans={traceASpans.spans} />}
+      spanDetail={
+        <ThreadTrace.SpanDetail span={spanADetail.span}>
+          <SpanDataPanel.Tab value="details">
+            <SpanDataPanel.Details />
+          </SpanDataPanel.Tab>
+          <SpanDataPanel.Tab value="output">
+            <SpanDataPanel.Output renderToolCall={renderRecordedToolCall} traceSpans={traceASpans.spans} />
+          </SpanDataPanel.Tab>
+        </ThreadTrace.SpanDetail>
+      }
     >
       {turns.map((turn, index) => (
         <ThreadTrace.Row
@@ -147,8 +184,13 @@ function AppThread({ navigation = appNavigation() }: { navigation?: TraceNavigat
           traceId={turn.traceId}
           label={`Turn ${index + 1}`}
           link={<ThreadTrace.TraceLink />}
-          messages={<ThreadTrace.TurnMessages spans={turn.spans} />}
-          feedback={<FeedbackThread feedbackData={traceFeedback} onSubmit={() => {}} variant="thread" />}
+          messages={<ThreadTrace.TurnMessages renderToolCall={renderRecordedToolCall} spans={turn.spans} />}
+          feedback={
+            <FeedbackThread variant="thread">
+              <FeedbackThread.Composer onSubmit={async () => {}} />
+              <FeedbackThread.Items items={traceFeedback.feedback} />
+            </FeedbackThread>
+          }
           scores={<TraceScoresListView scores={traceScores} onScoreSelect={() => {}} onPageChange={() => {}} />}
           spans={<ThreadTrace.Spans spans={turn.spans} />}
         />
@@ -157,7 +199,13 @@ function AppThread({ navigation = appNavigation() }: { navigation?: TraceNavigat
   );
 }
 
-const messagesPanel = () => screen.findByTestId('messages-panel');
+/** Picks the main column's Messages tab and waits for the turn. */
+const messagesPanel = async () => {
+  fireEvent.click(await screen.findByRole('tab', { name: 'Messages' }));
+  return screen.findByTestId('messages-panel');
+};
+/** Back to the spans, from the Messages tab. */
+const showSpanTree = () => fireEvent.click(screen.getByRole('tab', { name: 'Span tree' }));
 
 /** Studio's link provider, rigged to throw the moment a part draws a link, builds a route or navigates through it. */
 function StudioLinkTripwire({ children }: { children: ReactNode }) {
@@ -199,6 +247,7 @@ describe('The trace and thread panels in an app other than Studio', () => {
       const messages = await messagesPanel();
       expandCard(within(messages).getByTestId('agent-badge'));
       within(messages).getAllByTestId('tool-badge').forEach(expandCard);
+      showSpanTree();
       fireEvent.click(screen.getByLabelText('View details for span Travel agent run'));
       for (const tab of ['Input', 'Output']) fireEvent.click(screen.getByRole('tab', { name: new RegExp(tab) }));
 
@@ -214,6 +263,7 @@ describe('The trace and thread panels in an app other than Studio', () => {
 
       const messages = await messagesPanel();
       within(messages).getAllByTestId('tool-badge').forEach(expandCard);
+      showSpanTree();
       fireEvent.click(screen.getByLabelText('View details for span Travel agent run'));
 
       expect(await screen.findByRole('region', { name: 'Travel Agent' })).toBeTruthy();
@@ -250,11 +300,11 @@ describe('The trace and thread panels in an app other than Studio', () => {
     it('shows the feedback and the scores the app handed in', async () => {
       render(<AppTracePanel />);
 
-      fireEvent.click(await screen.findByRole('tab', { name: /Feedback/ }));
+      await userEvent.click(await screen.findByRole('button', { name: /^Feedback/ }));
       expect(await screen.findByText('Too verbose')).toBeTruthy();
 
-      fireEvent.click(screen.getByRole('tab', { name: /Scores/ }));
-      expect(await screen.findByText('Answers the question')).toBeTruthy();
+      await userEvent.click(screen.getByRole('button', { name: /^Scores/ }));
+      expect(await screen.findByText('Answer relevancy')).toBeTruthy();
     });
 
     it('opens a span with its Details, Input and Output', async () => {
@@ -276,7 +326,8 @@ describe('The trace and thread panels in an app other than Studio', () => {
     it('offers the app’s scorers', async () => {
       render(<AppTracePanel />);
 
-      fireEvent.click(await screen.findByRole('button', { name: 'Score trace' }));
+      await userEvent.click(await screen.findByRole('button', { name: /^Scores/ }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Score trace' }));
 
       expect(await screen.findByRole('dialog', { name: 'Score trace' })).toBeTruthy();
     });
@@ -288,10 +339,11 @@ describe('The trace and thread panels in an app other than Studio', () => {
       const messages = await messagesPanel();
       expandCard(within(messages).getByTestId('agent-badge'));
       within(messages).getAllByTestId('tool-badge').forEach(expandCard);
+      showSpanTree();
       fireEvent.click(await screen.findByLabelText('View details for span Travel agent run'));
-      fireEvent.click(screen.getByRole('tab', { name: /Feedback/ }));
-      fireEvent.click(screen.getByRole('tab', { name: /Scores/ }));
-      fireEvent.click(screen.getByRole('button', { name: 'Score trace' }));
+      await userEvent.click(screen.getByRole('button', { name: /^Feedback/ }));
+      await userEvent.click(screen.getByRole('button', { name: /^Scores/ }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Score trace' }));
       await screen.findByRole('dialog', { name: 'Score trace' });
 
       expect(requests).toEqual([]);
@@ -301,13 +353,16 @@ describe('The trace and thread panels in an app other than Studio', () => {
   describe('when the app opens a generation that called tools', () => {
     const renderGeneration = () =>
       render(
-        <SpanDataPanelView
+        <SpanDataPanel
           traceId={TOOL_CALLS_TRACE_ID}
           spanId={toolCallsGenerationSpan.spanId}
           span={toolCallsGenerationSpan}
-          traceSpans={toolCallsTrace.spans}
           activeTab="output"
-        />,
+        >
+          <SpanDataPanel.Tab value="output">
+            <SpanDataPanel.Output renderToolCall={renderRecordedToolCall} traceSpans={toolCallsTrace.spans} />
+          </SpanDataPanel.Tab>
+        </SpanDataPanel>,
       );
 
     it('pairs each tool call with the result its tool span recorded', async () => {

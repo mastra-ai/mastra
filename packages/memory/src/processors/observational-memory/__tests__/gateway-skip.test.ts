@@ -238,15 +238,25 @@ describe('ObservationalMemoryProcessor — gateway memory ownership', () => {
     it('surfaces the failed ownership lookup instead of running local memory', async () => {
       const state: Record<string, unknown> = {};
       const messageList = new MessageList({ threadId, resourceId });
+      const lookupError = new Error('gateway auth hook failed');
       const unknownModel = {
         ...createLegacyGatewayModel('mastra'),
-        isGatewayMemoryManaged: vi.fn().mockRejectedValue(new Error('gateway auth hook failed')),
+        isGatewayMemoryManaged: vi.fn().mockRejectedValue(lookupError),
       };
       const persistSpy = vi.spyOn(om, 'persistMessages');
+      // The `memory: recall` span the runner opens around the step.
+      const recallSpan = { update: vi.fn() };
 
-      await expect(processor.processInputStep(buildInputStepArgs(messageList, state, 0, unknownModel))).rejects.toThrow(
-        'gateway auth hook failed',
-      );
+      await expect(
+        processor.processInputStep({
+          ...buildInputStepArgs(messageList, state, 0, unknownModel),
+          tracingContext: { currentSpan: recallSpan },
+        }),
+      ).rejects.toBe(lookupError);
+
+      // The failed recall still shows how long the lookup took.
+      expect(recallSpan.update).toHaveBeenCalledTimes(1);
+      expect(recallSpan.update.mock.calls[0]![0].metadata.phasesMs).toEqual({ gatewayCheck: expect.any(Number) });
 
       // Reporting "local" would run local memory for a step whose model call resolves its own
       // credential and can still reach gateway-served memory — the double write this guards.

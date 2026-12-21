@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
+import { useObservabilityViews } from '@mastra/react/hooks/observability';
 import { fireEvent, screen } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
+import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { useObservabilityViews } from '../../hooks/use-observability-views';
+import { observabilityViewCrumbLabel } from '../../observability-crumbs';
+import type { ObservabilityBreadcrumbsState } from '../../observability-crumbs';
 import { ObservabilityPageLayout } from '../observability-page-layout';
-import type { ObservabilityBreadcrumbsState, ObservabilityPageLayoutProps } from '../observability-page-layout';
 import { noThreadRowsCapabilities, threadQueryCapabilities } from '@/domains/threads/__tests__/fixtures/threads';
+import { TracesSpansSwitch, TracesSpansSwitchSkeleton } from '@/domains/traces/components/traces-spans-switch';
 import type { ObservabilityView } from '@/domains/traces/components/traces-spans-switch';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
@@ -16,10 +19,38 @@ const CAPABILITIES_URL = `${TEST_BASE_URL}/api/observability/capabilities`;
 const setCapabilities = (capabilities: GetObservabilityCapabilitiesResponse) =>
   server.use(http.get(CAPABILITIES_URL, () => HttpResponse.json(capabilities)));
 
+type StudioObservabilityLayoutProps = {
+  current: ObservabilityView;
+  onViewChange: (view: ObservabilityView) => void;
+  breadcrumbs: (state: ObservabilityBreadcrumbsState) => ReactNode;
+  children: ReactNode;
+};
+
 /** Studio's composition: the views come from the store's capabilities, through the Mastra client. */
-function StudioObservabilityLayout(props: Omit<ObservabilityPageLayoutProps, 'views'>) {
-  const views = useObservabilityViews({ current: props.current, features: { spanQuery: true, threadQuery: true } });
-  return <ObservabilityPageLayout {...props} views={views} />;
+function StudioObservabilityLayout({ current, onViewChange, breadcrumbs, children }: StudioObservabilityLayoutProps) {
+  const views = useObservabilityViews({ current, features: { spanQuery: true, threadQuery: true } });
+  return (
+    <ObservabilityPageLayout
+      breadcrumbs={breadcrumbs({ current, isLoading: views.isLoading, showSwitch: views.showSwitch })}
+      viewSwitch={<ViewSwitch current={current} views={views} onViewChange={onViewChange} />}
+    >
+      {children}
+    </ObservabilityPageLayout>
+  );
+}
+
+function ViewSwitch({
+  current,
+  views,
+  onViewChange,
+}: {
+  current: ObservabilityView;
+  views: ReturnType<typeof useObservabilityViews>;
+  onViewChange: (view: ObservabilityView) => void;
+}) {
+  if (views.isLoading) return <TracesSpansSwitchSkeleton />;
+  if (!views.showSwitch) return null;
+  return <TracesSpansSwitch current={current} views={views.views} onViewChange={onViewChange} />;
 }
 
 const renderLayout = (current: ObservabilityView) => {

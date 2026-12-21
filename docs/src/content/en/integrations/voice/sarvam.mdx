@@ -9,207 +9,277 @@ packages:
 
 The SarvamVoice class in Mastra provides text-to-speech and speech-to-text capabilities using Sarvam AI models.
 
-## Usage example
+## Installation
 
-```typescript
+```bash npm2yarn
+npm install @mastra/voice-sarvam@latest
+```
+
+## Usage
+
+### Configure the API key
+
+`SarvamVoice` reads `SARVAM_API_KEY` when `speechModel.apiKey` or `listeningModel.apiKey` isn't set. The constructor throws `SARVAM_API_KEY must be set` when no key is available.
+
+```bash title=".env"
+SARVAM_API_KEY=your-sarvam-api-key
+```
+
+### Add the voice to an agent
+
+Pass the provider as `voice` when you create the agent:
+
+```typescript title="src/mastra/agents/voice-agent.ts"
+import { Agent } from '@mastra/core/agent'
 import { SarvamVoice } from '@mastra/voice-sarvam'
 
-// Initialize with default configuration using environment variables
-const voice = new SarvamVoice()
-
-// Or initialize with specific configuration
-const voiceWithConfig = new SarvamVoice({
-  speechModel: {
-    model: 'bulbul:v3',
-    apiKey: process.env.SARVAM_API_KEY!,
-    language: 'en-IN',
-    properties: {
-      pace: 1.0,
-      temperature: 0.6,
-      speech_sample_rate: 24000,
-      output_audio_codec: 'wav',
+export const voiceAgent = new Agent({
+  id: 'voice-agent',
+  name: 'Voice Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  voice: new SarvamVoice({
+    speechModel: {
+      language: 'en-IN',
+      properties: { output_audio_codec: 'wav' },
     },
-  },
-  listeningModel: {
-    model: 'saarika:v2.5',
-    apiKey: process.env.SARVAM_API_KEY!,
-    languageCode: 'en-IN',
-    filetype: 'wav',
-  },
-  speaker: 'shubh', // Default voice for bulbul:v3
-})
-
-// Convert text to speech
-const audioStream = await voice.speak('Hello, how can I help you?')
-
-// Convert speech to text
-const text = await voice.listen(audioStream, {
-  filetype: 'wav',
+  }),
 })
 ```
 
-### Sarvam API docs -
+`bulbul:v3` is the default text-to-speech model and `saarika:v2.5` the default speech-to-text model. See the [Sarvam text-to-speech API](https://docs.sarvam.ai/api-reference-docs/text-to-speech/convert) for the request properties.
 
-[https://docs.sarvam.ai/api-reference-docs/text-to-speech/convert](https://docs.sarvam.ai/api-reference-docs/text-to-speech/convert)
+Register the agent on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { voiceAgent } from './agents/voice-agent'
+
+export const mastra = new Mastra({
+  agents: { voiceAgent },
+})
+```
+
+### Speak agent replies
+
+Get the agent's voice with `getVoice()`, generate a reply, and convert it to audio with `speak()`, which returns a readable audio stream. This example saves the audio to a file:
+
+```typescript
+import { createWriteStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const { text } = await agent.generate('Introduce yourself in one sentence.')
+const audio = await voice.speak(text)
+
+if (audio) await pipeline(audio, createWriteStream('reply.wav'))
+```
+
+### Transcribe audio
+
+Call `listen()` with an audio stream to get the transcript. `getVoice()` returns the general voice type, so check that the result is a string before you pass it to the agent: Pass `filetype: 'mp3'` for MP3 recordings. The default is WAV.
+
+```typescript
+import { createReadStream } from 'node:fs'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const transcript = await voice.listen(createReadStream('./recording.wav'), { filetype: 'wav' })
+
+if (typeof transcript === 'string') {
+  const response = await agent.generate(transcript)
+  console.log(response.text)
+}
+```
+
+## Verify the setup
+
+Run a short script that converts a sentence to speech through the agent's voice and counts the audio bytes that come back:
+
+```typescript title="src/verify-voice.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('voiceAgent').getVoice()
+  const audio = await voice.speak('Hello from Mastra')
+
+  let bytes = 0
+  if (audio) for await (const chunk of audio) bytes += chunk.length
+  console.log(bytes > 0 ? `Voice works: received ${bytes} bytes of audio` : 'No audio received')
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-voice.ts
+```
+
+The script prints `Voice works: received <n> bytes of audio`. If it throws, check `SARVAM_API_KEY`.
 
 ## Configuration
 
-### Constructor options
+### Constructor parameters
 
 <PropertiesTable
   content={[
-  {
-    name: 'speechModel',
-    type: 'SarvamVoiceConfig',
-    description: 'Configuration for text-to-speech synthesis.',
-    isOptional: true,
-    defaultValue: "{ model: 'bulbul:v3', language: 'en-IN' }",
-    properties: [
-      {
-        type: 'SarvamVoiceConfig',
-        parameters: [
-          {
-            name: 'apiKey',
-            type: 'string',
-            description: 'Sarvam API key. Falls back to SARVAM_API_KEY environment variable.',
-            isOptional: true,
-          },
-          {
-            name: 'model',
-            type: 'SarvamTTSModel',
-            description:
-              'Specifies the model to use for text-to-speech conversion. Available options: bulbul:v2, bulbul:v3, bulbul:v3-beta. bulbul:v3-beta is a beta variant of bulbul:v3 that shares the same speaker catalog. Note: bulbul:v1 has been deprecated by Sarvam and is no longer supported.',
-            isOptional: true,
-            defaultValue: "'bulbul:v3'",
-          },
-          {
-            name: 'language',
-            type: 'SarvamTTSLanguage',
-            description:
-              'Target language for speech synthesis. Available options: hi-IN, bn-IN, kn-IN, ml-IN, mr-IN, od-IN, pa-IN, ta-IN, te-IN, en-IN, gu-IN',
-            isOptional: false,
-            defaultValue: "'en-IN'",
-          },
-          {
-            name: 'properties',
-            type: 'object',
-            description: 'Additional voice properties for customization.',
-            isOptional: true,
-          },
-          {
-            name: 'properties.pace',
-            type: 'number',
-            description:
-              'Controls the speed of the audio. Supported by both bulbul:v2 (range 0.3–3.0) and bulbul:v3 (range 0.5–2.0).',
-            isOptional: true,
-          },
-          {
-            name: 'properties.temperature',
-            type: 'number',
-            description:
-              'Sampling temperature that controls the randomness of the generated voice. bulbul:v3 only. Range: 0.01–2.0. Default: 0.6.',
-            isOptional: true,
-          },
-          {
-            name: 'properties.dict_id',
-            type: 'string',
-            description: 'Pronunciation dictionary ID. bulbul:v3 only.',
-            isOptional: true,
-          },
-          {
-            name: 'properties.pitch',
-            type: 'number',
-            description:
-              'Controls the pitch of the audio. Lower values result in a deeper voice, while higher values make it sharper. bulbul:v2 only. Range: -0.75 to 0.75.',
-            isOptional: true,
-          },
-          {
-            name: 'properties.loudness',
-            type: 'number',
-            description: 'Controls the loudness of the audio. bulbul:v2 only. Range: 0.3 to 3.0.',
-            isOptional: true,
-          },
-          {
-            name: 'properties.enable_preprocessing',
-            type: 'boolean',
-            description:
-              'Enables normalization of English words and numeric entities (numbers, dates, etc.). bulbul:v2 only. Default is false.',
-            isOptional: true,
-          },
-          {
-            name: 'properties.speech_sample_rate',
-            type: '8000 | 16000 | 22050 | 24000 | 32000 | 44100 | 48000',
-            description: 'Audio sample rate in Hz.',
-            isOptional: true,
-          },
-          {
-            name: 'properties.output_audio_codec',
-            type: "'mp3' | 'wav' | 'linear16' | 'mulaw' | 'alaw' | 'opus' | 'flac' | 'aac'",
-            description: 'Output audio codec.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'speaker',
-    type: 'SarvamVoiceId',
-    description:
-      "The speaker to be used for the output audio. Defaults to 'shubh'. bulbul:v3 supports 39 voices (shubh, aditya, ritu, priya, neha, rahul, pooja, rohan, simran, kavya, amit, dev, ishita, shreya, ratan, varun, manan, sumit, roopa, kabir, aayan, ashutosh, advait, amelia, sophia, anand, tanya, tarun, sunny, mani, gokul, vijay, shruti, suhani, mohit, kavitha, rehan, soham, rupali). bulbul:v2 supports 7 voices (anushka, manisha, vidya, arya, abhilash, karun, hitesh). Speakers are not interchangeable between model versions.",
-    isOptional: true,
-    defaultValue: "'shubh'",
-  },
-  {
-    name: 'listeningModel',
-    type: 'SarvamListenOptions',
-    description: 'Configuration for speech-to-text recognition.',
-    isOptional: true,
-    defaultValue: "{ model: 'saarika:v2.5', languageCode: 'unknown' }",
-    properties: [
-      {
-        type: 'SarvamListenOptions',
-        parameters: [
-          {
-            name: 'apiKey',
-            type: 'string',
-            description: 'Sarvam API key. Falls back to SARVAM_API_KEY environment variable.',
-            isOptional: true,
-          },
-          {
-            name: 'model',
-            type: 'SarvamSTTModel',
-            description:
-              'Specifies the model to use for speech-to-text conversion. Available options: saarika:v2.5 (transcription), saaras:v3 (multi-mode: transcribe/translate/verbatim/translit/codemix). Note: saarika:v1, saarika:v2, and saarika:flash have been deprecated by Sarvam.',
-            isOptional: true,
-            defaultValue: "'saarika:v2.5'",
-          },
-          {
-            name: 'languageCode',
-            type: 'SarvamSTTLanguage',
-            description:
-              "BCP-47 language code of the input audio. Optional for saarika:v2.5 and saaras:v3 (the API will detect the language automatically when 'unknown' is passed). Available options: unknown, hi-IN, bn-IN, kn-IN, ml-IN, mr-IN, od-IN, pa-IN, ta-IN, te-IN, en-IN, gu-IN.",
-            isOptional: true,
-            defaultValue: "'unknown'",
-          },
-          {
-            name: 'filetype',
-            type: "'mp3' | 'wav'",
-            description: 'Audio format of the input stream.',
-            isOptional: true,
-          },
-          {
-            name: 'mode',
-            type: 'SarvamSTTMode',
-            description:
-              "Operation mode. Only valid when using the saaras:v3 model; ignored by saarika:v2.5. Available options: 'transcribe', 'translate', 'verbatim', 'translit', 'codemix'.",
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'speechModel',
+      type: 'SarvamVoiceConfig',
+      description: 'Configuration for text-to-speech synthesis.',
+      isOptional: true,
+      defaultValue: "{ model: 'bulbul:v3', language: 'en-IN' }",
+      properties: [
+        {
+          type: 'SarvamVoiceConfig',
+          parameters: [
+            {
+              name: 'apiKey',
+              type: 'string',
+              description: 'Sarvam API key. Falls back to SARVAM_API_KEY environment variable.',
+              isOptional: true,
+            },
+            {
+              name: 'model',
+              type: 'SarvamTTSModel',
+              description:
+                'Specifies the model to use for text-to-speech conversion. Available options: bulbul:v2, bulbul:v3, bulbul:v3-beta. bulbul:v3-beta is a beta variant of bulbul:v3 that shares the same speaker catalog. Note: bulbul:v1 has been deprecated by Sarvam and is no longer supported.',
+              isOptional: true,
+              defaultValue: "'bulbul:v3'",
+            },
+            {
+              name: 'language',
+              type: 'SarvamTTSLanguage',
+              description:
+                'Target language for speech synthesis. Available options: hi-IN, bn-IN, kn-IN, ml-IN, mr-IN, od-IN, pa-IN, ta-IN, te-IN, en-IN, gu-IN',
+              isOptional: true,
+              defaultValue: "'en-IN'",
+            },
+            {
+              name: 'properties',
+              type: 'object',
+              description: 'Additional voice properties for customization.',
+              isOptional: true,
+            },
+            {
+              name: 'properties.pace',
+              type: 'number',
+              description:
+                'Controls the speed of the audio. Supported by both bulbul:v2 (range 0.3–3.0) and bulbul:v3 (range 0.5–2.0).',
+              isOptional: true,
+            },
+            {
+              name: 'properties.temperature',
+              type: 'number',
+              description:
+                'Sampling temperature that controls the randomness of the generated voice. bulbul:v3 only. Range: 0.01–2.0. Default: 0.6.',
+              isOptional: true,
+            },
+            {
+              name: 'properties.dict_id',
+              type: 'string',
+              description: 'Pronunciation dictionary ID. bulbul:v3 only.',
+              isOptional: true,
+            },
+            {
+              name: 'properties.pitch',
+              type: 'number',
+              description:
+                'Controls the pitch of the audio. Lower values result in a deeper voice, while higher values make it sharper. bulbul:v2 only. Range: -0.75 to 0.75.',
+              isOptional: true,
+            },
+            {
+              name: 'properties.loudness',
+              type: 'number',
+              description: 'Controls the loudness of the audio. bulbul:v2 only. Range: 0.3 to 3.0.',
+              isOptional: true,
+            },
+            {
+              name: 'properties.enable_preprocessing',
+              type: 'boolean',
+              description:
+                'Enables normalization of English words and numeric entities (numbers, dates, etc.). bulbul:v2 only. Default is false.',
+              isOptional: true,
+            },
+            {
+              name: 'properties.speech_sample_rate',
+              type: '8000 | 16000 | 22050 | 24000 | 32000 | 44100 | 48000',
+              description: 'Audio sample rate in Hz.',
+              isOptional: true,
+            },
+            {
+              name: 'properties.output_audio_codec',
+              type: "'mp3' | 'wav' | 'linear16' | 'mulaw' | 'alaw' | 'opus' | 'flac' | 'aac'",
+              description: 'Output audio codec.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'speaker',
+      type: 'SarvamVoiceId',
+      description:
+        "The speaker to be used for the output audio. Defaults to 'shubh' for bulbul:v3 and 'anushka' for bulbul:v2. bulbul:v3 supports 39 voices (shubh, aditya, ritu, priya, neha, rahul, pooja, rohan, simran, kavya, amit, dev, ishita, shreya, ratan, varun, manan, sumit, roopa, kabir, aayan, ashutosh, advait, amelia, sophia, anand, tanya, tarun, sunny, mani, gokul, vijay, shruti, suhani, mohit, kavitha, rehan, soham, rupali). bulbul:v2 supports 7 voices (anushka, manisha, vidya, arya, abhilash, karun, hitesh). Speakers are not interchangeable between model versions.",
+      isOptional: true,
+      defaultValue: "'shubh' (bulbul:v3) or 'anushka' (bulbul:v2)",
+    },
+    {
+      name: 'listeningModel',
+      type: 'SarvamListenOptions',
+      description: 'Configuration for speech-to-text recognition.',
+      isOptional: true,
+      defaultValue: "{ model: 'saarika:v2.5', languageCode: 'unknown' }",
+      properties: [
+        {
+          type: 'SarvamListenOptions',
+          parameters: [
+            {
+              name: 'apiKey',
+              type: 'string',
+              description: 'Sarvam API key. Falls back to SARVAM_API_KEY environment variable.',
+              isOptional: true,
+            },
+            {
+              name: 'model',
+              type: 'SarvamSTTModel',
+              description:
+                'Specifies the model to use for speech-to-text conversion. Available options: saarika:v2.5 (transcription), saaras:v3 (multi-mode: transcribe/translate/verbatim/translit/codemix). Note: saarika:v1, saarika:v2, and saarika:flash have been deprecated by Sarvam.',
+              isOptional: true,
+              defaultValue: "'saarika:v2.5'",
+            },
+            {
+              name: 'languageCode',
+              type: 'SarvamSTTLanguage',
+              description:
+                "BCP-47 language code of the input audio. Optional for saarika:v2.5 and saaras:v3 (the API will detect the language automatically when 'unknown' is passed). Available options: unknown, hi-IN, bn-IN, kn-IN, ml-IN, mr-IN, od-IN, pa-IN, ta-IN, te-IN, en-IN, gu-IN.",
+              isOptional: true,
+              defaultValue: "'unknown'",
+            },
+            {
+              name: 'filetype',
+              type: "'mp3' | 'wav'",
+              description: 'Audio format of the input stream.',
+              isOptional: true,
+            },
+            {
+              name: 'mode',
+              type: 'SarvamSTTMode',
+              description:
+                "Operation mode. Only valid when using the saaras:v3 model; ignored by saarika:v2.5. Available options: 'transcribe', 'translate', 'verbatim', 'translit', 'codemix'.",
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Methods
@@ -220,33 +290,33 @@ Converts text to speech using Sarvam's text-to-speech models.
 
 <PropertiesTable
   content={[
-  {
-    name: 'input',
-    type: 'string | NodeJS.ReadableStream',
-    description: 'Text or text stream to convert to speech.',
-    isOptional: false,
-  },
-  {
-    name: 'options',
-    type: 'Options',
-    description: 'Configuration options.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'Options',
-        parameters: [
-          {
-            name: 'speaker',
-            type: 'SarvamVoiceId',
-            description: 'Voice ID to use for speech synthesis.',
-            isOptional: true,
-            defaultValue: "Constructor's speaker value",
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'input',
+      type: 'string | NodeJS.ReadableStream',
+      description: 'Text or text stream to convert to speech.',
+      isOptional: false,
+    },
+    {
+      name: 'options',
+      type: 'Options',
+      description: 'Configuration options.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'Options',
+          parameters: [
+            {
+              name: 'speaker',
+              type: 'SarvamVoiceId',
+              description: 'Voice ID to use for speech synthesis.',
+              isOptional: true,
+              defaultValue: "Constructor's speaker value",
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 Returns: `Promise<NodeJS.ReadableStream>`
@@ -257,19 +327,19 @@ Transcribes audio using Sarvam's speech recognition models.
 
 <PropertiesTable
   content={[
-  {
-    name: 'input',
-    type: 'NodeJS.ReadableStream',
-    description: 'Audio stream to transcribe.',
-    isOptional: false,
-  },
-  {
-    name: 'options',
-    type: 'SarvamListenOptions',
-    description: 'Configuration options for speech recognition.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'input',
+      type: 'NodeJS.ReadableStream',
+      description: 'Audio stream to transcribe.',
+      isOptional: false,
+    },
+    {
+      name: 'options',
+      type: 'SarvamListenOptions',
+      description: 'Configuration options for speech recognition.',
+      isOptional: true,
+    },
+  ]}
 />
 
 Returns: `Promise<string>`

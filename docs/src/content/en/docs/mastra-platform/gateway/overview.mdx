@@ -33,7 +33,7 @@ Gateway uses the OpenAI and Anthropic wire formats. To use it with an existing S
       id: 'assistant',
       name: 'Assistant',
       instructions: 'You are a helpful assistant.',
-      model: 'mastra/__GATEWAY_OPENAI_MODEL__',
+      model: '__MASTRA_GATEWAY_OPENAI_MODEL__',
     })
     ```
   </TabItem>
@@ -48,7 +48,7 @@ Gateway uses the OpenAI and Anthropic wire formats. To use it with an existing S
     })
 
     const completion = await client.chat.completions.create({
-      model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+      model: '__GATEWAY_API_ANTHROPIC_MODEL_SONNET__',
       messages: [{ role: 'user', content: 'Explain Mastra Gateway in one sentence.' }],
     })
 
@@ -67,7 +67,7 @@ Gateway uses the OpenAI and Anthropic wire formats. To use it with an existing S
     )
 
     completion = client.chat.completions.create(
-        model="__GATEWAY_GOOGLE_MODEL_FLASH__",
+        model="__GATEWAY_API_GOOGLE_MODEL_FLASH__",
         messages=[{"role": "user", "content": "Explain Mastra Gateway in one sentence."}],
     )
 
@@ -81,7 +81,7 @@ Gateway uses the OpenAI and Anthropic wire formats. To use it with an existing S
       -H "Authorization: Bearer $MASTRA_GATEWAY_API_KEY" \
       -H "Content-Type: application/json" \
       -d '{
-        "model": "__GATEWAY_OPENAI_MODEL__",
+        "model": "__GATEWAY_API_OPENAI_MODEL__",
         "messages": [{ "role": "user", "content": "Explain Mastra Gateway in one sentence." }]
       }'
     ```
@@ -134,7 +134,7 @@ Gateway uses the OpenAI and Anthropic wire formats. To use it with an existing S
     title="Spending controls"
     logo={<Wallet size={28} strokeWidth={1.5} />}
     href="/docs/mastra-platform/gateway/usage-and-limits#spend-caps"
-    description="An organization spend cap rejects new requests with 402 when it's reached. Per-key limits are rolling out."
+    description="An organization spend cap rejects new requests with 402 when it's reached. Per-key spend limits cap individual keys."
   />
 
   <CardGridItem
@@ -249,7 +249,7 @@ Browse every model, its ID, and its price in the [model catalog](https://mastra.
   <details>
     <summary>Does Gateway store my prompts or conversations?</summary>
 
-    No. Usage logs record model, provider, tokens, and cost, not content. For agent memory, see <a href="/docs/memory/overview">Memory</a>.
+    No. Usage logs record model, provider, tokens, and cost, not content. To also keep providers from retaining prompts and responses, turn on <a href="/docs/mastra-platform/gateway/keys-and-byok#zero-data-retention">zero data retention</a>. For agent memory, see <a href="/docs/memory/overview">Memory</a>.
   </details>
 
   <details>

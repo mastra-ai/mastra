@@ -82,3 +82,4 @@ For the narrower case where local state must reset when an upstream identity cha
 - State whose only purpose is to mirror props.
 - A child receiving stale props for one render and being corrected by an effect.
 - Effects used to coordinate ownership between parent and child components.
+- A mutation, POST, or other write fired from an effect, often behind a `useRef` "already ran" guard; see `rerender-no-actions-in-effects`.

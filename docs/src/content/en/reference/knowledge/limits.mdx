@@ -18,9 +18,10 @@ Knowledge is in alpha. Its API may change between releases.
 | Item | Limit |
 | - | - |
 | Note text | 250 tokens |
-| Page description | 100 tokens |
-| Page nesting | 10 levels |
-| Pages in one move, counting everything under the moved page | 500 |
+| Page description | 100 tokens. An importer cuts a longer one to fit and ends it with `…` |
+| Page nesting | 100 levels on extended stores, otherwise 10 |
+| Page link reference, including scope and separators | 8,192 UTF-16 units on extended stores, otherwise 512 |
+| Pages in one move | 10,000, counting the moved page and its live descendants. Deleted pages don't count. |
 | `knowledge_search` results, and notes and child pages per `knowledge_read` | 10 by default, up to 50 |
 | Page body or `match` results per `knowledge_read` | 1,000 tokens by default, at least 100 |
 | Notes, and notes mentioning the page, kept in a whole `knowledge_read` | 1,000 tokens per list |
@@ -49,3 +50,37 @@ A pinned listing counts as one pin and shares the token budget. One that doesn't
 Knowledge logs a warning at startup when a scope declares more `pinnedContext` pages than `maxPins`, or so many that each would get under 50 tokens.
 
 Change the read cap with `tools: { read: { maxTokens } }`. See [`tools`](/reference/knowledge/knowledge-class#constructor-options). Change the pin limits with `pinnedContext: { maxPins, maxTokens }` on `Knowledge`.
+
+## Extended page limits
+
+In-memory storage, LibSQL and new PostgreSQL schemas support the extended limits with matching Core and adapter versions. MySQL, MongoDB and stores that don't report limits keep the previous limits. The size limit applies to the full reference, not each key. For example, `org:acme#` and 100 UUID keys separated by slashes take 3,708 units.
+
+### Upgrade an existing PostgreSQL schema
+
+With matching Core and adapter versions, Knowledge starts a background upgrade when it initializes an existing PostgreSQL schema. The store that starts the upgrade returns from `init()` without waiting for it. One session per schema builds and verifies the indexes before activating the extended limits. Handles that opened at depth 10 keep that limit until you reopen them.
+
+By default, `knowledgeLinkIndexBuild: 'transaction'` builds and verifies the indexes in one transaction. This works with PgBouncer in transaction mode and pooled Neon connections. Writes to the link tables pause while PostgreSQL builds the indexes. If the transaction fails, PostgreSQL rolls back the build and activation together.
+
+A second store that opens the same schema during the build can wait in `init()` for the schema lock. By default, setup waits up to 2 seconds per lock. After a lock timeout or deadlock, setup retries the whole transaction, up to 3 attempts in total. If the same lock blocks all 3 attempts, setup throws `PgKnowledgeSetupLockTimeoutError` after about 6 seconds. Set `knowledgeSetupLockTimeoutMs` on `PostgresStore` or `KnowledgePG` to change the wait per lock, not the total setup time.
+
+For a direct connection or a pool that keeps the same PostgreSQL session, set `knowledgeLinkIndexBuild: 'concurrent'` to avoid holding the schema lock throughout the background build and allow writes during it. This mode uses session locks and `CREATE INDEX CONCURRENTLY`. Never select it for transaction pooling. The setting applies to `PostgresStore`, `KnowledgePG` and the first argument of `KnowledgePG.migrateKnowledgeLinkIndexes()`.
+
+The background upgrade waits up to 250 milliseconds per lock. After a lock timeout, it releases the session and retries up to five times with increasing delays. If the process stops, the next initialization checks the existing indexes and resumes the upgrade.
+
+Set `autoMigrateKnowledgeLinkIndexes: false` on `PostgresStore` or `KnowledgePG` to manage upgrades yourself. With `disableInit: true`, opening a store skips automatic migration unless you set `autoMigrateKnowledgeLinkIndexes: true`. Calling `initKnowledge()` explicitly still starts the upgrade unless you opt out.
+
+For a rolling upgrade, opt out until all clients support the extended limits. Back up the schema and drain older clients before activation. For manual migration, call the migration outside a transaction:
+
+```ts
+import { KnowledgePG } from '@mastra/pg'
+
+await KnowledgePG.migrateKnowledgeLinkIndexes({ pool, schemaName }, { activate: false })
+// Activate after all readers and writers support extended limits.
+await KnowledgePG.migrateKnowledgeLinkIndexes({ pool, schemaName }, { activate: true })
+```
+
+For manual migration, PostgreSQL waits up to 5 seconds by default for each lock, not for the entire migration. To shorten each wait to 1 second, pass `lockTimeoutMs: 1000` alongside `activate`. The value must be a whole number from 1 to 2,147,483,647 milliseconds.
+
+The job scans both link tables for duplicate digests and builds replacement indexes. Allow space for both sets of indexes. Dropping the old primary keys locks the tables. Check foreign keys and replication settings first. Resolve any reported dependency or index conflict before you retry.
+
+Reopen clients after activation. Don't run older clients against an upgraded schema. To roll back, restore the backup. Older clients can't read deep trees reliably or index long references.
