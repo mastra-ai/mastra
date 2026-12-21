@@ -146,6 +146,25 @@ describe('createRunCommandTool', () => {
     expect(res.message).toContain("'rm' is not permitted");
   });
 
+  describe.runIf(process.platform === 'win32')('native cmd.exe execution', () => {
+    it.each(['%COMSPEC% /c echo launcher-ran', 'e^cho hello', '!COMSPEC! /c echo x', '"e"cho hello', "'echo' hello"])(
+      'rejects disallowed shell rewrite %s before execution',
+      async command => {
+        const tool = createRunCommandTool({ allowedCommands: ['echo'], allowedBasePaths: [process.cwd()] });
+        const res = await run(tool, { command, cwd: process.cwd() });
+        expect(res.success).toBe(false);
+        expect(res.message).toMatch(/cmd\.exe expansion|quotes in the command name/);
+      },
+    );
+
+    it('executes an allowed command with a quoted argument under native cmd.exe', async () => {
+      const tool = createRunCommandTool({ allowedCommands: ['echo'], allowedBasePaths: [process.cwd()] });
+      const res = await run(tool, { command: 'echo "hello world"', cwd: process.cwd() });
+      expect(res.success).toBe(true);
+      expect(res.stdout).toContain('hello world');
+    });
+  });
+
   it.skipIf(process.platform === 'win32')(
     'does not strip trailing dots on POSIX when matching the allowlist',
     async () => {
