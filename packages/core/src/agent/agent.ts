@@ -9104,18 +9104,27 @@ export class Agent<
       };
       tool = tools[target.toolName] ?? Object.values(tools).find(t => t?.id === target.toolName);
     }
-    // A suspension that advertised its own schema (e.g. from a tool hook) is answered against it. (#33166)
-    const resumeSchema = target.resumeSchema ? toStandardSchema(target.resumeSchema as any) : tool?.resumeSchema;
-    // Tools resolved elsewhere (workspace, processors) keep the tool-call step's validation.
-    if (!resumeSchema) return;
-    const validation = validateToolInput(resumeSchema, resumeData, target.toolName);
-    if (!validation.error) return;
+    // A suspension that advertised its own schema (e.g. from a tool hook) is answered against it,
+    // exactly as sent: the LLM-input repairs in validateToolInput (key aliasing, coercion) don't apply
+    // to a reply to that schema. (#33166)
+    let errorMessage: string;
+    if (target.resumeSchema) {
+      const result = await toStandardSchema(target.resumeSchema as any)['~standard'].validate(resumeData);
+      if (!result.issues) return;
+      errorMessage = result.issues.map(issue => issue.message).join('; ');
+    } else {
+      // Tools resolved elsewhere (workspace, processors) keep the tool-call step's validation.
+      if (!tool?.resumeSchema) return;
+      const validation = validateToolInput(tool.resumeSchema, resumeData, target.toolName);
+      if (!validation.error) return;
+      errorMessage = validation.error.message;
+    }
 
     throw new MastraError({
       id: 'AGENT_RESUME_INVALID_DATA',
       domain: ErrorDomain.AGENT,
       category: ErrorCategory.USER,
-      text: `Agent "${this.name}" ${method}() received resume data that does not match the resumeSchema of tool "${target.toolName}". The run is still suspended. ${validation.error.message}`,
+      text: `Agent "${this.name}" ${method}() received resume data that does not match the resumeSchema of tool "${target.toolName}". The run is still suspended. ${errorMessage}`,
       details: { agentName: this.name, method, runId, toolName: target.toolName, toolCallId: target.toolCallId ?? '' },
     });
   }

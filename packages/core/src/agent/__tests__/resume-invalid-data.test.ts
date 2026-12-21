@@ -133,7 +133,12 @@ describe('resume with data that fails the tool resumeSchema', () => {
 
   describe('a hook that suspends with its own resumeSchema (#33166)', () => {
     const resumeDataOf = (context: any) => context?.resumeData ?? context?.agent?.resumeData;
-    function setupHooked() {
+    const decisionSchema = {
+      type: 'object',
+      properties: { decision: { type: 'string', enum: ['show', 'hide'] } },
+      required: ['decision'],
+    };
+    function setupHooked(hookResumeSchema: Record<string, unknown> = decisionSchema) {
       const agent = new Agent({
         id: 'asker',
         name: 'asker',
@@ -157,13 +162,7 @@ describe('resume with data that fails the tool resumeSchema', () => {
             if (resumeDataOf(context)) return;
             await (context.suspend ?? context.agent.suspend)(
               { question: 'Show the answer?' },
-              {
-                resumeSchema: {
-                  type: 'object',
-                  properties: { decision: { type: 'string', enum: ['show', 'hide'] } },
-                  required: ['decision'],
-                },
-              },
+              { resumeSchema: hookResumeSchema },
             );
           },
         },
@@ -186,10 +185,29 @@ describe('resume with data that fails the tool resumeSchema', () => {
         ).rejects.toMatchObject({ id: 'AGENT_RESUME_INVALID_DATA' });
         expect((await agent.listSuspendedRuns()).total).toBe(1);
 
-        const resumed = await (await agent.resumeStream({ decision: 'show' }, { runId })).getFullOutput();
-        expect(resumed.text).toBe('done');
+        const resumed: any =
+          method === 'resumeStream'
+            ? await (await agent.resumeStream({ decision: 'show' }, { runId })).getFullOutput()
+            : await agent.resumeGenerate({ decision: 'show' }, { runId });
+        expect(JSON.stringify(resumed.toolResults)).toContain('"shown":true');
+        expect(resumed.finishReason).not.toBe('suspended');
+        expect((await agent.listSuspendedRuns()).total).toBe(0);
       });
     }
+
+    it('rejects a reply that only satisfies the hook schema after tool-input key aliasing', async () => {
+      const { agent } = setupHooked({
+        type: 'object',
+        properties: { prompt: { type: 'string' } },
+        required: ['prompt'],
+      });
+      const first = await (await agent.stream('go')).getFullOutput();
+      expect(first.finishReason).toBe('suspended');
+      await expect(
+        agent.resumeStream({ query: 'ok' }, { runId: first.runId! }).then(s => s.getFullOutput()),
+      ).rejects.toMatchObject({ id: 'AGENT_RESUME_INVALID_DATA' });
+      expect((await agent.listSuspendedRuns()).total).toBe(1);
+    });
 
     for (const method of ['resumeGenerate', 'resumeStream'] as const) {
       it(`${method}() validates against the hook's schema on a version-pinned run`, async () => {
@@ -218,7 +236,8 @@ describe('resume with data that fails the tool resumeSchema', () => {
         expect((await agent.listSuspendedRuns()).total).toBe(1);
 
         const resumed: any = await resume({ decision: 'show' });
-        expect(resumed.text).toBe('done');
+        expect(JSON.stringify(resumed.toolResults)).toContain('"shown":true');
+        expect((await agent.listSuspendedRuns()).total).toBe(0);
         expect(applyStoredOverrides.mock.calls.some(([, sel]) => sel?.versionId === 'v1')).toBe(true);
       });
     }
