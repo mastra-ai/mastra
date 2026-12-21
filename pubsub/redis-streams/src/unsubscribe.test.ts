@@ -217,6 +217,41 @@ describe('unsubscribe acquired batches', () => {
     expect(reader.xReadGroup).not.toHaveBeenCalled();
   });
 
+  it('never starts a read for a subscribe cancelled while its reader was opening (#33468)', async () => {
+    const connectGate = deferred<void>();
+    reader.connect = vi.fn(() => connectGate.promise);
+    const cb = vi.fn();
+    const sub = ps.subscribe('topic', cb);
+    await vi.advanceTimersByTimeAsync(0);
+    await ps.unsubscribe('topic', cb);
+    connectGate.resolve();
+    await sub;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reader.xReadGroup).not.toHaveBeenCalled();
+    expect(reader.quit).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a fresh subscribe set up after an earlier one was cancelled (#33468)', async () => {
+    const writerGate = deferred<void>();
+    writer.isOpen = false;
+    writer.connect = vi.fn(async () => {
+      await writerGate.promise;
+      writer.isOpen = true;
+    });
+    const cb = vi.fn();
+    const first = ps.subscribe('topic', cb);
+    await ps.unsubscribe('topic', cb);
+    const second = ps.subscribe('topic', cb);
+    expect(second).not.toBe(first);
+    writerGate.resolve();
+    await first;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reader.xReadGroup).toHaveBeenCalled();
+    read.resolve(null);
+    await ps.unsubscribe('topic', cb);
+    await second;
+  });
+
   it('close() tears down a subscription registered by an in-flight subscribe', async () => {
     const connectGate = deferred<void>();
     reader.connect = vi.fn(() => connectGate.promise);

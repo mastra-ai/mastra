@@ -719,8 +719,8 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
   // no-oping — otherwise the late-registering subscription (reader connection,
   // blocked read loop) would leak with nothing left to stop it.
   #pendingSubscribes: Map<string, Promise<void>> = new Map();
-  /** Keys whose in-flight subscribe was abandoned by an unsubscribe. */
-  #cancelledSubscribes: Set<string> = new Set();
+  /** The in-flight subscribe attempt per key; unsubscribe flips `cancelled` and drops the entry. */
+  #pendingAttempts: Map<string, { cancelled: boolean }> = new Map();
   #cbIds: WeakMap<EventCallback, string> = new WeakMap();
   #pendingPublishes: Set<Promise<unknown>> = new Set();
   // Stream nacks waiting out their redelivery backoff. close() wakes them and
@@ -1170,29 +1170,37 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     // Register synchronously so an unsubscribe/close racing this subscribe can
     // find and await it. `#doSubscribe` runs synchronously up to its first
     // await, which keeps the localOnly registration guarantee documented there.
-    const promise = this.#doSubscribe(topic, cb, key, options)
+    const attempt = { cancelled: false };
+    const promise: Promise<void> = this.#doSubscribe(topic, cb, key, options, attempt)
       .then(
         async () => {
-          if (!this.#cancelledSubscribes.has(key)) return;
-          // The caller left while setup was finishing: tear down what it built.
-          this.#pendingSubscribes.delete(key);
-          this.#cancelledSubscribes.delete(key);
+          // The caller left while setup was finishing: tear down what it built, unless a
+          // newer subscribe for the same (topic, cb) has started and now owns it.
+          if (!attempt.cancelled || this.#pendingSubscribes.has(key)) return;
           await this.unsubscribe(topic, cb);
         },
         err => {
           // A setup error for a subscription the caller already left is not theirs to handle.
-          if (!this.#cancelledSubscribes.has(key)) throw err;
+          if (!attempt.cancelled) throw err;
         },
       )
       .finally(() => {
+        if (this.#pendingSubscribes.get(key) !== promise) return;
         this.#pendingSubscribes.delete(key);
-        this.#cancelledSubscribes.delete(key);
+        this.#pendingAttempts.delete(key);
       });
     this.#pendingSubscribes.set(key, promise);
+    this.#pendingAttempts.set(key, attempt);
     return promise;
   }
 
-  async #doSubscribe(topic: string, cb: EventCallback, key: string, options?: SubscribeOptions): Promise<void> {
+  async #doSubscribe(
+    topic: string,
+    cb: EventCallback,
+    key: string,
+    options: SubscribeOptions | undefined,
+    attempt: { cancelled: boolean },
+  ): Promise<void> {
     // Register for `localOnly` delivery before wiring up the Redis reader so a
     // racing publisher in the same process never misses this subscriber.
     let localBucket = this.#localCallbacks.get(topic);
@@ -1207,11 +1215,13 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     try {
       await this.#ensureWriterConnected();
       // Unsubscribed while waiting on the writer: don't open a reader.
-      if (this.#cancelledSubscribes.has(key)) return;
+      if (attempt.cancelled) return;
 
       const groupAnchor = options?.startFrom === 'latest' ? '$' : '0';
       if (options?.group) {
         const sub = await this.#openSubscription(topic, cb, options.group, groupAnchor);
+        // Unsubscribed while the group and reader were being set up: close the reader unread.
+        if (attempt.cancelled) return await this.#discardSubscription(sub);
         sub.uncappedEventTypes = options.uncappedEventTypes;
         this.#subscriptions.set(key, sub);
         sub.loop = this.#runReadLoop(sub);
@@ -1233,6 +1243,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       this.#pendingFanoutReaders.set(topic, opening);
       try {
         const sub = await opening;
+        // Unsubscribed while the reader was opening: close it unread. Subscribers waiting on
+        // `opening` find no reader once the pending entry clears and open their own.
+        if (attempt.cancelled) return await this.#discardSubscription(sub);
         // Register in the same tick the pending entry is cleared, so a
         // subscriber waiting on `opening` finds the reader and joins it.
         this.#fanoutReaders.set(topic, sub);
@@ -1573,8 +1586,12 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     // A subscribe for this (topic, cb) may still be mid-flight. Mark it cancelled
     // instead of waiting on Redis: the setup stops opening a reader, and tears
     // down whatever it already built once it settles.
-    if (this.#pendingSubscribes.has(key)) {
-      this.#cancelledSubscribes.add(key);
+    const attempt = this.#pendingAttempts.get(key);
+    if (attempt) {
+      attempt.cancelled = true;
+      // Drop the entry so a fresh subscribe for this (topic, cb) starts its own setup.
+      this.#pendingSubscribes.delete(key);
+      this.#pendingAttempts.delete(key);
       return;
     }
     const sub = this.#subscriptions.get(key);
@@ -1631,6 +1648,11 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     } catch (err) {
       this.#logger?.debug?.('redis-streams: CLIENT UNBLOCK failed', { topic: sub.topic, err: errorText(err) });
     }
+  }
+
+  async #discardSubscription(sub: Subscription): Promise<void> {
+    sub.stopped = true;
+    await this.#stopSubscription(sub);
   }
 
   async #stopSubscription(sub: Subscription): Promise<void> {
