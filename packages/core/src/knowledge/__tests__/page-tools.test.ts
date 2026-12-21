@@ -1,3 +1,4 @@
+import { MastraError } from '@internal/core/error';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { standardSchemaToJSONSchema } from '../../schema';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
@@ -102,6 +103,56 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
       { runtime, getStorage: async () => store },
       { read: true, write: true, pins: true },
     );
+  });
+
+  const page = 'policy:acme#refund-policy';
+  it.each([
+    ['knowledge_read', { page: 'missing' }, 'PAGE_NOT_FOUND'],
+    ['knowledge_note', { op: 'remove', note: 'missing' }, 'NOTE_NOT_FOUND'],
+    ['knowledge_page', { op: 'write', scope: 'missing:acme', name: 'New' }, 'UNDECLARED_SCOPE'],
+    ['knowledge_read', { page, section: 'Missing' }, 'SECTION_NOT_FOUND'],
+    ['knowledge_read', { page, section: 'One', from: { line: 4 } }, 'SECTION_START_OUT_OF_RANGE'],
+    ['knowledge_search', { query: 'test', in: page }, 'SEARCH_NOT_SEQUENCE'],
+    ['knowledge_read', { page, sequence: { limit: 1 } }, 'READ_NOT_SEQUENCE'],
+    ['knowledge_read', { page, section: 'One', outline: true }, 'INCOMPATIBLE_READ_OPTIONS'],
+    ['knowledge_activity', {}, 'ACTIVITY_BOUND_REQUIRED'],
+    ['knowledge_activity', { since: '2026-02-02', until: '2026-02-01' }, 'ACTIVITY_RANGE_INVALID'],
+    ['knowledge_list', { cursor: 'bad' }, 'CURSOR_INVALID'],
+    ['knowledge_list', { cursor: 'p' }, 'CURSOR_INVALID'],
+    ['knowledge_sequence', { op: 'append', in: page, body: 'Item' }, 'WRITE_NOT_SEQUENCE'],
+    ['knowledge_pin', { op: 'pin', page, audience: ['missing:acme'] }, 'UNDECLARED_SCOPE'],
+    ['knowledge_activity', { since: 'nope' }, 'ACTIVITY_BOUND_INVALID'],
+    [
+      'knowledge_read',
+      { page: 'policy:acme#ordered', sequence: { since: '2026-02-01T00:00:00Z' } },
+      'INCOMPATIBLE_READ_OPTIONS',
+    ],
+    ['knowledge_activity', { since: '2026-02-02', cursor: 'bad' }, 'CURSOR_INVALID'],
+    ['knowledge_read', { page, linksCursor: 'bad' }, 'CURSOR_INVALID'],
+  ] as const)('identifies %s failures by stable code (%s, %s)', async (tool, input, code) => {
+    await admin().page({ op: 'write', page, body: '# One\ntest\n# Two\nend' });
+    if ('page' in input && input.page === 'policy:acme#ordered') {
+      await admin().page({
+        op: 'write',
+        scope: 'policy:acme',
+        key: 'ordered',
+        name: 'Ordered',
+        sequence: { orderBy: 'position' },
+      });
+    }
+    const error = await admin()
+      .call(tool, input)
+      .catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toBeInstanceOf(MastraError);
+    if (!(error instanceof MastraError)) throw error;
+    if (code === 'PAGE_NOT_FOUND') expect(error.message).toContain('missing');
+    const serialized = JSON.stringify([error, error.toJSONDetails(), String(error)]);
+    expect(serialized).not.toMatch(/missing|policy:acme|refund-policy/i);
+    Object.defineProperty(error, 'message', { value: 'Different wording' });
+    expect(JSON.stringify([error, error.toJSONDetails(), String(error)])).toBe(serialized);
+    expect(error.id).toBe(`KNOWLEDGE_${code}`);
+    expect(error.toJSON().code).toBe(error.id);
   });
 
   it('1: support reads the org policy but cannot edit it by key, id or exact name; the policy admin can', async () => {
