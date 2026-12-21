@@ -1,8 +1,8 @@
 import type { ComponentPropsWithoutRef, DragEvent, ElementType, KeyboardEvent, ReactNode } from 'react';
 import { forwardRef, useState } from 'react';
 import { useDataListReorder } from './data-list-reorder-context';
-import { dataListStickyStartStyles } from './shared';
-import type { DataListSticky } from './shared';
+import { dataListInteractiveCellStyles, dataListStickyStartStyles, dataListTopCellAlignStyles } from './shared';
+import type { DataListAlign, DataListSticky } from './shared';
 import { Checkbox } from '@/ds/components/Checkbox';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/ds/components/Tooltip';
 import { focusRingInset } from '@/ds/primitives/transitions';
@@ -18,10 +18,17 @@ export type DataListTopCellProps = {
   as?: ElementType;
   /** Pins the top cell to the horizontal start edge while the list scrolls sideways. */
   sticky?: DataListSticky;
+  /** Where the title sits over its column. Give the column's body cells the same `align`. */
+  align?: DataListAlign;
+  /**
+   * The header holds a control (a sort button, a filter menu trigger): it stops clipping its content, so the
+   * control's focus ring shows in full.
+   */
+  interactive?: boolean;
 } & Omit<ComponentPropsWithoutRef<'div'>, 'children' | 'className' | 'ref'>;
 
 export const DataListTopCell = forwardRef<HTMLSpanElement, DataListTopCellProps>(
-  ({ children, className, as, sticky, ...rest }, ref) => {
+  ({ children, className, as, sticky, align = 'start', interactive, ...rest }, ref) => {
     const Component = as || 'span';
     const isText = typeof children === 'string' || typeof children === 'number';
     const { reorderable, order, move } = useDataListReorder();
@@ -72,6 +79,8 @@ export const DataListTopCell = forwardRef<HTMLSpanElement, DataListTopCellProps>
         ref={ref}
         className={cn(
           'flex h-10 max-w-full min-w-0 items-center overflow-hidden py-1 text-column whitespace-nowrap text-muted-foreground',
+          dataListTopCellAlignStyles[align],
+          interactive && dataListInteractiveCellStyles,
           sticky === 'start' && dataListStickyStartStyles,
           sticky === 'start' && '-ml-3 w-auto max-w-none px-3',
           sticky === 'start' && 'z-20',
@@ -112,13 +121,17 @@ export type DataListTopCellWithTooltipProps = {
   children: ReactNode;
   tooltip: ReactNode;
   className?: string;
+  /** Where the title sits over its column. Give the column's body cells the same `align`. */
+  align?: DataListAlign;
 };
 
-export function DataListTopCellWithTooltip({ children, tooltip, className }: DataListTopCellWithTooltipProps) {
+export function DataListTopCellWithTooltip({ children, tooltip, className, align }: DataListTopCellWithTooltipProps) {
   return (
     <Tooltip>
       <TooltipTrigger>
-        <DataListTopCell className={className}>{children}</DataListTopCell>
+        <DataListTopCell className={className} align={align}>
+          {children}
+        </DataListTopCell>
       </TooltipTrigger>
       <TooltipContent>{tooltip}</TooltipContent>
     </Tooltip>
@@ -131,6 +144,8 @@ export type DataListTopCellSmartProps = {
   tooltip?: string;
   breakpoint?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
   className?: string;
+  /** Where the title sits over its column. Give the column's body cells the same `align`. */
+  align?: DataListAlign;
 };
 
 const breakpointClasses: Record<'sm' | 'md' | 'lg' | 'xl' | '2xl', { show: string; hide: string }> = {
@@ -147,6 +162,7 @@ export function DataListTopCellSmart({
   tooltip,
   breakpoint = '2xl',
   className,
+  align,
 }: DataListTopCellSmartProps) {
   const tooltipText = tooltip ?? (typeof long === 'string' ? long : undefined);
   const bp = breakpointClasses[breakpoint];
@@ -160,13 +176,21 @@ export function DataListTopCellSmart({
 
   if (tooltipText) {
     return (
-      <DataListTopCellWithTooltip tooltip={tooltipText} className={cn('flex [&_svg]:size-[1.3em]', className)}>
+      <DataListTopCellWithTooltip
+        tooltip={tooltipText}
+        align={align}
+        className={cn('flex [&_svg]:size-[1.3em]', className)}
+      >
         {content}
       </DataListTopCellWithTooltip>
     );
   }
 
-  return <DataListTopCell className={cn('flex [&_svg]:size-[1.3em]', className)}>{content}</DataListTopCell>;
+  return (
+    <DataListTopCell align={align} className={cn('flex [&_svg]:size-[1.3em]', className)}>
+      {content}
+    </DataListTopCell>
+  );
 }
 
 export interface DataListTopSelectCellProps {
@@ -181,7 +205,9 @@ export function DataListTopSelectCell({ checked, onToggle, ...rest }: DataListTo
   return (
     <DataListTopCell
       as="label"
-      className="w-8 cursor-pointer justify-center overflow-visible px-0 py-0!"
+      align="center"
+      interactive
+      className="w-8 cursor-pointer px-0 py-0!"
       onClick={e => e.stopPropagation()}
     >
       <Checkbox checked={checked} onCheckedChange={() => onToggle()} aria-label={rest['aria-label']} />

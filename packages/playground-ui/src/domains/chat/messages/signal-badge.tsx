@@ -5,6 +5,7 @@ import { formatSignalValue, getTaskSignalData, isRecord, isSignalData, signalCon
 import type { SignalData } from './signal-data';
 import { parseSkillBody } from './skill-activation';
 import { SkillMessage } from './skill-message';
+import { useAgentChatFeatures } from '@/domains/agents/chat/features';
 import { SignalActivity } from '@/ds/components/ai/activity';
 
 export type SignalBadgeProps = {
@@ -28,6 +29,7 @@ function getSkillActivation(signal: SignalData, text: string) {
 }
 
 export const SignalBadge = ({ signal: value, defaultOpen }: SignalBadgeProps) => {
+  const { contextSignals } = useAgentChatFeatures();
   if (!isSignalData(value)) return null;
 
   const text = signalContentsToText(value.contents);
@@ -39,7 +41,16 @@ export const SignalBadge = ({ signal: value, defaultOpen }: SignalBadgeProps) =>
     if (pinned) return <PinnedKnowledgeActivity pinned={pinned} defaultOpen={defaultOpen} />;
 
     const state = getStateLabel(value);
-    return <SignalActivity kind="state" label={state.id} mode={state.mode} message={text} defaultOpen={defaultOpen} />;
+    return (
+      <SignalActivity
+        kind="state"
+        label={state.id}
+        mode={state.mode}
+        message={text}
+        defaultOpen={defaultOpen}
+        copyable={contextSignals === 'with-tools'}
+      />
+    );
   }
 
   if (value.type === 'notification') return <NotificationSignalNotice signal={value} defaultOpen={defaultOpen} />;

@@ -35,6 +35,4 @@ export function stageOrder(stage: string): number {
   return index === -1 ? BOARD_STAGES.length : index;
 }
 
-export { stageTone } from '../board';
-
 export type { BoardStage, BoardStageId };

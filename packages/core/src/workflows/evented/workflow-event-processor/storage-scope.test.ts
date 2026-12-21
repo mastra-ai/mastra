@@ -79,6 +79,79 @@ describe('storage scope on storage v2', () => {
     });
   });
 
+  // COR-1666: the step guards compare the occurrence the sender saw on its step with the stored one.
+  it("keeps the sender's occurrence stamp of the message's own step", async () => {
+    const { pubsub, published } = recordingPubSub();
+    const stamped = (startedBy?: string) => ({ ...ok(1), metadata: startedBy ? { startedBy } : {} });
+    const stepIdOf = (data: Record<string, any>) => (data.executionPath?.[0] === 9 ? undefined : 'a');
+    await runInStorageScope(
+      2,
+      async () => {
+        hydrateEventData('workflow.step.run', { runId: 'r' }, stored({}, {}));
+        const send = (data: Record<string, any>) =>
+          pubsub.publish('workflows', stepEnd({ executionPath: [0], ...data }));
+        await send({ runId: 'r', stepResults: { a: stamped('e1'), b: stamped('e0') }, sentStartedBy: 'old' });
+        await send({ runId: 'r', stepResults: { a: stamped() } });
+        await send({ runId: 'r', stepResults: { b: stamped('e0') } });
+        await send({ runId: 'r', sentStartedBy: 'old' });
+        await send({ runId: 'r', executionPath: [9], stepResults: { a: stamped('e1') } });
+        // Another run's message (a loop's next iteration published by its child): no stored base here.
+        await send({ runId: 'parent', stepResults: { a: stamped('e2') } });
+      },
+      undefined,
+      stepIdOf,
+    );
+
+    expect(published.map(({ event }) => event.data.sentStartedBy)).toEqual([
+      'e1',
+      null,
+      null,
+      undefined,
+      undefined,
+      'e2',
+    ]);
+    expect(published.map(({ event }) => 'sentStartedBy' in event.data)).toEqual([true, true, true, false, false, true]);
+  });
+
+  it("keeps the nested step's occurrence stamp on each parent descriptor level", async () => {
+    const { pubsub, published } = recordingPubSub();
+    const level = (workflowId: string, stepId: string, startedBy: string, parentWorkflow?: Record<string, any>) => ({
+      workflowId,
+      runId: `${workflowId}-run`,
+      stepId,
+      executionPath: [0],
+      stepResults: { [stepId]: { ...ok(1), metadata: { startedBy } } },
+      ...(parentWorkflow && { parentWorkflow }),
+    });
+    const descriptor = level('p', 'child', 'p1', level('g', 'middle', 'g1', level('t', 'top', 't1')));
+    await runInStorageScope(2, async () => {
+      await pubsub.publish('workflows', {
+        type: 'workflow.start',
+        runId: 'r',
+        data: { runId: 'r', parentWorkflow: descriptor },
+      });
+    });
+    const trimmed = published[0]!.event.data.parentWorkflow;
+    expect(trimmed).toMatchObject({
+      startedBy: 'p1',
+      parentWorkflow: { startedBy: 'g1', parentWorkflow: { startedBy: 't1' } },
+    });
+
+    // The nested run's later messages carry the descriptor as trimmed; fresh step results win.
+    const restored = { ...trimmed, stepResults: { child: { ...ok(1), metadata: { startedBy: 'p2' } } } };
+    const unstamped = { ...trimmed, stepResults: { child: ok(1) } };
+    await runInStorageScope(2, async () => {
+      await pubsub.publish('workflows', stepEnd({ runId: 'r', parentWorkflow: trimmed, parentContext: trimmed }));
+      await pubsub.publish('workflows', stepEnd({ runId: 'r', parentContext: restored }));
+      await pubsub.publish('workflows', stepEnd({ runId: 'r', parentContext: unstamped }));
+    });
+    expect(published[1]!.event.data.parentWorkflow).toEqual(trimmed);
+    expect(published[1]!.event.data.parentContext).toEqual(trimmed);
+    expect(published[2]!.event.data.parentContext).toEqual({ ...trimmed, startedBy: 'p2' });
+    const { startedBy: _old, ...withoutStamp } = trimmed;
+    expect(published[3]!.event.data.parentContext).toEqual(withoutStamp);
+  });
+
   it('fills a step message in from the stored run, the message winning for the steps it carries', () => {
     const data = runInStorageScope(2, () =>
       hydrateEventData(
@@ -117,6 +190,60 @@ describe('storage scope on storage v2', () => {
 
     expect(published[0]!.event.data).toEqual({ ...data, storageVersion: 2 });
     expect(published[1]!.event.data).toBe(data);
+  });
+
+  // #30236: a nested run's end carried its whole state twice, the transcript for a durable agent.
+  it("sends a nested run's end with its state once, as a patch on the stored state unless it must go whole", async () => {
+    const { pubsub, published } = recordingPubSub();
+    const state = { log: 'big', n: 2 };
+    const end = (runId: string) => ({
+      type: 'workflow.end',
+      runId,
+      data: {
+        runId,
+        parentWorkflow: { workflowId: 'p', runId: 'pr', executionPath: [0] },
+        stepResults: { a: ok(1), __state: state },
+        prevResult: { ...ok(1), __state: state },
+        state,
+      },
+    });
+    const sent = [
+      end('r'),
+      end('r'),
+      end('other'),
+      { ...end('r'), data: { ...end('r').data, parentWorkflow: undefined } },
+    ];
+    const copies = structuredClone(sent);
+    let keeps = false;
+    await runInStorageScope(
+      2,
+      async () => {
+        hydrateEventData('workflow.step.run', { runId: 'r' }, stored({}, { log: 'big', n: 1 }));
+        await pubsub.publish('workflows', sent[0]!);
+        keeps = true;
+        await pubsub.publish('workflows', sent[1]!);
+        keeps = false;
+        // No stored base for this run here.
+        await pubsub.publish('workflows', sent[2]!);
+        // A root end: callers read it as published.
+        await pubsub.publish('workflows', sent[3]!);
+      },
+      undefined,
+      undefined,
+      () => keeps,
+    );
+    await runInStorageScope(1, () => pubsub.publish('workflows', sent[0]!));
+
+    const withoutState = { runId: 'r', parentWorkflow: { workflowId: 'p', runId: 'pr', executionPath: [0] } };
+    const trimmed = { ...withoutState, stepResults: { a: ok(1) }, prevResult: ok(1), storageVersion: 2 };
+    expect(published.map(({ event }) => event.data)).toEqual([
+      { ...trimmed, statePatch: [{ op: 'set', path: ['n'], value: 2 }] },
+      { ...trimmed, state },
+      { ...trimmed, runId: 'other', state },
+      { ...sent[3]!.data, storageVersion: 2 },
+      sent[0]!.data,
+    ]);
+    expect(sent).toEqual(copies);
   });
 
   it('writes whole states as patches on the stored state, each against the last write', async () => {

@@ -1,5 +1,42 @@
 # @mastra/voice-google-gemini-live
 
+## 0.14.24-alpha.0
+
+### Patch Changes
+
+- Updated dependencies [[`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c)]:
+  - @mastra/schema-compat@1.5.0-alpha.0
+
+## 0.14.23
+
+### Patch Changes
+
+- Updated dependencies [[`03ce4e0`](https://github.com/mastra-ai/mastra/commit/03ce4e0d9799dbac6780067312cefdb615556bea), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`155e55d`](https://github.com/mastra-ai/mastra/commit/155e55d1a2bef582030d44ba093354608583dc54)]:
+  - @mastra/schema-compat@1.4.4
+
+## 0.14.23-alpha.1
+
+### Patch Changes
+
+- Updated dependencies [[`03ce4e0`](https://github.com/mastra-ai/mastra/commit/03ce4e0d9799dbac6780067312cefdb615556bea), [`155e55d`](https://github.com/mastra-ai/mastra/commit/155e55d1a2bef582030d44ba093354608583dc54)]:
+  - @mastra/schema-compat@1.4.4-alpha.1
+
+## 0.14.23-alpha.0
+
+### Patch Changes
+
+- Updated dependencies [[`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354)]:
+  - @mastra/schema-compat@1.4.4-alpha.0
+
+## 0.14.22
+
+### Patch Changes
+
+- Removed dependencies that these packages declared but never imported, so installing them pulls in fewer packages. ([#32383](https://github.com/mastra-ai/mastra/pull/32383))
+
+- Updated dependencies [[`0295dbf`](https://github.com/mastra-ai/mastra/commit/0295dbf00411623317a20eebdac3299d00238846)]:
+  - @mastra/schema-compat@1.4.3
+
 ## 0.14.22-alpha.1
 
 ### Patch Changes

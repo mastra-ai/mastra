@@ -90,7 +90,8 @@ export const mastraMessagesTable = defineTable(buildTableFromSchema(TABLE_SCHEMA
   .index('by_record_id', ['id'])
   .index('by_thread', ['thread_id'])
   .index('by_thread_created', ['thread_id', 'createdAt'])
-  .index('by_resource', ['resourceId']);
+  .index('by_resource', ['resourceId'])
+  .index('by_resource_created', ['resourceId', 'createdAt']);
 
 /**
  * Resources table - stores resource/user working memory

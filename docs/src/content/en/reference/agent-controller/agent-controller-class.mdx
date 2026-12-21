@@ -24,7 +24,7 @@ const agent = new Agent({
   id: 'coding-agent',
   name: 'Coding agent',
   instructions: 'Help with software engineering tasks.',
-  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  model: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
 })
 
 const controller = new AgentController({
@@ -53,366 +53,373 @@ A message lifecycle starts with the initial message in `message_start`. Compact 
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique controller identifier. It is also the default session and resource identifier.',
-  },
-  {
-    name: 'modes',
-    type: 'AgentControllerMode[]',
-    description: 'Mode definitions available to every session. At least one mode is required.',
-    properties: [
-      {
-        type: 'AgentControllerMode',
-        parameters: [
-          { name: 'id', type: 'string', description: 'Unique mode identifier.' },
-          { name: 'name', type: 'string', description: 'Display name.', isOptional: true },
-          {
-            name: 'defaultModelId',
-            type: 'string',
-            description:
-              'Model used when a session starts in this mode without a stored selection. Mode switches do not apply it.',
-            isOptional: true,
-          },
-          { name: 'description', type: 'string', description: 'Text shown in mode selectors.', isOptional: true },
-          {
-            name: 'instructions',
-            type: 'string',
-            description: 'Instructions layered above the backing agent instructions for this mode.',
-            isOptional: true,
-          },
-          {
-            name: 'transitionsTo',
-            type: 'string',
-            description: 'Mode entered after an approved `submit_plan` suspension.',
-            isOptional: true,
-          },
-          {
-            name: 'availableTools',
-            type: 'string[]',
-            description: 'Allowlist of exposed tool names. An empty array hides every tool in this mode.',
-            isOptional: true,
-          },
-          {
-            name: 'metadata',
-            type: 'Record<string, unknown>',
-            description: 'Pass-through mode metadata. `metadata.default: true` marks the default mode.',
-            isOptional: true,
-          },
-          {
-            name: 'tools',
-            type: 'ToolsInput',
-            description: 'Mode tools. Mutually exclusive with `additionalTools`.',
-            isOptional: true,
-          },
-          {
-            name: 'additionalTools',
-            type: 'ToolsInput',
-            description: 'Tools added to the backing agent tools. Mutually exclusive with `tools`.',
-            isOptional: true,
-          },
-          {
-            name: 'agent',
-            type: 'Agent',
-            description: 'Deprecated mode-specific agent. Use the top-level `agent` parameter.',
-            isOptional: true,
-          },
-          {
-            name: 'default',
-            type: 'boolean',
-            description: 'Deprecated default marker. Use `metadata.default` or `defaultModeId`.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'agent',
-    type: 'Agent',
-    description: 'Shared backing agent used by the configured modes.',
-    isOptional: true,
-  },
-  {
-    name: 'resourceId',
-    type: 'string',
-    description: 'Default resource identifier for sessions and threads. Defaults to `id`.',
-    isOptional: true,
-  },
-  {
-    name: 'storage',
-    type: 'MastraCompositeStore',
-    description: 'Storage used for persistent threads, messages, settings, and resumable run data.',
-    isOptional: true,
-  },
-  {
-    name: 'stateSchema',
-    type: 'PublicSchema<TState, any>',
-    description: 'Schema used to validate `session.state` updates.',
-    isOptional: true,
-  },
-  {
-    name: 'initialState',
-    type: 'Partial<TState>',
-    description: 'Initial state merged with schema defaults for each new session.',
-    isOptional: true,
-  },
-  {
-    name: 'memory',
-    type: 'DynamicArgument<MastraMemory>',
-    description: 'Memory instance shared with backing agents that do not define their own memory.',
-    isOptional: true,
-  },
-  {
-    name: 'defaultModeId',
-    type: 'string',
-    description: 'Default mode identifier. It takes precedence over mode metadata.',
-    isOptional: true,
-  },
-  {
-    name: 'maxSteps',
-    type: 'number',
-    description: 'Maximum number of steps for controller-managed agent runs, including resumed continuations.',
-    isOptional: true,
-    defaultValue: '1000',
-  },
-  {
-    name: 'instructions',
-    type: 'string',
-    description: 'Controller instructions layered with the current mode instructions.',
-    isOptional: true,
-  },
-  {
-    name: 'tools',
-    type: 'DynamicArgument<ToolsInput | undefined>',
-    description: 'Tools shared by controller runs and available to configured subagents.',
-    isOptional: true,
-  },
-  {
-    name: 'workspace',
-    type: 'DynamicArgument<Workspace | undefined>',
-    description:
-      "Static workspace or per-session workspace factory. A workspace is optional. Sessions without one support threads, state, and agent runs. They have no workspace tools unless the mode's agent has its own workspace.",
-    isOptional: true,
-  },
-  {
-    name: 'browser',
-    type: 'DynamicArgument<MastraBrowser | undefined>',
-    description: 'Static browser or per-session browser factory.',
-    isOptional: true,
-  },
-  {
-    name: 'channels',
-    type: 'AgentControllerChannelsConfig',
-    description: 'Chat channel configuration used to route channel threads into controller sessions.',
-    isOptional: true,
-  },
-  {
-    name: 'intervalHandlers',
-    type: 'IntervalHandler[]',
-    description: 'Periodic handlers started by `init()` and stopped by `stopIntervals()` or `destroy()`.',
-    isOptional: true,
-  },
-  {
-    name: 'idGenerator',
-    type: '() => string',
-    description: 'Custom identifier generator for threads, messages, and signals.',
-    isOptional: true,
-  },
-  {
-    name: 'modelUseCountProvider',
-    type: 'ModelUseCountProvider',
-    description: 'Returns model usage counts used to sort available models.',
-    isOptional: true,
-  },
-  {
-    name: 'modelUseCountTracker',
-    type: 'ModelUseCountTracker',
-    description: 'Records a model selection after `session.model.switch()`.',
-    isOptional: true,
-  },
-  {
-    name: 'subagents',
-    type: 'AgentControllerSubagent[]',
-    description: 'Subagent types exposed through the built-in `subagent` tool.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'AgentControllerSubagent',
-        parameters: [
-          { name: 'id', type: 'string', description: 'Unique subagent type identifier.' },
-          { name: 'name', type: 'string', description: 'Display name.' },
-          { name: 'description', type: 'string', description: 'Description used by the generated tool.' },
-          { name: 'instructions', type: 'DynamicArgument<AgentInstructions>', description: 'Subagent instructions.' },
-          { name: 'tools', type: 'ToolsInput', description: 'Tools owned by the subagent.', isOptional: true },
-          {
-            name: 'allowedControllerTools',
-            type: 'string[]',
-            description: 'Controller tool IDs added to the subagent tools.',
-            isOptional: true,
-          },
-          {
-            name: 'allowedWorkspaceTools',
-            type: 'string[]',
-            description: 'Workspace tool names visible to the subagent.',
-            isOptional: true,
-          },
-          { name: 'defaultModelId', type: 'string', description: 'Default subagent model.', isOptional: true },
-          { name: 'maxSteps', type: 'number', description: 'Maximum execution steps.', isOptional: true },
-          {
-            name: 'stopWhen',
-            type: 'LoopOptions["stopWhen"]',
-            description: 'Loop stop condition.',
-            isOptional: true,
-          },
-          {
-            name: 'forked',
-            type: 'boolean',
-            description: 'Whether the subagent inherits a cloned parent thread by default.',
-            isOptional: true,
-            defaultValue: 'false',
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'resolveSubagentModel',
-    type: '(modelId: string, options: { requestContext?: RequestContext }) => MastraModelConfig',
-    description:
-      "Resolves a subagent's model ID into a model config. It receives a copy of the calling run's request context without the parent thread and resource IDs, so tenant credentials and request-scoped providers work for subagents. When unset, the model ID goes to the model gateway router.",
-    isOptional: true,
-  },
-  {
-    name: 'gateways',
-    type: 'MastraModelGatewayInterface[]',
-    description: 'Custom model gateways merged with the built-in gateways.',
-    isOptional: true,
-  },
-  {
-    name: 'includeDefaultGateways',
-    type: 'boolean',
-    description:
-      'Whether the model catalog and auth checks also use the built-in gateways, which read provider credentials from the process environment. Set to `false` to use only `gateways`.',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'modelFallbacks',
-    type: 'boolean',
-    description:
-      "Whether runs add provider-side fallback models for the selected model. For example, a blocked `claude-fable-5` turn is retried on `claude-opus-4-8`. Set to `false` so only the agent's own model runs.",
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'registerAgents',
-    type: 'boolean',
-    description:
-      "Whether backing agents are registered on the Mastra instance, where `listAgents()` and the standard `/agents` server routes can reach them. Set to `false` so the agents only run through this controller. Unregistered agents don't take the Mastra instance's `durable` defaults, and deferred notification delivery can't resolve them.",
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'omConfig',
-    type: 'AgentControllerOMConfig',
-    description: 'Default observational memory model selections, automatic model resolver, and thresholds.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'AgentControllerOMConfig',
-        parameters: [
-          {
-            name: 'defaultObserverModelId',
-            type: 'string',
-            description: 'Concrete observer fallback used when automatic resolution returns no model or throws.',
-            isOptional: true,
-          },
-          {
-            name: 'observerModel',
-            type: "'auto' | string",
-            description: "Default observer model. Use 'auto' to follow the active main model.",
-            isOptional: true,
-          },
-          {
-            name: 'defaultReflectorModelId',
-            type: 'string',
-            description: 'Concrete reflector fallback used when automatic resolution returns no model or throws.',
-            isOptional: true,
-          },
-          {
-            name: 'reflectorModel',
-            type: "'auto' | string",
-            description: "Default reflector model. Use 'auto' to follow the active main model.",
-            isOptional: true,
-          },
-          {
-            name: 'resolveAutoModelId',
-            type: '(args: ResolveAutoOMModelArgs) => string | undefined',
-            description:
-              'Synchronously resolves an automatic role selection to a concrete model ID from the role, current main model, and read-only session state.',
-            isOptional: true,
-          },
-          {
-            name: 'defaultObservationThreshold',
-            type: 'number',
-            description: 'Default observation threshold in tokens.',
-            isOptional: true,
-          },
-          {
-            name: 'defaultReflectionThreshold',
-            type: 'number',
-            description: 'Default reflection threshold in tokens.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'disableBuiltinTools',
-    type: 'BuiltinToolId[]',
-    description: 'Built-in controller tools to omit from runs.',
-    isOptional: true,
-  },
-  {
-    name: 'toolCategoryResolver',
-    type: '(toolName: string) => ToolCategory | null',
-    description: 'Maps tool names to permission categories.',
-    isOptional: true,
-  },
-  {
-    name: 'pubsub',
-    type: 'PubSub',
-    description: 'PubSub implementation propagated to backing agents.',
-    isOptional: true,
-  },
-  {
-    name: 'threadLock',
-    type: '{ acquire: (threadId: string) => void | Promise<void>; release: (threadId: string) => void | Promise<void> }',
-    description: 'Lock implementation used to coordinate thread ownership.',
-    isOptional: true,
-  },
-  {
-    name: 'observability',
-    type: 'ObservabilityEntrypoint',
-    description: 'Observability configuration for a standalone controller Mastra instance.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique controller identifier. It is also the default session and resource identifier.',
+    },
+    {
+      name: 'modes',
+      type: 'AgentControllerMode[]',
+      description: 'Mode definitions available to every session. At least one mode is required.',
+      properties: [
+        {
+          type: 'AgentControllerMode',
+          parameters: [
+            { name: 'id', type: 'string', description: 'Unique mode identifier.' },
+            { name: 'name', type: 'string', description: 'Display name.', isOptional: true },
+            {
+              name: 'defaultModelId',
+              type: 'string',
+              description:
+                'Model used when a session starts in this mode without a stored selection. Mode switches do not apply it.',
+              isOptional: true,
+            },
+            { name: 'description', type: 'string', description: 'Text shown in mode selectors.', isOptional: true },
+            {
+              name: 'instructions',
+              type: 'string',
+              description: 'Instructions layered above the backing agent instructions for this mode.',
+              isOptional: true,
+            },
+            {
+              name: 'transitionsTo',
+              type: 'string',
+              description: 'Mode entered after an approved `submit_plan` suspension.',
+              isOptional: true,
+            },
+            {
+              name: 'availableTools',
+              type: 'string[]',
+              description: 'Allowlist of exposed tool names. An empty array hides every tool in this mode.',
+              isOptional: true,
+            },
+            {
+              name: 'metadata',
+              type: 'Record<string, unknown>',
+              description: 'Pass-through mode metadata. `metadata.default: true` marks the default mode.',
+              isOptional: true,
+            },
+            {
+              name: 'tools',
+              type: 'ToolsInput',
+              description: 'Mode tools. Mutually exclusive with `additionalTools`.',
+              isOptional: true,
+            },
+            {
+              name: 'additionalTools',
+              type: 'ToolsInput',
+              description: 'Tools added to the backing agent tools. Mutually exclusive with `tools`.',
+              isOptional: true,
+            },
+            {
+              name: 'agent',
+              type: 'Agent',
+              description: 'Deprecated mode-specific agent. Use the top-level `agent` parameter.',
+              isOptional: true,
+            },
+            {
+              name: 'default',
+              type: 'boolean',
+              description: 'Deprecated default marker. Use `metadata.default` or `defaultModeId`.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'agent',
+      type: 'Agent',
+      description: 'Shared backing agent used by the configured modes.',
+      isOptional: true,
+    },
+    {
+      name: 'resourceId',
+      type: 'string',
+      description: 'Default resource identifier for sessions and threads. Defaults to `id`.',
+      isOptional: true,
+    },
+    {
+      name: 'storage',
+      type: 'MastraCompositeStore',
+      description: 'Storage used for persistent threads, messages, settings, and resumable run data.',
+      isOptional: true,
+    },
+    {
+      name: 'stateSchema',
+      type: 'PublicSchema<TState, any>',
+      description: 'Schema used to validate `session.state` updates.',
+      isOptional: true,
+    },
+    {
+      name: 'initialState',
+      type: 'Partial<TState>',
+      description: 'Initial state merged with schema defaults for each new session.',
+      isOptional: true,
+    },
+    {
+      name: 'memory',
+      type: 'DynamicArgument<MastraMemory>',
+      description: 'Memory instance shared with backing agents that do not define their own memory.',
+      isOptional: true,
+    },
+    {
+      name: 'defaultModeId',
+      type: 'string',
+      description: 'Default mode identifier. It takes precedence over mode metadata.',
+      isOptional: true,
+    },
+    {
+      name: 'maxSteps',
+      type: 'number',
+      description: 'Maximum number of steps for controller-managed agent runs, including resumed continuations.',
+      isOptional: true,
+      defaultValue: '1000',
+    },
+    {
+      name: 'instructions',
+      type: 'string',
+      description: 'Controller instructions layered with the current mode instructions.',
+      isOptional: true,
+    },
+    {
+      name: 'tools',
+      type: 'DynamicArgument<ToolsInput | undefined>',
+      description: 'Tools shared by controller runs and available to configured subagents.',
+      isOptional: true,
+    },
+    {
+      name: 'workspace',
+      type: 'DynamicArgument<Workspace | undefined>',
+      description:
+        "Static workspace or per-session workspace factory. A workspace is optional. Sessions without one support threads, state, and agent runs. They have no workspace tools unless the mode's agent has its own workspace.",
+      isOptional: true,
+    },
+    {
+      name: 'browser',
+      type: 'DynamicArgument<MastraBrowser | undefined>',
+      description: 'Static browser or per-session browser factory.',
+      isOptional: true,
+    },
+    {
+      name: 'channels',
+      type: 'AgentControllerChannelsConfig',
+      description: 'Chat channel configuration used to route channel threads into controller sessions.',
+      isOptional: true,
+    },
+    {
+      name: 'intervalHandlers',
+      type: 'IntervalHandler[]',
+      description: 'Periodic handlers started by `init()` and stopped by `stopIntervals()` or `destroy()`.',
+      isOptional: true,
+    },
+    {
+      name: 'idGenerator',
+      type: '() => string',
+      description: 'Custom identifier generator for threads, messages, and signals.',
+      isOptional: true,
+    },
+    {
+      name: 'modelUseCountProvider',
+      type: 'ModelUseCountProvider',
+      description: 'Returns model usage counts used to sort available models.',
+      isOptional: true,
+    },
+    {
+      name: 'modelUseCountTracker',
+      type: 'ModelUseCountTracker',
+      description: 'Records a model selection after `session.model.switch()`.',
+      isOptional: true,
+    },
+    {
+      name: 'subagents',
+      type: 'AgentControllerSubagent[]',
+      description: 'Subagent types exposed through the built-in `subagent` tool.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'AgentControllerSubagent',
+          parameters: [
+            { name: 'id', type: 'string', description: 'Unique subagent type identifier.' },
+            { name: 'name', type: 'string', description: 'Display name.' },
+            { name: 'description', type: 'string', description: 'Description used by the generated tool.' },
+            { name: 'instructions', type: 'DynamicArgument<AgentInstructions>', description: 'Subagent instructions.' },
+            { name: 'tools', type: 'ToolsInput', description: 'Tools owned by the subagent.', isOptional: true },
+            {
+              name: 'inputProcessors',
+              type: 'InputProcessorOrWorkflow[]',
+              description:
+                "Input processors for the subagent's Agent, such as a cache processor. None by default. Ignored when the call is forked, because the parent agent runs with its own processors.",
+              isOptional: true,
+            },
+            {
+              name: 'allowedControllerTools',
+              type: 'string[]',
+              description: 'Controller tool IDs added to the subagent tools.',
+              isOptional: true,
+            },
+            {
+              name: 'allowedWorkspaceTools',
+              type: 'string[]',
+              description: 'Workspace tool names visible to the subagent.',
+              isOptional: true,
+            },
+            { name: 'defaultModelId', type: 'string', description: 'Default subagent model.', isOptional: true },
+            { name: 'maxSteps', type: 'number', description: 'Maximum execution steps.', isOptional: true },
+            {
+              name: 'stopWhen',
+              type: 'LoopOptions["stopWhen"]',
+              description: 'Loop stop condition.',
+              isOptional: true,
+            },
+            {
+              name: 'forked',
+              type: 'boolean',
+              description: 'Whether the subagent inherits a cloned parent thread by default.',
+              isOptional: true,
+              defaultValue: 'false',
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'resolveSubagentModel',
+      type: '(modelId: string, options: { requestContext?: RequestContext }) => MastraModelConfig',
+      description:
+        "Resolves a subagent's model ID into a model config. It receives a copy of the calling run's request context without the parent thread and resource IDs, so tenant credentials and request-scoped providers work for subagents. When unset, the model ID goes to the model gateway router.",
+      isOptional: true,
+    },
+    {
+      name: 'gateways',
+      type: 'MastraModelGatewayInterface[]',
+      description: 'Custom model gateways merged with the built-in gateways.',
+      isOptional: true,
+    },
+    {
+      name: 'includeDefaultGateways',
+      type: 'boolean',
+      description:
+        'Whether the model catalog and auth checks also use the built-in gateways, which read provider credentials from the process environment. Set to `false` to use only `gateways`.',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'modelFallbacks',
+      type: 'boolean',
+      description:
+        "Whether runs add provider-side fallback models for the selected model. For example, a blocked `claude-fable-5` turn is retried on `claude-opus-4-8`. Set to `false` so only the agent's own model runs.",
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'registerAgents',
+      type: 'boolean',
+      description:
+        "Whether backing agents are registered on the Mastra instance, where `listAgents()` and the standard `/agents` server routes can reach them. Set to `false` so the agents only run through this controller. Unregistered agents don't take the Mastra instance's `durable` defaults, and deferred notification delivery can't resolve them.",
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'omConfig',
+      type: 'AgentControllerOMConfig',
+      description: 'Default observational memory model selections, automatic model resolver, and thresholds.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'AgentControllerOMConfig',
+          parameters: [
+            {
+              name: 'defaultObserverModelId',
+              type: 'string',
+              description: 'Concrete observer fallback used when automatic resolution returns no model or throws.',
+              isOptional: true,
+            },
+            {
+              name: 'observerModel',
+              type: "'auto' | string",
+              description: "Default observer model. Use 'auto' to follow the active main model.",
+              isOptional: true,
+            },
+            {
+              name: 'defaultReflectorModelId',
+              type: 'string',
+              description: 'Concrete reflector fallback used when automatic resolution returns no model or throws.',
+              isOptional: true,
+            },
+            {
+              name: 'reflectorModel',
+              type: "'auto' | string",
+              description: "Default reflector model. Use 'auto' to follow the active main model.",
+              isOptional: true,
+            },
+            {
+              name: 'resolveAutoModelId',
+              type: '(args: ResolveAutoOMModelArgs) => string | undefined',
+              description:
+                'Synchronously resolves an automatic role selection to a concrete model ID from the role, current main model, and read-only session state.',
+              isOptional: true,
+            },
+            {
+              name: 'defaultObservationThreshold',
+              type: 'number',
+              description: 'Default observation threshold in tokens.',
+              isOptional: true,
+            },
+            {
+              name: 'defaultReflectionThreshold',
+              type: 'number',
+              description: 'Default reflection threshold in tokens.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'disableBuiltinTools',
+      type: 'BuiltinToolId[]',
+      description: 'Built-in controller tools to omit from runs.',
+      isOptional: true,
+    },
+    {
+      name: 'toolCategoryResolver',
+      type: '(toolName: string) => ToolCategory | null',
+      description: 'Maps tool names to permission categories.',
+      isOptional: true,
+    },
+    {
+      name: 'pubsub',
+      type: 'PubSub',
+      description: 'PubSub implementation propagated to backing agents.',
+      isOptional: true,
+    },
+    {
+      name: 'threadLock',
+      type: '{ acquire: (threadId: string) => void | Promise<void>; release: (threadId: string) => void | Promise<void> }',
+      description: 'Lock implementation used to coordinate thread ownership.',
+      isOptional: true,
+    },
+    {
+      name: 'observability',
+      type: 'ObservabilityEntrypoint',
+      description: 'Observability configuration for a standalone controller Mastra instance.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'The controller identifier passed to the constructor.',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'The controller identifier passed to the constructor.',
+    },
+  ]}
 />
 
 ## Methods
@@ -435,55 +442,55 @@ The same `id` returns the same `Session` instance. Sessions with different ids a
 
 <PropertiesTable
   content={[
-  {
-    name: 'resourceId',
-    type: 'string',
-    description:
-      "Memory resource that owns the session's threads and resource-scoped memory. Defaults to the configured `resourceId` or controller `id`.",
-    isOptional: true,
-  },
-  {
-    name: 'threadId',
-    type: 'string',
-    description: 'Exact thread to bind. Missing threads are created with this identifier.',
-    isOptional: true,
-  },
-  {
-    name: 'createInitialThread',
-    type: 'boolean',
-    description:
-      'Create a thread when no existing thread matches. Set `false` to start the session without a thread; the first message or `session.thread.ensureId()` creates it, so unused sessions leave no empty thread behind.',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Session identifier and live-session registry key. Defaults to `resourceId`.',
-    isOptional: true,
-  },
-  {
-    name: 'ownerId',
-    type: 'string',
-    description:
-      'Stable identity of the process-local Session host. Defaults to the controller `id`. New threads use it as their initial owner, but later transfers do not change this value.',
-    isOptional: true,
-  },
-  {
-    name: 'tags',
-    type: 'Record<string, string>',
-    description: 'Tags copied to threads created by the session.',
-    isOptional: true,
-  },
-  { name: 'workspace', type: 'Workspace', description: 'Workspace override for this session.', isOptional: true },
-  { name: 'browser', type: 'MastraBrowser', description: 'Browser override for this session.', isOptional: true },
-  {
-    name: 'requestContext',
-    type: 'RequestContext',
-    description: 'Context used to resolve dynamic workspace and browser factories.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'resourceId',
+      type: 'string',
+      description:
+        "Memory resource that owns the session's threads and resource-scoped memory. Defaults to the configured `resourceId` or controller `id`.",
+      isOptional: true,
+    },
+    {
+      name: 'threadId',
+      type: 'string',
+      description: 'Exact thread to bind. Missing threads are created with this identifier.',
+      isOptional: true,
+    },
+    {
+      name: 'createInitialThread',
+      type: 'boolean',
+      description:
+        'Create a thread when no existing thread matches. Set `false` to start the session without a thread; the first message or `session.thread.ensureId()` creates it, so unused sessions leave no empty thread behind.',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Session identifier and live-session registry key. Defaults to `resourceId`.',
+      isOptional: true,
+    },
+    {
+      name: 'ownerId',
+      type: 'string',
+      description:
+        'Stable identity of the process-local Session host. Defaults to the controller `id`. New threads use it as their initial owner, but later transfers do not change this value.',
+      isOptional: true,
+    },
+    {
+      name: 'tags',
+      type: 'Record<string, string>',
+      description: 'Tags copied to threads created by the session.',
+      isOptional: true,
+    },
+    { name: 'workspace', type: 'Workspace', description: 'Workspace override for this session.', isOptional: true },
+    { name: 'browser', type: 'MastraBrowser', description: 'Browser override for this session.', isOptional: true },
+    {
+      name: 'requestContext',
+      type: 'RequestContext',
+      description: 'Context used to resolve dynamic workspace and browser factories.',
+      isOptional: true,
+    },
+  ]}
 />
 
 Returns: `Promise<Session<TState>>`
@@ -519,7 +526,24 @@ controller.onSessionCreated(session => {
 })
 ```
 
-Listeners run once per newly materialized session, not for cached sessions returned by later `createSession()` calls. They run only in the current process and aren't persisted events.
+Listeners run once per newly materialized session, not for cached sessions returned by later `createSession()` calls, unless registered with `workerRestore`. They run only in the current process and aren't persisted events.
+
+On the evented engine, a durable step can rebuild the session from the run binding, for example on a worker or when the pubsub copies events as JSON. The rebuilt session starts from `initialState`, so tool hooks in that step don't see state the host set after `createSession()`. Pass `{ workerRestore: true }` to also run a listener on each rebuilt session. The listener's second argument is `{ restored: true }` for a rebuilt session and `{ restored: false }` for one `createSession()` built. Restore listeners run in registration order and are awaited before the step continues, regardless of `blocking`. With a pubsub that delivers across processes, such as Redis Streams, and a workflows store that supports run fencing, such as Postgres, each server rebuilds the session once when it first runs a step of the run, and again after the run suspends and resumes or another server takes it over. With other setups it can rebuild it on every step. The step waits for restore listeners, so keep their work bounded. Use the option only for listeners that restore state from storage. Listeners that track or observe live sessions must not set it, because a rebuilt session isn't live and never reaches `onSessionDeleted()`.
+
+```typescript
+controller.onSessionCreated(
+  async (session, { restored }) => {
+    // Where a run can rebuild the session on every step, reuse a recent read.
+    const project = restored
+      ? await loadProjectCached(session.identity.getId())
+      : await loadProject(session.identity.getId())
+    if (project) await session.state.set({ projectId: project.id })
+  },
+  { blocking: true, workerRestore: true },
+)
+```
+
+`loadProject` and `loadProjectCached` stand for the app's own storage read and its own cache.
 
 Returns: `() => void`
 

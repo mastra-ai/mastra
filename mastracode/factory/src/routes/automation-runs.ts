@@ -17,20 +17,21 @@
 
 import type { AuditAction, AuditTarget } from '@internal/factory-contract';
 import type { ApiRoute } from '@mastra/core/server';
-import { registerApiRoute } from '@mastra/core/server';
 
-import type { Context } from 'hono';
+import { operationRoute } from '../api/http.js';
+import { defineOperation, json, requireAdmin } from '../api/operation.js';
+import type { FactoryOperation, OperationContext, OperationInput } from '../api/operation.js';
+import { requireTenant } from '../api/project.js';
 import { boardForWorkItem, createBoardRegistry } from '../boards/index.js';
 import type { BoardRegistry, InstalledBoard } from '../boards/index.js';
 import { workLaneForRole } from '../boards/legacy-plan-role.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { AuditEmitter, AuditRecorder } from '../storage/domains/audit/domain.js';
-import { auditRequestContext } from '../storage/domains/audit/domain.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
-import { loose, Route } from './route.js';
+import { Route } from './route.js';
 import type { RouteDependencies } from './route.js';
 
 /** The invokeSkill payload this route commits, matched against a prior replay. */
@@ -89,6 +90,11 @@ function boardSeatsRole(board: InstalledBoard | undefined, role: string): boolea
   return Object.values(board.phases).some(phase => phase.kind === 'working' && phase.runner.context === role);
 }
 
+const AUTOMATION_ADMIN_REQUIRED = {
+  error: 'forbidden',
+  message: 'Organization administrator access is required for automation ingress.',
+};
+
 /** Resolved ingress scope for an automation-run request. */
 interface AutomationRunScope {
   orgId: string;
@@ -102,47 +108,28 @@ export class AutomationRunRoutes extends Route<AutomationRunRoutesDeps> {
    * signed-in organization administrator; local (no-auth) mode runs under the
    * shared `local` scope without inventing a user.
    */
-  async #resolveScope(c: Context): Promise<{ orgId: string; userId: string } | { response: Response }> {
-    const { auth } = this.deps;
-    if (!auth.enabled()) {
-      return { orgId: 'local', userId: 'local' };
-    }
-    await auth.ensureUser(c);
-    const tenant = auth.tenant(c);
-    if (!tenant) return { response: c.json({ error: 'unauthorized' }, 401) };
-    if (!tenant.orgId) {
-      return {
-        response: c.json(
-          { error: 'organization_required', message: 'The Factory board requires an organization.' },
-          403,
-        ),
-      };
-    }
-    if (!(await auth.isOrganizationAdmin(c, tenant.orgId))) {
-      return {
-        response: c.json(
-          { error: 'forbidden', message: 'Organization administrator access is required for automation ingress.' },
-          403,
-        ),
-      };
-    }
-    return { orgId: tenant.orgId, userId: tenant.userId };
+  async #resolveScope(ctx: OperationContext): Promise<{ orgId: string; userId: string }> {
+    if (!ctx.authEnabled) return { orgId: 'local', userId: 'local' };
+    const tenant = requireTenant(ctx);
+    await requireAdmin(ctx, tenant.orgId, AUTOMATION_ADMIN_REQUIRED);
+    return tenant;
   }
 
   /** Resolve the ingress scope AND the org-owned project from the `:id` param. */
-  async #resolveProject(c: Context): Promise<AutomationRunScope | { response: Response }> {
-    const scope = await this.#resolveScope(c);
-    if ('response' in scope) return scope;
-
-    const parsedPath = FACTORY_ROUTE_CONTRACTS.projectGet.pathSchema.safeParse({ id: c.req.param('id') });
+  async #resolveProject(
+    input: OperationInput,
+    ctx: OperationContext,
+  ): Promise<AutomationRunScope | { response: ReturnType<typeof json> }> {
+    const scope = await this.#resolveScope(ctx);
+    const parsedPath = FACTORY_ROUTE_CONTRACTS.projectGet.pathSchema.safeParse({ id: input.param('id') });
     if (!parsedPath.success) {
-      return { response: c.json({ error: 'Project not found' }, 404) };
+      return { response: json({ error: 'Project not found' }, 404) };
     }
     const { projects } = this.deps;
     await projects.ensureReady();
     const project = await projects.get({ orgId: scope.orgId, id: parsedPath.data.id });
     if (!project) {
-      return { response: c.json({ error: 'Project not found' }, 404) };
+      return { response: json({ error: 'Project not found' }, 404) };
     }
     return { ...scope, factoryProjectId: parsedPath.data.id };
   }
@@ -159,7 +146,7 @@ export class AutomationRunRoutes extends Route<AutomationRunRoutesDeps> {
    * keeps a single event per requestId instead of one duplicate per retry.
    */
   async #writeAudit(
-    c: Context,
+    ctx: OperationContext,
     scope: AutomationRunScope,
     action: AuditAction,
     requestId: string,
@@ -175,32 +162,33 @@ export class AutomationRunRoutes extends Route<AutomationRunRoutesDeps> {
       targets,
       metadata,
       factoryProjectId: scope.factoryProjectId,
-      context: auditRequestContext(c),
+      context: ctx.origin().context,
     });
   }
 
-  routes(): ApiRoute[] {
+  operations(): FactoryOperation[] {
     const { workItems } = this.deps;
     const contract = FACTORY_ROUTE_CONTRACTS.workItemAutomationRun;
 
     return [
-      registerApiRoute(contract.path, {
-        method: contract.method,
-        handler: async c => {
-          const context = loose(c);
-          const resolved = await this.#resolveProject(context);
+      defineOperation('workItemAutomationRun', {
+        access: 'admin',
+        effect: 'change',
+        adminRefusal: AUTOMATION_ADMIN_REQUIRED,
+        handle: async (input, ctx) => {
+          const resolved = await this.#resolveProject(input, ctx);
           if ('response' in resolved) return resolved.response;
 
           const parsedPath = contract.pathSchema.safeParse({
-            id: c.req.param('id'),
-            workItemId: c.req.param('workItemId'),
+            id: input.param('id'),
+            workItemId: input.param('workItemId'),
           });
-          if (!parsedPath.success) return c.json({ error: 'Work item not found' }, 404);
+          if (!parsedPath.success) return json({ error: 'Work item not found' }, 404);
 
-          const body = await c.req.json().catch(() => undefined);
-          if (body === undefined) return c.json({ error: 'Invalid JSON body' }, 400);
+          const body = await input.json().catch(() => undefined);
+          if (body === undefined) return json({ error: 'Invalid JSON body' }, 400);
           const parsed = contract.bodySchema.safeParse(body);
-          if (!parsed.success) return c.json({ error: 'invalid_automation_run_request' }, 400);
+          if (!parsed.success) return json({ error: 'invalid_automation_run_request' }, 400);
           const request = parsed.data as {
             requestId: string;
             expectedRevision: number;
@@ -214,13 +202,13 @@ export class AutomationRunRoutes extends Route<AutomationRunRoutesDeps> {
             resolved.factoryProjectId,
             (parsedPath.data as { workItemId: string }).workItemId,
           );
-          if (!item) return c.json({ error: 'Work item not found' }, 404);
+          if (!item) return json({ error: 'Work item not found' }, 404);
           const boards = await toBoardSource(this.deps.boards ?? createBoardRegistry()).load({
             orgId: resolved.orgId,
             factoryProjectId: resolved.factoryProjectId,
           });
           if (!boardSeatsRole(boards.get(boardForWorkItem(item)), request.role)) {
-            return c.json({ error: 'invalid_automation_run_request' }, 400);
+            return json({ error: 'invalid_automation_run_request' }, 400);
           }
 
           const idempotencyKey = `external-orchestrator:${request.requestId}`;
@@ -246,7 +234,7 @@ export class AutomationRunRoutes extends Route<AutomationRunRoutesDeps> {
             now,
           });
 
-          if (commit.status === 'missing') return c.json({ error: 'Work item not found' }, 404);
+          if (commit.status === 'missing') return json({ error: 'Work item not found' }, 404);
 
           // A stale commit persists nothing, so the caller can retry the same
           // requestId once it has re-read the work item's revision.
@@ -275,12 +263,12 @@ export class AutomationRunRoutes extends Route<AutomationRunRoutesDeps> {
           // `replayed` would report durable success for work that was never
           // enqueued. Reject the collision instead of silently swallowing it.
           if (commit.status === 'replayed' && !replayMatchesRequest(result, item.id, decision)) {
-            await this.#writeAudit(context, resolved, 'factory.run.rejected', request.requestId, targets, {
+            await this.#writeAudit(ctx, resolved, 'factory.run.rejected', request.requestId, targets, {
               ...auditMetadata,
               resultStatus: 'rejected',
               code: 'request_id_conflict',
             });
-            return c.json(
+            return json(
               {
                 status: 'rejected',
                 code: 'request_id_conflict',
@@ -291,21 +279,26 @@ export class AutomationRunRoutes extends Route<AutomationRunRoutesDeps> {
           }
 
           if (resultStatus === 'accepted') {
-            await this.#writeAudit(context, resolved, 'factory.run.queued', request.requestId, targets, auditMetadata);
-            return c.json(
+            await this.#writeAudit(ctx, resolved, 'factory.run.queued', request.requestId, targets, auditMetadata);
+            return json(
               { status: commit.status === 'replayed' ? 'replayed' : 'committed', requestId: request.requestId },
               commit.status === 'replayed' ? 200 : 202,
             );
           }
 
-          await this.#writeAudit(context, resolved, 'factory.run.rejected', request.requestId, targets, auditMetadata);
-          return c.json(
+          await this.#writeAudit(ctx, resolved, 'factory.run.rejected', request.requestId, targets, auditMetadata);
+          return json(
             { status: 'rejected', ...(code ? { code } : {}), requestId: request.requestId },
             code === 'stale' ? 409 : 422,
           );
         },
       }),
     ];
+  }
+
+  routes(): ApiRoute[] {
+    // Unlike the other Factory routes, this one never opted out of the host's own auth.
+    return this.operations().map(operation => operationRoute(operation, this.deps, { requiresAuth: true }));
   }
 }
 

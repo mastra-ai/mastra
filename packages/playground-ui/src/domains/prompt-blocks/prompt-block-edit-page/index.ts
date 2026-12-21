@@ -1,5 +1,12 @@
-export * from './prompt-block-edit-sidebar';
-export * from './prompt-block-edit-main';
-export * from './use-prompt-block-edit-form';
-export * from './utils/form-validation';
-export * from './prompt-block-variables-editor';
+export { PromptBlockEdit } from './prompt-block-edit';
+export { PromptBlockEditLayout } from './prompt-block-edit-layout';
+export type { PromptBlockEditLayoutProps } from './prompt-block-edit-layout';
+export type { PromptBlockEditProps } from './prompt-block-edit-root';
+export type { PromptBlockEditSource } from './prompt-block-form-values';
+export type { PromptBlockEditUsedByProps } from './prompt-block-edit-used-by';
+export type { PromptBlockEditSaveActionsProps } from './prompt-block-edit-save-actions';
+export type { PromptBlockEditCreateActionProps } from './prompt-block-edit-create-action';
+export type { PromptBlockEditPreviousVersionNoticeProps } from './prompt-block-edit-previous-version-notice';
+export type { PromptBlockEditVersionErrorProps } from './prompt-block-edit-version-error';
+export { promptBlockFormSchema } from './utils/form-validation';
+export type { PromptBlockFormValues } from './utils/form-validation';

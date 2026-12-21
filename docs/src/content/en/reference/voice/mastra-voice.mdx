@@ -88,106 +88,106 @@ class MyVoiceProvider extends MastraVoice {
 
 <PropertiesTable
   content={[
-  {
-    name: 'config',
-    type: 'VoiceConfig',
-    description: 'Configuration object for the voice service',
-    isOptional: true,
-  },
-  {
-    name: 'config.speechModel',
-    type: 'BuiltInModelConfig',
-    description: 'Configuration for the text-to-speech model',
-    isOptional: true,
-    properties: [
-      {
-        type: 'BuiltInModelConfig',
-        parameters: [
-          {
-            name: 'name',
-            type: 'string',
-            description: 'Name of the model to use',
-            isOptional: false,
-          },
-          {
-            name: 'apiKey',
-            type: 'string',
-            description: 'API key for the model service',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'config.listeningModel',
-    type: 'BuiltInModelConfig',
-    description: 'Configuration for the speech-to-text model',
-    isOptional: true,
-    properties: [
-      {
-        type: 'BuiltInModelConfig',
-        parameters: [
-          {
-            name: 'name',
-            type: 'string',
-            description: 'Name of the model to use',
-            isOptional: false,
-          },
-          {
-            name: 'apiKey',
-            type: 'string',
-            description: 'API key for the model service',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'config.speaker',
-    type: 'string',
-    description: 'Default speaker/voice ID to use',
-    isOptional: true,
-  },
-  {
-    name: 'config.name',
-    type: 'string',
-    description: 'Name for the voice provider instance',
-    isOptional: true,
-  },
-  {
-    name: 'config.realtimeConfig',
-    type: 'object',
-    description: 'Configuration for real-time speech-to-speech capabilities',
-    isOptional: true,
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'model',
-            type: 'string',
-            description: 'Model to use for real-time speech-to-speech capabilities',
-            isOptional: true,
-          },
-          {
-            name: 'apiKey',
-            type: 'string',
-            description: 'API key for the real-time service',
-            isOptional: true,
-          },
-          {
-            name: 'options',
-            type: 'unknown',
-            description: 'Provider-specific options for real-time capabilities',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'config',
+      type: 'VoiceConfig',
+      description: 'Configuration object for the voice service',
+      isOptional: true,
+    },
+    {
+      name: 'config.speechModel',
+      type: 'BuiltInModelConfig',
+      description: 'Configuration for the text-to-speech model',
+      isOptional: true,
+      properties: [
+        {
+          type: 'BuiltInModelConfig',
+          parameters: [
+            {
+              name: 'name',
+              type: 'string',
+              description: 'Name of the model to use',
+              isOptional: false,
+            },
+            {
+              name: 'apiKey',
+              type: 'string',
+              description: 'API key for the model service',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'config.listeningModel',
+      type: 'BuiltInModelConfig',
+      description: 'Configuration for the speech-to-text model',
+      isOptional: true,
+      properties: [
+        {
+          type: 'BuiltInModelConfig',
+          parameters: [
+            {
+              name: 'name',
+              type: 'string',
+              description: 'Name of the model to use',
+              isOptional: false,
+            },
+            {
+              name: 'apiKey',
+              type: 'string',
+              description: 'API key for the model service',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'config.speaker',
+      type: 'string',
+      description: 'Default speaker/voice ID to use',
+      isOptional: true,
+    },
+    {
+      name: 'config.name',
+      type: 'string',
+      description: 'Name for the voice provider instance',
+      isOptional: true,
+    },
+    {
+      name: 'config.realtimeConfig',
+      type: 'object',
+      description: 'Configuration for real-time speech-to-speech capabilities',
+      isOptional: true,
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'model',
+              type: 'string',
+              description: 'Model to use for real-time speech-to-speech capabilities',
+              isOptional: true,
+            },
+            {
+              name: 'apiKey',
+              type: 'string',
+              description: 'API key for the real-time service',
+              isOptional: true,
+            },
+            {
+              name: 'options',
+              type: 'unknown',
+              description: 'Provider-specific options for real-time capabilities',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Abstract methods
@@ -370,58 +370,58 @@ The MastraVoice class includes an event system for real-time communication. Stan
 
 <PropertiesTable
   content={[
-  {
-    name: 'speaker',
-    type: 'NodeJS.ReadableStream',
-    description: 'Emitted with an audio stream for each new response the voice provider speaks',
-  },
-  {
-    name: 'speaking',
-    type: '{ audio?: string }',
-    description: 'Emitted when the voice provider is speaking, contains audio data',
-  },
-  {
-    name: 'writing',
-    type: "{ text: string; role: 'assistant' | 'user' }",
-    description: 'Emitted when text is transcribed from speech',
-  },
-  {
-    name: 'error',
-    type: '{ message: string; code?: string; details?: unknown }',
-    description: 'Emitted when an error occurs',
-  },
-]}
+    {
+      name: 'speaker',
+      type: 'NodeJS.ReadableStream',
+      description: 'Emitted with an audio stream for each new response the voice provider speaks',
+    },
+    {
+      name: 'speaking',
+      type: '{ audio?: string }',
+      description: 'Emitted when the voice provider is speaking, contains audio data',
+    },
+    {
+      name: 'writing',
+      type: "{ text: string; role: 'assistant' | 'user' }",
+      description: 'Emitted when text is transcribed from speech',
+    },
+    {
+      name: 'error',
+      type: '{ message: string; code?: string; details?: unknown }',
+      description: 'Emitted when an error occurs',
+    },
+  ]}
 />
 
 ## Protected properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'listeningModel',
-    type: 'BuiltInModelConfig | undefined',
-    description: 'Configuration for the speech-to-text model',
-    isOptional: true,
-  },
-  {
-    name: 'speechModel',
-    type: 'BuiltInModelConfig | undefined',
-    description: 'Configuration for the text-to-speech model',
-    isOptional: true,
-  },
-  {
-    name: 'speaker',
-    type: 'string | undefined',
-    description: 'Default speaker/voice ID',
-    isOptional: true,
-  },
-  {
-    name: 'realtimeConfig',
-    type: '{ model?: string; apiKey?: string; options?: unknown } | undefined',
-    description: 'Configuration for real-time speech-to-speech capabilities',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'listeningModel',
+      type: 'BuiltInModelConfig | undefined',
+      description: 'Configuration for the speech-to-text model',
+      isOptional: true,
+    },
+    {
+      name: 'speechModel',
+      type: 'BuiltInModelConfig | undefined',
+      description: 'Configuration for the text-to-speech model',
+      isOptional: true,
+    },
+    {
+      name: 'speaker',
+      type: 'string | undefined',
+      description: 'Default speaker/voice ID',
+      isOptional: true,
+    },
+    {
+      name: 'realtimeConfig',
+      type: '{ model?: string; apiKey?: string; options?: unknown } | undefined',
+      description: 'Configuration for real-time speech-to-speech capabilities',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Telemetry support

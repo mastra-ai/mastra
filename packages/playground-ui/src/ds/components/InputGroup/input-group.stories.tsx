@@ -13,6 +13,7 @@ import {
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { IconEmail2 } from '@/ds/icons/central/IconEmail2';
+import { IconFilter2 } from '@/ds/icons/central/IconFilter2';
 import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
 import { IconSend } from '@/ds/icons/central/IconSend';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
@@ -80,6 +81,40 @@ export const WithInlineEndButton: Story = {
       </InputGroup>
     </div>
   ),
+};
+
+export const WithAppliedFilter: Story = {
+  render: () => (
+    <div className="grid w-80 gap-3">
+      <InputGroup size="sm">
+        <InputGroupInput placeholder="Search threads" />
+        <InputGroupAddon align="inline-end">
+          <InputGroupButton aria-label="Filter threads">
+            <IconFilter2 />
+          </InputGroupButton>
+        </InputGroupAddon>
+      </InputGroup>
+      <InputGroup size="sm">
+        <InputGroupInput placeholder="Search threads" />
+        <InputGroupAddon align="inline-end">
+          <InputGroupButton size="sm" variant="subtle" aria-label="Filter threads, 2 applied">
+            <IconFilter2 />
+            <span aria-hidden="true" className="tabular-nums">
+              2
+            </span>
+          </InputGroupButton>
+        </InputGroupAddon>
+      </InputGroup>
+    </div>
+  ),
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'A labelled button is the same chip as the icon one, so a filter that shows its count once applied keeps its height. `variant="subtle"` marks it applied.',
+      },
+    },
+  },
 };
 
 export const WithLeadingAndTrailing: Story = {

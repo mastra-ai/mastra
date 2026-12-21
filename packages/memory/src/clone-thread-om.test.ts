@@ -298,6 +298,29 @@ describe('cloneThread – Observational Memory', () => {
     });
   });
 
+  describe('observer and reflector input processors', () => {
+    it('clones a thread whose OM engine runs input processors, and keeps them out of the stored record', async () => {
+      const processor = { id: 'cache', processLLMRequest: () => undefined };
+      memory = new Memory({
+        storage: new InMemoryStore(),
+        options: {
+          observationalMemory: {
+            model: 'test-model',
+            observation: { inputProcessors: [processor] },
+            reflection: { inputProcessors: [processor] },
+          },
+        },
+      });
+      await seedThread('src-thread-processors', 2);
+      const record = await (await memory.omEngine)!.getOrCreateRecord('src-thread-processors', resourceId);
+
+      expect(record.config.observation).not.toHaveProperty('inputProcessors');
+      expect(record.config.reflection).not.toHaveProperty('inputProcessors');
+      const { clonedMessages } = await memory.cloneThread({ sourceThreadId: 'src-thread-processors' });
+      expect(clonedMessages).toHaveLength(2);
+    });
+  });
+
   describe('no OM present', () => {
     it('should clone thread successfully when no OM exists', async () => {
       await seedThread('src-thread-no-om', 3);

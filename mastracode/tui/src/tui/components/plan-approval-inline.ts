@@ -31,6 +31,7 @@ import {
   mastra,
 } from '../theme.js';
 import type { ChatSpacingKind } from './chat-spacing.js';
+import type { InlinePrompt } from './prompt-choices.js';
 
 export interface PlanApprovalInlineOptions {
   toolCallId: string;
@@ -150,7 +151,7 @@ function withPlanBar(lines: string[]): string[] {
   return lines.map(line => (line.replace(/\x1b\[[0-9;]*m/g, '').trim() === '' ? bar : `${bar} ${line}`));
 }
 
-export class PlanApprovalInlineComponent extends Container implements Focusable {
+export class PlanApprovalInlineComponent extends Container implements Focusable, InlinePrompt {
   override render(width: number): string[] {
     return withPlanBar(super.render(Math.max(1, width - 2)));
   }
@@ -235,12 +236,8 @@ export class PlanApprovalInlineComponent extends Container implements Focusable 
     }
   }
 
-  private renderSelectable(): void {
-    this.contentBox.clear();
-    this.selectList = undefined;
-    this.renderPlanHeader();
-
-    // Show diff when this is a resubmission with a previous plan
+  /** The plan, or its changes when this resubmits a plan the user asked to change. */
+  private renderPlanBody(): void {
     if (this.previousPlan) {
       this.contentBox.addChild(new Text(theme.fg('dim', 'Changes from previous plan:'), 0, 0));
       this.contentBox.addChild(new Spacer(1));
@@ -249,6 +246,18 @@ export class PlanApprovalInlineComponent extends Container implements Focusable 
       this.renderPlanContent();
     }
     this.contentBox.addChild(new Spacer(1));
+  }
+
+  /**
+   * The plan stays in the chat; the choices open in the prompt slot (renderChoices). The status row under the
+   * plan waits for the answer and then shows it, so answering doesn't change the plan's height.
+   */
+  private renderSelectable(): void {
+    this.contentBox.clear();
+    this.selectList = undefined;
+    this.renderPlanHeader();
+    this.renderPlanBody();
+    this.contentBox.addChild(new Text(theme.fg('dim', 'Approve the plan or request changes below'), 0, 0));
 
     const items: SelectItem[] = [
       {
@@ -269,10 +278,15 @@ export class PlanApprovalInlineComponent extends Container implements Focusable 
     this.selectList.onCancel = () => {
       this.handleReject();
     };
+  }
 
-    this.contentBox.addChild(this.selectList);
-    this.contentBox.addChild(new Spacer(1));
-    this.contentBox.addChild(new Text(theme.fg('dim', '↑↓ select · Enter confirm · Esc reject'), 0, 0));
+  renderChoices(width: number): string[] {
+    if (!this.selectList) return [];
+    return [...this.selectList.render(width), '', theme.fg('dim', 'Esc to reject')];
+  }
+
+  get settled(): boolean {
+    return this.resolved;
   }
 
   private renderStreaming(): void {
@@ -329,15 +343,12 @@ export class PlanApprovalInlineComponent extends Container implements Focusable 
     this.contentBox.clear();
 
     const icon = isApproved ? theme.fg('success', '✓') : theme.fg('error', '✗');
+    this.selectList = undefined;
     this.renderPlanHeader();
-    this.renderPlanContent();
-    this.contentBox.addChild(new Spacer(1));
-    this.contentBox.addChild(new Text(`${icon} ${theme.fg('dim', status)}`, 0, 0));
-    this.contentBox.addChild(new Spacer(1));
-    if (!isApproved) {
-      this.contentBox.addChild(new Text(theme.fg('dim', 'Send a message with your revision feedback'), 0, 0));
-      this.contentBox.addChild(new Spacer(1));
-    }
+    this.renderPlanBody();
+    // One row, where the plan waited for the answer.
+    const next = isApproved ? '' : ' · Send a message with your revision feedback';
+    this.contentBox.addChild(new Text(`${icon} ${theme.fg('dim', status + next)}`, 0, 0));
   }
 
   handleInput(data: string): void {

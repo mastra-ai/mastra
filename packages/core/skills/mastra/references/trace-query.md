@@ -99,6 +99,29 @@ For ordering, use a one-item array, such as `"orderBy":[{"field":"startedAt","di
 
 Check `capabilities.spanQuery` from the client SDK's `getObservabilityCapabilities()` before relying on span queries. Optional fields have separate capabilities, including `spanQueryContextFields`, `spanQueryModelFields`, and `spanQueryOutcomeFields`; consult the canonical reference for the exact fields each gates. Treat missing or false capabilities as unavailable. Missing values in a result may mean a field wasn't recorded or isn't supported, not that a run succeeded.
 
+## Search span content
+
+Use the `hasAllTokens` predicate when the user asks for runs that mentioned a word or error message, such as "find tool calls that failed with connection refused". It searches span `input`, `output`, `error`, their `*Preview` variants, or `all`. In `span query` and `span aggregate`, put it directly in `where`; in `trace query` and `trace aggregate`, put it inside `spans.some`. It isn't allowed under `not`, `none`, or in thread queries.
+
+```bash
+npx mastra api span query \
+  '{"timeRange":{"from":"2026-08-07T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"op":"and","args":[{"op":"eq","left":{"path":"spanType"},"right":{"literal":"tool_call"}},{"op":"hasAllTokens","left":{"path":"error"},"right":{"literal":"connection refused"}}]},"page":{"limit":25}}'
+npx mastra api trace query \
+  '{"timeRange":{"from":"2026-08-07T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"spans":{"some":{"op":"hasAllTokens","left":{"path":"all"},"right":{"literal":"refund order"}}}}}'
+```
+
+Check `traceQueryTokenSearch`, `traceAggregateTokenSearch`, `spanQueryTokenSearch`, or `spanAggregateTokenSearch` for the operation first; treat a missing or false value as unavailable and filter on structured fields instead. The Platform MCP tools can't search span content, so use the CLI or API.
+
+On Mastra Platform:
+
+- A span matches when the field contains every word, in any order. There's no phrase search, and words match whole (`time` doesn't match `timeout`).
+- ASCII characters other than letters and digits split words (`user_id` searches `user` and `id`), and ASCII case is ignored.
+- With `all`, one field must contain every word.
+- Limits: 5 distinct words per request, 256 characters per predicate, 120-day time range. Searches over 7 days can take up to 60 seconds and are limited per organization.
+- Errors: `404` means word search isn't enabled; `422 time_range_too_large` means narrow to 120 days; `422 invalid_literal` means more than 5 words; `422` or `504` `search_too_expensive` means narrow the time range or add structured filters; `429 search_busy` means wait a minute and retry. The CLI's default request timeout is 30 seconds, so pass `--timeout 90000` (milliseconds) for searches over 7 days.
+
+Read the [token search reference](https://mastra.ai/reference/observability/tracing/advanced-queries#search-span-content-by-token) for the predicate contract, and apply the Platform rules above before explaining missing results.
+
 ## Aggregate traces
 
 Use `mastra api trace aggregate` (`POST /api/observability/traces/aggregate`) when the question asks for counts or measures rather than individual traces: error rate per agent, p95 latency per workflow, daily token usage or cost. It accepts the same `timeRange` and `where` selection as `trace query`, so the same predicate counts exactly the traces a query would list.

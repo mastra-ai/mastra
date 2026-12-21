@@ -4,6 +4,8 @@ description: "Give Mastra agents Google Drive tools through Mastra Connect, and 
 packages:
   - "@mastra/connect"
   - "@mastra/google-drive"
+setup_prompt:
+  connect: additive
 ---
 
 import GoogleDriveConnectTools from "@site/src/components/connect/generated/google-drive.mdx";
@@ -28,30 +30,53 @@ Before you start, complete the [Connect setup](/docs/mastra-platform/connect#get
 ### Installation
 
 ```bash npm2yarn
-npm install @mastra/google-drive
+npm install @mastra/google-drive@latest
 ```
 
 ### Usage
 
-Add a `GoogleDriveFilesystem` to a workspace and assign it to an agent:
+Add the Drive folder ID and credentials to `.env`. This example uses an OAuth access token. For backend agents, use a [service account](#service-account) instead:
 
-```typescript
-import { Agent } from '@mastra/core/agent'
+```bash title=".env"
+GOOGLE_DRIVE_FOLDER_ID=1AbCdEfGhIjKlMnOpQrStUvWxYz
+GOOGLE_DRIVE_ACCESS_TOKEN=your-access-token
+```
+
+`GoogleDriveFilesystem` reads only the options you pass. Create the workspace in its own file so agents and scripts can share it:
+
+```typescript title="src/mastra/workspace.ts"
 import { Workspace } from '@mastra/core/workspace'
 import { GoogleDriveFilesystem } from '@mastra/google-drive'
 
-const workspace = new Workspace({
+export const workspace = new Workspace({
   filesystem: new GoogleDriveFilesystem({
     folderId: process.env.GOOGLE_DRIVE_FOLDER_ID!,
     accessToken: process.env.GOOGLE_DRIVE_ACCESS_TOKEN!,
   }),
 })
+```
 
-const agent = new Agent({
+Assign the workspace to an agent and register the agent on the Mastra instance:
+
+```typescript title="src/mastra/agents/drive-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { workspace } from '../workspace'
+
+export const driveAgent = new Agent({
   id: 'drive-agent',
   name: 'Drive Agent',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  instructions: 'You manage files in the Google Drive folder.',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   workspace,
+})
+```
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { driveAgent } from './agents/drive-agent'
+
+export const mastra = new Mastra({
+  agents: { driveAgent },
 })
 ```
 
@@ -140,82 +165,104 @@ const filesystem = new GoogleDriveFilesystem({
 })
 ```
 
+### Verify the setup
+
+Run a short script that lists the folder's contents. Listing works with read-only access, so it also verifies service accounts that can only read a personal Drive folder:
+
+```typescript title="src/verify-filesystem.ts"
+import { workspace } from './mastra/workspace'
+
+await workspace.init()
+const filesystem = workspace.filesystem
+if (!filesystem) throw new Error('The workspace has no filesystem')
+
+const entries = await filesystem.readdir('/')
+console.log(`Filesystem works: ${entries.length} entries`)
+await workspace.destroy()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-filesystem.ts
+```
+
+The script prints `Filesystem works` and the number of entries in the folder. If it throws, see [Troubleshoot](#troubleshoot).
+
 ### Constructor parameters
 
 <PropertiesTable
   content={[
-  {
-    name: 'folderId',
-    type: 'string',
-    description:
-      'ID of the Google Drive folder that acts as the workspace root. All paths are resolved inside this folder.',
-  },
-  {
-    name: 'accessToken',
-    type: 'string',
-    description: 'OAuth access token with access to the folder.',
-    isOptional: true,
-  },
-  {
-    name: 'getAccessToken',
-    type: '() => string | Promise<string>',
-    description: 'Callback that returns a fresh OAuth access token. Called on every request that needs authorization.',
-    isOptional: true,
-  },
-  {
-    name: 'serviceAccount',
-    type: '{ clientEmail: string; privateKey: string; privateKeyId?: string; scopes?: string[]; subject?: string }',
-    description: 'Service account credentials used to mint access tokens via the OAuth 2.0 JWT flow.',
-    isOptional: true,
-  },
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this filesystem instance',
-    isOptional: true,
-    defaultValue: '`google-drive:${folderId}`',
-  },
-  {
-    name: 'readOnly',
-    type: 'boolean',
-    description: 'When true, all write operations are blocked.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-  {
-    name: 'instructions',
-    type: 'InstructionsOption',
-    description: 'Override the default instructions returned to tool descriptions.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'folderId',
+      type: 'string',
+      description:
+        'ID of the Google Drive folder that acts as the workspace root. All paths are resolved inside this folder.',
+    },
+    {
+      name: 'accessToken',
+      type: 'string',
+      description: 'OAuth access token with access to the folder.',
+      isOptional: true,
+    },
+    {
+      name: 'getAccessToken',
+      type: '() => string | Promise<string>',
+      description: 'Callback that returns a fresh OAuth access token. Called on every request that needs authorization.',
+      isOptional: true,
+    },
+    {
+      name: 'serviceAccount',
+      type: '{ clientEmail: string; privateKey: string; privateKeyId?: string; scopes?: string[]; subject?: string }',
+      description: 'Service account credentials used to mint access tokens via the OAuth 2.0 JWT flow.',
+      isOptional: true,
+    },
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this filesystem instance',
+      isOptional: true,
+      defaultValue: '`google-drive:${folderId}`',
+    },
+    {
+      name: 'readOnly',
+      type: 'boolean',
+      description: 'When true, all write operations are blocked.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'instructions',
+      type: 'InstructionsOption',
+      description: 'Override the default instructions returned to tool descriptions.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Filesystem instance identifier',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: "Provider name ('GoogleDriveFilesystem')",
-  },
-  {
-    name: 'provider',
-    type: 'string',
-    description: "Provider identifier ('google-drive')",
-  },
-  {
-    name: 'readOnly',
-    type: 'boolean | undefined',
-    description: 'Whether the filesystem is in read-only mode',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Filesystem instance identifier',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: "Provider name ('GoogleDriveFilesystem')",
+    },
+    {
+      name: 'provider',
+      type: 'string',
+      description: "Provider identifier ('google-drive')",
+    },
+    {
+      name: 'readOnly',
+      type: 'boolean | undefined',
+      description: 'Whether the filesystem is in read-only mode',
+    },
+  ]}
 />
 
 ### Methods

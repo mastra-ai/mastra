@@ -1,3 +1,4 @@
+import { NOTIFICATION_NOT_BEFORE_METADATA_KEY } from '@mastra/code-sdk';
 import { InMemoryNotificationsStorage } from '@mastra/core/notifications';
 import type { SendNotificationSignalInput } from '@mastra/core/notifications';
 import { describe, expect, it, vi } from 'vitest';
@@ -5,15 +6,13 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SourceControlSession } from '../storage/domains/source-control/base.js';
 import type { FactoryRunBindingRecord, WorkItemSubscription } from '../storage/domains/work-items/base.js';
 import { createProviderWorkItemForTests } from '../storage/test-utils.js';
-import type { FactoryDeliveryController } from './deliver.js';
-import { SIGNAL_RATE_LIMIT, SIGNAL_RATE_WINDOW_MS, createFactoryMessagingTools } from './messaging-tools.js';
+import type { FactoryDeliveryAgent, FactoryDeliveryController } from './deliver.js';
+import { SIGNAL_RATE_LIMIT, createFactoryMessagingTools } from './messaging-tools.js';
 import type { FactoryMessagingToolDependencies } from './messaging-tools.js';
 import { FACTORY_TOOLS_WITHOUT_APPROVAL } from './permissions.js';
 import type { FactoryToolScope } from './scope.js';
 import type { FactoryToolDependencies } from './index.js';
 import { createFactoryTools } from './index.js';
-
-const QUEUE_WAIT_MS = 1100;
 
 const USER: FactoryToolScope = {
   orgId: 'org-1',
@@ -70,6 +69,44 @@ const ROWS: Record<string, SourceControlSession> = {
   }),
 };
 
+/**
+ * A Factory session report on session-1's thread, written straight to the store:
+ * delivered when `delivered`, else still waiting for delivery like one queued past the cap.
+ */
+async function reportTo(
+  env: ReturnType<typeof setup>,
+  {
+    sourceId,
+    priority = 'high',
+    delivered = false,
+    notBefore,
+    attributes,
+  }: {
+    sourceId: string;
+    priority?: 'high' | 'low';
+    delivered?: boolean;
+    notBefore?: Date;
+    attributes?: Record<string, string>;
+  },
+) {
+  const record = await env.notifications.createNotification({
+    resourceId: 'session-1',
+    threadId: 'thread-session-1',
+    source: 'factory-session',
+    sourceId,
+    kind: priority === 'high' ? 'done' : 'progress',
+    priority,
+    summary: `${sourceId} report`,
+    ...(attributes ? { attributes } : {}),
+    ...(notBefore
+      ? { deliverAt: notBefore, metadata: { [NOTIFICATION_NOT_BEFORE_METADATA_KEY]: notBefore.toISOString() } }
+      : {}),
+  });
+  return delivered
+    ? env.notifications.updateNotification({ id: record.id, threadId: record.threadId, status: 'delivered' })
+    : record;
+}
+
 function setup({
   subscriptions = [] as WorkItemSubscription[],
   bindings = [] as FactoryRunBindingRecord[],
@@ -78,17 +115,28 @@ function setup({
 } = {}) {
   const notifications = new InMemoryNotificationsStorage();
   const sent: Array<{ input: SendNotificationSignalInput; target: { resourceId: string; threadId: string } }> = [];
-  let createdAtOverride: Date | undefined;
   const agent = {
     sendNotificationSignal: vi.fn(
       async (input: SendNotificationSignalInput, target: { resourceId: string; threadId: string }) => {
         sent.push({ input, target });
-        const record = await notifications.createNotification({
+        // Defers to the sender's not-before time, as the code agent's delivery policy does.
+        const notBefore = input.metadata?.[NOTIFICATION_NOT_BEFORE_METADATA_KEY];
+        const deliverAt =
+          typeof notBefore === 'string' && Date.parse(notBefore) > Date.now() ? new Date(notBefore) : undefined;
+        const created = await notifications.createNotification({
           ...input,
           ...target,
-          ...(createdAtOverride ? { createdAt: createdAtOverride } : {}),
+          ...(deliverAt ? { deliverAt } : {}),
         });
-        return { record, decision: { action: 'deliver' as const }, persisted: Promise.resolve() };
+        // Delivered at once unless deferred, as core records it.
+        const record = deliverAt
+          ? created
+          : await notifications.updateNotification({ id: created.id, threadId: created.threadId, status: 'delivered' });
+        return {
+          record,
+          decision: deliverAt ? { action: 'defer' as const, deliverAt } : { action: 'deliver' as const },
+          persisted: Promise.resolve(),
+        };
       },
     ),
   };
@@ -97,7 +145,7 @@ function setup({
     stream: { isActive: () => busy.includes(resourceId) },
     model: { get: () => '' },
   });
-  let threadsGone = threads === 'gone';
+  const threadsGone = threads === 'gone';
   const controller = {
     queryThreadById: vi.fn(async ({ threadId }: { threadId: string }) =>
       threadsGone ? undefined : { id: threadId, resourceId: threadId.replace(/^thread-/, '') },
@@ -153,7 +201,11 @@ function setup({
       ),
     } as unknown as FactoryMessagingToolDependencies['workItems'],
     auditRecorder: auditRecorder as unknown as FactoryMessagingToolDependencies['auditRecorder'],
-    messaging: async () => ({ controller: controller as unknown as FactoryDeliveryController, notifications }),
+    messaging: async () => ({
+      controller: controller as unknown as FactoryDeliveryController,
+      notifications,
+      agent: agent as unknown as FactoryDeliveryAgent,
+    }),
   };
   const run = async (scope: FactoryToolScope, name: string, input: Record<string, unknown>) => {
     const tools = createFactoryMessagingTools(scope, deps);
@@ -168,12 +220,6 @@ function setup({
     auditRecorder,
     deps,
     run,
-    dropThreads: () => {
-      threadsGone = true;
-    },
-    ageDeliveredRecords: (createdAt: Date) => {
-      createdAtOverride = createdAt;
-    },
   };
 }
 
@@ -281,8 +327,18 @@ describe('factory_signal_session', () => {
     });
   });
 
-  it('queues the 11th message in 10 minutes from the same sender and allows another sender', async () => {
-    const { run, sent } = setup();
+  it('stores the 11th message in 10 minutes from the same sender for later, and allows another sender', async () => {
+    const { run, notifications, auditRecorder } = setup();
+    for (let i = 0; i < 101; i++) {
+      await notifications.createNotification({
+        threadId: 'thread-session-b',
+        source: 'factory-session',
+        kind: 'message',
+        summary: 'old',
+        createdAt: new Date('2020-01-01'),
+        attributes: { 'from-session': 'session-1' },
+      });
+    }
     for (let i = 0; i < SIGNAL_RATE_LIMIT; i += 1) {
       await expect(
         run(USER, 'factory_signal_session', { sessionId: 'session-b', message: `ping ${i}` }),
@@ -294,13 +350,92 @@ describe('factory_signal_session', () => {
       deliverAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
       note: expect.stringMatching(/^Queued; it will be delivered at about .+ Do not send it again\.$/),
     });
-    expect(sent).toHaveLength(SIGNAL_RATE_LIMIT);
+    // Waiting in the notification store, not in this process, so a restart keeps it.
+    const records = await notifications.listNotifications({ threadId: 'thread-session-b' });
+    expect(records.find(record => record.summary === 'again')).toMatchObject({
+      status: 'pending',
+      deliverAt: new Date((queued as { deliverAt: string }).deliverAt),
+    });
+    // Audited when accepted: a notification dispatcher delivers it later, with no sender to audit as.
+    expect(auditRecorder.record).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        metadata: expect.objectContaining({ targetSessionId: 'session-b', delivery: 'queued' }),
+      }),
+    );
     const other = { ...USER, sessionId: 'session-mine-private', threadId: 'thread-session-mine-private' };
     await expect(
       run(other, 'factory_signal_session', { sessionId: 'session-b', message: 'hi' }),
     ).resolves.toMatchObject({
       delivered: 'woken',
     });
+  });
+
+  it.each([
+    ['a slot years ahead', '2036-10-14T10:00:00.000Z'],
+    ['a slot at the last valid date', '+275760-09-13T00:00:00.000Z'],
+    ['a slot that is not a date', 'soon'],
+  ])('holds records written outside the tools with %s to one window', async (_label, slot) => {
+    const started = new Date('2026-10-14T10:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'], now: started });
+    const { run, notifications } = setup();
+    try {
+      // The agent controller's notifications route writes records with whatever metadata it is given.
+      for (let i = 0; i < SIGNAL_RATE_LIMIT; i += 1) {
+        await notifications.createNotification({
+          threadId: 'thread-session-b',
+          resourceId: 'session-b',
+          source: 'factory-session',
+          kind: 'message',
+          priority: 'medium',
+          summary: `forged ${i}`,
+          sourceId: 'session-1',
+          attributes: { 'from-session': 'session-1' },
+          metadata: { factoryRateSlot: slot },
+        });
+      }
+      await expect(
+        run(USER, 'factory_signal_session', { sessionId: 'session-b', message: 'real' }),
+      ).resolves.toMatchObject({ delivered: 'queued', deliverAt: '2026-10-14T10:10:00.000Z' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps counting its waiting messages when newer records from other senders bury them', async () => {
+    const started = new Date('2026-10-14T10:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'], now: started });
+    const { run, notifications } = setup();
+    try {
+      for (let i = 0; i < SIGNAL_RATE_LIMIT * 2; i += 1) {
+        await run(USER, 'factory_signal_session', { sessionId: 'session-b', message: `ping ${i}` });
+      }
+      // The first ten arrived; the last ten wait for 10:10.
+      for (const record of await notifications.listNotifications({ threadId: 'thread-session-b' })) {
+        if (!record.deliverAt) {
+          await notifications.updateNotification({ id: record.id, threadId: record.threadId, status: 'delivered' });
+        }
+      }
+      vi.setSystemTime(started.getTime() + 1_000);
+      for (let i = 0; i <= 100; i += 1) {
+        const other = await notifications.createNotification({
+          threadId: 'thread-session-b',
+          resourceId: 'session-b',
+          source: 'factory-session',
+          kind: 'message',
+          priority: 'medium',
+          summary: `other ${i}`,
+          sourceId: 'session-other',
+          attributes: { 'from-session': 'session-other' },
+        });
+        await notifications.updateNotification({ id: other.id, threadId: other.threadId, status: 'delivered' });
+      }
+
+      await expect(
+        run(USER, 'factory_signal_session', { sessionId: 'session-b', message: 'one more' }),
+      ).resolves.toMatchObject({ delivered: 'queued', deliverAt: '2026-10-14T10:20:00.000Z' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('counts only messages from the last 10 minutes', async () => {
@@ -319,72 +454,32 @@ describe('factory_signal_session', () => {
     }
   });
 
-  it('delivers queued messages in the order they were sent once the window allows', async () => {
+  it('gives each message past the cap its own later slot, counting the ones still waiting', async () => {
     const started = new Date('2026-10-14T10:00:00Z');
     vi.useFakeTimers({ toFake: ['Date'], now: started });
-    const { run, sent, ageDeliveredRecords } = setup();
+    const { run, notifications } = setup();
     try {
       for (let i = 0; i < SIGNAL_RATE_LIMIT; i += 1) {
+        vi.setSystemTime(started.getTime() + i * 60_000);
         await run(USER, 'factory_signal_session', { sessionId: 'session-b', message: `ping ${i}` });
       }
-      ageDeliveredRecords(new Date(started.getTime() - SIGNAL_RATE_WINDOW_MS - 1));
       const first = await run(USER, 'factory_signal_session', { sessionId: 'session-b', message: 'first queued' });
       const second = await run(USER, 'factory_signal_session', { sessionId: 'session-b', message: 'second queued' });
-      expect(first).toMatchObject({
+      // One window after the first and the second message sent.
+      expect(first).toEqual({
         delivered: 'queued',
         deliverAt: '2026-10-14T10:10:00.000Z',
         note: 'Queued; it will be delivered at about 2026-10-14T10:10:00.000Z. Do not send it again.',
       });
-      expect(second).toMatchObject({
-        delivered: 'queued',
-        deliverAt: '2026-10-14T10:10:00.000Z',
-      });
-      vi.useRealTimers();
-      await vi.waitFor(
-        () => {
-          expect(sent.slice(SIGNAL_RATE_LIMIT).map(entry => entry.input.summary)).toEqual([
-            'first queued',
-            'second queued',
-          ]);
-        },
-        { timeout: QUEUE_WAIT_MS * 2, interval: 20 },
-      );
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+      expect(second).toMatchObject({ delivered: 'queued', deliverAt: '2026-10-14T10:11:00.000Z' });
 
-  it('drops a queued message whose target thread is gone and records why', async () => {
-    const started = new Date('2026-10-14T10:00:00Z');
-    vi.useFakeTimers({ toFake: ['Date'], now: started });
-    const { run, sent, auditRecorder, dropThreads, ageDeliveredRecords } = setup();
-    try {
-      for (let i = 0; i < SIGNAL_RATE_LIMIT; i += 1) {
-        await run(USER, 'factory_signal_session', { sessionId: 'session-b', message: `ping ${i}` });
+      // The recipient's inbox can dismiss what arrived; those still hold their slots.
+      for (const record of await notifications.listNotifications({ threadId: 'thread-session-b' })) {
+        await notifications.updateNotification({ id: record.id, threadId: record.threadId, status: 'dismissed' });
       }
-      ageDeliveredRecords(new Date(started.getTime() - SIGNAL_RATE_WINDOW_MS - 1));
       await expect(
-        run(USER, 'factory_signal_session', { sessionId: 'session-b', message: 'will be gone' }),
-      ).resolves.toMatchObject({ delivered: 'queued' });
-
-      dropThreads();
-      vi.useRealTimers();
-      await vi.waitFor(
-        () => {
-          expect(auditRecorder.record).toHaveBeenCalledWith(
-            expect.objectContaining({
-              action: 'factory.agent.signaled',
-              metadata: expect.objectContaining({
-                targetSessionId: 'session-b',
-                delivery: 'dropped',
-                reason: 'thread-not-found',
-              }),
-            }),
-          );
-        },
-        { timeout: QUEUE_WAIT_MS * 2, interval: 20 },
-      );
-      expect(sent.filter(entry => entry.input.summary === 'will be gone')).toHaveLength(0);
+        run(USER, 'factory_signal_session', { sessionId: 'session-b', message: 'third queued' }),
+      ).resolves.toMatchObject({ delivered: 'queued', deliverAt: '2026-10-14T10:12:00.000Z' });
     } finally {
       vi.useRealTimers();
     }
@@ -606,7 +701,12 @@ describe('factory_message_origin', () => {
       await expect(
         env.run(WORKER, 'factory_message_origin', { message: 'more', inReplyTo: id }),
       ).resolves.toMatchObject({ delivered: 'queued' });
-      expect(env.sent).toHaveLength(SIGNAL_RATE_LIMIT);
+      const records = await env.notifications.listNotifications({ threadId: 'thread-session-1' });
+      expect(records.find(record => record.summary === 'more')).toMatchObject({
+        kind: 'reply',
+        status: 'pending',
+        deliverAt: expect.any(Date),
+      });
     });
 
     it('answers a private session when it belongs to the same person', async () => {
@@ -709,7 +809,9 @@ describe('factory_message_origin reports', () => {
     await expect(
       env.run(SIDE, 'factory_message_origin', { message: 'still going', status: 'progress' }),
     ).resolves.toMatchObject({ delivered: 1 });
-    expect(env.sent).toHaveLength(SIGNAL_RATE_LIMIT + 1);
+    const records = await env.notifications.listNotifications({ threadId: 'thread-session-1' });
+    expect(records.find(record => record.summary === 'one more')).toMatchObject({ deliverAt: expect.any(Date) });
+    expect(records.find(record => record.summary === 'still going')?.deliverAt).toBeFalsy();
   });
 
   it('fans an item worker’s report out to every subscriber but itself', async () => {
@@ -775,6 +877,323 @@ describe('factory_message_origin reports', () => {
     const records = await env.notifications.listNotifications({ threadId: 'thread-session-1' });
     const done = records.find(record => record.kind === 'done');
     expect(done?.payload).toEqual({ message: 'finished' });
+  });
+
+  it('wakes the follower with progress once no session has woken it for 15 minutes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = new Date('2026-12-18T13:17:00Z');
+      const at = (minutes: number) => vi.setSystemTime(start.getTime() + minutes * 60_000);
+      const env = setup();
+      vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
+        id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : (ROWS[id] ?? null),
+      );
+      const progress = async (minutes: number) => {
+        at(minutes);
+        await env.run(SIDE, 'factory_message_origin', { message: `step at ${minutes}`, status: 'progress' });
+        return env.sent.at(-1)!.input;
+      };
+
+      // Right after start, progress stays quiet and coalesces.
+      expect(await progress(5)).toMatchObject({ priority: 'low', coalesceKey: expect.any(String) });
+      at(16);
+      await env.run(SIDE, 'factory_message_origin', { message: 'root cause found', status: 'done' });
+      expect(await progress(20)).toMatchObject({ priority: 'low' });
+      // 15 minutes after the last report that could wake the follower, progress wakes it, uncoalesced.
+      const waking = await progress(31);
+      expect(waking.priority).toBe('medium');
+      expect(waking).not.toHaveProperty('coalesceKey');
+      // That wake restarts the interval.
+      expect(await progress(40)).toMatchObject({ priority: 'low' });
+      expect(await progress(46)).toMatchObject({ priority: 'medium' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('wakes the follower with progress from a session that never sent a waking report, counted from its start', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = new Date('2026-12-18T13:17:00Z');
+      vi.setSystemTime(start.getTime() + 16 * 60_000);
+      const env = setup();
+      vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
+        id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : (ROWS[id] ?? null),
+      );
+      await env.run(SIDE, 'factory_message_origin', { message: 'still on step 1', status: 'progress' });
+      expect(env.sent[0]!.input.priority).toBe('medium');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("doesn't wake the follower with progress when another session woke it in the last 15 minutes", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = new Date('2026-12-18T13:17:00Z');
+      vi.setSystemTime(start.getTime() + 20 * 60_000);
+      const env = setup();
+      vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
+        id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : (ROWS[id] ?? null),
+      );
+      await reportTo(env, { sourceId: 'session-other', delivered: true });
+      vi.setSystemTime(start.getTime() + 30 * 60_000);
+      await env.run(SIDE, 'factory_message_origin', { message: 'still on step 1', status: 'progress' });
+      expect(env.sent[0]!.input.priority).toBe('low');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('wakes the follower with progress when the only recent report still waits for delivery, past its scheduled time', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = new Date('2026-12-18T13:17:00Z');
+      vi.setSystemTime(start.getTime() + 22 * 60_000);
+      const env = setup();
+      vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
+        id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : (ROWS[id] ?? null),
+      );
+      // Scheduled for minute 25, but the dispatcher hasn't delivered it yet.
+      await reportTo(env, { sourceId: 'session-other', notBefore: new Date(start.getTime() + 25 * 60_000) });
+      vi.setSystemTime(start.getTime() + 30 * 60_000);
+
+      await env.run(SIDE, 'factory_message_origin', { message: 'still on step 1', status: 'progress' });
+      expect(env.sent.at(-1)!.input.priority).toBe('medium');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("doesn't wake the follower with progress just after a long-deferred report reached it", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = new Date('2026-12-18T13:17:00Z');
+      vi.setSystemTime(start.getTime() + 2 * 60_000);
+      const env = setup();
+      vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
+        id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : (ROWS[id] ?? null),
+      );
+      const queued = await reportTo(env, { sourceId: 'session-other' });
+      vi.setSystemTime(start.getTime() + 29 * 60_000);
+      await env.notifications.updateNotification({ id: queued.id, threadId: queued.threadId, status: 'delivered' });
+      vi.setSystemTime(start.getTime() + 30 * 60_000);
+
+      await env.run(SIDE, 'factory_message_origin', { message: 'still on step 1', status: 'progress' });
+      expect(env.sent.at(-1)!.input.priority).toBe('low');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("doesn't wake the follower with progress when a recent wake sits behind 1,001 newer queued reports", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = new Date('2026-12-18T13:17:00Z');
+      vi.setSystemTime(start.getTime() + 20 * 60_000);
+      const env = setup();
+      vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
+        id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : (ROWS[id] ?? null),
+      );
+      await reportTo(env, { sourceId: 'session-other', delivered: true });
+      for (let n = 0; n < 1001; n += 1) {
+        vi.setSystemTime(start.getTime() + 25 * 60_000 + n);
+        await reportTo(env, { sourceId: `session-queued-${n}`, notBefore: new Date(start.getTime() + 60 * 60_000) });
+      }
+      vi.setSystemTime(start.getTime() + 30 * 60_000);
+
+      await env.run(SIDE, 'factory_message_origin', { message: 'still on step 1', status: 'progress' });
+      expect(env.sent.at(-1)!.input.priority).toBe('low');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("doesn't wake the follower with progress when a recent wake sits behind 100 newer quiet records", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = new Date('2026-12-18T13:17:00Z');
+      const env = setup();
+      vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
+        id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : (ROWS[id] ?? null),
+      );
+      const record = (sourceId: string, priority: 'high' | 'low', minute: number, n: number) => {
+        vi.setSystemTime(start.getTime() + minute * 60_000 + n);
+        return reportTo(env, { sourceId, priority, delivered: true });
+      };
+      await record('session-other', 'high', 20, 0);
+      for (let n = 0; n < 101; n += 1) await record(`session-quiet-${n}`, 'low', 25, n);
+      vi.setSystemTime(start.getTime() + 30 * 60_000);
+
+      await env.run(SIDE, 'factory_message_origin', { message: 'still on step 1', status: 'progress' });
+      expect(env.sent.at(-1)!.input.priority).toBe('low');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['is itself a side session', { originSessionId: 'session-0', originThreadId: 'thread-session-0' }, false],
+    ['runs a work item', {}, true],
+  ])("doesn't wake a follower with progress when it %s", async (_case, origin, runsWorkItem) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = new Date('2026-12-18T13:17:00Z');
+      vi.setSystemTime(start.getTime() + 16 * 60_000);
+      const env = setup({ bindings: runsWorkItem ? [binding('item-9', 'session-1')] : [] });
+      vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
+        id === 'session-side'
+          ? row('session-side', { ...ROWS['session-side'], createdAt: start })
+          : id === 'session-1'
+            ? row('session-1', { ...ROWS['session-1'], ...origin })
+            : (ROWS[id] ?? null),
+      );
+      await env.run(SIDE, 'factory_message_origin', { message: 'still on step 1', status: 'progress' });
+      expect(env.sent[0]!.input.priority).toBe('low');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("wakes the origin's waiting message with the next progress, once, leaving its reply free", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-18T17:17:00Z'));
+      const env = setup();
+      const { notificationId } = (await env.run(USER, 'factory_signal_session', {
+        sessionId: 'session-side',
+        message: 'Open the PR now.',
+      })) as { notificationId: string };
+      vi.advanceTimersByTime(60_000);
+
+      const result = await env.run(SIDE, 'factory_message_origin', { message: 'Draft PR is open', status: 'progress' });
+
+      expect(result).toMatchObject({ delivered: 1, recipients: [{ sessionId: 'session-1' }] });
+      const woke = env.sent.at(-1)!;
+      expect(woke).toMatchObject({
+        target: { resourceId: 'session-1', threadId: 'thread-session-1' },
+        input: {
+          kind: 'progress',
+          priority: 'high',
+          attributes: { 'in-reply-to': notificationId, status: 'progress', 'from-session': 'session-side' },
+        },
+      });
+      expect(woke.input).not.toHaveProperty('coalesceKey');
+      vi.advanceTimersByTime(60_000);
+      await env.run(SIDE, 'factory_message_origin', { message: 'CI is running', status: 'progress' });
+      expect(env.sent.at(-1)!.input).toMatchObject({ kind: 'progress', priority: 'low' });
+      // The message's one reply is still free.
+      await expect(
+        env.run(SIDE, 'factory_message_origin', { message: 'PR #7675', inReplyTo: notificationId }),
+      ).resolves.toMatchObject({ delivered: 'woken' });
+      expect(env.sent.at(-1)!.input).toMatchObject({ kind: 'reply', attributes: { 'in-reply-to': notificationId } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("wakes the origin's waiting message with progress even when the session's signal window is full", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-18T17:17:00Z'));
+      const env = setup();
+      for (let i = 0; i < SIGNAL_RATE_LIMIT; i += 1) {
+        await env.run(SIDE, 'factory_message_origin', { message: `note ${i}` });
+      }
+      vi.advanceTimersByTime(60_000);
+      await env.run(USER, 'factory_signal_session', { sessionId: 'session-side', message: 'Open the PR now.' });
+      vi.advanceTimersByTime(60_000);
+
+      await expect(
+        env.run(SIDE, 'factory_message_origin', { message: 'Draft PR is open', status: 'progress' }),
+      ).resolves.toMatchObject({
+        delivered: 1,
+        recipients: [{ sessionId: 'session-1', delivered: expect.any(String) }],
+      });
+      const records = await env.notifications.listNotifications({ threadId: 'thread-session-1' });
+      const woke = records.find(record => record.summary === 'Draft PR is open');
+      expect(woke).toMatchObject({ priority: 'high' });
+      expect(woke?.deliverAt).toBeFalsy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("wakes the origin's waiting message with progress while the session's explicit reply waits past the cap", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-18T17:17:00Z'));
+      const env = setup();
+      for (let i = 0; i < SIGNAL_RATE_LIMIT; i += 1) {
+        await env.run(SIDE, 'factory_message_origin', { message: `note ${i}` });
+      }
+      vi.advanceTimersByTime(60_000);
+      const { notificationId } = (await env.run(USER, 'factory_signal_session', {
+        sessionId: 'session-side',
+        message: 'Open the PR now.',
+      })) as { notificationId: string };
+      await expect(
+        env.run(SIDE, 'factory_message_origin', { message: 'On it', inReplyTo: notificationId }),
+      ).resolves.toMatchObject({ delivered: 'queued' });
+      vi.advanceTimersByTime(60_000);
+
+      await env.run(SIDE, 'factory_message_origin', { message: 'Draft PR is open', status: 'progress' });
+
+      expect(env.sent.at(-1)!.input).toMatchObject({
+        kind: 'progress',
+        priority: 'high',
+        attributes: { 'in-reply-to': notificationId },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("doesn't turn progress into an answer once the origin heard from the session after asking", async () => {
+    const env = setup();
+    await env.run(USER, 'factory_signal_session', { sessionId: 'session-side', message: 'How is it going?' });
+    await env.run(SIDE, 'factory_message_origin', { message: 'Step 2 of 4 done', status: 'done' });
+
+    await env.run(SIDE, 'factory_message_origin', { message: 'Starting step 3', status: 'progress' });
+
+    expect(env.sent.at(-1)!.input).toMatchObject({ kind: 'progress', priority: 'low' });
+  });
+
+  it("doesn't turn progress into an answer when a report queued before the origin asked reached it afterwards", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-18T13:00:00Z'));
+      const env = setup();
+      const queued = await reportTo(env, { sourceId: 'session-side', attributes: { 'from-session': 'session-side' } });
+      vi.setSystemTime(new Date('2026-12-18T13:10:00Z'));
+      await env.run(USER, 'factory_signal_session', { sessionId: 'session-side', message: 'How is it going?' });
+      vi.setSystemTime(new Date('2026-12-18T13:20:00Z'));
+      await env.notifications.updateNotification({ id: queued.id, threadId: queued.threadId, status: 'delivered' });
+      vi.setSystemTime(new Date('2026-12-18T13:21:00Z'));
+
+      await env.run(SIDE, 'factory_message_origin', { message: 'Starting step 3', status: 'progress' });
+
+      expect(env.sent.at(-1)!.input).toMatchObject({ kind: 'progress', priority: 'low' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a muted side session's progress muted even while the origin waits on an answer", async () => {
+    const env = setup();
+    await env.run(USER, 'factory_signal_session', { sessionId: 'session-side-muted', message: 'Status?' });
+    const sends = env.sent.length;
+
+    const muted = {
+      ...SIDE,
+      sessionId: 'session-side-muted',
+      resourceId: 'session-side-muted',
+      threadId: 'thread-session-side-muted',
+    };
+    const result = await env.run(muted, 'factory_message_origin', { message: 'Working', status: 'progress' });
+
+    expect(result).toMatchObject({ delivered: 0, muted: true });
+    expect(env.sent).toHaveLength(sends);
   });
 });
 

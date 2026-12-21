@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { Agent } from '../../agent';
 import { createScorer } from '../base';
 import { notScorable } from '../not-scorable';
-import { runEvals } from '.';
+import { runEvals } from './index';
 
 // ─── AIMock lifecycle ───────────────────────────────────────────────────────────
 

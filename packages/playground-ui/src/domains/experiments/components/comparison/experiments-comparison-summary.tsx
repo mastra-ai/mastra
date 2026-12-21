@@ -7,9 +7,9 @@ import { useExperimentsComparison } from './experiments-comparison-context';
 import { ExperimentsComparisonSummaryRow } from './experiments-comparison-summary-row';
 
 export interface ExperimentsComparisonSummaryProps {
-  /** Shows the total cost and tokens lines. False when the observability storage cannot serve metrics. */
+  /** Shows the cost, judge cost and tokens lines. False when the observability storage cannot serve metrics. */
   showUsage?: boolean;
-  /** Usage of each experiment, keyed by experiment id, for the total cost and tokens. */
+  /** Usage of each experiment, keyed by experiment id, for the cost, judge cost and tokens. */
   usageById?: BuildComparisonRowsParams['usageById'];
 }
 
@@ -19,10 +19,13 @@ export function ExperimentsComparisonSummary({ showUsage = false, usageById }: E
   const summaries = scorerSummaries(rows, experimentIds);
   const metrics = experimentIds.map((experimentId, index): ComparisonSideMetrics => {
     const summary = usageById?.[experimentId]?.summary;
+    const judge = usageById?.[experimentId]?.judge;
     return {
       ...columnMetrics(rows, index),
       cost: summary?.estimatedCost,
       costUnit: summary?.costUnit,
+      judgeCost: judge?.estimatedCost,
+      judgeCostUnit: judge?.costUnit,
       tokens: totalTokens(summary),
     };
   });
@@ -66,15 +69,15 @@ const columnMetrics = (rows: ComparisonRow[], index: number): ComparisonSideMetr
 
 /** Per-scorer averages for each column; contenders also carry their delta against the baseline. */
 const scorerSummaries = (rows: ComparisonRow[], experimentIds: string[]): ScorerSummary[][] => {
-  const scorerIds = [
-    ...new Set(rows.flatMap(row => row.sides.flatMap(side => side.scores.map(score => score.scorerId)))),
-  ].toSorted();
+  const scores = rows.flatMap(row => row.sides.flatMap(side => side.scores));
+  const scorerNames = new Map(scores.map(score => [score.scorerId, score.scorerName]));
+  const scorerIds = [...scorerNames.keys()].toSorted();
   return experimentIds.map((_, index) =>
     scorerIds.map(scorerId => {
       const value = average(rows, index, scorerId);
       const baseline = average(rows, 0, scorerId);
       const delta = index > 0 && value != null && baseline != null ? value - baseline : null;
-      return { scorerId, average: value, delta };
+      return { scorerId, scorerName: scorerNames.get(scorerId), average: value, delta };
     }),
   );
 };

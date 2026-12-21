@@ -56,7 +56,7 @@ export function ComposerSuggestions({
             </div>
           )}
           <ScrollArea maxHeight="min(22rem, 50dvh)">
-            <ScrollAreaViewport className="overscroll-y-contain">
+            <ScrollAreaViewport containOverscroll>
               <div id={id} role="listbox" aria-label={label} className="flex flex-col gap-px p-1.5">
                 {items.map((item, index) => (
                   <button

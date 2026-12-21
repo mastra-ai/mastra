@@ -51,19 +51,18 @@ export const AgentProfileTabs = ({
   const browserTabEnabled = gates.browser;
   const integrationsTabEnabled = gates.integrations;
 
-  const tabContentClassName = 'h-full min-h-0 pb-4 pt-4';
-  // The Model/Tools tabs use a two-pane layout whose left filter pane must run
-  // the full height of the panel, so they manage their own vertical spacing
-  // instead of inheriting the shared vertical padding.
-  const twoPaneTabContentClassName = 'h-full min-h-0 !py-0';
+  // Panels are flush: the Model/Tools tabs use a two-pane layout whose left filter pane must run
+  // the full height of the panel, so they manage their own vertical spacing. The other panes sit
+  // inside this 16px band.
+  const paneClassName = 'py-4';
   const isEditable = !disabled;
 
   const defaultTab = modelTabEnabled ? 'model' : toolsTabEnabled ? 'tools' : 'instructions';
 
   return (
     <div className="h-full min-h-0 overflow-hidden" data-testid="agent-profile-tabs">
-      <Tabs defaultTab={defaultTab} className="grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)] overflow-hidden">
-        <TabList sticky className="px-4" style={tabListStyle}>
+      <Tabs defaultTab={defaultTab} layout="fill" className="h-full min-h-0">
+        <TabList sticky className="mx-4" style={tabListStyle}>
           {modelTabEnabled && <Tab value="model">Model</Tab>}
           {toolsTabEnabled && <Tab value="tools">Tools</Tab>}
           <Tab value="instructions">Instructions</Tab>
@@ -74,36 +73,44 @@ export const AgentProfileTabs = ({
 
         <div className="h-full min-h-0 overflow-y-auto">
           {modelTabEnabled && (
-            <TabContent value="model" className={twoPaneTabContentClassName}>
+            <TabContent value="model" flush>
               <Models editable={isEditable} />
             </TabContent>
           )}
 
           {toolsTabEnabled && (
-            <TabContent value="tools" className={twoPaneTabContentClassName}>
+            <TabContent value="tools" flush>
               <Tools availableAgentTools={availableAgentTools} editable={isEditable} />
             </TabContent>
           )}
 
-          <TabContent value="instructions" className={tabContentClassName}>
-            <Instructions editable={isEditable} fallbackPrompt={fallbackInstructions} />
+          <TabContent value="instructions" flush>
+            <div className={paneClassName}>
+              <Instructions editable={isEditable} fallbackPrompt={fallbackInstructions} />
+            </div>
           </TabContent>
 
           {skillsTabEnabled && (
-            <TabContent value="skills" className={tabContentClassName}>
-              <Skills availableSkills={availableSkills} editable={isEditable} />
+            <TabContent value="skills" flush>
+              <div className={paneClassName}>
+                <Skills availableSkills={availableSkills} editable={isEditable} />
+              </div>
             </TabContent>
           )}
 
           {browserTabEnabled && (
-            <TabContent value="browser" className={tabContentClassName}>
-              <Browser editable={isEditable} />
+            <TabContent value="browser" flush>
+              <div className={paneClassName}>
+                <Browser editable={isEditable} />
+              </div>
             </TabContent>
           )}
 
           {integrationsTabEnabled && (
-            <TabContent value="integrations" className={tabContentClassName}>
-              <Integrations agentId={agentId} editable={isEditable} />
+            <TabContent value="integrations" flush>
+              <div className={paneClassName}>
+                <Integrations agentId={agentId} editable={isEditable} />
+              </div>
             </TabContent>
           )}
         </div>

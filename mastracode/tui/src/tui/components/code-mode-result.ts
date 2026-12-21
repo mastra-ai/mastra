@@ -3,6 +3,8 @@
  * The tool id is configurable, so calls are recognized by the shape of their args and result, never by name.
  */
 
+import { formatDuration } from '../format-duration.js';
+
 export type CodeModeCallStatus = 'success' | 'error' | 'suspended';
 
 export interface CodeModeNestedCall {
@@ -24,8 +26,6 @@ export interface CodeModeResult {
   error?: { message: string; name?: string; line?: number };
   /** Absent for Code Mode implementations that do not report nested calls. */
   toolCalls?: CodeModeNestedCall[];
-  /** Nested calls left out of `toolCalls` by its size cap. */
-  toolCallsOmitted?: number;
 }
 
 /** CSI, OSC, and DCS/SOS/PM/APC sequences, and other two-byte ESC sequences. */
@@ -114,12 +114,7 @@ export function parseCodeModeResult(args: unknown, resultText: string): CodeMode
     logs,
     error: parseError(parsed.error),
     toolCalls,
-    toolCallsOmitted: parseOmitted(parsed.toolCallsOmitted),
   };
-}
-
-function parseOmitted(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
 function parseNestedCalls(value: unknown): CodeModeNestedCall[] {
@@ -135,7 +130,6 @@ export type CodeModePause =
       kind: 'suspended';
       call: { key: string; tool: string };
       toolCalls: CodeModeNestedCall[];
-      toolCallsOmitted?: number;
     }
   | { kind: 'approval'; toolName: string; args: unknown };
 
@@ -165,7 +159,6 @@ export function parseCodeModeSuspension(payload: unknown): Extract<CodeModePause
     kind: 'suspended',
     call: { key: call.key, tool: call.tool },
     toolCalls: parseNestedCalls(payload.toolCalls),
-    toolCallsOmitted: parseOmitted(payload.toolCallsOmitted),
   };
 }
 
@@ -185,7 +178,6 @@ export function getPausedCodeModeView(pause: CodeModePause): CodeModeResult {
     toolCalls: listed
       ? pause.toolCalls
       : [...pause.toolCalls, { key: pause.call.key, tool: pause.call.tool, status: 'suspended' }],
-    toolCallsOmitted: pause.toolCallsOmitted,
   };
 }
 
@@ -218,9 +210,7 @@ export function formatNestedCallArgs(input: unknown, maxLength = 60): string {
 
 export function formatCallDuration(ms: number | undefined): string {
   if (ms === undefined || ms < 0) return '';
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  return `${Math.floor(ms / 60_000)}m ${Math.floor((ms % 60_000) / 1000)}s`;
+  return formatDuration(ms, { precision: 'ms' });
 }
 
 function stringify(value: unknown, indent?: number): string {

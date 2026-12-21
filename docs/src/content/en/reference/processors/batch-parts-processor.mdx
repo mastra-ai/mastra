@@ -25,67 +25,67 @@ const processor = new BatchPartsProcessor({
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: 'Options',
-    description: 'Configuration options for batching stream parts',
-    isOptional: true,
-    properties: [
-      {
-        type: 'Options',
-        parameters: [
-          {
-            name: 'batchSize',
-            type: 'number',
-            description: 'Number of parts to batch together before emitting',
-            isOptional: true,
-            default: '5',
-          },
-          {
-            name: 'maxWaitTime',
-            type: 'number',
-            description:
-              "Maximum time to wait before emitting a batch (in milliseconds). If set, will emit the current batch even if it hasn't reached batchSize",
-            isOptional: true,
-            default: 'undefined (no timeout)',
-          },
-          {
-            name: 'emitOnNonText',
-            type: 'boolean',
-            description: 'Whether to emit immediately when a non-text part is encountered',
-            isOptional: true,
-            default: 'true',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'options',
+      type: 'Options',
+      description: 'Configuration options for batching stream parts',
+      isOptional: true,
+      properties: [
+        {
+          type: 'Options',
+          parameters: [
+            {
+              name: 'batchSize',
+              type: 'number',
+              description: 'Number of parts to batch together before emitting',
+              isOptional: true,
+              default: '5',
+            },
+            {
+              name: 'maxWaitTime',
+              type: 'number',
+              description:
+                "Maximum time to wait before emitting a batch (in milliseconds). When the time limit is reached, the batch is marked for flushing and emits with the next stream part, even if it hasn't reached batchSize",
+              isOptional: true,
+              default: 'undefined (no timeout)',
+            },
+            {
+              name: 'emitOnNonText',
+              type: 'boolean',
+              description: 'Whether to emit immediately when a non-text part is encountered',
+              isOptional: true,
+              default: 'true',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: "Processor identifier set to 'batch-parts'",
-    isOptional: false,
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Processor display name. Always `Batch Parts`.',
-    isOptional: false,
-  },
-  {
-    name: 'processOutputStream',
-    type: '(args: { part: ChunkType; streamParts: ChunkType[]; state: Record<string, any>; abort: (reason?: string) => never; writer?: { custom: (data: ChunkType) => Promise<void> } }) => Promise<ChunkType | null>',
-    description: 'Processes streaming output parts to batch them together',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: "Processor identifier set to 'batch-parts'",
+      isOptional: false,
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Processor display name. Always `Batch Parts`.',
+      isOptional: false,
+    },
+    {
+      name: 'processOutputStream',
+      type: '(args: { part: ChunkType; streamParts: ChunkType[]; state: Record<string, any>; abort: (reason?: string) => never; writer?: { custom: (data: ChunkType) => Promise<void> } }) => Promise<ChunkType | null>',
+      description: 'Processes streaming output parts to batch them together',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Extended usage example
@@ -98,7 +98,7 @@ export const agent = new Agent({
   id: 'batched-agent',
   name: 'batched-agent',
   instructions: 'You are a helpful assistant',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   outputProcessors: [
     new BatchPartsProcessor({
       batchSize: 5,

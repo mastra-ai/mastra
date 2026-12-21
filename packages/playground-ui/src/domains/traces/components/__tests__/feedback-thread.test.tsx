@@ -13,20 +13,14 @@ type ThreadProps = Pick<FeedbackThreadProps, 'variant'> &
   FeedbackThreadComposerProps &
   Omit<FeedbackThreadItemsProps, 'items'> & {
     feedbackData: FeedbackListResponse;
-    onPageChange?: (page: number) => void;
   };
 
-/** The thread with a loaded page: the composer, the page's feedback and its paging, as a host composes them. */
-function Thread({ variant, onSubmit, feedbackData, onPageChange = () => {}, onDelete, onMarkReviewed }: ThreadProps) {
+/** The thread with a loaded page: the composer and the page's feedback, as a host composes them. */
+function Thread({ variant, onSubmit, feedbackData, onDelete, onMarkReviewed }: ThreadProps) {
   return (
     <FeedbackThread variant={variant}>
       <FeedbackThread.Composer onSubmit={onSubmit} />
       <FeedbackThread.Items items={feedbackData.feedback} onDelete={onDelete} onMarkReviewed={onMarkReviewed} />
-      <FeedbackThread.Pagination
-        page={feedbackData.pagination.page}
-        hasMore={feedbackData.pagination.hasMore}
-        onPageChange={onPageChange}
-      />
     </FeedbackThread>
   );
 }
@@ -83,6 +77,17 @@ describe('FeedbackThread', () => {
     expect(document.querySelector('[data-slot="comment-item-author"]')).toBeNull();
     // No author means no avatar gutter, otherwise the row is indented by an empty 24px column.
     expect(document.querySelector('[data-slot="comment-item-avatar"]')).toBeNull();
+  });
+
+  it.each([
+    { feedbackType: 'thumbs', value: -1, comment: 'Wrong answer', body: '\u{1F44E} · Wrong answer' },
+    { feedbackType: 'rating', value: 4, comment: 'Almost right', body: '4 · Almost right' },
+    // Mastra Code sends a comment's text as both its value and its comment.
+    { feedbackType: 'comment', value: 'Nice', comment: 'Nice', body: 'Nice' },
+  ])('shows a $feedbackType with its value and comment', ({ body, ...feedback }) => {
+    render(<Thread feedbackData={listFeedbackResponse([{ ...comment, ...feedback }])} onSubmit={vi.fn()} />);
+
+    expect(screen.getByText(body)).toBeTruthy();
   });
 
   it('renders the author avatar and name when the feedback has an author', () => {
@@ -143,21 +148,6 @@ describe('FeedbackThread', () => {
     expect(getSubmit().disabled).toBe(true);
     type('   ');
     expect(getSubmit().disabled).toBe(true);
-  });
-
-  it('pages through feedback when there is more than one page', () => {
-    const onPageChange = vi.fn();
-    render(
-      <Thread
-        feedbackData={{ ...feedbackData, pagination: { page: 0, perPage: 10, total: 20, hasMore: true } }}
-        onPageChange={onPageChange}
-        onSubmit={vi.fn()}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-
-    expect(onPageChange).toHaveBeenCalledWith(1);
   });
 
   describe('when a submission succeeds', () => {

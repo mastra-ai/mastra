@@ -1,5 +1,5 @@
-import type { Mastra } from '..';
 import type { AgentBackgroundConfig } from '../background-tasks';
+import type { Mastra } from '../index';
 import type { MastraLegacyLanguageModel } from '../llm/model/shared.types';
 import type { MastraLanguageModel, MastraMemory } from '../memory';
 import type { RequestContext } from '../request-context';

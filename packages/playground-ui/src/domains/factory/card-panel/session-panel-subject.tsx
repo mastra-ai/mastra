@@ -11,7 +11,7 @@ export interface SessionPanelSubjectFallback {
 }
 
 function userThreadIcon(userThread: boolean | undefined) {
-  return userThread ? <IconUser aria-hidden className="size-icon-md text-muted-foreground" /> : undefined;
+  return userThread ? <IconUser aria-hidden tone="muted" className="size-icon-md" /> : undefined;
 }
 
 /**

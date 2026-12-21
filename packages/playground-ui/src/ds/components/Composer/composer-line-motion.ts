@@ -1,7 +1,11 @@
-// The action groups are absent: CSS pins them to the box's bottom corners in both layouts.
-const PARTS = '[data-slot="composer-box-content"] > :not([data-slot="composer-actions"])';
+// The action groups are absent: CSS pins them to the box's bottom corners in both layouts. The trailing
+// controls glide too, since detail actions showing or hiding between them shift them along the row.
+const END = '[data-slot="composer-actions-end"]';
+const PARTS = [
+  '[data-slot="composer-box-content"] > :not([data-slot="composer-actions"])',
+  `${END} > :not([data-slot="composer-actions-detail"])`,
+].join(', ');
 const DETAILS = '[data-slot="composer-actions-detail"] > *';
-const GROUPS = '[data-slot="composer-actions-start"], [data-slot="composer-actions-end"]';
 const LINE_HIDDEN = '[data-composer-line-hidden]';
 
 interface Offset {
@@ -19,32 +23,30 @@ interface Presence {
 interface LineHidden {
   width: number;
   display: string;
+  opacity: number;
+  margin: number;
 }
 
 interface Layout {
   boxHeight: number;
   parts: Map<HTMLElement, Offset>;
-  details: Map<HTMLElement, Offset & Presence>;
+  details: Map<HTMLElement, Presence>;
   lineHidden: Map<HTMLElement, LineHidden>;
-}
-
-const isEndGroup = (element: Element) => element.getAttribute('data-slot') === 'composer-actions-end';
-
-function offsetFrom(anchor: DOMRect, element: Element, fromEnd: boolean): Offset {
-  const rect = element.getBoundingClientRect();
-  return { x: fromEnd ? rect.right - anchor.right : rect.left - anchor.left, y: rect.top - anchor.top };
 }
 
 /**
  * Parts are placed by where their content starts, so a padding change between the two layouts never
- * jumps, and from the box's bottom edge, which holds still while the box grows upward.
+ * jumps, and from the box's bottom edge, which holds still while the box grows upward. Trailing controls
+ * are placed by their end, which holds still while one of them, such as the model picker, glides its width.
  */
 function partOffset(box: DOMRect, part: HTMLElement): Offset {
   const content = part.querySelector('[data-slot="composer-input"]') ?? part;
   const rect = content.getBoundingClientRect();
   const style = getComputedStyle(content);
   return {
-    x: rect.left - box.left + Number.parseFloat(style.paddingLeft),
+    x: part.matches(`${END} > *`)
+      ? rect.right - box.right
+      : rect.left - box.left + Number.parseFloat(style.paddingLeft),
     y: rect.top - box.bottom + Number.parseFloat(style.paddingTop),
   };
 }
@@ -65,19 +67,17 @@ function readLayout(box: HTMLElement): Layout {
   const parts = new Map<HTMLElement, Offset>();
   for (const part of box.querySelectorAll<HTMLElement>(PARTS)) parts.set(part, partOffset(boxRect, part));
 
-  const details = new Map<HTMLElement, Offset & Presence>();
-  for (const detail of box.querySelectorAll<HTMLElement>(DETAILS)) {
-    const group = detail.closest(GROUPS);
-    if (!group) continue;
-    const offset = offsetFrom(group.getBoundingClientRect(), detail, isEndGroup(group));
-    details.set(detail, { ...offset, ...presence(detail) });
-  }
+  const details = new Map<HTMLElement, Presence>();
+  for (const detail of box.querySelectorAll<HTMLElement>(DETAILS)) details.set(detail, presence(detail));
 
   const lineHidden = new Map<HTMLElement, LineHidden>();
   for (const element of box.querySelectorAll<HTMLElement>(LINE_HIDDEN)) {
+    const style = getComputedStyle(element);
     lineHidden.set(element, {
       width: element.getBoundingClientRect().width,
-      display: getComputedStyle(element).display,
+      display: style.display,
+      opacity: Number(style.opacity),
+      margin: Number.parseFloat(style.marginInlineEnd) || 0,
     });
   }
 
@@ -149,15 +149,14 @@ function glideLineHidden(
 ): Animation | undefined {
   const leaving = to.width < 0.5;
   if (leaving && !glides) return undefined;
-  const keyframes: PropertyIndexedKeyframes = { opacity: leaving ? [1, 0] : [0, 1] };
+  // Starts from where it was drawn, so a change that interrupts a running glide picks up from there.
+  const hidden = from.display === 'none';
+  const keyframes: PropertyIndexedKeyframes = { opacity: [hidden ? 0 : from.opacity, leaving ? 0 : 1] };
   if (glides) {
     const parent = element.parentElement;
     const gap = parent ? Number.parseFloat(getComputedStyle(parent).columnGap) || 0 : 0;
-    const shown = { width: px(leaving ? from.width : to.width), margin: '0px' };
-    const gone = { width: '0px', margin: px(-gap) };
-    const [start, end] = leaving ? [shown, gone] : [gone, shown];
-    keyframes.width = [start.width, end.width];
-    keyframes.marginInlineEnd = [start.margin, end.margin];
+    keyframes.width = [px(from.width), px(to.width)];
+    keyframes.marginInlineEnd = [px(hidden ? -gap : from.margin), px(leaving ? -gap : 0)];
     keyframes.minWidth = ['0px', '0px'];
     keyframes.overflow = ['clip', 'clip'];
   }
@@ -218,27 +217,13 @@ export function morphComposerLine(root: HTMLElement, apply: () => void, running:
     }
   }
 
+  // Leaving, it hides at once: faded out where it stood, it would sit under the controls that close up over it.
+  // Arriving, it fades in only as the input lands, so the input never slides across it while it shows.
   for (const [detail, to] of last.details) {
     const from = first.details.get(detail);
-    if (!from || from.opacity === to.opacity) continue;
-    if (to.shown) {
-      animations.push(detail.animate({ opacity: [from.opacity, to.opacity] }, timing));
-      continue;
-    }
-    // Leaving, it holds the spot and width it had in its group and is gone before the input slides over it.
-    const held = `${px(from.x - to.x)} ${px(from.y - to.y)}`;
-    animations.push(
-      detail.animate(
-        {
-          opacity: [from.opacity, to.opacity],
-          visibility: ['visible', 'visible'],
-          translate: [held, held],
-          width: [px(from.width), px(from.width)],
-          maxWidth: ['none', 'none'],
-        },
-        { ...timing, duration: Number(timing.duration) / 2 },
-      ),
-    );
+    if (!from || !to.shown || from.opacity === to.opacity) continue;
+    const opacity = [from.opacity, from.opacity, to.opacity];
+    animations.push(detail.animate({ opacity, offset: [0, 0.9, 1] }, timing));
   }
 
   for (const [element, to] of last.lineHidden) {
