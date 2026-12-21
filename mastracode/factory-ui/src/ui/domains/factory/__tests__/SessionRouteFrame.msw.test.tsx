@@ -339,11 +339,15 @@ describe('SessionRouteFrame', () => {
       renderHeader();
 
       const current = await screen.findByRole('button', { name: `Change stage from ${name}` });
+      const stageBar = screen.getByRole('group', { name: 'Card stage' });
+      // The agent hangs in a tab under the pill, not in the stage trigger.
+      expect(current).toHaveTextContent(new RegExp(`^${name}$`));
       if (agent) {
-        expect(current).toHaveTextContent(new RegExp(`^${name}${agent}$`));
+        expect(within(stageBar).getByText(agent)).toBeVisible();
         expect(current).toHaveAccessibleDescription(`Worked by ${agent}`);
       } else {
-        expect(current).toHaveTextContent(new RegExp(`^${name}$`));
+        expect(within(stageBar).queryByText('Code agent')).not.toBeInTheDocument();
+        expect(within(stageBar).queryByText('Proofreader')).not.toBeInTheDocument();
         expect(current).not.toHaveAccessibleDescription();
       }
     });
@@ -358,7 +362,9 @@ describe('SessionRouteFrame', () => {
       renderHeader();
 
       const current = await screen.findByRole('button', { name: 'Change stage from Writing' });
-      expect(current).toHaveTextContent(/^Writing$/);
+      expect(
+        within(screen.getByRole('group', { name: 'Card stage' })).queryByText('Code agent'),
+      ).not.toBeInTheDocument();
       expect(current).not.toHaveAccessibleDescription();
     });
 

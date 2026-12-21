@@ -2,6 +2,7 @@ import { useId, useState } from 'react';
 
 import { PhaseIcon } from '../board/board-icons';
 import type { PhaseLook } from '../board/board-icons';
+import { CardStageAgent } from './card-stage-agent';
 import { headerCapsuleClass } from './session-layout';
 import { AlertDialog } from '@/ds/components/AlertDialog';
 import { Button } from '@/ds/components/Button';
@@ -10,6 +11,7 @@ import { Txt } from '@/ds/components/Txt';
 import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
 import { IconChevronLeftMedium } from '@/ds/icons/central/IconChevronLeftMedium';
 import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMedium';
+import { cn } from '@/lib/utils';
 
 /** A phase the card can sit in, drawn with the phase's icon and color. */
 export interface CardStagePhase extends PhaseLook {
@@ -30,7 +32,7 @@ export interface CardStageBarProps {
   stop?: readonly CardStagePhase[];
   previous?: CardStagePhase;
   next?: CardStagePhase;
-  /** The agent working the card in its current phase, shown beside the phase's name. */
+  /** The agent working the card in its current phase, in a tab hanging under the pill. */
   agent?: string;
   moving?: boolean;
   onMove: (phaseId: string) => void;
@@ -86,7 +88,7 @@ export function CardStageBar({
   };
 
   return (
-    <div role="group" aria-label="Card stage" className={headerCapsuleClass}>
+    <div role="group" aria-label="Card stage" className={cn(headerCapsuleClass, 'relative')}>
       {previous ? (
         <NeighbourButton direction="previous" phase={previous} disabled={moving} onMove={requestMove} />
       ) : null}
@@ -101,11 +103,6 @@ export function CardStageBar({
         >
           {icon(current)}
           <span className="truncate">{current.name}</span>
-          {agent ? (
-            <Txt as="span" variant="meta" tone="muted" truncate className="min-w-0">
-              {agent}
-            </Txt>
-          ) : null}
           <IconChevronDownMedium aria-hidden />
         </DropdownMenu.Trigger>
         <DropdownMenu.Content align="center" className="max-h-(--available-height) w-72">
@@ -123,11 +120,14 @@ export function CardStageBar({
         </DropdownMenu.Content>
       </DropdownMenu>
       {next ? <NeighbourButton direction="next" phase={next} disabled={moving} onMove={requestMove} /> : null}
-      {/* The trigger's label names the stage only, so the agent reaches screen readers as its description. */}
       {agent ? (
-        <span id={agentId} hidden>
-          {`Worked by ${agent}`}
-        </span>
+        <>
+          <CardStageAgent agent={agent} />
+          {/* The trigger's label names the stage only, so the agent reaches screen readers as its description. */}
+          <span id={agentId} hidden>
+            {`Worked by ${agent}`}
+          </span>
+        </>
       ) : null}
       <AlertDialog
         open={confirming !== undefined}
