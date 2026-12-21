@@ -42,7 +42,7 @@
   ],
   "dependencies": {
     "@clack/prompts": "^1.8.1",
-    "commander": "^14.0.3",
+    "commander": "^15.1.0",
     "mastra": "workspace:*",
     "picocolors": "^1.1.1",
     "tinyexec": "^1.3.1"
