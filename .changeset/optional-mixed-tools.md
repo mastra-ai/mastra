@@ -2,6 +2,6 @@
 '@mastra/core': patch
 ---
 
-Keep optional tool arguments optional when an AI SDK v5 OpenAI request mixes strict and non-strict tools. Previously, one strict tool could cause the model to fill unrelated optional fields with invented values.
+In mixed AI SDK v5 OpenAI requests, one strict tool no longer forces other tools to require optional arguments. Strict tools keep their prepared schemas and local validation.
 
-The provider uses one strict setting. Mastra now enables it only when every function tool sets `strict: true`. In mixed requests, strict tools keep their prepared schemas and local validation, but the provider does not enforce strict generation. An explicit `providerOptions.openai.strictJsonSchema` setting still applies to all tools and structured output.
+Mastra infers strict mode from tools only when every function tool sets `strict: true`. Native OpenAI structured output also enables strict mode for the whole request, even with mixed tools, when you use a fixed object schema without JSON prompt injection. An explicit `providerOptions.openai.strictJsonSchema` setting takes precedence.

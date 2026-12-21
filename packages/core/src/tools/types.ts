@@ -866,9 +866,11 @@ export interface ToolAction<
    * Enables strict tool input generation for providers that support it.
    * When enabled, supported providers will attempt to generate arguments
    * that exactly match the tool schema.
-   * AI SDK v5 OpenAI uses one setting for all function tools. Mastra enables it only when
-   * every function tool requests strict mode. An explicit `providerOptions.openai.strictJsonSchema`
-   * overrides this for the whole request, including structured output.
+   * AI SDK v5 OpenAI uses one strict setting for all function tools. Mastra infers strict mode from
+   * tools only when every function tool sets `strict: true`. Native OpenAI structured output also
+   * enables strict mode for the whole request, even with mixed tools, when you use a fixed object schema
+   * without JSON prompt injection. An explicit `providerOptions.openai.strictJsonSchema` setting takes
+   * precedence.
    */
   strict?: boolean;
   /**
