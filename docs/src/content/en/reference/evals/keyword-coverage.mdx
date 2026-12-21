@@ -99,7 +99,7 @@ The scorer handles several special cases:
 - No keywords in the input (including empty input): Returns 1.0. Punctuation-only text on the Unicode segmentation path also produces no keywords.
 - Empty output with keywords in the input: Returns 0.0
 - Single word: Treated as a single keyword
-- Japanese and Chinese text: Segmented into Unicode words before exact matching. Particles count as keywords; English stop-word filtering does not apply on this path.
+- Japanese and Chinese text: Segmented into Unicode words before exact matching. Particles count as keywords, and English stop-word filtering doesn't apply on this path.
 - Technical terms: Preserves compound technical terms on the `keyword-extractor` path (e.g., "React.js", "machine learning")
 - Case differences: "JavaScript" matches "javascript"
 - Common English words: Ignored by `keyword-extractor` on the English and other non-CJK path to focus on useful keywords
