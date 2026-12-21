@@ -1,6 +1,6 @@
 import type { AgentControllerTaskSnapshot } from '@mastra/client-js';
 import { useQuery } from '@tanstack/react-query';
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import type { RefObject } from 'react';
 
 import { queryKeys } from '../api/keys';
@@ -57,7 +57,10 @@ export function useAgentControllerSessionSync({
   });
 
   const disconnectedPolls = useRef(0);
-  if (sseConnected) disconnectedPolls.current = 0;
+  // Reset only once a reconnect commits; an abandoned render must not clear the backoff.
+  useEffect(() => {
+    if (sseConnected) disconnectedPolls.current = 0;
+  }, [sseConnected]);
 
   return useQuery({
     queryKey: queryKeys.agentControllerConnectionState(agentControllerId, sessionId, threadId),

@@ -419,6 +419,59 @@ describe('useAgentControllerConnection', () => {
     expect(reconnectRefetchInterval(true, 0, false, 50)).toBe(false);
   });
 
+  it('given the stream keeps failing while state requests succeed, then polls and stream retries back off, and a reconnect resets the backoff (#33151)', async () => {
+    const stateCalls: number[] = [];
+    const streamCalls: number[] = [];
+    let streamUp = false;
+    let dropStream: (() => void) | undefined;
+    const start = Date.now();
+
+    server.use(
+      http.post(`${TEST_BASE_URL}/api/agent-controller/${controllerId}/sessions`, () =>
+        HttpResponse.json({ controllerId, resourceId, threadId: 'created-thread' }),
+      ),
+      http.get(sessionUrl, () => {
+        stateCalls.push(Date.now() - start);
+        return HttpResponse.json({
+          controllerId,
+          resourceId,
+          modeId: 'build',
+          modelId: 'openai/gpt-4o-mini',
+          threadId: 'state-thread',
+          settings: { yolo: false, thinkingLevel: 'medium', notifications: 'bell', smartEditing: true },
+        });
+      }),
+      http.get(`${sessionUrl}/stream`, () => {
+        streamCalls.push(Date.now() - start);
+        if (!streamUp) return new HttpResponse(null, { status: 503 });
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              dropStream = () => controller.error(new Error('stream dropped'));
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } },
+        );
+      }),
+    );
+
+    const { result } = renderHookWithProviders(() => useAgentControllerConnection({ ...hookArgs }));
+
+    // With a one-second loop this window would see ~7 state polls; backoff (1s, 2s, 4s) allows at most 4.
+    await new Promise(resolve => setTimeout(resolve, 6500));
+    expect(stateCalls.length).toBeLessThanOrEqual(4);
+    expect(streamCalls.length).toBeLessThanOrEqual(5);
+
+    streamUp = true;
+    await waitFor(() => expect(result.current.status).toBe('ready'), { timeout: 12_000 });
+
+    streamUp = false;
+    const pollsBeforeDrop = stateCalls.length;
+    act(() => dropStream?.());
+    // A fresh disconnect starts again at one second instead of the backed-off interval.
+    await waitFor(() => expect(stateCalls.length).toBeGreaterThanOrEqual(pollsBeforeDrop + 2), { timeout: 3500 });
+  }, 30_000);
+
   it('given synced state exists before the stream connects, then status remains connecting', () => {
     expect(
       deriveConnectionStatus({
