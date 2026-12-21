@@ -61,16 +61,14 @@ A durable agent run takes no thread lease when all of these are true:
 
 Memory storage records which run holds the thread. A new run checks that record before it reads the thread's history, and a resumed run checks it before it continues an approval. While the holder executes on any process, the new run waits for it to end, then reads its messages. Pass an `abortSignal` to stop waiting. When the holder ended, the new run starts. A run started directly while the same agent's run is parked on an approval also starts, and the approval stays answerable.
 
-The holder keeps the signals sent to it in memory storage, on both engines. A signal for the holder is stored for that run: an executing holder takes it at its next model request, and a holder parked on an approval takes it when it resumes. When the holder ended before the signal was stored, the signal starts a new turn. [`abortThreadStream()`](/reference/agents/durable-agent#abortthreadstream-threadid-resourceid-expectedrunid-) finds the holder through the same record.
+Mastra stores a signal sent to the holder in memory storage, on both engines. An executing holder takes the signal at its next model request. A holder parked on an approval takes the signal when it resumes. When the holder ended before the signal was stored, the signal starts a new turn. [`abortThreadStream()`](/reference/agents/durable-agent#abortthreadstream-threadid-resourceid-expectedrunid-) finds the holder through the same record.
 
 ### Crashes and recovery
 
 When the holder's process crashes, new runs wait until its claim lapses. See [run ownership](/docs/harness/durable-agents#run-ownership). The next run of the same agent then:
 
-- Takes over the thread when the crashed run saved no checkpoint, or ran on the default engine without `recovery.durableAgents: 'auto'`.
-- Starts the existing recovery of the crashed run, waits for it to end, then runs, when the crashed run ran on the default engine with `recovery.durableAgents: 'auto'`.
-
-A crashed run on the evented engine is handled the same way: the next run takes over the thread once its claim lapses, or recovers it first with `recovery.durableAgents: 'auto'`.
+- Takes over the thread when the crashed run saved no checkpoint, or when `recovery.durableAgents` isn't `'auto'`.
+- Starts the existing recovery of the crashed run, waits for it to end, then runs, when `recovery.durableAgents` is `'auto'`.
 
 ## Route signals to another process
 
