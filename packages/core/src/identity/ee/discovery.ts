@@ -64,7 +64,10 @@ export const AUTH_MD_PATH = '/auth.md';
 const TOKEN_ONLY_GRANT_TYPES = ['urn:ietf:params:oauth:grant-type:jwt-bearer'];
 
 function trimSlash(url: string): string {
-  return url.replace(/\/+$/, '');
+  // A loop, not /\/+$/: that regex is quadratic on a long run of slashes followed by more text.
+  let end = url.length;
+  while (end > 0 && url[end - 1] === '/') end--;
+  return url.slice(0, end);
 }
 
 function compact<T extends Record<string, unknown>>(obj: T): Partial<T> {

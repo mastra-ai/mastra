@@ -213,4 +213,11 @@ describe('InlineSkillSource', () => {
       await expect(releaseSource.readFile('inline/release/references/checks')).rejects.toThrow('ENOENT');
     });
   });
+
+  it('resolves paths with a long run of slashes in linear time (no ReDoS)', async () => {
+    const start = performance.now();
+    expect(await source.exists('inline/' + '/'.repeat(100_000) + 'x')).toBe(false);
+    expect(performance.now() - start).toBeLessThan(1000);
+    expect(await source.exists('inline/review-skill///')).toBe(await source.exists('inline/review-skill'));
+  });
 });
