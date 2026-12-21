@@ -1263,7 +1263,7 @@ export class CoreToolBuilder extends MastraBase {
       parameters && !isZodType(parameters) && !isStandardSchemaWithJSON(parameters)
         ? toStandardSchema(parameters)
         : parameters;
-    // A `strict: false` tool is sent as written, but an AI SDK v5 OpenAI request made strict by another tool sends it
+    // A `strict: false` tool is sent as written, but an explicitly strict AI SDK v5 OpenAI request sends it
     // with the strict rewrite anyway (maps as key/value entries, null for left-out fields). Its schema may not be the
     // user's to change, so its arguments are read the way OpenAI sends them; the schema sent is unchanged.
     const validationLayers =
