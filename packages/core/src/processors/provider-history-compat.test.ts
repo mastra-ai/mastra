@@ -2926,6 +2926,9 @@ describe('strip-foreign-provider-executed-tools reasoning-only turns (#33760)', 
       model: { provider: 'google.vertex.chat', modelId: 'gemini-2.5-pro' },
     } as any) as any;
     expect(out.prompt.map((m: any) => m.role)).toEqual(['user', 'user']);
+  });
+});
+
 describe('tool-call-schema-key-order (#33168)', () => {
   const prompt = [
     { role: 'user', content: [{ type: 'text', text: 'go' }] },
