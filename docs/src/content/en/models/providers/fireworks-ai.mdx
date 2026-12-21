@@ -7,7 +7,7 @@ description: "Browse Fireworks AI model IDs, capabilities, context windows, and 
 
 # <img src="https://models.dev/logos/fireworks-ai.svg" alt="Fireworks AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Fireworks AI
 
-Access 62 Fireworks AI models through Mastra's model router. Authentication is handled automatically using the `FIREWORKS_API_KEY` environment variable.
+Access 73 Fireworks AI models through Mastra's model router. Authentication is handled automatically using the `FIREWORKS_API_KEY` environment variable.
 
 Learn more in the [Fireworks AI documentation](https://fireworks.ai/docs/).
 
@@ -70,6 +70,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.2
   },
   {
+    "model": "fireworks-ai/accounts/fireworks/models/deepseek-v4p1-flash-1214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 384000,
+    "inputCost": 0.15,
+    "outputCost": 0.6
+  },
+  {
     "model": "fireworks-ai/accounts/fireworks/models/ember-1",
     "imageInput": true,
     "audioInput": false,
@@ -97,7 +109,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "model": "fireworks-ai/accounts/fireworks/models/glm-5p3-flash",
     "imageInput": true,
     "audioInput": false,
-    "videoInput": false,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048573,
@@ -167,9 +179,9 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "fireworks-ai/accounts/fireworks/models/minimax-m3",
-    "imageInput": false,
+    "imageInput": true,
     "audioInput": false,
-    "videoInput": false,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 512000,
@@ -181,13 +193,25 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "model": "fireworks-ai/accounts/fireworks/models/minimax-m3p1-flash",
     "imageInput": true,
     "audioInput": false,
-    "videoInput": false,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 524288,
     "inputCost": 0.15,
     "outputCost": 0.6
+  },
+  {
+    "model": "fireworks-ai/accounts/fireworks/models/minimax-m4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
+    "inputCost": 0.8,
+    "outputCost": 3.1
   },
   {
     "model": "fireworks-ai/accounts/fireworks/models/muse-spark-open",
@@ -260,6 +284,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 262144,
     "inputCost": 1.5,
     "outputCost": 4.5
+  },
+  {
+    "model": "fireworks-ai/accounts/fireworks/models/ultramarine-1-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.15,
+    "outputCost": 0.5
   },
   {
     "model": "fireworks-ai/accounts/fireworks/models/ultramarine-1-flash-us",
@@ -358,6 +394,78 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.9
   },
   {
+    "model": "fireworks-ai/accounts/fireworks/routers/deepseek-v4p1-flash-1214-flex",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 384000,
+    "inputCost": 0.075,
+    "outputCost": 0.6
+  },
+  {
+    "model": "fireworks-ai/accounts/fireworks/routers/deepseek-v4p1-flash-1214-flex-spot",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 384000,
+    "inputCost": 0.0375,
+    "outputCost": 0.3
+  },
+  {
+    "model": "fireworks-ai/accounts/fireworks/routers/deepseek-v4p1-flash-1214-spot",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 384000,
+    "inputCost": 0.075,
+    "outputCost": 0.3
+  },
+  {
+    "model": "fireworks-ai/accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 384000,
+    "inputCost": 0.375,
+    "outputCost": 1.5
+  },
+  {
+    "model": "fireworks-ai/accounts/fireworks/routers/deepseek-v4p1-flash-1214-us",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 384000,
+    "inputCost": 0.1875,
+    "outputCost": 0.75
+  },
+  {
+    "model": "fireworks-ai/accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 384000,
+    "inputCost": 0.09375,
+    "outputCost": 0.375
+  },
+  {
     "model": "fireworks-ai/accounts/fireworks/routers/deepseek-v4p1-flash-spot",
     "imageInput": true,
     "audioInput": false,
@@ -421,7 +529,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "model": "fireworks-ai/accounts/fireworks/routers/glm-5p3-flash-flex",
     "imageInput": true,
     "audioInput": false,
-    "videoInput": false,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048573,
@@ -433,7 +541,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "model": "fireworks-ai/accounts/fireworks/routers/glm-5p3-flash-flex-spot",
     "imageInput": true,
     "audioInput": false,
-    "videoInput": false,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048573,
@@ -445,7 +553,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "model": "fireworks-ai/accounts/fireworks/routers/glm-5p3-flash-spot",
     "imageInput": true,
     "audioInput": false,
-    "videoInput": false,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048573,
@@ -454,10 +562,22 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.25
   },
   {
+    "model": "fireworks-ai/accounts/fireworks/routers/glm-5p3-flash-ultrafast",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.15,
+    "outputCost": 0.5
+  },
+  {
     "model": "fireworks-ai/accounts/fireworks/routers/glm-5p3-flash-us",
     "imageInput": true,
     "audioInput": false,
-    "videoInput": false,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048573,
@@ -469,7 +589,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "model": "fireworks-ai/accounts/fireworks/routers/glm-5p3-flash-us-spot",
     "imageInput": true,
     "audioInput": false,
-    "videoInput": false,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048573,
@@ -553,7 +673,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "model": "fireworks-ai/accounts/fireworks/routers/glm-flash-latest",
     "imageInput": true,
     "audioInput": false,
-    "videoInput": false,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048573,
@@ -719,15 +839,27 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "fireworks-ai/accounts/fireworks/routers/minimax-latest",
-    "imageInput": false,
+    "imageInput": true,
     "audioInput": false,
-    "videoInput": false,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 512000,
     "maxOutput": 512000,
     "inputCost": 0.3,
     "outputCost": 1.2
+  },
+  {
+    "model": "fireworks-ai/accounts/fireworks/routers/minimax-m3p1-flash-spot",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 524288,
+    "inputCost": 0.075,
+    "outputCost": 0.3
   },
   {
     "model": "fireworks-ai/accounts/fireworks/routers/muse-spark-open-spot",

@@ -34,14 +34,14 @@ overrides:
   '@better-auth/drizzle-adapter@<1.7.7': 1.7.22
   '@modelcontextprotocol/sdk@>=1.0.0 <1.32.0': 1.32.1
   '@ai-sdk/provider-utils@>=3.0.0 <3.0.38': 3.0.48
-  es-toolkit@<1.52.0: 1.52.0
+  es-toolkit@<1.53.2: 1.53.2
   fast-copy@<4.1.1: 4.1.1
   ioredis@>=5.0.0 <6.0.0: 6.0.0
   zod@>=4.0.0 <4.6.7: 4.6.7
   postcss@<8.5.23: 8.5.23
   jsondiffpatch@<0.7.6: 0.7.6
   sharp: 0.35.5
-  undici@<8.12.4: 8.12.4
+  undici@<8.14.1: 8.14.1
   nanoid@<5.1.16: 5.1.16
   source-map-js@>=1.0.0 <1.2.2: 1.2.2
   '@ai-sdk/provider-utils@>=4.0.0 <4.0.56': 4.0.67
@@ -1728,8 +1728,8 @@ packages:
   undici-types@8.14.1:
     resolution: {integrity: sha512-yzyRonQ9qjBl2nyeY0t5/7K6j54Liqfi7zPRCn+GH1a+sIAUG+PMatjpIeKyZKgphmKmvtl5nX7xa3J6RJMqgQ==}
 
-  undici@8.12.4:
-    resolution: {integrity: sha512-8Mx+uNKKER2bA4AdtedkqRbwUCIJFr2nJckXRe5yrDqzePqwLP7VNcctN8/XdmDSbF7mS+jJKIszlL+vbam1VA==}
+  undici@8.14.1:
+    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
     engines: {node: '>=22.19.0'}
 
   unicorn-magic@0.3.0:
@@ -1971,7 +1971,7 @@ snapshots:
       '@ai-sdk/provider': 2.0.5
       '@standard-schema/spec': 1.1.0
       eventsource-parser: 3.1.1
-      undici: 8.12.4
+      undici: 8.14.1
       zod: 4.6.7
 
   '@ai-sdk/provider-utils@4.0.67(zod@4.6.7)':
@@ -1979,7 +1979,7 @@ snapshots:
       '@ai-sdk/provider': 3.0.19
       '@standard-schema/spec': 1.1.0
       eventsource-parser: 3.1.1
-      undici: 8.12.4
+      undici: 8.14.1
       zod: 4.6.7
 
   '@ai-sdk/provider-utils@4.0.69(zod@4.6.7)':
@@ -1987,7 +1987,7 @@ snapshots:
       '@ai-sdk/provider': 3.0.19
       '@standard-schema/spec': 1.1.0
       eventsource-parser: 3.1.1
-      undici: 8.12.4
+      undici: 8.14.1
       zod: 4.6.7
 
   '@ai-sdk/provider-utils@5.0.92(zod@4.6.7)':
@@ -2787,7 +2787,7 @@ snapshots:
       parse5: 8.1.1
       saxes: 6.0.0
       tough-cookie: 6.1.1
-      undici: 8.12.4
+      undici: 8.14.1
       w3c-xmlserializer: 6.0.0
       webidl-conversions: 8.0.1
       whatwg-mimetype: 5.0.0
@@ -3115,7 +3115,7 @@ snapshots:
 
   undici-types@8.14.1: {}
 
-  undici@8.12.4: {}
+  undici@8.14.1: {}
 
   unicorn-magic@0.3.0: {}
 

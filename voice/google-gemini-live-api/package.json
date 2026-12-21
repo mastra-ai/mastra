@@ -1,6 +1,6 @@
 {
   "name": "@mastra/voice-google-gemini-live",
-  "version": "0.14.23-alpha.0",
+  "version": "0.14.24-alpha.0",
   "description": "Mastra Google Gemini Live API integration",
   "type": "module",
   "files": [
@@ -42,11 +42,11 @@
     "@internal/test-utils": "workspace:*",
     "@internal/types-builder": "workspace:*",
     "@internal/voice": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "@types/ws": "^8.18.2",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.10",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:",

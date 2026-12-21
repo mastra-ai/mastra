@@ -3,7 +3,13 @@ import { MastraBase } from '../base';
 import type { Mastra } from '../mastra';
 import type { MastraCompositeStore } from '../storage';
 import { checkKnowledgeSchemas, MAX_KNOWLEDGE_PAGE_LIST_LIMIT } from '../storage/domains/knowledge';
-import type { KnowledgePropertySchema, KnowledgeReadScope, KnowledgeStorage } from '../storage/domains/knowledge';
+import type {
+  KnowledgeImporterPage,
+  KnowledgeImporterRefusalRecord,
+  KnowledgePropertySchema,
+  KnowledgeReadScope,
+  KnowledgeStorage,
+} from '../storage/domains/knowledge';
 import type {
   KnowledgePageSearchHit,
   SearchKnowledgePagesInput,
@@ -65,7 +71,7 @@ import { buildKnowledgePageTools, heldScopes } from './page-tools';
 import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, knowledgeDeliveredPins } from './pinned';
 import type { PinBudget, PinEntry } from './pinned';
 import { PINNED_READ_MEMO_KEY } from './pinned-state-processor';
-import { reembedKnowledge } from './reembed';
+import { pauseReason, reembedKnowledge } from './reembed';
 import type { KnowledgeReembedOptions, KnowledgeReembedResult } from './reembed';
 import { KnowledgeRun, KnowledgeRunScopesError, knowledgeRunPrincipals } from './run';
 import type { KnowledgeRunContext } from './run';
@@ -194,7 +200,12 @@ export class Knowledge extends MastraBase {
       throw new Error('Knowledge semantic search needs both `vector` and `embedder`; pass both or neither.');
     }
     if (config.vector && config.embedder) {
-      this.#semantic = new KnowledgeSemanticIndex(config.vector, config.embedder, config.embedderOptions);
+      this.#semantic = new KnowledgeSemanticIndex(
+        config.vector,
+        config.embedder,
+        () => this.getStorage(),
+        config.embedderOptions,
+      );
     }
     this.#schemas = new KnowledgeSchemaRuntime(
       config.propertySchemas === undefined ? {} : checkKnowledgeSchemas(config.propertySchemas),
@@ -518,6 +529,16 @@ export class Knowledge extends MastraBase {
     return {
       host,
       run: (bindingId, options) => runKnowledgeImport({ ...options, importers, host, bindingId }),
+      refusals: async (bindingId, options = {}) => {
+        const limit = options.limit ?? 100;
+        if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
+          throw new TypeError(`refusals limit must be a whole number from 1 to 500, got ${limit}`);
+        }
+        const storage = (await this.getStorage()).importers;
+        if (!storage?.listRefusals) throw new Error('This Knowledge store keeps no importer refusal list.');
+        const page = await storage.listRefusals(bindingId, { ...options, limit });
+        return { items: page.items, next: page.next };
+      },
     };
   }
 
@@ -531,6 +552,7 @@ export class Knowledge extends MastraBase {
       getStorage: () => this.getStorage(),
       semantic: this.#semantic,
       warn: (message: string) => this.logger.warn(message),
+      schemas: this.#schemas,
       schema: name => this.#schemas.schema(name),
       invalidateSchemas: () => this.#schemas.invalidate(),
     };
@@ -547,21 +569,136 @@ export class Knowledge extends MastraBase {
   }
 
   /**
+   * Reconcile one host-owned source, or inspect its eligibility without paying for embeddings.
+   * Serialize calls for the same source. With inspectOnly, missing work returns retry without mutation.
+   * pauseOnError follows reembed semantics; 429 returns rateLimited, other unhandled errors throw.
+   * Retry the same reference after a pause. The manifest records the completed chunk prefix.
+   * Check the caller's generation and revision in isCurrent, then compare-and-set them again
+   * when acknowledging the result. This call does not activate a replacement index.
+   * Retirement calls isCurrent while holding source locks. Keep it nonblocking and independent
+   * of the storage pool and locked rows so it cannot wait on its own transaction.
+   * @experimental
+   */
+  async reconcileSearchSource(options: {
+    source: import('./semantic-manifest').Source;
+    isCurrent: () => Promise<boolean>;
+    inspectOnly?: boolean;
+    pauseOnError?: KnowledgeReembedOptions['pauseOnError'];
+  }): Promise<{
+    status: 'retry' | 'removed' | 'indexed' | 'unchanged';
+    storedChunks: number;
+    eligible: boolean;
+    digest?: string;
+    overChunkCap: boolean;
+    paused?: true;
+    rateLimited?: true;
+  }> {
+    if (!this.#semantic) throw new Error('Knowledge has no semantic index configured.');
+    await this.getStorage();
+    const index = this.#semantic.forBackfill(false, options.pauseOnError);
+    try {
+      return await index.reconcileSource(options.source, options.isCurrent, !!options.inspectOnly);
+    } catch (error) {
+      const reason = pauseReason(error);
+      if (!reason) throw error;
+      return {
+        ...(await index.reconcileSource(options.source, options.isCurrent, true)),
+        status: 'retry' as const,
+        [reason]: true,
+      };
+    }
+  }
+
+  /**
+   * Retry removal without calling the embedder. Pass nextCursor back as cursor until complete.
+   * Counts cover this page only. Sum remaining (retryable IDs), pending (possible late writes),
+   * unverified (no exact readback), unresolved (failed checks), and restores (notes needing reindex).
+   * generationWork marks index retirement or setup outside this sweep. Completion means the scan
+   * ended, not that all vectors are gone. Repeat after concurrent changes or outstanding work.
+   * @experimental
+   */
+  async cleanupEmbeddings(options: { limit?: number; cursor?: string } = {}) {
+    if (!this.#semantic) throw new Error('Knowledge cleanup needs a configured semantic index.');
+    return (await this.#semantic.manifest()).sweep(options);
+  }
+
+  /**
    * Embeds pages and notes that already exist, without changing them: content written before a
    * `vector` and `embedder` were configured, or before switching embedders. Each call handles up to
    * `limit` pages (default 50, at most 500) with their notes and returns `nextCursor`; pass it to the
    * next call until it's absent. Handling a page again overwrites its vectors, so a run can stop and
-   * resume. Failures are listed, not thrown; if the embedder keeps rate limiting, the call stops
+   * resume. Source failures are listed; if the embedder keeps rate limiting, the call stops
    * early with `rateLimited: true` and a cursor that resumes where it stopped, mid-page if need be; wait before resuming. The
    * cursor is not a snapshot: pages added or removed during a run can be missed or handled twice, and
-   * a page read before a concurrent edit can overwrite the vectors that edit wrote, so rerun after
-   * concurrent writes finish. Throws without `vector` and `embedder`.
+   * only a full run without failures activates a replacement index. Throws without `vector` and `embedder`.
+   *
+   * `pauseOnError` serializes embedding batches within this call only. Return true from the predicate
+   * to stop before SDK retries and receive `paused: true`
+   * and `nextCursor`. Earlier work can already be stored. A paused run does not activate a replacement.
+   * HTTP 429 keeps its normal retry behavior. Pass `nextCursor` as `cursor` with the same scope and option. Other runs,
+   * foreground writes and searches continue independently.
    *
    * @experimental
    */
   async reembed(options?: KnowledgeReembedOptions): Promise<KnowledgeReembedResult> {
     if (!this.#semantic) throw new Error('Knowledge has no `vector` and `embedder` to embed into.');
-    return reembedKnowledge(await this.getStorage(), this.#semantic, options);
+    let cursor = options?.cursor;
+    // Resolve storage before a scoped clone copies the initial emptiness check.
+    const storage = await this.getStorage();
+    const full = options?.scope === undefined;
+    const index =
+      full || options?.pauseOnError ? this.#semantic.forBackfill(full, options?.pauseOnError) : this.#semantic;
+    const manifest = await index.manifest();
+    const current = await manifest.state();
+    let failed = false;
+    // A paused probe has no page position yet. Bind its retry to this generation
+    // and start from the probe again, before rebuilding or sending any page text.
+    const probeCursor = `${current?.state.generation ?? 'empty'}.probe`;
+    if (full && (!cursor || cursor === probeCursor)) {
+      cursor = undefined;
+      try {
+        await index.preflight(manifest);
+      } catch (error) {
+        const reason = pauseReason(error);
+        if (!reason) throw error;
+        return {
+          embedded: { pages: 0, notes: 0, items: 0 },
+          failed: [],
+          overChunkCap: [],
+          [reason]: true,
+          nextCursor: probeCursor,
+        };
+      }
+    }
+    let first = !cursor;
+    if (full && cursor) {
+      const [generation, status, position, ...rest] = cursor.split('.');
+      if (
+        !position ||
+        rest.length ||
+        generation !== (current?.state.generation ?? 'empty') ||
+        !['first', 'ok', 'failed', 'failed-first'].includes(status!)
+      )
+        throw new Error('Invalid Knowledge reembed cursor. Restart knowledge.reembed().');
+      cursor = position;
+      failed = status === 'failed' || status === 'failed-first';
+      first = status === 'first' || status === 'failed-first';
+    }
+    if (full) manifest.beginScan(current?.state.generation, first);
+    if (full && !cursor && current && (await manifest.reconcile(current.state.indexName)) >= 1000) {
+      await manifest.open(current.state.dimension, true);
+    }
+    const result = await reembedKnowledge(storage, index, { ...options, cursor });
+    if (!full) return result;
+    const state = (await manifest.state())?.state;
+    manifest.checkScan(state);
+    failed ||= result.failed.length > 0;
+    if (result.nextCursor) {
+      // A failed scan cannot activate, but it can still select its first dimension.
+      const status = manifest.awaitingFirstPublication ? (failed ? 'failed-first' : 'first') : failed ? 'failed' : 'ok';
+      result.nextCursor = `${state?.generation ?? 'empty'}.${status}.${result.nextCursor}`;
+    } else if (state && !failed) await manifest.activate(state.indexName);
+    return result;
   }
 
   /** The usage block that goes with `createTools(options)`. */
@@ -726,6 +863,7 @@ export class Knowledge extends MastraBase {
     if (!storage) {
       throw new Error('The configured storage provider does not provide a Knowledge storage domain.');
     }
+    await this.#semantic?.prepare(storage);
     return emitKnowledgeChanges(
       storage,
       change => this.#emit(change),
@@ -835,9 +973,11 @@ export type {
 } from './explorer-pages';
 export type { KnowledgeConfig } from './config';
 export type { PinEntry as KnowledgePinnedEntry } from './pinned';
+export { knowledgeItemBodyLinks } from './links';
 export { knowledgeAgentScopes, knowledgePersonaScopes } from './agent-scopes';
 export { knowledgeScopeAddress, knowledgeMemoryScopes, KnowledgeDeclarationError } from './declarations';
 export { decodeKnowledgeScopeId, encodeKnowledgeScopeId } from './scope-address';
+export { PageRecordInvalidError, validateKnowledgePageRecord } from './page-record';
 export type { KnowledgeResolvedItemSchema } from './schema-runtime';
 export type {
   KnowledgePageTemplate,
@@ -900,4 +1040,18 @@ export interface KnowledgeImporters {
     bindingId: string,
     options?: Omit<RunKnowledgeImportOptions, 'importers' | 'host' | 'bindingId'>,
   ): Promise<RunKnowledgeImportResult>;
+  /**
+   * The binding's refused records no later flush has landed, a page at a time (`limit` 1 to 500,
+   * default 100), with no item content. Pass `next` as `after` for the next page. Throws when the
+   * store keeps no refusal list.
+   */
+  refusals(
+    bindingId: string,
+    options?: {
+      after?: string;
+      limit?: number;
+      runId?: string;
+      reason?: KnowledgeImporterRefusalRecord['reason'];
+    },
+  ): Promise<KnowledgeImporterPage<KnowledgeImporterRefusalRecord>>;
 }

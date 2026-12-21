@@ -1,17 +1,21 @@
 import { knowledgePageKeyProblem, knowledgeSearchWords } from '@internal/core/knowledge-compat';
+import type { StandardSchemaV1 } from '@standard-schema/spec';
 import type { JSONSchema7 } from 'json-schema';
 import { estimateTokenCount } from 'tokenx';
+import { toStandardSchema } from '../schema';
+import type { StandardSchemaWithJSON } from '../schema';
 import type {
   KnowledgeItemLinkEnd,
   KnowledgeNote,
   KnowledgePage,
+  KnowledgePageLinkCounts,
   KnowledgePageActivityEvent,
   KnowledgePinKind,
   KnowledgeStorage,
   KnowledgeSequenceItemRecord,
-  KnowledgeSequencesStorage,
   KnowledgeSequenceOrderBy,
   KnowledgeSequenceRecord,
+  SearchKnowledgeSequenceItemsInput,
 } from '../storage/domains/knowledge';
 import {
   assertKnowledgePageDescriptionWithinBound,
@@ -25,8 +29,12 @@ import {
   knowledgeSequenceTypeFilter,
   knowledgeSequenceTypeMatches,
   KnowledgeUnsupportedCapabilityError,
-  MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
+  KNOWLEDGE_SEQUENCE_POSITION,
+  knowledgeSequenceTitleFits,
+  knowledgeLimits,
   MAX_KNOWLEDGE_PIN_LIST_DEPTH,
+  MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS,
+  MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE,
   MAX_KNOWLEDGE_SEQUENCE_READ_LIMIT,
   MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER,
   parseKnowledgeSequenceTime,
@@ -63,7 +71,13 @@ import {
   knowledgeBodyWindow,
 } from './page-body';
 import type { KnowledgeLinePosition, KnowledgeLineRange } from './page-body';
-import { ensureKnowledgePagePath, knowledgeImportKey, knowledgePagePathProblem } from './page-path';
+import {
+  ensureKnowledgePagePath,
+  knowledgeImportKey,
+  knowledgePageKeySeparatorProblem,
+  knowledgePagePathProblem,
+} from './page-path';
+import { hasPageFacts, pageRecord } from './page-record';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgePageRefs } from './page-refs';
 import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
@@ -80,7 +94,7 @@ import type { KnowledgeScopeRuntime } from './scope-runtime';
 import { fuse, readSemanticPageHit } from './search';
 import type { SearchHit } from './search';
 import { knowledgeBodyHit, knowledgeSearchQuery } from './search-snippet';
-import { knowledgeEmbedFailedWarning } from './semantic';
+import { knowledgeEmbedFailedWarning, itemDigest } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
 
 /** What the page tools need from their Knowledge. @internal */
@@ -191,6 +205,9 @@ function pageSummary(page: KnowledgePage, { refs, scopes }: KnowledgePageRefs) {
     ref: refs.get(page.id) ?? page.id,
     ...(page.isScope ? { address: page.address } : { scope: scopes.get(page.scopeId) }),
     ...(page.description ? { description: page.description } : {}),
+    ...(page.schema !== undefined && { schema: page.schema }),
+    ...(page.type !== undefined && { type: page.type }),
+    ...(page.properties !== undefined && { properties: page.properties }),
     ...(page.occurredAt ? { occurredAt: page.occurredAt.toISOString() } : {}),
   };
 }
@@ -347,6 +364,12 @@ async function childPageRefs(run: KnowledgeRun, items: KnowledgeSequenceItemReco
   if (pages.length === 0) return new Map();
   const { refs } = await pageRefs(run, pages);
   return new Map(pages.map(page => [page.id, refs.get(page.id) ?? page.id]));
+}
+
+/** Whether the store can create sequence pages and write their items atomically. */
+function writesSequences(storage: KnowledgeStorage): boolean {
+  const capabilities = storage.getCapabilities();
+  return !!storage.sequences && !!(capabilities.supportsTransactions || capabilities.supportsSequenceWrites);
 }
 
 function sequenceTime(tool: string, field: string, value: string | undefined): Date | undefined {
@@ -569,6 +592,25 @@ async function checkLinks(
   return { ids: [...ids], unresolved, unchecked };
 }
 
+/** {@link checkLinks} for body `[[links]]`, each by the ref it names (the text before its label). */
+async function checkBodyLinks(run: KnowledgeRun, body: string | undefined, homeScopeId: string) {
+  const ids = new Set<string>();
+  const unresolved = new Map<string, UnresolvedLink>();
+  let unchecked = 0;
+  let looked = 0;
+  for (const ref of knowledgeBodyLinkRefs(body).keys()) {
+    if (looked >= MAX_FEEDBACK_LINKS) {
+      unchecked++;
+      continue;
+    }
+    looked++;
+    const result = await checkLinks(run, [ref], 1, homeScopeId);
+    for (const id of result.ids) ids.add(id);
+    for (const entry of result.unresolved) unresolved.set(entry.ref, entry);
+  }
+  return { ids: [...ids], unresolved: [...unresolved.values()], unchecked };
+}
+
 /** Resolves every `[[mention]]` among readable pages, since the ids are stored; unresolved and ambiguous names stay plain text. */
 function resolveMentions(run: KnowledgeRun, text: string) {
   return checkLinks(
@@ -631,7 +673,7 @@ const MAX_KNOWLEDGE_PAGE_KEY_LENGTH = 255;
  *
  * Each title is trimmed. Before writing anything it refuses a path the importer would refuse, a
  * parent without a key path, a key over {@link MAX_KNOWLEDGE_PAGE_KEY_LENGTH} characters, a returned
- * ref whose {@link knowledgeLinkRefKey} is over {@link MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} UTF-16 units
+ * ref whose {@link knowledgeLinkRefKey} is over the store limit UTF-16 units
  * (so a `[[link]]` to it would be skipped), a page already at the path, and a page the store would
  * refuse for its key or description. On a store with transactions the parents and the page are
  * written in one transaction, so a failure writes nothing. On a store without them, a store error
@@ -645,7 +687,14 @@ const MAX_KNOWLEDGE_PAGE_KEY_LENGTH = 255;
 async function createKnowledgePageAtPath(
   run: KnowledgeRun,
   parent: KnowledgePage | string,
-  args: { name: string; key?: string; description?: string; body?: string; occurredAt?: Date },
+  args: {
+    record?: Awaited<ReturnType<typeof pageRecord>>;
+    name: string;
+    key?: string;
+    description?: string;
+    body?: string;
+    occurredAt?: Date;
+  },
   sequence?: { orderBy: KnowledgeSequenceOrderBy; itemSchema: string | null },
 ): Promise<{ created: KnowledgePage; made: KnowledgePage[] }> {
   const { provenance } = run;
@@ -660,7 +709,7 @@ async function createKnowledgePageAtPath(
     .slice(0, -1)
     .reverse()
     .map(page => page.key);
-  const problem = knowledgePagePathProblem(titles, parentKeys.length);
+  const problem = knowledgePagePathProblem(titles, parentKeys.length, knowledgeLimits(run.storage).pageDepth);
   if (problem) throw new Error(`Page name "${name}" is a path, but ${problem}.`);
   if (typeof parent !== 'string' && parentKeys.some(pageKey => pageKey === undefined)) {
     throw new Error(
@@ -680,9 +729,9 @@ async function createKnowledgePageAtPath(
   const from = parentKeys as string[];
   // The ref this returns, checked as body links check theirs, so linking to it can't be skipped.
   const ref = `${address}#${[...from, ...keys.slice(0, -1), leafKey].join('/')}`;
-  if (address && knowledgeLinkRefKey(ref).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
+  if (address && knowledgeLinkRefKey(ref).length > knowledgeLimits(run.storage).linkRefLength) {
     throw new Error(
-      `Page name "${name}" is a path, but its ref "${[...ref].slice(0, 40).join('')}…" would be ${knowledgeLinkRefKey(ref).length} UTF-16 units, over the ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} a [[link]] can reach; use shorter titles or key.`,
+      `Page name "${name}" is a path, but its ref "${[...ref].slice(0, 40).join('')}…" would be ${knowledgeLinkRefKey(ref).length} UTF-16 units, over the ${knowledgeLimits(run.storage).linkRefLength} a [[link]] can reach; use shorter titles or key.`,
     );
   }
   assertKnowledgePageDescriptionWithinBound(args.description || undefined);
@@ -691,12 +740,19 @@ async function createKnowledgePageAtPath(
     [...from, ...keys.slice(0, -1), leafKey],
   ];
   // A scope not created yet has no pages; one another write creates meanwhile is checked in the write.
+  let found = 0;
   for (const path of chain.length ? paths : []) {
     if (!(await run.storage.getPageByPath({ scopeId: chain.at(-1)!.id, path, read: run.read }))) break;
     // A page under an existing parent with the leaf's key: only possible when every parent exists.
     if (path === paths.at(-1)) {
       throw new Error(`"${name}" already exists at that path; edit it, or pick another name or key.`);
     }
+    found++;
+  }
+  // A title may hold "|", but a page this creates may not take it into its key; existing parents keep theirs.
+  for (const path of paths.slice(found)) {
+    const separatorProblem = knowledgePageKeySeparatorProblem(path.at(-1)!);
+    if (separatorProblem) throw new Error(`Page name "${name}" is a path, but ${separatorProblem}`);
   }
   const changed = (segments: string[]) =>
     new Error(`"${segments.join('/')}" changed while "${name}" was being created; try again.`);
@@ -713,6 +769,9 @@ async function createKnowledgePageAtPath(
       read: run.read,
       changed,
       create: async (under, key, title, path) => {
+        // A parent the check above found may be gone by now; the folder made in its place takes no "|" key.
+        const separatorProblem = knowledgePageKeySeparatorProblem(key);
+        if (separatorProblem) throw new Error(`Page name "${name}" is a path, but ${separatorProblem}`);
         try {
           const page = await storage.createPage({ parentId: under.id, key, name: title, body: '', provenance });
           made.push(page);
@@ -727,7 +786,8 @@ async function createKnowledgePageAtPath(
       },
     });
     try {
-      const created = await storage.createPage({
+      const leaf = {
+        ...(args.record && { record: args.record }),
         parentId: at.page.id,
         key: leafKey,
         name: titles.at(-1)!,
@@ -735,8 +795,10 @@ async function createKnowledgePageAtPath(
         body: args.body,
         ...(args.occurredAt ? { occurredAt: args.occurredAt } : {}),
         provenance,
-      });
-      if (sequence) await storage.sequences!.markSequence({ pageId: created.id, ...sequence });
+      };
+      const created = sequence
+        ? await storage.createSequencePage({ page: leaf, sequence })
+        : await storage.createPage(leaf);
       return { created, made };
     } catch (error) {
       if (!isConflict(error)) throw error;
@@ -779,6 +841,7 @@ function searchTool(host: KnowledgePageToolHost) {
       'Search the knowledge this run can read: page names, descriptions, bodies, notes and sequence items (dated entries, e.g. events or messages). A page hit whose body contains a matched word carries a short `snippet` around it, numbered line by line like knowledge_read (with the heading it sits under when that is out of view), the `line` the snippet is centred on and `matchingLines`, how many lines match; read from that line, or with `match`, before relying on a snippet. Optional `scope` narrows to pages in those scopes. ' +
       (host.semantic ? 'Items match by keyword and by meaning. ' : 'Items match by keyword only, not by meaning. ') +
       '`in` (a sequence page), `since`, `until`, `types` or `untyped` search items alone. ' +
+      'For paged keyword search of items, set `properties` ({} for all). Repeat the same search with `cursor` set to `nextCursor` until absent. ' +
       'Results are the best matches up to `limit`; more may match, so narrow the query or raise `limit` when a list looks short.',
     inputSchema: {
       type: 'object',
@@ -799,6 +862,17 @@ function searchTool(host: KnowledgePageToolHost) {
           description:
             'Only items that happened before this ISO 8601 date-time with a zone, e.g. 2026-11-23T12:00:00Z.',
         },
+        properties: {
+          type: 'object',
+          additionalProperties: { type: ['string', 'number', 'boolean', 'null'] },
+          description:
+            'Only keyword item hits matching every top-level property exactly, including its JSON type. Null requires a present null.',
+        },
+        cursor: {
+          type: 'string',
+          minLength: 1,
+          description: 'Last item id from nextCursor. Keep properties and all other filters the same.',
+        },
         types: typesSchema,
         untyped: untypedSchema,
       },
@@ -813,6 +887,8 @@ function searchTool(host: KnowledgePageToolHost) {
         in: inRef,
         since: sinceInput,
         until: untilInput,
+        properties,
+        cursor,
         types,
         untyped,
       } = input as {
@@ -822,6 +898,8 @@ function searchTool(host: KnowledgePageToolHost) {
         in?: string;
         since?: string;
         until?: string;
+        properties?: SearchKnowledgeSequenceItemsInput['properties'];
+        cursor?: string;
         types?: string[];
         untyped?: boolean;
       };
@@ -830,7 +908,12 @@ function searchTool(host: KnowledgePageToolHost) {
       const run = await start(host, context);
       const scopeIds = scope ? (await readableScopes(run, scope)).map(page => page.id) : undefined;
       const max = limitOf(limit);
-      const itemsOnly = !!(inRef || since || until || types || untyped);
+      // Approximate vector top-k has no exhaustive continuation. Opt into keyword paging explicitly.
+      const paged = properties !== undefined || cursor !== undefined;
+      if (paged && !run.storage.getCapabilities().supportsItemSearchOptions) {
+        throw new KnowledgeUnsupportedCapabilityError('item search property filters and cursors');
+      }
+      const itemsOnly = paged || !!(inRef || since || until || types || untyped);
       let sequenceIds: string[] | undefined;
       if (inRef) {
         const page = await run.pageOrCloseMatches(inRef);
@@ -843,7 +926,7 @@ function searchTool(host: KnowledgePageToolHost) {
       // Every scope named is a held one that doesn't exist yet: nothing can match.
       const none = scopeIds?.length === 0;
       const sequences = run.storage.sequences;
-      const itemRecords =
+      const candidates =
         words && sequences && !none
           ? await sequences.searchItems({
               query: words,
@@ -854,9 +937,13 @@ function searchTool(host: KnowledgePageToolHost) {
               until,
               ...(types ? { types } : {}),
               ...(untyped ? { untyped: true } : {}),
-              limit: max,
+              ...(properties !== undefined ? { properties } : {}),
+              ...(cursor !== undefined ? { cursor } : {}),
+              limit: paged ? max + 1 : max,
             })
           : [];
+      const nextCursor = candidates.length > max ? candidates[max - 1]?.id : undefined;
+      const itemRecords = candidates.slice(0, max);
       const sequencePages = new Map<string, KnowledgePage>();
       for (const id of new Set(itemRecords.map(item => item.sequenceId))) {
         const page = await run.storage.getPage({ id, read: run.read });
@@ -870,9 +957,11 @@ function searchTool(host: KnowledgePageToolHost) {
         words && !itemsOnly && !none
           ? await run.storage.searchPages({ query: words, read: run.read, scopeIds, limit: max })
           : [];
+      let semanticTruncated = false;
+      let semanticWarning: string | undefined;
       let hits = lexical;
       let itemList = itemHits;
-      if (host.semantic && !none) {
+      if (host.semantic && !none && !paged) {
         const inScope = (page: KnowledgePage) => !scopeIds || scopeIds.includes(page.scopeId);
         // Built here, outside the vector callback, so a malformed type key throws to the caller.
         const typeFilter = knowledgeSequenceTypeFilter({ types, untyped });
@@ -885,23 +974,32 @@ function searchTool(host: KnowledgePageToolHost) {
           knowledgeSequenceTypeMatches(typeFilter, item.type);
         // Every vector hit is re-read under the run's read scope before it can take a slot.
         const semantic = await host.semantic
-          .search<SearchHit>(query, max, async candidate => {
-            if (candidate.kind === 'item') {
-              if (!sequences) return null;
-              const item = await sequences.getItem({
-                sequenceId: candidate.sequenceId,
-                id: candidate.id,
-                read: run.read,
-              });
-              if (!item || !itemPasses(item)) return null;
-              const page = await run.storage.getPage({ id: item.sequenceId, read: run.read });
-              return page && !page.deletedAt && inScope(page) ? { type: 'item', item, page } : null;
-            }
-            if (itemsOnly) return null;
-            return readSemanticPageHit(run.storage, candidate, run.read, scopeIds);
-          })
+          .search<SearchHit>(
+            query,
+            max,
+            async candidate => {
+              if (candidate.kind === 'item') {
+                if (!sequences) return null;
+                const item = await sequences.getItem({
+                  sequenceId: candidate.sequenceId,
+                  id: candidate.id,
+                  read: run.read,
+                });
+                if (!item || !itemPasses(item) || itemDigest(item) !== candidate.digest) return null;
+                const page = await run.storage.getPage({ id: item.sequenceId, read: run.read });
+                return page && !page.deletedAt && inScope(page) ? { type: 'item', item, page } : null;
+              }
+              if (itemsOnly) return null;
+              return readSemanticPageHit(run.storage, candidate, run.read, scopeIds);
+            },
+            () => {
+              semanticTruncated = true;
+            },
+          )
           // Keyword results still answer when the embedder or vector store is down.
           .catch(error => {
+            if (error instanceof Error && error.message.includes('knowledge.reembed()'))
+              semanticWarning = error.message;
             host.warn?.(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
             return [] as SearchHit[];
           });
@@ -949,20 +1047,28 @@ function searchTool(host: KnowledgePageToolHost) {
           ]
         : [];
       const more = [
-        ...(hits.length === 0
-          ? [
-              `results: no page or note contains any word of ${JSON.stringify(words || query)}. Search again with different key words, or browse with knowledge_list.`,
-            ]
-          : hits.length === max
+        ...(paged
+          ? []
+          : hits.length === 0
             ? [
-                max < MAX_LIMIT
-                  ? `results: showing the top ${max}. If none of these is what you need, narrow the query, raise the limit (up to ${MAX_LIMIT}), or browse with knowledge_list.`
-                  : `results: showing the top ${max}, the most one search returns. Narrow the query or scope, or browse with knowledge_list.`,
+                `results: no page or note contains any word of ${JSON.stringify(words || query)}. Search again with different key words, or browse with knowledge_list.`,
               ]
-            : []),
+            : hits.length === max
+              ? [
+                  max < MAX_LIMIT
+                    ? `results: showing the top ${max}. If none of these is what you need, narrow the query, raise the limit (up to ${MAX_LIMIT}), or browse with knowledge_list.`
+                    : `results: showing the top ${max}, the most one search returns. Narrow the query or scope, or browse with knowledge_list.`,
+                ]
+              : []),
         ...readOn,
       ];
-      return { results, ...(more.length ? { more } : {}) };
+      return {
+        results,
+        ...(nextCursor ? { nextCursor } : {}),
+        ...(semanticTruncated ? { semanticTruncated } : {}),
+        ...(semanticWarning ? { semanticWarning } : {}),
+        ...(more.length ? { more } : {}),
+      };
     },
   });
 }
@@ -1597,7 +1703,19 @@ export interface ListEntry {
   can?: HeldScopeAccess;
   /** Held scopes only: no page there this run can read yet. */
   empty?: true;
+  /**
+   * How many other pages this run can read link to this page (`in`) and are linked from it (`out`),
+   * by body or visible note. Absent when both are 0 or the store can't count links.
+   */
+  links?: { in: number; out: number };
 }
+
+/**
+ * Tokens a `knowledge_list` result sets aside per countable entry before its link counts are known,
+ * enough for the largest counts a store can return, so adding them never pushes a result past its budget.
+ */
+export const KNOWLEDGE_LIST_LINKS_RESERVED_TOKENS =
+  estimateTokenCount(`,"links":${JSON.stringify({ in: Number.MAX_SAFE_INTEGER, out: Number.MAX_SAFE_INTEGER })}`) + 1;
 
 /** A child's ref built from its parent's: `<scope>#<key>` under a scope, `<parent ref>/<key>` deeper, else its id. */
 function childRef(parent: KnowledgePage, parentRef: string, child: KnowledgePage): string {
@@ -1611,6 +1729,8 @@ export interface KnowledgeTreeListing {
   /** The starting point's ref; absent when listing the run's own scopes. */
   originRef?: string;
   entries: ListEntry[];
+  /** With `pageIds`: each entry's page id, in entry order; undefined for a held scope with no readable page. */
+  pageIds?: Array<string | undefined>;
   /** More entries at depth 1, for the next call's `cursor` (`s<n>` or `p<store cursor>`). */
   nextCursor?: string;
   /** Deeper levels stopped at `limit` entries. */
@@ -1630,7 +1750,16 @@ export async function listKnowledgeTree(
     limit,
     cursor,
     descriptions,
-  }: { origin?: KnowledgePage; depth: number; limit: number; cursor?: string; descriptions?: boolean },
+    pageIds,
+  }: {
+    origin?: KnowledgePage;
+    depth: number;
+    limit: number;
+    cursor?: string;
+    descriptions?: boolean;
+    /** Also return each entry's page id, for callers that look more up per entry. */
+    pageIds?: boolean;
+  },
 ): Promise<KnowledgeTreeListing> {
   /**
    * Readable scopes directly under a scope page, up to `max`. The store leaves out unreadable
@@ -1756,9 +1885,11 @@ export async function listKnowledgeTree(
   }
 
   const entries: ListEntry[] = [];
+  const ids: Array<string | undefined> = [];
   const flatten = (nodes: Node[]) => {
     for (const node of nodes) {
       const { page, held } = node;
+      ids.push(page?.id);
       entries.push({
         ref: node.ref,
         name: page?.name ?? node.ref,
@@ -1775,7 +1906,41 @@ export async function listKnowledgeTree(
   };
   flatten(top);
 
-  return { ...(originRef ? { originRef } : {}), entries, ...(nextCursor ? { nextCursor } : {}), truncated };
+  return {
+    ...(originRef ? { originRef } : {}),
+    entries,
+    ...(pageIds ? { pageIds: ids } : {}),
+    ...(nextCursor ? { nextCursor } : {}),
+    truncated,
+  };
+}
+
+/**
+ * `entries` with the link counts of their pages (`ids`, in entry order), from one store call. A
+ * store that can't count links, or a count that fails, leaves the entries as they are: the listing
+ * never fails for want of counts.
+ */
+async function withLinkCounts(
+  host: KnowledgePageToolHost,
+  run: KnowledgeRun,
+  entries: ListEntry[],
+  ids: Array<string | undefined>,
+): Promise<ListEntry[]> {
+  const pageIds = [...new Set(ids.filter((id): id is string => id !== undefined))];
+  if (!pageIds.length) return entries;
+  let counts: Record<string, KnowledgePageLinkCounts>;
+  try {
+    counts = await run.storage.countPageLinks({ pageIds, read: run.read });
+  } catch (error) {
+    if (!(error instanceof KnowledgeUnsupportedCapabilityError)) {
+      host.warn?.(`Knowledge link counts failed; listing without them: ${String(error)}`);
+    }
+    return entries;
+  }
+  return entries.map((entry, index) => {
+    const count = ids[index] ? counts[ids[index]] : undefined;
+    return count && (count.in || count.out) ? { ...entry, links: { in: count.in, out: count.out } } : entry;
+  });
 }
 
 function listTool(host: KnowledgePageToolHost) {
@@ -1786,6 +1951,7 @@ function listTool(host: KnowledgePageToolHost) {
       'List the page tree under a starting point: each child with its ref (pass it to knowledge_read or knowledge_list), name and how many children it has. Pass `descriptions: true` to include page descriptions too. ' +
       'Without `from`, lists every scope this run holds, with its role and whether it can read or write there, including scopes with no page this run can read yet (`empty`). Use it to find your way around a scope before searching or reading. ' +
       "An entry's `children` counts its readable child pages and child scopes; at the last level listed they are not in the result, so list again with `from` set to its ref, or raise `depth`. That is separate from `more`, which means this result itself stopped early. " +
+      "An entry's `links` counts the other pages you can read that link to it (`in`) and that it links to (`out`), in bodies or notes you can see: a page counts once however often it links. It is a signal of how connected a page is; when it is absent, there are none or they can't be counted. " +
       `One result holds at most \`limit\` entries and about ${maxTokens.toLocaleString('en-US')} tokens of them; when it stops early, \`more\` says how many entries were left out and gives the \`cursor\` to list the rest (pass the same \`from\`).`,
     inputSchema: {
       type: 'object',
@@ -1847,12 +2013,13 @@ function listTool(host: KnowledgePageToolHost) {
       }
       const run = await start(host, context);
       const origin = from ? await run.pageOrCloseMatches(from) : undefined;
-      const { originRef, entries, nextCursor, truncated } = await listKnowledgeTree(run, {
+      const { originRef, entries, pageIds, nextCursor, truncated } = await listKnowledgeTree(run, {
         origin,
         depth,
         limit,
         cursor,
         descriptions,
+        pageIds: true,
       });
 
       const more: string[] = [];
@@ -1869,7 +2036,11 @@ function listTool(host: KnowledgePageToolHost) {
 
       // Stop once the entries reach the token budget (always at least one), and hand back a cursor
       // to the rest of this same listing.
-      const sizes = entries.map(entry => estimateTokenCount(JSON.stringify(entry)));
+      // Each entry with a page sets aside room for its link counts, which are looked up after the cut.
+      const sizes = entries.map(
+        (entry, index) =>
+          estimateTokenCount(JSON.stringify(entry)) + (pageIds![index] ? KNOWLEDGE_LIST_LINKS_RESERVED_TOKENS : 0),
+      );
       const begin = Math.min(skip, entries.length);
       let end = begin;
       let used = 0;
@@ -1880,7 +2051,7 @@ function listTool(host: KnowledgePageToolHost) {
         const tokenCursor = `t${depth}.${limit}.${end}.${cursor ?? ''}`;
         return {
           ...(origin ? { from: { ref: originRef!, name: origin.name } } : {}),
-          entries: entries.slice(begin, end),
+          entries: await withLinkCounts(host, run, entries.slice(begin, end), pageIds!.slice(begin, end)),
           nextCursor: tokenCursor,
           more: [
             `entries: stopped at about ${maxTokens.toLocaleString('en-US')} tokens; ${left} more ${left === 1 ? 'entry' : 'entries'} (about ${leftTokens.toLocaleString('en-US')} tokens) left out. List again with ${from ? `from: ${JSON.stringify(from)}, ` : ''}cursor: "${tokenCursor}".`,
@@ -1889,7 +2060,7 @@ function listTool(host: KnowledgePageToolHost) {
       }
       return {
         ...(origin ? { from: { ref: originRef!, name: origin.name } } : {}),
-        entries: entries.slice(begin),
+        entries: await withLinkCounts(host, run, entries.slice(begin), pageIds!.slice(begin)),
         ...(nextCursor ? { nextCursor } : {}),
         ...(more.length ? { more } : {}),
       };
@@ -1966,6 +2137,9 @@ function writtenBody(
 }
 
 type PageInput = {
+  schema?: string;
+  type?: string;
+  properties?: Record<string, unknown>;
   range?: KnowledgeLineRange;
   op: 'write' | 'move' | 'merge' | 'delete';
   page?: string;
@@ -1995,7 +2169,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       (host.allowBulkEdits
         ? 'op "delete": deletes `page` (needs owner on its scope); a page with child pages needs `withChildren` and `expectedPages`, and a scope page or a page declared in config can\'t be deleted. '
         : 'op "delete": deletes `page` (needs owner on its scope); a page with child pages, a scope page and a page declared in config can\'t be deleted. ') +
-      '`scope` is only for where content lands (create, move destination); edits and merges take none. ' +
+      '`scope` is only for where content lands (create, move destination); an edit takes none or the page\'s own scope (any other is refused; use op "move" to change scope), and merges take none. ' +
       'Pages declared in config can be edited and merged into, but not moved, merged away or deleted.',
     inputSchema: {
       type: 'object',
@@ -2006,7 +2180,12 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           minLength: 1,
           description: `The page to edit, move, merge or delete. ${pageRefDescription}`,
         },
-        scope: { type: 'string', minLength: 1, description: 'Create: the home scope. Move: the destination scope.' },
+        scope: {
+          type: 'string',
+          minLength: 1,
+          description:
+            "Create: the home scope. Move: the destination scope. Edit: optional, must be the page's own scope.",
+        },
         parent: {
           type: 'string',
           minLength: 1,
@@ -2024,6 +2203,13 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           minLength: 1,
           description:
             'The page\'s title. On create, a path like "a/b/c" nests the page: it is titled "c" and goes under "a/b" (below `parent`, or the scope), whose pages are reused or created empty; the result lists the ones it created in `createdParents`.',
+        },
+        schema: { type: 'string', pattern: KNOWLEDGE_SCHEMA_REF.source },
+        type: { type: 'string', minLength: 1 },
+        properties: {
+          type: 'object',
+          additionalProperties: true,
+          description: 'Page facts. Replacing them requires expectedVersion.',
         },
         description: { type: 'string', description: 'A short synopsis (about 100 tokens). Empty clears it.' },
         occurredAt: {
@@ -2089,6 +2275,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           `op "${args.op}" on an existing page needs expectedVersion: read the page first and pass the version you read.`,
         );
       }
+      if (hasPageFacts(args) && args.op !== 'write') throw new Error('Page facts require a write.');
       if (args.sequence && (args.op !== 'write' || args.page)) {
         throw new Error('knowledge_page: sequence is taken only when creating a page.');
       }
@@ -2109,6 +2296,10 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       }
       const occurredAt =
         args.occurredAt === null ? null : sequenceTime('knowledge_page', 'occurredAt', args.occurredAt);
+      // Checked before the run starts, which can create held scope pages.
+      const separatorProblem =
+        args.op === 'write' && args.key !== undefined && knowledgePageKeySeparatorProblem(args.key);
+      if (separatorProblem) throw new Error(separatorProblem);
       const run = await start(host, context, true);
       const { storage, provenance } = run;
       // A bare [[key]] is rewritten before the write; the rest is checked against the body as saved.
@@ -2132,9 +2323,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       };
       // Checks the body as saved, so a range edit's links are read in the context around them (a code fence, say).
       const bodyLinks = (page: KnowledgePage) =>
-        bestEffort(host, 'link', () =>
-          checkLinks(run, knowledgeBodyLinkRefs(page.body).keys(), MAX_FEEDBACK_LINKS, page.scopeId),
-        );
+        bestEffort(host, 'link', () => checkBodyLinks(run, page.body, page.scopeId));
       const done = async (
         page: KnowledgePage,
         feedback?: { links?: Awaited<ReturnType<typeof checkLinks>>; madeParents?: KnowledgePage[] },
@@ -2170,25 +2359,68 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
 
       if (args.op === 'write') {
         if (args.page) {
-          if (args.scope || args.parent || args.key) {
-            throw new Error('Editing a page takes no scope, parent or key; use op "move" to relocate it.');
+          if (args.parent || args.key) {
+            throw new Error('Editing a page takes no parent or key; use op "move" to relocate it.');
           }
           if (
             args.name === undefined &&
             args.description === undefined &&
             args.body === undefined &&
-            occurredAt === undefined
+            occurredAt === undefined &&
+            !hasPageFacts(args)
           ) {
             throw new Error('Editing a page needs at least one of name, description, body or occurredAt.');
           }
+          // A scope naming the page's own home (by address or id) is redundant, so it's ignored; any other is a move.
+          const notItsScope = (address: string) =>
+            new Error(
+              `"${args.page}" lives in scope "${address}"; editing it takes that scope or none. Use op "move" to relocate it.`,
+            );
+          const checkScope = async (home: KnowledgePage) => {
+            if (!args.scope) return;
+            const named = await run.page(args.scope, undefined, { createsNothing: true }).catch(() => undefined);
+            if (!named?.isScope || named.id !== home.id) throw notItsScope(home.address ?? home.id);
+          };
+          if (args.scope) {
+            // Checked before the lookup below can create a held scope left for its first write, so a refused
+            // edit leaves it uncreated.
+            const existing = await run
+              .page(args.page, undefined, { createsNothing: true })
+              .catch((error: unknown) => error as Error);
+            if (existing instanceof Error) {
+              if (!(existing instanceof KnowledgeNotFoundError)) throw existing;
+              // Not there yet: the lookup below may create its scope, so the scope must be the one the reference
+              // points into. The lookup and the check after it still decide whether the edit is allowed.
+              const addresses = run.addressesOf(args.page);
+              if (!addresses.length) throw existing;
+              const named = await run.page(args.scope, undefined, { createsNothing: true }).catch(() => undefined);
+              const scope = (named?.isScope && named.address) || args.scope;
+              if (!addresses.includes(scope)) throw notItsScope(addresses[0]!);
+            } else {
+              await checkScope(await run.scopeOf(existing));
+            }
+          }
           const page = await run.page(args.page, 'editor');
-          await run.require(await run.scopeOf(page), 'editor', 'Editing a page');
-          if (page.isScope && (args.name !== undefined || args.description !== undefined || occurredAt !== undefined)) {
+          const home = await run.scopeOf(page);
+          await run.require(home, 'editor', 'Editing a page');
+          await checkScope(home);
+          if (
+            page.isScope &&
+            (hasPageFacts(args) ||
+              args.name !== undefined ||
+              args.description !== undefined ||
+              occurredAt !== undefined)
+          ) {
             throw new Error(
               `"${args.page}" is a scope page; its name and description come from config, so only its body can be written.`,
             );
           }
+          const record = await pageRecord(storage, host.schemas, args, {
+            current: page,
+            expectedVersion: args.expectedVersion,
+          });
           const updated = await storage.updatePage({
+            ...(record && { record }),
             id: page.id,
             expectedVersion: args.expectedVersion ?? page.version,
             name: args.name,
@@ -2214,6 +2446,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         const isPath = args.name.includes('/');
         // A path create into a held scope not created yet creates it in the path's own write, so a refused
         // path leaves no empty scope behind.
+        const record = await pageRecord(storage, host.schemas, args);
         const deferredHome =
           isPath &&
           (!args.parent || args.parent === args.scope) &&
@@ -2227,8 +2460,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           }
         }
         const orderBy = args.sequence?.orderBy;
-        if (orderBy && (!storage.sequences || !storage.getCapabilities().supportsTransactions))
-          throw new KnowledgeUnsupportedCapabilityError('sequences');
+        if (orderBy && !writesSequences(storage)) throw new KnowledgeUnsupportedCapabilityError('sequences');
         const itemSchema = args.sequence?.itemSchema ?? null;
         if (itemSchema !== null) {
           checkKnowledgeSchemaRef(itemSchema, 'sequence itemSchema');
@@ -2244,6 +2476,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         const pageInput =
           parent && !isPath
             ? {
+                ...(record && { record }),
                 parentId: parent.id,
                 key: args.key,
                 name: args.name,
@@ -2261,16 +2494,12 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           ? await createKnowledgePageAtPath(
               run,
               parent ?? args.scope,
-              { ...args, name: args.name, occurredAt: occurredAt ?? undefined },
+              { ...args, record, name: args.name, occurredAt: occurredAt ?? undefined },
               sequence,
             )
           : {
               created: sequence
-                ? await storage.transaction(async tx => {
-                    const page = await tx.createPage(pageInput!);
-                    await tx.sequences!.markSequence({ pageId: page.id, ...sequence });
-                    return page;
-                  })
+                ? await storage.createSequencePage({ page: pageInput!, sequence })
                 : await storage.createPage(pageInput!),
               made: [],
             };
@@ -2349,7 +2578,9 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         if (parent.id !== destination.id && parent.scopeId !== destination.id) {
           throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
         }
+        const record = await pageRecord(storage, host.schemas, {}, { current: page, parent });
         const moved = await moveKnowledgePageAndRelink(storage, host.warn, {
+          ...(record && { record }),
           id: page.id,
           expectedVersion: args.expectedVersion ?? page.version,
           parentId: parent.id,
@@ -2884,10 +3115,6 @@ function activityTool(host: KnowledgePageToolHost) {
   });
 }
 
-/** How far ahead of now, and back from it, an agent may date an item. */
-const AGENT_ITEM_AHEAD_MS = 60_000;
-const AGENT_ITEM_BACK_MS = 24 * 60 * 60_000;
-
 type SequenceWriteInput = {
   op: 'append' | 'edit' | 'remove';
   in?: string;
@@ -2908,12 +3135,58 @@ const sequenceLinksSchema = {
   type: 'array',
   items: {
     type: 'object',
-    properties: { url: { type: 'string', minLength: 1 }, title: { type: 'string' } },
+    properties: {
+      url: { type: 'string', minLength: 1 },
+      title: {
+        type: 'string',
+        maxLength: MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE,
+        description: `At most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} UTF-16 code units (an emoji counts as two).`,
+      },
+    },
     required: ['url'],
     additionalProperties: false,
   },
-  description: 'Append or edit: up to 10 http(s) links.',
+  maxItems: MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS,
+  description: `Append or edit: up to ${MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS} http(s) links; each title at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} UTF-16 code units (an emoji counts as two).`,
 } satisfies JSONSchema7;
+
+/**
+ * `maxLength` is only a hint: JSON Schema validators count code points, while storage counts UTF-16 code units, so
+ * this checks both title fields with storage's own measure and refuses as a tool validation error.
+ */
+function withSequenceTitleLimits(json: JSONSchema7): StandardSchemaWithJSON<unknown> {
+  const base = toStandardSchema(json);
+  const titleIssues = (value: unknown): StandardSchemaV1.Issue[] => {
+    const input = value as { title?: unknown; links?: unknown };
+    const issues: StandardSchemaV1.Issue[] = [];
+    const message = `must be at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} UTF-16 code units (an emoji counts as two)`;
+    if (typeof input.title === 'string' && !knowledgeSequenceTitleFits(input.title)) {
+      issues.push({ message: `title ${message}`, path: ['title'] });
+    }
+    if (Array.isArray(input.links)) {
+      input.links.forEach((link: { title?: unknown }, index) => {
+        if (typeof link?.title === 'string' && !knowledgeSequenceTitleFits(link.title)) {
+          issues.push({ message: `link title ${message}`, path: ['links', index, 'title'] });
+        }
+      });
+    }
+    return issues;
+  };
+  const check = (result: StandardSchemaV1.Result<unknown>): StandardSchemaV1.Result<unknown> => {
+    if (result.issues) return result;
+    const issues = titleIssues(result.value);
+    return issues.length ? { issues } : result;
+  };
+  return {
+    '~standard': {
+      ...base['~standard'],
+      validate: value => {
+        const result = base['~standard'].validate(value);
+        return result instanceof Promise ? result.then(check) : check(result);
+      },
+    },
+  };
+}
 
 function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
   return createTool({
@@ -2921,17 +3194,21 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
     description:
       'Write items on a sequence page (a time-ordered log, or an ordered list). You edit and remove only items your agent id wrote, in any run that can still write the scope; an owner of the scope may remove any item. ' +
       'op "append": adds an item to the sequence `in` (needs contributor): any of `title`, `body`, `links`, `properties`, and optionally `type`, ' +
-      '`occurredAt` (ISO date-time, defaults to now on a timeline, at most a minute ahead and a day back), and on an ordered list `position`, `after` or `before` (an item ref). ' +
+      '`occurredAt` (any valid ISO date-time, past or future; defaults to now on a timeline), and on an ordered list `position`, `after` or `before` (an item ref). ' +
       'op "edit": replaces the content of your `item` (its ref) at `version`, the version you last read. op "remove": removes your `item` at `version`. ' +
       (canRead ? 'Read items and their refs with knowledge_read.' : 'Item refs come back from append.'),
-    inputSchema: {
+    inputSchema: withSequenceTitleLimits({
       type: 'object',
       properties: {
         op: { type: 'string', enum: ['append', 'edit', 'remove'] },
         in: { type: 'string', minLength: 1, description: `Append: the sequence page. ${pageRefDescription}` },
         item: { type: 'string', minLength: 1, description: 'Edit or remove: the item ref (`<page ref>@<id>`).' },
         version: { type: 'integer', minimum: 1, description: 'Edit or remove: the version you last read.' },
-        title: { type: 'string', description: 'One line.' },
+        title: {
+          type: 'string',
+          maxLength: MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE,
+          description: `One line, at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} UTF-16 code units (an emoji counts as two); put detail in the body.`,
+        },
         body: { type: 'string', description: 'Markdown.' },
         links: sequenceLinksSchema,
         properties: { type: 'object', description: 'A JSON object of structured fields.' },
@@ -2941,13 +3218,17 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
           pattern: KNOWLEDGE_SEQUENCE_TIME_PATTERN,
           description: 'Append: when it happened, an ISO 8601 date-time with a zone.',
         },
-        position: { type: 'string', description: 'Append or edit, ordered lists: an explicit position key.' },
+        position: {
+          type: 'string',
+          pattern: KNOWLEDGE_SEQUENCE_POSITION.source,
+          description: 'Append or edit, ordered lists: an explicit position key ([0-9a-z], not ending in 0).',
+        },
         after: { type: 'string', description: 'Append or edit, ordered lists: place after this item ref.' },
         before: { type: 'string', description: 'Append or edit, ordered lists: place before this item ref.' },
       },
       required: ['op'],
       additionalProperties: false,
-    } satisfies JSONSchema7,
+    }),
     execute: async (input, context) => {
       const args = input as SequenceWriteInput;
       const agentId = (context as KnowledgeRunContext | undefined)?.agent?.agentId;
@@ -2962,8 +3243,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       let occurredAt = sequenceTime('knowledge_sequence', 'occurredAt', args.occurredAt);
       const run = await start(host, context, true);
       const sequences = run.storage.sequences;
-      if (!sequences || !run.storage.getCapabilities().supportsTransactions)
-        throw new KnowledgeUnsupportedCapabilityError('sequences');
+      if (!sequences || !writesSequences(run.storage)) throw new KnowledgeUnsupportedCapabilityError('sequences');
       const writer = `agent:${agentId}`;
       const activity = run.provenance;
 
@@ -3020,39 +3300,12 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const anchor = async (ref: string | undefined, page: KnowledgePage) =>
         ref === undefined ? undefined : (await itemAt(ref, page)).item.externalId;
       // Writes only while the page still sits in the scope the run was authorized on: a move between
-      // the check and the write refuses it instead of writing under the old scope's role. The
-      // sequence lock, taken after the page lock, holds off every other item writer (importers take
-      // only that one), so `write` rechecks its preconditions on items no one can change before it
-      // commits. The ref comes back from the same transaction, so a committed write always returns a
-      // ref that names where the page is now.
-      const bound = <T>(
-        page: KnowledgePage,
-        write: (tx: KnowledgeSequencesStorage, locked: KnowledgeSequenceRecord) => Promise<T>,
-      ): Promise<{ result: T; ref: string }> =>
-        run.storage.transaction(async tx => {
-          await tx.lockPages([page.id]);
-          const now = await tx.getPage({ id: page.id, read: run.read });
-          const locked = await tx.sequences!.lockSequence({ sequenceId: page.id });
-          if (!now || now.deletedAt || now.scopeId !== page.scopeId || !locked) {
-            throw new Error(`Knowledge page "${page.id}" moved or was removed while writing to it; read it again.`);
-          }
-          const result = await write(tx.sequences!, locked);
-          const { refs } = await knowledgePageRefs(tx, run.read, [now]);
-          return { result, ref: refs.get(now.id) ?? now.id };
-        });
-      // The item schema the write was checked against is still the sequence's.
-      const sameSchema = (locked: KnowledgeSequenceRecord, sequence: KnowledgeSequenceRecord) => {
-        if (locked.itemSchema !== sequence.itemSchema) {
-          throw new Error(
-            "knowledge_sequence: this sequence's item schema changed while writing to it; read it again.",
-          );
-        }
-      };
-      // The stored item, read under the lock, or null when it is gone.
-      const liveItem = async (tx: KnowledgeSequencesStorage, sequenceId: string, externalId: string) => {
-        const now = (await tx.getItemsByExternalId({ sequenceId, externalIds: [externalId] })).get(externalId);
-        return now && !now.deletedAt ? now : null;
-      };
+      // the check and the write refuses it instead of writing under the old scope's role. The store
+      // rechecks under the page and sequence locks (importers take only the sequence lock) that the
+      // sequence still names the item schema the write was checked against and that the targeted
+      // item is still the one the access checks passed, so no one can change them before it commits.
+      // The ref comes back from the same write, so it names where the page is now.
+      const expected = (page: KnowledgePage) => ({ pageId: page.id, read: run.read, scopeId: page.scopeId });
       const content = () => ({
         title: args.title ?? null,
         body: args.body ?? null,
@@ -3066,18 +3319,17 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
         const home = await run.scopeOf(page);
         await run.requireItemWrite(home, args.type, 'Appending');
         const resolvedSchema = await itemWriteSchema(host, sequence);
-        if (occurredAt) {
-          const now = Date.now();
-          if (occurredAt.getTime() > now + AGENT_ITEM_AHEAD_MS || occurredAt.getTime() < now - AGENT_ITEM_BACK_MS)
-            throw new Error('knowledge_sequence: occurredAt must be at most a minute ahead of now and a day back.');
-        } else if (sequence.orderBy === 'timeline') occurredAt = new Date();
+        if (!occurredAt && sequence.orderBy === 'timeline') occurredAt = new Date();
         const after = args.after !== undefined ? await anchor(args.after, page) : undefined;
         const before = args.before !== undefined ? await anchor(args.before, page) : undefined;
         const [bodyLinks] = await knowledgeItemBodyLinks(run.storage, page, [args.body]);
-        const { result, ref } = await bound(page, async (tx, locked) => {
-          sameSchema(locked, sequence);
-          const [one] = await tx.upsertItems({
-            sequenceId: page.id,
+        const { pageId, read, scopeId } = expected(page);
+        const { results, ref } = await run.storage.writeSequenceItems({
+          pageId,
+          read,
+          expect: { scopeId, itemSchema: sequence.itemSchema },
+          write: {
+            op: 'upsert',
             items: [
               {
                 externalId: `agent:${encodeKnowledgeScopeId(agentId)}/${createKnowledgeUlid()}`,
@@ -3092,9 +3344,9 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
               },
             ],
             activity,
-          });
-          return one!;
+          },
         });
+        const result = results[0]!;
         // The item is saved: a failed refresh only leaves its links stale, so it warns.
         const saved = result.item;
         let warning: string | undefined;
@@ -3124,22 +3376,31 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       if (!moderating) await run.requireItemWrite(home, item.type, verb);
       if (args.op === 'edit' && (args.type ?? null) !== item.type) await run.requireItemWrite(home, args.type, verb);
       // Ownership and type again on the locked record: the write must change the item the checks passed.
-      const stillYours = async (tx: KnowledgeSequencesStorage) => {
-        const now = await liveItem(tx, page.id, item.externalId);
-        if (!now || (now.writtenBy !== writer && !moderating)) throw new KnowledgeNotFoundError(itemRef);
-        if (now.type !== item.type) throw new KnowledgeNotFoundError(itemRef);
-        return now;
+      const { pageId, read, scopeId } = expected(page);
+      const target = {
+        externalId: item.externalId,
+        type: item.type,
+        ...(moderating ? { anyWriter: true as const } : { writtenBy: writer }),
+      };
+      // Unknown and no longer yours read the same.
+      const asItemRef = (error: unknown): never => {
+        if ((error as Error | undefined)?.name === 'KnowledgeNotFoundError') throw new KnowledgeNotFoundError(itemRef);
+        throw error;
       };
 
       if (args.op === 'remove') {
-        const { ref } = await bound(page, async tx => {
-          await stillYours(tx);
-          return tx.removeItems({
-            sequenceId: page.id,
-            items: [{ externalId: item.externalId, writtenBy: writer, expectedVersion: args.version }],
-            activity,
-          });
-        });
+        const { ref } = await run.storage
+          .writeSequenceItems({
+            pageId,
+            read,
+            expect: { scopeId, item: target },
+            write: {
+              op: 'remove',
+              items: [{ externalId: item.externalId, writtenBy: writer, expectedVersion: args.version }],
+              activity,
+            },
+          })
+          .catch(asItemRef);
         await embed(host, index => index.removeItems(page.id, [item.id]), UNEMBED_FAILED);
         return { removed: `${ref}@${item.id}` };
       }
@@ -3147,30 +3408,34 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const after = args.after !== undefined ? await anchor(args.after, page) : undefined;
       const before = args.before !== undefined ? await anchor(args.before, page) : undefined;
       const [bodyLinks] = await knowledgeItemBodyLinks(run.storage, page, [args.body]);
-      const { result, ref } = await bound(page, async (tx, locked) => {
-        const now = await stillYours(tx);
-        sameSchema(locked, sequence);
-        const [one] = await tx.upsertItems({
-          sequenceId: page.id,
-          items: [
-            {
-              externalId: item.externalId,
-              occurredAt: now.occurredAt,
-              editedAt: new Date(),
-              ...content(),
-              ...(args.position !== undefined ? { position: args.position } : {}),
-              ...(after !== undefined ? { after } : {}),
-              ...(before !== undefined ? { before } : {}),
-              writtenBy: writer,
-              expectedVersion: args.version,
-              resolvedSchema,
-              bodyLinks,
-            },
-          ],
-          activity,
-        });
-        return one!;
-      });
+      const { results, ref } = await run.storage
+        .writeSequenceItems({
+          pageId,
+          read,
+          expect: { scopeId, itemSchema: sequence.itemSchema, item: target },
+          write: {
+            op: 'upsert',
+            items: [
+              {
+                externalId: item.externalId,
+                // The store keeps the date the item has under its lock; this one only fills the field.
+                occurredAt: item.occurredAt,
+                editedAt: new Date(),
+                ...content(),
+                ...(args.position !== undefined ? { position: args.position } : {}),
+                ...(after !== undefined ? { after } : {}),
+                ...(before !== undefined ? { before } : {}),
+                writtenBy: writer,
+                expectedVersion: args.version,
+                resolvedSchema,
+                bodyLinks,
+              },
+            ],
+            activity,
+          },
+        })
+        .catch(asItemRef);
+      const result = results[0]!;
       // A version-checked edit is never ignored as stale (see the planner); one that raced a removal is.
       if (result.status === 'ignored') throw new KnowledgeNotFoundError(itemRef);
       const saved = result.item;

@@ -334,8 +334,8 @@ jobs:
             echo "versioned=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          pnpm changeset-cli pre exit
-          pnpm changeset-cli version
+          pnpm changeset pre exit
+          pnpm changeset version
           git add -A
           git diff --cached --binary > "$RUNNER_TEMP/version.patch"
           pnpm install
@@ -528,7 +528,7 @@ jobs:
       - name: Add tags
         if: ${{ !inputs.dry_run }}
         run: |
-          pnpm changeset-cli tag
+          pnpm changeset git-tag
           # GitHub validates rulesets per pushed ref and rejects the whole push with
           # "Timed out validating the rule" when a release has ~80 tags, so push the
           # release's tags in small batches and retry a batch that fails.
@@ -647,7 +647,7 @@ jobs:
             echo "Already in prerelease mode; no changes needed."
             exit 0
           fi
-          pnpm changeset-cli pre enter alpha
+          pnpm changeset pre enter alpha
           git add -A
           git commit -m 'chore: version - enter prerelease mode' --no-verify
 
@@ -701,7 +701,7 @@ jobs:
         run: |
           case "$PUBLISH_TYPE" in
             snapshot) pnpm turbo --filter "!./examples/**/*" --filter "!./docs/" build ;;
-            playground-snapshot) pnpm turbo build --filter '@mastra/playground-ui...' --filter '@mastra/observability...' --filter '@mastra/mcp-apps-components...' ;;
+            playground-snapshot) pnpm turbo build --filter '@mastra/playground-ui...' --filter '@mastra/observability...' ;;
           esac
 
       - name: Pack and upload build output
@@ -748,7 +748,7 @@ jobs:
         run: |
           args=(--oidc --retry-404 300000)
           if [[ "$PUBLISH_TYPE" == 'playground-snapshot' ]]; then
-            args+=(--pnpm-filter-prod '@mastra/playground-ui...' --pnpm-filter-prod '@mastra/observability...' --pnpm-filter-prod '@mastra/mcp-apps-components...')
+            args+=(--pnpm-filter-prod '@mastra/playground-ui...' --pnpm-filter-prod '@mastra/observability...')
           fi
           node .github/scripts/check-npm-packages-exist.mjs "${args[@]}"
 
@@ -776,7 +776,7 @@ jobs:
         run: |
           args=(--tag "$FINAL_TAG")
           if [[ "$PUBLISH_TYPE" == 'playground-snapshot' ]]; then
-            args+=(--pnpm-filter-prod '@mastra/playground-ui...' --pnpm-filter-prod '@mastra/observability...' --pnpm-filter-prod '@mastra/mcp-apps-components...')
+            args+=(--pnpm-filter-prod '@mastra/playground-ui...' --pnpm-filter-prod '@mastra/observability...')
           fi
           if [[ "$DRY_RUN" == 'true' ]]; then
             args+=(--dry-run)

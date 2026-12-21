@@ -1,5 +1,5 @@
 import { estimateTokenCount } from 'tokenx';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { setRunAgentScopes } from '../../agent/scopes';
 import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage';
@@ -225,5 +225,13 @@ describe('Knowledge pinned listings', () => {
           },
         }),
     ).toThrow(/pinnedContext/);
+  });
+
+  it('delivers a pinned listing without looking up link counts', async () => {
+    const { knowledge, storage, context } = await seed([{ list: 'docs:$orgId#guides', depth: 2 }]);
+    const counted = vi.spyOn(storage, 'countPageLinks');
+    const [listing] = await knowledge.__deliveredPins(context(['org:acme']));
+    expect(listing!.text).toContain('docs:acme#guides/agents/tools');
+    expect(counted).not.toHaveBeenCalled();
   });
 });

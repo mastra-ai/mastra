@@ -17,11 +17,16 @@ import {
   KNOWLEDGE_PEEK_COUNTS,
   KNOWLEDGE_PEEK_PREVIEW,
 } from '../lib/pageLayout';
-import { bodyLinkRefs, knowledgePageRefIndex, noteMentionTarget, resolveKnowledgeItemRef } from '../lib/pageRefs';
+import { bodyLinks, knowledgePageRefIndex, noteMentionTarget, resolveKnowledgeBodyLink } from '../lib/pageRefs';
 import type { KnowledgePageRefIndex } from '../lib/pageRefs';
 import { KnowledgePagesByRef } from '../lib/pagesByRefContext';
 import { parseRecordSegments } from '../lib/recordText';
-import { KNOWLEDGE_REF_PROPERTY, remarkKeepLineBreaks, remarkKnowledgeLinks } from '../lib/remarkKnowledgeLinks';
+import {
+  KNOWLEDGE_LABEL_PROPERTY,
+  KNOWLEDGE_REF_PROPERTY,
+  remarkKeepLineBreaks,
+  remarkKnowledgeLinks,
+} from '../lib/remarkKnowledgeLinks';
 import type {
   KnowledgeActivityAction,
   KnowledgePageActivityPayload,
@@ -111,20 +116,27 @@ const BodyLinks = createContext<{
  */
 function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
   const links = useContext(BodyLinks);
-  const ref = node?.properties[KNOWLEDGE_REF_PROPERTY];
-  if (typeof ref !== 'string' || !links) return <span {...props} />;
-  const page = links.index.resolve(ref);
-  const item = page ? undefined : resolveKnowledgeItemRef(links.index, ref);
-  const target = page ?? item?.page;
+  const rawRef = node?.properties[KNOWLEDGE_REF_PROPERTY];
+  if (typeof rawRef !== 'string' || !links) return <span {...props} />;
+  const rawLabel = node?.properties[KNOWLEDGE_LABEL_PROPERTY];
+  const {
+    ref,
+    label,
+    page: target,
+    itemId,
+  } = resolveKnowledgeBodyLink(links.index, {
+    ref: rawRef,
+    label: typeof rawLabel === 'string' ? rawLabel : undefined,
+  });
   return target ? (
     <KnowledgeTooltip label={ref}>
       <button
         type="button"
         data-testid="knowledge-body-link"
         className="rounded bg-badge-blue-subtle px-1 text-left font-medium wrap-anywhere text-badge-blue-foreground hover:underline"
-        onClick={() => links.onPageClick(target, item?.itemId)}
+        onClick={() => links.onPageClick(target, itemId)}
       >
-        {target.name}
+        {label ?? target.name}
       </button>
     </KnowledgeTooltip>
   ) : (
@@ -133,7 +145,7 @@ function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
         data-testid="knowledge-body-link-unresolved"
         className="rounded border border-dashed border-border px-1 wrap-anywhere text-muted-foreground"
       >
-        {ref}
+        {label ?? ref}
       </span>
     </KnowledgeTooltip>
   );
@@ -147,8 +159,8 @@ export type PageLinkLists = { in: LinkedPage[]; out: LinkedPage[] };
 
 function linkedPages(page: KnowledgePagePayload, index: KnowledgePageRefIndex) {
   const counts = new Map<string, { page: KnowledgePagePayload; count: number }>();
-  for (const ref of page.body ? bodyLinkRefs(page.body) : []) {
-    const target = index.resolve(ref) ?? resolveKnowledgeItemRef(index, ref)?.page;
+  for (const link of page.body ? bodyLinks(page.body) : []) {
+    const { page: target } = resolveKnowledgeBodyLink(index, link);
     if (!target || target.id === page.id) continue;
     counts.set(target.id, { page: target, count: (counts.get(target.id)?.count ?? 0) + 1 });
   }
@@ -237,7 +249,7 @@ function PageLink({
   return (
     <button
       type="button"
-      className="text-left font-medium text-info-indicator hover:underline"
+      className="inline text-left font-medium wrap-anywhere text-info-indicator hover:underline"
       onClick={() => onPageClick(page)}
     >
       {page.name}
@@ -294,18 +306,21 @@ export function KnowledgeNoteItem({
     >
       {compact ? null : <AuthorMark author={note.provenance.author} />}
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-          <Txt as="span" variant="label" tone="ink">
-            {authorName(note.provenance.author)}
-          </Txt>
-          <Txt as="span" variant="caption" tone="muted">
-            <RelativeTimestamp value={note.updatedAt} />
-          </Txt>
-          {onPage ? (
-            <Txt as="span" variant="caption" tone="muted">
-              on <PageLink page={onPage} onPageClick={onPageClick} />
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <KnowledgeTooltip label={note.provenance.author}>
+            <Txt as="span" variant="label" tone="ink" truncate className="max-w-full min-w-0">
+              {authorName(note.provenance.author)}
             </Txt>
-          ) : null}
+          </KnowledgeTooltip>
+          <Txt as="span" variant="caption" tone="muted" className="min-w-0">
+            <RelativeTimestamp value={note.updatedAt} />
+            {onPage ? (
+              <>
+                {' '}
+                on <PageLink page={onPage} onPageClick={onPageClick} />
+              </>
+            ) : null}
+          </Txt>
         </div>
         <p className="text-body wrap-anywhere text-foreground">
           {parseRecordSegments(note.text).map((segment, index) => {

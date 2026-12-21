@@ -6000,7 +6000,7 @@ export class AgentThreadStreamRuntime {
     let giveUp: ReturnType<typeof setTimeout> | undefined;
     const readClaim = async () => {
       const store = await run.agent.getMastraInstance?.()?.getStorage?.()?.getStore('workflows');
-      if (!store?.supportsRunFencing()) return false;
+      if (!store || !(await store.supportsRunFencing())) return false;
       return ((await store.getRunOwnership({ runId: run.runId }))?.leaseExpiresAt ?? null) !== null;
     };
     return Promise.race([
@@ -10110,7 +10110,10 @@ export class AgentThreadStreamRuntime {
     control.observers++;
     try {
       await control.ready;
-      await resolvedPubSub.subscribe(topic, onEvent);
+      // Initial history can't cover a remote run's unsaved output, so read it
+      // back from the event cache; history filtering drops what storage holds.
+      if (options.withInitialHistory) await resolvedPubSub.subscribeWithReplay(topic, onEvent);
+      else await resolvedPubSub.subscribe(topic, onEvent);
     } catch (error) {
       control.references--;
       control.observers--;

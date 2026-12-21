@@ -63,6 +63,21 @@ describe('RedisStreamsPubSub against Redis Cluster', () => {
     await waitFor(() => received === 1);
   });
 
+  // The reader's id and the unblock are routed by stream key to the node that
+  // serves the stream (#30635).
+  it('releases an idle grouped subscription without waiting out blockMs', async () => {
+    const ps = new RedisStreamsPubSub({ cluster: { rootNodes: [{ url: CLUSTER_URL }] }, blockMs: 1000 });
+    pubsubs.push(ps);
+    const topic = `t-${randomUUID()}`;
+    const cb: EventCallback = () => {};
+    await ps.subscribe(topic, cb, { group: 'workers' });
+    await new Promise(r => setTimeout(r, 150));
+
+    const start = Date.now();
+    await ps.unsubscribe(topic, cb);
+    expect(Date.now() - start).toBeLessThan(400);
+  });
+
   it('runs the single-key Lua paths (lease + nack redelivery) on a cluster', async () => {
     const ps = new RedisStreamsPubSub({
       cluster: { rootNodes: [{ url: CLUSTER_URL }] },

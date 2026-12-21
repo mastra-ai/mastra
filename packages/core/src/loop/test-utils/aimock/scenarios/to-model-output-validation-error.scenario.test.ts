@@ -7,6 +7,7 @@ import { Agent } from '../../../../agent';
 import { MockMemory } from '../../../../memory/mock';
 import type { Processor } from '../../../../processors';
 import { RequestContext } from '../../../../request-context';
+import { toStandardSchema } from '../../../../schema';
 import { createTool, isValidationError } from '../../../../tools';
 import { describeForAllEngines, runLoopScenario, useLoopScenarioAimock } from '../aimock-scenario';
 import { SCENARIO_MODEL_ID } from '../types';
@@ -158,6 +159,61 @@ describeForAllEngines('AIMock scenario: toModelOutput and tool validation errors
     await output.text;
     return { requests, toolResults: await output.toolResults };
   }
+
+  it('the model sees which JSON Schema argument is missing or has the wrong type (#32643)', async () => {
+    let calls = 0;
+    const search = createTool({
+      id: 'search',
+      description: 'Search for an order',
+      inputSchema: toStandardSchema<{ orderId: string; limit?: number }>({
+        type: 'object',
+        properties: { orderId: { type: 'string' }, limit: { type: 'integer' } },
+        required: ['orderId'],
+        additionalProperties: false,
+      }),
+      execute: async () => {
+        calls += 1;
+        return { found: true };
+      },
+      toModelOutput: ({ found }) => ({ type: 'json', value: { found } }),
+    });
+
+    const { requests, toolResults } = await callTool(search, { limit: EMAIL });
+
+    expect(calls).toBe(0);
+    const sent = expectErrorSentWithoutValues(toolResults[0], 'Tool input validation failed');
+    expect(sent.message).toContain('- orderId: required');
+    expect(sent.message).toContain('- limit: invalid_type (expected integer)');
+    expect(sent.message).not.toContain('root');
+    expect(requests).toHaveLength(2);
+    expect(seenByModel(requests[1])).toContain('- orderId: required');
+    expect(seenByModel(requests[1])).not.toContain(EMAIL);
+  });
+
+  it('a JSON Schema tool still runs once an optional null is stripped from a conditional schema (#32643)', async () => {
+    const received: unknown[] = [];
+    const conditional = createTool({
+      id: 'conditional',
+      description: 'Look up results with optional metrics',
+      inputSchema: toStandardSchema<{ trigger?: string | null; metrics?: string[] }>({
+        type: 'object',
+        properties: {
+          trigger: { type: ['string', 'null'] },
+          metrics: { type: 'array', items: { type: 'string' } },
+        },
+        allOf: [{ if: { required: ['trigger'] }, then: { required: ['metrics'] } }],
+        additionalProperties: false,
+      }),
+      execute: async input => {
+        received.push(input);
+        return { ok: true };
+      },
+    });
+
+    await callTool(conditional, { trigger: null });
+
+    expect(received).toEqual([{}]);
+  });
 
   it('the model never sees a custom input issue message quoting a value an input transform resolved', async () => {
     // The transform resolves the model's customer id to a stored email, which a refinement then

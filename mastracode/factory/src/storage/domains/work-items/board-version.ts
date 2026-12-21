@@ -38,17 +38,18 @@ export const CARD_TABLES: ReadonlySet<string> = new Set([
   'work_items',
 ]);
 
-const DECISIONS = 'factory_deferred_decisions';
-
-/** What a board shows beside its cards; a write here moves no card, so the card list stays cached. */
-export const DECISION_TABLES: ReadonlySet<string> = new Set([DECISIONS]);
+/**
+ * What a board shows beside its cards: decisions, and the kickoffs that run a phase on a host's own
+ * runtime. A write here moves no card, so the card list stays cached.
+ */
+export const QUEUE_TABLES: ReadonlySet<string> = new Set(['factory_deferred_decisions', 'factory_pending_starts']);
 
 /**
- * A decision that stays leased shows the same everywhere: only its lease moved. Renewing that lease
- * every few seconds therefore reports nothing; every other decision write does.
+ * A queue row that stays leased shows the same everywhere: only its lease moved. Renewing that lease
+ * every few seconds therefore reports nothing; every other write to the row does.
  */
 function isLeased(collection: string, row: unknown): boolean {
-  if (collection !== DECISIONS || typeof row !== 'object' || row === null || !('status' in row)) return false;
+  if (!QUEUE_TABLES.has(collection) || typeof row !== 'object' || row === null || !('status' in row)) return false;
   return row.status === 'leased';
 }
 

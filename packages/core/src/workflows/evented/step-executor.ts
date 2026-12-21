@@ -282,38 +282,12 @@ export class StepExecutor extends MastraBase {
       if (validationError) {
         throw validationError;
       }
-      if (params.workflowId === DurableStepIds.AGENTIC_LOOP || params.workflowId === DurableStepIds.AGENTIC_EXECUTION) {
-        const live = requestContext.get('controller') as { getState?: unknown } | undefined;
-        const initial = stepResults.input as
-          | {
-              agentId?: string;
-              runId?: string;
-              state?: { threadId?: string; resourceId?: string };
-              requestContextEntries?: Record<string, unknown>;
-            }
-          | undefined;
-        // After a handoff, the controller can arrive without its methods. Use the binding captured at run
-        // preparation, not the incoming step context, to restore it for the same agent and thread.
-        const binding = initial?.requestContextEntries?.[CONTROLLER_RUN_BINDING_KEY];
-        if (initial && binding !== undefined && typeof live?.getState !== 'function') {
-          const parsed = controllerRunBindingSchema.parse(binding);
-          if (
-            initial.agentId !== parsed.agentId ||
-            initial.state?.threadId !== parsed.threadId ||
-            initial.state.resourceId !== parsed.resourceId
-          ) {
-            throw new Error('Controller binding does not match this durable run');
-          }
-          const controller = this.mastra?.getAgentControllerById(parsed.controllerId);
-          if (!controller) throw new Error('Controller is not registered on this worker');
-          requestContext = await controller.__restoreWorkerRequestContext(
-            requestContext,
-            parsed,
-            abortController.signal,
-            initial.runId,
-          );
-        }
-      }
+      requestContext = await this.#restoreController(
+        params.workflowId,
+        stepResults,
+        requestContext,
+        abortController.signal,
+      );
 
       const callId = globalThis.crypto.randomUUID();
       const outputWriter = this.createOutputWriter(runId);
@@ -413,7 +387,7 @@ export class StepExecutor extends MastraBase {
                     },
                     outputWriter,
                   ),
-                  abort: () => {
+                  abort: (): InnerOutput => {
                     abortController?.abort();
                   },
                   [PUBSUB_SYMBOL]: this.getStepPubsub(),
@@ -644,6 +618,43 @@ export class StepExecutor extends MastraBase {
     return idxs;
   }
 
+  /**
+   * After a handoff, the run's controller can arrive without its methods. Restores it from the binding captured
+   * at run preparation, not the incoming context, for the same agent and thread.
+   */
+  async #restoreController(
+    workflowId: string,
+    stepResults: Record<string, StepResult<any, any, any, any>>,
+    requestContext: RequestContext,
+    signal: AbortSignal,
+  ): Promise<RequestContext> {
+    if (workflowId !== DurableStepIds.AGENTIC_LOOP && workflowId !== DurableStepIds.AGENTIC_EXECUTION) {
+      return requestContext;
+    }
+    const live = requestContext.get('controller') as { getState?: unknown } | undefined;
+    const initial = stepResults.input as
+      | {
+          agentId?: string;
+          runId?: string;
+          state?: { threadId?: string; resourceId?: string };
+          requestContextEntries?: Record<string, unknown>;
+        }
+      | undefined;
+    const binding = initial?.requestContextEntries?.[CONTROLLER_RUN_BINDING_KEY];
+    if (!initial || binding === undefined || typeof live?.getState === 'function') return requestContext;
+    const parsed = controllerRunBindingSchema.parse(binding);
+    if (
+      initial.agentId !== parsed.agentId ||
+      initial.state?.threadId !== parsed.threadId ||
+      initial.state.resourceId !== parsed.resourceId
+    ) {
+      throw new Error('Controller binding does not match this durable run');
+    }
+    const controller = this.mastra?.getAgentControllerById(parsed.controllerId);
+    if (!controller) throw new Error('Controller is not registered on this worker');
+    return controller.__restoreWorkerRequestContext(requestContext, parsed, signal, initial.runId);
+  }
+
   async evaluateCondition({
     workflowId,
     condition,
@@ -674,6 +685,8 @@ export class StepExecutor extends MastraBase {
     /** The run's storage version. Defaults to the dispatch's. */
     storageVersion?: 1 | 2;
   }): Promise<boolean> {
+    // The condition can run on a worker that ran no step of the run, so restore the controller here too.
+    requestContext = await this.#restoreController(workflowId, stepResults, requestContext, abortController.signal);
     const callId = globalThis.crypto.randomUUID();
     const outputWriter = this.createOutputWriter(runId);
 
@@ -702,7 +715,7 @@ export class StepExecutor extends MastraBase {
               },
               outputWriter,
             ),
-            abort: () => {
+            abort: (): InnerOutput => {
               abortController?.abort();
             },
             [PUBSUB_SYMBOL]: this.getStepPubsub(),
@@ -785,7 +798,7 @@ export class StepExecutor extends MastraBase {
               bail: (_result: any) => {
                 throw new Error('Not implemented');
               },
-              abort: () => {
+              abort: (): InnerOutput => {
                 abortController?.abort();
               },
               writer: new ToolStream(
@@ -880,7 +893,7 @@ export class StepExecutor extends MastraBase {
               bail: (_result: any) => {
                 throw new Error('Not implemented');
               },
-              abort: () => {
+              abort: (): InnerOutput => {
                 abortController?.abort();
               },
               writer: new ToolStream(

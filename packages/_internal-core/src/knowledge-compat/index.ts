@@ -1,4 +1,6 @@
-export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 4 as const;
+import { INDEX_MANIFEST } from './manifest';
+export * from './manifest';
+export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 5 as const;
 export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
 
 const TABLE_KNOWLEDGE_NODES = 'mastra_knowledge_nodes';
@@ -85,7 +87,12 @@ export const KNOWLEDGE_PAGES_TABLE_NAMES = [
 
 /** Every Knowledge table any schema version created. Reset drops these and nothing else. */
 export const KNOWLEDGE_RESETTABLE_TABLE_NAMES: readonly string[] = [
-  ...new Set<string>([...KNOWLEDGE_PAGES_TABLE_NAMES, ...KNOWLEDGE_TABLE_NAMES, ...RETIRED_KNOWLEDGE_TABLE_NAMES]),
+  ...new Set<string>([
+    INDEX_MANIFEST,
+    ...KNOWLEDGE_PAGES_TABLE_NAMES,
+    ...KNOWLEDGE_TABLE_NAMES,
+    ...RETIRED_KNOWLEDGE_TABLE_NAMES,
+  ]),
 ];
 
 /** Schema-1/2 tables whose presence means the store needs a reset before schema 4 can run. */
@@ -272,7 +279,7 @@ export interface KnowledgePagesCore {
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT: number;
   MAX_KNOWLEDGE_PAGE_LINKS: number;
   KnowledgeMoveTooLargeError: new (pageId: string, pages: number) => Error;
-  KnowledgePageDepthError: new (pageId: string) => Error;
+  KnowledgePageDepthError: new (pageId: string, limit?: number) => Error;
   KnowledgePageHasChildrenError: new (pageId: string) => Error;
   KnowledgePageKeyConflictError: new (key: string, parentId: string) => Error;
 }
@@ -727,4 +734,43 @@ export function compareKnowledgeItemLinkEnds(
     byCodePoint(a.pageId, b.pageId) ||
     (a.itemId === null ? (b.itemId === null ? 0 : -1) : b.itemId === null ? 1 : byCodePoint(a.itemId, b.itemId))
   );
+}
+
+// Keep the adapter-side guard structural so older cores can still read ordinary pages.
+interface StoredPageFacts {
+  schema?: string;
+  type?: string;
+  properties?: Record<string, unknown>;
+  requireStrictPages?: boolean;
+  schemaBinding?: { fingerprint: string; strict: boolean; revision?: string };
+}
+export function checkPageRecordPlacement(
+  record: StoredPageFacts | undefined,
+  parent?: StoredPageFacts,
+  current?: StoredPageFacts,
+) {
+  if (
+    current &&
+    ((current.schemaBinding && !record) ||
+      (record &&
+        (record.requireStrictPages !== current.requireStrictPages ||
+          record.schema !== current.schema ||
+          record.type !== current.type ||
+          record.schemaBinding?.fingerprint !== current.schemaBinding?.fingerprint)))
+  )
+    throw new Error('Page record must preserve the validated binding and collection policy.');
+  if (parent?.requireStrictPages && !(record?.schemaBinding?.strict && record.schemaBinding.revision && record.type))
+    throw new Error('This collection requires a strict page schema with a reviewed revision.');
+}
+export function checkPageRecordMerge(...pages: StoredPageFacts[]) {
+  if (
+    pages.some(
+      page =>
+        page.schema !== undefined ||
+        page.type !== undefined ||
+        page.properties !== undefined ||
+        page.requireStrictPages !== undefined,
+    )
+  )
+    throw new Error('Cannot merge structured pages or strict collections.');
 }

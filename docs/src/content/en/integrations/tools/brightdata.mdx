@@ -102,36 +102,36 @@ All factory functions accept `BrightDataClientOptions`, exported from `@mastra/b
 
 <PropertiesTable
   content={[
-  {
-    name: 'apiKey',
-    type: 'string',
-    description: 'Bright Data API token. Falls back to the `BRIGHTDATA_API_TOKEN` environment variable.',
-    isOptional: true,
-  },
-  {
-    name: 'serpZone',
-    type: 'string',
-    description:
-      'Bright Data SERP API zone used by the search tool. Falls back to the `BRIGHTDATA_SERP_ZONE` environment variable.',
-    isOptional: true,
-    defaultValue: "'sdk_serp'",
-  },
-  {
-    name: 'webUnlockerZone',
-    type: 'string',
-    description:
-      'Bright Data Web Unlocker zone used by the fetch tool. Falls back to the `BRIGHTDATA_WEB_UNLOCKER_ZONE` environment variable.',
-    isOptional: true,
-    defaultValue: "'sdk_unlocker'",
-  },
-  {
-    name: 'timeout',
-    type: 'number',
-    description: 'Request timeout in milliseconds.',
-    isOptional: true,
-    defaultValue: '120000',
-  },
-]}
+    {
+      name: 'apiKey',
+      type: 'string',
+      description: 'Bright Data API token. Falls back to the `BRIGHTDATA_API_TOKEN` environment variable.',
+      isOptional: true,
+    },
+    {
+      name: 'serpZone',
+      type: 'string',
+      description:
+        'Bright Data SERP API zone used by the search tool. Falls back to the `BRIGHTDATA_SERP_ZONE` environment variable.',
+      isOptional: true,
+      defaultValue: "'sdk_serp'",
+    },
+    {
+      name: 'webUnlockerZone',
+      type: 'string',
+      description:
+        'Bright Data Web Unlocker zone used by the fetch tool. Falls back to the `BRIGHTDATA_WEB_UNLOCKER_ZONE` environment variable.',
+      isOptional: true,
+      defaultValue: "'sdk_unlocker'",
+    },
+    {
+      name: 'timeout',
+      type: 'number',
+      description: 'Request timeout in milliseconds.',
+      isOptional: true,
+      defaultValue: '120000',
+    },
+  ]}
 />
 
 ## `createBrightDataTools()`
@@ -163,57 +163,64 @@ const searchTool = createBrightDataSearchTool()
 
 <PropertiesTable
   content={[
-  {
-    name: 'query',
-    type: 'string',
-    description: 'The search query.',
-  },
-  {
-    name: 'country',
-    type: 'string',
-    description: 'Two-letter country code for geo-targeted results (for example, `us` or `gb`).',
-    isOptional: true,
-  },
-  {
-    name: 'start',
-    type: 'number',
-    description: 'Result offset for pagination. For example, `10` returns the second page of 10 results.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'query',
+      type: 'string',
+      description: 'The search query.',
+    },
+    {
+      name: 'country',
+      type: 'string',
+      description: 'Two-letter country code for geo-targeted results (for example, `us` or `gb`).',
+      isOptional: true,
+    },
+    {
+      name: 'language',
+      type: 'string',
+      description: 'Two-letter language code for localized Google results (for example, `en` or `fr`).',
+      isOptional: true,
+      defaultValue: "'en'",
+    },
+    {
+      name: 'start',
+      type: 'number',
+      description: 'Result offset for pagination. For example, `10` returns the second page of 10 results.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### Output
 
 <PropertiesTable
   content={[
-  {
-    name: 'query',
-    type: 'string',
-    description: 'The original search query.',
-  },
-  {
-    name: 'results',
-    type: 'SearchResult[]',
-    description: 'Organic search results. Entries missing a link or title are filtered out.',
-    properties: [
-      {
-        type: 'SearchResult',
-        parameters: [
-          { name: 'link', type: 'string', description: 'Result URL.' },
-          { name: 'title', type: 'string', description: 'Result title.' },
-          { name: 'description', type: 'string', description: 'Result snippet.' },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'currentPage',
-    type: 'number',
-    description:
-      'Page number returned by the SERP API. Defaults to `1` when the upstream response omits or returns a non-positive value.',
-  },
-]}
+    {
+      name: 'query',
+      type: 'string',
+      description: 'The original search query.',
+    },
+    {
+      name: 'results',
+      type: 'SearchResult[]',
+      description: 'Organic search results. Entries missing a link or title are filtered out.',
+      properties: [
+        {
+          type: 'SearchResult',
+          parameters: [
+            { name: 'link', type: 'string', description: 'Result URL.' },
+            { name: 'title', type: 'string', description: 'Result title.' },
+            { name: 'description', type: 'string', description: 'Result snippet.' },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'currentPage',
+      type: 'number',
+      description:
+        'Page number returned by the SERP API. Defaults to `1` when the upstream response omits or returns a non-positive value.',
+    },
+  ]}
 />
 
 ## `createBrightDataFetchTool()`
@@ -232,29 +239,29 @@ const fetchTool = createBrightDataFetchTool()
 
 <PropertiesTable
   content={[
-  {
-    name: 'url',
-    type: 'string',
-    description: 'The URL to fetch. Must be a valid HTTP or HTTPS URL.',
-  },
-]}
+    {
+      name: 'url',
+      type: 'string',
+      description: 'The URL to fetch. Must be a valid HTTP or HTTPS URL.',
+    },
+  ]}
 />
 
 ### Output
 
 <PropertiesTable
   content={[
-  {
-    name: 'url',
-    type: 'string',
-    description: 'The input URL.',
-  },
-  {
-    name: 'content',
-    type: 'string',
-    description: 'Page content as Markdown.',
-  },
-]}
+    {
+      name: 'url',
+      type: 'string',
+      description: 'The input URL.',
+    },
+    {
+      name: 'content',
+      type: 'string',
+      description: 'Page content as Markdown.',
+    },
+  ]}
 />
 
 ## Environment variables

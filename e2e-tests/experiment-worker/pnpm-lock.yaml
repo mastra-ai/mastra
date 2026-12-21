@@ -32,7 +32,7 @@ overrides:
   '@better-auth/drizzle-adapter@<1.7.7': 1.7.22
   '@modelcontextprotocol/sdk@>=1.0.0 <1.32.0': 1.32.1
   '@ai-sdk/provider-utils@>=3.0.0 <3.0.38': 3.0.48
-  es-toolkit@<1.52.0: 1.52.0
+  es-toolkit@<1.53.2: 1.53.2
   fast-copy@<4.1.1: 4.1.1
   ioredis@>=5.0.0 <6.0.0: 6.0.0
   zod@>=4.0.0 <4.6.7: 4.6.7
@@ -53,7 +53,7 @@ importers:
         specifier: ^0.18.0
         version: 0.18.0
       '@types/node':
-        specifier: ^26.6.5
+        specifier: ^26.6.12
         version: 26.6.12
       get-port:
         specifier: ^7.2.0
@@ -68,7 +68,7 @@ importers:
         specifier: ^13.0.3
         version: 13.1.9
       vitest:
-        specifier: ^5.1.0
+        specifier: ^5.1.2
         version: 5.1.2(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12))
 
 packages:
