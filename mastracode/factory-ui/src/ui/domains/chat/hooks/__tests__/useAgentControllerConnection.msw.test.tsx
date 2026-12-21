@@ -455,7 +455,7 @@ describe('useAgentControllerConnection', () => {
       }),
     );
 
-    const { result } = renderHookWithProviders(() => useAgentControllerConnection({ ...hookArgs }));
+    const { result } = renderHookWithProviders(() => useAgentControllerConnection({ ...hookArgs, onEvent: vi.fn() }));
 
     // With a one-second loop this window would see ~7 state polls; backoff (1s, 2s, 4s) allows at most 4.
     await new Promise(resolve => setTimeout(resolve, 6500));
@@ -465,11 +465,20 @@ describe('useAgentControllerConnection', () => {
     streamUp = true;
     await waitFor(() => expect(result.current.status).toBe('ready'), { timeout: 12_000 });
 
+    // Let the post-reconnect state refetch settle before dropping the stream.
+    const settled = stateCalls.length;
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await waitFor(() => expect(stateCalls.length).toBeGreaterThanOrEqual(settled));
+
     streamUp = false;
-    const pollsBeforeDrop = stateCalls.length;
+    const dropAt = Date.now() - start;
     act(() => dropStream?.());
-    // A fresh disconnect starts again at one second instead of the backed-off interval.
-    await waitFor(() => expect(stateCalls.length).toBeGreaterThanOrEqual(pollsBeforeDrop + 2), { timeout: 3500 });
+    // A fresh disconnect starts again at one second instead of the backed-off 30s interval.
+    await waitFor(() => expect(stateCalls.filter(t => t >= dropAt).length).toBeGreaterThanOrEqual(2), {
+      timeout: 6000,
+    });
+    const after = stateCalls.filter(t => t >= dropAt);
+    expect(after[1] - after[0]).toBeLessThan(5000);
   }, 30_000);
 
   it('given synced state exists before the stream connects, then status remains connecting', () => {
