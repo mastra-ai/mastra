@@ -742,6 +742,69 @@ describe('PlatformSandbox', () => {
     }
   });
 
+  it('caps a stalled create response body at the template wait deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(building())
+        .mockImplementation(async (_url: string, init: RequestInit) => {
+          const body = new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"id":'));
+              init.signal!.addEventListener('abort', () => controller.error(init.signal!.reason));
+            },
+          });
+          return new Response(body, { status: 201, headers: { 'content-type': 'application/json' } });
+        });
+      const sandbox = new PlatformSandbox({
+        accessToken: 'sk_test',
+        projectId: 'proj_123',
+        environmentId: 'env_123',
+        fetch: fetchMock,
+        templateBuildTimeoutMs: 30_000,
+      });
+      const assertion = expect(sandbox._start()).rejects.toThrow('sandbox_template_building');
+      await vi.advanceTimersByTimeAsync(31_000);
+      await assertion;
+      // The successful create is never replayed.
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps transient backoff at the template wait deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(building())
+        .mockImplementation(async () => json({ error: { message: 'boom', type: 'internal' } }, { status: 500 }));
+      const sandbox = new PlatformSandbox({
+        accessToken: 'sk_test',
+        projectId: 'proj_123',
+        environmentId: 'env_123',
+        fetch: fetchMock,
+        templateBuildTimeoutMs: 21_000,
+      });
+      let settled = false;
+      const started = sandbox._start().catch(error => {
+        settled = true;
+        return error;
+      });
+      // 0s: 503 building (Retry-After 20s). 20s: 500, 1s left, so the 2s backoff is cut to 1s.
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(settled).toBe(true);
+      expect(String(await started)).toContain('sandbox_template_building');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['abc', '1.5', '-3', '1e3', 'Wed, 21 Oct 2026 07:28:00 GMT', ''])(
     'ignores malformed Retry-After %j and polls on the default interval',
     async value => {

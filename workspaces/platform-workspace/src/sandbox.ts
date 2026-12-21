@@ -950,7 +950,7 @@ export class PlatformSandbox extends MastraSandbox {
     // 503 `sandbox_template_building` with `Retry-After` until it is ready,
     // and we poll for that (without spending transient attempts) up to
     // `templateBuildTimeoutMs`. `sandbox_template_failed` is final.
-    let response: Response | undefined;
+    let json: CreateSandboxResponse;
     const requestStartedAt = Date.now();
     const buildDeadline = requestStartedAt + this._templateBuildTimeoutMs;
     // Set once the proxy reports a building template; later polls must finish before the deadline.
@@ -962,12 +962,14 @@ export class PlatformSandbox extends MastraSandbox {
       const capTimer =
         capped && setTimeout(() => capped.abort(building), Math.min(remaining, DEFAULT_REQUEST_TIMEOUT_MS));
       try {
-        response = await this._request('/sandbox', {
+        const response = await this._request('/sandbox', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: createBody(),
           ...(capped && { signal: capped.signal }),
         });
+        // Read the body under the same cap; a failure here is final, never a replayed create.
+        json = (await response.json()) as CreateSandboxResponse;
         break;
       } catch (error) {
         if (building && error === building) throw error;
@@ -986,14 +988,16 @@ export class PlatformSandbox extends MastraSandbox {
         }
         const transient = error.status >= 500 && error.code !== 'sandbox_template_failed';
         if (!transient || attempt >= CREATE_MAX_ATTEMPTS) throw error;
-        await new Promise(resolve => setTimeout(resolve, CREATE_RETRY_BASE_DELAY_MS * attempt));
+        const backoff = CREATE_RETRY_BASE_DELAY_MS * attempt;
+        await new Promise(resolve =>
+          setTimeout(resolve, building ? Math.min(backoff, Math.max(buildDeadline - Date.now(), 0)) : backoff),
+        );
         attempt++;
       } finally {
         clearTimeout(capTimer);
       }
     }
     const requestMs = Date.now() - requestStartedAt;
-    const json = (await response.json()) as CreateSandboxResponse;
     this._sandboxId = json.id;
     // A new VM: its desktop has not been checked yet.
     this._platformComputer?.resetReadiness();
