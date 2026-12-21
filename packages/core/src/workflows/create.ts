@@ -86,11 +86,12 @@ export function createWorkflow<
     TSteps,
     TWorkflowId,
     InferSchemaOutput<TStateSchema>,
-    InferWorkflowInput<TInputSchema>,
+    InferPublicSchema<TInputSchema>,
     InferPublicSchema<TOutputSchema>,
     InferPublicSchema<TInputSchema>,
     InferWorkflowRequestContext<TRequestContextSchema>,
-    TStorageVersion
+    TStorageVersion,
+    InferWorkflowInput<TInputSchema>
   >(params as any);
 }
 
@@ -124,11 +125,12 @@ export function createEventedWorkflow<
     TSteps,
     TWorkflowId,
     InferSchemaOutput<TStateSchema>,
-    InferWorkflowInput<TInputSchema>,
+    InferPublicSchema<TInputSchema>,
     InferPublicSchema<TOutputSchema>,
     InferPublicSchema<TInputSchema>,
     InferWorkflowRequestContext<TRequestContextSchema>,
-    TStorageVersion
+    TStorageVersion,
+    InferWorkflowInput<TInputSchema>
   >;
 }
 

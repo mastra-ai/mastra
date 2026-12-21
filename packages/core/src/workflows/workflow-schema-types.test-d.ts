@@ -26,6 +26,21 @@ describe('Workflow schema type inference', () => {
       void run.start({ inputData: { limit: 1 } });
     });
 
+    it('keeps getInitData typed with the parsed output', () => {
+      const wf = createWorkflow({ id: 'w', inputSchema: v4, outputSchema: z.object({}) })
+        .then(stepOf(v4))
+        .commit();
+      createStep({
+        id: 'reader',
+        inputSchema: z.object({}),
+        outputSchema: z.object({}),
+        execute: async ({ getInitData }) => {
+          expectTypeOf(getInitData<typeof wf>().limit).toEqualTypeOf<number>();
+          return {};
+        },
+      });
+    });
+
     it('lets callers omit defaulted fields (zod v3)', async () => {
       const run = await createWorkflow({ id: 'w', inputSchema: v3, outputSchema: z.object({}) })
         .then(stepOf(v3))

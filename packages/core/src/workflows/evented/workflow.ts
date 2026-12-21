@@ -1785,10 +1785,11 @@ export function createWorkflow<
     TSteps,
     TWorkflowId,
     InferSchemaOutput<TStateSchema>,
-    InferWorkflowInput<TInputSchema>,
+    InferPublicSchema<TInputSchema>,
     InferPublicSchema<TOutputSchema>,
     InferPublicSchema<TInputSchema>,
-    TStorageVersion
+    TStorageVersion,
+    InferWorkflowInput<TInputSchema>
   >({
     ...(params as any),
     executionEngine,
@@ -1804,7 +1805,19 @@ export class EventedWorkflow<
   TOutput = unknown,
   TPrevSchema = TInput,
   TStorageVersion extends 1 | 2 = any,
-> extends Workflow<TEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TPrevSchema, unknown, TStorageVersion> {
+  TStartInput = TInput,
+> extends Workflow<
+  TEngineType,
+  TSteps,
+  TWorkflowId,
+  TState,
+  TInput,
+  TOutput,
+  TPrevSchema,
+  unknown,
+  TStorageVersion,
+  TStartInput
+> {
   constructor(params: WorkflowConfig<TWorkflowId, TState, TInput, TOutput, TSteps, unknown, TStorageVersion>) {
     super(params);
     this.engineType = 'evented';
@@ -1819,7 +1832,7 @@ export class EventedWorkflow<
     runId?: string;
     resourceId?: string;
     disableScorers?: boolean;
-  }): Promise<Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion>> {
+  }): Promise<Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion, TStartInput>> {
     // Taken before the first await: concurrent parent runs share this workflow instance, so a
     // later execute() would otherwise swap in its own input and state.
     const nestedRun = this.takeNestedRun();
@@ -1894,9 +1907,9 @@ export class EventedWorkflow<
 
       // Read again after the storage await: a held instance may have been evicted meanwhile.
       const hooks = this.runCacheHooks(runIdToUse, () => run);
-      const run: Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion> =
+      const run: Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion, TStartInput> =
         this.liveRun(runIdToUse) ??
-        new EventedRun({
+        (new EventedRun({
           workflowId: this.id,
           runId: runIdToUse,
           parentWorkflow: stored?.parentWorkflow,
@@ -1916,7 +1929,7 @@ export class EventedWorkflow<
           workflowEngineType: this.engineType,
           tracingPolicy: this.options?.tracingPolicy,
           storageVersion,
-        });
+        }) as unknown as Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion, TStartInput>);
 
       const wasCached = this.runs.get(runIdToUse) === run;
       this.cacheRun(run);

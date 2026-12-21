@@ -2,4 +2,4 @@
 '@mastra/core': patch
 ---
 
-`run.start({ inputData })` is now typed with the workflow input schema's input type, so fields with `.default()` can be omitted.
+Fixed `run.start({ inputData })` types so callers can omit fields that have a `.default()`. `getInitData()` and steps still see the parsed input, with defaults applied.
