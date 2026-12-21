@@ -1331,12 +1331,16 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     // member without touching a replacement that has since joined for the same callback.
     if (attempt.cancelled) {
       if (sub.members.get(cb) === member) sub.members.delete(cb);
+      // The member that left may have been the one keeping the reader open.
+      if (sub.members.size === 0 && !sub.teardown) await this.#retireReader(sub);
       return;
     }
     if (!active()) return;
     this.#subscriptions.set(key, sub);
     const buffered = member.joining ?? [];
     for (const entry of buffered) {
+      // A callback may unsubscribe from one of these entries.
+      if (!active()) break;
       if (member.skipThrough && compareStreamIds(entry.id, member.skipThrough) <= 0) continue;
       this.#deliverDetached(sub, cb, entry.fields);
     }
@@ -1622,7 +1626,8 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       // Drop the entry so a fresh subscribe for this (topic, cb) starts its own setup.
       this.#pendingSubscribes.delete(key);
       this.#pendingAttempts.delete(key);
-      return;
+      // A join registers before its setup promise settles; tear that registration down too.
+      if (!this.#subscriptions.has(key)) return;
     }
     const sub = this.#subscriptions.get(key);
     if (!sub) return;
@@ -1637,9 +1642,16 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     }
 
     // Last member: close the reader. The member stays attached so entries an
-    // already-issued read returns are still delivered to it. A subscriber
-    // arriving from now on opens a fresh reader rather than join this one.
-    if (this.#fanoutReaders.get(topic) === sub) this.#fanoutReaders.delete(topic);
+    // already-issued read returns are still delivered to it.
+    sub.teardown = this.#retireReader(sub).finally(() => {
+      this.#subscriptions.delete(key);
+    });
+    return sub.teardown;
+  }
+
+  /** Stop a reader that has no members left. A subscriber arriving from now on opens a fresh reader. */
+  #retireReader(sub: Subscription): Promise<void> {
+    if (this.#fanoutReaders.get(sub.topic) === sub) this.#fanoutReaders.delete(sub.topic);
     sub.stopped = true;
     // Nacks waiting out a redelivery backoff republish now rather than hold
     // up shutdown; close() waits for those republishes before the writer goes.
@@ -1648,10 +1660,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       clearTimeout(sub.reclaimTimer);
       sub.reclaimTimer = undefined;
     }
-
-    sub.teardown = this.#stopSubscription(sub).finally(() => {
-      this.#subscriptions.delete(key);
-    });
+    sub.teardown ??= this.#stopSubscription(sub);
     return sub.teardown;
   }
 

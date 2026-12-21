@@ -337,6 +337,58 @@ describe('unsubscribe acquired batches', () => {
     expect(joiner).not.toHaveBeenCalled();
   });
 
+  it('stops the fan-out reader when its last member leaves through a cancelled join (#33468)', async () => {
+    const info = deferred<unknown[]>();
+    const opener = vi.fn();
+    await ps.subscribe('topic', opener);
+    Object.assign(writer, { xInfoGroups: vi.fn(() => info.promise) });
+    const joiner = vi.fn();
+    const joining = ps.subscribe('topic', joiner);
+    await vi.advanceTimersByTimeAsync(0);
+    await ps.unsubscribe('topic', opener);
+    await ps.unsubscribe('topic', joiner);
+    // Stopping the reader unblocks its pending read.
+    writer.sendCommand.mockImplementation(async (args: string[]) => {
+      if (args[0] === 'CLIENT' && args[1] === 'UNBLOCK') read.resolve(null);
+      return 1;
+    });
+    info.resolve([]);
+    await vi.advanceTimersByTimeAsync(0);
+    await joining;
+    await ps.close();
+    expect(reader.quit).toHaveBeenCalledTimes(1);
+    expect(writer.xGroupDestroy).toHaveBeenCalled();
+  });
+
+  it('stops handing buffered entries to a joiner that unsubscribes from one (#33468)', async () => {
+    const info = deferred<unknown[]>();
+    const opener = vi.fn();
+    await ps.subscribe('topic', opener);
+    Object.assign(writer, { xInfoGroups: vi.fn(() => info.promise) });
+    const joiner = vi.fn(async () => {
+      await ps.unsubscribe('topic', joiner);
+    });
+    const joining = ps.subscribe('topic', joiner);
+    await vi.advanceTimersByTimeAsync(0);
+    // The shared reader delivers while the joiner is still joining, so it buffers them.
+    const first = read;
+    read = deferred<ReadReply>();
+    first.resolve([{ name: 'topic', messages: entries }]);
+    await vi.advanceTimersByTimeAsync(0);
+    info.resolve([]);
+    await joining;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(joiner).toHaveBeenCalledTimes(1);
+    // ...and its unsubscribe really removed it: the next read reaches only the opener.
+    opener.mockClear();
+    const next = read;
+    read = deferred<ReadReply>();
+    next.resolve([{ name: 'topic', messages: [{ ...entries[0]!, id: '11-0' }] }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(opener).toHaveBeenCalled();
+    expect(joiner).toHaveBeenCalledTimes(1);
+  });
+
   it('close() tears down a subscription registered by an in-flight subscribe', async () => {
     const connectGate = deferred<void>();
     reader.connect = vi.fn(() => connectGate.promise);
