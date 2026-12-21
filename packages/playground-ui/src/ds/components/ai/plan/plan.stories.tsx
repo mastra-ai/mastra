@@ -95,7 +95,7 @@ export const Default: Story = {
 
 export const Collapsed: Story = {
   render: () => (
-    <Plan collapsedHeight={160}>
+    <Plan>
       <PlanHeader>
         <PlanLabel />
       </PlanHeader>
