@@ -2262,6 +2262,25 @@ export const API_ROUTE_METADATA = {
       "paginationProperty": "pagination"
     }
   },
+  "GET /observability/traces/:traceId/scores": {
+    "method": "GET",
+    "path": "/observability/traces/:traceId/scores",
+    "pathParams": [
+      "traceId"
+    ],
+    "queryParams": [
+      "page",
+      "perPage"
+    ],
+    "bodyParams": [],
+    "hasQuery": true,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "scores",
+      "paginationProperty": "pagination"
+    }
+  },
   "GET /observability/traces/:traceId/scores/:scoreId": {
     "method": "GET",
     "path": "/observability/traces/:traceId/scores/:scoreId",
@@ -3337,7 +3356,7 @@ export const API_ROUTE_METADATA = {
     "hasQuery": true,
     "hasBody": false,
     "responseShape": {
-      "kind": "record"
+      "kind": "single"
     }
   },
   "GET /knowledge/:knowledgeKey/graph": {
@@ -5928,6 +5947,7 @@ export const API_ROUTE_METADATA = {
     ],
     "queryParams": [],
     "bodyParams": [
+      "expectedItemVersion",
       "expectedTrajectory",
       "groundTruth",
       "input",

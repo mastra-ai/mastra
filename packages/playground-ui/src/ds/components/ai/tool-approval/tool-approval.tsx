@@ -1,5 +1,4 @@
 import type { LucideIcon } from 'lucide-react';
-import type { ReactNode } from 'react';
 import { Activity, ActivityContent, ActivityHeader, ActivityIcon, ActivityTrigger } from '../activity';
 import { presentTool, ToolCallArguments } from '../tool-call';
 import { defaultToolApprovalLabels } from './tool-approval-labels';
@@ -99,18 +98,17 @@ export function ToolApprovalActions({
   );
 }
 
-export interface ToolApprovalProps extends ToolApprovalActionsProps, ToolApprovalStatusProps {
+export interface ToolApprovalProps extends Omit<ToolApprovalActionsProps, 'onAlwaysAllow' | 'labels'> {
   toolName: string;
   args?: unknown;
-  /** Custom details replace the default argument renderer. */
-  children?: ReactNode;
 }
 
-export function ToolApproval({ toolName, args, status, labels, children, ...actions }: ToolApprovalProps) {
+/** A pending tool call with its arguments and the decisions under it; the consumer drops it once decided. */
+export function ToolApproval({ toolName, args, ...actions }: ToolApprovalProps) {
   const { icon: ToolIcon } = presentTool(toolName, args);
 
   return (
-    <Activity open foldable={false} appearance="row" className="my-2" aria-label={`Tool approval for ${toolName}`}>
+    <Activity open foldable={false} className="my-2" aria-label={`Tool approval for ${toolName}`}>
       <ActivityTrigger>
         <ActivityHeader className="flex-wrap">
           <ActivityIcon>
@@ -119,12 +117,12 @@ export function ToolApproval({ toolName, args, status, labels, children, ...acti
           <Txt as="span" variant="caption" tone="muted" font="mono" className="min-w-0 break-all">
             {toolName}
           </Txt>
-          <ToolApprovalStatus status={status} labels={labels} />
+          <ToolApprovalStatus />
         </ActivityHeader>
       </ActivityTrigger>
       <ActivityContent>
-        {children ?? <ToolCallArguments toolName={toolName} args={args} showFullContent />}
-        {!status && <ToolApprovalActions toolName={toolName} labels={labels} {...actions} />}
+        <ToolCallArguments toolName={toolName} args={args} showFullContent />
+        <ToolApprovalActions toolName={toolName} {...actions} />
       </ActivityContent>
     </Activity>
   );

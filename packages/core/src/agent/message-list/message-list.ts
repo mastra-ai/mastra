@@ -40,6 +40,7 @@ import { isPersistedCopy } from './conversion/utils';
 import { TypeDetector } from './detection/TypeDetector';
 import type { StoredMessageLoader } from './memory-message-refs';
 import { MessageMerger } from './merge';
+import { startProcessorCall } from './processor-writes';
 import { convertImageFilePart } from './prompt/convert-file';
 import { convertToV1Messages } from './prompt/convert-to-mastra-v1';
 import { downloadAssetsFromMessages, getAssetUrl } from './prompt/download-assets';
@@ -66,6 +67,7 @@ import type {
 import type { MastraToolInvocation, MastraToolInvocationPart } from './state/types';
 import type { AIV5Type, AIV5ResponseMessage, AIV6Type, MessageInput, MessageListInput } from './types';
 import { dropCrossProviderExecutedParts, pruneOpenAICompactionHistory } from './utils/provider-compat';
+import { repairStoredToolModelOutput } from './utils/repair-stored-tool-model-output';
 import { preserveResponseItemIdsOnMerge } from './utils/response-item-metadata';
 import { stampPart, stampToolPartUpdate } from './utils/stamp-part';
 import {
@@ -121,6 +123,36 @@ function mergeSignalDataParts<T extends { role: string; parts: Array<{ type: str
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isForegroundPrompt(entry: unknown, toolCallId: string, key?: string): entry is Record<string, unknown> {
+  // Background tasks own their prompts beyond the initial dispatch result.
+  return isPlainRecord(entry) && typeof entry.taskId !== 'string' && (entry.toolCallId ?? key) === toolCallId;
+}
+
+// Durable mapping can replay a snapshot taken before the tool step cleared its prompt.
+function clearResolvedToolPrompts({ metadata, parts }: MastraDBMessage['content'], part: MastraToolInvocationPart) {
+  const { state, toolCallId } = part.toolInvocation;
+  if (part.preliminary || !isTerminalToolInvocationState(state)) return;
+
+  // Older snapshots can carry the prompt directly in the transcript.
+  for (const [index, prompt] of parts.entries()) {
+    if (prompt.type !== 'data-tool-call-suspended' && prompt.type !== 'data-tool-call-approval') continue;
+    if (!isForegroundPrompt(prompt.data, toolCallId) || prompt.data.resumed) continue;
+    parts[index] = { ...prompt, data: { ...prompt.data, resumed: true } };
+  }
+
+  if (!metadata) return;
+  for (const key of ['suspendedTools', 'pendingToolApprovals']) {
+    const prompts = metadata[key];
+    if (!isPlainRecord(prompts)) continue;
+    const remaining = { ...prompts };
+    for (const [id, entry] of Object.entries(prompts)) {
+      if (isForegroundPrompt(entry, toolCallId, id)) delete remaining[id];
+    }
+    if (Object.keys(remaining).length) metadata[key] = remaining;
+    else delete metadata[key];
+  }
 }
 
 function mergeBackgroundTasks(
@@ -862,7 +894,9 @@ export class MessageList {
     context: Set<string>;
     getSource: (message: MastraDBMessage) => MessageSource | null;
   } {
-    return this.stateManager.createSourceChecker();
+    const checker = this.stateManager.createSourceChecker();
+    startProcessorCall(this, checker, this.messages);
+    return checker;
   }
 
   /**
@@ -1394,10 +1428,39 @@ export class MessageList {
                 // internal `mastra.modelOutput` marker stays on the part: input
                 // processors read it to tell a toModelOutput-mapped result apart
                 // from a raw fallback (see ToolCallFilter).
-                modelMsg.content[i] = {
-                  ...part,
-                  output: storedModelOutputs.get(part.toolCallId) as any,
-                };
+                //
+                // Only a valid tool-result output is substituted. Threads stored
+                // before core 1.81.0 can hold an untagged `{ error }` from a hook
+                // block; that becomes error-text, and any other untagged object
+                // keeps the raw-result output so the request stays valid (#33027).
+                // The marker then must not claim the raw fallback was mapped.
+                const repaired = repairStoredToolModelOutput(storedModelOutputs.get(part.toolCallId));
+                const mastraOptions = part.providerOptions?.mastra;
+                if (repaired !== undefined) {
+                  modelMsg.content[i] = {
+                    ...part,
+                    output: repaired as any,
+                    ...(mastraOptions
+                      ? {
+                          providerOptions: {
+                            ...part.providerOptions,
+                            mastra: { ...mastraOptions, modelOutput: repaired as any },
+                          },
+                        }
+                      : {}),
+                  };
+                } else if (mastraOptions && Object.hasOwn(mastraOptions, 'modelOutput')) {
+                  const { modelOutput: _rejected, ...restMastra } = mastraOptions;
+                  const { mastra: _mastra, ...restOptions } = part.providerOptions!;
+                  const providerOptions = Object.keys(restMastra).length
+                    ? { ...restOptions, mastra: restMastra }
+                    : restOptions;
+                  const { providerOptions: _old, ...restPart } = part;
+                  modelMsg.content[i] = {
+                    ...restPart,
+                    ...(Object.keys(providerOptions).length ? { providerOptions } : {}),
+                  };
+                }
               }
             }
           }
@@ -2392,6 +2455,7 @@ export class MessageList {
       ...incomingMeta,
       ...(backgroundTasks ? { backgroundTasks } : {}),
     };
+    clearResolvedToolPrompts(msg.content, mergedPart);
 
     // Keep the legacy AIV4 `content.toolInvocations` array in sync so a later
     // transformMessageForTranscript() can still map this part back: carry over

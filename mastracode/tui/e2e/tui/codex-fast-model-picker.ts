@@ -21,7 +21,8 @@ export const codexFastModelPickerScenario = {
       skippedAt: null,
       version: 1,
     };
-    settings.models = { ...settings.models, activeModelPackId: null, modeDefaults: {} };
+    // Pin a Fast-capable model so the scenario does not depend on the OpenAI Build default.
+    settings.models = { ...settings.models, activeModelPackId: null, modeDefaults: { build: 'openai/gpt-6.2-sol' } };
     settings.customModelPacks = [];
     writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
 

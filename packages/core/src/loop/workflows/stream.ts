@@ -2,6 +2,7 @@ import { ReadableStream } from 'node:stream/web';
 import type { ToolSet } from '@internal/ai-sdk-v5';
 import { beginGoalActivity, stopGoalActivity } from '../../agent/goal';
 import type { MastraDBMessage } from '../../agent/message-list';
+import { addWriterDataPart } from '../../agent/message-list/processor-writes';
 import { getErrorFromUnknown } from '../../error';
 import { validateModelTimeoutSettings } from '../../llm/model/model-settings';
 import { ConsoleLogger } from '../../logger';
@@ -13,6 +14,7 @@ import { safeClose, safeEnqueue } from '../../stream/base';
 import { getChunkProducedAt, stampChunkProducedAt } from '../../stream/base/produced-at';
 import type { ChunkType } from '../../stream/types';
 import { ChunkFrom, isDataChunk } from '../../stream/types';
+import { findProviderToolByName, withInferredProviderExecuted } from '../../tools/provider-tool-utils';
 import { refreshStepToolsForCaller } from '../../utils';
 import { hydrateRunScopeFromInternal } from '../hydrate-run-scope';
 import { CONTINUATION_STOP_CAUSE_KEY, STEP_TOOLS_KEY } from '../run-scope-keys';
@@ -58,6 +60,10 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
   const loopSource = {
     start: async (streamController: ReadableStreamDefaultController<ChunkType<OUTPUT>>) => {
       let totalTimeoutSignal: AbortSignal | undefined;
+      const resolveStepTool = (toolName: string) => {
+        const tools = rest.mastra?.__getRunScope(runId)?.get(STEP_TOOLS_KEY) ?? rest.tools;
+        return tools?.[toolName] ?? findProviderToolByName(tools, toolName);
+      };
       // Stamp and trace chunks when the loop produces them; consumers may read them much later.
       const controller: ReadableStreamDefaultController<ChunkType<OUTPUT>> = {
         enqueue: chunk => {
@@ -72,12 +78,15 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
             return;
           }
           if (getChunkProducedAt(chunk) === undefined) stampChunkProducedAt(chunk, Date.now());
-          streamController.enqueue(chunk);
+          // Trace before enqueueing: on Node 22 and Node 24 before 24.15, a waiting pipeThrough reader
+          // handles a tripwire inside enqueue() and ends the run's span tree, which would close the open
+          // model step before it records its outcome.
           try {
-            rest.modelSpanTracker?.recordChunk?.(chunk);
+            rest.modelSpanTracker?.recordChunk?.(withInferredProviderExecuted(chunk, resolveStepTool));
           } catch {
             // Optional tracing must not prevent accepted output from reaching the caller.
           }
+          streamController.enqueue(chunk);
           streamPublisher?.publish(chunk, messageList);
         },
         close: () => {
@@ -132,20 +141,17 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
               // Persistence failures must not drop the frame from the stream —
               // delivery to the client takes priority over saving to memory.
               try {
-                messageList.add(
-                  {
-                    id: emittedMessageId,
-                    role: 'assistant',
-                    content: {
-                      format: 2,
-                      parts: [{ type: data.type as `data-${string}`, data: data.data }],
-                    },
-                    createdAt: new Date(),
-                    threadId: _internal?.threadId,
-                    resourceId: _internal?.resourceId,
+                addWriterDataPart(messageList, {
+                  id: emittedMessageId,
+                  role: 'assistant',
+                  content: {
+                    format: 2,
+                    parts: [{ type: data.type as `data-${string}`, data: data.data }],
                   },
-                  'response',
-                );
+                  createdAt: new Date(),
+                  threadId: _internal?.threadId,
+                  resourceId: _internal?.resourceId,
+                });
               } catch (persistError) {
                 rest.logger?.warn('Failed to persist data chunk to message list; streaming it anyway', {
                   chunkType: data.type,
@@ -263,7 +269,7 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
             // Persistence failures must not drop the frame from the stream —
             // delivery to the client takes priority over saving to memory.
             try {
-              messageList.add(message, 'response');
+              addWriterDataPart(messageList, message);
             } catch (persistError) {
               rest.logger?.warn('Failed to persist data chunk to message list; streaming it anyway', {
                 chunkType: processedChunk.type,

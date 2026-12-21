@@ -432,6 +432,12 @@ export interface WorkflowRunState {
    */
   prunedAtSeq?: number;
   /**
+   * Set to `'output'` by the evented engine when a run ends: `result` then holds the workflow
+   * output. Evented runs ended before #29759 lack it and hold the last step's result record.
+   * @internal
+   */
+  resultFormat?: 'output';
+  /**
    * Epoch ms when an agent resume claimed this suspended run (status `pending`). Lets a later
    * resume recognize a claim abandoned by a process that died before starting the run.
    * @internal

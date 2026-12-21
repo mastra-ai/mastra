@@ -6,6 +6,9 @@ import { builtinBoardCatalog } from './board-catalog';
 import { boardReadHandlers } from './board-reads';
 import { sessionReadHandlers } from './session-reads';
 
+// Playwright runs the handlers in Node, where importing the React render helpers loads browser CSS.
+export const TEST_BASE_URL = 'http://localhost:4111';
+
 /**
  * Shared MSW server for the jsdom web-ui test suite. The global setup
  * (`vitest.setup.ts`) starts it with `onUnhandledRequest: 'error'` so any

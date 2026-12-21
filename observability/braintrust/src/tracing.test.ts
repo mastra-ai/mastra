@@ -384,6 +384,41 @@ describe('BraintrustExporter', () => {
     });
   });
 
+  describe('Spans rebuilt from another process', () => {
+    it('links the children of a rebuilt root to its row in the Mastra trace', async () => {
+      const traceId = 'trace-from-other-process';
+      const root = createMockSpan({
+        id: 'root-span-id',
+        name: 'workflow run',
+        type: SpanType.WORKFLOW_RUN,
+        isRoot: true,
+        attributes: {},
+        traceId,
+      });
+      const child = createMockSpan({
+        id: 'child-span-id',
+        name: 'workflow step',
+        type: SpanType.WORKFLOW_STEP,
+        isRoot: false,
+        attributes: {},
+        traceId,
+        parentSpanId: 'root-span-id',
+      });
+
+      await exporter.onSpanRebuilt(root);
+      await exporter.exportTracingEvent({ type: TracingEventType.SPAN_STARTED, exportedSpan: child });
+
+      // The other process logged the root's row: only the child starts here, linked to the root by id
+      expect(mockLogger.startSpan).toHaveBeenCalledTimes(1);
+      expect(mockLogger.startSpan).toHaveBeenCalledWith(
+        expect.objectContaining({
+          spanId: 'child-span-id',
+          parentSpanIds: { spanId: 'root-span-id', rootSpanId: traceId },
+        }),
+      );
+    });
+  });
+
   describe('Span Type Mappings', () => {
     it('should map MODEL_GENERATION to "llm" type', async () => {
       const llmSpan = createMockSpan({
@@ -3278,6 +3313,31 @@ describe('BraintrustExporter flush and shutdown', () => {
 
     gate.resolve();
     await stopping;
+  });
+
+  it('ends a span at its end time, with no abort row, when the end of the span is dropped', async () => {
+    const exporter = new TestBraintrustExporter({ braintrustLogger: mockLogger });
+    const exportedSpan = createMockSpan({
+      id: 'root',
+      name: 'root',
+      type: SpanType.AGENT_RUN,
+      isRoot: true,
+      attributes: {},
+    });
+    await exporter.exportTracingEvent({ type: TracingEventType.SPAN_STARTED, exportedSpan });
+
+    const endTime = new Date('2024-01-15T10:00:01.000Z');
+    await exporter.onSpanFilteredEvent({
+      type: 'span_filtered',
+      traceId: exportedSpan.traceId,
+      spanId: exportedSpan.id,
+      endTime,
+    });
+    await exporter.shutdown();
+
+    expect(mockSpan.end).toHaveBeenCalledTimes(1);
+    expect(mockSpan.end).toHaveBeenCalledWith({ endTime: endTime.getTime() / 1000 });
+    expect(mockSpan.log).not.toHaveBeenCalledWith(expect.objectContaining({ error: expect.anything() }));
   });
 
   it('flush() waits for the ambient external span', async () => {

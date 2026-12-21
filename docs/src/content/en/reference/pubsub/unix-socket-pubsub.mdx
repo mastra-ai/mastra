@@ -32,72 +32,72 @@ export const mastra = new Mastra({
 
 <PropertiesTable
   content={[
-  {
-    name: 'socketPath',
-    type: 'string',
-    description: 'Path to the Unix domain socket. All processes that share a stream must use the same path.',
-    isOptional: false,
-  },
-  {
-    name: 'options',
-    type: 'UnixSocketPubSubOptions',
-    description: 'Optional configuration.',
-    isOptional: true,
-    properties: [
-      {
-        name: 'maxRemoteClientQueuedBytes',
-        type: 'number',
-        description:
-          'Maximum bytes buffered for a slow remote client before its frames are dropped, which keeps one stuck subscriber from blocking others.',
-        isOptional: true,
-        defaultValue: '67108864',
-      },
-      {
-        name: 'maxInboundFrameBytes',
-        type: 'number',
-        description:
-          'Maximum size in bytes of a single incoming frame. Must be a positive finite number. A connection that sends a larger frame, or an unterminated partial frame beyond this size, is disconnected so one peer cannot exhaust process memory.',
-        isOptional: true,
-        defaultValue: '67108864',
-      },
-      {
-        name: 'brokerPathCheckIntervalMs',
-        type: 'number',
-        description:
-          'How often in milliseconds the broker checks that the socket path still points at its own socket. Must be a positive finite number. If the file was deleted or replaced, the broker steps down and rejoins as a client, so it never keeps serving clients that new processes can no longer reach.',
-        isOptional: true,
-        defaultValue: '2000',
-      },
-    ],
-  },
-]}
+    {
+      name: 'socketPath',
+      type: 'string',
+      description: 'Path to the Unix domain socket. All processes that share a stream must use the same path.',
+      isOptional: false,
+    },
+    {
+      name: 'options',
+      type: 'UnixSocketPubSubOptions',
+      description: 'Optional configuration.',
+      isOptional: true,
+      properties: [
+        {
+          name: 'maxRemoteClientQueuedBytes',
+          type: 'number',
+          description:
+            'Maximum bytes buffered for a slow remote client before its frames are dropped, which keeps one stuck subscriber from blocking others.',
+          isOptional: true,
+          defaultValue: '67108864',
+        },
+        {
+          name: 'maxInboundFrameBytes',
+          type: 'number',
+          description:
+            'Maximum size in bytes of a single incoming frame. Must be a positive finite number. A connection that sends a larger frame, or an unterminated partial frame beyond this size, is disconnected so one peer cannot exhaust process memory.',
+          isOptional: true,
+          defaultValue: '67108864',
+        },
+        {
+          name: 'brokerPathCheckIntervalMs',
+          type: 'number',
+          description:
+            'How often in milliseconds the broker checks that the socket path still points at its own socket. Must be a positive finite number. If the file was deleted or replaced, the broker steps down and rejoins as a client, so it never keeps serving clients that new processes can no longer reach.',
+          isOptional: true,
+          defaultValue: '2000',
+        },
+      ],
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'socketPath',
-    type: 'string',
-    description: 'The socket path passed to the constructor.',
-  },
-  {
-    name: 'supportedModes',
-    type: 'ReadonlyArray<"pull" | "push">',
-    description: 'Returns `["push"]`.',
-  },
-  {
-    name: 'isBroker',
-    type: 'boolean',
-    description: 'Whether this instance currently acts as the broker.',
-  },
-  {
-    name: 'remoteClientCount',
-    type: 'number',
-    description: 'Number of remote clients connected to this broker. Always 0 when this instance is not the broker.',
-  },
-]}
+    {
+      name: 'socketPath',
+      type: 'string',
+      description: 'The socket path passed to the constructor.',
+    },
+    {
+      name: 'supportedModes',
+      type: 'ReadonlyArray<"pull" | "push">',
+      description: 'Returns `["push"]`.',
+    },
+    {
+      name: 'isBroker',
+      type: 'boolean',
+      description: 'Whether this instance currently acts as the broker.',
+    },
+    {
+      name: 'remoteClientCount',
+      type: 'number',
+      description: 'Number of remote clients connected to this broker. Always 0 when this instance is not the broker.',
+    },
+  ]}
 />
 
 ## Methods

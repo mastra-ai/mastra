@@ -1,17 +1,30 @@
 {
-  "attachment": ["fugu", "fugu-ultra", "fugu-ultra-20260615", "sakana-namazu"],
+  "attachment": ["fugu", "fugu-max", "fugu-max-v2.0", "fugu-ultra", "fugu-ultra-20260615", "sakana-namazu"],
   "temperature": ["sakana-namazu"],
-  "structuredOutput": ["fugu", "fugu-ultra", "fugu-ultra-20260615", "sakana-namazu"],
+  "structuredOutput": ["fugu", "fugu-max", "fugu-max-v2.0", "fugu-ultra", "fugu-ultra-20260615", "sakana-namazu"],
   "reasoning": {
+    "fugu-ultra": [
+      {
+        "type": "effort",
+        "values": ["high", "xhigh"]
+      }
+    ],
+    "fugu-max": [
+      {
+        "type": "effort",
+        "values": ["high", "xhigh"]
+      }
+    ],
     "fugu": [
       {
         "type": "effort",
         "values": ["high", "xhigh"]
       }
     ],
-    "sakana-namazu": [
+    "fugu-max-v2.0": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["high", "xhigh"]
       }
     ],
     "fugu-ultra-20260615": [
@@ -20,10 +33,9 @@
         "values": ["high", "xhigh"]
       }
     ],
-    "fugu-ultra": [
+    "sakana-namazu": [
       {
-        "type": "effort",
-        "values": ["high", "xhigh"]
+        "type": "toggle"
       }
     ]
   }

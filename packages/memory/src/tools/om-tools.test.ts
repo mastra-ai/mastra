@@ -137,7 +137,7 @@ describe('om-tools', () => {
 
     it.each([0, 1, 2])('does not return a hidden part at its stored index %i', async partIndex => {
       await expect(recallPart({ memory, threadId, resourceId, cursor: 'mixed-reply', partIndex })).rejects.toThrow(
-        'Available indices: 3, 4, 4',
+        /Available indices: 3, 4$/,
       );
     });
 
