@@ -600,6 +600,13 @@ describe('knowledge_read on long pages', () => {
     expect((await call('knowledge_search', { query: 'widget', limit: 5 })).more).toBeUndefined();
   });
 
+  it('suggests changing the filter when a property-only search finds no pages', async () => {
+    const { call } = setup();
+    const none = await call('knowledge_search', { query: '', pageProperties: { status: 'open' } });
+    expect(none.results).toEqual([]);
+    expect(none.more).toEqual(['results: no pages match these properties. Try different values or fewer properties.']);
+  });
+
   it('matches quoted words, and says what to try when nothing has any word', async () => {
     const { knowledge, call } = setup();
     await knowledge.upsertPage({
