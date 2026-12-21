@@ -22,7 +22,9 @@ import { augmentWithInit, getStorageSource } from '../storage/storageWithInit';
 import type { ToolAction } from '../tools';
 import { knowledgeAccessGrants, knowledgeScopeDenials } from './access';
 import type { KnowledgeScopeDenial } from './access';
-import { emitKnowledgeChanges } from './changes';
+import { captureArchive } from './archive/export';
+import type { KnowledgeArchiveOptions, KnowledgeArchiveSnapshot } from './archive/export';
+import { emitKnowledgeChanges, unwrapKnowledgeStorage } from './changes';
 import type { KnowledgeChangeEvent, KnowledgeChangeListener } from './changes';
 import type { KnowledgeConfig } from './config';
 import { KnowledgeDeclarationError, knowledgeRoleAtLeast, strongerKnowledgeRole } from './declarations';
@@ -61,6 +63,14 @@ import type {
 } from './importers';
 import { createLocalKnowledgeImporterHost } from './importers/local-host';
 import type { KnowledgeImporterServiceHost, LocalKnowledgeImporterHostOptions } from './importers/local-host';
+export { verifyKnowledgeArchive } from './archive/v1';
+export type {
+  KnowledgeArchiveManifest,
+  KnowledgeArchiveIdentity,
+  KnowledgeArchiveReceipt,
+  KnowledgeArchiveTrust,
+} from './archive/v1';
+export type { KnowledgeArchiveOptions, KnowledgeArchiveAuthority, KnowledgeArchiveSnapshot } from './archive/export';
 export type { KnowledgeImporterServiceHost, KnowledgeImporterServiceStartOptions } from './importers/local-host';
 
 /** Reads a Knowledge's host writer for {@link createKnowledgeImporterHost}; set in the class's static block. */
@@ -848,6 +858,25 @@ export class Knowledge extends MastraBase {
     this.#storageSource = getStorageSource(source);
     this.#storage = augmentWithInit(storage);
     this.#storagePromise = undefined;
+  }
+
+  /** Host-only: capture a bounded immutable snapshot under a trusted all-writer fence. @experimental */
+  async captureArchive(options: KnowledgeArchiveOptions): Promise<KnowledgeArchiveSnapshot> {
+    return captureArchive(
+      unwrapKnowledgeStorage(await this.getStorage()),
+      () => ({ scopes: this.#runtime.archiveConfig(), schemas: this.#schemas.archiveConfig() }),
+      options,
+    );
+  }
+
+  /** Host-only: capture and publish once. For resumable uploads keep the captureArchive handle. @experimental */
+  async exportArchive(options: KnowledgeArchiveOptions) {
+    const snapshot = await this.captureArchive(options);
+    try {
+      return await snapshot.resume();
+    } finally {
+      await snapshot.abort();
+    }
   }
 
   async getStorage(): Promise<KnowledgeStorage> {

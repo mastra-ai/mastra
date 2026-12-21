@@ -43,6 +43,11 @@ export class KnowledgeSchemaRuntime {
   /** Store entries already warned about, by name and reason, so a bad entry warns once, not every read. */
   readonly #warned = new Set<string>();
 
+  /** @internal The original declarations, without any cached store entries. */
+  archiveConfig() {
+    return structuredClone(this.#config);
+  }
+
   constructor(
     config: Record<string, KnowledgePropertySchema>,
     private readonly getStorage: () => Promise<KnowledgeStorage>,
