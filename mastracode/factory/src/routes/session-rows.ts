@@ -9,6 +9,7 @@ import type { LiveSessions } from '../session/live-sessions.js';
 import { sessionActivity, sessionRowsView } from '../session/session-row-view.js';
 import { runningSessionIds } from '../session/session-rows.js';
 import type { SessionRowIndex, SessionStatusViewer } from '../session/session-rows.js';
+import type { StoredSessionRunReader, StoredSessionRuns } from '../session/stored-session-runs.js';
 import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { hashedBody, sessionIdsWhere } from './board-snapshot.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
@@ -33,6 +34,11 @@ interface SessionRowRouteDependencies {
   sessionCards(scope: ProjectScope): Promise<readonly Card[]>;
   projectSessions: ProjectSessionsReader;
   activeRuns: () => readonly { threadId: string; resourceId?: string }[];
+  /**
+   * The runs storage holds on sessions' own threads, which any process sharing the storage reads alike.
+   * Absent, a session's status comes from this process's runs alone.
+   */
+  storedRuns?: StoredSessionRunReader;
   authEnabled: () => boolean;
 }
 
@@ -57,7 +63,18 @@ async function sessionFacts(deps: SessionRowRouteDependencies, scope: ViewerScop
     }),
   ]);
   const seen = sessions.seenBy(scope.userId);
+  const cardSessionIds = new Set(sessionIdsWhere(cards, () => true));
+  const stored = await readStoredRuns(
+    deps.storedRuns,
+    new Set([...seen.sessions.map(s => s.sessionId), ...cardSessionIds]),
+  );
   const isParked = (sessionId: string) => deps.liveSessions.parked(sessionId) !== undefined;
+  const activeRuns = deps.activeRuns();
+  // A run this process holds is told here as it changes, ahead of storage: a resumed approval still reads
+  // suspended for a moment. Storage tells the rest: runs other processes hold and runs no process holds.
+  const heldHere = new Set(activeRuns.map(run => run.threadId));
+  const storageTells = (sessionId: string) => !heldHere.has(sessionId) && !isParked(sessionId);
+  const ownSessionIds = new Set(seen.sessions.flatMap(s => (s.userId === scope.userId ? [s.sessionId] : [])));
   return {
     seen,
     cards,
@@ -65,21 +82,44 @@ async function sessionFacts(deps: SessionRowRouteDependencies, scope: ViewerScop
     viewer: {
       viewerUserId: scope.userId,
       awaitingPerson: cardsAwaitingPerson(decisions),
-      runningSessionIds: runningSessionIds(deps.activeRuns(), {
-        authEnabled: deps.authEnabled(),
-        viewerUserId: scope.userId,
-        factoryProjectId: scope.factoryProjectId,
-        visibleSessionIds: seen,
-        sessionOnThread: threadId => deps.liveSessions.sessionOnThread(threadId),
-      }),
+      runningSessionIds: new Set([
+        ...runningSessionIds(activeRuns, {
+          authEnabled: deps.authEnabled(),
+          viewerUserId: scope.userId,
+          factoryProjectId: scope.factoryProjectId,
+          visibleSessionIds: seen,
+          sessionOnThread: threadId => deps.liveSessions.sessionOnThread(threadId),
+        }),
+        ...[...stored.running].filter(storageTells),
+      ]),
       parkedSessionIds: new Set([
         ...sessionIdsWhere(cards, isParked),
-        ...seen.sessions.flatMap(({ sessionId, userId }) =>
-          userId === scope.userId && isParked(sessionId) ? [sessionId] : [],
+        ...[...ownSessionIds].filter(isParked),
+        // The same reach as a parked run held here: a card's session, or one of the reader's own.
+        ...[...stored.parked].filter(
+          sessionId => storageTells(sessionId) && (cardSessionIds.has(sessionId) || ownSessionIds.has(sessionId)),
         ),
       ]),
     },
   };
+}
+
+const NO_STORED_RUNS: StoredSessionRuns = { running: new Set(), parked: new Set() };
+
+/** The stored runs of `sessionIds`. A failed read leaves statuses to this process's runs rather than fail the read. */
+async function readStoredRuns(
+  read: StoredSessionRunReader | undefined,
+  sessionIds: ReadonlySet<string>,
+): Promise<StoredSessionRuns> {
+  if (!read || sessionIds.size === 0) return NO_STORED_RUNS;
+  try {
+    return await read(sessionIds);
+  } catch (error) {
+    console.warn("[Factory Sessions] Reading stored session runs failed; showing this process's runs alone", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return NO_STORED_RUNS;
+  }
 }
 
 export function sessionRowOperations(deps: SessionRowRouteDependencies): FactoryOperation[] {
