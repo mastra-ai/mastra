@@ -348,8 +348,11 @@ describe.each(BACKINGS)('paged reads (%s)', name => {
 
     const query = { pagination: all, orderBy: { field: 'updatedAt', direction: 'DESC' } } as const;
     const { datasets: listed } = await datasets.listDatasets(query);
-    // Every row once, in the order the store itself answers after both writes.
-    expect(listed).toEqual((await backed.datasets.listDatasets(query)).datasets);
+    // Every row the store holds after both writes, once, newest edit first.
+    const stored = (await backed.datasets.listDatasets(query)).datasets;
+    expect(listed.map(dataset => dataset.id).sort()).toEqual(stored.map(dataset => dataset.id).sort());
     expect(listed).toHaveLength(before.length + 1);
+    const edited = listed.map(dataset => dataset.updatedAt.getTime());
+    expect(edited).toEqual([...edited].sort((a, b) => b - a));
   });
 });

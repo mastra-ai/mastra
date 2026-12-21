@@ -146,7 +146,7 @@ The items after `savedItems` may or may not be saved: the failed chunk may still
 ## Limitations
 
 - Writes other than those listed under [Retries](#retries) aren't safe to repeat. A timed-out `addItem` without an `externalId` or `addExperimentResult` may have been applied.
-- A list with `perPage: false`, and `getItemsByVersion`, read 500 rows per request until they have every row, so large datasets and experiments take more requests to load. A row that is deleted, or edited so that it no longer matches a filter, while such a read runs can make the read miss another row.
+- A list with `perPage: false`, and `getItemsByVersion`, read 500 rows per request until they have every row, so large datasets and experiments take more requests to load. If a row is deleted during such a read, or edited so it no longer matches a filter, the read can miss another row.
 - `init()` does nothing, and `dangerouslyClearAll()` throws: the Platform owns the data.
 
 ## Related
