@@ -986,16 +986,14 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
 
   /**
    * The run a thread abort stops when no run here answered: the thread's signal run where `admission` admits this
-   * agent's runs and the bus reaches other processes, else the thread lease owner. Like the lease key, the thread
-   * counts only under its own resource.
+   * agent's runs, else the thread lease owner. Like the lease key, the thread counts only under its own resource.
    */
   async threadHolderRunId(
     pubsub: PubSub | undefined,
     thread: AgentThreadIdentityOptions,
     admission: SignalRunAdmissionStore | undefined,
   ): Promise<string | undefined> {
-    if (!admission || !pubsub || !reachesOtherProcesses(pubsub))
-      return agentThreadStreamRuntime.getThreadLeaseOwnerRunId(pubsub, thread);
+    if (!admission) return agentThreadStreamRuntime.getThreadLeaseOwnerRunId(pubsub, thread);
     if ((await admission.getThreadById({ threadId: thread.threadId }))?.resourceId !== thread.resourceId)
       return undefined;
     return (await admission.getSignalRun({ threadId: thread.threadId })) ?? undefined;

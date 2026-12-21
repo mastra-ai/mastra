@@ -76,6 +76,7 @@ async function startServer(
   world: World,
   executed: { pay: number },
   bus?: { pubsub: PubSub; cache: MastraServerCache },
+  engine: 'default' | 'evented' = 'default',
 ) {
   const storage = new PostgresStore({
     id: `admission-${randomUUID()}`,
@@ -100,7 +101,7 @@ async function startServer(
     model: makeModel(world),
     tools: { pay },
     memory: new MockMemory({ storage, options: { lastMessages: 20 } }),
-    durable: { executionEngine: 'default' },
+    durable: { executionEngine: engine },
   });
   const mastra = new Mastra({ logger: false, agents: { support: agent }, storage, ...bus });
   servers.push({ mastra, storage });
@@ -276,16 +277,32 @@ describe('reaching the run Postgres names as the thread holder (Postgres)', () =
     expect(world.prompts.at(-1)!.split('also add a note')).toHaveLength(2);
   }, 60_000);
 
-  it('an abort from a server this one shares no bus with stops nothing and says so', async () => {
-    const world = newWorld();
-    const first = await startServer(world, { pay: 0 });
-    const second = await startServer(world, { pay: 0 });
-    const turn = await liveTurn(world, first);
+  it.each(['default', 'evented'] as const)(
+    'an abort from another instance on the same bus stops the run (%s)',
+    async engine => {
+      const world = newWorld();
+      const bus = { pubsub: new EventEmitterPubSub(), cache: new InMemoryServerCache() };
+      const leaseCalls: string[] = [];
+      for (const method of ['acquireLease', 'getLeaseOwner', 'releaseLease', 'renewLease', 'transferLease'] as const) {
+        const original = (bus.pubsub[method] as (...args: any[]) => Promise<unknown>).bind(bus.pubsub);
+        vi.spyOn(bus.pubsub, method).mockImplementation(async (key: string, ...rest: any[]) => {
+          leaseCalls.push(`${method} ${key}`);
+          return original(key, ...rest);
+        });
+      }
+      const first = await startServer(world, { pay: 0 }, bus, engine);
+      const second = await startServer(world, { pay: 0 }, bus, engine);
+      const turn = await liveTurn(world, first);
 
-    expect(await second.agent.__abortThreadStreamAcrossProcesses(turn.target)).toBe(false);
-    turn.release();
-    expect((await turn.done).text).toBe('ok');
-  }, 60_000);
+      expect(await second.agent.__abortThreadStreamAcrossProcesses(turn.target)).toBe(true);
+      const { types, text } = await turn.done;
+      expect(types).toContain('abort');
+      expect(text).toBe('');
+      turn.release();
+      expect(leaseCalls.filter(call => call.includes(turn.memory.thread))).toEqual([]);
+    },
+    60_000,
+  );
 
   it('a message whose event to the run fails to publish still reaches the run once', async () => {
     const world = newWorld();
