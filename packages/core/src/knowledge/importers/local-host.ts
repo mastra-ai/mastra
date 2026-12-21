@@ -787,14 +787,14 @@ export function createLocalKnowledgeImporterHost(
         since = now;
         stage = next;
       };
-      const warnTimeout = (error: unknown) => {
+      const warnTimeout = (error: unknown, failedStage = stage) => {
         if (timedOut(error)) {
           enter(stage);
           const timings = Object.entries(elapsed)
             .map(([name, ms]) => `${name}Ms=${Math.round(ms)}`)
             .join(' ');
           writer.warn(
-            `Knowledge importer flush timeout: run=${flush.runId} seq=${flush.seq} stage=${stage} ${timings}`,
+            `Knowledge importer flush timeout: run=${flush.runId} seq=${flush.seq} stage=${failedStage} ${timings}`,
           );
         }
       };
@@ -1058,7 +1058,8 @@ export function createLocalKnowledgeImporterHost(
             enter('begin');
             receipt = await write(deadlineAt);
           } catch (error) {
-            warnTimeout(error);
+            // A binding error surfaced under the lock was captured before transaction entry.
+            warnTimeout(error, 'error' in resolvedAuthor && error === resolvedAuthor.error ? 'begin' : stage);
             if (!(error instanceof LeaseCutoff)) throw error;
             if (attempt >= MAX_LEASE_BOUND_ATTEMPTS) {
               throw new KnowledgeImporterHostError('The flush could not be bounded by its run lease; resend it.', 503);
