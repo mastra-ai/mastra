@@ -1,5 +1,18 @@
 # @mastra/code-sdk
 
+## 1.25.0-alpha.6
+
+### Patch Changes
+
+- Preserve an injected storage observability domain when local tracing is off, while keeping local tracing precedence and the SDK-managed storage safeguard. ([#34046](https://github.com/mastra-ai/mastra/pull/34046))
+- Updated dependencies [[`ce324e9`](https://github.com/mastra-ai/mastra/commit/ce324e933194467bb703b6dc26c7de09962cccaf), [`be820d4`](https://github.com/mastra-ai/mastra/commit/be820d4b0979aa3ec1da78f06148b702f16fdf51), [`be820d4`](https://github.com/mastra-ai/mastra/commit/be820d4b0979aa3ec1da78f06148b702f16fdf51), [`d6c64de`](https://github.com/mastra-ai/mastra/commit/d6c64de6ca1d540daa03ff5272733c93cd600e23), [`e88824d`](https://github.com/mastra-ai/mastra/commit/e88824d2abe86cb6d28138ad90b1c5d862331d0b), [`a87d822`](https://github.com/mastra-ai/mastra/commit/a87d822e46e6a22de22f02e169c7c877bfdd782a), [`0f55ccb`](https://github.com/mastra-ai/mastra/commit/0f55ccb8b6a4b83561dcd97eec7123e4a6095dbd), [`f3cc1e5`](https://github.com/mastra-ai/mastra/commit/f3cc1e582848a1251a5f6a4f3ccbc447e17df839), [`f3cc1e5`](https://github.com/mastra-ai/mastra/commit/f3cc1e582848a1251a5f6a4f3ccbc447e17df839), [`22c0056`](https://github.com/mastra-ai/mastra/commit/22c00563ae5289e788f27e323b8ad622e5e292c0)]:
+  - @mastra/core@1.92.0-alpha.6
+  - @mastra/client-js@1.67.0-alpha.6
+  - @mastra/observability@1.26.0-alpha.5
+  - @mastra/libsql@1.36.0-alpha.6
+  - @mastra/mcp@2.13.3-alpha.2
+  - @mastra/psychoscript@0.2.0
+
 ## 1.25.0-alpha.5
 
 ### Patch Changes

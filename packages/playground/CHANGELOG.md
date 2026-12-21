@@ -1,5 +1,16 @@
 # @internal/playground
 
+## 1.44.2-alpha.6
+
+### Patch Changes
+
+- Updated dependencies [[`ce324e9`](https://github.com/mastra-ai/mastra/commit/ce324e933194467bb703b6dc26c7de09962cccaf), [`be820d4`](https://github.com/mastra-ai/mastra/commit/be820d4b0979aa3ec1da78f06148b702f16fdf51), [`d6c64de`](https://github.com/mastra-ai/mastra/commit/d6c64de6ca1d540daa03ff5272733c93cd600e23), [`ddcfe91`](https://github.com/mastra-ai/mastra/commit/ddcfe913eb104387e57a3a8cc502d05d4d885388), [`e88824d`](https://github.com/mastra-ai/mastra/commit/e88824d2abe86cb6d28138ad90b1c5d862331d0b), [`ee70f43`](https://github.com/mastra-ai/mastra/commit/ee70f4363f18c76257072a8ed520fb649899c1bd), [`2ebfbe2`](https://github.com/mastra-ai/mastra/commit/2ebfbe22155425bccdf496a9e4ccedbbb6316503), [`f3cc1e5`](https://github.com/mastra-ai/mastra/commit/f3cc1e582848a1251a5f6a4f3ccbc447e17df839), [`22c0056`](https://github.com/mastra-ai/mastra/commit/22c00563ae5289e788f27e323b8ad622e5e292c0)]:
+  - @mastra/core@1.92.0-alpha.6
+  - @mastra/client-js@1.67.0-alpha.6
+  - @mastra/ai-sdk@1.12.5-alpha.2
+  - @mastra/playground-ui@75.2.0-alpha.6
+  - @mastra/react@1.19.2-alpha.6
+
 ## 1.44.2-alpha.5
 
 ### Patch Changes
