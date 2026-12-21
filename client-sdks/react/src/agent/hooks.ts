@@ -1542,18 +1542,28 @@ export const useChat = ({
         if (_streamAbortRef.current === streamAbort) _streamAbortRef.current = null;
       });
     void cancellation.catch(error => console.error('[useChat] Failed to abort agent run', error));
-    closeThreadSubscription();
-    setMessages(prev => finishStreamingAssistantMessage(prev));
-    liveRunFinished.current = true;
-    pendingToolApprovalIdsRef.current.clear();
-    setIsAwaitingToolApproval(false);
-    setIsRunning(false);
-    _currentRunId.current = undefined;
-    _onChunk.current = undefined;
-    _networkRunId.current = undefined;
-    _onNetworkChunk.current = undefined;
-    _activeContinuation.current = {};
-    return cancellation;
+    const resetRun = () => {
+      closeThreadSubscription();
+      setMessages(prev => finishStreamingAssistantMessage(prev));
+      liveRunFinished.current = true;
+      pendingToolApprovalIdsRef.current.clear();
+      setIsAwaitingToolApproval(false);
+      setIsRunning(false);
+      _currentRunId.current = undefined;
+      _onChunk.current = undefined;
+      _networkRunId.current = undefined;
+      _onNetworkChunk.current = undefined;
+      _activeContinuation.current = {};
+    };
+    // With a live thread subscription the run keeps going until the server applies the abort. Stay
+    // running and keep streaming its steps until then, so side effects it still performs are shown.
+    if (!(threadSubscription && runId)) {
+      resetRun();
+      return cancellation;
+    }
+    return cancellation.finally(() => {
+      if (_currentRunId.current === runId && _threadSubscriptionRef.current === threadSubscription) resetRun();
+    });
   };
 
   const approveToolCall = async (toolCallId: string, resumeData?: unknown) => {

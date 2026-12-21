@@ -56,6 +56,7 @@ let omitThreadSubscriptionUnsubscribe = false;
 const constructedClientOptions: any[] = [];
 const threadSubscriptionAbortMock = vi.fn(async () => true);
 const threadSubscriptionUnsubscribeMock = vi.fn();
+const abortThreadMock = vi.fn(async (_params: any, _options?: any): Promise<any> => ({ aborted: true }));
 const subscribeToThreadMock = vi.fn(async (_params: any) => {
   const chunks = nextSubscribeChunks;
   const subscription: {
@@ -127,6 +128,7 @@ vi.mock('@mastra/client-js', () => ({
         declineToolCall: declineToolCallMock,
         stream: streamMock,
         subscribeToThread: subscribeToThreadMock,
+        abortThread: abortThreadMock,
         generate: generateMock,
         approveToolCallGenerate: approveToolCallGenerateMock,
         declineToolCallGenerate: declineToolCallGenerateMock,
@@ -1587,6 +1589,40 @@ describe('useChat forwards clientTools', () => {
     });
 
     expect(threadSubscriptionAbortMock).toHaveBeenCalledTimes(1);
+    expect(threadSubscriptionUnsubscribeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays running until the server acknowledges a cancel (#33192)', async () => {
+    keepSubscriptionOpen = true;
+    nextSubscribeChunks = [{ type: 'start', runId: 'run-1', from: 'AGENT', payload: {} }];
+    let acknowledge!: (value: unknown) => void;
+    abortThreadMock.mockImplementationOnce(() => new Promise(resolve => (acknowledge = resolve)));
+    const { result } = renderHook(
+      () =>
+        useChat({
+          agentId: 'test-agent',
+          resourceId: 'resource-1',
+          threadId: 'thread-1',
+          enableThreadSignals: true,
+        }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.isRunning).toBe(true));
+
+    let cancelled!: Promise<unknown>;
+    act(() => {
+      cancelled = result.current.cancelRun() as Promise<unknown>;
+    });
+    await waitFor(() => expect(abortThreadMock).toHaveBeenCalledTimes(1));
+    expect(abortThreadMock.mock.calls[0]![0]).toMatchObject({ threadId: 'thread-1', expectedRunId: 'run-1' });
+    expect(result.current.isRunning).toBe(true);
+    expect(threadSubscriptionUnsubscribeMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      acknowledge({ aborted: true });
+      await cancelled;
+    });
+    expect(result.current.isRunning).toBe(false);
     expect(threadSubscriptionUnsubscribeMock).toHaveBeenCalledTimes(1);
   });
 
