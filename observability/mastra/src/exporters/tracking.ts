@@ -1180,11 +1180,10 @@ export abstract class TrackingExporter<
       return;
     }
     this.#rebuilding.add(span.id);
-    try {
-      await this.#trackRebuiltSpan(span);
-    } finally {
-      this.#rebuilding.delete(span.id);
-    }
+    const tracked = this.#trackRebuiltSpan(span).finally(() => this.#rebuilding.delete(span.id));
+    // flush() waits for it, then builds the spans that wait for it as their parent.
+    this.#trackReplay(tracked.catch(() => {}));
+    await tracked;
   }
 
   async #trackRebuiltSpan(span: AnyExportedSpan): Promise<void> {
