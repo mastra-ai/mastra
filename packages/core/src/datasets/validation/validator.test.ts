@@ -229,4 +229,27 @@ describe('SchemaValidator code generation', () => {
       );
     }
   });
+
+  it('keeps schema text exactly as written', () => {
+    const text = 'items.reduce<number>((a, b) => a + b, 0)';
+    const schema = { type: 'object', properties: { code: { const: text }, kind: { enum: [text, 'x'] } } };
+    const validator = createValidator();
+
+    expect(() => validator.validate({ code: text, kind: text }, schema as any, 'input', 'k')).not.toThrow();
+    expect(() => validator.validate({ code: 'items.reduce((a, b) => a + b, 0)' }, schema as any, 'input', 'k')).toThrow(
+      SchemaValidationError,
+    );
+  });
+
+  it('validates a discriminated oneOf inside contentSchema', () => {
+    const schema = {
+      type: 'string',
+      contentMediaType: 'application/json',
+      contentSchema: { oneOf: variants('kind'), discriminator: { propertyName: 'kind' } },
+    };
+    const validator = createValidator();
+
+    expect(() => validator.validate('{"kind":"a"}', schema as any, 'input', 'k')).not.toThrow();
+    expect(() => validator.validate('{"kind":"c"}', schema as any, 'input', 'k')).toThrow(SchemaValidationError);
+  });
 });
