@@ -59,6 +59,13 @@ export { PlatformDatasets } from './datasets/platform-datasets';
 export { PlatformDataset } from './datasets/platform-dataset';
 export { PlatformDatasetsStorageBatchError, PlatformDatasetsStorageError } from './datasets/storage/errors';
 export { PlatformAgent } from './agents/platform-agent';
+export { PlatformAgentTeamsClient } from './agents/teams';
+export type {
+  PlatformAgentTeams,
+  PlatformAgentTeam,
+  PlatformAgentTeamMember,
+  PlatformAgentTeamSettings,
+} from './agents/teams';
 export type {
   CreatePlatformAgentInput,
   UpdatePlatformAgentInput,

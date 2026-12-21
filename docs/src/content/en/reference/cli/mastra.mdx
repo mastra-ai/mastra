@@ -1322,6 +1322,49 @@ End user the agent acts for. Defaults to `cli-` followed by your OS user name.
 
 Conversation thread to continue. Defaults to a new thread.
 
+### `mastra agents teams`
+
+Lists the project's agent teams. Agents that can message each other through their connection allowlists form a team. For each agent it shows which agents it can message, and whether project guidance is set.
+
+```bash
+mastra agents teams
+```
+
+Relationship notes and project guidance are stored in the project's Knowledge. Without Knowledge set up for the project, the commands that write them exit with an error.
+
+### `mastra agents relationship set`
+
+Sets the note one managed agent keeps about another, in markdown. The note shows up in the first agent's team context. Pass the text with `--note` or read it from a file with `--file`.
+
+```bash
+mastra agents relationship set <fromAgentId> <toAgentId> --note "Hand refund questions to Billing."
+mastra agents relationship set <fromAgentId> <toAgentId> --file billing.md
+```
+
+### `mastra agents relationship clear`
+
+Removes the note one agent keeps about another.
+
+```bash
+mastra agents relationship clear <fromAgentId> <toAgentId>
+```
+
+### `mastra agents guidance get`
+
+Prints the project guidance every agent in the project sees.
+
+```bash
+mastra agents guidance get
+```
+
+### `mastra agents guidance set`
+
+Replaces the project guidance, in markdown, up to 16,000 characters. Pass the text with `--body` or read it from a file with `--file`. An empty `--body ""` clears it.
+
+```bash
+mastra agents guidance set --file guidance.md
+```
+
 ## `mastra memory`
 
 Provisions hosted Memory instances. `memory create` prints the instance ID as `MASTRA_MEMORY_INSTANCE_ID`. Pass `--env` to scope an instance to one environment. `memory delete` also deletes the data stored in the instance and can't be undone, so it asks you to confirm. Pass `--yes` to skip the prompt.

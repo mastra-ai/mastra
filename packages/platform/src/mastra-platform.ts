@@ -5,6 +5,7 @@ import { PlatformClient, PlatformFilesystem, PlatformSandbox } from '@mastra/pla
 import type { PlatformFilesystemOptions, PlatformSandboxOptions } from '@mastra/platform-workspace';
 import { PlatformAgent, toAgentBody } from './agents/platform-agent';
 import type { CreatePlatformAgentInput, PlatformAgentRecord } from './agents/platform-agent';
+import { PlatformAgentTeamsClient } from './agents/teams';
 import { PlatformBrowsers } from './browser/browsers';
 import { PlatformBrowser } from './browser/index';
 import type { PlatformBrowserOptions } from './browser/index';
@@ -133,6 +134,7 @@ export class MastraProject {
   readonly #projectId: string | undefined;
   #project: ProjectServices | undefined;
   #datasets: PlatformDatasets | undefined;
+  #agentTeams: PlatformAgentTeamsClient | undefined;
 
   constructor(options: MastraProjectOptions = {}) {
     const { accessToken, apiUrl, organizationId, api } = resolveOptions(options, new.target.name);
@@ -258,6 +260,16 @@ export class MastraProject {
   get datasets(): PlatformDatasets {
     this.#datasets ??= new PlatformDatasets(this.#services.client);
     return this.#datasets;
+  }
+
+  /**
+   * The project's agent teams: which agents can reach each other, the notes agents keep about each
+   * other, and the guidance every agent sees. Needs managed agents set up; writing notes or guidance
+   * also needs Knowledge.
+   */
+  get agentTeams(): PlatformAgentTeamsClient {
+    this.#agentTeams ??= new PlatformAgentTeamsClient(this.#api, this.projectId);
+    return this.#agentTeams;
   }
 
   /** Whether the project is set up to run managed agents. */

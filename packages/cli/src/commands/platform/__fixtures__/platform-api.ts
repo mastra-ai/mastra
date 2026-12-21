@@ -65,6 +65,10 @@ export async function startPlatformApi() {
   const gatewayKeys = new Map<string, Record<string, unknown> & { keyId: string; projectId: string }>();
   /** Gateway calls made with the project's keys, which usage reports on. */
   const gatewayCalls: { projectId: string; keyId: string; model: string; at: string; tokens: number }[] = [];
+  /** Agent teams: relationship notes by `projectId/from#to`, guidance by project, and projects without Knowledge. */
+  const relationshipNotes = new Map<string, string>();
+  const guidance = new Map<string, string>();
+  const withoutKnowledge = new Set<string>();
   let nextId = 1;
   let url = '';
 
@@ -493,6 +497,58 @@ export async function startPlatformApi() {
     if (rest.startsWith('/agents') && setups.get(projectId) !== 'ready') {
       return send(409, { error: 'Managed agents are not set up for this project' });
     }
+    // —— Agent teams: each agent's `connectionAllowlist` (unset: any agent) links it to others ——
+    if (rest === '/agents/teams' && method === 'GET') {
+      const own = [...agents.values()].filter(a => a.projectId === projectId);
+      const allowlist = (a: (typeof own)[number]) => (a.connectionAllowlist as string[] | undefined) ?? null;
+      const team = new Map(own.map(a => [a.id, a.id]));
+      const root = (id: string): string => (team.get(id) === id ? id : root(team.get(id)!));
+      for (const a of own) for (const peer of allowlist(a) ?? []) if (team.has(peer)) team.set(root(peer), root(a.id));
+      const groups = new Map<string, typeof own>();
+      for (const a of own) groups.set(root(a.id), [...(groups.get(root(a.id)) ?? []), a]);
+      const teams = [...groups.values()]
+        .sort((a, b) => b.length - a.length)
+        .map(members => ({ members: members.map(a => ({ id: a.id, kind: 'managed', name: a.name })) }));
+      const knowledge = !withoutKnowledge.has(projectId);
+      const written = guidance.has(projectId) || [...relationshipNotes.keys()].some(k => k.startsWith(`${projectId}/`));
+      return send(200, {
+        teams,
+        settings: Object.fromEntries(
+          own.map(a => [a.id, { editOwnNotes: false, editProjectGuidance: false, teamContextTokens: 4000 }]),
+        ),
+        connections: Object.fromEntries(own.map(a => [a.id, allowlist(a)])),
+        knowledge,
+        projectScopeId: knowledge && written ? `scope_${projectId}` : null,
+        guidance: guidance.get(projectId) ?? '',
+      });
+    }
+    if ((m = rest.match(/^\/agents\/relationships\/([^/]+)\/([^/]+)$/)) && method === 'PUT') {
+      const [from, to] = [decodeURIComponent(m[1]!), decodeURIComponent(m[2]!)];
+      const note = body?.note as string | null | undefined;
+      if (
+        Object.keys(body ?? {}).join() !== 'note' ||
+        (note !== null && typeof note !== 'string') ||
+        (note?.length ?? 0) > 2000
+      ) {
+        return send(400, { error: 'Invalid request body' });
+      }
+      if (from === to) return send(400, { error: 'An agent keeps no note about itself' });
+      const exists = (id: string) => agents.get(id)?.projectId === projectId;
+      if (!exists(from) || (note !== null && !exists(to))) return send(404, { error: 'Agent not found' });
+      if (withoutKnowledge.has(projectId)) return send(409, { error: 'Set up Knowledge for this project first' });
+      if (note === null) relationshipNotes.delete(`${projectId}/${from}#${to}`);
+      else relationshipNotes.set(`${projectId}/${from}#${to}`, note);
+      return send(204);
+    }
+    if (rest === '/agents/guidance' && method === 'PUT') {
+      if (Object.keys(body ?? {}).join() !== 'body' || typeof body.body !== 'string' || body.body.length > 16_000) {
+        return send(400, { error: 'Invalid request body' });
+      }
+      if (withoutKnowledge.has(projectId)) return send(409, { error: 'Set up Knowledge for this project first' });
+      if (body.body) guidance.set(projectId, body.body);
+      else guidance.delete(projectId);
+      return send(204);
+    }
     if (rest === '/agents') {
       const own = [...agents.values()].filter(a => a.projectId === projectId);
       if (method === 'GET') return send(200, Object.fromEntries(own.map(a => [a.id, { name: a.name }])));
@@ -690,6 +746,9 @@ export async function startPlatformApi() {
     environments,
     resources,
     agents,
+    relationshipNotes,
+    guidance,
+    withoutKnowledge,
     sandboxes,
     commands,
     threads,
@@ -775,6 +834,8 @@ export async function mastraCli(platformUrl: string) {
 
   return {
     env,
+    /** The CLI's working directory, for files it reads. */
+    cwd,
     run,
     shell,
     runAtTerminalWithRedirectedStdout,
