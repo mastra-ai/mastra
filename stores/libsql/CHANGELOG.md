@@ -1,5 +1,27 @@
 # @mastra/libsql
 
+## 1.36.0-alpha.5
+
+### Minor Changes
+
+- Added `vault.grants.links()` to list the active bindings that borrow a grant, oldest first. Use it to find and shut down workloads, such as servers an agent deployed, when you revoke the grant behind them. Links stay listed after the parent is revoked, until the borrowing grant itself is revoked. ([#33998](https://github.com/mastra-ai/mastra/pull/33998))
+
+  ```ts
+  await vault.grants.revoke({ orgId, projectId, agentId, grantId });
+
+  for (const link of await vault.grants.links({ orgId, grantId })) {
+    if (link.target !== 'server') continue;
+    // Look up the server by the binding.id you saved when you called vault.bind() for it.
+    const server = await servers.findByBindingId(link.bindingId);
+    if (server) await servers.stop(server.id);
+  }
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`2471ff7`](https://github.com/mastra-ai/mastra/commit/2471ff73f040f53c0fc7ebcfaf8f8a3d34f7647d), [`32a8dd9`](https://github.com/mastra-ai/mastra/commit/32a8dd91cca18d23599df3ca19c4faab128301b0), [`54b4cd4`](https://github.com/mastra-ai/mastra/commit/54b4cd4a74fab55d495ab9aab039b486197c170d), [`8e2b4e7`](https://github.com/mastra-ai/mastra/commit/8e2b4e7e13b242c457314d31706d159d95a4beff), [`6b459e8`](https://github.com/mastra-ai/mastra/commit/6b459e8b5f8cf6c85a99a66f4ee972847dc33279), [`bb6140c`](https://github.com/mastra-ai/mastra/commit/bb6140c7d8314b2ceb1895860465c1089333ea31), [`4c3aabe`](https://github.com/mastra-ai/mastra/commit/4c3aabecd8d80f6402909619c186f808a6d5e55f), [`229f47c`](https://github.com/mastra-ai/mastra/commit/229f47c308b4567edf6fa053c97ccc9eee8ea1c1)]:
+  - @mastra/core@1.92.0-alpha.5
+
 ## 1.36.0-alpha.4
 
 ### Patch Changes
