@@ -345,6 +345,7 @@ export interface ThreadHistoryPayload {
   /**
    * Run holding the thread lease at hydration, or null when idle. When the lease backend doesn't answer in time,
    * this is the run this process last saw take the thread, and it can be stale.
+   * For an agent whose memory store admits its runs, it is the thread's signal run read from that store instead.
    */
   activeRunId: string | null;
 }
