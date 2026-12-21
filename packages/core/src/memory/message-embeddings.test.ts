@@ -74,6 +74,32 @@ describe('extractMessageEmbeddingText', () => {
     expect(extractMessageEmbeddingText(msg)).toBe('first second');
   });
 
+  it('embeds a message that only has a structured tool result (#33674)', () => {
+    const msg = message({ role: 'assistant' });
+    msg.content.parts = [
+      {
+        type: 'tool-invocation',
+        toolInvocation: {
+          state: 'result',
+          toolCallId: 'c1',
+          toolName: 'weather',
+          args: {},
+          result: { city: 'Paris', tempC: 21 },
+        },
+      },
+    ] as any;
+    expect(extractMessageEmbeddingText(msg)).toBe('weather: {"city":"Paris","tempC":21}');
+  });
+
+  it('keeps text-only embedding for messages that have text and tool results', () => {
+    const msg = message({ role: 'assistant', text: 'It is sunny' });
+    msg.content.parts.push({
+      type: 'tool-invocation',
+      toolInvocation: { state: 'result', toolCallId: 'c1', toolName: 'weather', args: {}, result: { tempC: 21 } },
+    } as any);
+    expect(extractMessageEmbeddingText(msg)).toBe('It is sunny');
+  });
+
   it('prefers content.content when it has text', () => {
     const msg = message({ text: 'from parts' });
     msg.content.content = 'from content';
