@@ -76,3 +76,20 @@ describe('tool approval on an agent not registered on a Mastra (#32992)', () => 
     });
   }
 });
+
+describe('standalone agent fallback Mastra host', () => {
+  it('gives concurrent first callers the same host while the Mastra module is still loading', async () => {
+    const { mastraCtorHolder } = await import('../../mastra/mastra-ctor-holder');
+    const { PlainAgentExecutionEngine } = await import('../plain-execution-engine');
+    const saved = mastraCtorHolder.ctor;
+    mastraCtorHolder.ctor = undefined;
+    try {
+      const engine = new PlainAgentExecutionEngine('agent');
+      const [a, b] = await Promise.all([engine.getOrCreateEphemeralMastra(), engine.getOrCreateEphemeralMastra()]);
+      expect(a).toBe(b);
+      expect(await engine.getOrCreateEphemeralMastra()).toBe(a);
+    } finally {
+      mastraCtorHolder.ctor = saved;
+    }
+  });
+});

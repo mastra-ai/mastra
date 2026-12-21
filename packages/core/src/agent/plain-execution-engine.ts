@@ -214,11 +214,13 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
 
   /** In-memory Mastra a standalone agent falls back to for storage, built on first use. */
   #ephemeralMastra?: Mastra;
+  #ephemeralMastraInit?: Promise<Mastra>;
 
   override registerMastra(mastra: Mastra): void {
     super.registerMastra(mastra);
     // A real Mastra replaces the storage fallback.
     this.#ephemeralMastra = undefined;
+    this.#ephemeralMastraInit = undefined;
   }
 
   /** The fallback Mastra, if one was built. */
@@ -240,6 +242,23 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
     if (this.#ephemeralMastra) {
       return this.#ephemeralMastra;
     }
+    // Concurrent first callers share one init so they all get the same host and snapshot store.
+    const init = (this.#ephemeralMastraInit ??= this.#createEphemeralMastra());
+    try {
+      const ephemeral = await init;
+      if (this.#ephemeralMastraInit === init) {
+        this.#ephemeralMastra = ephemeral;
+      }
+      return ephemeral;
+    } catch (error) {
+      if (this.#ephemeralMastraInit === init) {
+        this.#ephemeralMastraInit = undefined;
+      }
+      throw error;
+    }
+  }
+
+  async #createEphemeralMastra(): Promise<Mastra> {
     // Resolve the Mastra constructor without a static runtime import of the Mastra module, which
     // would create an ESM init cycle (agent → mastra → agent/durable → agent). In any app that
     // constructed a Mastra, the holder is already populated and no dynamic import runs; the
@@ -254,7 +273,6 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
       // ephemeral graph against GC for the process lifetime (#19404).
       __ephemeral: true,
     });
-    this.#ephemeralMastra = ephemeral;
     return ephemeral;
   }
 
