@@ -118,10 +118,28 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
     ['knowledge_activity', {}, 'ACTIVITY_BOUND_REQUIRED'],
     ['knowledge_activity', { since: '2026-02-02', until: '2026-02-01' }, 'ACTIVITY_RANGE_INVALID'],
     ['knowledge_list', { cursor: 'bad' }, 'CURSOR_INVALID'],
+    ['knowledge_list', { cursor: 'p' }, 'CURSOR_INVALID'],
+    ['knowledge_sequence', { op: 'append', in: page, body: 'Item' }, 'WRITE_NOT_SEQUENCE'],
+    ['knowledge_pin', { op: 'pin', page, audience: ['missing:acme'] }, 'UNDECLARED_SCOPE'],
+    ['knowledge_activity', { since: 'nope' }, 'ACTIVITY_BOUND_INVALID'],
+    [
+      'knowledge_read',
+      { page: 'policy:acme#ordered', sequence: { since: '2026-02-01T00:00:00Z' } },
+      'INCOMPATIBLE_READ_OPTIONS',
+    ],
     ['knowledge_activity', { since: '2026-02-02', cursor: 'bad' }, 'CURSOR_INVALID'],
     ['knowledge_read', { page, linksCursor: 'bad' }, 'CURSOR_INVALID'],
   ] as const)('identifies %s failures by stable code (%s, %s)', async (tool, input, code) => {
     await admin().page({ op: 'write', page, body: '# One\ntest\n# Two\nend' });
+    if ('page' in input && input.page === 'policy:acme#ordered') {
+      await admin().page({
+        op: 'write',
+        scope: 'policy:acme',
+        key: 'ordered',
+        name: 'Ordered',
+        sequence: { orderBy: 'position' },
+      });
+    }
     const error = await admin()
       .call(tool, input)
       .catch((cause: unknown) => cause);
