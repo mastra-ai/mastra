@@ -22,6 +22,7 @@ import {
   normalizeMessageHistoryConfig,
   resolveMaxChunkChars,
   upsertMessageVectors,
+  extractMessageEmbeddingText,
 } from '@mastra/core/memory';
 import type {
   MessageEmbeddingItem,
@@ -4738,7 +4739,12 @@ Notes:
           const text =
             textOf(projected.content, patched) ??
             (textOf(update.content, patched) ? textOf(projected.content, omitted) : null);
-          textForEmbeddingById.set(update.id, text);
+          // A message with no text is indexed by its tool results, as on save (#33674).
+          const toolText =
+            text === null && patched.includes('parts')
+              ? extractMessageEmbeddingText({ ...effective, content: projected.content } as MastraDBMessage)
+              : null;
+          textForEmbeddingById.set(update.id, text ?? toolText);
         }
         return [{ ...update, content }];
       });
