@@ -8481,7 +8481,13 @@ export class AgentThreadStreamRuntime {
         this.#releaseUnusedThreadControlSubscription(state, key);
       }
     }
-    if (!leaseRunId || previousRun.admitted) return;
+    // An admitted run has no lease to hand on: work queued here for after it starts like any start.
+    if (previousRun.admitted) {
+      if (await this.#drainPendingContinuations(state, pubsub, key)) return;
+      await this.#drainPendingIdleSignals(state, pubsub, key);
+      return;
+    }
+    if (!leaseRunId) return;
     if (await this.#drainPendingContinuations(state, pubsub, key, leaseRunId)) return;
     if (await this.#drainPendingIdleSignals(state, pubsub, key, leaseRunId)) return;
     if (leaseRunId === previousRun.runId) this.#releaseEndedStoredRun(state, pubsub, key, previousRun);

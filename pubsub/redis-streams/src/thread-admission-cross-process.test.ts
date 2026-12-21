@@ -571,6 +571,33 @@ describe('a thread runs one turn at a time across servers', () => {
       expect(stored.filter(text => text.includes('queued answered'))).toHaveLength(1);
       expect(d.events('model-open', 'Q')).toHaveLength(1);
     }, 180_000);
+
+    // The follow-up is queued on the server that started the turn, which keeps it there for after the turn. On evented
+    // that server runs no steps: another server's workers run the turn.
+    it('a message queued for after a turn on the server that started it runs once after it, reading its reply', async () => {
+      const d = await start(engine);
+      const starter = await d.server('starter', engine === 'evented' ? { NO_WORKERS: '1' } : {});
+      if (engine === 'evented') await d.server('worker');
+      d.hold('first');
+      starter.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      await d.opened('first');
+      starter.send({ cmd: 'queue', text: 'queued: and then?' });
+      expect((await starter.next('queued')).error).toBeUndefined();
+
+      const done = starter.next('done');
+      d.release('first');
+      expect(await done).toMatchObject({ reply: 'noted' });
+      await d.closed('Q');
+      await until(
+        async () => (await d.storedTexts()).some(text => text.includes('queued answered')),
+        'the follow-up reply',
+      );
+      expect(d.events('model-open', 'Q').map(call => call.replies)).toEqual([['noted']]);
+      const stored = await d.storedTexts();
+      expect(stored.filter(text => text.includes('queued: and then?'))).toHaveLength(1);
+      expect(stored.filter(text => text.includes('queued answered'))).toHaveLength(1);
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
   });
 
   describe.each(ENGINES)('%s', engine => {
