@@ -986,7 +986,7 @@ describe('factory_message_origin reports', () => {
     }
   });
 
-  it("doesn't wake the follower with progress when a recent wake sits behind 100 newer queued reports", async () => {
+  it("doesn't wake the follower with progress when a recent wake sits behind 1,001 newer queued reports", async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const start = new Date('2026-12-18T13:17:00Z');
@@ -996,7 +996,7 @@ describe('factory_message_origin reports', () => {
         id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : (ROWS[id] ?? null),
       );
       await reportTo(env, { sourceId: 'session-other', delivered: true });
-      for (let n = 0; n < 101; n += 1) {
+      for (let n = 0; n < 1001; n += 1) {
         vi.setSystemTime(start.getTime() + 25 * 60_000 + n);
         await reportTo(env, { sourceId: `session-queued-${n}`, notBefore: new Date(start.getTime() + 60 * 60_000) });
       }

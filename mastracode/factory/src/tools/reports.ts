@@ -71,9 +71,6 @@ export async function progressWakesFollower(
   }));
 }
 
-/** Pages {@link reachedSince} reads before giving up, so a long-lived busy thread can't make one report scan its whole history. */
-const REACHED_SCAN_PAGES = 10;
-
 /**
  * When a notification reached its thread: delivered in full, taken mid-run in
  * a summary, or read from the inbox. One still waiting in the queue, such as a
@@ -96,7 +93,8 @@ export function reachedAt(
  * recently updated first and stops at the first record last updated before
  * `since`: a record is updated when it reaches the thread, so nothing older
  * can match, and records still queued can't push a delivered one out of the
- * scan.
+ * scan. It reads only what was updated since `since`, so it ends without a
+ * page cap; a cap would let enough newer records hide a delivered one.
  */
 export async function reachedSince(
   notifications: FactoryReporting['notifications'],
@@ -107,7 +105,7 @@ export async function reachedSince(
   }: { threadId: string; since: Date; match?: (record: NotificationRecord) => boolean },
 ): Promise<boolean> {
   let cursor: { order: 'newest'; updatedAt: Date; id: string } | undefined;
-  for (let page = 0; page < REACHED_SCAN_PAGES; page += 1) {
+  for (;;) {
     const records = await notifications.listNotifications({
       order: 'newest',
       threadId,
@@ -125,7 +123,6 @@ export async function reachedSince(
     if (!last || records.length < FINAL_REPORT_SCAN) return false;
     cursor = { order: 'newest', updatedAt: last.updatedAt, id: last.id };
   }
-  return false;
 }
 
 export interface FactoryReportSender {
