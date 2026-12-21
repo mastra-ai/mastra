@@ -126,8 +126,14 @@ export async function gateway(upstream: () => string, stallDecisionResponse = fa
         }
       }
       forwarded.push({ method: incoming.method!, path });
-      const target = new URL(incoming.url!, upstream());
-      const headers: IncomingHttpHeaders = { ...incoming.headers, host: target.host };
+      const upstreamUrl = new URL(upstream());
+      const target = new URL(incoming.url!, upstreamUrl);
+      if (target.origin !== upstreamUrl.origin) {
+        outgoing.writeHead(400);
+        outgoing.end('Invalid fixture proxy target');
+        return;
+      }
+      const headers: IncomingHttpHeaders = { ...incoming.headers, host: upstreamUrl.host };
       delete headers['x-fixture-scheme'];
       const upstreamFailed = () => {
         if (outgoing.destroyed) return;
@@ -138,7 +144,16 @@ export async function gateway(upstream: () => string, stallDecisionResponse = fa
         outgoing.writeHead(502);
         outgoing.end('Fixture upstream failed');
       };
-      const proxy = request(target, { method: incoming.method, headers }, response => {
+      const proxy = request(
+        {
+          protocol: upstreamUrl.protocol,
+          hostname: upstreamUrl.hostname,
+          port: upstreamUrl.port,
+          path: target.pathname + target.search,
+          method: incoming.method,
+          headers,
+        },
+        response => {
         response.once('error', upstreamFailed);
         outgoing.writeHead(response.statusCode!, response.headers);
         if (stallDecisionResponse && incoming.method === 'POST' && response.statusCode === 202) {
