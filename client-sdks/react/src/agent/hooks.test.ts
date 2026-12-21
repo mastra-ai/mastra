@@ -356,6 +356,129 @@ describe('useChat forwards clientTools', () => {
     expect(result.current.isRunning).toBe(false);
   });
 
+  it('drops a generate reply that arrives after switching threads (#33176)', async () => {
+    let resolveGenerate!: (value: unknown) => void;
+    generateMock.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveGenerate = resolve;
+        }) as any,
+    );
+    const threadBMessage = {
+      id: 'thread-b-message',
+      role: 'user',
+      createdAt: new Date(),
+      content: { format: 2, parts: [{ type: 'text', text: 'on thread b' }] },
+    } as any;
+    const { result, rerender } = renderHook(
+      ({ threadId, initialMessages }: { threadId: string; initialMessages?: any[] }) =>
+        useChat({ agentId: 'test-agent', threadId, initialMessages }),
+      { wrapper, initialProps: { threadId: 'thread-a' } as { threadId: string; initialMessages?: any[] } },
+    );
+
+    let send!: Promise<unknown>;
+    act(() => {
+      send = result.current.sendMessage({ mode: 'generate', message: 'hi', threadId: 'thread-a' });
+    });
+    await waitFor(() => expect(generateMock).toHaveBeenCalled());
+
+    rerender({ threadId: 'thread-b', initialMessages: [threadBMessage] });
+    await waitFor(() => expect(result.current.messages.map(m => m.id)).toEqual(['thread-b-message']));
+
+    await act(async () => {
+      resolveGenerate({
+        finishReason: 'stop',
+        response: {
+          uiMessages: [{ id: 'old-reply', role: 'assistant', parts: [{ type: 'text', text: 'reply for a' }] }],
+        },
+      });
+      await send;
+    });
+
+    expect(result.current.messages.map(m => m.id)).toEqual(['thread-b-message']);
+    expect(result.current.isRunning).toBe(false);
+  });
+
+  it('keeps a newer generate running when an older one rejects (#33176)', async () => {
+    let rejectFirst!: (error: unknown) => void;
+    let resolveSecond!: (value: unknown) => void;
+    generateMock
+      .mockImplementationOnce(() => new Promise((_, reject) => (rejectFirst = reject)) as any)
+      .mockImplementationOnce(() => new Promise(resolve => (resolveSecond = resolve)) as any);
+    const { result } = renderHook(() => useChat({ agentId: 'test-agent', threadId: 'thread-a' }), { wrapper });
+
+    let first!: Promise<unknown>;
+    let second!: Promise<unknown>;
+    act(() => {
+      first = result.current.sendMessage({ mode: 'generate', message: 'one', threadId: 'thread-a' });
+    });
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1));
+    act(() => {
+      second = result.current.sendMessage({ mode: 'generate', message: 'two', threadId: 'thread-a' });
+    });
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(2));
+
+    const error = new Error('first failed');
+    await act(async () => {
+      rejectFirst(error);
+      await expect(first).rejects.toBe(error);
+    });
+    expect(result.current.isRunning).toBe(true);
+
+    await act(async () => {
+      resolveSecond({ finishReason: 'stop', response: { uiMessages: [] } });
+      await second;
+    });
+    expect(result.current.isRunning).toBe(false);
+  });
+
+  it('ignores a generate approval reply that a newer generate superseded (#33176)', async () => {
+    generateMock.mockResolvedValueOnce({
+      finishReason: 'suspended',
+      suspendPayload: { toolCallId: 'tc-1', toolName: 'askUser', args: {} },
+      response: { uiMessages: [] },
+    });
+    const { result } = renderHook(() => useChat({ agentId: 'test-agent', threadId: 'thread-a' }), { wrapper });
+    await act(async () => {
+      await result.current.sendMessage({ mode: 'generate', message: 'one', threadId: 'thread-a' });
+    });
+
+    let resolveApproval!: (value: unknown) => void;
+    approveToolCallGenerateMock.mockImplementationOnce(
+      () => new Promise(resolve => (resolveApproval = resolve)) as any,
+    );
+    let approval!: Promise<unknown>;
+    act(() => {
+      approval = result.current.approveToolCallGenerate('tc-1');
+    });
+    await waitFor(() => expect(approveToolCallGenerateMock).toHaveBeenCalled());
+
+    let resolveSecond!: (value: unknown) => void;
+    generateMock.mockImplementationOnce(() => new Promise(resolve => (resolveSecond = resolve)) as any);
+    let second!: Promise<unknown>;
+    act(() => {
+      second = result.current.sendMessage({ mode: 'generate', message: 'two', threadId: 'thread-a' });
+    });
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      resolveApproval({
+        response: {
+          uiMessages: [{ id: 'stale-approval', role: 'assistant', parts: [{ type: 'text', text: 'late' }] }],
+        },
+      });
+      await approval;
+    });
+    expect(result.current.isRunning).toBe(true);
+    expect(result.current.messages.map(m => m.id)).not.toContain('stale-approval');
+
+    await act(async () => {
+      resolveSecond({ finishReason: 'stop', response: { uiMessages: [] } });
+      await second;
+    });
+    expect(result.current.isRunning).toBe(false);
+  });
+
   it('rolls back a failed generate decline so the chat is not stuck running', async () => {
     const { result } = renderHook(() => useChat({ agentId: 'test-agent' }), { wrapper });
     const error = new Error('decline generate failed');
