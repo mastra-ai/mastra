@@ -2066,6 +2066,8 @@ export class WorkflowEventProcessor extends EventProcessor {
             runId: event.runId,
             requestContext: event.data.requestContext,
             finishPendingCleanup: event.data.finishPendingCleanup,
+            // Names the execution whose finish this is (see `#endOnFinish`).
+            runSpanId: event.data.runSpanId,
           },
         };
         for (;;) {

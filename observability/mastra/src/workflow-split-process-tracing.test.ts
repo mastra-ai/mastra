@@ -12,6 +12,8 @@ import { createWorkflow } from '@mastra/core/workflows/evented';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 
+// Test-only source import: core does not export the error that an oversized publish throws.
+import { PublisherQueueLimitError } from '../../../packages/core/src/events/publisher-queue-limit-error';
 import { Observability } from './default';
 import { TestExporter } from './exporters';
 
@@ -301,5 +303,39 @@ describe('evented workflow tracing across processes', () => {
           .sort(),
       )
       .toEqual(['success', 'suspend']);
+  });
+
+  it('ends the run span of a run as suspended when the finish of its resume is too large to publish', async () => {
+    // Only a compact `workflow.publish-failed` reaches `workflows-finish` for the resume.
+    class TooLargeResumePubSub extends HeldSuspendPubSub {
+      publish(...[topic, event, options]: Parameters<UnixSocketPubSub['publish']>) {
+        if (topic === 'workflows-finish' && event.type === 'workflow.end' && event.data.resumeSteps?.length) {
+          return Promise.reject(new PublisherQueueLimitError('UnixSocketPubSub publisher queue limit exceeded'));
+        }
+        return super.publish(topic, event, options);
+      }
+    }
+    suspendHeard = Promise.withResolvers();
+    heldOn = 'workflows-finish';
+    const api = await startProcess(false);
+    await startProcess(true, new TooLargeResumePubSub(socket()));
+    await startProcess(true, new TooLargeResumePubSub(socket()));
+
+    const workflow = api.getWorkflow('paused');
+    const run = await workflow.createRun();
+    await run.startAsync({ inputData: {} });
+    await expect.poll(async () => (await workflow.getWorkflowRunById(run.runId))?.status).toBe('suspended');
+    const again = await api.getWorkflow('paused').createRun({ runId: run.runId });
+    await expect(again.resume({ step: 'approval', resumeData: { approved: true } })).rejects.toThrow();
+    suspendHeard.resolve();
+
+    await expect
+      .poll(() =>
+        ended()
+          .filter(span => span.type === SpanType.WORKFLOW_RUN)
+          .map(span => span.outcome)
+          .sort(),
+      )
+      .toEqual(['error', 'suspend']);
   });
 });
