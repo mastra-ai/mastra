@@ -7,7 +7,7 @@ description: "Browse StepFun (Global) model IDs, capabilities, context windows, 
 
 # <img src="https://models.dev/logos/stepfun-ai.svg" alt="StepFun (Global) logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />StepFun (Global)
 
-Access 9 StepFun (Global) models through Mastra's model router. Authentication is handled automatically using the `STEPFUN_API_KEY` environment variable.
+Access 10 StepFun (Global) models through Mastra's model router. Authentication is handled automatically using the `STEPFUN_API_KEY` environment variable.
 
 Learn more in the [StepFun (Global) documentation](https://platform.stepfun.ai/docs/en/overview/concept).
 
@@ -152,6 +152,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": null,
     "inputCost": null,
     "outputCost": null
+  },
+  {
+    "model": "stepfun-ai/stepaudio-3-chat",
+    "imageInput": false,
+    "audioInput": true,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": null,
+    "maxOutput": null,
+    "inputCost": 0.5,
+    "outputCost": 3.5
   }
 ]}
 />
@@ -192,7 +204,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "stepfun-ai/stepaudio-2.5-tts"
+      ? "stepfun-ai/stepaudio-3-chat"
       : "stepfun-ai/step-1o-turbo-vision";
   }
 });

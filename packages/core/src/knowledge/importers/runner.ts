@@ -4,8 +4,9 @@ import {
   KnowledgeImporterSettingsError,
   KnowledgeImporterSourceError,
   KnowledgeImporterBase,
+  parseKnowledgeImporterReplay,
 } from './define';
-import type { KnowledgeImporterClass, KnowledgeImporterContext } from './define';
+import type { KnowledgeImporterClass, KnowledgeImporterContext, KnowledgeImporterReplayRecord } from './define';
 import {
   KnowledgeImporterHostConflictError,
   MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ,
@@ -42,6 +43,14 @@ export interface RunKnowledgeImportOptions {
   host: KnowledgeImporterHost;
   bindingId: string;
   start?: KnowledgeImporterStartRunOptions;
+  /**
+   * Re-read these refused records instead of importing: one pass of the importer's `replay`, which
+   * can't move the saved state. Requires an importer instance or a named hosted class with `replay`, checked
+   * before starting the run.
+   */
+  replay?: KnowledgeImporterReplayRecord[];
+  /** Class ID for a hosted replay. The claimed binding must name the same importer. */
+  replayImporterId?: string;
   /** No new pass starts after this. Default 25 minutes. */
   budgetMs?: number;
   /** After the budget, how long a running pass may take before the run is stopped. Default 3 minutes. */
@@ -139,6 +148,14 @@ function sourceError(error: KnowledgeImporterSourceError): KnowledgeImporterRunE
   return { code: 'source_bad_response', retryable: false, httpStatus };
 }
 
+/** Whether this runner can replay a binding supplied by a host. @experimental */
+export function supportsKnowledgeImporterReplay(entry: unknown): boolean {
+  return (
+    typeof entry === 'function' &&
+    (typeof entry.prototype?.replay === 'function' || ('supportsReplay' in entry && entry.supportsReplay === true))
+  );
+}
+
 /**
  * Runs one import: starts a run on the host, calls the importer's `import` in passes, sends its items
  * in numbered flushes, and records how the run ended. Every write goes through `host`; the runner
@@ -167,6 +184,21 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
 
   if (ownMaxFlushBytes !== Infinity && !(Number.isInteger(ownMaxFlushBytes) && ownMaxFlushBytes > 0)) {
     throw new TypeError(`maxFlushBytes must be a positive whole number of bytes, got ${ownMaxFlushBytes}`);
+  }
+
+  const replay = options.replay === undefined ? undefined : parseKnowledgeImporterReplay(options.replay);
+  if (options.replayImporterId !== undefined) {
+    const cls = options.importers.find(entry => typeof entry === 'function' && entry.id === options.replayImporterId);
+    if (!replay || !supportsKnowledgeImporterReplay(cls))
+      throw new TypeError('A hosted replay requires a selection and a replay method.');
+  } else if (replay) {
+    const configured = options.importers.find(
+      (entry): entry is KnowledgeImporterBase =>
+        entry instanceof KnowledgeImporterBase && entry.binding.id === options.bindingId,
+    );
+    if (typeof configured?.replay !== 'function') {
+      throw new TypeError(`The importer of binding "${options.bindingId}" has no replay method.`);
+    }
   }
 
   // Bounded but never resent: a start that timed out may have opened a run, which the host's
@@ -245,13 +277,19 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
   const refused: KnowledgeImportRefusal[] = [];
   let flushing: Promise<void> = Promise.resolve();
   /** `settle` sends an empty flush, which only runs the host's next settle slice. */
-  function flush(staged?: KnowledgeImporterState, settle = false): Promise<void> {
+  function flush(staged?: KnowledgeImporterState, settle = false, strict = false): Promise<void> {
     disarm();
     const ops = buffer;
     buffer = [];
     bufferBytes = 0;
     const next = flushing.then(async () => {
       if (stop) throw stop;
+      // Check inside the queue: a timed or size-triggered flush may still have been in flight.
+      if (strict && refused.length) {
+        flushFailure = { code: 'importer_error', retryable: false };
+        halt('flush');
+        throw stop;
+      }
       if (ops.length === 0 && !staged && !settle) return;
       const body = { ops, ...(staged ? { state: staged } : {}) };
       const seq = lastSeq + 1;
@@ -380,8 +418,12 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
   };
 
   const finish = async (request: Omit<KnowledgeImporterFinishRequest, 'runId' | 'generation' | 'lastSeq'>) => {
-    const result = await finishRun(host, { runId, generation, ...request }, lastSeq, unsettledSeq, send =>
-      withRetries(send, 'finish'),
+    const result = await finishRun(
+      host,
+      { runId, generation, ...request, ...(replay ? { replay: true } : {}) },
+      lastSeq,
+      unsettledSeq,
+      send => withRetries(send, 'finish'),
     );
     return 'outcome' in result ? { ...result, refused } : result;
   };
@@ -402,7 +444,12 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
       : options.importers.find(
           (entry): entry is KnowledgeImporterClass => typeof entry === 'function' && entry.id === binding.importer,
         ));
-  if (!binding || !importerClass) {
+  if (
+    !binding ||
+    !importerClass ||
+    (options.replayImporterId !== undefined &&
+      (binding.importer !== options.replayImporterId || binding.id !== options.bindingId || configured))
+  ) {
     return finish({ outcome: 'failed', backlog: false, error: { code: 'importer_missing_from_deploy' } });
   }
 
@@ -411,6 +458,9 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
   let credentials: Readonly<Record<string, string>>;
   try {
     importer = configured ?? new importerClass(binding as never);
+    if (replay && typeof importer.replay !== 'function') {
+      return finish({ outcome: 'failed', backlog: false, error: { code: 'importer_missing_from_deploy' } });
+    }
     settings = await importerClass.definition.parseSettings(binding.settings ?? {});
     credentials = importerClass.definition.checkCredentials(binding.credentials ?? {});
   } catch (error) {
@@ -465,9 +515,12 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
       }),
     state: {
       get: async key => state[key],
-      set: async (key, value) => {
+      set: async (key, value, { strict = false } = {}) => {
+        if (replay) throw new Error('ctx.state.set is not available during a replay; the saved state stays as it was.');
         if (stop) throw stop;
         const staged = { [key]: value };
+        // Queue both calls synchronously so later writes cannot slip into the checkpoint.
+        if (strict && buffer.length) void flush().catch(() => {});
         if (maxFlushBytes !== Infinity) {
           // State values are strings, so the state needs no copy.
           const { bytes } = measure(staged, stateBytes => shortestEnvelopeBytes() + 9 + stateBytes);
@@ -475,7 +528,7 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
           // only once they have.
           if (requestBytes(0, 0, bytes) > maxFlushBytes) void flush().catch(() => {});
         }
-        await flush(staged);
+        await flush(staged, false, strict);
       },
     },
     items: {
@@ -536,7 +589,7 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
     },
     ...(host.readKnowledge ? { knowledge: knowledgeReader(host.readKnowledge.bind(host)) } : {}),
     reportBacklog: () => {
-      backlog = true;
+      if (!replay) backlog = true;
     },
   };
 
@@ -563,8 +616,9 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
       backlog = false;
       try {
         // An import that ignores the signal is left behind when the run stops; its writes are refused.
-        await Promise.race([importer.import(ctx), stopped]);
+        await Promise.race([replay ? importer.replay!(ctx, replay) : importer.import(ctx), stopped]);
         if (!stop) await Promise.race([flush(), stopped]);
+        if (replay) break;
       } catch (error) {
         if (stop) break;
         if (error instanceof KnowledgeImporterSourceError) failure = sourceError(error);

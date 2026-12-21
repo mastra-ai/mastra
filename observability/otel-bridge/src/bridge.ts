@@ -281,29 +281,30 @@ export class OtelBridge extends BaseExporter implements ObservabilityBridge {
 
       // Get external parent ID (walks up chain to find non-internal parent)
       const externalParentId = getExternalParentId(options);
-      if (externalParentId) {
-        // Look up external parent's OTEL span from map
-        const parentEntry = this.otelSpanMap.get(externalParentId);
-        if (parentEntry) {
-          parentOtelContext = parentEntry.otelContext;
-        }
-      } else if (options.traceId && options.parentSpanId) {
-        // Root spans restored from persisted state (e.g. workflow suspend/resume)
-        // carry the original trace ID and parent span ID, but the parent OTEL span
-        // is no longer alive — it ended when the run suspended, possibly in another
-        // process. Parent under a remote span context built from the persisted IDs
-        // so the span continues the original trace instead of joining whatever
-        // context happens to be active. Skip malformed IDs; injecting them would
-        // surface as garbage trace links downstream.
-        const candidate = {
-          traceId: options.traceId,
-          spanId: options.parentSpanId,
-          traceFlags: TraceFlags.SAMPLED,
-          isRemote: true,
-        };
-        if (isSpanContextValid(candidate)) {
-          parentOtelContext = otelTrace.setSpanContext(parentOtelContext, candidate);
-          usedPersistedParent = true;
+      // Look up external parent's OTEL span from map
+      const parentEntry = externalParentId ? this.otelSpanMap.get(externalParentId) : undefined;
+      if (parentEntry) {
+        parentOtelContext = parentEntry.otelContext;
+      } else {
+        // The parent OTEL span is not alive here. A root restored from persisted state
+        // (e.g. workflow suspend/resume) carries the original trace ID and parent span
+        // ID; a child of a span rebuilt from a snapshot has a Mastra parent that
+        // started in another process. Either way the parent ended or lives elsewhere,
+        // so parent under a remote span context built from the known IDs so the span
+        // continues the original trace instead of joining whatever context happens to
+        // be active. Skip malformed IDs; injecting them would surface as garbage trace
+        // links downstream.
+        const persisted = externalParentId
+          ? { traceId: options.parent!.traceId, spanId: externalParentId }
+          : options.traceId && options.parentSpanId
+            ? { traceId: options.traceId, spanId: options.parentSpanId }
+            : undefined;
+        if (persisted) {
+          const candidate = { ...persisted, traceFlags: TraceFlags.SAMPLED, isRemote: true };
+          if (isSpanContextValid(candidate)) {
+            parentOtelContext = otelTrace.setSpanContext(parentOtelContext, candidate);
+            usedPersistedParent = true;
+          }
         }
       }
 

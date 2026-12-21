@@ -244,12 +244,12 @@ type InputShared_Auxiliary_822 = {
   children?: InputShared_Auxiliary_822[] | undefined;
 };
 
-type Shared_Auxiliary_882 = {
+type Shared_Auxiliary_884 = {
   id?: string | undefined;
   name: string;
   type: 'file' | 'folder';
   content?: string | undefined;
-  children?: Shared_Auxiliary_882[] | undefined;
+  children?: Shared_Auxiliary_884[] | undefined;
 };
 
 type InputShared_Type_0 = {
@@ -769,7 +769,10 @@ type InputShared_Type_20 =
   | 'executionSource'
   | 'serviceName'
   | 'threadId'
-  | 'resourceId';
+  | 'resourceId'
+  | 'userId'
+  | 'organizationId'
+  | 'sessionId';
 
 type InputShared_Type_21 = {
   /** Filter by timestamp range */
@@ -4697,7 +4700,7 @@ type Shared_Type_99 = {
   /** List of asset file paths */
   assets?: string[] | undefined;
   /** Full file tree structure for the skill */
-  files?: Shared_Auxiliary_882[] | undefined;
+  files?: Shared_Auxiliary_884[] | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | {
@@ -14070,7 +14073,20 @@ export type GetKnowledgeKnowledgeKeyPagesPageId_QueryParams = {
   noteLimit?: number | undefined;
 };
 
-export type GetKnowledgeKnowledgeKeyPagesPageId_Response = GetKnowledgeKnowledgeKeyTree_Response;
+export type GetKnowledgeKnowledgeKeyPagesPageId_Response = {
+  page: {
+    schema?: string | undefined;
+    type?: string | undefined;
+    properties?:
+      | {
+          [key: string]: unknown;
+        }
+      | undefined;
+    requireStrictPages?: boolean | undefined;
+    [x: string]: unknown;
+  };
+  [x: string]: unknown;
+};
 
 export type GetKnowledgeKnowledgeKeyPagesPageId_Request = Simplify<
   (GetKnowledgeKnowledgeKeyPagesPageId_PathParams extends never

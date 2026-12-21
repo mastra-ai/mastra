@@ -11,7 +11,9 @@ import {
   createKnowledgeImportersStorageTests,
   createKnowledgeLegacyUpgradeTests,
   checkKnowledgeManifestUpgrade,
+  checkKnowledgeRecordUpgrade,
   createKnowledgePageStoreTests,
+  createKnowledgeTypedPageTests,
   createKnowledgeSearchSnippetTests,
   createKnowledgeSequenceTests,
   createKnowledgeTransactionTests,
@@ -42,6 +44,61 @@ afterAll(async () => {
 });
 
 describe('KnowledgePG storage isolation', () => {
+  it('adds nullable record columns without changing existing pages or notes', async () => {
+    const schemaName = `knowledge_records_${process.pid}`;
+    const create = () => new KnowledgePG({ pool, schemaName });
+    const columns = async () =>
+      (
+        await pool.query(
+          `SELECT table_name,column_name,data_type,is_nullable,column_default FROM information_schema.columns WHERE table_schema=$1 AND column_name IN ('pageRecord','noteRecord') ORDER BY table_name`,
+          [schemaName],
+        )
+      ).rows;
+    try {
+      await pool.query(`CREATE SCHEMA "${schemaName}"`);
+      await pool.query(KnowledgePG.getExportDDL(schemaName).join('\n'));
+      const exported = await columns();
+      await checkKnowledgeRecordUpgrade(
+        create,
+        async () => {
+          expect(await columns()).toEqual([
+            {
+              table_name: 'mastra_knowledge_notes',
+              column_name: 'noteRecord',
+              data_type: 'text',
+              is_nullable: 'YES',
+              column_default: null,
+            },
+            {
+              table_name: 'mastra_knowledge_pages',
+              column_name: 'pageRecord',
+              data_type: 'text',
+              is_nullable: 'YES',
+              column_default: null,
+            },
+          ]);
+          expect(await columns()).toEqual(exported);
+        },
+        async () => {
+          await pool.query(
+            `ALTER TABLE "${schemaName}".mastra_knowledge_pages DROP COLUMN "pageRecord"; ALTER TABLE "${schemaName}".mastra_knowledge_notes DROP COLUMN "noteRecord"`,
+          );
+        },
+      );
+      for (const [table, column] of [
+        ['pages', 'pageRecord'],
+        ['notes', 'noteRecord'],
+      ]) {
+        expect(
+          (await pool.query(`SELECT 1 FROM "${schemaName}".mastra_knowledge_${table} WHERE "${column}" IS NOT NULL`))
+            .rows,
+        ).toEqual([]);
+      }
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
+
   it('clears sequences and pages together, so a failed page clear keeps every sequence', async () => {
     const schemaName = 'knowledge_clear_atomic_test';
     await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
@@ -87,7 +144,8 @@ describe('KnowledgePG storage isolation', () => {
       await pool.query(KnowledgePG.getExportDDL(schemaName).join('\n'));
       // The previous export had no sequence tables.
       await pool.query(
-        `DROP TABLE "${schemaName}".mastra_knowledge_sequence_item_links, "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
+        `ALTER TABLE "${schemaName}".mastra_knowledge_access_state DROP COLUMN "linkLimits";
+         DROP TABLE "${schemaName}".mastra_knowledge_sequence_item_links, "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
       );
       const store = new PostgresStore({ id: 'pre-sequence-export', pool, schemaName, disableInit: true });
       const knowledge = (await store.getStore('knowledge'))!;
@@ -147,11 +205,29 @@ describe('KnowledgePG storage isolation', () => {
         [...KnowledgePG.getExportDDL(schemaName), ...KnowledgePG.getImportersExportDDL(schemaName)].join('\n'),
       );
       await pool.query(
-        `DROP TABLE "${schemaName}".mastra_knowledge_sequence_item_links, "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
+        `ALTER TABLE "${schemaName}".mastra_knowledge_access_state DROP COLUMN "linkLimits";
+         DROP TABLE "${schemaName}".mastra_knowledge_sequence_item_links, "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
       );
       await hostWritesWithoutSequenceTables(
         new PostgresStore({ id: 'pre-sequence-host', pool, schemaName, disableInit: true }),
       );
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
+
+  it('enables extended limits and link migration from exported DDL alone', async () => {
+    const schemaName = `knowledge_limits_export_${process.pid}`;
+    await pool.query(`CREATE SCHEMA "${schemaName}"`);
+    try {
+      const ddl = KnowledgePG.getExportDDL(schemaName).join('\n');
+      await pool.query(ddl);
+      const store = new PostgresStore({ id: 'limits-export', pool, schemaName, disableInit: true });
+      const knowledge = await store.getStore('knowledge');
+      expect.soft(knowledge!.knowledgeLimits).toEqual({ pageDepth: 100, linkRefLength: 8192 });
+      await expect(
+        KnowledgePG.migrateKnowledgeLinkIndexes({ pool, schemaName }, { activate: true }),
+      ).resolves.toBeUndefined();
     } finally {
       await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
     }
@@ -290,6 +366,7 @@ beforeAll(async () => {
   await pool.query('CREATE SCHEMA IF NOT EXISTS knowledge_contract_test');
 });
 
+createKnowledgeTypedPageTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgePageStoreTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeHostWriteTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeHeldScopeTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
@@ -498,6 +575,9 @@ createKnowledgeImportersStorageTests(async () => {
     },
     unprovisioned: {
       store: new KnowledgePG({ pool, schemaName: IMPORTERS_UNPROVISIONED_SCHEMA }),
+      dropRefusals: async () => {
+        await pool.query(`DROP TABLE "${IMPORTERS_UNPROVISIONED_SCHEMA}".mastra_knowledge_importer_refusals`);
+      },
       importerTablesExist: async () =>
         Number(
           (
@@ -506,7 +586,7 @@ createKnowledgeImportersStorageTests(async () => {
               [IMPORTERS_UNPROVISIONED_SCHEMA],
             )
           ).rows[0].n,
-        ) === 8,
+        ) === 9,
     },
     concurrentTransactions: true,
     cleanup: async () => {

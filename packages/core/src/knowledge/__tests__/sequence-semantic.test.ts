@@ -4,8 +4,8 @@ import { MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER } from '../../storage/domains/knowle
 import { InMemoryStore } from '../../storage/mock';
 import { knowledgeMemoryScopes } from '../declarations';
 import { KnowledgeImporter } from '../importers/define';
+import type { KnowledgeImporterContext } from '../importers/define';
 import { knowledgeImporterFlushDigest } from '../importers/host';
-import type { KnowledgeImporterContext } from '../importers/types';
 import { Knowledge } from '../index';
 import { KnowledgeSemanticIndex } from '../semantic';
 import { agentRunContext } from './agent-run-context';
@@ -58,6 +58,40 @@ describe('Knowledge semantic search over sequence items', () => {
   });
   afterEach(() => {
     KnowledgeSemanticIndex.retryDelaysMs = RETRY_DELAYS;
+  });
+
+  it('refuses a property or cursor search when the store does not promise to apply it', async () => {
+    const run = acme();
+    const page = await log('Releases');
+    await append(run, page.ref, 'release notes');
+    const capabilities = { ...store.getCapabilities() };
+    Reflect.deleteProperty(capabilities, 'supportsItemSearchOptions');
+    vi.spyOn(store, 'getCapabilities').mockReturnValue(capabilities);
+    for (const options of [{ properties: { edition: 2 } }, { cursor: 'last' }]) {
+      await expect(run('knowledge_search', { query: 'release', ...options })).rejects.toMatchObject({
+        name: 'KnowledgeUnsupportedCapabilityError',
+      });
+    }
+    expect(itemTexts(await run('knowledge_search', { query: 'release' }))).toEqual(['release notes']);
+  });
+
+  it('filters item properties before ranking and pages beyond fifty even with semantic search enabled', async () => {
+    const run = acme();
+    const page = await log('Releases');
+    for (let i = 0; i < 51; i++) {
+      await append(run, page.ref, `release ${i}`, { properties: { edition: 2 } });
+      await append(run, page.ref, `release launch ${i}`, { properties: { edition: '2' } });
+    }
+    const query = { query: 'release launch', properties: { edition: 2 }, limit: 50 };
+    const first = await run('knowledge_search', query);
+    expect(first.results).toHaveLength(50);
+    expect(first.nextCursor).toEqual(expect.any(String));
+    const second = await run('knowledge_search', { ...query, cursor: first.nextCursor });
+    expect(second.results).toHaveLength(1);
+    expect(second.nextCursor).toBeUndefined();
+    expect(new Set([...itemTexts(first), ...itemTexts(second)])).toEqual(
+      new Set(Array.from({ length: 51 }, (_, i) => `release ${i}`)),
+    );
   });
 
   it('finds a sequence item semantically with revision IDs after migration', async () => {

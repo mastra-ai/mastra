@@ -44,6 +44,62 @@ describe('maskStreamTags', () => {
     return result;
   }
 
+  it.each([
+    [['Hello <sec', 'ret>hidden</secret> world']],
+    [['Hello <s', 'ecr', 'et>hidden</secret> world']],
+    [['Hello <sec', 'ret>hid', 'den</secret> world']],
+  ])('masks the body when the chunk completing a split opening tag has content (#33804): %j', async input => {
+    const onStart = vi.fn();
+    const onEnd = vi.fn();
+    const onMask = vi.fn();
+    const yielded: string[] = [];
+    for await (const chunk of maskStreamTags(makeStream(input), 'secret', { onStart, onEnd, onMask })) {
+      yielded.push(chunk);
+    }
+
+    expect(yielded.join('')).toBe('Hello  world');
+    expect(yielded.some(chunk => chunk.includes('hid'))).toBe(false);
+    expect(onStart).toHaveBeenCalledTimes(1);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+    expect(onMask).toHaveBeenCalled();
+  });
+
+  it.each([
+    // rejected prefix, then a complete opener in the same chunk
+    [['a <s', 'x <secret>hidden</secret> b'], 'a <sx  b'],
+    [['a <s<secret>hidden</secret> b'], 'a <s b'],
+    // rejected prefix, then a split opener
+    [['a <s', 'x <sec', 'ret>hidden</secret> b'], 'a <sx  b'],
+    [['a <sx <se', 'cret>hid', 'den</secret> b'], 'a <sx  b'],
+  ])('emits a rejected opening prefix and still masks a later opener: %j', async (input, expected) => {
+    const onStart = vi.fn();
+    const yielded = await collectStream(maskStreamTags(makeStream(input), 'secret', { onStart }));
+    expect(yielded).toBe(expected);
+    expect(onStart).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [['a </secret> <secret>hidden</secret> b']],
+    [['a </secret> <sec', 'ret>hid', 'den</secret> b']],
+    [['a </sec', 'ret> <secret>hid', 'den', '</secret> b']],
+    [['<s', 'e', 'x>public</secret>', ' <secret>hidden</secret> b'], '<sex>public</secret>  b'],
+  ])(
+    'keeps a literal close before the opener and masks until the paired close: %j',
+    async (input, expected = 'a </secret>  b') => {
+      const onStart = vi.fn();
+      const onEnd = vi.fn();
+      const yielded = await collectStream(maskStreamTags(makeStream(input), 'secret', { onStart, onEnd }));
+      expect(yielded).toBe(expected);
+      expect(onStart).toHaveBeenCalledTimes(1);
+      expect(onEnd).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('keeps a partial opening tag that ends the stream', async () => {
+    const masked = maskStreamTags(makeStream(['Hello <s', 'ec']), 'secret');
+    expect(await collectStream(masked)).toBe('Hello <sec');
+  });
+
   it('should pass through text without tags', async () => {
     const input = ['Hello', ' ', 'world'];
     const masked = maskStreamTags(makeStream(input), 'secret');
@@ -124,10 +180,17 @@ describe('maskStreamTags', () => {
     expect(await collectStream(masked)).toBe('Before  after and more');
   });
 
+  it('gives the same output whether an opener after whitespace arrives whole or split', async () => {
+    const whole = await collectStream(maskStreamTags(makeStream(['a ', ' <secret>hidden</secret> b']), 'secret'));
+    const split = await collectStream(maskStreamTags(makeStream(['a ', ' <sec', 'ret>hidden</secret> b']), 'secret'));
+    expect(whole).toBe('a   b');
+    expect(split).toBe(whole);
+  });
+
   it('should handle whitespace around tags', async () => {
     const input = ['Before ', '  <secret>  ', 'hidden ', ' </secret>  ', ' after'];
     const masked = maskStreamTags(makeStream(input), 'secret');
-    expect(await collectStream(masked)).toBe('Before    after');
+    expect(await collectStream(masked)).toBe('Before      after');
   });
 });
 
@@ -782,6 +845,11 @@ describe('ensureSerializable', () => {
     expect(ensureSerializable(42)).toBe(42);
     expect(ensureSerializable('text')).toBe('text');
     expect(ensureSerializable(true)).toBe(true);
+  });
+
+  it('should convert a top-level bigint to a string, like nested ones', () => {
+    expect(ensureSerializable(10n)).toBe('10');
+    expect(JSON.stringify(ensureSerializable(10n))).toBe('"10"');
   });
 
   it('should return serializable objects unchanged (same reference)', () => {

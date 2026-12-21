@@ -40,7 +40,7 @@ await slack.configure({
 
 ## Constructor parameters
 
-`SlackProviderConfig` combines Slack-specific fields, Slack-adapter overrides (`toolDisplay`, `streaming`, `typingStatus`), and a curated subset of [`ChannelConfig`](/reference/agents/channels) options (such as `handlers`, `inlineMedia`, `state`, `resolveResourceId`, and `resolveThreadId`) forwarded to every connected agent. All fields are optional.
+`SlackProviderConfig` combines Slack-specific fields, Slack-adapter overrides (`toolDisplay`, `streaming`, `typingStatus`), and a curated subset of [`ChannelConfig`](/reference/agents/channels) options (such as `handlers`, `inlineMedia`, `state`, `resolveResourceId`, `resolveThreadId`, and `dispatchAgent`) forwarded to every connected agent. All fields are optional.
 
 <PropertiesTable
   content={[
@@ -221,6 +221,13 @@ await slack.configure({
       isOptional: true,
       description:
         'Resolves the Mastra thread id before a new Slack thread is created, after `resolveResourceId`. The id must be unique in the memory store. Existing threads keep their stored id.',
+    },
+    {
+      name: 'dispatchAgent',
+      type: "ChannelConfig['dispatchAgent']",
+      isOptional: true,
+      description:
+        'Picks which agent handles a Slack thread after it is mapped to a Mastra thread. Return `undefined` to use the connected agent. See [Per-thread dispatch agent](/reference/agents/channels#per-thread-dispatch-agent).',
     },
     {
       name: 'logger',

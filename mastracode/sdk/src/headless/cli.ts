@@ -39,6 +39,7 @@ export interface HeadlessArgs {
   timeout?: number;
   output: OutputMode;
   continue_: boolean;
+  trustWorkspace: boolean;
   model?: string;
   pack?: string;
   mode?: RunMode;
@@ -96,6 +97,7 @@ export function parseHeadlessArgs(argv: string[]): HeadlessArgs {
   const args: HeadlessArgs = {
     output: 'human',
     continue_: false,
+    trustWorkspace: false,
     cloneThread: false,
   };
   const sink = args as unknown as Record<string, unknown>;
@@ -225,6 +227,7 @@ export async function runMCCli(
   try {
     boot = await createMastraCode({
       settingsPath: args.settings,
+      trustWorkspace: args.trustWorkspace,
       coAuthor: options?.coAuthor,
       subagents: resolveSubagentsSetting(settings.preferences.subagentsEnabled),
       // Headless approves submit_plan without starting a goal.
