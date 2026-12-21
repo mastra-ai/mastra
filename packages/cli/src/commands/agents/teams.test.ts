@@ -45,6 +45,19 @@ describe('mastra agents teams', () => {
     expect(plain(text.stdout)).toContain(`Intake (${intake}) · messages no agents`);
   }, 120_000);
 
+  it('puts agents without an allowlist in one team with every agent', async () => {
+    const triage = await createAgent('Triage');
+    const billing = await createAgent('Billing');
+    const intake = await createAgent('Intake', []);
+
+    const view = await cli.json<PlatformAgentTeams>(['agents', 'teams']);
+    expect(view.teams.map(t => t.members.map(m => m.id).sort())).toEqual([[triage, billing, intake].sort()]);
+    expect(view.connections).toEqual({ [triage]: null, [billing]: null, [intake]: [] });
+
+    const text = await cli.run(['agents', 'teams']);
+    expect(plain(text.stdout)).toContain(`Triage (${triage}) · messages any agent`);
+  }, 120_000);
+
   it('sets and clears the note one agent keeps about another', async () => {
     const triage = await createAgent('Triage');
     const billing = await createAgent('Billing');

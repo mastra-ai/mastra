@@ -1324,7 +1324,7 @@ Conversation thread to continue. Defaults to a new thread.
 
 ### `mastra agents teams`
 
-Lists the project's agent teams. Agents that can message each other through their connection allowlists form a team. For each agent it shows which agents it can message, and whether project guidance is set.
+Lists the project's agent teams. Agents that can message each other through their connection allowlists form a team, and an agent without an allowlist can message every agent. For each managed agent it shows which agents it can message. Deployed agents a managed agent names in its allowlist show up as `deployed`. The output also shows whether project guidance is set.
 
 ```bash
 mastra agents teams
@@ -1334,7 +1334,7 @@ Relationship notes and project guidance are stored in the project's Knowledge. W
 
 ### `mastra agents relationship set`
 
-Sets the note one managed agent keeps about another, in markdown. The note shows up in the first agent's team context. Pass the text with `--note` or read it from a file with `--file`.
+Sets the note one managed agent keeps about another, in markdown, up to 2,000 characters. The note shows up in the first agent's team context. Pass the text with `--note` or read it from a file with `--file`. A longer note exits with an error.
 
 ```bash
 mastra agents relationship set <fromAgentId> <toAgentId> --note "Hand refund questions to Billing."

@@ -503,7 +503,10 @@ export async function startPlatformApi() {
       const allowlist = (a: (typeof own)[number]) => (a.connectionAllowlist as string[] | undefined) ?? null;
       const team = new Map(own.map(a => [a.id, a.id]));
       const root = (id: string): string => (team.get(id) === id ? id : root(team.get(id)!));
-      for (const a of own) for (const peer of allowlist(a) ?? []) if (team.has(peer)) team.set(root(peer), root(a.id));
+      // An agent without an allowlist can message every agent, so it joins them all into one team.
+      for (const a of own)
+        for (const peer of allowlist(a) ?? own.map(o => o.id))
+          if (root(peer) !== root(a.id)) team.set(root(peer), root(a.id));
       const groups = new Map<string, typeof own>();
       for (const a of own) groups.set(root(a.id), [...(groups.get(root(a.id)) ?? []), a]);
       const teams = [...groups.values()]
