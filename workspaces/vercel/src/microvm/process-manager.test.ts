@@ -102,6 +102,49 @@ describe('VercelSandboxProcessManager', () => {
     expect(kill).toHaveBeenCalledTimes(1);
   });
 
+  describe('when a child process keeps the log stream open (#32734)', () => {
+    // `sleep 30 | cat`: killing `sh -c` leaves `cat` holding stdout, so `logs()` never ends
+    // and `wait()` (sh) resolves only once killed.
+    function makePipelineCommand(cmdId: string) {
+      let resolveWait!: (v: { exitCode: number }) => void;
+      const command = {
+        cmdId,
+        kill: vi.fn(async () => resolveWait({ exitCode: 137 })),
+        async *logs() {
+          yield { stream: 'stdout' as const, data: 'partial' };
+          await new Promise(() => {});
+        },
+        wait: vi.fn().mockReturnValue(new Promise(resolve => (resolveWait = resolve))),
+      };
+      return command;
+    }
+
+    it('returns promptly after a spawn timeout', async () => {
+      const pm = new VercelSandboxProcessManager();
+      pm.sandbox = makeSandboxStub(vi.fn().mockResolvedValue(makePipelineCommand('cmd-pipe-1')));
+
+      const handle = await pm.spawn('sleep 30 | cat', { timeout: 50 });
+      const start = Date.now();
+      const result = await handle.wait();
+
+      expect(Date.now() - start).toBeLessThan(3_000);
+      expect(result).toMatchObject({ exitCode: 124, timedOut: true, killed: true, stdout: 'partial' });
+    });
+
+    it('returns promptly from wait() after kill()', async () => {
+      const pm = new VercelSandboxProcessManager();
+      pm.sandbox = makeSandboxStub(vi.fn().mockResolvedValue(makePipelineCommand('cmd-pipe-2')));
+
+      const handle = await pm.spawn('sleep 30 | cat');
+      await handle.kill();
+      const start = Date.now();
+      const result = await handle.wait();
+
+      expect(Date.now() - start).toBeLessThan(3_000);
+      expect(result).toMatchObject({ killed: true, timedOut: false, stdout: 'partial' });
+    });
+  });
+
   it('merges the sandbox env and spawn options env', async () => {
     const { command } = makeFakeCommand({ cmdId: 'cmd-4', exitCode: 0 });
     const runCommand = vi.fn().mockResolvedValue(command);

@@ -18,6 +18,8 @@ import type { VercelSandbox } from './index';
 // Process Handle
 // =============================================================================
 
+const KILL_DRAIN_GRACE_MS = 1_000;
+
 /**
  * Wraps a detached Vercel Sandbox {@link Command} to conform to Mastra's
  * ProcessHandle. Not exported — internal to this module.
@@ -80,7 +82,7 @@ class VercelSandboxProcessHandle extends ProcessHandle {
       if (outcome === 'timeout') {
         await this.kill();
         this._exitCode = 124;
-        await this._streamingPromise?.catch(() => {});
+        await this._drainStream();
         return {
           success: false,
           exitCode: 124,
@@ -96,7 +98,7 @@ class VercelSandboxProcessHandle extends ProcessHandle {
     }
 
     // Drain any remaining streamed output before reporting the result.
-    await this._streamingPromise?.catch(() => {});
+    await this._drainStream();
 
     if (this._killed) {
       return {
@@ -117,6 +119,18 @@ class VercelSandboxProcessHandle extends ProcessHandle {
       stderr: this.stderr,
       executionTimeMs: Date.now() - this._startTime,
     };
+  }
+
+  /**
+   * `Command.kill()` signals only the `sh -c` process, so a child still holding stdout/stderr
+   * (e.g. `sleep 30 | cat`) keeps the log stream open. After a kill, stop waiting for it after a grace period.
+   */
+  private async _drainStream(): Promise<void> {
+    const streaming = this._streamingPromise?.catch(() => {});
+    if (!this._killed) return streaming;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([streaming, new Promise<void>(resolve => (timer = setTimeout(resolve, KILL_DRAIN_GRACE_MS)))]);
+    clearTimeout(timer);
   }
 
   async kill(): Promise<boolean> {
