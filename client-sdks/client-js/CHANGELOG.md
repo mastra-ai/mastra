@@ -1,5 +1,21 @@
 # @mastra/client-js
 
+## 1.67.0-alpha.7
+
+### Minor Changes
+
+- Added `sessionStatuses` to the Factory session activity answer: each session's own status (`waiting`, `working` or `initializing`), by session id, for the sessions that are neither idle nor done. Factory servers that predate it leave it out. ([#33877](https://github.com/mastra-ai/mastra/pull/33877))
+
+  ```ts
+  const { sessionStatuses } = await client.getFactory(factoryProjectId).sessionActivity();
+  const status = sessionStatuses?.[sessionId]; // 'waiting', 'working', 'initializing' or undefined
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`7c6156e`](https://github.com/mastra-ai/mastra/commit/7c6156e34b097c1bcfc70e801663b1f5feba9a8f), [`ce654f1`](https://github.com/mastra-ai/mastra/commit/ce654f18ebd5668d0e288d72629905898d3ffb86), [`35d3300`](https://github.com/mastra-ai/mastra/commit/35d3300934aa922020472d971d916aa99cd863f8), [`7e8f030`](https://github.com/mastra-ai/mastra/commit/7e8f03099fb2df723f43233fe7e44009d188115c)]:
+  - @mastra/core@1.92.0-alpha.7
+
 ## 1.67.0-alpha.6
 
 ### Patch Changes
