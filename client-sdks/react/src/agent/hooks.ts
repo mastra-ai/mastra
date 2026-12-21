@@ -1540,11 +1540,22 @@ export const useChat = ({
         if (isObject(error) && (error.status === 404 || error.status === 501)) return;
         throw error;
       })
-      .finally(() => {
-        clearTimeout(timeout);
-        streamAbort?.abort();
-        if (_streamAbortRef.current === streamAbort) _streamAbortRef.current = null;
-      });
+      .then(
+        () => {
+          clearTimeout(timeout);
+          streamAbort?.abort();
+          if (_streamAbortRef.current === streamAbort) _streamAbortRef.current = null;
+        },
+        error => {
+          clearTimeout(timeout);
+          // Without a subscription to keep watching, the HTTP stream is the only way left to stop the run.
+          if (!(threadSubscription && runId)) {
+            streamAbort?.abort();
+            if (_streamAbortRef.current === streamAbort) _streamAbortRef.current = null;
+          }
+          throw error;
+        },
+      );
     void cancellation.catch(error => console.error('[useChat] Failed to abort agent run', error));
     const resetRun = () => {
       closeThreadSubscription();
@@ -1574,8 +1585,9 @@ export const useChat = ({
         resetRun();
       }
     };
-    // Handled on both branches so a failed abort is reported once, by the catch above.
-    void cancellation.then(resetIfStillOurs, resetIfStillOurs);
+    // An abort the server never confirmed may leave the run executing, so keep observing it over the
+    // subscription until a terminal event arrives. The rejection is reported once, by the catch above.
+    void cancellation.then(resetIfStillOurs, () => {});
     return cancellation;
   };
 

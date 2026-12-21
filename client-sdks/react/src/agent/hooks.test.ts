@@ -52,6 +52,7 @@ const streamMock = vi.fn(async () => ({
 // producer that simulates the server pushing chunks over the open subscription.
 let nextSubscribeChunks: Array<any> = [];
 let keepSubscriptionOpen = false;
+let emitLateSubscriptionChunk: ((chunk: any) => Promise<void>) | undefined;
 let omitThreadSubscriptionUnsubscribe = false;
 const constructedClientOptions: any[] = [];
 const threadSubscriptionAbortMock = vi.fn(async () => true);
@@ -70,6 +71,9 @@ const subscribeToThreadMock = vi.fn(async (_params: any) => {
         await onChunk(chunk);
       }
       if (keepSubscriptionOpen) {
+        emitLateSubscriptionChunk = async chunk => {
+          await onChunk(chunk);
+        };
         await new Promise(() => {});
       }
     },
@@ -1624,6 +1628,43 @@ describe('useChat forwards clientTools', () => {
     });
     expect(result.current.isRunning).toBe(false);
     expect(threadSubscriptionUnsubscribeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps observing the run when the abort is never acknowledged (#33192)', async () => {
+    keepSubscriptionOpen = true;
+    nextSubscribeChunks = [{ type: 'start', runId: 'run-1', from: 'AGENT', payload: {} }];
+    abortThreadMock.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('server unavailable'), { status: 500 });
+    });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { result } = renderHook(
+      () =>
+        useChat({
+          agentId: 'test-agent',
+          resourceId: 'resource-1',
+          threadId: 'thread-1',
+          enableThreadSignals: true,
+        }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.isRunning).toBe(true));
+
+    let cancelled!: Promise<unknown>;
+    act(() => {
+      cancelled = result.current.cancelRun() as Promise<unknown>;
+    });
+    await act(async () => {
+      await cancelled.catch(() => {});
+    });
+    expect(consoleError).toHaveBeenCalledTimes(1);
+    expect(result.current.isRunning).toBe(true);
+    expect(threadSubscriptionUnsubscribeMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await emitLateSubscriptionChunk!({ type: 'finish', runId: 'run-1', from: 'AGENT', payload: {} });
+    });
+    await waitFor(() => expect(result.current.isRunning).toBe(false));
+    consoleError.mockRestore();
   });
 
   it('leaves a send made while a cancel is pending running when the ack arrives (#33192)', async () => {
