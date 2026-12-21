@@ -49,10 +49,10 @@
       "glob": "14.0.7"
     },
     "readdir-glob": {
-      "minimatch": "11.0.9"
+      "minimatch": "11.0.10"
     },
     "serve-handler": {
-      "minimatch": "11.0.9"
+      "minimatch": "11.0.10"
     },
     "undici": "7.30.5",
     "@grpc/proto-loader": {

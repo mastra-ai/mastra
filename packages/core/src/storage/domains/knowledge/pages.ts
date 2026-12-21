@@ -26,6 +26,7 @@ import {
 } from '@internal/core/knowledge-compat';
 import { estimateTokenCount } from 'tokenx';
 import type { KnowledgeRecordBinding } from '../../../knowledge/schema-runtime';
+import type { SearchKnowledgeSequenceItemsInput } from './sequences';
 
 /**
  * Who changed something, recorded on every page and note change.
@@ -907,6 +908,8 @@ export type KnowledgePageWrite =
 
 /** @experimental */
 export interface SearchKnowledgePagesInput {
+  /** Match every named top-level page property exactly, including JSON type. */
+  properties?: SearchKnowledgeSequenceItemsInput['properties'];
   query: string;
   read: KnowledgeReadScope;
   /** Narrows to pages (and notes on pages) whose home scope is one of these scope page ids. */
@@ -1150,6 +1153,8 @@ export interface KnowledgePageStore {
     read: KnowledgeReadScope;
     scopeId?: string;
     namePrefix?: string;
+    /** Match every named top-level page property exactly, including JSON type. */
+    properties?: SearchKnowledgeSequenceItemsInput['properties'];
     cursor?: string;
     limit?: number;
   }): Promise<KnowledgePageListOutput>;

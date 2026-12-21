@@ -325,6 +325,8 @@ minimumReleaseAgeExclude:
   - follow-redirects@1.16.2
   # Renovate security update: basic-ftp@6.2.4
   - basic-ftp@6.2.4
+  # Renovate security update: papaparse@5.7.1
+  - papaparse@5.7.1
 trustPolicyExclude:
   # Vanta 2026-10-02: 7.4.6 fixes GHSA-g84c-rxfj-3j2c; earlier 7.4.x had trusted publisher
   # but 7.4.6 lacks that evidence (pnpm trustPolicy no-downgrade).
@@ -352,8 +354,10 @@ trustPolicyExclude:
   # Vercel releases that npm lists under the same GitHub Actions trusted publisher as
   # the version before them, but that pnpm reports without trust evidence. Lock file
   # maintenance cannot regenerate pnpm-lock.yaml until they are excluded.
-  # @ai-sdk/gateway pins @vercel/oidc 6.0.3 exactly.
+  # @ai-sdk/gateway pins @vercel/oidc exactly; 6.0.3 and 6.0.4 share OIDC config
+  # fe405ed9 with 6.0.1. Verify each new release's publisher before adding it.
   - '@vercel/oidc@6.0.3'
+  - '@vercel/oidc@6.0.4'
   - '@vercel/cli-exec@2.0.2'
   - '@vercel/cli-config@0.6.1'
 overrides:
@@ -414,7 +418,19 @@ overrides:
   axios@>=1.0.0 <1.20.0: 1.20.0
   # Vanta 2026-11-10: CVE-2026-118764 (minimatch >=7.0.0 <11.0.1, fixed only in 11.0.1; target raised to 11.0.9 on 2026-11-18). Cross-major, approved.
   # 11.x drops makeRe()/Minimatch#regexp; @verdaccio/core 8.4.0 (e2e registry) is patched to use minimatch().
-  minimatch@>=7.0.0 <11.0.9: 11.0.9
+  # 2026-12-21: target raised to 11.0.10 (Dependabot low, minimatch >=11.0.6 <=11.0.9).
+  minimatch@>=7.0.0 <11.0.10: 11.0.10
+  # Dependabot 2026-12-21: tar <8.0.2 (fixed only in 8.x). tar 8 changes the stream API, so move parents to
+  # releases built on tar 8 instead of forcing it under tar 7 code. @daytona/sdk 0.234.3 declares ^7 || ^8.
+  # pacote (via @opencode/* devDeps) has no tar 8 release and stays on tar 7.
+  '@npmcli/run-script>node-gyp': ^13.2.0
+  couchbase>cmake-js: ^9.0.0
+  '@daytona/sdk>tar': ^8.1.4
+  # Dependabot 2026-12-21: css-what <8.1.0 (fixed only in 8.x). Cross-major. css-select/cheerio-select/svgo use
+  # parse/stringify, which 8.x keeps; 8.x is ESM-only and loads through require(esm) on our Node floor.
+  css-what@<8.1.0: 8.1.0
+  semver@>=7.0.0 <7.8.6: 7.8.6
+  papaparse@<5.7.1: 5.7.1
   ws@>=8.0.0 <8.23.0: 8.23.0
   # Vanta 2026-10-28: CVE-2026-110816 / GHSA-6pq8-jhm2-2vcw (qs <=6.16.0 stringify comma DoS) fixed in 6.16.1
   qs@>=6.7.0 <6.16.1: 6.16.1
@@ -589,7 +605,6 @@ overrides:
   # Remaining transitive dependency security floors (Node 22+/24 supports require(esm)).
   '@browserbasehq/stagehand>openai': 7.80.0
   'dom-serializer@<3.2.0': 3.2.0
-  'css-what@<8.1.0': 8.1.0
   'formidable>@paralleldrive/cuid2': 3.3.0
   'selfsigned>pkijs': 4.0.1
 allowBuilds:

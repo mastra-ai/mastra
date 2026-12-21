@@ -1,5 +1,45 @@
 # @mastra/factory
 
+## 0.36.0-alpha.8
+
+### Patch Changes
+
+- Fixed Factory UI polling session state every second forever while the live stream was down. Polling now backs off (1s, 2s, 4s … up to 30s) until the stream reconnects, which cuts battery and network use on mobile. ([#34041](https://github.com/mastra-ai/mastra/pull/34041))
+- Updated dependencies [[`93186c7`](https://github.com/mastra-ai/mastra/commit/93186c79ed2bd08121ae3b597158da1455cb5f16), [`62686bf`](https://github.com/mastra-ai/mastra/commit/62686bfe5d039137f5e3f9306a2d19b16e446730), [`01d1ba5`](https://github.com/mastra-ai/mastra/commit/01d1ba5215eff3bfb6e46f8be9c67c04871ea99d), [`9e629f3`](https://github.com/mastra-ai/mastra/commit/9e629f3bb48fffad98bcdfa81c9267ccda866adb)]:
+  - @mastra/core@1.92.0-alpha.8
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/code-sdk@1.25.0-alpha.8
+  - @mastra/mcp@2.13.3-alpha.2
+  - @mastra/server@1.92.0-alpha.8
+
+## 0.36.0-alpha.7
+
+### Minor Changes
+
+- Added `sessionStatuses` to `GET /web/factory/projects/:id/session-activity`. It maps each session the reader can see to its own status (`waiting`, `working` or `initializing`), by the id its row goes by, and leaves out idle and finished sessions. A host whose sidebar lists its own sessions can read statuses there, so its rows and the board's cards come from the same answer. ([#33877](https://github.com/mastra-ai/mastra/pull/33877))
+
+  ```ts
+  const response = await fetch(`/web/factory/projects/${factoryProjectId}/session-activity`);
+  const { sessionStatuses } = await response.json();
+  // { "session-1": "waiting", "session-2": "working" }
+  ```
+
+  `sessionActivity()` from `@mastra/factory/session/session-row-view` takes an optional `sessionStatuses` fact. A caller that passes none gets an empty map. A host that mounts the session row routes doesn't call it.
+
+### Patch Changes
+
+- Fixed a session going silent while its side session kept working. Progress reports never woke an idle follower, so a Slack thread waiting on a side session posted nothing until someone nudged it, even after the side session had reported "Draft PR is open". Now: ([#33926](https://github.com/mastra-ai/mastra/pull/33926))
+
+  - A side session's progress report sent while its origin waits on an answer (the origin messaged it and hasn't heard back since) wakes the origin. It is sent as high-priority progress, so the message can still be answered with `inReplyTo` and the report stays outside the signal rate cap.
+  - A progress report wakes a person's session (not a side session, not a work-item run) when no session has woken it for 15 minutes, so these check-ins wake it at most four times an hour. Progress that answers a waiting origin (above) isn't held to that interval. Updates in between still replace each other quietly.
+
+- Updated dependencies [[`7c6156e`](https://github.com/mastra-ai/mastra/commit/7c6156e34b097c1bcfc70e801663b1f5feba9a8f), [`ce654f1`](https://github.com/mastra-ai/mastra/commit/ce654f18ebd5668d0e288d72629905898d3ffb86), [`35d3300`](https://github.com/mastra-ai/mastra/commit/35d3300934aa922020472d971d916aa99cd863f8), [`7e8f030`](https://github.com/mastra-ai/mastra/commit/7e8f03099fb2df723f43233fe7e44009d188115c)]:
+  - @mastra/core@1.92.0-alpha.7
+  - @mastra/code-sdk@1.25.0-alpha.7
+  - @mastra/mcp@2.13.3-alpha.2
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/server@1.92.0-alpha.7
+
 ## 0.36.0-alpha.6
 
 ### Patch Changes
