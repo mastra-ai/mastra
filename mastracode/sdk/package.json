@@ -84,7 +84,7 @@
     "@mastra/voice-mistral": "workspace:*",
     "@mastra/voice-openai": "workspace:*",
     "ai": "^7.1.5",
-    "execa": "^9.6.1",
+    "execa": "^10.2.1",
     "libsql": "^0.5.29",
     "posthog-node": "^5.57.1",
     "smol-toml": "1.9.0",

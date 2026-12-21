@@ -124,7 +124,7 @@
     "@mastra/tavily": "workspace:*",
     "ai": "^7.1.5",
     "chalk": "^5.6.2",
-    "execa": "^9.6.1",
+    "execa": "^10.2.1",
     "highlight.js": "^10.7.3",
     "jsonriver": "^1.1.1",
     "posthog-node": "^5.57.1",
