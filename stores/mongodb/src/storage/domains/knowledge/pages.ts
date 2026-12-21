@@ -147,22 +147,23 @@ function recomputeActiveKey(parentId: string): Document {
   };
 }
 
+function matchesPageRecord(row: Row, properties: NonNullable<SearchKnowledgePagesInput['properties']>) {
+  return matchesKnowledgeProperties(
+    row.pageRecord == null ? undefined : JSON.parse(String(row.pageRecord)).properties,
+    properties,
+  );
+}
+
 // pageRecord is serialized JSON, not a BSON document. Stream visible rows until the filtered limit.
 async function matchingRows(
-  rows: AsyncIterable<Row>,
+  rows: AsyncIterable<Row> & { toArray(): Promise<Row[]> },
   properties: SearchKnowledgePagesInput['properties'],
   limit: number,
 ) {
+  if (properties === undefined) return rows.toArray();
   const found: Row[] = [];
   for await (const row of rows) {
-    if (
-      properties &&
-      !matchesKnowledgeProperties(
-        row.pageRecord == null ? undefined : JSON.parse(String(row.pageRecord)).properties,
-        properties,
-      )
-    )
-      continue;
+    if (!matchesPageRecord(row, properties)) continue;
     found.push(row);
     if (found.length === limit) break;
   }
@@ -1883,17 +1884,40 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     ];
 
     // How many searchable documents (pages and notes) there are, and how many contain each word.
-    const count = (hasWord: (word: string) => Document) => ({
-      $group: {
-        _id: null,
-        total: { $sum: 1 },
-        ...Object.fromEntries(words.map((word, i) => [`df${i}`, { $sum: { $cond: [hasWord(word), 1, 0] } }])),
-      },
-    });
-    const [pageStats] = await pages.aggregate([{ $match: searchablePages }, count(pageHas)]).toArray();
-    const [noteStats] = await notes
-      .aggregate([{ $match: searchableNotes }, ...liveParent, count(word => has('text', word))])
-      .toArray();
+    const count = async (collection: Collection, pipeline: Document[], hasWord: (word: string) => Document) => {
+      const matches = words.map(word => ({ $cond: [hasWord(word), 1, 0] }));
+      if (input.properties === undefined) {
+        const [stats] = await collection
+          .aggregate([
+            ...pipeline,
+            {
+              $group: {
+                _id: null,
+                total: { $sum: 1 },
+                ...Object.fromEntries(matches.map((match, i) => [`df${i}`, { $sum: match }])),
+              },
+            },
+          ])
+          .toArray();
+        return stats;
+      }
+      // Keep Mongo's word matching, but only transfer the serialized record and per-word counts.
+      const stats: { total: number; [key: string]: number } = { total: 0 };
+      const rows = collection.aggregate<{ pageRecord?: string; matches: number[] }>([
+        ...pipeline,
+        { $project: { _id: 0, pageRecord: 1, matches } },
+      ]);
+      for await (const row of rows) {
+        if (!matchesPageRecord(row, input.properties)) continue;
+        stats.total++;
+        for (const [i, match] of row.matches.entries()) {
+          stats[`df${i}`] = (stats[`df${i}`] ?? 0) + match;
+        }
+      }
+      return stats;
+    };
+    const pageStats = await count(pages, [{ $match: searchablePages }], pageHas);
+    const noteStats = await count(notes, [{ $match: searchableNotes }, ...liveParent], word => has('text', word));
     const stat = (row: Document | undefined, key: string) => Number(row?.[key] ?? 0);
     const weights = knowledgeSearchTermWeights(
       words.map((_, i) => stat(pageStats, `df${i}`) + stat(noteStats, `df${i}`)),
