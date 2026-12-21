@@ -555,7 +555,14 @@ describe('Datadog compliance — feedback reaches the trace of the run it rates'
       tracer.inject(tracer.scope().active()!, 'text_map', carrier);
       return carrier;
     });
-    expect(headers['x-datadog-tags']).toContain(`_dd.p.llmobs_trace_id=${ids.traceId}`);
+    // The service that receives the headers puts its LLM spans in the run's trace, under the agent run.
+    tracer.trace('downstream.request', { childOf: tracer.extract('text_map', headers)! }, () =>
+      tracer.llmobs.trace({ kind: 'task', name: 'downstream task' }, () => {}),
+    );
+    expect(captured.find(e => e.name === 'downstream task')).toMatchObject({
+      trace_id: ids.traceId,
+      parent_id: BigInt(`0x${ids.spanId}`).toString(),
+    });
 
     await bridge.exportTracingEvent(
       ended(makeSpan({ id: ids.spanId, traceId: ids.traceId, type: SpanType.AGENT_RUN, name: 'agent run' })),
@@ -566,6 +573,31 @@ describe('Datadog compliance — feedback reaches the trace of the run it rates'
 
     expect(capturedFeedback).toHaveLength(1);
     expect(capturedFeedback[0]).toMatchObject({ event_kind: 'feedback', trace_id: ids.traceId, label: 'thumbs' });
+  });
+
+  // Technical: dd-trace reads the parent of a new LLM Observability span from its
+  // own store, which is separate from the APM scope the bridge activates. (#33186)
+  it('nests LLM spans that dd-trace creates inside a Mastra span under that span', async () => {
+    const { DatadogBridge } = await import('./bridge');
+    const bridge: DatadogBridge = new DatadogBridge({ mlApp: 'compliance', apiKey: 'fake-key', agentless: true });
+    const ids = bridge.createSpan({ name: 'weather tool', type: SpanType.TOOL_CALL } as any)!;
+    const tracer = (await import('dd-trace')).default;
+
+    // What an auto-instrumented model call, or the app's own `llmobs.trace()`, does in a tool.
+    const callModel = (name: string) => tracer.llmobs.trace({ kind: 'llm', name }, () => {});
+    await bridge.executeInContext(ids.spanId, async () => {
+      await new Promise(resolve => setTimeout(resolve, 1));
+      callModel('async model call');
+    });
+    bridge.executeInContextSync(ids.spanId, () => callModel('sync model call'));
+    callModel('model call outside the tool');
+
+    const parentOf = (name: string) => captured.find(e => e.name === name)?.parent_id;
+    const toolSpanId = BigInt(`0x${ids.spanId}`).toString();
+    expect(parentOf('async model call')).toBe(toolSpanId);
+    expect(parentOf('sync model call')).toBe(toolSpanId);
+    expect(parentOf('model call outside the tool')).toBe('undefined');
+    expect(captured.find(e => e.name === 'async model call').trace_id).toBe(ids.traceId);
   });
 });
 
