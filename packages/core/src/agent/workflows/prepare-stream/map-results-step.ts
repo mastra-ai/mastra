@@ -439,7 +439,15 @@ export function createMapResultsStep<OUTPUT = undefined>({
             agentSpan?.error({ error, ...executionFailureTermination(error), endTree: true });
             // Failures after the model finished, like a memory save in an output processor, only arrive
             // here. Report them to the caller unless onError already saw this run fail.
-            if (!onErrorReported) await options.onError?.({ error });
+            if (!onErrorReported) {
+              onErrorReported = true;
+              // A throwing caller callback must not replace the run's own failure.
+              try {
+                await options.onError?.({ error });
+              } catch (callbackError) {
+                capabilities.logger.error('onError callback threw', { error: callbackError });
+              }
+            }
             return;
           }
 
