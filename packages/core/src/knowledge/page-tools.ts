@@ -829,7 +829,10 @@ async function requireAudienceAuthority(run: KnowledgeRun, audience: string[]): 
       match.compiled.pattern.params.some(param => param === 'role' || param === 'teamId');
     if (run.principals.includes(address) && !sharedPersona) continue;
     if (!match) {
-      throw new Error(`Pin audience "${address}" does not match a declared scope type.`);
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_UNDECLARED_SCOPE',
+        `Pin audience "${address}" does not match a declared scope type.`,
+      );
     }
     const [scope] = await run.storage.getScopesByAddress([address]);
     const role = scope ? await run.roleOn(scope) : knowledgeRoleOn(run.runtime.compiled, run.principals, { address });
@@ -1517,7 +1520,8 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
             `knowledge_read: "${ref}" is not a sequence.`,
           );
         if (sequence.orderBy === 'position' && (sequenceSince || sequenceUntil)) {
-          throw new Error(
+          throw new KnowledgeToolInputError(
+            'KNOWLEDGE_INCOMPATIBLE_READ_OPTIONS',
             `knowledge_read: "${ref}" orders its items by position, not time; read it without since or until.`,
           );
         }
@@ -1836,7 +1840,11 @@ export async function listKnowledgeTree(
   // Without `from`: every scope the run holds, those without a readable page yet included.
   let scopes: Array<{ page?: KnowledgePage; held?: HeldScope }> = [];
   if (!origin) {
-    if (cursor?.startsWith('p')) throw new Error('knowledge_list: a page cursor needs the `from` it came from.');
+    if (cursor?.startsWith('p'))
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_CURSOR_INVALID',
+        'knowledge_list: a page cursor needs the `from` it came from.',
+      );
     scopes = (await heldScopes(run)).map(held => ({ ...(held.page ? { page: held.page } : {}), held }));
   } else {
     originRef = (await pageRefs(run, [origin])).refs.get(origin.id) ?? origin.id;
@@ -2843,7 +2851,8 @@ const ACTIVITY_DATE_TIME =
 function activityDate(name: 'since' | 'until', value: string): Date {
   const trimmed = value.trim();
   const refuse = (): never => {
-    throw new Error(
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_ACTIVITY_BOUND_INVALID',
       `${name} must be a date like "2026-07-01" or a date-time with a zone like "2026-07-01T09:30:00Z" or "2026-07-01T09:30:00+02:00"; got "${value}".`,
     );
   };
@@ -3326,7 +3335,11 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const sequencePage = async (ref: string) => {
         const page = await run.page(ref);
         const sequence = await sequenceOf(run, page);
-        if (!sequence) throw new Error(`Knowledge page "${ref}" is not a sequence.`);
+        if (!sequence)
+          throw new KnowledgeToolInputError(
+            'KNOWLEDGE_WRITE_NOT_SEQUENCE',
+            `Knowledge page "${ref}" is not a sequence.`,
+          );
         return { page, sequence };
       };
       // An item by its ref, on `page` when given; unknown and unreadable read the same.
