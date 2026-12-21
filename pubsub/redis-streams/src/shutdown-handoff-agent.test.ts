@@ -225,7 +225,7 @@ describe('shutdown() during a rolling deploy of an evented agent', () => {
   // COR-1691: an instance that kept taking the run's steps until its drain window ended had the model request in
   // flight at the deadline cut and sent again from the other instance.
   it('finishes the model request in flight once and leaves the rest of the run to the other instance', async () => {
-    const { old, output, log, workflows, releaseModelCallOnceReaderClosed, releaseTool, followUp } =
+    const { old, output, log, workflows, releaseModelCallOnceReaderClosed, releaseTool, runReleased, followUp } =
       await startDeploy();
     releaseTool();
     const text = output.text;
@@ -236,8 +236,12 @@ describe('shutdown() during a rolling deploy of an evented agent', () => {
     await expect(text).resolves.toBe(ANSWER);
     await shutdown;
     expect(log).toEqual(['old:model:tool-call', 'new:tool', 'new:model:answer']);
-    // The old instance follows the run's claim until its shutdown ends; it must not renew it after the run settled.
-    expect(await workflows.getRunOwnership({ runId: output.runId })).toMatchObject({ leaseExpiresAt: null });
+    // The new instance releases the run's claim as it settles the run, which can land just after the old instance's
+    // shutdown ended. The old instance follows the claim until its shutdown ends; it must not renew it after that.
+    await runReleased();
+    const released = await workflows.getRunOwnership({ runId: output.runId });
+    await new Promise(resolve => setTimeout(resolve, 2 * LEASE_TTL_MS));
+    expect(await workflows.getRunOwnership({ runId: output.runId })).toEqual(released);
     await followUp();
   });
 
