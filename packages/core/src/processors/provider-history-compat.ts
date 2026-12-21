@@ -429,7 +429,19 @@ export const stripForeignProviderExecutedTools: CompatRule = {
           part =>
             (part.type !== 'tool-call' && part.type !== 'tool-result') || !foreignToolCallIds.has(part.toolCallId),
         );
-        if (content.length > 0) rewritten.push({ ...message, content });
+        // A step that only reasoned and ran the foreign tool would be left with foreign reasoning the
+        // destination can't replay, which providers like Google send as a content with no parts and
+        // reject. Reasoning the destination owns (e.g. a signed Google thought) keeps the turn, except
+        // empty Google reasoning, which the Google converter sends as no part at all.
+        const strippedToReasoning =
+          content.length < message.content.length &&
+          content.every(
+            part =>
+              part.type === 'reasoning' &&
+              (getPartProviderFamily(part) !== destinationProvider ||
+                (destinationProvider === 'google' && part.text.length === 0)),
+          );
+        if (content.length > 0 && !strippedToReasoning) rewritten.push({ ...message, content });
         continue;
       }
 
