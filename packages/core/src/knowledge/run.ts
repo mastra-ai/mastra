@@ -1,4 +1,3 @@
-import { MastraError, ErrorCategory, ErrorDomain } from '@internal/core/error';
 import { getRunAgentScopes, withoutIdentityAgentScopes } from '../agent/scopes';
 import type {
   KnowledgePage,
@@ -23,6 +22,7 @@ import {
 import type { KnowledgeRole } from './declarations';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
+import { KnowledgeToolInputError } from './tool-input-error';
 
 /** What tools receive as their second argument. */
 export type KnowledgeRunContext = {
@@ -31,20 +31,17 @@ export type KnowledgeRunContext = {
 };
 
 /** A page reference the run can't resolve; identical for missing and unreadable pages. */
-export class KnowledgeNotFoundError extends MastraError {
+export class KnowledgeNotFoundError extends KnowledgeToolInputError {
   // Read-enabled tools append a recovery hint before rethrowing this same error.
   declare message: string;
 
   constructor(ref: string, closeMatches: string[] = []) {
-    super({
-      id: 'KNOWLEDGE_PAGE_NOT_FOUND',
-      domain: ErrorDomain.TOOL,
-      category: ErrorCategory.USER,
-      text:
-        `Knowledge page "${ref}" not found or not readable. ` +
+    super(
+      'KNOWLEDGE_PAGE_NOT_FOUND',
+      `Knowledge page "${ref}" not found or not readable. ` +
         'Check the reference and your held scopes and access.' +
         (closeMatches.length ? ` Close matches: ${closeMatches.join('; ')}.` : ''),
-    });
+    );
     this.name = 'KnowledgeNotFoundError';
   }
 }
@@ -183,12 +180,10 @@ export class KnowledgeRun {
   async targetScope(address: string, min: KnowledgeRole, action: string): Promise<KnowledgePage> {
     const match = this.runtime.compiled.match(address);
     if (!match)
-      throw new MastraError({
-        id: 'KNOWLEDGE_UNDECLARED_SCOPE',
-        domain: ErrorDomain.TOOL,
-        category: ErrorCategory.USER,
-        text: `Knowledge scope "${address}" does not match a declared scope type.`,
-      });
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_UNDECLARED_SCOPE',
+        `Knowledge scope "${address}" does not match a declared scope type.`,
+      );
     let [scope] = await this.storage.getScopesByAddress([address]);
     if (!scope) {
       const role = knowledgeRoleOn(this.runtime.compiled, this.principals, { address });

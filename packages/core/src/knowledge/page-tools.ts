@@ -1,4 +1,3 @@
-import { MastraError, ErrorCategory, ErrorDomain } from '@internal/core/error';
 import { knowledgePageKeyProblem, knowledgeSearchWords } from '@internal/core/knowledge-compat';
 import type { StandardSchemaV1 } from '@standard-schema/spec';
 import type { JSONSchema7 } from 'json-schema';
@@ -97,10 +96,7 @@ import type { SearchHit } from './search';
 import { knowledgeBodyHit, knowledgeSearchQuery } from './search-snippet';
 import { knowledgeEmbedFailedWarning, itemDigest } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
-
-function toolInputError(id: `KNOWLEDGE_${Uppercase<string>}`, text: string) {
-  return new MastraError({ id, domain: ErrorDomain.TOOL, category: ErrorCategory.USER, text });
-}
+import { KnowledgeToolInputError } from './tool-input-error';
 
 /** What the page tools need from their Knowledge. @internal */
 export interface KnowledgePageToolHost {
@@ -284,7 +280,7 @@ function linksCursorAfter(
     typeof end?.pageId !== 'string' ||
     (end.itemId !== null && typeof end.itemId !== 'string')
   ) {
-    throw toolInputError(
+    throw new KnowledgeToolInputError(
       'KNOWLEDGE_CURSOR_INVALID',
       'knowledge_read: this linksCursor belongs to another read; pass it with the ref it came from.',
     );
@@ -819,7 +815,8 @@ async function createKnowledgePageAtPath(
 async function visibleNote(run: KnowledgeRun, id: string): Promise<{ note: KnowledgeNote; page: KnowledgePage }> {
   const note = await run.storage.getNote({ id, read: run.read });
   const page = note ? await run.storage.getPage({ id: note.pageId, read: run.read }) : null;
-  if (!note || !page) throw toolInputError('KNOWLEDGE_NOTE_NOT_FOUND', `Knowledge note "${id}" not found.`);
+  if (!note || !page)
+    throw new KnowledgeToolInputError('KNOWLEDGE_NOTE_NOT_FOUND', `Knowledge note "${id}" not found.`);
   return { note, page };
 }
 
@@ -926,7 +923,10 @@ function searchTool(host: KnowledgePageToolHost) {
       if (inRef) {
         const page = await run.pageOrCloseMatches(inRef);
         if (!(await isSequence(run, page)))
-          throw toolInputError('KNOWLEDGE_SEARCH_NOT_SEQUENCE', `knowledge_search: "${inRef}" is not a sequence.`);
+          throw new KnowledgeToolInputError(
+            'KNOWLEDGE_SEARCH_NOT_SEQUENCE',
+            `knowledge_search: "${inRef}" is not a sequence.`,
+          );
         sequenceIds = [page.id];
       }
       // Keyword search has no quoting: a quote mark would be matched as a literal character, so
@@ -1182,7 +1182,7 @@ function bodyView(
     const found = knowledgeBodySection(body, input.section);
     if ('candidates' in found) {
       const headings = found.candidates.map(title => `"${title}"`).join(', ');
-      throw toolInputError(
+      throw new KnowledgeToolInputError(
         'KNOWLEDGE_SECTION_NOT_FOUND',
         `knowledge_read: no section titled "${input.section}". ${headings ? `Headings include: ${headings}.` : 'The body has no headings.'}`,
       );
@@ -1190,7 +1190,7 @@ function bodyView(
     limit = found.section.end;
     if (body.endsWith('\n', limit) && limit > found.section.start) limit--;
     if (from > limit) {
-      throw toolInputError(
+      throw new KnowledgeToolInputError(
         'KNOWLEDGE_SECTION_START_OUT_OF_RANGE',
         `knowledge_read: line ${input.from!.line} is past the end of section "${found.section.title}", which ends at line ${lines.lineAt(limit)}.`,
       );
@@ -1406,7 +1406,7 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
       };
       const match = matchInput === undefined ? undefined : typeof matchInput === 'string' ? [matchInput] : matchInput;
       if ([outline, section, match].filter(Boolean).length > 1) {
-        throw toolInputError(
+        throw new KnowledgeToolInputError(
           'KNOWLEDGE_INCOMPATIBLE_READ_OPTIONS',
           'knowledge_read: pass at most one of outline, section and match.',
         );
@@ -1414,24 +1414,24 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
       const wantNotes = !!(notesOnly || cursor);
       const wantMentions = !!(mentionedInOnly || mentionedInCursor);
       if ((wantNotes || wantMentions) && (outline || section || match || from)) {
-        throw toolInputError(
+        throw new KnowledgeToolInputError(
           'KNOWLEDGE_INCOMPATIBLE_READ_OPTIONS',
           'knowledge_read: read notes or mentionedIn on their own, without outline, section, match or from.',
         );
       }
       if (outline && from)
-        throw toolInputError(
+        throw new KnowledgeToolInputError(
           'KNOWLEDGE_INCOMPATIBLE_READ_OPTIONS',
           'knowledge_read: an outline covers the whole body; pass it without from.',
         );
       if (sequenceArgs && (outline || section || match || from || wantNotes || wantMentions)) {
-        throw toolInputError(
+        throw new KnowledgeToolInputError(
           'KNOWLEDGE_INCOMPATIBLE_READ_OPTIONS',
           'knowledge_read: read a sequence on its own, without outline, section, match, from, notes or mentionedIn.',
         );
       }
       if (linksCursor && (outline || section || match || from || wantNotes || wantMentions || sequenceArgs)) {
-        throw toolInputError(
+        throw new KnowledgeToolInputError(
           'KNOWLEDGE_INCOMPATIBLE_READ_OPTIONS',
           'knowledge_read: read on with linksCursor on its own, without outline, section, match, from, notes, mentionedIn or sequence.',
         );
@@ -1512,7 +1512,10 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
         });
       if (sequenceArgs) {
         if (!sequence)
-          throw toolInputError('KNOWLEDGE_READ_NOT_SEQUENCE', `knowledge_read: "${ref}" is not a sequence.`);
+          throw new KnowledgeToolInputError(
+            'KNOWLEDGE_READ_NOT_SEQUENCE',
+            `knowledge_read: "${ref}" is not a sequence.`,
+          );
         if (sequence.orderBy === 'position' && (sequenceSince || sequenceUntil)) {
           throw new Error(
             `knowledge_read: "${ref}" orders its items by position, not time; read it without since or until.`,
@@ -1823,7 +1826,10 @@ export async function listKnowledgeTree(
   // Cursors are ours: `s<n>` continues the scopes at this level from the n-th, `p<store cursor>`
   // continues the child pages (`p` alone starts them).
   if (cursor && !/^[sp]/.test(cursor))
-    throw toolInputError('KNOWLEDGE_CURSOR_INVALID', 'knowledge_list: that cursor did not come from knowledge_list.');
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_CURSOR_INVALID',
+      'knowledge_list: that cursor did not come from knowledge_list.',
+    );
   const scopeOffset = cursor?.startsWith('s') ? Number(cursor.slice(1)) || 0 : 0;
   const pageCursor = cursor?.startsWith('p') ? cursor.slice(1) || undefined : undefined;
   let originRef: string | undefined;
@@ -2029,7 +2035,7 @@ function listTool(host: KnowledgePageToolHost) {
       if (cursor?.startsWith('t')) {
         const match = /^t(\d+)\.(\d+)\.(\d+)\.(.*)$/s.exec(cursor);
         if (!match)
-          throw toolInputError(
+          throw new KnowledgeToolInputError(
             'KNOWLEDGE_CURSOR_INVALID',
             'knowledge_list: that cursor did not come from knowledge_list.',
           );
@@ -2916,7 +2922,7 @@ function decodeActivityCursor(value: string): ActivityCursor {
   } catch {
     // Falls through to the refusal below.
   }
-  throw toolInputError(
+  throw new KnowledgeToolInputError(
     'KNOWLEDGE_CURSOR_INVALID',
     'knowledge_activity: that cursor did not come from knowledge_activity.',
   );
@@ -2988,7 +2994,7 @@ function activityTool(host: KnowledgePageToolHost) {
       };
       const oldest = args.order === 'oldest';
       if (args.since === undefined && args.until === undefined) {
-        throw toolInputError(
+        throw new KnowledgeToolInputError(
           'KNOWLEDGE_ACTIVITY_BOUND_REQUIRED',
           'knowledge_activity needs since or until, e.g. since: "2026-07-01".',
         );
@@ -2996,7 +3002,7 @@ function activityTool(host: KnowledgePageToolHost) {
       const since = args.since === undefined ? undefined : activityDate('since', args.since);
       const until = args.until === undefined ? undefined : activityDate('until', args.until);
       if (since && until && since.getTime() >= until.getTime()) {
-        throw toolInputError(
+        throw new KnowledgeToolInputError(
           'KNOWLEDGE_ACTIVITY_RANGE_INVALID',
           'knowledge_activity: since must be earlier than until.',
         );
@@ -3012,7 +3018,7 @@ function activityTool(host: KnowledgePageToolHost) {
       }
       const cursor = args.cursor === undefined ? undefined : decodeActivityCursor(args.cursor);
       if (cursor && (cursor.v === 2) !== oldest) {
-        throw toolInputError(
+        throw new KnowledgeToolInputError(
           'KNOWLEDGE_CURSOR_INVALID',
           'knowledge_activity: this cursor came from a call with different since, until, from or order. Pass the same ones as the call that returned it.',
         );
@@ -3030,7 +3036,7 @@ function activityTool(host: KnowledgePageToolHost) {
         ...(oldest ? ['oldest'] : []),
       ]);
       if (cursor && cursor.bind !== bind) {
-        throw toolInputError(
+        throw new KnowledgeToolInputError(
           'KNOWLEDGE_CURSOR_INVALID',
           'knowledge_activity: this cursor came from a call with different since, until, from or order. Pass the same ones as the call that returned it.',
         );
