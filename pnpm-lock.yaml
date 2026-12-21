@@ -27099,8 +27099,8 @@ packages:
   jpeg-js@0.4.4:
     resolution: {integrity: sha512-WZzeDOEtTOBK4Mdsar0IqEU5sMr3vSV2RqkAIzUEV2BHnUfKGyswWFPFwK5EeDo93K3FohSHbLAjj0s1Wzd+dg==}
 
-  js-base64@3.9.6:
-    resolution: {integrity: sha512-LjkzbLtU6Lx6fjXMYGEACEB7rdtqZtxkBe9aS1ZpDNUyWgUivw3yBEIhQ37OVygJYRt+C+9e9fVT8PpFzH2Hww==}
+  js-base64@3.9.11:
+    resolution: {integrity: sha512-5reCJYPiIOJl+K3uUO/++s/Rylw+aoMSHur11GZ2vN85gJ0/gYyNxUU6Zi6oKABmrmvJTwpme3Z8pCGLcOVu9A==}
 
   js-cookie@3.0.8:
     resolution: {integrity: sha512-yeJd4aNAdYZQjaon2bpD/Gb0B/omw7HQOsynXXcOiWVCacbBcPlgn8S/d1X6blFSaHao7ozqtW7NZW19xpCtIw==}
@@ -39884,7 +39884,7 @@ snapshots:
     dependencies:
       '@libsql/core': 0.18.0
       '@libsql/hrana-client': 0.10.0(bufferutil@4.1.0)
-      js-base64: 3.9.6
+      js-base64: 3.9.11
       libsql: 0.5.29
       promise-limit: 2.7.0
     transitivePeerDependencies:
@@ -39895,7 +39895,7 @@ snapshots:
     dependencies:
       '@libsql/core': 0.8.1
       '@libsql/hrana-client': 0.6.2(bufferutil@4.1.0)
-      js-base64: 3.9.6
+      js-base64: 3.9.11
       libsql: 0.3.19
       promise-limit: 2.7.0
     transitivePeerDependencies:
@@ -39904,11 +39904,11 @@ snapshots:
 
   '@libsql/core@0.18.0':
     dependencies:
-      js-base64: 3.9.6
+      js-base64: 3.9.11
 
   '@libsql/core@0.8.1':
     dependencies:
-      js-base64: 3.9.6
+      js-base64: 3.9.11
 
   '@libsql/darwin-arm64@0.3.19':
     optional: true
@@ -39925,7 +39925,7 @@ snapshots:
   '@libsql/hrana-client@0.10.0(bufferutil@4.1.0)':
     dependencies:
       '@libsql/isomorphic-ws': 0.1.5(bufferutil@4.1.0)
-      js-base64: 3.9.6
+      js-base64: 3.9.11
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -39934,7 +39934,7 @@ snapshots:
     dependencies:
       '@libsql/isomorphic-fetch': 0.2.5
       '@libsql/isomorphic-ws': 0.1.5(bufferutil@4.1.0)
-      js-base64: 3.9.6
+      js-base64: 3.9.11
       node-fetch: 3.3.2
     transitivePeerDependencies:
       - bufferutil
@@ -52245,7 +52245,7 @@ snapshots:
 
   jpeg-js@0.4.4: {}
 
-  js-base64@3.9.6: {}
+  js-base64@3.9.11: {}
 
   js-cookie@3.0.8: {}
 
