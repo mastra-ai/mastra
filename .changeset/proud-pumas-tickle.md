@@ -2,23 +2,21 @@
 '@mastra/core': minor
 ---
 
-Added durable AgentController run observation by `runId`, including failure details after reconnecting. `Session.sendMessage()` accepts an optional `runId` for new runs and ignores it when joining an active run. Pass `{ returnResult: true }` as the second argument to `sendMessage()` to observe admission through `accepted` on the returned promise. `Session.subscribe()` emits `run_status` lifecycle events when you pass `{ withRunStatus: true }`.
+Added separate admission and persistence acknowledgements to AgentController sessions. Existing calls still work:
 
 ```typescript
-const runId = 'order-command-123'
-const unsubscribe = session.subscribe(
-  event => {
-    if (event.type === 'run_status') {
-      console.log(event.runId, event.status)
-    }
-  },
-  { withRunStatus: true },
-)
-
-await session.sendMessage({
-  content: 'Place my order.',
-  runId,
-})
-
-unsubscribe()
+await session.sendMessage({ content: 'Place my order.' })
 ```
+
+Pass `{ returnResult: true }` to observe each stage independently:
+
+```typescript
+const result = session.sendMessage({ content: 'Place my order.', runId: 'order-123' }, { returnResult: true })
+const { runId } = await result.accepted
+await result.persisted
+await result
+```
+
+The supplied `runId` names a new run. If the message joins an active run, `accepted` reports that run's ID instead. `persisted` confirms a restartable checkpoint and input write or a stored follow-up. It rejects if Mastra can't confirm the write, which doesn't necessarily mean the message was lost.
+
+Use `session.subscribe(listener, { withRunStatus: true })` to receive `run_status` events, including failure details. Replay after reconnect depends on retained PubSub history.

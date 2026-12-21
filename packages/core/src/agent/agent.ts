@@ -15101,7 +15101,8 @@ export class Agent<
                 ? agentThreadStreamRuntime.storedSignalWritesSettled(signalsStore, this.getPubSub())
                 : undefined;
               if (moved) await moved;
-              await this.#durableRuntime.persistInitialInput(runId, workflowInput);
+              const persistedIds = await this.#durableRuntime.persistInitialInput(runId, workflowInput);
+              for (const id of persistedIds) agentThreadStreamRuntime.confirmSignalPersistence(id, this.getPubSub());
               result = await this.executeWorkflow(runId, workflowInput);
             } catch (error) {
               await this.#durableRuntime.discardRestartableStart(runId, workflowInput.agentId);

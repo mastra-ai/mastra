@@ -12,6 +12,23 @@ type PreRunSignalWaiter = { resolve: () => void; reject: (error: unknown) => voi
 export function createStoredRunSignals<T>(maxEndedRuns = 1000) {
   /** Remote runs whose registration said they keep their signals in storage, so a sender here may store for them. */
   const remoteStoredRunIds = new Set<string>();
+  const pendingSignalPersistence = new Map<
+    string,
+    {
+      remoteTimeout?: number;
+      timer?: ReturnType<typeof setTimeout>;
+      owner: unknown;
+      resolve: () => void;
+      reject: (error: unknown) => void;
+    }
+  >();
+
+  function rejectUnconfirmed(id: string, error = new Error('Message persistence could not be confirmed')) {
+    const pending = pendingSignalPersistence.get(id);
+    pendingSignalPersistence.delete(id);
+    if (pending?.timer) clearTimeout(pending.timer);
+    pending?.reject(error);
+  }
   /**
    * Per reserved run id, by signal id, senders whose answer waits for the
    * signal they queued for that run to reach its store, until the run
@@ -45,6 +62,39 @@ export function createStoredRunSignals<T>(maxEndedRuns = 1000) {
   };
 
   return {
+    waitForSignalPersistence(id: string, owner: unknown, finished: Promise<void>): Promise<void> {
+      const persisted = new Promise<void>((resolve, reject) => {
+        pendingSignalPersistence.set(id, { owner, resolve, reject });
+      });
+      void persisted.catch(() => {});
+      void finished.then(
+        () => {
+          const pending = pendingSignalPersistence.get(id);
+          if (!pending) return;
+          // A forwarded send can finish before the owner's admission reaches this process.
+          if (!pending.remoteTimeout) return rejectUnconfirmed(id);
+          pending.timer = setTimeout(() => rejectUnconfirmed(id), pending.remoteTimeout);
+        },
+        error => rejectUnconfirmed(id, error),
+      );
+      return persisted;
+    },
+    expectRemotePersistence(id: string, timeout: number) {
+      const pending = pendingSignalPersistence.get(id);
+      if (pending) pending.remoteTimeout = timeout;
+    },
+    confirmSignalPersistence(id: string): void {
+      const pending = pendingSignalPersistence.get(id);
+      if (!pending) return;
+      pendingSignalPersistence.delete(id);
+      if (pending.timer) clearTimeout(pending.timer);
+      pending.resolve();
+    },
+    rejectPendingPersistence(owner: unknown): void {
+      for (const [id, pending] of pendingSignalPersistence) {
+        if (pending.owner === owner) rejectUnconfirmed(id);
+      }
+    },
     /** Records whether a remote run's latest registration said it keeps its signals in storage. */
     noteRemoteRun(runId: string, signalsStored: boolean): void {
       if (signalsStored) remoteStoredRunIds.add(runId);
@@ -217,6 +267,7 @@ export function createStoredRunSignals<T>(maxEndedRuns = 1000) {
 
     /** Settles every waiter, then forgets everything. */
     clear(): void {
+      for (const id of pendingSignalPersistence.keys()) rejectUnconfirmed(id);
       remoteStoredRunIds.clear();
       for (const runId of [...preRunSignalWaiters.keys()]) settlePreRunWaiters(runId);
       endedRuns.clear();

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Agent } from '../agent';
 import type { MastraDBMessage, MastraProviderMetadata } from '../agent/message-list/state/types';
 import { createSignal, resolveDeliveryAttributes } from '../agent/signals';
@@ -5206,8 +5206,7 @@ type MessageAcceptance = Awaited<ReturnType<Session['sendSignal']>['accepted']>;
 
 export type SessionMessageResult = Promise<void> & {
   accepted: Promise<MessageAcceptance>;
-  /** Ordinary wake and deliver routes have no separate storage acknowledgement. */
-  persisted?: Promise<void>;
+  persisted: Promise<void>;
 };
 
 /**
@@ -6754,11 +6753,13 @@ export class Session<TState = unknown> {
       admit = resolve;
       rejectAdmission = reject;
     });
-    const finished = this.#sendMessage(input, admit);
+    const signalId = randomUUID();
+    const finished = this.#sendMessage(input, admit, signalId);
+    const persisted = agentThreadStreamRuntime.waitForSignalPersistence(signalId, finished, this.machinery.getAgent());
     // A cancelled or blocked send can finish without ever being admitted.
     void finished.then(() => rejectAdmission(new Error('Message was not admitted')), rejectAdmission);
     void accepted.catch(() => {});
-    return Object.assign(finished, { accepted });
+    return Object.assign(finished, { accepted, persisted });
   }
 
   async #sendMessage(
@@ -6775,6 +6776,7 @@ export class Session<TState = unknown> {
       runId,
     }: SessionMessageInput,
     accept?: (value: MessageAcceptance) => void,
+    signalId?: string,
   ): Promise<void> {
     let admitted = () => {};
     if (scopes) {
@@ -6787,6 +6789,7 @@ export class Session<TState = unknown> {
     try {
       await this.#sendMessageUntilAdmitted(
         {
+          signalId,
           content,
           files,
           tracingContext,
@@ -6810,6 +6813,7 @@ export class Session<TState = unknown> {
 
   async #sendMessageUntilAdmitted(
     input: {
+      signalId?: string;
       content: string;
       files?: Array<{ data: string; mediaType: string; filename?: string }>;
       tracingContext?: TracingContext;
@@ -6829,6 +6833,7 @@ export class Session<TState = unknown> {
       const wasActive = this.stream.isActive();
       const signal = this.sendSignal(
         {
+          id: input.signalId,
           content: this.createMessageInput({ content, files }),
           tracingContext: input.tracingContext,
           tracingOptions: input.tracingOptions,

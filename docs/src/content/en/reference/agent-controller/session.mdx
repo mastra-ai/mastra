@@ -220,7 +220,7 @@ By default, `sendMessage()` returns `Promise<void>`. Pass `{ returnResult: true 
 
 - `accepted` resolves when Mastra admits the message and includes the actual `runId` when available. It rejects if the send ends before admission.
 - `await result` waits for the same completion as the default call. For a message that joins an active run, the promise can resolve before the run ends.
-- `persisted` is optional and absent for ordinary sends. Neither admission nor a `running` event confirms that Mastra saved a recoverable checkpoint.
+- `await result.persisted` waits for confirmation that Mastra wrote the restartable checkpoint and input, or stored the message in the pending signal queue. For a forwarded message, Mastra waits up to five seconds after the send completes for the other process to confirm the write. The promise rejects if Mastra can’t confirm persistence. Rejection doesn’t prove that the message was lost. Durability depends on your storage backend. Neither admission nor a `running` event confirms that Mastra saved a recoverable checkpoint.
 
 #### `queueMessage({ content, files?, requestContext?, author? })`
 

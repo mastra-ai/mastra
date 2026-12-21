@@ -2,7 +2,9 @@ import { convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../../agent';
 import { LeasePubSub } from '../../agent/__tests__/thread-stream-test-utils';
+import { createDurableAgent, createEventedAgent } from '../../agent/durable';
 import { agentThreadStreamRuntime } from '../../agent/thread-stream-runtime';
+import { InMemoryServerCache } from '../../cache';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
 import { InMemoryStore } from '../../storage';
@@ -169,7 +171,9 @@ describe('AgentController durable run status', () => {
     expect(JSON.stringify(statuses.at(-1)?.failure)).toContain('The model is overloaded, try again later');
   });
 
-  it('reports running and then aborted for the same run', async () => {
+  it.each(['normal', 'durable', 'evented'])('distinguishes admission from persistence (%s)', async engine => {
+    const durable = engine !== 'normal';
+    const wrap = engine === 'evented' ? createEventedAgent : createDurableAgent;
     const storage = new InMemoryStore();
     const pubsub = new LeasePubSub();
     pubsub.retain = true;
@@ -190,7 +194,17 @@ describe('AgentController durable run status', () => {
         },
       }),
     });
-    const mastra = new Mastra({ agents: { agent }, storage, pubsub, logger: false });
+    const mastra = new Mastra({
+      agents: {
+        agent: durable
+          ? wrap({ agent, shouldPersistSnapshot: () => true, cache: new InMemoryServerCache(), pubsub })
+          : agent,
+      },
+      storage,
+      pubsub,
+      logger: false,
+      recovery: { durableAgents: 'auto' },
+    });
     const registeredAgent = mastra.getAgent('agent');
     const controller = new AgentController({
       id: 'aborted-run-status-controller',
@@ -215,19 +229,23 @@ describe('AgentController durable run status', () => {
     );
     const sending = session.sendMessage({ content: 'Wait', runId }, { returnResult: true });
     await expect(sending.accepted).resolves.toMatchObject({ runId });
-    expect(sending.persisted).toBeUndefined();
+    expect(sending.persisted).toBeInstanceOf(Promise);
     await vi.waitFor(() => expect(started).toBe(true));
     await vi.waitFor(() => expect(observed).toEqual(['running']));
 
     const followUp = session.sendMessage({ content: 'One more thing', runId: 'follow-up' }, { returnResult: true });
     try {
+      if (durable) await expect(sending.persisted).resolves.toBeUndefined();
       await expect(followUp.accepted).resolves.toMatchObject({ runId });
       await followUp;
+      if (engine === 'evented') await expect(followUp.persisted).resolves.toBeUndefined();
+      else await expect(followUp.persisted).rejects.toThrow('persistence could not be confirmed');
     } finally {
       await session.abort();
       await Promise.all([sending, followUp]);
     }
 
+    if (!durable) await expect(sending.persisted).rejects.toThrow('persistence could not be confirmed');
     await vi.waitFor(() => expect(observed).toEqual(['running', 'aborted']));
   });
 

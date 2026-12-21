@@ -878,10 +878,11 @@ export class DurableRunRuntime {
     };
   }
 
-  async persistInitialInput(runId: string, workflowInput: DurableAgenticWorkflowInput): Promise<void> {
+  async persistInitialInput(runId: string, workflowInput: DurableAgenticWorkflowInput): Promise<string[]> {
     // A crash after the input is saved but before the workflow's first checkpoint would strand a
     // stored user message that no run answers, so make the run recoverable first (#30791).
     try {
+      let wroteSnapshot = false;
       await persistDurableRunInput(runId, workflowInput, this.#mastra, async () => {
         await this.#options.workflow().__persistRestartableStart({
           runId,
@@ -889,9 +890,18 @@ export class DurableRunRuntime {
           input: workflowInput,
           requestContext: getRunRegistryEntry(runId, this.#mastra)?.requestContext,
           // A write that rejects may still have committed, so the row counts as ours from here.
-          onWrite: () => this.#restartableStarts.add(runId),
+          onWrite: () => {
+            this.#restartableStarts.add(runId);
+            wroteSnapshot = true;
+          },
         });
       });
+      if (!wroteSnapshot) return [];
+      return (
+        getRunRegistryEntry(runId, this.#mastra)
+          ?.messageList?.getPersisted.input.db()
+          .map(message => message.id) ?? []
+      );
     } catch (error) {
       await this.discardRestartableStart(runId, workflowInput.agentId);
       throw error;
