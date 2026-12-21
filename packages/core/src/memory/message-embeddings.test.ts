@@ -96,8 +96,13 @@ describe('chunkMessageText', () => {
 });
 
 describe('resolveMaxChunkChars', () => {
-  it('uses the explicit option first', () => {
-    expect(resolveMaxChunkChars({ maxChunkChars: 2000, embedder: { maxInputTokens: 512 } })).toBe(2000);
+  it('caps an explicit maxChunkChars at the embedder input limit', () => {
+    expect(resolveMaxChunkChars({ maxChunkChars: 2000, embedder: { maxInputTokens: 512 } })).toBe(1536);
+  });
+
+  it('keeps an explicit maxChunkChars below the embedder limit or without a declared limit', () => {
+    expect(resolveMaxChunkChars({ maxChunkChars: 1000, embedder: { maxInputTokens: 512 } })).toBe(1000);
+    expect(resolveMaxChunkChars({ maxChunkChars: 32768 })).toBe(32768);
   });
 
   it('converts the embedder token window with headroom when no option is set', () => {
