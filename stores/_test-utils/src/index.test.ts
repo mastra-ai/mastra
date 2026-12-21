@@ -1,4 +1,4 @@
-import { MockStore } from '@mastra/core/storage';
+import { InMemoryDB, InMemoryMemory, MastraCompositeStore, MockStore } from '@mastra/core/storage';
 import type { ObservabilityStorage } from '@mastra/core/storage';
 import { describe, expect, it } from 'vitest';
 import { createMastraStorageCompositionTests } from './composite-tests';
@@ -11,6 +11,7 @@ import {
   createKnowledgeSequenceTests,
   createKnowledgeUnicodeCaseSearchTests,
 } from './domains/knowledge';
+import { createSignalAdmissionTest } from './domains/memory/signal-admission';
 import { createObservabilityVNextTests } from './domains/observability-vnext';
 import { createTestSuite } from './factory';
 
@@ -22,6 +23,34 @@ describe('Pending agent signals on InMemoryStore', () => {
     const memory = await new MockStore().getStore('memory');
     expect(memory?.supportsPendingSignals).toBe(true);
     expect(memory?.pendingSignalsSharedAcrossProcesses).toBe(false);
+  });
+});
+
+// One process, so the peer is the same store: each call checks and writes without yielding, which is what makes
+// the races in the suite resolve to one winner.
+describe('Signal run admission on the in-memory memory store', () => {
+  const db = new InMemoryDB();
+  const storage = new MastraCompositeStore({
+    id: 'in-memory-admission',
+    domains: { memory: new InMemoryMemory({ db }) },
+  });
+  createSignalAdmissionTest({
+    storage,
+    peerStorage: storage,
+    inspect: {
+      async signalRows(threadId) {
+        const rows: Record<string, string> = {};
+        for (const row of db.messages.values()) {
+          if (row.thread_id.startsWith('mastra-queue:') && row.thread_id.endsWith(`:${threadId}`)) {
+            rows[row.id] = row.thread_id.replace(threadId, 'T');
+          }
+        }
+        return rows;
+      },
+      async fenceGeneration(runId) {
+        return db.runFences.get(runId)?.generation;
+      },
+    },
   });
 });
 

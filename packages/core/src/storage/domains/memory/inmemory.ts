@@ -39,6 +39,7 @@ import {
   storageMessageMatchesMetadataFilter,
   validateStorageMetadataFilter,
 } from '../../utils';
+import { recordInMemoryBacking } from '../inmemory-backing';
 import type { InMemoryDB } from '../inmemory-db';
 import { MemoryStorage } from './base';
 import type { PendingSignalEnqueueResult } from './base';
@@ -89,6 +90,7 @@ export class InMemoryMemory extends MemoryStorage {
   constructor({ db }: { db: InMemoryDB }) {
     super();
     this.db = db;
+    recordInMemoryBacking(this, db);
   }
 
   override get pendingSignalsSharedAcrossProcesses(): boolean {
@@ -119,18 +121,30 @@ export class InMemoryMemory extends MemoryStorage {
   }
 
   async raiseRunFence(fence: RunFence): Promise<boolean> {
-    const current = this.db.runFences.get(fence.runId);
-    if (!current || current.generation < fence.generation) {
-      this.db.runFences.set(fence.runId, { generation: fence.generation, ownerId: fence.ownerId });
-      return true;
-    }
-    return matchesRunFence(current, fence);
+    return this.raiseFence(fence);
   }
 
-  // This store has no retention, so there is no `retiredAt` to set; retiring
-  // only reports whether `fence` is still current.
+  /** {@link raiseRunFence} without awaiting, so a caller can make it part of one atomic step. */
+  private raiseFence(fence: RunFence): boolean {
+    if (!this.canRaiseFence(fence)) return false;
+    // Every write un-retires the fence.
+    this.db.runFences.set(fence.runId, { generation: fence.generation, ownerId: fence.ownerId });
+    return true;
+  }
+
+  /** Whether {@link raiseFence} would accept `fence`, changing nothing: no fence, an older one, or `fence` itself. */
+  private canRaiseFence(fence: RunFence): boolean {
+    const current = this.db.runFences.get(fence.runId);
+    return !current || current.generation < fence.generation || matchesRunFence(current, fence);
+  }
+
+  // This store has no retention: retiring marks the fence so that `tryAdmitSignalRun` refuses an execution that
+  // already settled, and nothing is ever pruned.
   async retireRunFence(fence: RunFence): Promise<boolean> {
-    return matchesRunFence(this.db.runFences.get(fence.runId), fence);
+    const current = this.db.runFences.get(fence.runId);
+    if (!current || !matchesRunFence(current, fence)) return false;
+    current.retired = true;
+    return true;
   }
 
   async getThreadById({
@@ -870,6 +884,76 @@ export class InMemoryMemory extends MemoryStorage {
     return this.db.signalRunIds.get(threadId) ?? null;
   }
 
+  // Every check runs before the first write, and nothing is awaited in between, so a refusal changes nothing and no
+  // other call on this store sees part of the step.
+  async tryAdmitSignalRun({
+    threadId,
+    resourceId,
+    fence,
+    predecessor,
+    resume = false,
+  }: {
+    threadId: string;
+    resourceId: string;
+    fence: RunFence;
+    predecessor?: { fence: RunFence; consumedIds: string[] };
+    resume?: boolean;
+  }): Promise<{ acquired: true } | { acquired: false; holder: string | null }> {
+    assertNotQueueThreadId(threadId, 'tryAdmitSignalRun');
+    if (predecessor?.fence.runId === fence.runId) throw new Error('A run cannot be its own predecessor');
+    const current = this.db.runFences.get(fence.runId);
+    if (!current || current.retired || !matchesRunFence(current, fence)) {
+      throw new RunFenceConflictError(fence, 'tryAdmitSignalRun');
+    }
+    const thread = this.db.threads.get(threadId);
+    if (!thread || thread.resourceId !== resourceId) {
+      throw new Error(`Thread ${threadId} not found for resource ${resourceId}`);
+    }
+    const holder = this.db.signalRunIds.get(threadId) ?? null;
+    // Already the signal run (a retry of an admission that committed): admitted with nothing checked or moved.
+    if (holder === fence.runId) return { acquired: true };
+    if (predecessor) {
+      if (holder !== predecessor.fence.runId || !this.canRaiseFence(predecessor.fence)) {
+        return { acquired: false, holder };
+      }
+    } else if (holder !== null) {
+      return { acquired: false, holder };
+    }
+
+    const pendingId = pendingQueueThreadId(threadId);
+    const takenId = takenQueueThreadId(threadId);
+    const queuedId = queuedQueueThreadId(threadId);
+    const consumed = new Set(predecessor?.consumedIds ?? []);
+
+    if (predecessor) {
+      this.raiseFence(predecessor.fence);
+      // The predecessor's close: its consumed rows go, its other taken rows go back to pending.
+      for (const row of [...this.db.messages.values()]) {
+        if (row.thread_id !== takenId) continue;
+        if (consumed.has(row.id)) this.db.messages.delete(row.id);
+        else row.thread_id = pendingId;
+      }
+    }
+    // Queued rows waited for a run that is gone, as with `setSignalRun`.
+    this.releaseQueuedRows(threadId);
+    this.db.signalRunIds.set(threadId, fence.runId);
+    // After the settlement, so what it returned to pending waits too.
+    if (resume) {
+      for (const row of this.db.messages.values()) {
+        if (row.thread_id === pendingId) row.thread_id = queuedId;
+      }
+    }
+    return { acquired: true };
+  }
+
+  /** Rejects a claim or close that carries `fence` unless it is `runId`'s current memory fence. */
+  private assertSignalRunFence(fence: RunFence | undefined, runId: string, operation: string): void {
+    if (!fence) return;
+    if (fence.runId !== runId || !matchesRunFence(this.db.runFences.get(runId), fence)) {
+      throw new RunFenceConflictError(fence, operation);
+    }
+  }
+
   async enqueuePendingSignal({
     message,
     toRunId,
@@ -905,12 +989,15 @@ export class InMemoryMemory extends MemoryStorage {
     threadId,
     runId,
     consumedIds,
+    fence,
   }: {
     threadId: string;
     runId: string;
     consumedIds: string[];
+    fence?: RunFence;
   }): Promise<MastraDBMessage[]> {
     assertNotQueueThreadId(threadId, 'claimPendingSignals');
+    this.assertSignalRunFence(fence, runId, 'claimPendingSignals');
     if (!this.db.threads.has(threadId) || this.db.signalRunIds.get(threadId) !== runId) return [];
 
     // Taken rows belong to the thread, not to a run. A second live run taking on this thread is a
@@ -931,17 +1018,24 @@ export class InMemoryMemory extends MemoryStorage {
     threadId,
     runId,
     consumedIds,
+    fence,
   }: {
     threadId: string;
     runId: string;
     consumedIds: string[];
+    fence?: RunFence;
   }): Promise<void> {
     assertNotQueueThreadId(threadId, 'closeSignalRun');
+    this.assertSignalRunFence(fence, runId, 'closeSignalRun');
     // Taken rows belong to the thread. Only its signal run gives them back to pending; a later
     // close of an earlier run deletes what that run consumed. A second live run taking on this
     // thread is a bug outside storage; this does not guard against it. The delete goes by id;
     // ids are assumed unique.
     const current = this.db.signalRunIds.get(threadId) === runId;
+    // A fenced close of a run that is no longer the signal run deletes nothing: whoever moved the signal run on
+    // (`tryAdmitSignalRun` with this run as predecessor) settled its rows, and a consumed id left under taken now
+    // belongs to that successor.
+    if (fence && !current) return;
     const pendingThreadId = pendingQueueThreadId(threadId);
     const takenThreadId = takenQueueThreadId(threadId);
     const consumed = new Set(consumedIds);
