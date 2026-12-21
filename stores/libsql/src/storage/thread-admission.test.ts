@@ -210,8 +210,9 @@ describe('thread admission on a shared LibSQL file', () => {
     async ({ sharedBus }) => {
       const s = await holdFirstTurn(sharedBus);
       const aborted = await s.second.agent.__abortThreadStreamAcrossProcesses(target);
-      // The thread's signal run is read from the database, and the stop request goes out on the sender's bus.
-      expect(aborted).toBe(true);
+      // A local bus the run is not on reaches nothing, so the abort says so, as with the lease; a shared bus reaches
+      // the run the database names.
+      expect(aborted).toBe(sharedBus);
 
       if (!sharedBus) {
         s.release();
