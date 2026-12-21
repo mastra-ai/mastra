@@ -125,23 +125,20 @@ Datasets storage retries a failed call for up to 30 seconds, backing off from 25
 
 Other writes, including `createDataset` without an `id`, `updateItem`, `deleteItem`, `batchDeleteItems`, `createExperiment`, and `addExperimentResult`, are sent once when the outcome is unknown.
 
-## Large imports and deletes
+## Large imports
 
 `batchInsertItems`, which `dataset.addItems` and Studio's CSV import use, sends large imports in chunks of up to 500 items or 4 MiB, one after another. Each chunk is saved entirely or not at all, and creates one dataset version. An import of 1,250 items creates three versions, so an experiment started during the import against the latest version sees only part of it.
 
-`batchDeleteItems` sends large deletes the same way, in chunks of up to 500 item IDs. Each chunk also creates one dataset version.
-
-If the first chunk fails, the call throws that chunk's error, as for a smaller call. If a later chunk fails, the call throws `PlatformDatasetsStorageBatchError` with the `DATASETS_STORAGE_BATCH_PARTIAL` id:
+If the first chunk fails, the call throws that chunk's error, as for a smaller import. If a later chunk fails, the call throws `PlatformDatasetsStorageBatchError` with the `DATASETS_STORAGE_BATCH_PARTIAL` id:
 
 | Field | Description |
 | - | - |
-| `operation` | `datasets.batchInsertItems` or `datasets.batchDeleteItems`. |
-| `savedItems` | How many items, from the start of the input, are saved. For `batchDeleteItems`, how many IDs were processed: an ID with no item is skipped. |
+| `savedItems` | How many items, from the start of the input, are saved. |
 | `totalItems` | How many items the call was given. |
-| `retrySafe` | `true` only when every item has an `externalId`. Always `false` for `batchDeleteItems`, because a repeat can create a dataset version. |
+| `retrySafe` | `true` only when every item has an `externalId`. |
 | `cause` | The failed chunk's error. |
 
-The items after `savedItems` may or may not be saved: the failed chunk may still be saved after the error, and later chunks weren't sent. When every item has an `externalId`, run the same import again: saved items resolve to their existing IDs, and only missing items are added. To make imports safe to re-run, set an `externalId` on every item. After a failed delete, delete the same items again: items already deleted are skipped.
+The items after `savedItems` may or may not be saved: the failed chunk may still be saved after the error, and later chunks weren't sent. When every item has an `externalId`, run the same import again: saved items resolve to their existing IDs, and only missing items are added. To make imports safe to re-run, set an `externalId` on every item.
 
 ## Limitations
 

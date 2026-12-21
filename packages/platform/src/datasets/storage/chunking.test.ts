@@ -11,7 +11,7 @@ const items = (count: number, prefix = 'item'): DatasetItemPayload[] =>
   Array.from({ length: count }, (_, i) => ({ input: `${prefix} ${i}` }));
 const withExternalIds = (list: DatasetItemPayload[]) => list.map((item, i) => ({ ...item, externalId: `ext-${i}` }));
 
-describe.each(BACKINGS)('chunked batchInsertItems and batchDeleteItems (%s)', name => {
+describe.each(BACKINGS)('chunked batchInsertItems (%s)', name => {
   let backed: Backed;
   let client: Backed['client'];
   beforeAll(async () => {
@@ -28,10 +28,6 @@ describe.each(BACKINGS)('chunked batchInsertItems and batchDeleteItems (%s)', na
     backed.standin.requests
       .filter(r => r.op === 'datasets.batchInsertItems')
       .map(r => (JSON.parse(r.body) as { args: [{ items: unknown[] }] }).args[0].items.length);
-  const deletes = () =>
-    backed.standin.requests
-      .filter(r => r.op === 'datasets.batchDeleteItems')
-      .map(r => (JSON.parse(r.body) as { args: [{ itemIds: unknown[] }] }).args[0].itemIds.length);
   const version = async () => (await backed.datasets.getDatasetById({ id: 'ds' }))!.version;
   const stored = async () =>
     (await backed.datasets.listItems({ datasetId: 'ds', pagination: { page: 0, perPage: false } })).items;
@@ -202,39 +198,6 @@ describe.each(BACKINGS)('chunked batchInsertItems and batchDeleteItems (%s)', na
     const again = await client().datasets.batchInsertItems({ datasetId: 'ds', items: input });
     expect(again.map(item => item.id)).toEqual(result.map(item => item.id));
     expect(await version()).toBe(3);
-  });
-
-  it('deletes 1,250 items as 500 / 500 / 250, one dataset version each', async () => {
-    const ids = (await backed.datasets.batchInsertItems({ datasetId: 'ds', items: items(1250) })).map(item => item.id);
-    backed.standin.reset();
-
-    await client().datasets.batchDeleteItems({ datasetId: 'ds', itemIds: ids });
-    expect(deletes()).toEqual([500, 500, 250]);
-    expect(await version()).toBe(4);
-    expect(await stored()).toHaveLength(0);
-  });
-
-  it('reports how many items were deleted when a later chunk fails', async () => {
-    const ids = (await backed.datasets.batchInsertItems({ datasetId: 'ds', items: items(1250) })).map(item => item.id);
-    backed.standin.reset();
-    backed.standin.fault = (op, attempt) =>
-      op === 'datasets.batchDeleteItems' && attempt === 2
-        ? { respond: { status: 502, text: 'Bad Gateway' } }
-        : undefined;
-
-    const error = await partial(client().datasets.batchDeleteItems({ datasetId: 'ds', itemIds: ids }));
-    expect(error).toBeInstanceOf(PlatformDatasetsStorageBatchError);
-    expect(error).toMatchObject({
-      operation: 'datasets.batchDeleteItems',
-      savedItems: 500,
-      totalItems: 1250,
-      retrySafe: false,
-    });
-    expect(error.message).toContain(
-      'Processed the deletes of the first 500 of 1,250 items. The rest may or may not be deleted:',
-    );
-    expect(deletes()).toEqual([500, 500]);
-    expect((await stored()).map(item => item.id).sort()).toEqual(ids.slice(500).sort());
   });
 });
 

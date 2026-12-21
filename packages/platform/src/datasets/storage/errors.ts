@@ -71,8 +71,6 @@ export class PlatformDatasetsStorageError extends MastraError {
 }
 
 export interface PlatformDatasetsStorageBatchErrorInit {
-  /** The chunked call; `'batchInsertItems'` when left out. */
-  operation?: 'batchInsertItems' | 'batchDeleteItems';
   savedItems: number;
   totalItems: number;
   /** Every item sent had an `externalId`, so repeating the whole call can't duplicate items. */
@@ -81,35 +79,30 @@ export interface PlatformDatasetsStorageBatchErrorInit {
 }
 
 /**
- * A `batchInsertItems` or `batchDeleteItems` call sent in several chunks failed after at least one chunk
- * went through. (When the first chunk fails, its own error is thrown instead.) `operation` says which.
+ * A `batchInsertItems` or `addItem` call sent in several chunks failed after at least one chunk was
+ * saved. (When the first chunk fails, its own error is thrown instead.)
  *
- * The first `savedItems` items are saved, or their deletes ran (an ID with no item is skipped, as in one
- * request). The rest may or may not be: the failed chunk may
- * still run after this error, and later chunks weren't sent. For an import, `retrySafe` is `true` only
- * when every item had an `externalId`; then re-running the whole import is safe, because saved items
- * resolve to their existing ids. A delete is never `retrySafe`, because a repeat can add a dataset
- * version; deleting the same items again skips the ones already deleted.
+ * The first `savedItems` items are saved. The rest may or may not be: the failed chunk may still be
+ * saved after this error, and later chunks weren't sent. `retrySafe` is `true` only when every item
+ * had an `externalId`; then re-running the whole import is safe, because saved items resolve to their
+ * existing ids.
  */
 export class PlatformDatasetsStorageBatchError extends PlatformDatasetsStorageError {
-  /** How many items, from the start of the input, are saved. For `batchDeleteItems`, how many IDs were processed. */
+  /** How many items, from the start of the input, are saved. */
   readonly savedItems: number;
   /** How many items the call was given. */
   readonly totalItems: number;
 
   constructor(init: PlatformDatasetsStorageBatchErrorInit) {
     const typed = init.cause instanceof PlatformDatasetsStorageError ? init.cause : undefined;
-    const deleting = init.operation === 'batchDeleteItems';
-    const next = deleting
-      ? 'Delete the same items again to finish: items already deleted are skipped.'
-      : init.retrySafe
-        ? 'Every item has an `externalId`, so re-running the whole import is safe.'
-        : 'Re-running this import is safe only if every item has an `externalId`.';
+    const next = init.retrySafe
+      ? 'Every item has an `externalId`, so re-running the whole import is safe.'
+      : 'Re-running this import is safe only if every item has an `externalId`.';
     super({
       id: 'DATASETS_STORAGE_BATCH_PARTIAL',
-      text: `${deleting ? 'Processed the deletes of' : 'Saved'} the first ${count(init.savedItems)} of ${count(init.totalItems)} items. The rest may or may not be ${deleting ? 'deleted' : 'saved'}: ${init.cause.message} ${next}`,
+      text: `Saved the first ${count(init.savedItems)} of ${count(init.totalItems)} items. The rest may or may not be saved: ${init.cause.message} ${next}`,
       category: 'THIRD_PARTY',
-      operation: `datasets.${init.operation ?? 'batchInsertItems'}`,
+      operation: 'datasets.batchInsertItems',
       status: typed?.status ?? (init.cause as { status?: number }).status,
       retrySafe: init.retrySafe,
       retryAfterMs: typed?.retryAfterMs,

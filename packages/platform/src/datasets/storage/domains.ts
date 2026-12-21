@@ -7,7 +7,6 @@ import {
   validateDatasetItemPayloadSerialization,
 } from '@mastra/core/storage';
 import type {
-  BatchDeleteItemsInput,
   BatchInsertItemsInput,
   DatasetItem,
   DatasetItemOrderByField,
@@ -24,7 +23,7 @@ import { sentArgs, Transport } from './transport';
 import type { TransportOptions } from './transport';
 import { encodeArgs } from './wire';
 
-/** @internal Chunk caps for `batchInsertItems` and `batchDeleteItems`; whichever is reached first ends a chunk. */
+/** @internal Chunk caps for `batchInsertItems`; whichever is reached first ends a chunk. */
 export interface ChunkLimits {
   maxItems: number;
   maxBytes: number;
@@ -95,8 +94,8 @@ export interface StorageDomainOptions extends TransportOptions {
  * A Mastra Platform project's datasets as a storage domain, from `project.getDatasetsStorage()`. Every
  * public method is one request to the project's datasets-storage route, except:
  * - A list with `perPage: false`, and `getItemsByVersion`, read pages of 500 rows until every row is read.
- * - A large `batchInsertItems` or `batchDeleteItems` is sent in chunks of up to 500 items or 4 MiB, each
- *   creating one dataset version.
+ * - A large `batchInsertItems` is sent in chunks of up to 500 items or 4 MiB, each creating one dataset
+ *   version.
  */
 export class DatasetsPlatform extends DatasetsStorage {
   constructor(options: StorageDomainOptions) {
@@ -109,7 +108,6 @@ export class DatasetsPlatform extends DatasetsStorage {
       addItem: args => (checkPayload('addItem', args), send('addItem')(args)),
       updateItem: args => (checkPayload('updateItem', args), send('updateItem')(args)),
       batchInsertItems: args => batchInsertItems(transport, limits, args[0] as BatchInsertItemsInput),
-      batchDeleteItems: args => batchDeleteItems(transport, limits, args[0] as BatchDeleteItemsInput),
       listDatasets: paged(send('listDatasets'), 'datasets', pageSize, DATASET_ORDER),
       listDatasetVersions: paged(send('listDatasetVersions'), 'versions', pageSize),
       // The current version holds the same rows and pins them, so writes during the read can't move them.
@@ -310,29 +308,6 @@ async function batchInsertItems(transport: Transport, limits: ChunkLimits, input
     }
   }
   return saved;
-}
-
-/**
- * Sends large deletes in chunks, one after another. Each chunk creates one dataset version, so deleting N
- * chunks creates N versions. Resolves to nothing, as a local store does.
- */
-async function batchDeleteItems(transport: Transport, limits: ChunkLimits, input: BatchDeleteItemsInput) {
-  for (const chunk of planChunks(input.itemIds, limits)) {
-    try {
-      const itemIds = input.itemIds.slice(chunk.start, chunk.end);
-      await transport.request('datasets', 'batchDeleteItems', [{ ...input, itemIds }]);
-    } catch (error) {
-      if (chunk.start === 0) throw error;
-      throw new PlatformDatasetsStorageBatchError({
-        operation: 'batchDeleteItems',
-        savedItems: chunk.start,
-        totalItems: input.itemIds.length,
-        // A repeat can add a dataset version.
-        retrySafe: false,
-        cause: error instanceof Error ? error : new Error(String(error)),
-      });
-    }
-  }
 }
 
 // Conflict indexes refer to the chunk; callers sent the whole list.
