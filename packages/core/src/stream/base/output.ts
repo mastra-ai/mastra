@@ -639,11 +639,11 @@ export function reconcileBufferedStepTexts<OUTPUT>(
   for (const step of steps.slice(index + 1)) step.text = '';
 }
 
-export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
+export class MastraModelOutput<OUTPUT = undefined, INPUT = OUTPUT> extends MastraBase {
   #status: WorkflowRunStatus = 'running';
   #error: Error | undefined;
-  #baseStream: ReadableStream<ChunkType<OUTPUT>>;
-  #bufferedChunks: ChunkType<OUTPUT>[] = [];
+  #baseStream: ReadableStream<ChunkType<OUTPUT, INPUT>>;
+  #bufferedChunks: ChunkType<OUTPUT, INPUT>[] = [];
   /**
    * Set when a continuing goal evaluation arrives while a step is still in
    * flight (in-process engines emit the goal chunk before the judged turn's
@@ -777,7 +777,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
   #tripwire: StepTripwireData | undefined = undefined;
   #wasSuspended = false;
   #resumedPriorText = '';
-  #transportRef: MastraModelOutputOptions<OUTPUT>['transportRef'] | undefined;
+  #transportRef: MastraModelOutputOptions<OUTPUT, INPUT>['transportRef'] | undefined;
   #transportClosed = false;
 
   #delayedPromises: DelayedPromises<OUTPUT> = {
@@ -819,7 +819,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
    * Unique identifier for this execution run.
    */
   public runId: string;
-  #options: MastraModelOutputOptions<OUTPUT>;
+  #options: MastraModelOutputOptions<OUTPUT, INPUT>;
   /**
    * The processor runner for this stream.
    */
@@ -857,9 +857,9 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       provider: string | undefined;
       version: 'v2' | 'v3' | 'v4';
     };
-    stream: ReadableStream<ChunkType<OUTPUT>>;
+    stream: ReadableStream<ChunkType<OUTPUT, INPUT>>;
     messageList: MessageList;
-    options: MastraModelOutputOptions<OUTPUT>;
+    options: MastraModelOutputOptions<OUTPUT, INPUT>;
     messageId: string;
     initialState?: any;
     initialToolCalls?: ToolCallChunk[];
@@ -924,7 +924,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       // Use shared processor states if provided, otherwise create new ones
       const processorStates = (options.processorStates || new Map<string, ProcessorState>()) as Map<
         string,
-        ProcessorState<OUTPUT>
+        ProcessorState<OUTPUT, INPUT>
       >;
 
       // `options` never changes for the lifetime of this stream, so the
@@ -938,7 +938,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       let streamFailed = false;
 
       processedStream = stream.pipeThrough(
-        new TransformStream<ChunkType<OUTPUT>, ChunkType<OUTPUT>>({
+        new TransformStream<ChunkType<OUTPUT, INPUT>, ChunkType<OUTPUT, INPUT>>({
           async transform(chunk, controller) {
             if (isFailedStreamChunk(chunk)) streamFailed = true;
             // Filter out intermediate finish chunks with 'tool-calls' reason
@@ -975,7 +975,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 // Only create the state if the processor actually exists in the list
                 if (processorIndex !== -1) {
                   const structuredOutputProcessor = processorRunner.outputProcessors[processorIndex];
-                  const structuredOutputProcessorState = new ProcessorState<OUTPUT>({
+                  const structuredOutputProcessorState = new ProcessorState<OUTPUT, INPUT>({
                     processorName: structuredOutputProcessor?.name ?? STRUCTURED_OUTPUT_PROCESSOR_NAME,
                     tracingContext: options.tracingContext,
                     processorIndex,
@@ -1004,7 +1004,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                     resolveProcessorWriterMessageId(self.messageList, self.messageId, writerOptions?.messageId),
                     data,
                   );
-                  controller.enqueue(data as ChunkType<OUTPUT>);
+                  controller.enqueue(data as ChunkType<OUTPUT, INPUT>);
                 },
               };
 
@@ -1033,7 +1033,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                     metadata: opts?.metadata,
                     processorId: pid,
                   },
-                } as ChunkType<OUTPUT>);
+                } as ChunkType<OUTPUT, INPUT>);
               };
 
               if (blocked) {
@@ -1042,7 +1042,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 return;
               }
               if (processed) {
-                controller.enqueue(processed as ChunkType<OUTPUT>);
+                controller.enqueue(processed as ChunkType<OUTPUT, INPUT>);
               }
 
               // Emit any parts a processor stashed for reprocessing (e.g. the
@@ -1065,7 +1065,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 }
                 if (r.part != null) {
                   persistProcessorDataChunk(self.messageList, self.messageId, r.part);
-                  controller.enqueue(r.part as ChunkType<OUTPUT>);
+                  controller.enqueue(r.part as ChunkType<OUTPUT, INPUT>);
                 }
               }
             }
@@ -1077,7 +1077,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
             // them, and an abort must not emit content after cancellation.
             if (streamFailed || options.abortSignal?.aborted) {
               for (const part of await processorRunner.discardHeldParts(processorStates)) {
-                controller.enqueue(part as ChunkType<OUTPUT>);
+                controller.enqueue(part as ChunkType<OUTPUT, INPUT>);
               }
               processorRunner.endStreamProcessorSpans(processorStates, { keepStepScopedSpans: true });
               return;
@@ -1095,7 +1095,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                     resolveProcessorWriterMessageId(self.messageList, self.messageId, writerOptions?.messageId),
                     data,
                   );
-                  controller.enqueue(data as ChunkType<OUTPUT>);
+                  controller.enqueue(data as ChunkType<OUTPUT, INPUT>);
                 },
               },
               options.abortSignal,
@@ -1110,12 +1110,12 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                     metadata: r.tripwireOptions?.metadata,
                     processorId: r.processorId,
                   },
-                } as ChunkType<OUTPUT>);
+                } as ChunkType<OUTPUT, INPUT>);
                 break;
               }
               if (r.part != null) {
                 persistProcessorDataChunk(self.messageList, self.messageId, r.part);
-                controller.enqueue(r.part as ChunkType<OUTPUT>);
+                controller.enqueue(r.part as ChunkType<OUTPUT, INPUT>);
               }
             }
             // Only this step's model stream ended; the step's tool results are still to come.
@@ -1136,7 +1136,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     // In 'processor' mode, the StructuredOutputProcessor handles object transformation
     if (self.#structuredOutputMode === 'direct' && self.#options.isLLMExecutionStep) {
       processedStream = processedStream.pipeThrough(
-        createObjectStreamTransformer({
+        createObjectStreamTransformer<OUTPUT, INPUT>({
           structuredOutput: self.#options.structuredOutput,
           logger: self.logger,
         }),
@@ -1144,7 +1144,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     }
 
     const emitSyntheticToolCall = (
-      controller: TransformStreamDefaultController<ChunkType<OUTPUT>>,
+      controller: TransformStreamDefaultController<ChunkType<OUTPUT, INPUT>>,
       toolCallId: string,
       meta: ToolCallStreamingMeta,
       args: Record<string, unknown>,
@@ -1178,7 +1178,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     // A provider that ended a tool input stream without deltas and never sent the final
     // tool-call still gets a (no-args) tool call recorded before the step closes.
     const flushPendingToolCall = (
-      controller: TransformStreamDefaultController<ChunkType<OUTPUT>>,
+      controller: TransformStreamDefaultController<ChunkType<OUTPUT, INPUT>>,
       toolCallId: string,
       truncated = false,
     ) => {
@@ -1188,7 +1188,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       emitSyntheticToolCall(controller, toolCallId, pending.meta, pending.args, pending.runId, pending.from, truncated);
     };
     const flushPendingToolCalls = (
-      controller: TransformStreamDefaultController<ChunkType<OUTPUT>>,
+      controller: TransformStreamDefaultController<ChunkType<OUTPUT, INPUT>>,
       { onlyStreamed = false, truncated = false }: { onlyStreamed?: boolean; truncated?: boolean } = {},
     ) => {
       for (const [toolCallId, pending] of Object.entries(self.#pendingToolCalls)) {
@@ -1199,7 +1199,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     let structuredOutputErrored = false;
 
     this.#baseStream = processedStream.pipeThrough(
-      new TransformStream<ChunkType<OUTPUT>, ChunkType<OUTPUT>>({
+      new TransformStream<ChunkType<OUTPUT, INPUT>, ChunkType<OUTPUT, INPUT>>({
         transform: async (chunk, controller) => {
           // A stream that fails after a tool input finished but before its final tool-call
           // still records the call built from the streamed args. Calls with no streamed args
@@ -1849,8 +1849,8 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                     resolveProcessorWriterMessageId(self.messageList, self.messageId, writerOptions?.messageId),
                     data,
                   );
-                  self.#emitChunk(data as ChunkType<OUTPUT>);
-                  controller.enqueue(data as ChunkType<OUTPUT>);
+                  self.#emitChunk(data as ChunkType<OUTPUT, INPUT>);
+                  controller.enqueue(data as ChunkType<OUTPUT, INPUT>);
                 },
               };
 
@@ -2247,7 +2247,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   runId: chunk.runId,
                   from: chunk.from,
                   payload: { ...outputResultTripwire },
-                } as ChunkType<OUTPUT>;
+                } as ChunkType<OUTPUT, INPUT>;
                 self.#emitChunk(tripwireChunk);
                 controller.enqueue(tripwireChunk);
                 return;
@@ -2340,8 +2340,8 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                           data,
                         );
                       if (!streamOpen) return;
-                      self.#emitChunk(data as ChunkType<OUTPUT>);
-                      controller.enqueue(data as ChunkType<OUTPUT>);
+                      self.#emitChunk(data as ChunkType<OUTPUT, INPUT>);
+                      controller.enqueue(data as ChunkType<OUTPUT, INPUT>);
                     },
                   };
                   let cutOffTextDropped = false;
@@ -2602,7 +2602,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     const hideSignals = this.#options.hideSignals;
     if (!hideSignals || (Array.isArray(hideSignals) && hideSignals.length === 0)) return stream;
     return stream.pipeThrough(
-      new TransformStream<ChunkType<OUTPUT>, ChunkType<OUTPUT>>({
+      new TransformStream<ChunkType<OUTPUT, INPUT>, ChunkType<OUTPUT, INPUT>>({
         transform(chunk, controller) {
           if (!isSignalChunkExcluded(chunk, hideSignals)) controller.enqueue(chunk);
         },
@@ -2881,7 +2881,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
    */
   get objectStream() {
     return this.#createEventedStream().pipeThrough(
-      new TransformStream<ChunkType<OUTPUT>, Partial<OUTPUT>>({
+      new TransformStream<ChunkType<OUTPUT, INPUT>, Partial<INPUT>>({
         transform(chunk, controller) {
           if (chunk.type === 'object') {
             controller.enqueue(chunk.object);
@@ -2894,12 +2894,12 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
   /**
    * Stream of individual array elements when output schema is an array type.
    */
-  get elementStream(): ReadableStream<OUTPUT extends Array<infer T> ? T : never> {
+  get elementStream(): ReadableStream<INPUT extends Array<infer T> ? T : never> {
     let publishedElements = 0;
     let latestArray: unknown[] = [];
 
     return this.#createEventedStream().pipeThrough(
-      new TransformStream<ChunkType<OUTPUT>, OUTPUT extends Array<infer T> ? T : never>({
+      new TransformStream<ChunkType<OUTPUT, INPUT>, INPUT extends Array<infer T> ? T : never>({
         transform(chunk, controller) {
           if (chunk.type === 'object') {
             if (Array.isArray(chunk.object)) {
@@ -2914,7 +2914,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
         },
         flush(controller) {
           for (; publishedElements < latestArray.length; publishedElements++) {
-            controller.enqueue(latestArray[publishedElements] as OUTPUT extends Array<infer T> ? T : never);
+            controller.enqueue(latestArray[publishedElements] as INPUT extends Array<infer T> ? T : never);
           }
         },
       }),
@@ -2929,13 +2929,13 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       const outputSchema = getTransformedSchema(this.#options.structuredOutput?.schema);
       if (outputSchema?.outputFormat === 'array') {
         return this.#createEventedStream().pipeThrough(
-          createJsonTextStreamTransformer(this.#options.structuredOutput?.schema),
+          createJsonTextStreamTransformer<OUTPUT, INPUT>(this.#options.structuredOutput?.schema),
         );
       }
     }
 
     return this.#createEventedStream().pipeThrough(
-      new TransformStream<ChunkType<OUTPUT>, string>({
+      new TransformStream<ChunkType<OUTPUT, INPUT>, string>({
         transform(chunk, controller) {
           if (chunk.type === 'text-delta') {
             controller.enqueue(chunk.payload.text);
@@ -3126,7 +3126,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
   }
 
   #createSuspendedOnFinishPayload(
-    chunk: Extract<ChunkType<OUTPUT>, { type: 'tool-call-approval' | 'tool-call-suspended' }>,
+    chunk: Extract<ChunkType<OUTPUT, INPUT>, { type: 'tool-call-approval' | 'tool-call-suspended' }>,
   ): MastraOnFinishCallbackArgs<OUTPUT> & {
     suspendReason: 'tool-call-approval' | 'tool-call-suspended';
     toolName: string;
@@ -3210,7 +3210,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     });
   }
 
-  #emitChunk(chunk: ChunkType<OUTPUT>) {
+  #emitChunk(chunk: ChunkType<OUTPUT, INPUT>) {
     if (getChunkProducedAt(chunk) === undefined) stampChunkProducedAt(chunk, Date.now());
     // Carry the traceId on every chunk Mastra produces so stream consumers can link chunks to their
     // trace. Custom data-* chunks are left as written: their shape belongs to the user, and AI SDK
@@ -3281,7 +3281,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     // Erroring a ReadableStream discards the chunks still queued for its reader, so a failure that
     // arrives while this subscriber is behind waits in `pendingError` until `pull` sees the queue empty.
     let pendingError: { error: unknown } | undefined;
-    const fail = (controller: ReadableStreamDefaultController<ChunkType<OUTPUT>>, error: unknown) => {
+    const fail = (controller: ReadableStreamDefaultController<ChunkType<OUTPUT, INPUT>>, error: unknown) => {
       if ((controller.desiredSize ?? 0) > 0) {
         controller.error(error);
       } else {
@@ -3289,7 +3289,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       }
     };
 
-    return new ReadableStream<ChunkType<OUTPUT>>({
+    return new ReadableStream<ChunkType<OUTPUT, INPUT>>({
       start(controller) {
         // Replay existing buffered chunks
         self.#bufferedChunks.forEach(chunk => {
@@ -3307,7 +3307,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
         }
 
         // Listen for new chunks and stream finish
-        const chunkHandler = (chunk: ChunkType<OUTPUT>) => {
+        const chunkHandler = (chunk: ChunkType<OUTPUT, INPUT>) => {
           safeEnqueue(controller, chunk);
         };
 

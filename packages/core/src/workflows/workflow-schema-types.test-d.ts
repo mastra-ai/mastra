@@ -3,11 +3,12 @@ import { z as z3 } from 'zod/v3';
 import { z } from 'zod/v4';
 import { Agent } from '../agent';
 import { Mastra } from '../mastra';
+import type { InferStandardSchemaOutput } from '../schema';
 import { createTool } from '../tools';
 import { createWorkflow } from './create';
 import { createStep as createEventedStep, createWorkflow as createEventedWorkflow } from './evented';
 import type { Step } from './step';
-import { createStep } from './workflow';
+import { createStep, createStepFromAgent } from './workflow';
 
 describe('Workflow schema type inference', () => {
   describe('schemas with .optional().default()', () => {
@@ -853,6 +854,26 @@ describe('declarative builder output inference', () => {
 
     expectTypeOf(createStep(agent, { structuredOutput: { schema } })).toExtend<StructuredStep>();
     expectTypeOf(createEventedStep(agent, { structuredOutput: { schema } })).toExtend<StructuredStep>();
+  });
+
+  it('passes parsed agent output to the next step (#32981)', () => {
+    const schema = z3.object({ tags: z3.array(z3.string()).default([]) });
+    const options = { structuredOutput: { schema } };
+    const step = createStep(agent, options);
+    const eventedStep = createEventedStep(agent, options);
+    const agentStep = createStepFromAgent(agent, options);
+    type Output = z3.output<typeof schema>;
+
+    expectTypeOf<InferStandardSchemaOutput<typeof step.outputSchema>>().toEqualTypeOf<Output>();
+    expectTypeOf<InferStandardSchemaOutput<typeof eventedStep.outputSchema>>().toEqualTypeOf<Output>();
+    expectTypeOf<InferStandardSchemaOutput<typeof agentStep.outputSchema>>().toEqualTypeOf<Output>();
+
+    createWorkflow({ id: 'wf', inputSchema: z.object({ prompt: z.string() }), outputSchema: schema })
+      .agent(agent, options)
+      .map(async ({ inputData }) => {
+        expectTypeOf(inputData).toEqualTypeOf<Output>();
+        return inputData;
+      });
   });
 
   it('.tool() advances prev schema to the tool output type', () => {

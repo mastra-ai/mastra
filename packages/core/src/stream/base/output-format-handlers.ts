@@ -742,16 +742,16 @@ export function markStructuredOutputError(error: unknown): void {
  * - For enums: unwraps from {result: ""} wrapper and provides partial matching
  * - Always passes through original chunks for downstream processing
  */
-export function createObjectStreamTransformer<OUTPUT = undefined>({
+export function createObjectStreamTransformer<OUTPUT = undefined, INPUT = OUTPUT>({
   structuredOutput,
   logger,
 }: {
   structuredOutput?: StreamTransformerStructuredOutput<OUTPUT>;
   logger?: IMastraLogger;
 }) {
-  const accumulator = new StructuredOutputAccumulator<OUTPUT>({ structuredOutput, logger });
+  const accumulator = new StructuredOutputAccumulator<OUTPUT, INPUT>({ structuredOutput, logger });
 
-  return new TransformStream<ChunkType<OUTPUT>, ChunkType<OUTPUT>>({
+  return new TransformStream<ChunkType<OUTPUT, INPUT>, ChunkType<OUTPUT, INPUT>>({
     async transform(chunk, controller) {
       accumulator.observe(chunk);
 
@@ -794,22 +794,26 @@ export function createObjectStreamTransformer<OUTPUT = undefined>({
  * production time. The replacement stands for the same log entry, so an observer that resumes at
  * its `index + 1` must not receive that entry again.
  */
-function carryLogPosition<OUTPUT>(source: ChunkType<OUTPUT>, replacement: ChunkType<OUTPUT>): ChunkType<OUTPUT> {
-  const carried = (
-    source.index === undefined ? replacement : { ...replacement, index: source.index }
-  ) as ChunkType<OUTPUT>;
+function carryLogPosition<OUTPUT, INPUT = OUTPUT>(
+  source: ChunkType<OUTPUT, INPUT>,
+  replacement: ChunkType<OUTPUT, INPUT>,
+): ChunkType<OUTPUT, INPUT> {
+  const carried = (source.index === undefined ? replacement : { ...replacement, index: source.index }) as ChunkType<
+    OUTPUT,
+    INPUT
+  >;
   const producedAt = getChunkProducedAt(source);
   if (producedAt !== undefined) stampChunkProducedAt(carried, producedAt);
   return carried;
 }
 
 /** What finalizing one model step's structured output produced. */
-export interface StructuredOutputFinalization<OUTPUT = undefined> {
+export interface StructuredOutputFinalization<OUTPUT = undefined, INPUT = OUTPUT> {
   /**
    * Chunks to emit: an `object-result`, or an `error` under `errorStrategy: 'strict'`. Empty
    * under `warn`, which only logs.
    */
-  chunks: ChunkType<OUTPUT>[];
+  chunks: ChunkType<OUTPUT, INPUT>[];
   /** The parsed value before schema validation, when the text parsed. */
   raw?: { value: unknown };
   /** The validation or truncation error, when validation failed under `strict`. */
@@ -824,7 +828,7 @@ export interface StructuredOutputFinalization<OUTPUT = undefined> {
  * with one parser and one set of rules. One instance spans several model steps; each `step-start`
  * starts over, because only the terminal step's text is the structured answer.
  */
-export class StructuredOutputAccumulator<OUTPUT = undefined> {
+export class StructuredOutputAccumulator<OUTPUT = undefined, INPUT = OUTPUT> {
   readonly #handler: ReturnType<typeof createOutputHandler<OUTPUT>>;
   readonly #structuredOutput: StreamTransformerStructuredOutput<OUTPUT> | undefined;
   readonly #logger: IMastraLogger | undefined;
@@ -855,7 +859,7 @@ export class StructuredOutputAccumulator<OUTPUT = undefined> {
    * Tracks what decides whether and how the step's text becomes the answer: the run id for the
    * chunks it emits, a new step, a pending client tool call and the model's finish reason.
    */
-  observe(chunk: ChunkType<OUTPUT>): void {
+  observe(chunk: ChunkType<OUTPUT, INPUT>): void {
     if (chunk.runId) this.#runId = chunk.runId;
 
     if (chunk.type === 'step-start') this.reset();
@@ -880,7 +884,9 @@ export class StructuredOutputAccumulator<OUTPUT = undefined> {
    * Adds a text delta to the step's text.
    * @returns The partial `object` chunk to emit when the parsed value changed
    */
-  async appendText(chunk: Extract<ChunkType<OUTPUT>, { type: 'text-delta' }>): Promise<ChunkType<OUTPUT> | undefined> {
+  async appendText(
+    chunk: Extract<ChunkType<OUTPUT, INPUT>, { type: 'text-delta' }>,
+  ): Promise<ChunkType<OUTPUT, INPUT> | undefined> {
     if (typeof chunk.payload?.text !== 'string') return undefined;
     this.#accumulatedText += chunk.payload.text;
 
@@ -895,8 +901,8 @@ export class StructuredOutputAccumulator<OUTPUT = undefined> {
       from: chunk.from,
       runId: chunk.runId,
       type: 'object',
-      object: result.emitValue as Partial<OUTPUT>, // TODO: handle partial runtime type validation of json chunks
-    } as ChunkType<OUTPUT>;
+      object: result.emitValue as Partial<INPUT>,
+    };
   }
 
   /**
@@ -907,7 +913,7 @@ export class StructuredOutputAccumulator<OUTPUT = undefined> {
    */
   async finalize(
     finishReason: MastraFinishReason | undefined = this.#finishReason,
-  ): Promise<StructuredOutputFinalization<OUTPUT> | undefined> {
+  ): Promise<StructuredOutputFinalization<OUTPUT, INPUT> | undefined> {
     if (!this.#accumulatedText.trim() || this.#finalized || finishReason === 'error') {
       return undefined;
     }
@@ -954,9 +960,9 @@ export class StructuredOutputAccumulator<OUTPUT = undefined> {
    * @returns The chunks to emit in place of the producer's
    */
   async revalidate(
-    chunk: Extract<ChunkType<OUTPUT>, { type: 'object-result' }>,
+    chunk: Extract<ChunkType<OUTPUT, INPUT>, { type: 'object-result' }>,
     raw: { value?: unknown },
-  ): Promise<ChunkType<OUTPUT>[]> {
+  ): Promise<ChunkType<OUTPUT, INPUT>[]> {
     if ('value' in raw) {
       // Validates a copy: on a pubsub that passes events by reference, every reader in the process
       // shares this raw value, and a mutating schema step must not change it for the next one.
@@ -972,7 +978,7 @@ export class StructuredOutputAccumulator<OUTPUT = undefined> {
   }
 
   /** Turns a validation result into the chunks `errorStrategy` asks for. */
-  #settle(result: ValidateAndTransformFinalResult<OUTPUT>): StructuredOutputFinalization<OUTPUT> {
+  #settle(result: ValidateAndTransformFinalResult<OUTPUT>): StructuredOutputFinalization<OUTPUT, INPUT> {
     const runId = this.#runId ?? '';
     if (result.success) {
       return { chunks: [{ from: ChunkFrom.AGENT, runId, type: 'object-result', object: result.value }] };
@@ -1008,7 +1014,9 @@ export class StructuredOutputAccumulator<OUTPUT = undefined> {
  * - For arrays: emits opening bracket, new elements, and closing bracket
  * - For objects/no-schema: emits the object as JSON
  */
-export function createJsonTextStreamTransformer<OUTPUT = undefined>(schema?: StandardSchemaWithJSON<OUTPUT>) {
+export function createJsonTextStreamTransformer<OUTPUT = undefined, INPUT = OUTPUT>(
+  schema?: StandardSchemaWithJSON<OUTPUT>,
+) {
   let emittedCount = 0;
   let latestArray: unknown[] = [];
   let hasStartedArray = false;
@@ -1028,7 +1036,7 @@ export function createJsonTextStreamTransformer<OUTPUT = undefined>(schema?: Sta
   let pendingFirstArrayChunk: unknown[] | undefined;
   const outputSchema = getTransformedSchema(schema);
 
-  return new TransformStream<ChunkType<OUTPUT>, string>({
+  return new TransformStream<ChunkType<OUTPUT, INPUT>, string>({
     transform(chunk, controller) {
       if (chunk.type !== 'object' || !chunk.object) {
         return;

@@ -1000,7 +1000,7 @@ export type ThreadRunStatusChunk = BaseChunkType & {
   payload: { status: 'success' | 'failed' | 'aborted' | 'suspended' | 'interrupted' };
 };
 
-export type AgentChunkType<OUTPUT = undefined> =
+export type AgentChunkType<OUTPUT = undefined, INPUT = OUTPUT> =
   | (BaseChunkType & { type: 'response-metadata'; payload: ResponseMetadataPayload })
   | (BaseChunkType & { type: 'text-start'; payload: TextStartPayload })
   | (BaseChunkType & { type: 'text-delta'; payload: TextDeltaPayload })
@@ -1033,7 +1033,7 @@ export type AgentChunkType<OUTPUT = undefined> =
   | (BaseChunkType & { type: 'abort'; payload: AbortPayload })
   | (BaseChunkType & {
       type: 'object';
-      object: Partial<OUTPUT>;
+      object: Partial<INPUT>;
     })
   | (BaseChunkType & {
       /**
@@ -1187,8 +1187,8 @@ export type WorkflowStreamEvent =
 export type WorkflowRunOutputChunk = WorkflowStreamEvent | (Omit<DataChunkType, 'data'> & { data: unknown });
 
 // Strongly typed chunk type (currently only OUTPUT is strongly typed, tools use dynamic types)
-export type TypedChunkType<OUTPUT = undefined> =
-  | AgentChunkType<OUTPUT>
+export type TypedChunkType<OUTPUT = undefined, INPUT = OUTPUT> =
+  | AgentChunkType<OUTPUT, INPUT>
   | WorkflowStreamEvent
   | NetworkChunkType<OUTPUT>
   | UserMessagePendingChunk
@@ -1202,7 +1202,7 @@ export type TypedChunkType<OUTPUT = undefined> =
     });
 
 // Default ChunkType for backward compatibility using dynamic (any) tool types
-export type ChunkType<OUTPUT = undefined> = TypedChunkType<OUTPUT>;
+export type ChunkType<OUTPUT = undefined, INPUT = OUTPUT> = TypedChunkType<OUTPUT, INPUT>;
 export type StreamChunkType<OUTPUT = undefined> = ChunkType<OUTPUT> | DataChunkType;
 
 export interface LanguageModelV2StreamResult {
@@ -1342,14 +1342,17 @@ export type MastraOnFinishCallback<OUTPUT = undefined> = (
  *
  * @experimental This API may change in a future release.
  */
-export type MastraStreamTransform<OUTPUT = undefined> = () => TransformStream<ChunkType<OUTPUT>, ChunkType<OUTPUT>>;
+export type MastraStreamTransform<OUTPUT = undefined, INPUT = OUTPUT> = () => TransformStream<
+  ChunkType<OUTPUT, INPUT>,
+  ChunkType<OUTPUT, INPUT>
+>;
 
 /** @experimental This API may change in a future release. */
-export type MastraStreamTransformOptions<OUTPUT = undefined> =
-  | MastraStreamTransform<OUTPUT>
-  | readonly MastraStreamTransform<OUTPUT>[];
+export type MastraStreamTransformOptions<OUTPUT = undefined, INPUT = OUTPUT> =
+  | MastraStreamTransform<OUTPUT, INPUT>
+  | readonly MastraStreamTransform<OUTPUT, INPUT>[];
 
-export type MastraModelOutputOptions<OUTPUT = undefined> = {
+export type MastraModelOutputOptions<OUTPUT = undefined, INPUT = OUTPUT> = {
   runId: string;
   logger?: IMastraLogger;
   toolCallStreaming?: boolean;
@@ -1389,7 +1392,7 @@ export type MastraModelOutputOptions<OUTPUT = undefined> = {
   abortSignal?: AbortSignal;
   transportRef?: StreamTransportRef;
   /** Experimental transforms applied whenever `fullStream` is consumed. */
-  experimentalTransform?: MastraStreamTransformOptions<OUTPUT>;
+  experimentalTransform?: MastraStreamTransformOptions<OUTPUT, INPUT>;
   /** @internal Signal exclusions for caller-facing streams, not internal fanout. */
   hideSignals?: boolean | AgentSignalType[];
 } & Partial<ObservabilityContext>;
