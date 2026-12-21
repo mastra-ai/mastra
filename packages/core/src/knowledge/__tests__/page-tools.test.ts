@@ -128,7 +128,11 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
     expect(error).toBeInstanceOf(Error);
     expect(error).toBeInstanceOf(MastraError);
     if (!(error instanceof MastraError)) throw error;
+    if (code === 'PAGE_NOT_FOUND') expect(error.message).toContain('missing');
+    const serialized = JSON.stringify([error, error.toJSONDetails(), String(error)]);
+    expect(serialized).not.toMatch(/missing|policy:acme|refund-policy/i);
     Object.defineProperty(error, 'message', { value: 'Different wording' });
+    expect(JSON.stringify([error, error.toJSONDetails(), String(error)])).toBe(serialized);
     expect(error.id).toBe(`KNOWLEDGE_${code}`);
     expect(error.toJSON().code).toBe(error.id);
   });
