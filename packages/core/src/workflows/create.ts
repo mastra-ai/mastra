@@ -150,10 +150,33 @@ export function cloneWorkflow<
   >[],
   TPrevSchema = TInput,
   TStorageVersion extends 1 | 2 = any,
+  TStartInput = TInput,
 >(
-  workflow: Workflow<DefaultEngineType, TSteps, string, TState, TInput, TOutput, TPrevSchema, unknown, TStorageVersion>,
+  workflow: Workflow<
+    DefaultEngineType,
+    TSteps,
+    string,
+    TState,
+    TInput,
+    TOutput,
+    TPrevSchema,
+    unknown,
+    TStorageVersion,
+    TStartInput
+  >,
   opts: { id: TWorkflowId },
-): Workflow<DefaultEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TPrevSchema, unknown, TStorageVersion> {
+): Workflow<
+  DefaultEngineType,
+  TSteps,
+  TWorkflowId,
+  TState,
+  TInput,
+  TOutput,
+  TPrevSchema,
+  unknown,
+  TStorageVersion,
+  TStartInput
+> {
   const wf: Workflow<
     DefaultEngineType,
     TSteps,
@@ -163,7 +186,8 @@ export function cloneWorkflow<
     TOutput,
     TPrevSchema,
     unknown,
-    TStorageVersion
+    TStorageVersion,
+    TStartInput
   > = new Workflow({
     id: opts.id,
     inputSchema: workflow.inputSchema,

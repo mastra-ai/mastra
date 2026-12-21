@@ -4,8 +4,12 @@ import { z } from 'zod/v4';
 import { Agent } from '../agent';
 import { Mastra } from '../mastra';
 import { createTool } from '../tools';
-import { createWorkflow } from './create';
-import { createStep as createEventedStep, createWorkflow as createEventedWorkflow } from './evented';
+import { cloneWorkflow, createWorkflow } from './create';
+import {
+  cloneWorkflow as cloneEventedWorkflow,
+  createStep as createEventedStep,
+  createWorkflow as createEventedWorkflow,
+} from './evented';
 import type { Step } from './step';
 import { createStep } from './workflow';
 
@@ -24,6 +28,34 @@ describe('Workflow schema type inference', () => {
       void run.start({ inputData: { q: 'x' } });
       // @ts-expect-error q is still required
       void run.start({ inputData: { limit: 1 } });
+    });
+
+    it('cloneWorkflow accepts a workflow whose input schema has defaults', async () => {
+      const wf = createWorkflow({ id: 'w', inputSchema: v4, outputSchema: z.object({}) })
+        .then(stepOf(v4))
+        .commit();
+      const run = await cloneWorkflow(wf, { id: 'w2' }).createRun();
+      void run.start({ inputData: { q: 'x' } });
+
+      const ewf = createEventedWorkflow({ id: 'e', inputSchema: v4, outputSchema: z.object({}) });
+      const erun = await cloneEventedWorkflow(ewf, { id: 'e2' }).createRun();
+      void erun.start({ inputData: { q: 'x' } });
+    });
+
+    it('lets inline schedules omit defaulted fields', () => {
+      createWorkflow({
+        id: 'w',
+        inputSchema: v4,
+        outputSchema: z.object({}),
+        schedule: { cron: '0 * * * *', inputData: { q: 'x' } },
+      });
+      createWorkflow({
+        id: 'w',
+        inputSchema: v4,
+        outputSchema: z.object({}),
+        // @ts-expect-error q is still required
+        schedule: { cron: '0 * * * *', inputData: { limit: 1 } },
+      });
     });
 
     it('lets callers omit defaulted fields after .parallel() and .branch()', async () => {

@@ -1481,7 +1481,7 @@ export type CreateWorkflowParams<
   options?: WorkflowOptions<TStorageVersion>;
   type?: WorkflowType;
   schedule?: WorkflowScheduleInput<
-    NoInfer<InferSchemaOutput<TInputSchema>>,
+    NoInfer<InferWorkflowInput<TInputSchema>>,
     NoInfer<InferSchemaOutput<TStateSchema>>,
     NoInfer<InferWorkflowRequestContext<TRequestContextSchema>>
   >;
