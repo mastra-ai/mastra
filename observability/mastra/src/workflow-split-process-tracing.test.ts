@@ -262,7 +262,12 @@ describe('evented workflow tracing across processes', () => {
     }
   }
 
-  it('ends the run span of a run that is resumed before its worker hears of the suspend', async () => {
+  // The run goes on from the API process, or from the worker that holds the run span, whose span it then replaces.
+  it.each([
+    ['resumed from the API process', 'api', 'resume'],
+    ['resumed from the worker that opened its span', 'opener', 'resume'],
+    ['time traveled from the API process', 'api', 'timeTravel'],
+  ] as const)('ends the run span of a run %s before its worker hears of the suspend', async (_, from, how) => {
     suspendHeard = Promise.withResolvers();
     const api = await startProcess(false);
     const workers = [
@@ -274,10 +279,14 @@ describe('evented workflow tracing across processes', () => {
     const run = await workflow.createRun();
     await run.startAsync({ inputData: {} });
     await expect.poll(async () => (await workflow.getWorkflowRunById(run.runId))?.status).toBe('suspended');
-    // The resume is called in the process that still holds the run span, so its span replaces that one.
-    const opener = workers.find(worker => worker.__getRunTracingContext(run.runId)) ?? workers[0]!;
-    const resumed = await opener.getWorkflow('paused').createRun({ runId: run.runId });
-    expect((await resumed.resume({ step: 'approval', resumeData: { approved: true } })).status).toBe('success');
+    const opener = workers.find(worker => worker.__getRunTracingContext(run.runId));
+    expect(opener).toBeDefined();
+    const again = await (from === 'api' ? api : opener!).getWorkflow('paused').createRun({ runId: run.runId });
+    const result =
+      how === 'resume'
+        ? await again.resume({ step: 'approval', resumeData: { approved: true } })
+        : await again.timeTravel({ step: 'after', inputData: {} });
+    expect(result.status).toBe('success');
     suspendHeard.resolve();
 
     await expect
