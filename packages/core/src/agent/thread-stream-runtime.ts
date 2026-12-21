@@ -11153,6 +11153,8 @@ export class AgentThreadStreamRuntime {
             // it, and a later run there must not replay acknowledged input.
             this.#discardQueuedPreRunSignal(state, pendingKey, signal.id);
             if (admission.action === 'remote') {
+              // A joiner pinned to the reserved run never follows the lease into a different run.
+              if (target.runId && target.runId !== admission.runId) return { action: 'discard' as const };
               // The real owner's scopes are unknown here, so a signal naming scopes waits for it.
               if (messageScopes !== undefined) {
                 return { action: 'blocked' as const, reason: 'scope-mismatch' as const, runId: admission.runId };
@@ -11517,9 +11519,12 @@ export class AgentThreadStreamRuntime {
         // Await the publish so that callers using `accepted` resolution as their
         // "safe to exit" boundary (e.g. a serverless Lambda holding the request open
         // via waitUntil) don't tear down before the enqueue lands on the broker.
+        // A pin matched only through a legacy retake token is addressed to the pinned run, so a receiver
+        // whose literal run ID merely looks like that token never takes it.
+        const forwardRunId = target.runId && winnerRunId ? target.runId : winnerRunId;
         if (
-          winnerRunId &&
-          !(await this.#forwardToOwner(state, pubsub, reservedKey, agent, winnerRunId, signal, waitForIdle))
+          forwardRunId &&
+          !(await this.#forwardToOwner(state, pubsub, reservedKey, agent, forwardRunId, signal, waitForIdle))
         ) {
           return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: winnerRunId };
         }
