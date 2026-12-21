@@ -9,7 +9,6 @@ export type MessageScrollerScrollAlign = 'start' | 'center' | 'end' | 'nearest';
 export type MessageScrollerScrollOptions = {
   align?: MessageScrollerScrollAlign;
   behavior?: ScrollBehavior;
-  scrollMargin?: number;
 };
 
 export type MessageScrollerScrollable = {
@@ -38,10 +37,10 @@ export type MessageScrollerActionsContextValue = {
 
 export const DEFAULT_SCROLLABLE: MessageScrollerScrollable = { start: false, end: false };
 export const DEFAULT_VISIBILITY: MessageScrollerVisibility = { currentAnchorId: undefined, visibleMessageIds: [] };
-export const DEFAULT_SCROLL_EDGE_THRESHOLD = 8;
-export const DEFAULT_SCROLL_MARGIN = 0;
+export const SCROLL_EDGE_THRESHOLD = 8;
+export const SCROLL_MARGIN = 0;
 export const DEFAULT_SCROLL_PREVIOUS_ITEM_PEEK = 64;
-export const DEFAULT_REACH_START_THRESHOLD = 160;
+export const REACH_START_THRESHOLD = 160;
 
 // Looser than the edge threshold, which only decides whether the scroll buttons
 // are active: how far from the end a reader may sit and still be carried along

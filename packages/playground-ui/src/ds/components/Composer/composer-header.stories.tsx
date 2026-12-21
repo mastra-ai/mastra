@@ -11,12 +11,20 @@ import { IconUser } from '@/ds/icons/central/IconUser';
 const meta: Meta<typeof ComposerHeader> = {
   title: 'AI/Composer Header',
   component: ComposerHeader,
+  // The header floats above the composer, over whatever sits there, so leave it room.
+  decorators: [
+    Story => (
+      <div className="flex min-h-80 flex-col justify-end">
+        <Story />
+      </div>
+    ),
+  ],
   parameters: {
     layout: 'padded',
     docs: {
       description: {
         component:
-          'Compose optional context above ComposerRing or ComposerBox. The header owns its surface, width, spacing, and joined edge. Rows, content, and actions accept arbitrary children. Callers own data, visibility, and live announcements; a header with no rendered children collapses automatically. Use type="button" for header actions inside the composer form.',
+          'Compose optional context above ComposerRing or ComposerBox. The header floats over the content above the composer, so opening it never moves a transcript. It owns its surface, width, spacing, and joined edge. Rows, content, and actions accept arbitrary children. Callers own data, visibility, and live announcements; a header with no rendered children collapses automatically. Use type="button" for header actions inside the composer form.',
       },
     },
   },
@@ -44,12 +52,12 @@ export const ConnectionStatus: Story = {
   ),
 };
 
-export const OverlayPlacement: Story = {
+export const OverContent: Story = {
   render: () => (
     <div className="flex h-64 flex-col justify-end gap-2">
       <p className="text-body-sm text-muted-foreground">The header floats over this content instead of pushing it.</p>
-      <Composer aria-label="Message composer" className="relative">
-        <ComposerHeader placement="overlay">
+      <Composer aria-label="Message composer">
+        <ComposerHeader>
           <ComposerHeaderRow role="status" aria-live="polite">
             <Spinner size="sm" aria-hidden="true" role="presentation" />
             <ComposerHeaderContent>Reconnecting…</ComposerHeaderContent>

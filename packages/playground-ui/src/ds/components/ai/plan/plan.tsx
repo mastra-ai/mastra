@@ -29,12 +29,10 @@ const usePlanContext = () => {
   return context;
 };
 
-export interface PlanProps extends ComponentProps<'div'> {
-  collapsedHeight?: number;
-}
+export type PlanProps = ComponentProps<'div'>;
 
-export function Plan({ children, collapsedHeight = DEFAULT_COLLAPSED_HEIGHT, className, ...props }: PlanProps) {
-  const box = useCollapsibleBox({ collapsedHeight });
+export function Plan({ children, className, ...props }: PlanProps) {
+  const box = useCollapsibleBox({ collapsedHeight: DEFAULT_COLLAPSED_HEIGHT });
   const scroller = useOptionalMessageScroller();
   // Every way of expanding the plan (its button, its fade) comes through here. In a chat
   // that follows its end, keep the plan's start in view instead of riding its growth down.
