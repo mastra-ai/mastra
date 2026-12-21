@@ -122,6 +122,15 @@ export abstract class WorkflowsStorage extends StorageDomain {
   }
 
   /**
+   * Whether `loadWorkflowRunStatus` honors `storageVersion`. Adapters without storage v2 runs only
+   * hold one version, so they qualify; adapters with storage v2 runs must opt in.
+   * @experimental
+   */
+  supportsVersionedRunStatus(): boolean {
+    return !this.supportsRunJournal();
+  }
+
+  /**
    * Whether `appendWorkflowRunEntries` applies a `headerPatch` in the same write as the append.
    * Callers check it before passing one: an adapter written before the option existed ignores it.
    * Without it, append first and then call `updateWorkflowRunHeader`, as two writes.

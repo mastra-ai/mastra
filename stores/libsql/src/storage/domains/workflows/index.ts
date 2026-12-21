@@ -698,6 +698,10 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     return true;
   }
 
+  supportsVersionedRunStatus(): boolean {
+    return true;
+  }
+
   supportsAppendHeaderPatch(): boolean {
     return true;
   }

@@ -277,6 +277,10 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     return true;
   }
 
+  supportsVersionedRunStatus(): boolean {
+    return true;
+  }
+
   supportsAppendHeaderPatch(): boolean {
     return true;
   }

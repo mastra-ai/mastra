@@ -111,6 +111,31 @@ describe.each(engines)('$engine engine: suspended run eviction', ({ createWorkfl
     expect(evictionReads).toEqual(['loadWorkflowRunStatus']);
   });
 
+  describe('v1 status read with a v2 run sharing the id (#33317)', () => {
+    // A v1 run is suspended; a v2 run with the same id is pending. Only a version-pinned read is right.
+    const fakeStore = (versioned: boolean | undefined) => ({
+      ...(versioned === undefined ? {} : { supportsVersionedRunStatus: () => versioned }),
+      loadWorkflowSnapshot: async ({ storageVersion }: { storageVersion?: 1 | 2 }) =>
+        storageVersion === 1 ? { status: 'suspended' } : { status: 'pending' },
+      loadWorkflowRunStatus: async ({ storageVersion }: { storageVersion?: 1 | 2 }) =>
+        versioned && storageVersion === 1 ? 'suspended' : 'pending',
+    });
+
+    it.each([
+      ['an adapter that honors storageVersion', true],
+      ['an older adapter without the capability', undefined],
+      ['an adapter that opts out', false],
+    ])('returns the v1 status from %s', async (_label, versioned) => {
+      const runStorage = createRunStorage({
+        storageVersion: 1,
+        workflowName: 'versions',
+        runId: 'shared',
+        getStore: async () => fakeStore(versioned) as any,
+      });
+      expect(await runStorage.loadStatus()).toBe('suspended');
+    });
+  });
+
   it('keeps a suspended run cached on a runtime without WeakRef or FinalizationRegistry', async () => {
     // A workflow checks for WeakRef and FinalizationRegistry once, when it is built. Hide them only
     // while building it: the rest of the worker, undici's fetch included, still needs them.

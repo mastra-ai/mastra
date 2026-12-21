@@ -177,6 +177,11 @@ class RunStorageV1 implements RunStorage {
 
   async loadStatus(): Promise<WorkflowRunStatus | null> {
     const store = await this.#getStore();
+    // Older adapters ignore storageVersion and could return a v2 run's status for the same id.
+    const versioned = store as { supportsVersionedRunStatus?: () => boolean } | undefined;
+    if (store && versioned?.supportsVersionedRunStatus?.() !== true) {
+      return (await this.#load(store))?.status ?? null;
+    }
     return (
       (await store?.loadWorkflowRunStatus({
         workflowName: this.#workflowName,
