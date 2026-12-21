@@ -1862,13 +1862,20 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     }
   }
 
-  async #readRunOwner(q: { execute: Client['execute'] }, runId: string): Promise<RunOwnershipRecord | null> {
-    const result = await q.execute({
+  #runOwnerStatement(runId: string): SqliteStatement {
+    return {
       sql: `SELECT ${RUN_OWNER_COLUMNS} FROM ${TABLE_WORKFLOW_RUN_OWNERS} WHERE runId = ?`,
       args: [runId],
-    });
+    };
+  }
+
+  #runOwnerFromResult(runId: string, result: SqliteResultSet): RunOwnershipRecord | null {
     const row = result.rows[0];
     return row ? toRunOwnershipRecord(runId, row) : null;
+  }
+
+  async #readRunOwner(q: { execute: Client['execute'] }, runId: string): Promise<RunOwnershipRecord | null> {
+    return this.#runOwnerFromResult(runId, await q.execute(this.#runOwnerStatement(runId)));
   }
 
   #ownershipError(operation: string, runId: string, error: unknown): MastraError {
@@ -1883,9 +1890,9 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     );
   }
 
-  // Claims, renewals and releases run in write transactions: the read that
-  // judges the current claim and the write that replaces it hold the
-  // database's write lock together, so racing claimers resolve one at a time.
+  // Claims and renewals send the guarded write and current-owner read in one
+  // write batch. SQLite applies the statements atomically without an interactive
+  // transaction, so the writer lock never spans separate client requests.
 
   async claimRunOwnership({
     runId,
@@ -1897,28 +1904,37 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     try {
       return await this.executeWithRetry(
         () =>
-          inWriteTransaction(this.#client, async tx => {
-            const current = await this.#readRunOwner(tx, runId);
-            const generation = current?.generation ?? 0;
-            if (expectedGeneration !== undefined && expectedGeneration !== generation) {
-              return { acquired: false, record: current };
-            }
-            if (current?.live && !force) {
-              return { acquired: false, record: current };
-            }
-            // A run's first generation is the database clock, so a run claimed
-            // again after its record was pruned still gets a higher generation.
-            await tx.execute({
-              sql: `INSERT INTO ${TABLE_WORKFLOW_RUN_OWNERS} (runId, generation, ownerId, leaseExpiresAt, updatedAt)
-                VALUES (?, COALESCE(?, MAX(1, ${DB_NOW_MS})), ?, ${DB_NOW_MS} + ?, ${DB_NOW_MS})
-                ON CONFLICT(runId) DO UPDATE SET
-                  generation = excluded.generation,
-                  ownerId = excluded.ownerId,
-                  leaseExpiresAt = excluded.leaseExpiresAt,
-                  updatedAt = excluded.updatedAt`,
-              args: [runId, current ? generation + 1 : null, ownerId, leaseMs],
-            });
-            return { acquired: true, record: (await this.#readRunOwner(tx, runId))! };
+          withClientWriteLock(this.#client, async () => {
+            const [claimed, current] = await this.#client.batch(
+              [
+                {
+                  // A run's first generation is the database clock, so a run
+                  // claimed again after its record was pruned still gets a higher
+                  // generation. INSERT ... SELECT keeps ON CONFLICT unambiguous.
+                  sql: `INSERT INTO ${TABLE_WORKFLOW_RUN_OWNERS} (runId, generation, ownerId, leaseExpiresAt, updatedAt)
+                    SELECT :runId, MAX(1, ${DB_NOW_MS}), :ownerId, ${DB_NOW_MS} + :leaseMs, ${DB_NOW_MS}
+                    WHERE :expectedGeneration IS NULL OR :expectedGeneration = 0 OR EXISTS (SELECT 1 FROM ${TABLE_WORKFLOW_RUN_OWNERS} WHERE runId = :runId)
+                    ON CONFLICT(runId) DO UPDATE SET
+                      generation = ${TABLE_WORKFLOW_RUN_OWNERS}.generation + 1,
+                      ownerId = excluded.ownerId,
+                      leaseExpiresAt = excluded.leaseExpiresAt,
+                      updatedAt = excluded.updatedAt
+                    WHERE (:expectedGeneration IS NULL OR ${TABLE_WORKFLOW_RUN_OWNERS}.generation = :expectedGeneration)
+                      AND (:force OR ${TABLE_WORKFLOW_RUN_OWNERS}.leaseExpiresAt IS NULL OR ${TABLE_WORKFLOW_RUN_OWNERS}.leaseExpiresAt <= ${DB_NOW_MS})`,
+                  args: {
+                    runId,
+                    ownerId,
+                    leaseMs,
+                    expectedGeneration: expectedGeneration ?? null,
+                    force: force === true,
+                  },
+                },
+                this.#runOwnerStatement(runId),
+              ],
+              'write',
+            );
+            const record = this.#runOwnerFromResult(runId, current!);
+            return claimed!.rowsAffected > 0 ? { acquired: true, record: record! } : { acquired: false, record };
           }),
         'claimRunOwnership',
       );
@@ -1931,14 +1947,20 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     try {
       return await this.executeWithRetry(
         () =>
-          inWriteTransaction(this.#client, async tx => {
-            const renewed = await tx.execute({
-              sql: `UPDATE ${TABLE_WORKFLOW_RUN_OWNERS} SET leaseExpiresAt = ${DB_NOW_MS} + ?, updatedAt = ${DB_NOW_MS}
-                WHERE runId = ? AND generation = ? AND ownerId = ? AND leaseExpiresAt IS NOT NULL`,
-              args: [leaseMs, fence.runId, fence.generation, fence.ownerId],
-            });
-            const record = await this.#readRunOwner(tx, fence.runId);
-            return renewed.rowsAffected > 0 ? { renewed: true, record: record! } : { renewed: false, record };
+          withClientWriteLock(this.#client, async () => {
+            const [renewed, current] = await this.#client.batch(
+              [
+                {
+                  sql: `UPDATE ${TABLE_WORKFLOW_RUN_OWNERS} SET leaseExpiresAt = ${DB_NOW_MS} + ?, updatedAt = ${DB_NOW_MS}
+                    WHERE runId = ? AND generation = ? AND ownerId = ? AND leaseExpiresAt IS NOT NULL`,
+                  args: [leaseMs, fence.runId, fence.generation, fence.ownerId],
+                },
+                this.#runOwnerStatement(fence.runId),
+              ],
+              'write',
+            );
+            const record = this.#runOwnerFromResult(fence.runId, current!);
+            return renewed!.rowsAffected > 0 ? { renewed: true, record: record! } : { renewed: false, record };
           }),
         'renewRunOwnership',
       );
