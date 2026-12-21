@@ -486,6 +486,14 @@ describe('Gemini schema rules: schema shape', () => {
     expect(result).toEqual({ value: { when: new Date('2026-01-02T03:04:05.000Z') } });
   });
 
+  it('reads dates from both sides of a described intersection', async () => {
+    const schema = z.intersection(z.object({ when: z.date() }).describe('Start'), z.object({ end: z.date() }));
+    const input = { when: '2024-01-01', end: '2024-01-02' };
+    const value = { when: new Date(input.when), end: new Date(input.end) };
+    expect(await layer.processToCompatSchema(schema)['~standard'].validate({ ...input })).toEqual({ value });
+    expect(layer.processToAISDKSchema(schema).validate?.({ ...input })).toEqual({ success: true, value });
+  });
+
   it('reads dates and optional fields in later object and array union branches', async () => {
     const schema = z.object({
       event: z.union([z.string(), z.object({ when: z.date(), note: z.string().optional() })]),
