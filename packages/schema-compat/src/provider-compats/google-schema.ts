@@ -17,9 +17,6 @@ const MASTRA_MARKERS = ['x-date'] as const;
 /** Name of the root-level definition a root self-reference is pointed at. */
 export const ROOT_DEFINITION = '__root';
 
-/** Item schema for an array whose items are not described. */
-const ANY_ITEM: Node = { anyOf: ['string', 'number', 'integer', 'boolean', 'object'].map(type => ({ type })) };
-
 const TYPE_KEYWORDS: Record<string, readonly string[]> = {
   string: ['minLength', 'maxLength', 'pattern', 'format', 'contentEncoding', 'contentMediaType'],
   number: ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf'],
@@ -83,23 +80,22 @@ const formatValue = (value: unknown) => JSON.stringify(value);
  * Other `$ref`s stay: inlining them collapses recursion, and Gemini then sends child nodes as empty objects.
  */
 function pointRootSelfRefsAtDefinition(schema: Node): void {
-  if (!JSON.stringify(schema).includes('"$ref":"#"')) return;
+  const references: Node[] = [];
+  function collect(node: Node) {
+    if (node['$ref'] === '#') references.push(node);
+    forEachSubschema(node, collect);
+  }
+  collect(schema);
+  if (!references.length) return;
 
   const group = schema['$defs'] ? '$defs' : 'definitions';
   const definitions = (schema[group] as Node) ?? {};
   let name = ROOT_DEFINITION;
   for (let suffix = 1; Object.hasOwn(definitions, name); suffix++) name = `${ROOT_DEFINITION}${suffix}`;
   const ref = `#/${group}/${name}`;
+  for (const node of references) node['$ref'] = ref;
   const { $schema: _, definitions: _definitions, $defs: _defs, ...root } = structuredClone(schema);
   schema[group] = { ...definitions, [name]: root };
-
-  const repoint = (node: unknown) => {
-    if (Array.isArray(node)) return node.forEach(repoint);
-    if (!isNode(node)) return;
-    if (node['$ref'] === '#') node['$ref'] = ref;
-    Object.values(node).forEach(repoint);
-  };
-  repoint(schema);
 }
 
 /**
@@ -145,6 +141,13 @@ function mergeSingleAllOf(node: Node): void {
   const allOf = node['allOf'];
   if (!Array.isArray(allOf) || allOf.length !== 1 || !isNode(allOf[0])) return;
   const { allOf: _, ...own } = node;
+  // Combining validation keywords can change their scope (notably additionalProperties).
+  if (
+    Object.keys(own).some(
+      key => !['title', 'description', 'default', 'examples', '$schema', '$defs', 'definitions'].includes(key),
+    )
+  )
+    return;
   for (const key of Object.keys(node)) delete node[key];
   Object.assign(node, allOf[0], own);
 }
@@ -192,7 +195,7 @@ function fixItems(node: Node): void {
     node['items'] = entries.length === 1 ? entries[0] : { anyOf: entries };
     if (node['additionalItems'] === false) delete node['additionalItems'];
   } else if (isArray && (node['items'] === undefined || node['items'] === false)) {
-    node['items'] = Array.isArray(node['prefixItems']) ? { anyOf: node['prefixItems'] } : structuredClone(ANY_ITEM);
+    node['items'] = Array.isArray(node['prefixItems']) ? { anyOf: node['prefixItems'] } : {};
   }
 }
 
@@ -358,14 +361,23 @@ function describeLostConstraints(node: Node, written: WrittenSubschemas): void {
     notes.push('Must be an empty object: {}. Do not add any properties.');
   }
   for (const [pattern, value] of patterns) {
-    notes.push(`Every property name must match ${pattern}, and its value must be ${describeValue(value)}.`);
+    if (patterns.length === 1 && properties.length === 0 && node['additionalProperties'] === false) {
+      notes.push(`Every property name must match ${pattern}, and its value must be ${describeValue(value)}.`);
+    } else {
+      notes.push(`For names matching ${pattern}, values must be ${describeValue(value)}.`);
+    }
   }
   if (patterns.length > 0 && node['additionalProperties'] === false) notes.push('No other properties.');
   if (isNode(node['propertyNames']) && typeof node['propertyNames']['pattern'] === 'string') {
     notes.push(`Every property name must match ${node['propertyNames']['pattern']}.`);
   }
   if (written.additionalProperties !== undefined) {
-    notes.push(`Every value in this object must be ${describeValue(JSON.parse(written.additionalProperties))}.`);
+    const value = describeValue(JSON.parse(written.additionalProperties));
+    notes.push(
+      properties.length || patterns.length
+        ? `For names outside the declared properties and patterns, values must be ${value}.`
+        : `Every value in this object must be ${value}.`,
+    );
   }
   if (written.if !== undefined) {
     const then = written.then === undefined ? ' nothing more is required' : ` it must also match ${written.then}`;
@@ -378,6 +390,7 @@ function describeLostConstraints(node: Node, written: WrittenSubschemas): void {
 /** Applies every rule to `node` and its subschemas, children first. */
 function applyRules(node: Node): void {
   mergeSingleAllOf(node);
+  splitMultiType(node);
   // Described as the user wrote them, before their own subschema rules run.
   const written: WrittenSubschemas = {};
   for (const key of ['contains', 'additionalProperties', 'if', 'then', 'else'] as const) {
@@ -385,7 +398,6 @@ function applyRules(node: Node): void {
   }
   forEachSubschema(node, applyRules);
   oneOfToAnyOf(node);
-  splitMultiType(node);
   fixItems(node);
   fixEnum(node);
   describeLostConstraints(node, written);

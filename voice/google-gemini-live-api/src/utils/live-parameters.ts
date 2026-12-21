@@ -20,6 +20,7 @@ export function toLiveParameters(root: JSONSchema7): Record<string, unknown> {
       visiting.add(ref);
       const converted = convert(target);
       visiting.delete(ref);
+      if (schema.description) converted.description = schema.description;
       return converted;
     }
     const result: Record<string, unknown> = {};
@@ -45,6 +46,22 @@ export function toLiveParameters(root: JSONSchema7): Record<string, unknown> {
       result.properties = Object.fromEntries(
         Object.entries(schema.properties).map(([name, value]) => [name, convert(value)]),
       );
+    }
+    // Live has no allOf. Combine object members after expanding their references.
+    if (schema.allOf) {
+      const members = schema.allOf.map(convert).filter(member => member.type === 'object' || member.properties);
+      if (members.length) {
+        result.type = 'object';
+        result.properties = Object.assign(
+          Object.create(null),
+          ...members.map(member => member.properties),
+          result.properties,
+        );
+        const required = [...members, result].flatMap(member =>
+          Array.isArray(member.required) ? member.required : [],
+        );
+        if (required.length) result.required = [...new Set(required)];
+      }
     }
     if (schema.items && !Array.isArray(schema.items)) result.items = convert(schema.items);
     if (schema.anyOf) {
