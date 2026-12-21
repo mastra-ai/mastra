@@ -2860,6 +2860,35 @@ describe('Agent signals: claimed thread ownership', () => {
     subscription.unsubscribe();
   });
 
+  it('does not forward a signal pinned to one run into the run that won the wake lease (#33465)', async () => {
+    const pubsub = new ControlledLeasePubSub();
+    const runtime = new AgentThreadStreamRuntime();
+    const agent = new Agent({
+      id: 'pinned-lease-loser',
+      name: 'Pinned Lease Loser',
+      instructions: 'Test',
+      model: createTextStreamModel('sender response'),
+      pubsub,
+    });
+    pubsub.denyLeaseAcquisition = true;
+    const target = {
+      resourceId: 'pinned-lease-user',
+      threadId: 'pinned-lease-thread',
+      ifIdle: { behavior: 'wake' as const },
+    };
+
+    const pinned = runtime.sendSignal(
+      agent,
+      { type: 'user-message', contents: 'meant for a finished run' },
+      { ...target, runId: 'finished-run' },
+      pubsub,
+    );
+    await expect(pinned.accepted).resolves.toEqual({ action: 'discard' });
+
+    const unpinned = runtime.sendSignal(agent, { type: 'user-message', contents: 'thread follow-up' }, target, pubsub);
+    await expect(unpinned.accepted).resolves.toMatchObject({ action: 'deliver', runId: 'competing-run' });
+  });
+
   it('forwards concurrent remote wakes when the claimed owner loses the execution lease', async () => {
     const pubsub = new ControlledLeasePubSub();
     const ownerRuntime = new AgentThreadStreamRuntime();

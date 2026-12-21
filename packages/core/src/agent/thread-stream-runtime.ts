@@ -11496,6 +11496,10 @@ export class AgentThreadStreamRuntime {
           return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: winnerRunId };
         }
 
+        // A signal pinned to a run is never delivered into a different run.
+        if (winnerRunId && target.runId && winnerRunId !== target.runId) {
+          return { action: 'discard' as const };
+        }
         // The winner's scopes are unknown here, so a signal naming scopes waits for it.
         if (winnerRunId && messageScopes !== undefined) {
           return { action: 'blocked' as const, reason: 'scope-mismatch' as const, runId: winnerRunId };
