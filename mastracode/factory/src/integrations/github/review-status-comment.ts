@@ -223,15 +223,15 @@ function footer(view: ReviewStatusView): string[] {
 }
 
 export function gifAltText(reviewerName: string): string {
-  return `Animated ASCII factory with smoke puffing from its chimneys: ${reviewerName} is reviewing this pull request`;
+  return `Animated diff line swept by a green caret: ${reviewerName} is reviewing this pull request`;
 }
 
 function htmlAttribute(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-/** Display width for the 468px-wide animation; GitHub keeps the aspect ratio when only the width is set. */
-const ANIMATION_WIDTH = 360;
+/** Display width of the 640px-wide animation, drawn at 2x so it matches GitHub's code text; GitHub keeps the aspect ratio when only the width is set. */
+const ANIMATION_WIDTH = 320;
 
 /** The reviewing animation, matched to the reader's GitHub theme when a dark variant is configured. */
 function animation(view: ReviewStatusView): string[] {

@@ -12,8 +12,10 @@ import { isSessionUrl } from './review-status-comment.js';
 import type { ReviewStatusState, ReviewStatusStats } from './review-status-comment.js';
 import { publishReviewStatus } from './review-status.js';
 
+// Drawn in playground-ui's factory domain, next to the merge-risk badges. Factories released before it link the
+// ASCII factory in mastracode/factory/assets/review-status, which therefore stays on `main`.
 const REVIEW_STATUS_ASSETS =
-  'https://raw.githubusercontent.com/mastra-ai/mastra/main/mastracode/factory/assets/review-status';
+  'https://raw.githubusercontent.com/mastra-ai/mastra/main/packages/playground-ui/src/domains/factory/review-status/assets';
 export const DEFAULT_REVIEW_STATUS_GIF_URL = `${REVIEW_STATUS_ASSETS}/reviewing-light.gif`;
 export const DEFAULT_REVIEW_STATUS_GIF_DARK_URL = `${REVIEW_STATUS_ASSETS}/reviewing-dark.gif`;
 

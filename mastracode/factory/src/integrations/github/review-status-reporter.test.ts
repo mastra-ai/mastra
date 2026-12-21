@@ -453,8 +453,8 @@ describe('reviewStatusAnimationFromEnv', () => {
       gifDarkUrl: DEFAULT_REVIEW_STATUS_GIF_DARK_URL,
     });
     for (const url of [DEFAULT_REVIEW_STATUS_GIF_URL, DEFAULT_REVIEW_STATUS_GIF_DARK_URL]) {
-      const path = url.split('/mastra-ai/mastra/main/mastracode/factory/')[1]!;
-      expect(existsSync(fileURLToPath(new URL(`../../../${path}`, import.meta.url)))).toBe(true);
+      const path = url.split('/mastra-ai/mastra/main/')[1]!;
+      expect(existsSync(fileURLToPath(new URL(`../../../../../${path}`, import.meta.url)))).toBe(true);
     }
   });
 

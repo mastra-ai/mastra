@@ -48,7 +48,7 @@ describe('renderReviewStatusComment', () => {
       view({ state: state({ phase: 'reviewing', startedAt: '2026-11-05T10:01:00.123Z', head: HEAD }) }),
     );
     expect(body).toContain(
-      `<img src="${GIF}" alt="Animated ASCII factory with smoke puffing from its chimneys: Shipyard is reviewing this pull request" width="360">`,
+      `<img src="${GIF}" alt="Animated diff line swept by a green caret: Shipyard is reviewing this pull request" width="320">`,
     );
     expect(body).not.toContain('<picture>');
     // Shown smaller than the 468px asset; one width and no height keeps the aspect ratio.
@@ -64,14 +64,14 @@ describe('renderReviewStatusComment', () => {
       '> <picture>',
       `>   <source media="(prefers-color-scheme: dark)" srcset="${DARK_GIF}">`,
       `>   <source media="(prefers-color-scheme: light)" srcset="${GIF}">`,
-      `>   <img src="${GIF}" alt="Animated ASCII factory with smoke puffing from its chimneys: Shipyard is reviewing this pull request" width="360">`,
+      `>   <img src="${GIF}" alt="Animated diff line swept by a green caret: Shipyard is reviewing this pull request" width="320">`,
       '> </picture>',
       '>',
     ].join('\n');
     // Blank quoted lines around the block keep GitHub from reading the markup as text inside the alert.
     expect(body).toContain(picture);
     // The width sits on the fallback img, which sizes whichever source the theme picks.
-    expect(body.match(/width="360"/g)).toHaveLength(1);
+    expect(body.match(/width="320"/g)).toHaveLength(1);
     expect(body).not.toMatch(/height=/);
     expect(body).toContain('Shipyard is reviewing this pull request.');
     for (const phase of ['queued', 'retrying', 'completed', 'failed', 'cancelled'] as const) {
@@ -131,7 +131,7 @@ describe('renderReviewStatusComment', () => {
     expect(body).toContain('srcset="https://a.test/d.gif&quot;&gt;&lt;script&gt;"');
     expect(body).toContain('src="https://a.test/l.gif?a=1&amp;b=&quot;2&quot;"');
     expect(body).toContain(
-      'alt="Animated ASCII factory with smoke puffing from its chimneys: Bot &quot;x&quot; &lt;b&gt; is',
+      'alt="Animated diff line swept by a green caret: Bot &quot;x&quot; &lt;b&gt; is',
     );
     expect(body).not.toContain('<script>');
   });

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// Generates the animation the Factory review-status comment shows while a
-// review runs: an ASCII-art factory with smoke puffing up from its chimneys.
+// Generates the animation that Factories released before the diff-line strip
+// show while a review runs: an ASCII-art factory with smoke puffing up from its
+// chimneys. They link these files on `main`, so keep them. Current Factories use
+// packages/playground-ui/scripts/generate-factory-review-assets.mjs instead.
 // Writes one variant per GitHub theme, assets/review-status/reviewing-light.gif
 // and reviewing-dark.gif, which the comment switches between with <picture>.
 // Dependency-free (hand-rolled GIF89a + LZW) so the assets can be regenerated
