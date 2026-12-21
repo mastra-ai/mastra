@@ -1,5 +1,32 @@
 # @mastra/core
 
+## 1.92.0-alpha.6
+
+### Minor Changes
+
+- Added `userId`, `organizationId`, and `sessionId` to the columns supported by `count_distinct` in metric queries, so you can count active users, organizations, and sessions directly instead of fetching one breakdown row per value. See [#33653](https://github.com/mastra-ai/mastra/issues/33653). ([#33871](https://github.com/mastra-ai/mastra/pull/33871))
+
+  ```ts
+  const activeUsers = await storage.getMetricAggregate({
+    name: ['mastra_agent_duration_ms'],
+    aggregation: 'count_distinct',
+    distinctColumn: 'userId',
+    filters: { organizationId: 'org-1' },
+  });
+  ```
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`be820d4`](https://github.com/mastra-ai/mastra/commit/be820d4b0979aa3ec1da78f06148b702f16fdf51))
+
+- Fixed `CachingPubSub.subscribeFromOffset()` delivering events after the caller unsubscribed. Unsubscribing while the subscription is still being set up now stops the history replay and removes the transport subscription, instead of leaving the callback registered. ([#34024](https://github.com/mastra-ai/mastra/pull/34024))
+
+- Fixed missing workflow traces for evented workflows started with `run.startAsync()` or by a schedule. These runs now record a workflow run span with their step and agent spans nested under it, so the whole run shows as one trace in Studio and in exporters such as Langfuse and LangSmith. ([#33843](https://github.com/mastra-ai/mastra/pull/33843))
+
+- Added an optional `onSpanRebuilt` hook to `ObservabilityExporter`. Observability calls it when a span is rebuilt from a snapshot, so exporters that track span parents in memory can attach the spans started in this process to a parent that started in another one. ([#33848](https://github.com/mastra-ai/mastra/pull/33848))
+
+- Fixed `resumeStream()` and `resumeGenerate()` validating against the tool's `resumeSchema` when the run was suspended with a different schema, for example by an `afterToolCall` hook calling `suspend(payload, { resumeSchema })`. Resume data is now checked against the schema the suspension advertised, so a valid reply to the hook's question is accepted and an invalid one is rejected with the run still suspended. `listSuspendedRuns()` tool calls now include that `resumeSchema`. ([#34017](https://github.com/mastra-ai/mastra/pull/34017))
+
 ## 1.92.0-alpha.5
 
 ### Minor Changes
