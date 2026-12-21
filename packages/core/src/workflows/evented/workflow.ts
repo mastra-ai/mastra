@@ -1956,16 +1956,6 @@ export class EventedWorkflow<
           storageVersion,
         }) as unknown as Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion, TStartInput>);
 
-      const wasCached = this.runs.get(runIdToUse) === run;
-      this.cacheRun(run);
-
-      // Sync status from storage to in-memory run (fixes status tracking across workflow instances)
-      if (stored) {
-        run.workflowRunStatus = stored.status;
-      }
-      // A reopen does not execute, so no later settle would evict a run stored as suspended.
-      if (stored?.status === 'suspended' && !wasCached) hooks.registration.evict();
-
       if (!existsInStorage && shouldPersistSnapshot) {
         const initialSnapshot: WorkflowRunState = {
           runId: runIdToUse,
@@ -1989,6 +1979,18 @@ export class EventedWorkflow<
           options?.resourceId,
         );
       }
+
+      // Publish the handle only once its initial write succeeds. A failed open must not
+      // leave a pending run or a persistence override behind for the next caller.
+      const wasCached = this.runs.get(runIdToUse) === run;
+      this.cacheRun(run);
+
+      // Sync status from storage to in-memory run (fixes status tracking across workflow instances)
+      if (stored) {
+        run.workflowRunStatus = stored.status;
+      }
+      // A reopen does not execute, so no later settle would evict a run stored as suspended.
+      if (stored?.status === 'suspended' && !wasCached) hooks.registration.evict();
 
       return run;
     };

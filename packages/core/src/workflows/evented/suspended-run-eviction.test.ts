@@ -7,7 +7,7 @@
 
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
@@ -76,6 +76,18 @@ describe.each(engines)('$engine engine: suspended run eviction', ({ createWorkfl
     if (evented) await created.startWorkers();
     return created;
   }
+
+  it('only caches a new run after the initial snapshot succeeds', async () => {
+    const { workflow } = await setup();
+    const store = await storage!.getStore('workflows');
+    const error = new Error('first save failed');
+    vi.spyOn(store!, 'persistWorkflowSnapshot').mockRejectedValueOnce(error);
+    const runId = 'retry';
+    await expect(workflow.createRun({ runId })).rejects.toBe(error);
+    expect(workflow.runs.has(runId)).toBe(false);
+    const retry = await workflow.createRun({ runId });
+    expect((await retry.start({ inputData: {} })).status).toBe('suspended');
+  });
 
   it('evicts a run once its suspension is persisted', async () => {
     const { workflow } = await setup();
