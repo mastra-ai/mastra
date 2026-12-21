@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MastraDBMessage } from '../../agent';
 import { MessageList } from '../../agent';
-import { onThreadMessagesSaved } from '../../agent/thread-saves';
 import { createSignal } from '../../agent/signals';
+import { onThreadMessagesSaved } from '../../agent/thread-saves';
 import { recordTerminalErrorMessage } from '../../loop/shared/record-terminal-error-message';
 import { MemoryRunState } from '../../memory';
 import type { MemoryRuntimeContext } from '../../memory';
