@@ -698,6 +698,10 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     return true;
   }
 
+  supportsVersionedRunStatus(): boolean {
+    return true;
+  }
+
   supportsAppendHeaderPatch(): boolean {
     return true;
   }
@@ -2417,10 +2421,23 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
   async loadWorkflowRunStatus({
     workflowName,
     runId,
+    storageVersion,
   }: {
     workflowName: string;
     runId: string;
+    /** @experimental Limits the lookup to one store, as on `loadWorkflowSnapshot`. */
+    storageVersion?: 1 | 2;
   }): Promise<WorkflowRunStatus | null> {
+    if (storageVersion === 2) {
+      return (await this.loadWorkflowRunHeader({ workflowName, runId }))?.header.status ?? null;
+    }
+    if (storageVersion === 1) {
+      const v1 = await this.#client.execute({
+        sql: `SELECT json_extract(snapshot, '$.status') AS status FROM ${TABLE_WORKFLOW_SNAPSHOT} WHERE workflow_name = ? AND run_id = ?`,
+        args: [workflowName, runId],
+      });
+      return (v1.rows?.[0]?.status ?? null) as WorkflowRunStatus | null;
+    }
     // A storage v2 run's header first, then a v1 snapshot, as `loadWorkflowSnapshot` looks.
     const result = await this.#client.execute({
       sql: `SELECT COALESCE(
