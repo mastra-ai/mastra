@@ -278,8 +278,6 @@ minimumReleaseAgeExclude:
   - '@fastify/proxy-addr@5.1.1'
   # Renovate security update: fast-uri@4.2.3
   - 'fast-uri@3.1.8 || 4.2.3'
-  # Dependabot 2026-12-21: first inngest-cli release on tar 8 (clears tar <8.0.2 alerts).
-  - inngest-cli@1.58.1
   - 'fast-uri@4.2.1'
   - 'compression@1.8.2'
   - 'undici@8.11.2'

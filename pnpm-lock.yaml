@@ -9795,8 +9795,8 @@ importers:
         specifier: 4.13.18
         version: 4.13.18
       inngest-cli:
-        specifier: 1.58.1
-        version: 1.58.1(encoding@0.1.14)(supports-color@10.2.2)
+        specifier: ^1.49.0
+        version: 1.49.0(encoding@0.1.14)(supports-color@10.2.2)
       koa:
         specifier: ^3.2.1
         version: 3.3.0
@@ -26853,8 +26853,8 @@ packages:
   inline-style-parser@0.2.9:
     resolution: {integrity: sha512-IttN8BqKLxzUrnTqHI+/hwAJQItBAUjdoHERCDv+oOuX48VP6bzW8+QjOXSfoevzq3YrYAwX1uLHp8TqO9yIeg==}
 
-  inngest-cli@1.58.1:
-    resolution: {integrity: sha512-kws4sfzzzwtBPkoYQQegl9AqHnMRQsymCp3haGUOOWHJGpXJ5ZOVNpYmoHSjkxv3g6nsORVghw9xq2Cz/gmLjQ==}
+  inngest-cli@1.49.0:
+    resolution: {integrity: sha512-NFzVcaGUkUjKdzrnOHl+sGRs51MfcWHFUADLV6KcmGa0IXwVumyL/82MAiGCBPrHQjFzlcdci97gQjdVerrItQ==}
     hasBin: true
 
   inngest@4.26.2:
@@ -52383,12 +52383,12 @@ snapshots:
 
   inline-style-parser@0.2.9: {}
 
-  inngest-cli@1.58.1(encoding@0.1.14)(supports-color@10.2.2):
+  inngest-cli@1.49.0(encoding@0.1.14)(supports-color@10.2.2):
     dependencies:
       adm-zip: 0.6.1
       debug: 4.4.3(supports-color@10.2.2)
       node-fetch: 2.7.0(encoding@0.1.14)
-      tar: 8.1.10
+      tar: 7.5.24
     transitivePeerDependencies:
       - encoding
       - supports-color

@@ -79,7 +79,7 @@
     "fastify": "^5.12.7",
     "get-port": "7.1.0",
     "hono": "^4.13.13",
-    "inngest-cli": "1.58.1",
+    "inngest-cli": "^1.49.0",
     "koa": "^3.2.1",
     "koa-bodyparser": "^4.4.1",
     "tsdown": "0.23.10",
