@@ -26,6 +26,20 @@ describe('Workflow schema type inference', () => {
       void run.start({ inputData: { limit: 1 } });
     });
 
+    it('lets callers omit defaulted fields after .parallel() and .branch()', async () => {
+      const parallelRun = await createWorkflow({ id: 'w', inputSchema: v4, outputSchema: z.object({}) })
+        .parallel([stepOf(v4)])
+        .commit()
+        .createRun();
+      void parallelRun.start({ inputData: { q: 'x' } });
+
+      const branchRun = await createWorkflow({ id: 'w', inputSchema: v4, outputSchema: z.object({}) })
+        .branch([[async () => true, stepOf(v4)]])
+        .commit()
+        .createRun();
+      void branchRun.start({ inputData: { q: 'x' } });
+    });
+
     it('keeps getInitData typed with the parsed output', () => {
       const wf = createWorkflow({ id: 'w', inputSchema: v4, outputSchema: z.object({}) })
         .then(stepOf(v4))

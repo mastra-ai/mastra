@@ -2573,7 +2573,8 @@ export class Workflow<
     TOutput,
     { text: string },
     TRequestContext,
-    TStorageVersion
+    TStorageVersion,
+    TStartInput
   >;
   agent<TStepId extends string, TStepOutput>(
     agent: (SubAgent<TStepId, any> | Agent<TStepId, any>) & RequireAgentInput<TPrevSchema>,
@@ -2613,7 +2614,8 @@ export class Workflow<
     TOutput,
     { text: string },
     TRequestContext,
-    TStorageVersion
+    TStorageVersion,
+    TStartInput
   >;
   agent(agentOrId: any, options?: any, stepOptions?: { id?: string }): any {
     const isId = typeof agentOrId === 'string';
@@ -3134,7 +3136,8 @@ export class Workflow<
         >;
       },
       TRequestContext,
-      TStorageVersion
+      TStorageVersion,
+      TStartInput
     >;
   }
 
@@ -3201,7 +3204,8 @@ export class Workflow<
         >;
       },
       TRequestContext,
-      TStorageVersion
+      TStorageVersion,
+      TStartInput
     >;
   }
 
