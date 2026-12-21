@@ -2,7 +2,6 @@ import { useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { ButtonsGroup } from '@/ds/components/ButtonsGroup';
 import { Composer, ComposerActions, ComposerBox, ComposerInput, ComposerRing } from '@/ds/components/Composer';
-import type { ComposerInputProps } from '@/ds/components/Composer';
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/ds/components/Select';
 import { IconArrowUp } from '@/ds/icons/central/IconArrowUp';
 import { IconHammer } from '@/ds/icons/central/IconHammer';
@@ -23,7 +22,6 @@ export interface ComposerPreviewProps {
   busy?: boolean;
   disabled?: boolean;
   controls?: 'mode' | 'model';
-  variant?: ComposerInputProps['variant'];
 }
 
 export function ComposerPreview({
@@ -31,7 +29,6 @@ export function ComposerPreview({
   busy = false,
   disabled = false,
   controls = 'mode',
-  variant = 'inline',
 }: ComposerPreviewProps) {
   const [selectedMode, setSelectedMode] = useState(mode);
   const [running, setRunning] = useState(busy);
@@ -60,7 +57,6 @@ export function ComposerPreview({
             ref={inputRef}
             aria-label="Message"
             placeholder="Ask a question"
-            variant={variant}
             disabled={disabled}
             value={text}
             onChange={event => setText(event.target.value)}

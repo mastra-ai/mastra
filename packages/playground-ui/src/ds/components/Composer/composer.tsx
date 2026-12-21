@@ -19,7 +19,6 @@ import './composer-status.css';
 export type ComposerProps = ComponentProps<'form'>;
 
 export interface ComposerInputProps extends ComponentProps<'textarea'> {
-  variant?: 'inline' | 'textarea';
   maxHeight?: string;
 }
 
@@ -111,15 +110,7 @@ export function ComposerAttachments({ className, ...props }: ComponentProps<'div
   );
 }
 
-export function ComposerInput({
-  ref,
-  className,
-  variant = 'inline',
-  maxHeight,
-  autoComplete,
-  placeholder,
-  ...props
-}: ComposerInputProps) {
+export function ComposerInput({ ref, className, maxHeight, autoComplete, placeholder, ...props }: ComposerInputProps) {
   const shellInputRef = use(ChatShellComposerInputContext);
   const ownRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = useMemo(() => mergeRefs(ref, shellInputRef, ownRef), [ref, shellInputRef]);
@@ -128,14 +119,12 @@ export function ComposerInput({
     ownRef.current?.dispatchEvent(new Event(COMPOSER_FIT_EVENT, { bubbles: true }));
   }, [props.value, placeholder]);
   return (
-    <ScrollArea maxHeight={maxHeight ?? (variant === 'textarea' ? '16rem' : '13rem')}>
+    <ScrollArea maxHeight={maxHeight ?? '13rem'}>
       <textarea
         ref={inputRef}
         data-slot="composer-input"
-        data-variant={variant}
         className={cn(
-          'field-sizing-content w-full resize-none overflow-hidden bg-transparent px-3 pt-3 pb-2 text-body-sm zoom-safe-text text-muted-foreground outline-hidden placeholder:text-placeholder focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-50',
-          variant === 'textarea' ? 'min-h-28' : 'min-h-10',
+          'field-sizing-content min-h-10 w-full resize-none overflow-hidden bg-transparent px-3 pt-3 pb-2 text-body-sm zoom-safe-text text-muted-foreground outline-hidden placeholder:text-placeholder focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-50',
           className,
         )}
         // A blank placeholder keeps `:placeholder-shown`, which the one-line layout reads as "no draft".

@@ -6,7 +6,6 @@ import { ContextMenu } from '@/ds/components/ContextMenu/context-menu';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horizontal';
 import { IconEyeOpen } from '@/ds/icons/central/IconEyeOpen';
-import { IconPencil } from '@/ds/icons/central/IconPencil';
 import { raisedSurfaceStyle, surfaceStateLayerStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/utils/cn';
 
@@ -20,8 +19,6 @@ export interface ComposerAttachmentProps {
   name: string;
   children: ReactNode;
   onRemove: () => void;
-  /** Optional application-owned editor, available in the sleeve and context menu. */
-  onEdit?: () => void;
   /** Explicitly enables the context-menu preview action. Applications own preview state or navigation. */
   onPreview?: () => void;
   /** Inline entries allow a little more width for long filenames. */
@@ -32,7 +29,6 @@ export function ComposerAttachment({
   name,
   children,
   onRemove,
-  onEdit,
   onPreview,
   variant = 'thumbnail',
 }: ComposerAttachmentProps) {
@@ -163,19 +159,6 @@ export function ComposerAttachment({
           >
             <IconCrossMedium />
           </Button>
-          {onEdit && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="h-auto w-full flex-1 [--button-radius:var(--attachment-action-radius)]"
-              onClick={onEdit}
-              aria-label={`Edit ${name}`}
-              title={`Edit ${name}`}
-            >
-              <IconPencil />
-            </Button>
-          )}
         </div>
         <Button
           type="button"
@@ -197,13 +180,7 @@ export function ComposerAttachment({
             <span>Preview</span>
           </ContextMenu.Item>
         )}
-        {onEdit && (
-          <ContextMenu.Item className="min-h-11" onSelect={() => runMenuAction(onEdit)}>
-            <IconPencil />
-            <span>Edit</span>
-          </ContextMenu.Item>
-        )}
-        {(onPreview || onEdit) && <ContextMenu.Separator />}
+        {onPreview && <ContextMenu.Separator />}
         <ContextMenu.Item className="min-h-11" variant="destructive" onSelect={() => runMenuAction(onRemove)}>
           <IconCrossMedium />
           <span>Remove</span>

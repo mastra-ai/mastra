@@ -14,7 +14,7 @@ const meta: Meta<typeof Composer> = {
     docs: {
       description: {
         component:
-          'ComposerRing owns the rim: it lights from the top on hover and focus, and while busy faint mono threads of light wander its top edge around the centre, so it always reads as working. ComposerInput uses the inline height by default, or variant="textarea" for a taller draft; maxHeight remains available. Compose the shared surface, input, and actions with application-owned controls, draft state, attachments, and send/cancel callbacks. See [Composer Attachments](?path=/docs/ai-composer-attachments--docs) for the shared Studio and Factory attachment cards, previews, and removal controls. Changing mode never implies a running state. The interactive previews simulate sending and stopping; they do not call an agent.',
+          'ComposerRing owns the rim: it lights from the top on hover and focus, and while busy faint mono threads of light wander its top edge around the centre, so it always reads as working. ComposerInput grows with the draft up to maxHeight. Compose the shared surface, input, and actions with application-owned controls, draft state, attachments, and send/cancel callbacks. See [Composer Attachments](?path=/docs/ai-composer-attachments--docs) for the shared Studio and Factory attachment cards, previews, and removal controls. Changing mode never implies a running state. The interactive previews simulate sending and stopping; they do not call an agent.',
       },
     },
   },
@@ -108,10 +108,6 @@ export const WithModeControls: Story = {
 
 export const WithModelAndVoiceControls: Story = {
   render: () => <ComposerPreview controls="model" />,
-};
-
-export const TallDraft: Story = {
-  render: () => <ComposerPreview variant="textarea" mode="plan" />,
 };
 
 export const Disabled: Story = {
