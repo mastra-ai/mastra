@@ -16,6 +16,7 @@ import type {
   VaultSubject,
   VaultDecision,
   VaultGrant,
+  VaultGrantLink,
   VaultPrincipal,
   VaultScope,
   GrantSigner,
@@ -155,7 +156,7 @@ function ownersFor(scope: VaultScope, principal: VaultPrincipal): VaultSubject[]
   return owners;
 }
 /** Strictly wider scopes than `scope`, most specific first: its project, then its org. */
-function userScopesAbove({ orgId, projectId, environmentId }: VaultScope): VaultScope[] {
+function scopesAbove({ orgId, projectId, environmentId }: VaultScope): VaultScope[] {
   if (projectId === undefined && environmentId === undefined) return [];
   return [...(projectId !== undefined && environmentId !== undefined ? [{ orgId, projectId }] : []), { orgId }];
 }
@@ -284,21 +285,26 @@ export class Vault implements VaultBroker {
         throw new Error('Invalid Vault grant');
     return rows;
   }
-  /** The active, signed user- or agent-owned grant `grantId` that `principal` may use, or `undefined`. */
+  /** The active, signed grant (at the binding's scope, a user's wider scope, or an agent's project scope) `grantId` that `principal` may use, or `undefined`. */
   async #parent(scope: VaultScope, principal: VaultPrincipal, grantId: string) {
     let row = (
       await this.#opts.storage.listActiveGrantsForOwners({ ...scope, owners: ownersFor(scope, principal) })
     ).find(r => r.id === grantId);
     let at: VaultScope = scope;
-    // A user grant scoped to the org, or to the binding's project, covers the binding too.
-    if (!row && principal.userId !== undefined)
-      for (const wider of userScopesAbove(scope)) {
-        row = (
-          await this.#opts.storage.listActiveGrantsForOwners({
-            ...wider,
-            owners: [{ kind: 'user', id: principal.userId }],
-          })
-        ).find(r => r.id === grantId);
+    // A user grant scoped to the org or the binding's project covers the binding too; an agent grant
+    // only reaches across environments of its own project, never across the org.
+    if (!row)
+      for (const wider of scopesAbove(scope)) {
+        const widerOwners: VaultSubject[] = [
+          ...(principal.agentId && wider.projectId !== undefined
+            ? [{ kind: 'agent' as const, id: principal.agentId }]
+            : []),
+          ...(principal.userId ? [{ kind: 'user' as const, id: principal.userId }] : []),
+        ];
+        if (!widerOwners.length) continue;
+        row = (await this.#opts.storage.listActiveGrantsForOwners({ ...wider, owners: widerOwners })).find(
+          r => r.id === grantId,
+        );
         if (row) {
           at = wider;
           break;
@@ -310,7 +316,9 @@ export class Vault implements VaultBroker {
       row.orgId !== at.orgId ||
       row.projectId !== at.projectId ||
       row.environmentId !== at.environmentId ||
-      (at !== scope && row.ownerKind !== 'user') ||
+      (at !== scope &&
+        row.ownerKind !== 'user' &&
+        !(row.ownerKind === 'agent' && at.projectId !== undefined && at.projectId === scope.projectId)) ||
       !usableBy(row, principal) ||
       !(await this.#valid('grant', row))
     )
@@ -462,6 +470,25 @@ export class Vault implements VaultBroker {
           expectedMac: row.mac,
           ...(await this.#sign('grant', { ...row, revokedAt })),
         });
+      },
+      links: async ({ orgId, grantId }) => {
+        requireLicense();
+        if (!orgId || !grantId) throw new TypeError('Vault grant links need an orgId and grantId');
+        const links: VaultGrantLink[] = [];
+        for (const row of await this.#opts.storage.listActiveLinkedGrants({ orgId, parentGrantId: grantId })) {
+          // Only bindings borrow parents; skip anything else and any row the broker did not sign.
+          if ((row.ownerKind !== 'server' && row.ownerKind !== 'sandbox') || !(await this.#valid('grant', row)))
+            continue;
+          links.push({
+            grantId: row.id,
+            target: row.ownerKind,
+            bindingId: row.ownerId,
+            orgId: row.orgId,
+            ...(row.projectId !== undefined && { projectId: row.projectId }),
+            ...(row.environmentId !== undefined && { environmentId: row.environmentId }),
+          });
+        }
+        return links;
       },
     };
   }

@@ -208,6 +208,13 @@ export interface VaultSandboxConfig {
   onDestroy: () => Promise<void>;
 }
 
+/** A binding grant that borrows another grant through `credential: { type: 'parent' }`. */
+export interface VaultGrantLink extends VaultScope {
+  grantId: string;
+  target: VaultTarget['type'];
+  bindingId: string;
+}
+
 export type VaultBindingOptions = VaultPrincipal &
   BindingContext &
   (
@@ -257,7 +264,8 @@ export interface VaultOptions {
   serverId?: string;
   toolScope?: { projectId: string; environmentId: string };
   signer?: GrantSigner;
-  sources?: CredentialSource[];
+  /** Sources of any param type; Vault validates each grant's params with its source's schema before use. */
+  sources?: CredentialSource<any>[];
   allowedHosts?: string[];
   allowInsecureHttp?: boolean;
   onAudit?: VaultAuditHandler;
@@ -282,6 +290,11 @@ export interface VaultBroker {
     ): Promise<VaultGrant>;
     list(input: OwnerScope): Promise<VaultGrant[]>;
     revoke(input: OwnerScope & { grantId: string }): Promise<boolean>;
+    /**
+     * Live bindings that borrow `grantId` as a parent, including after the parent is revoked.
+     * Use it to clean up what a grant created, e.g. stop servers once their parent is revoked.
+     */
+    links(input: { orgId: string; grantId: string }): Promise<VaultGrantLink[]>;
   };
   bind(options: VaultBindingOptions): Promise<VaultBinding>;
   getBinding(options: VaultBindingOptions & { bindingId: string }): Promise<VaultBinding>;

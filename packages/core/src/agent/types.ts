@@ -462,7 +462,7 @@ export interface AgentSubscribeToThreadOptions extends AgentThreadIdentityOption
    * newer than that history, then live parts. Pending approval and suspension
    * chunks are always emitted.
    */
-  withInitialHistory?: boolean | { perPage?: number };
+  withInitialHistory?: boolean | { perPage?: number | false };
   /** Emit ordered thread-run-status chunks, including retained outcomes. Defaults to false. */
   withRunStatus?: boolean;
   /** Request context used to resolve the agent's memory when loading initial history. */

@@ -824,6 +824,9 @@ export class CoreToolBuilder extends MastraBase {
                   (resumeSchema
                     ? JSON.stringify(standardSchemaToJSONSchema(toStandardSchema(resumeSchema), { io: 'input' }))
                     : undefined),
+                // The tool's own schema stays validated by the tool (refinements, rebuilt tools); only a
+                // schema the caller chose is persisted for resume validation. (#33166)
+                ...(suspendOptions?.resumeSchema === undefined && resumeSchema ? { __toolResumeSchema: true } : {}),
               };
               return execOptions.suspend?.(args, newSuspendOptions);
             },

@@ -183,7 +183,7 @@ function isUnknownOperation(error: unknown): boolean {
   return (error as { status?: unknown }).status === 404 && (error as Error).message === 'Knowledge operation not found';
 }
 
-// Dates cross the wire as `{ __knowledgeDate }` anywhere in a value, as the service has always read
+// The generic transport revives `{ __knowledgeDate }` anywhere in a value, as the service has always read
 // them. Maps are tagged `{ __knowledgeMap: entries }` only as the whole result of the operations that
 // return one, and are revived only there, so caller data shaped like a Map tag stays plain JSON.
 function dateTag(value: unknown): value is { __knowledgeDate: string } {
@@ -208,6 +208,57 @@ function encode(value: unknown): string {
 function decode<T>(text: string): T {
   return JSON.parse(text, (_key, value: unknown) => (dateTag(value) ? new Date(value.__knowledgeDate) : value)) as T;
 }
+
+// Revive only page dates in the pages a result carries. Properties can contain literal objects that
+// look like date tags; the rest of the result revives as usual.
+function decodePages(text: string): unknown {
+  const { result } = JSON.parse(text) as { result: unknown };
+  const pages = new Set(pagesIn(result));
+  const revive = (value: unknown): unknown => {
+    if (dateTag(value)) return new Date(value.__knowledgeDate);
+    if (!value || typeof value !== 'object') return value;
+    const record = value as Record<string, unknown>;
+    const keys = pages.has(value) ? pageDates.filter(key => key in record) : Object.keys(record);
+    for (const key of keys) record[key] = revive(record[key]);
+    return value;
+  };
+  return revive(result);
+}
+
+const pageDates = ['createdAt', 'updatedAt', 'occurredAt', 'deletedAt'];
+
+// Where the pages are in a page-returning result: the result itself, a list, `{ pages }`,
+// `{ scope }`, or search hits that carry `page`.
+function pagesIn(result: unknown): unknown[] {
+  if (Array.isArray(result))
+    return result.map(entry => (entry && typeof entry === 'object' && 'page' in entry ? entry.page : entry));
+  if (result && typeof result === 'object') {
+    if ('pages' in result && Array.isArray(result.pages)) return result.pages;
+    if ('scope' in result) return [result.scope];
+  }
+  return [result];
+}
+
+// Operations whose results are or carry pages.
+const pageResults = new Set<string>([
+  'getPage',
+  'getPageByPath',
+  'getPages',
+  'getPagesAtPaths',
+  'findPagesByName',
+  'listPages',
+  'listChildPages',
+  'createPage',
+  'updatePage',
+  'movePage',
+  'mergePages',
+  'deletePage',
+  'searchPages',
+  'getScopesByAddress',
+  'listChildScopes',
+  'materializeScope',
+  'materializeScopeWithExpectedParent',
+]);
 
 // Sequence reads whose whole result is a Map.
 const mapResults = new Set<string>(['getItemsByExternalId', 'getItemLinkRevisions']);
@@ -313,8 +364,9 @@ class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
   declare replaceItemLinks: KnowledgeSequencesStorage['replaceItemLinks'];
 }
 
+type PageWrite = 'createPage' | 'updatePage' | 'movePage';
+
 class RemoteKnowledgeStorage extends KnowledgeStorage {
-  #pageRecordsV1 = false;
   readonly #unsupported = new Set<BatchOperation | ItemLinkOperation | 'getSchemas'>();
   readonly #sequences = new RemoteKnowledgeSequences(this);
   // Sequence operations an older service answered as unknown. Each is turned off on its own, so one
@@ -335,7 +387,19 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     // from KnowledgeStorage, reaches the service when it calls them on `this`.
     for (const operation of operations) {
       if (operation === 'listPageActivity' || operation === 'materializeScope') continue;
-      own(this, operation, (input?: unknown) => this.request(operation, input));
+      if (operation === 'createPage' || operation === 'updatePage' || operation === 'movePage') {
+        own(this, operation, async (input: Parameters<KnowledgeStorage[PageWrite]>[0]) => {
+          if (!input.record) return this.request(operation, input);
+          const { schema, type, properties, requireStrictPages } = input.record;
+          if (operation === 'createPage' && requireStrictPages !== undefined)
+            throw new KnowledgeUnsupportedCapabilityError('requireStrictPages');
+          // The service binds the schema. Keep caller properties as JSON, not transport dates.
+          const record = { schema, type, properties: properties && JSON.parse(JSON.stringify(properties)) };
+          return this.request(operation, { ...input, record });
+        });
+      } else {
+        own(this, operation, (input?: unknown) => this.request(operation, input));
+      }
     }
     own(this, 'listPageActivity', (input: Parameters<KnowledgeStorage['listPageActivity']>[0]) =>
       this.#listPageActivity(input),
@@ -344,7 +408,11 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       this.#materializeScope(input),
     );
     for (const operation of sequenceWriteOperations) {
-      own(this, operation, (input: unknown) => this.sequenceWrite(operation, input));
+      own(this, operation, async (input: Parameters<KnowledgeStorage[typeof operation]>[0]) => {
+        if ('page' in input && input.page.record !== undefined)
+          throw new KnowledgeUnsupportedCapabilityError('sequence page records');
+        return this.sequenceWrite(operation, input);
+      });
     }
     // An optional batch read reads as absent once the service has answered that it doesn't have it.
     for (const operation of batchOperations) {
@@ -379,7 +447,6 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         // This client merges the instance's scope declarations (`getScopeDeclarations`) into its own, so
         // the service leaves its read views as they are rather than widening them for older clients.
         'x-mastra-knowledge-store-declarations': 'merged',
-        'x-mastra-knowledge-page-records': '1',
       },
       body: encode({ input: this.runScopes ? { scopes: this.runScopes, input } : input }),
       signal: AbortSignal.timeout(30_000),
@@ -419,6 +486,8 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       const name = body.name ?? body.error?.name;
       if (name === 'KnowledgeUnsupportedCapabilityError')
         throw Object.assign(new KnowledgeUnsupportedCapabilityError(operation, message), { status: response.status });
+      if (name === 'PageRecordInvalidError')
+        throw Object.assign(new TypeError(message), { name, field: body.field, status: response.status });
       if (name === 'KnowledgeSchemaRequiredError') throw new coreStorage.KnowledgeSchemaRequiredError();
       if (name === 'KnowledgeSequenceNotFoundError' && typeof body.pageId === 'string') {
         throw new coreStorage.KnowledgeSequenceNotFoundError(body.pageId);
@@ -489,9 +558,8 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       }
       throw Object.assign(new Error(message), { status: response.status });
     }
-    const { result } = decode<{ result?: unknown }>(text);
-    this.#pageRecordsV1 = response.headers.get('x-mastra-knowledge-page-records') === '1';
-    return result;
+    if (pageResults.has(operation)) return decodePages(text);
+    return decode<{ result?: unknown }>(text).result;
   }
 
   async sequenceRequest(operation: SequenceOperation, input: unknown): Promise<unknown> {
@@ -722,7 +790,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       supportsExplicitReset: false,
       // The service's stores keep a pin's kind and depth, so listing pins round-trip.
       supportsPinKinds: true,
-      pageRecordsV1: this.#pageRecordsV1,
+      pageRecordsV1: true,
       // The service runs sequence page creation and item writes in its own transactions.
       supportsSequenceWrites: this.#writesSequences(),
     } as const;

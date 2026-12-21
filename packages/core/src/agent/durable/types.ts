@@ -760,6 +760,9 @@ export interface AgentErrorEventData {
     name: string;
     message: string;
     stack?: string;
+    status?: number;
+    code?: string | number;
+    expose?: boolean;
   };
   delivery?: 'reject';
 }

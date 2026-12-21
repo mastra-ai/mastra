@@ -28,22 +28,16 @@
     "qwen4-35b-a3b"
   ],
   "reasoning": {
-    "gpt-oss-120b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
     "gpt-oss-20b": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high"]
       }
     ],
-    "qwen3.8-27b": [
+    "gpt-oss-120b": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
+        "values": ["none", "low", "medium", "high"]
       }
     ],
     "gemma-4-26b-a4b": [
@@ -58,10 +52,16 @@
         "values": ["low", "high"]
       }
     ],
-    "deepseek-v4.1-flash": [
+    "qwen3.8-27b": [
       {
         "type": "effort",
-        "values": ["none", "low", "high"]
+        "values": ["none", "low", "medium", "xhigh"]
+      }
+    ],
+    "qwen4-35b-a3b": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "xhigh"]
       }
     ],
     "gemma-4-31b": [
@@ -70,10 +70,10 @@
         "values": ["none", "high"]
       }
     ],
-    "qwen4-35b-a3b": [
+    "deepseek-v4.1-flash": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "xhigh"]
+        "values": ["none", "low", "high"]
       }
     ]
   }

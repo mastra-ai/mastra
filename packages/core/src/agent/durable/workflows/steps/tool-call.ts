@@ -5,7 +5,7 @@ import { sanitizeToolArguments } from '../../../../background-tasks/resolve-conf
 import type { ToolBackgroundConfig } from '../../../../background-tasks/types';
 import type { PubSub } from '../../../../events/pubsub';
 import { STEP_MODEL_MESSAGES_KEY } from '../../../../loop/run-scope-keys';
-import { approvalResumeSchema } from '../../../../loop/shared/approval-schema';
+import { approvalResumeSchema, toResumeJsonSchema } from '../../../../loop/shared/approval-schema';
 import { takeDelegationFailure } from '../../../../loop/shared/delegation-outcome';
 import { normalizeModelOutput } from '../../../../loop/shared/normalize-model-output';
 import { readToolResultFromMessageList } from '../../../../loop/shared/read-tool-result';
@@ -2389,6 +2389,11 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             toolCallId,
             toolName,
             resumeLabel: suspendOptions?.resumeLabel,
+            // The schema this suspension advertised, so resume validates against it. (#33166)
+            ...(suspendOptions?.resumeSchema !== undefined &&
+            !(suspendOptions as { __toolResumeSchema?: boolean }).__toolResumeSchema
+              ? { __resumeSchema: toResumeJsonSchema(suspendOptions.resumeSchema) }
+              : {}),
             // Persist the inner suspended run id in the workflow snapshot,
             // partitioned per tool call (resumeLabel = toolCallId), so the
             // resume leg continues the delegate's suspended run instead of
