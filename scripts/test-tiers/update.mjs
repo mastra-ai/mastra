@@ -1013,15 +1013,15 @@ const ENDED_EARLY = new Set(['cancelled', 'timed_out']);
 const JOB_WORKFLOWS = ['prebuild.yml', 'secrets.test-workspaces.yml', 'lint.yml'];
 // Job logs contain terminal colour codes; newer gh refuses to print them without
 // --allow-escape-sequences, older gh doesn't know the flag.
-const jobLog = jobId => {
+export function jobLog(jobId, request = gh) {
   const url = `repos/${repo}/actions/jobs/${jobId}/logs`;
   try {
-    return gh('--allow-escape-sequences', url);
+    return request('--allow-escape-sequences', url);
   } catch (error) {
     if (!/unknown flag/.test(String(error.stderr))) throw error;
-    return gh(url);
+    return request(url);
   }
-};
+}
 
 function packageDir(file) {
   const parts = file.split('/');
