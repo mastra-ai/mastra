@@ -340,12 +340,8 @@ function createPreservedDeclaration(
   );
 }
 
-function isMastraReExport(specifier: t.Node): boolean {
-  return (
-    t.isExportSpecifier(specifier) &&
-    t.isIdentifier(specifier.exported, { name: 'mastra' }) &&
-    t.isIdentifier(specifier.local, { name: 'mastra' })
-  );
+function isMastraReExport(specifier: t.Node): specifier is t.ExportSpecifier {
+  return t.isExportSpecifier(specifier) && t.isIdentifier(specifier.exported, { name: 'mastra' });
 }
 
 function hasLocalMastraBinding(ast: t.File): boolean {
@@ -372,7 +368,7 @@ function createTemporalActivitiesHelperStatements(
 
   const helperSource = `
     function withRequestContext(params, args) {
-      const { requestContext, initData, ...rest } = params;
+      const { requestContext, initData, mastra: _mastra, ...rest } = params;
       let suspended;
       return {
         ...rest,
@@ -771,20 +767,18 @@ export async function buildTemporalActivitiesModule(
 
               if (statement.declaration == null && statement.source) {
                 if (!isEntry) {
-                  const mastraSpecifiers = statement.specifiers.filter(
-                    specifier =>
-                      t.isExportSpecifier(specifier) && t.isIdentifier(specifier.exported, { name: 'mastra' }),
-                  );
+                  const mastraSpecifiers = statement.specifiers.filter(isMastraReExport);
                   if (mastraSpecifiers.length > 0) {
                     statements.push(t.exportNamedDeclaration(null, mastraSpecifiers, statement.source));
                   }
                   continue;
                 }
 
-                if (statement.specifiers.some(isMastraReExport)) {
+                const mastraSpecifier = statement.specifiers.find(isMastraReExport);
+                if (mastraSpecifier) {
                   statements.push(
                     t.importDeclaration(
-                      [t.importSpecifier(t.identifier('mastra'), t.identifier('mastra'))],
+                      [t.importSpecifier(t.identifier('mastra'), t.cloneNode(mastraSpecifier.local))],
                       t.stringLiteral(rebaseModulePath(statement.source.value, sourceFilePath, id)),
                     ),
                   );

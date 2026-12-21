@@ -5,6 +5,7 @@ function withRequestContext(params, args) {
   const {
     requestContext,
     initData,
+    mastra: _mastra,
     ...rest
   } = params;
   let suspended;

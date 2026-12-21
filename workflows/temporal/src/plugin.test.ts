@@ -446,10 +446,13 @@ describe('Temporal prebuild integration', () => {
       (globalThis as typeof globalThis & { __temporalTestObservability: unknown }).__temporalTestObservability =
         observability;
 
-      const mastraSource = 'const mastra = { observability: globalThis.__temporalTestObservability };';
+      const mastraSource =
+        'const mastra = (globalThis.__temporalTestMastra = { observability: globalThis.__temporalTestObservability, getAgent() {}, getAgentById() {}, getWorkflow() {}, getWorkflowById() {} });';
       mockCompiledBundle(
         `
         import { init } from '@mastra/temporal';
+        import { externalStep } from './external-step.mjs';
+        export { externalStep };
 
         const { createWorkflow, createStep } = init({ client: undefined, taskQueue: 'mastra' });
         ${reExportMastra ? "export { mastra } from './mastra.mjs';" : mastraSource}
@@ -487,10 +490,33 @@ describe('Temporal prebuild integration', () => {
         export const failingWorkflow = createWorkflow({ id: 'failing-workflow' }).then(fail).commit();
         export const pairWorkflow = createWorkflow({ id: 'pair-workflow' }).parallel([approve, approveB]).commit();
         export const cancelledWorkflow = createWorkflow({ id: 'cancelled-workflow' }).then(cancelled).commit();
+        const localMastraStep = createStep({
+          id: 'local-mastra-step',
+          execute: async ({ mastra: stepMastra }) => ({
+            hasMastra: stepMastra !== undefined,
+            isWrapped: stepMastra !== undefined && stepMastra !== globalThis.__temporalTestMastra,
+          }),
+        });
+
         export const suspendAndFailWorkflow = createWorkflow({ id: 'suspend-and-fail' }).parallel([approve, fail]).commit();
         export const twoApprovalsWorkflow = createWorkflow({ id: 'two-approvals' }).then(approve).then(approveB).commit();
+        export const externalStepWorkflow = createWorkflow({ id: 'external-step-workflow' }).then(externalStep).commit();
+        export const localMastraWorkflow = createWorkflow({ id: 'local-mastra-workflow' }).then(localMastraStep).commit();
       `,
-        { 'mastra.mjs': "export { mastra } from './app.mjs';", 'app.mjs': `export ${mastraSource}` },
+        {
+          'mastra.mjs': "export { mastra } from './app.mjs';",
+          'app.mjs': `export ${mastraSource}`,
+          'external-step.mjs': `
+            import { createStep } from '@mastra/core/workflows';
+            export const externalStep = createStep({
+              id: 'externalStep',
+              execute: async ({ mastra: stepMastra, tracingContext }) => ({
+                hasMastra: stepMastra !== undefined,
+                hasTracingContext: tracingContext?.currentSpan !== undefined,
+              }),
+            });
+          `,
+        },
       );
 
       const plugin = new MastraPlugin(path.join(tempDir, 'src', 'index.ts'), tempDir);
@@ -752,6 +778,55 @@ describe('Temporal prebuild integration', () => {
         result: { city: 'Delhi' },
       });
       expect(exporter.getIncompleteSpans()).toEqual([]);
+    });
+
+    it('finishes the run when a span Activity fails', async () => {
+      const { workflows, activities } = await buildWorker();
+      activities['mastra.span.start'] = async () => {
+        throw new Error('Activity function mastra.span.start is not registered on this Worker');
+      };
+
+      await expect(workflows.packingWorkflow!({ inputData: { city: 'Delhi' }, tracing: {} })).resolves.toMatchObject({
+        status: 'success',
+        result: { city: 'Delhi' },
+      });
+    });
+
+    it('only passes mastra to steps in modules with a mastra binding, regardless of tracing', async () => {
+      const { workflows, activities } = await buildWorker();
+
+      // Module without a mastra binding never receives mastra (tracing on or off)
+      await expect(workflows.externalStepWorkflow!({ inputData: {}, tracing: {} })).resolves.toMatchObject({
+        status: 'success',
+        result: { hasMastra: false, hasTracingContext: true },
+      });
+      await expect(workflows.externalStepWorkflow!({ inputData: {} })).resolves.toMatchObject({
+        status: 'success',
+        result: { hasMastra: false, hasTracingContext: false },
+      });
+
+      // Module with a mastra binding receives wrapped mastra when tracing is on, unwrapped when off
+      await expect(workflows.localMastraWorkflow!({ inputData: {}, tracing: {} })).resolves.toMatchObject({
+        status: 'success',
+        result: { hasMastra: true, isWrapped: true },
+      });
+      await expect(workflows.localMastraWorkflow!({ inputData: {} })).resolves.toMatchObject({
+        status: 'success',
+        result: { hasMastra: true, isWrapped: false },
+      });
+
+      // Same behavior when span start fails
+      activities['mastra.span.start'] = async () => {
+        throw new Error('span start failed');
+      };
+      await expect(workflows.externalStepWorkflow!({ inputData: {}, tracing: {} })).resolves.toMatchObject({
+        status: 'success',
+        result: { hasMastra: false, hasTracingContext: false },
+      });
+      await expect(workflows.localMastraWorkflow!({ inputData: {}, tracing: {} })).resolves.toMatchObject({
+        status: 'success',
+        result: { hasMastra: true, isWrapped: false },
+      });
     });
   });
 
