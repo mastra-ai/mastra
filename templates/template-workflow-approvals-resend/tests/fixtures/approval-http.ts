@@ -154,15 +154,16 @@ export async function gateway(upstream: () => string, stallDecisionResponse = fa
           headers,
         },
         response => {
-        response.once('error', upstreamFailed);
-        outgoing.writeHead(response.statusCode!, response.headers);
-        if (stallDecisionResponse && incoming.method === 'POST' && response.statusCode === 202) {
-          outgoing.flushHeaders();
-          response.resume();
-          return;
-        }
-        response.pipe(outgoing);
-      });
+          response.once('error', upstreamFailed);
+          outgoing.writeHead(response.statusCode!, response.headers);
+          if (stallDecisionResponse && incoming.method === 'POST' && response.statusCode === 202) {
+            outgoing.flushHeaders();
+            response.resume();
+            return;
+          }
+          response.pipe(outgoing);
+        },
+      );
       proxy.once('error', upstreamFailed);
       outgoing.once('close', () => {
         if (!outgoing.writableFinished) proxy.destroy();
