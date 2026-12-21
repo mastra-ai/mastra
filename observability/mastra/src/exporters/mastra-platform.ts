@@ -71,6 +71,33 @@ const SIGNAL_PUBLISH_SUFFIXES: Record<PlatformSignal, string> = {
 
 const DEFAULT_PLATFORM_SPAN_FILTER = (span: AnyExportedSpan): boolean => span.type !== SpanType.MODEL_CHUNK;
 
+/**
+ * Whether re-sending the same batch could succeed. A 4xx that is not one of the
+ * transient statuses means the collector understood the request and refused it
+ * (413 for an oversized batch, 400 for a malformed one), so every retry repeats
+ * the same bytes for a response that cannot change. Retrying those multiplied
+ * egress on exactly the batches that failed.
+ */
+function isRetryableStatus(status: number): boolean {
+  if (status >= 400 && status < 500) return status === 408 || status === 425 || status === 429;
+  return true;
+}
+
+/** An upload the collector refused with a status that resending cannot fix, so it was sent only once. */
+class NonRetryableUploadError extends Error {
+  constructor(
+    readonly status: number,
+    cause: unknown,
+  ) {
+    super(`Request failed with non-retryable status: ${status}`, { cause });
+    this.name = 'NonRetryableUploadError';
+  }
+}
+
+/** How a dropped batch's log line describes the failure: sent once, or given up on after retrying. */
+const describeUploadFailure = (error: unknown) =>
+  error instanceof NonRetryableUploadError ? `was rejected with status ${error.status}` : 'failed after all retries';
+
 // Stop-signal contract: when the org's observability quota is exhausted, the
 // collector rejects every publish route with 402 Payment Required plus the
 // headers below. 402 is deliberately non-retryable: the exporter must drop the
@@ -869,6 +896,7 @@ export class MastraPlatformExporter extends BaseExporter {
     // never be re-sent), but the thrown error loses the Response and its
     // retry-after header, so we keep a reference here.
     let quotaResponse: Response | undefined;
+    let rejectedStatus: number | undefined;
     let response: Response;
 
     try {
@@ -882,7 +910,9 @@ export class MastraPlatformExporter extends BaseExporter {
             return false;
           }
 
-          return true;
+          if (isRetryableStatus(res.status)) return true;
+          rejectedStatus = res.status;
+          return false;
         },
       );
     } catch (error) {
@@ -893,6 +923,7 @@ export class MastraPlatformExporter extends BaseExporter {
         return;
       }
 
+      if (rejectedStatus !== undefined) throw new NonRetryableUploadError(rejectedStatus, error);
       throw error;
     }
 
@@ -1037,7 +1068,7 @@ export class MastraPlatformExporter extends BaseExporter {
         });
         this.byteBatcher?.clearQueued();
       } else {
-        this.logger.error('Byte batch upload failed after retries, dropping batch', {
+        this.logger.error(`Byte batch upload ${describeUploadFailure(error)}, dropping batch`, {
           signal,
           droppedBatchSize: count,
           error,
@@ -1085,7 +1116,7 @@ export class MastraPlatformExporter extends BaseExporter {
         error,
       );
       this.logger.trackException(mastraError);
-      this.logger.error('Batch upload failed after all retries, dropping batch', mastraError);
+      this.logger.error(`Batch upload ${describeUploadFailure(error)}, dropping batch`, mastraError);
       return { signal, succeeded: false };
     }
   }

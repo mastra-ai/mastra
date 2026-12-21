@@ -1,6 +1,6 @@
 import { EntityType } from '@mastra/core/observability';
 import type { SpanRecord } from '../types';
-import { getSpanChanges } from './span-outcome.utils';
+import { getSpanChanges, getSystemMessagesBefore } from './span-outcome.utils';
 
 /** Processors that run after the model answered: whatever they change can't reach this call. */
 const AFTER_MODEL: ReadonlySet<string> = new Set([
@@ -21,11 +21,11 @@ const hasRecordedChanges = (span: SpanRecord) => {
 
 /**
  * What this span changed in the request. Without recorded changes the system prompt is diffed from
- * input to output, which only means something when both sides carry it: a memory save reports the
+ * what the span received to what it returned, which only means something when both sides carry it: a memory save reports the
  * current system prompt in its output only, and that is not an edit.
  */
 export function getPromptChanges(span: SpanRecord): Change[] {
-  if (!hasRecordedChanges(span) && !(hasSystemMessages(span.input) && hasSystemMessages(span.output))) return [];
+  if (!hasRecordedChanges(span) && !(getSystemMessagesBefore(span) && hasSystemMessages(span.output))) return [];
   return getSpanChanges(span);
 }
 

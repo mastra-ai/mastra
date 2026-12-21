@@ -52,9 +52,11 @@ import {
 } from '../../processors/span-declaration';
 import {
   summarizeActiveToolsForSpan,
+  summarizeProcessorMessagesForSpan,
   summarizeProcessorModelForSpan,
   summarizeProcessorResultForSpan,
   summarizeProcessorToolsForSpan,
+  snapshotProcessorSystemMessages,
   summarizeToolChoiceForSpan,
 } from '../../processors/span-payload';
 import type { ProcessorStepOutput } from '../../processors/step-schema';
@@ -898,8 +900,7 @@ function createStepFromProcessor<TProcessorId extends string>(
         switch (phase) {
           case 'input':
             return {
-              messages: (messages as MastraDBMessage[]) ?? [],
-              ...(systemMessages ? { systemMessages } : {}),
+              messageSummary: summarizeProcessorMessagesForSpan(messages, systemMessages),
               ...(retryCount !== undefined ? { retryCount } : {}),
             };
           case 'inputStep': {
@@ -909,8 +910,7 @@ function createStepFromProcessor<TProcessorId extends string>(
             const summarizedActiveTools = summarizeActiveToolsForSpan(activeTools, tools);
 
             return {
-              messages: (messages as MastraDBMessage[]) ?? [],
-              ...(systemMessages ? { systemMessages } : {}),
+              messageSummary: summarizeProcessorMessagesForSpan(messages, systemMessages),
               ...(stepNumber !== undefined ? { stepNumber } : {}),
               ...(currentMessageId ? { messageId: currentMessageId } : {}),
               ...(retryCount !== undefined ? { retryCount } : {}),
@@ -924,15 +924,14 @@ function createStepFromProcessor<TProcessorId extends string>(
             const summarizedResult = summarizeProcessorResultForSpan(outputResult ?? defaultOutputResult);
 
             return {
-              messages: (messages as MastraDBMessage[]) ?? [],
+              messageSummary: summarizeProcessorMessagesForSpan(messages),
               ...(summarizedResult ? { result: summarizedResult } : {}),
               ...(retryCount !== undefined ? { retryCount } : {}),
             };
           }
           case 'outputStep':
             return {
-              messages: (messages as MastraDBMessage[]) ?? [],
-              ...(systemMessages ? { systemMessages } : {}),
+              messageSummary: summarizeProcessorMessagesForSpan(messages, systemMessages),
               ...(stepNumber !== undefined ? { stepNumber } : {}),
               ...(finishReason !== undefined ? { finishReason } : {}),
               ...(text !== undefined ? { text } : {}),
@@ -952,6 +951,11 @@ function createStepFromProcessor<TProcessorId extends string>(
         }
       };
 
+      // The system messages may be the message list's live array and objects, which a hook can edit in place;
+      // copy them before the hook runs so the span output still compares against what it received.
+      const systemMessagesBefore = Array.isArray(systemMessages)
+        ? snapshotProcessorSystemMessages(systemMessages as unknown[])
+        : undefined;
       const buildProcessorSpanOutput = (result: unknown) => {
         if (result === null || typeof result !== 'object' || Array.isArray(result)) {
           return result;
@@ -966,8 +970,12 @@ function createStepFromProcessor<TProcessorId extends string>(
                 ? { messages: payload.messages }
                 : {}),
               ...(Array.isArray(payload.systemMessages) &&
-              !areProcessorMessageArraysEqual(systemMessages as unknown[] | undefined, payload.systemMessages)
-                ? { systemMessages: payload.systemMessages }
+              !areProcessorMessageArraysEqual(systemMessagesBefore, payload.systemMessages)
+                ? {
+                    systemMessages: payload.systemMessages,
+                    // Only a list the step received can be diffed against; the runner sends none to output processors.
+                    ...(systemMessagesBefore ? { previousSystemMessages: systemMessagesBefore } : {}),
+                  }
                 : {}),
             };
           case 'inputStep': {
@@ -982,9 +990,10 @@ function createStepFromProcessor<TProcessorId extends string>(
 
             if (
               Array.isArray(payload.systemMessages) &&
-              !areProcessorMessageArraysEqual(systemMessages as unknown[] | undefined, payload.systemMessages)
+              !areProcessorMessageArraysEqual(systemMessagesBefore, payload.systemMessages)
             ) {
               output.systemMessages = payload.systemMessages;
+              if (systemMessagesBefore) output.previousSystemMessages = systemMessagesBefore;
             }
 
             if (payload.messageId !== undefined && payload.messageId !== initialMessageId) {
@@ -1034,8 +1043,12 @@ function createStepFromProcessor<TProcessorId extends string>(
                 ? { messages: payload.messages }
                 : {}),
               ...(Array.isArray(payload.systemMessages) &&
-              !areProcessorMessageArraysEqual(systemMessages as unknown[] | undefined, payload.systemMessages)
-                ? { systemMessages: payload.systemMessages }
+              !areProcessorMessageArraysEqual(systemMessagesBefore, payload.systemMessages)
+                ? {
+                    systemMessages: payload.systemMessages,
+                    // Only a list the step received can be diffed against; the runner sends none to output processors.
+                    ...(systemMessagesBefore ? { previousSystemMessages: systemMessagesBefore } : {}),
+                  }
                 : {}),
             };
           default:

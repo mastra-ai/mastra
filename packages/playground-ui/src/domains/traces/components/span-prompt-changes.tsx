@@ -2,6 +2,7 @@ import type { SpanInputMessage } from '@mastra/core/observability';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import type { SpanRecord } from '../types';
+import { getSystemMessagesBefore } from './span-outcome.utils';
 import { SpanPayloadJson, SpanPayloadMessages } from './span-payload';
 import { parseAvailableSkills } from './span-payload/available-skills';
 import { getPromptChanges, touchesSystemPrompt } from './span-prompt-impact';
@@ -102,8 +103,7 @@ const isMessage = (value: unknown): value is SpanInputMessage => isRecord(value)
 
 /** The system messages the span received and kept: the part of the prompt it built on. */
 function keptSystemMessages(span: SpanRecord, changes: readonly Change[]): SpanInputMessage[] {
-  const before =
-    isRecord(span.input) && Array.isArray(span.input.systemMessages) ? span.input.systemMessages.filter(isMessage) : [];
+  const before = (getSystemMessagesBefore(span) ?? []).filter(isMessage);
   const removed = new Set(changes.filter(isRemoval).map(change => JSON.stringify(change.message)));
   return before.filter(message => !removed.has(JSON.stringify(message)));
 }
