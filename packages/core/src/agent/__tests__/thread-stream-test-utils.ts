@@ -93,10 +93,6 @@ export class LeasePubSub extends PubSub implements LeaseProvider {
   retainedEvents(topic: string): any[] {
     return this.#retained.get(topic) ?? [];
   }
-  override async getHistory(topic: string, offset = 0) {
-    return this.retainedEvents(topic).slice(offset);
-  }
-
   async #deliver(topic: string, event: any, subscriber: EventCallback) {
     {
       const record = { topic, event, acked: false, nacked: false };

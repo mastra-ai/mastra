@@ -28,7 +28,7 @@ You could assemble all of this yourself on top of the [Agent class](/docs/agents
 
 ## Quickstart
 
-Create the backing [`Agent`](/reference/agents/agent), storage, and [`Workspace`](/reference/workspace/workspace-class). Call [`controller.init()`](/reference/agent-controller/agent-controller-class#init) once, then use [`controller.createSession()`](/reference/agent-controller/agent-controller-class#createsessionoptions) to create a Session. Subscribe with [`session.subscribe()`](/reference/agent-controller/session#subscribelistener-options) and send work with [`session.sendMessage()`](/reference/agent-controller/session#sendmessage-content-files-requestcontext-author-signalid-):
+Create the backing [`Agent`](/reference/agents/agent), storage, and [`Workspace`](/reference/workspace/workspace-class). Call [`controller.init()`](/reference/agent-controller/agent-controller-class#init) once, then use [`controller.createSession()`](/reference/agent-controller/agent-controller-class#createsessionoptions) to create a Session. Subscribe with [`session.subscribe()`](/reference/agent-controller/session#subscribelistener-options) and send work with [`session.sendMessage()`](/reference/agent-controller/session#sendmessage-content-files-requestcontext-author-runid-):
 
 ```typescript title="src/mastra/agent-controller.ts"
 import { Agent } from '@mastra/core/agent'
@@ -139,7 +139,7 @@ Use [`session.thread.create()`](/reference/agent-controller/session#sessionthrea
 
 ### Monitor a run
 
-Subscribe with `{ withRunStatus: true }` before sending a message to follow the run as it progresses. Each `run_status` event includes the `runId` that Mastra assigns to the run. Pass your own `signalId` to `sendMessage()` so you can look up the run later even if you miss the event.
+Subscribe with `{ withRunStatus: true }` before sending a message to follow the run as it progresses. Each `run_status` event includes the actual `runId`. You can choose the ID when starting a new run. If your message joins an active run, Mastra ignores the ID you pass and keeps the active run’s ID.
 
 ```typescript
 const unsubscribe = session.subscribe(
@@ -152,21 +152,16 @@ const unsubscribe = session.subscribe(
   { withRunStatus: true },
 )
 
-await session.sendMessage({
-  content: 'Summarize the support ticket.',
-  signalId: 'ticket-42-summary-1',
-})
+const result = session.sendMessage(
+  { content: 'Summarize the support ticket.', runId: 'ticket-42-summary-1' },
+  { returnResult: true },
+)
+const { runId } = await result.accepted
+console.log(runId)
+await result
 ```
 
-Call `unsubscribe()` when you stop listening. To check the run after reconnecting, switch back to the same thread and pass the original `signalId` to [`getRunStatus()`](/reference/agent-controller/session#getrunstatus):
-
-```typescript
-await session.thread.switch({ threadId: 'support-ticket-42' })
-const run = await session.getRunStatus({ signalId: 'ticket-42-summary-1' })
-if (run) console.log(run.runId, run.status)
-```
-
-To look up a run after a restart, use a PubSub backend that retains thread events, such as Redis Streams or Valkey Streams. Storing messages and suspensions alone isn't enough to recover run status.
+Call `unsubscribe()` when you stop listening. To receive retained outcomes after reconnecting, subscribe before switching back to the thread. This requires a PubSub backend that retains thread events, such as Redis Streams or Valkey Streams.
 
 ### Transfer thread ownership
 

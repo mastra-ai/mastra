@@ -2,10 +2,10 @@
 '@mastra/core': minor
 ---
 
-Added durable AgentController run observation by authoritative `runId` or caller-provided `signalId`, including terminal failure details after reconnecting. `Session.subscribe()` emits `run_status` lifecycle events when you pass `{ withRunStatus: true }`, and `Session.getRunStatus()` provides point-in-time lookup from the retained thread journal without loading message history. Redis Streams and Valkey Streams support lookup after a restart while the journal entries are retained.
+Added durable AgentController run observation by `runId`, including failure details after reconnecting. `Session.sendMessage()` accepts an optional `runId` for new runs and ignores it when joining an active run. Pass `{ returnResult: true }` as the second argument to `sendMessage()` to observe admission through `accepted` on the returned promise. `Session.subscribe()` emits `run_status` lifecycle events when you pass `{ withRunStatus: true }`.
 
 ```typescript
-const signalId = 'order-command-123'
+const runId = 'order-command-123'
 const unsubscribe = session.subscribe(
   event => {
     if (event.type === 'run_status') {
@@ -17,9 +17,8 @@ const unsubscribe = session.subscribe(
 
 await session.sendMessage({
   content: 'Place my order.',
-  signalId,
+  runId,
 })
 
-const status = await session.getRunStatus({ signalId })
 unsubscribe()
 ```

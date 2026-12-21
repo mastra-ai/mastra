@@ -593,14 +593,6 @@ export interface SessionMachinery {
     threadId: string;
     requestContext?: RequestContext;
   }): Promise<AgentThreadSubscription<any, true, true>>;
-  /** Read a retained run outcome from the thread journal. */
-  getRunStatus(
-    input: {
-      agent?: Agent;
-      resourceId: string;
-      threadId: string;
-    } & ({ runId: string; signalId?: never } | { signalId: string; runId?: never }),
-  ): Promise<SessionRunStatus | undefined>;
   /** Build the per-call stream options (instructions, memory, toolsets, abort signal, tracing). */
   buildStreamOptions(input: {
     requestContext?: RequestContext;
@@ -5206,14 +5198,16 @@ export type SessionMessageInput = {
   untilIdle?: boolean | { maxIdleMs?: number };
   author?: MessageAuthor;
   scopes?: string[];
-  /** Stable routing identity. Reuse it when retrying the same application submission. */
-  signalId?: string;
+  /** ID for a new run. Ignored when the message joins an active run. */
+  runId?: string;
 };
 
-export type SessionRunStatus = {
-  runId: string;
-  status: 'running' | 'success' | 'failed' | 'aborted' | 'suspended' | 'interrupted';
-  failure?: unknown;
+type MessageAcceptance = Awaited<ReturnType<Session['sendSignal']>['accepted']>;
+
+export type SessionMessageResult = Promise<void> & {
+  accepted: Promise<MessageAcceptance>;
+  /** Ordinary wake and deliver routes have no separate storage acknowledgement. */
+  persisted?: Promise<void>;
 };
 
 /**
@@ -5681,35 +5675,6 @@ export class Session<TState = unknown> {
    */
   getCurrentRunId(): string | null {
     return this.stream.activeRunId() ?? this.run.getRunId();
-  }
-
-  /** Read the retained status of a run on the session's current thread. */
-  async getRunStatus(
-    input: { runId: string; signalId?: never } | { signalId: string; runId?: never },
-  ): Promise<SessionRunStatus | undefined>;
-  async getRunStatus(input: { runId?: string; signalId?: string }): Promise<SessionRunStatus | undefined> {
-    if ((!input.runId && !input.signalId) || (input.runId && input.signalId)) {
-      throw new Error('Provide exactly one of runId or signalId');
-    }
-    const threadId = this.thread.getId();
-    if (!threadId) throw new Error('Cannot get run status without an active thread');
-    const identity = input.runId ? { runId: input.runId } : { signalId: input.signalId! };
-    const status = await this.machinery.getRunStatus({
-      resourceId: this.identity.getResourceId(),
-      threadId,
-      ...identity,
-    });
-    if (
-      status?.status === 'running' &&
-      this.suspensions.listForRun({
-        resourceId: this.identity.getResourceId(),
-        threadId,
-        runId: status.runId,
-      }).length > 0
-    ) {
-      return { runId: status.runId, status: 'suspended' };
-    }
-    return status;
   }
 
   /**
@@ -6400,6 +6365,8 @@ export class Session<TState = unknown> {
        * treated as sent.
        */
       requireDelivery?: boolean;
+      /** @internal Only used when this signal starts a run. */
+      idleRunId?: string;
     },
   ): {
     id: string;
@@ -6646,7 +6613,10 @@ export class Session<TState = unknown> {
         resourceId: this.identity.getResourceId(),
         threadId,
         ifActive,
-        ifIdle: { ...ifIdle, streamOptions: streamOptions as any },
+        ifIdle: {
+          ...ifIdle,
+          streamOptions: options?.idleRunId ? { ...streamOptions, runId: options.idleRunId } : (streamOptions as any),
+        },
         ...(scopes ? { scopes } : {}),
       });
       void result.accepted.then(
@@ -6774,18 +6744,38 @@ export class Session<TState = unknown> {
    * differ waits for that run to end and then starts its own run on the same thread.
    * Messages carrying scopes start in the order they were sent.
    */
-  async sendMessage({
-    content,
-    files,
-    tracingContext,
-    tracingOptions,
-    requestContext: requestContextInput,
-    authorizationRequestContext,
-    untilIdle,
-    author,
-    scopes,
-    signalId,
-  }: SessionMessageInput): Promise<void> {
+  sendMessage(input: SessionMessageInput, options: { returnResult: true }): SessionMessageResult;
+  sendMessage(input: SessionMessageInput): Promise<void>;
+  sendMessage(input: SessionMessageInput, options?: { returnResult: true }): Promise<void> | SessionMessageResult {
+    if (!options?.returnResult) return this.#sendMessage(input);
+    let admit!: (value: MessageAcceptance) => void;
+    let rejectAdmission!: (reason: unknown) => void;
+    const accepted = new Promise<MessageAcceptance>((resolve, reject) => {
+      admit = resolve;
+      rejectAdmission = reject;
+    });
+    const finished = this.#sendMessage(input, admit);
+    // A cancelled or blocked send can finish without ever being admitted.
+    void finished.then(() => rejectAdmission(new Error('Message was not admitted')), rejectAdmission);
+    void accepted.catch(() => {});
+    return Object.assign(finished, { accepted });
+  }
+
+  async #sendMessage(
+    {
+      content,
+      files,
+      tracingContext,
+      tracingOptions,
+      requestContext: requestContextInput,
+      authorizationRequestContext,
+      untilIdle,
+      author,
+      scopes,
+      runId,
+    }: SessionMessageInput,
+    accept?: (value: MessageAcceptance) => void,
+  ): Promise<void> {
     let admitted = () => {};
     if (scopes) {
       const previous = this.#scopedSendTail;
@@ -6806,9 +6796,12 @@ export class Session<TState = unknown> {
           untilIdle,
           author,
           scopes,
-          signalId,
+          runId,
         },
-        admitted,
+        settled => {
+          admitted();
+          accept?.(settled);
+        },
       );
     } finally {
       admitted();
@@ -6826,9 +6819,9 @@ export class Session<TState = unknown> {
       untilIdle?: boolean | { maxIdleMs?: number };
       author?: MessageAuthor;
       scopes?: string[];
-      signalId?: string;
+      runId?: string;
     },
-    onAdmitted: () => void,
+    onAdmitted: (value: MessageAcceptance) => void,
   ): Promise<void> {
     const { content, files, scopes } = input;
     let lastBlockingRunId: string | undefined;
@@ -6836,7 +6829,6 @@ export class Session<TState = unknown> {
       const wasActive = this.stream.isActive();
       const signal = this.sendSignal(
         {
-          id: input.signalId,
           content: this.createMessageInput({ content, files }),
           tracingContext: input.tracingContext,
           tracingOptions: input.tracingOptions,
@@ -6845,7 +6837,11 @@ export class Session<TState = unknown> {
           author: input.author,
           ...(scopes ? { scopes } : {}),
         },
-        { requireDelivery: true, authorizationRequestContext: input.authorizationRequestContext },
+        {
+          requireDelivery: true,
+          idleRunId: input.runId,
+          authorizationRequestContext: input.authorizationRequestContext,
+        },
       );
       // The thread reports itself blocked when the run holding it can't take this
       // message: another agent's run (`thread-blocked`), or a run started with other
@@ -6854,7 +6850,7 @@ export class Session<TState = unknown> {
       let blocked: { reason: 'thread-blocked' | 'scope-mismatch'; runId: string } | undefined;
       const accepted = signal.accepted.then(settled => {
         if (settled.action !== 'blocked') {
-          onAdmitted();
+          onAdmitted(settled);
           return settled;
         }
         blocked = { reason: settled.reason ?? 'thread-blocked', runId: settled.runId! };

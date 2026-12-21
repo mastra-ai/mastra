@@ -561,9 +561,7 @@ describe('redelivered idle signals', () => {
       await expect(publishSignal(pubsub, 'recovery-1', targetSourceId, replyTopic)).rejects.toThrow(
         `publish to ${replyTopic} failed`,
       );
-      const requests = deliveriesOn(pubsub, threadTopic).filter(d => d.event.data.type === 'idle-signal-enqueued');
-      expect(requests).toHaveLength(1);
-      expect(requests[0].acked).toBe(false);
+      expect(deliveriesOn(pubsub, threadTopic).some(d => d.acked)).toBe(false);
       expect(deliveriesOn(pubsub, replyTopic)).toHaveLength(0);
 
       // The redelivery re-sends the reply without acting on the signal again —

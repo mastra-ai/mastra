@@ -147,7 +147,7 @@ unsubscribe()
 
 Returns: `() => void`
 
-Pass `{ withRunStatus: true }` as the second argument to receive `run_status` events for the current thread. This option defaults to `false` and applies only to that listener. Each event includes `runId`, `status`, and, for failed runs, `failure` when available. When you reconnect to a thread, you may also receive retained statuses for earlier runs. Use [`getRunStatus()`](#getrunstatus) to check a specific run without subscribing.
+Pass `{ withRunStatus: true }` as the second argument to receive `run_status` events for the current thread. This option defaults to `false` and applies only to that listener. Each event includes `runId`, `status`, and, for failed runs, `failure` when available. When you reconnect to a thread, you may also receive retained statuses for earlier runs. Group events by `runId`. The possible statuses are `running`, `suspended`, `interrupted`, `success`, `failed`, and `aborted`.
 
 When a processor such as Mastra Code's model rotation emits a `data-mastracode-model-fallback` part after moving a request to a fallback model, the reply gets that part under the same message ID the reply is saved with. The part is held until the reply's `step-start` arrives, so it isn't sent if the stream ends before then. If the reply hasn't started yet, the part arrives in its `message_start` event. Otherwise it arrives in a `message_update` event of type `part`, with its index. Its data holds `from` and `to` (each with `entryId` and `label`), `reason` (`'pool-exhausted'` or `'persistent-outage'`), `at`, and an optional `failure.kind`. To check a stored failure kind at runtime, compare it against `PROVIDER_FAILURE_KINDS` from `@mastra/core/error`:
 
@@ -199,7 +199,7 @@ Returns: `Promise<MastraMemory | undefined>`. Returns `undefined` when the curre
 
 ### Messages and run control
 
-#### `sendMessage({ content, files?, requestContext?, author?, signalId? })`
+#### `sendMessage({ content, files?, requestContext?, author?, runId? })`
 
 Send a user message and wait for the run to finish, suspend, fail, or abort. The session creates a thread first when no thread is active. Pass `author` when the host has authenticated the sender.
 
@@ -208,15 +208,19 @@ await session.sendMessage({
   content: 'Summarize this file.',
   files: [{ data: fileContents, mediaType: 'text/plain', filename: 'notes.txt' }],
   author: { id: 'user-123' },
-  signalId: 'notes-summary-1',
+  runId: 'notes-summary-1',
 })
 ```
 
 The author persists under `content.metadata.signal.author`. Read it with `getMessageAuthor(message)` from `@mastra/core/agent`. When `requestContext` carries `MASTRA_MESSAGE_AUTHOR_KEY`, the session uses that value if `author` is omitted. See [Reserved keys](/docs/server/request-context#reserved-keys).
 
-Pass a stable `signalId` to look up the run with [`getRunStatus()`](#getrunstatus). Use a different ID for each new message.
+Pass a unique `runId` to name a new run, or omit it to let Mastra generate one. If the message joins an active run, Mastra ignores the supplied ID.
 
-Returns: `Promise<void>`
+By default, `sendMessage()` returns `Promise<void>`. Pass `{ returnResult: true }` as the second argument to get a `SessionMessageResult` immediately:
+
+- `accepted` resolves when Mastra admits the message and includes the actual `runId` when available. It rejects if the send ends before admission.
+- `await result` waits for the same completion as the default call. For a message that joins an active run, the promise can resolve before the run ends.
+- `persisted` is optional and absent for ordinary sends. Neither admission nor a `running` event confirms that Mastra saved a recoverable checkpoint.
 
 #### `queueMessage({ content, files?, requestContext?, author? })`
 
@@ -256,38 +260,13 @@ await session.followUp({
 
 #### `getCurrentRunId()`
 
-Return the active stream run identifier, the tracked run identifier, or `null` while idle. This method reads process-local state. Use `getRunStatus()` when you need to look up a known run after reconnecting or recreating a Session.
+Return the active stream run identifier, the tracked run identifier, or `null` while idle. This method reads process-local state.
 
 ```typescript
 const runId = session.getCurrentRunId()
 ```
 
 Returns: `string | null`
-
-#### `getRunStatus()`
-
-Check a run on the current thread. Pass either the `runId` from a `run_status` event or the `signalId` you passed to `sendMessage()`:
-
-```typescript
-const run = await session.getRunStatus({ signalId: 'notes-summary-1' })
-
-if (run?.status === 'failed') {
-  console.error(run.failure)
-}
-```
-
-If you already know the run ID, use `session.getRunStatus({ runId })` instead. The method throws if you pass both IDs, omit both IDs, or have no active thread.
-
-Returns: `Promise<SessionRunStatus | undefined>`
-
-The result includes `runId`, an optional `failure` for failed runs, and one of these `status` values:
-
-- `running`: The run is active.
-- `suspended`: The run is waiting for a response before it can resume.
-- `interrupted`: The run stopped during shutdown or a change of ownership and can resume with the same `runId`.
-- `success`, `failed`, or `aborted`: The run finished successfully, failed, or was canceled.
-
-The method reads retained thread events without loading message history. It returns `undefined` if the ID is unknown, the backend doesn't support retained event reads, or the required events have expired. A lookup by `signalId` can also return `undefined` before Mastra records the corresponding `runId`. This doesn't mean the send failed.
 
 #### `abort()`
 

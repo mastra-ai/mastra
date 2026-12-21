@@ -4,7 +4,7 @@ import { LLMock } from '@copilotkit/aimock';
 import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import { InMemoryStore } from '@mastra/core/storage';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { REDIS_URL } from '../test-fixtures/harness';
 import { RedisStreamsPubSub } from './index';
@@ -22,7 +22,7 @@ describe('AgentController run status over Redis Streams', () => {
     await llm.stop();
   });
 
-  it('recovers a completed Session run by run and signal identity after reconnecting', async () => {
+  it('recovers a completed Session run by caller-provided run ID after reconnecting', async () => {
     const storage = new InMemoryStore();
     const keyPrefix = `agent-controller-run-status-${randomUUID()}`;
     const openai = createOpenAI({ apiKey: 'aimock', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` });
@@ -48,14 +48,19 @@ describe('AgentController run status over Redis Streams', () => {
     const controller = await createController(pubsub);
     const session = await controller.createSession({ id: 'session-1', ownerId: 'owner-1' });
     const thread = await session.thread.create({ id: 'thread-1' });
-    const signalId = 'place-order';
+    const runId = 'place-order';
 
-    await session.sendMessage({ content: 'Place my order', signalId });
-
-    const completedStatus = await session.getRunStatus({ signalId });
-    expect(completedStatus).toEqual({ runId: expect.any(String), status: 'success' });
-    const runId = completedStatus!.runId;
-
+    const live: string[] = [];
+    session.subscribe(
+      e => {
+        if (e.type === 'run_status' && e.runId === runId) live.push(e.status);
+      },
+      { withRunStatus: true },
+    );
+    const result = session.sendMessage({ content: 'Place my order', runId }, { returnResult: true });
+    await expect(result.accepted).resolves.toMatchObject({ runId });
+    await result;
+    await vi.waitFor(() => expect(live).toEqual(['running', 'success']));
     session.thread.detachFromCurrent();
     await controller.destroy();
     await pubsub.close();
@@ -68,17 +73,15 @@ describe('AgentController run status over Redis Streams', () => {
         ownerId: 'owner-1',
         createInitialThread: false,
       });
+      const replayed: string[] = [];
+      restartedSession.subscribe(
+        e => {
+          if (e.type === 'run_status' && e.runId === runId) replayed.push(e.status);
+        },
+        { withRunStatus: true },
+      );
       await restartedSession.thread.switch({ threadId: thread.id });
-
-      await expect(restartedSession.getRunStatus({ runId })).resolves.toEqual({
-        runId,
-        status: 'success',
-      });
-      await expect(restartedSession.getRunStatus({ signalId })).resolves.toEqual({
-        runId,
-        status: 'success',
-      });
-
+      await vi.waitFor(() => expect(replayed).toContain('success'));
       await restartedController.destroy();
     } finally {
       await pubsub.close();
