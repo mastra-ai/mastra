@@ -13,9 +13,10 @@ import {
   KnowledgeScopeDeleteTooLargeError,
   MAX_KNOWLEDGE_DELETE_PAGES,
   MAX_KNOWLEDGE_MOVE_PAGES,
-  MAX_KNOWLEDGE_PAGE_DEPTH,
+  knowledgeLimits,
 } from './pages';
 import type {
+  KnowledgeLimits,
   CreateKnowledgePageInput,
   KnowledgeListedPin,
   KnowledgeNote,
@@ -43,6 +44,8 @@ export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export interface KnowledgeStorageCapabilities {
+  /** Persists validated page records and enforces collection requirements at placement. */
+  pageRecordsV1?: boolean;
   contractVersion: typeof KNOWLEDGE_STORAGE_CONTRACT_VERSION;
   schemaVersion: 1 | typeof KNOWLEDGE_STORAGE_SCHEMA_VERSION;
   /** @experimental Atomic revision manifests for semantic indexing. Check `supportsIndexRecords === true` before use. */
@@ -68,6 +71,8 @@ export interface KnowledgeStorageCapabilities {
    * report it, and core refuses dated activity reads on them rather than return unbounded history.
    */
   supportsActivityDateRange?: boolean;
+  /** Item searches honor properties and cursor, or explicitly refuse them on older servers. */
+  supportsItemSearchOptions?: boolean;
   /**
    * `listPageActivity` accepts `order: 'asc'` and `after` (oldest first). Adapters without it don't
    * report it, and core refuses oldest-first activity reads on them.
@@ -336,6 +341,10 @@ export function createKnowledgeUlid(now = Date.now()): string {
 }
 
 export abstract class KnowledgeStorage extends StorageDomain implements KnowledgePageStore {
+  verifyKnowledgeLimits?(): Promise<void>;
+  get knowledgeLimits(): KnowledgeLimits | undefined {
+    return undefined;
+  }
   /** @experimental Reads share the surrounding transaction view. Results follow input order; missing keys are omitted. */
   readIndexRecords(_input: KnowledgeIndexRead): Promise<KnowledgeIndexRecord[]> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('index records'));
@@ -359,6 +368,9 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     super({ component: 'STORAGE', name: 'KNOWLEDGE' });
     this.#storageIsolationKey = config.storageIsolationKey ?? this;
   }
+
+  /** @internal Transaction-bound lock for semantic tombstone checks. */
+  lockEmbeddingSource?(pageId: string, noteId?: string, itemId?: string): Promise<void>;
 
   /** Identifies the physical Knowledge backend and namespace used by this domain. */
   getStorageIsolationKey(): unknown {
@@ -662,7 +674,7 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   async getPageParents(input: { parentId: string; read: KnowledgeReadScope }): Promise<KnowledgePage[]> {
     const parents: KnowledgePage[] = [];
     let id: string | null = input.parentId;
-    while (id && parents.length <= MAX_KNOWLEDGE_PAGE_DEPTH) {
+    while (id && parents.length <= knowledgeLimits(this).pageDepth) {
       const page = await this.getPage({ id, read: input.read });
       if (!page) break;
       parents.push(page);

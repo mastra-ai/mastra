@@ -1,5 +1,29 @@
 # @mastra/rag
 
+## 2.8.5-alpha.2
+
+### Patch Changes
+
+- Fixed semantic Markdown chunking so nested, longer-opening, indented, and line-leading inline code fences no longer create false heading sections or hide real headings. ([#34042](https://github.com/mastra-ai/mastra/pull/34042))
+- Updated dependencies [[`ce324e9`](https://github.com/mastra-ai/mastra/commit/ce324e933194467bb703b6dc26c7de09962cccaf), [`be820d4`](https://github.com/mastra-ai/mastra/commit/be820d4b0979aa3ec1da78f06148b702f16fdf51), [`d6c64de`](https://github.com/mastra-ai/mastra/commit/d6c64de6ca1d540daa03ff5272733c93cd600e23), [`e88824d`](https://github.com/mastra-ai/mastra/commit/e88824d2abe86cb6d28138ad90b1c5d862331d0b), [`f3cc1e5`](https://github.com/mastra-ai/mastra/commit/f3cc1e582848a1251a5f6a4f3ccbc447e17df839), [`22c0056`](https://github.com/mastra-ai/mastra/commit/22c00563ae5289e788f27e323b8ad622e5e292c0)]:
+  - @mastra/core@1.92.0-alpha.6
+
+## 2.8.5-alpha.1
+
+### Patch Changes
+
+- Fixed JSON chunking dropping a top-level key named `root`. `{"root":{"a":…,"b":…}}` was chunked as `{"a":…}` and `{"b":…}`; chunks now keep the `root` wrapper like any other key. ([#33959](https://github.com/mastra-ai/mastra/pull/33959))
+- Updated dependencies [[`a903b9d`](https://github.com/mastra-ai/mastra/commit/a903b9d94623587c5d0c89a49ba930f1d441e032), [`e6a46fa`](https://github.com/mastra-ai/mastra/commit/e6a46fabee375fe45e24d8db276f2a6463fe41a5), [`54666df`](https://github.com/mastra-ai/mastra/commit/54666df01889252ba76a47c6e2581a10161df290), [`631294a`](https://github.com/mastra-ai/mastra/commit/631294afe782fd8a04022cd6ad7fc61507bee676), [`58b26b1`](https://github.com/mastra-ai/mastra/commit/58b26b1e4272943233759c4fd8d7be6b0df94505), [`e5f9341`](https://github.com/mastra-ai/mastra/commit/e5f93418a0e437b6e59b88ae496730bd1db197d3), [`2dae48d`](https://github.com/mastra-ai/mastra/commit/2dae48d477cebed4ceffa26ba0032b957b4035b4), [`7e29d72`](https://github.com/mastra-ai/mastra/commit/7e29d72cbe009cbda52de55fc366327cf90f2963), [`0d28026`](https://github.com/mastra-ai/mastra/commit/0d28026c0795defac952c983a47733c5b06e8580), [`85d90a9`](https://github.com/mastra-ai/mastra/commit/85d90a9151a447ff6d382fbf5f707adb41be65af), [`7ba23ac`](https://github.com/mastra-ai/mastra/commit/7ba23acfa729dd8b50be832cff50a3ad807b5de5), [`4615e9b`](https://github.com/mastra-ai/mastra/commit/4615e9b0847f74c75996ae7300608d6d2eb96f21), [`65f2498`](https://github.com/mastra-ai/mastra/commit/65f249844594b40d7ca7935fbe63430935bd83a3), [`0acaef9`](https://github.com/mastra-ai/mastra/commit/0acaef95b6bc87404a68100831a3e2e8dd55b8b1), [`4a200f6`](https://github.com/mastra-ai/mastra/commit/4a200f6341c1f88ffd110cc164d94b29ea60c0db), [`0370bdb`](https://github.com/mastra-ai/mastra/commit/0370bdbeaee9109e37c0aa41d3609caf669430de)]:
+  - @mastra/core@1.92.0-alpha.3
+
+## 2.8.5-alpha.0
+
+### Patch Changes
+
+- Fixed markdown chunking with `headers` merging a section into the next one when the section's last line started with `#` but was not a configured header (for example `#### Note`, `#1 rule` or `#hashtag`). The merged chunk also got the next section's metadata. Each section now stays its own chunk with its own metadata. ([#33815](https://github.com/mastra-ai/mastra/pull/33815))
+- Updated dependencies [[`dc5aa11`](https://github.com/mastra-ai/mastra/commit/dc5aa115ffb7ae2e3e8fe32ce600bf0da4db627a), [`626caaa`](https://github.com/mastra-ai/mastra/commit/626caaaa16e4b50d731a8f3b3b00e15306292e33), [`626caaa`](https://github.com/mastra-ai/mastra/commit/626caaaa16e4b50d731a8f3b3b00e15306292e33), [`2e1c7ac`](https://github.com/mastra-ai/mastra/commit/2e1c7accf47f9559aadec46bf11fbe4a24c1ca15), [`fde1399`](https://github.com/mastra-ai/mastra/commit/fde13992e3124342e90e2658b05f8508999d6cd4), [`e032722`](https://github.com/mastra-ai/mastra/commit/e032722c8ef0838d27ffe8d7486bd2ac03cf4753), [`76d964a`](https://github.com/mastra-ai/mastra/commit/76d964a2f81a272a91fd511d619847f166428d39), [`cc96d62`](https://github.com/mastra-ai/mastra/commit/cc96d623e91996af4b8cdb756d3a7ebccfd097c1), [`01428fd`](https://github.com/mastra-ai/mastra/commit/01428fd0e1ebc075f1f66dd4442fd12d64cd9f0c)]:
+  - @mastra/core@1.92.0-alpha.0
+
 ## 2.8.4
 
 ### Patch Changes

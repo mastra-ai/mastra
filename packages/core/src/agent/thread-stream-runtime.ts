@@ -1251,11 +1251,17 @@ type AgentThreadStreamRuntimeEvent =
        * before this field, and when the caller passed no context.
        */
       requestContextEntries?: Record<string, unknown>;
+      /**
+       * The caller pinned the signal to this run. An owner whose thread runs a different run discards it instead of
+       * joining that run. Absent for unpinned sends and senders from before this field.
+       */
+      pinnedRunId?: string;
     };
 
 type AgentThreadIdleSignalAcceptanceEvent =
   | { type: 'idle-signal-accepted'; requestId: string; runId: string; sourceId: string }
-  | { type: 'idle-signal-rejected'; requestId: string; runId: string; sourceId: string; error: string };
+  | { type: 'idle-signal-rejected'; requestId: string; runId: string; sourceId: string; error: string }
+  | { type: 'idle-signal-discarded'; requestId: string; runId: string; sourceId: string };
 
 type AgentThreadOwnerDiscoveryEvent =
   | {
@@ -3389,6 +3395,7 @@ export class AgentThreadStreamRuntime {
             : undefined,
           undefined,
           data.requestContextEntries,
+          data.pinnedRunId,
         );
         if (!active || state.claimedThreadOwners.get(key)?.unsubscribe !== unsubscribe) return;
         if (!accepted) {
@@ -3399,6 +3406,8 @@ export class AgentThreadStreamRuntime {
             sourceId,
             error: `Claimed thread owner could not acquire the execution lease for ${describeThreadKey(key)}`,
           });
+        } else if (accepted.discarded) {
+          await reply({ type: 'idle-signal-discarded', requestId: data.requestId, runId: accepted.runId, sourceId });
         } else if (accepted.error) {
           await reply({
             type: 'idle-signal-rejected',
@@ -3701,7 +3710,11 @@ export class AgentThreadStreamRuntime {
     joinSignal?: CreatedAgentSignal,
     messageScopes?: string[],
     remoteRequestContextEntries?: Record<string, unknown>,
-  ): Promise<{ runId: string; error?: string; blocked?: boolean; output?: MastraModelOutput<OUTPUT> } | undefined> {
+    pinnedRunId?: string,
+  ): Promise<
+    | { runId: string; error?: string; blocked?: boolean; discarded?: boolean; output?: MastraModelOutput<OUTPUT> }
+    | undefined
+  > {
     // A message naming scopes joins only a run started with exactly those scopes; otherwise
     // it falls through to the queued idle start below, which runs after the run in flight.
     const joins = (activeRunId: string) =>
@@ -3838,6 +3851,11 @@ export class AgentThreadStreamRuntime {
       for (;;) {
         activeRunId = state.activeThreadRunIds.get(key);
         activeRecord = activeRunId ? state.threadRunsById.get(activeRunId) : undefined;
+        if (pinnedRunId && activeRunId && activeRunId !== pinnedRunId) {
+          // Pinned to another run: never hand it to the run this thread is running.
+          releaseMessageIdentity(`Signal is pinned to run ${pinnedRunId}`);
+          return { runId: activeRunId, discarded: true };
+        }
         // Queued input waits for the thread to go idle; only a send joins a run in flight.
         const pendingAdmission =
           activeRunId && !activeRecord && joins(activeRunId) ? state.pendingThreadAdmissions.get(key) : undefined;
@@ -4491,14 +4509,16 @@ export class AgentThreadStreamRuntime {
     waitForIdle: boolean,
     joinSignal?: CreatedAgentSignal,
     requestContext?: RequestContext,
-  ): Promise<string> {
+    pinnedRunId?: string,
+  ): Promise<string | undefined> {
     const requestId = globalThis.crypto.randomUUID();
     const requestContextEntries = snapshotWireRequestContext(requestContext);
     const replyTopic = `${this.#threadTopic(key)}.idle-acceptance.${requestId}`;
 
-    return new Promise<string>((resolve, reject) => {
+    // Resolves undefined when the owner discarded a pinned signal.
+    return new Promise<string | undefined>((resolve, reject) => {
       let settled = false;
-      const finish = (result: { runId: string } | { error: Error }) => {
+      const finish = (result: { runId: string | undefined } | { error: Error }) => {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
@@ -4511,6 +4531,10 @@ export class AgentThreadStreamRuntime {
         if (!data || data.requestId !== requestId || data.sourceId !== targetSourceId) return;
         if (data.type === 'idle-signal-rejected') {
           finish({ error: new Error(data.error) });
+          return;
+        }
+        if (data.type === 'idle-signal-discarded') {
+          finish({ runId: undefined });
           return;
         }
         if (data.type === 'idle-signal-accepted') {
@@ -4564,6 +4588,7 @@ export class AgentThreadStreamRuntime {
                   ...(waitForIdle ? {} : { joinActiveRun: true }),
                   ...(!waitForIdle && joinSignal ? { joinSignal: this.#serializeSignal(joinSignal) } : {}),
                   ...(requestContextEntries ? { requestContextEntries } : {}),
+                  ...(pinnedRunId ? { pinnedRunId } : {}),
                 },
           );
         })
@@ -4580,6 +4605,7 @@ export class AgentThreadStreamRuntime {
     waitForIdle = false,
     joinSignal?: CreatedAgentSignal,
     requestContext?: RequestContext,
+    pinnedRunId?: string,
   ): Promise<SendAgentSignalAccepted<OUTPUT>> {
     const claimedOwnerSourceId = await discovery;
     if (!claimedOwnerSourceId) {
@@ -4596,7 +4622,9 @@ export class AgentThreadStreamRuntime {
       waitForIdle,
       joinSignal,
       requestContext,
+      pinnedRunId,
     );
+    if (acceptedRunId === undefined) return { action: 'discard' };
     return { action: 'deliver', runId: acceptedRunId };
   }
 
@@ -11284,6 +11312,14 @@ export class AgentThreadStreamRuntime {
       };
     }
 
+    // A target runId is a precondition: a signal meant for one run never lands in another run on the thread.
+    if (isActiveTarget && target.runId && runId !== target.runId) {
+      return {
+        signal,
+        accepted: Promise.resolve({ action: 'discard' as const }),
+      };
+    }
+
     if (isActiveTarget && activeBehavior !== 'deliver') {
       if (activeBehavior === 'persist') {
         if (!resourceId || !threadId) {
@@ -11387,6 +11423,14 @@ export class AgentThreadStreamRuntime {
             // it, and a later run there must not replay acknowledged input.
             this.#discardQueuedPreRunSignal(state, pendingKey, signal.id);
             if (admission.action === 'remote') {
+              // A joiner pinned to the reserved run never follows the lease into a different run.
+              if (
+                target.runId &&
+                target.runId !== admission.runId &&
+                forwardedSignalRunId(admission.runId) !== target.runId
+              ) {
+                return { action: 'discard' as const };
+              }
               // The real owner's scopes are unknown here, so a signal naming scopes waits for it.
               if (messageScopes !== undefined) {
                 return { action: 'blocked' as const, reason: 'scope-mismatch' as const, runId: admission.runId };
@@ -11585,6 +11629,8 @@ export class AgentThreadStreamRuntime {
     // (the signal was queued onto the winning run, not run locally).
     const localClaimedOwner = state.claimedThreadOwners.get(reservedKey);
     const sharePendingAdmission = !localClaimedOwner && !target.ifIdle?.requireClaimedOwner;
+    // The run that won the lease when this pinned signal was discarded; signals that joined this reservation still go there.
+    let pinnedDiscardWinner: string | undefined;
     const accepted: Promise<SendAgentSignalAccepted<OUTPUT>> = (async () => {
       if (localClaimedOwner) {
         if (state.activeThreadRunIds.get(reservedKey) === reservedRunId) {
@@ -11648,6 +11694,7 @@ export class AgentThreadStreamRuntime {
             waitForIdle,
             joinSignal,
             target.ifIdle?.streamOptions?.requestContext,
+            target.runId,
           );
         } finally {
           if (state.claimedThreadOwnerDiscoveries.get(reservedKey) === discovery) {
@@ -11730,6 +11777,17 @@ export class AgentThreadStreamRuntime {
           return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: winnerRunId };
         }
 
+        // A signal pinned to a run is never delivered into a different run.
+        // A legacy retake token still names the run it hands over to.
+        if (
+          winnerRunId &&
+          target.runId &&
+          winnerRunId !== target.runId &&
+          forwardedSignalRunId(lease.owner) !== target.runId
+        ) {
+          pinnedDiscardWinner = winnerRunId;
+          return { action: 'discard' as const };
+        }
         // The winner's scopes are unknown here, so a signal naming scopes waits for it.
         if (winnerRunId && messageScopes !== undefined) {
           return { action: 'blocked' as const, reason: 'scope-mismatch' as const, runId: winnerRunId };
@@ -11738,9 +11796,16 @@ export class AgentThreadStreamRuntime {
         // Await the publish so that callers using `accepted` resolution as their
         // "safe to exit" boundary (e.g. a serverless Lambda holding the request open
         // via waitUntil) don't tear down before the enqueue lands on the broker.
+        // A pin matched only through a legacy retake token is addressed to the pinned run, so a receiver
+        // whose literal run ID merely looks like that token never takes it. A pinned ID that itself holds the
+        // marker keeps the owner token: a receiver would strip the marker from it and resolve a different run.
+        const forwardRunId =
+          target.runId && winnerRunId && !target.runId.includes(LEGACY_RETAKE_LEASE_MARKER)
+            ? target.runId
+            : winnerRunId;
         if (
-          winnerRunId &&
-          !(await this.#forwardToOwner(state, pubsub, reservedKey, agent, winnerRunId, signal, waitForIdle))
+          forwardRunId &&
+          !(await this.#forwardToOwner(state, pubsub, reservedKey, agent, forwardRunId, signal, waitForIdle))
         ) {
           return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: winnerRunId };
         }
@@ -11796,6 +11861,9 @@ export class AgentThreadStreamRuntime {
             return { action: 'remote' as const, runId: admission.runId };
           }
           if (admission.action === 'blocked') return { action: 'blocked' as const, runId: admission.runId };
+          if (admission.action === 'discard' && pinnedDiscardWinner) {
+            return { action: 'remote' as const, runId: pinnedDiscardWinner };
+          }
           throw new Error(`Unexpected ${admission.action} result while reserving ${describeThreadKey(reservedKey)}`);
         }),
       );

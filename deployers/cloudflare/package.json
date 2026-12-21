@@ -1,6 +1,6 @@
 {
   "name": "@mastra/deployer-cloudflare",
-  "version": "1.3.4",
+  "version": "1.3.6-alpha.1",
   "description": "",
   "type": "module",
   "files": [
@@ -47,7 +47,7 @@
     "@mastra/deployer": "workspace:^",
     "@rollup/plugin-virtual": "3.0.2",
     "cloudflare": "^5.2.0",
-    "rollup": "^4.65.0",
+    "rollup": "^4.71.0",
     "rollup-plugin-esbuild": "^6.2.1"
   },
   "devDependencies": {

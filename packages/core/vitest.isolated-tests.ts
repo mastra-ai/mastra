@@ -90,6 +90,7 @@ export const isolatedTestFiles = [
   'src/agent/durable/workflows/steps/tool-call-keep-alive.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/tool-call-nested-approval.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/tool-call-provider-executed.test.ts', // vi.mock
+  'src/agent/durable/workflows/steps/tool-call-segment-rebuild.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/tool-call-provider-fallback.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/tool-call-result-processors.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/tool-call-shared-build-stop.test.ts', // vi.mock

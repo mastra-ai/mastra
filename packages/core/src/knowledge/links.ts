@@ -11,7 +11,7 @@ import {
   knowledgeLinkRefKey,
   MAX_KNOWLEDGE_MOVE_PAGES,
   MAX_KNOWLEDGE_PAGE_BODY_LINKS,
-  MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
+  knowledgeLimits,
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
   parseKnowledgePageRef,
 } from '../storage/domains/knowledge';
@@ -66,6 +66,9 @@ export function knowledgeBodyLinkRefs(body: string | undefined): Map<string, num
  * resolver's life, so pages re-synced together share their lookups.
  */
 class BodyLinkResolver {
+  get refLimit() {
+    return knowledgeLimits(this.#storage).linkRefLength;
+  }
   readonly #storage: KnowledgeStorage;
   readonly #read: KnowledgeReadScope;
   readonly #answers = new Map<string, string | null>();
@@ -211,7 +214,7 @@ async function bodyLinksOf(
   homeScopeId: string,
   resolver: BodyLinkResolver,
 ): Promise<KnowledgePageBodyLink[]> {
-  const links = linkableBodyLinks(body);
+  const links = linkableBodyLinks(body, resolver.refLimit);
   const resolved = await resolver.resolveTargets(
     links.map(([ref]) => ref),
     homeScopeId,
@@ -220,10 +223,8 @@ async function bodyLinksOf(
 }
 
 /** A body's `[[ref]]`s whose key fits a link row, and how often each is written. */
-function linkableBodyLinks(body: string | null | undefined): Array<[string, number]> {
-  return [...knowledgeBodyLinkRefs(body ?? undefined)].filter(
-    ([ref]) => knowledgeLinkRefKey(ref).length <= MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
-  );
+function linkableBodyLinks(body: string | null | undefined, limit: number): Array<[string, number]> {
+  return [...knowledgeBodyLinkRefs(body ?? undefined)].filter(([ref]) => knowledgeLinkRefKey(ref).length <= limit);
 }
 
 /**
@@ -256,6 +257,9 @@ function itemLinkRefKey(ref: string): string {
 }
 
 /**
+ * Trusted hosts only: this indexing helper resolves links across the store without checking
+ * reader permissions. Never show these raw rows to users. Use permission-scoped link reads instead.
+ *
  * The body links of items written to the timeline `page`, one list per body, resolved as the
  * page's own body would be. Pass them as `bodyLinks` on the item writes.
  */
@@ -752,7 +756,7 @@ export async function resolveKnowledgeBodyKeyRefs(
     if (
       selfRef &&
       !/[\]`]/.test(selfRef) &&
-      knowledgeLinkRefKey(selfRef).length <= MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH
+      knowledgeLinkRefKey(selfRef).length <= knowledgeLimits(storage).linkRefLength
     ) {
       for (const ref of keys) {
         if (ref === self.key && !own.has(knowledgeLinkRefKey(ref))) {
@@ -830,7 +834,7 @@ export async function resolveKnowledgeBodyKeyRefs(
     // A key holding "]" would end the rewritten [[link]] early, a backtick can pair with another into code
     // the index skips, and the index drops a ref longer than it keeps, so such a match is only listed.
     const to = candidates.length === 1 ? candidates[0]! : undefined;
-    if (to && !/[\]`]/.test(to) && knowledgeLinkRefKey(to).length <= MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
+    if (to && !/[\]`]/.test(to) && knowledgeLinkRefKey(to).length <= knowledgeLimits(storage).linkRefLength) {
       rewritten.push({ ref, to });
     } else unresolved.push({ ref, candidates, ...(incomplete.has(ref) ? { incomplete: true as const } : {}) });
   }
@@ -966,7 +970,7 @@ export async function repairKnowledgeLinks(
   const chunks: Array<Array<[string, Entries]>> = [[]];
   let looked = 0;
   for (const [id, page] of rewrite) {
-    const entries = page && !page.deletedAt ? linkableBodyLinks(page.body) : [];
+    const entries = page && !page.deletedAt ? linkableBodyLinks(page.body, knowledgeLimits(storage).linkRefLength) : [];
     let chunk = chunks.at(-1)!;
     if (
       chunk.length &&

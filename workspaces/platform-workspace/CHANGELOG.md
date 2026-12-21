@@ -1,5 +1,49 @@
 # @mastra/platform
 
+## 2.2.1-alpha.0
+
+### Patch Changes
+
+- `PlatformSandbox.start()` now waits while a required sandbox template is still building, instead of failing after a few seconds. If the proxy replies with `sandbox_template_building` (503), `start()` checks again after the delay in `Retry-After` and keeps trying for up to 15 minutes. It sends no new request once that limit is reached. You can change that limit with the new `templateBuildTimeoutMs` option (set it to `0` to fail right away): ([#33991](https://github.com/mastra-ai/mastra/pull/33991))
+
+  ```ts
+  const sandbox = new PlatformSandbox({
+    accessToken,
+    projectId,
+    environmentId,
+    templateBuildTimeoutMs: 5 * 60_000,
+  });
+  ```
+
+  If the build has failed (`sandbox_template_failed`), `start()` throws right away instead of retrying.
+
+  `PlatformApiError` also has a new `retryAfterMs` property, filled in from the response's `Retry-After` header.
+
+- Updated dependencies [[`2471ff7`](https://github.com/mastra-ai/mastra/commit/2471ff73f040f53c0fc7ebcfaf8f8a3d34f7647d), [`32a8dd9`](https://github.com/mastra-ai/mastra/commit/32a8dd91cca18d23599df3ca19c4faab128301b0), [`54b4cd4`](https://github.com/mastra-ai/mastra/commit/54b4cd4a74fab55d495ab9aab039b486197c170d), [`8e2b4e7`](https://github.com/mastra-ai/mastra/commit/8e2b4e7e13b242c457314d31706d159d95a4beff), [`6b459e8`](https://github.com/mastra-ai/mastra/commit/6b459e8b5f8cf6c85a99a66f4ee972847dc33279), [`bb6140c`](https://github.com/mastra-ai/mastra/commit/bb6140c7d8314b2ceb1895860465c1089333ea31), [`4c3aabe`](https://github.com/mastra-ai/mastra/commit/4c3aabecd8d80f6402909619c186f808a6d5e55f), [`229f47c`](https://github.com/mastra-ai/mastra/commit/229f47c308b4567edf6fa053c97ccc9eee8ea1c1)]:
+  - @mastra/core@1.92.0-alpha.5
+
+## 2.2.0
+
+### Minor Changes
+
+- Experimental, behind `MASTRA_EXPERIMENTAL_COMPUTER=true`: `PlatformSandbox` can give an agent a Linux desktop. Build the template with `Template().desktop()` and pass `computer: true` to get screenshots, mouse and keyboard, the accessibility tree (read, act, set text) and a noVNC viewer link from `sandbox.computer.streamUrl()`. The Factory sandbox gains a matching `desktop` setting. Needs a Mastra Platform that supports the `desktop` template op, and `@mastra/core` 1.91.0 or later: with an older core the first computer call fails naming that version. Nothing loads unless the flag is set: the computer code is never imported, the `@mastra/core` peer range is unchanged, and `Template().desktop()` throws naming the flag. ([#30825](https://github.com/mastra-ai/mastra/pull/30825))
+
+### Patch Changes
+
+- Updated dependencies [[`3f4944c`](https://github.com/mastra-ai/mastra/commit/3f4944c1d1bca7e0ab2d423a314cadc55727132e), [`f63bad7`](https://github.com/mastra-ai/mastra/commit/f63bad79a5772d96604619c6aa208d42b098f9da), [`b29f5e4`](https://github.com/mastra-ai/mastra/commit/b29f5e4236f5cb6d31bb0206513df42d6dba1507), [`01eddb4`](https://github.com/mastra-ai/mastra/commit/01eddb4fe5018acd059f685fe05e1c1f679b3569), [`da701af`](https://github.com/mastra-ai/mastra/commit/da701afe4150ecbbc440aea4f20712ab70a183d8), [`7bbf6be`](https://github.com/mastra-ai/mastra/commit/7bbf6befed8747e160814fed1706a318177c9955), [`f92de77`](https://github.com/mastra-ai/mastra/commit/f92de778d9ca44a50136af4242ec7ae671677a2f), [`9023e55`](https://github.com/mastra-ai/mastra/commit/9023e55e7426d959b0e77d26159e2a6b7bcf127e), [`785e369`](https://github.com/mastra-ai/mastra/commit/785e3696b48ebb3d42bb92aff20941ba4061ce94), [`77f2b31`](https://github.com/mastra-ai/mastra/commit/77f2b31f09d62ad6444a097681c9285dba8502fc), [`1b4025c`](https://github.com/mastra-ai/mastra/commit/1b4025c99b9c199eb36a437c0eec0f7296c29687), [`758cf61`](https://github.com/mastra-ai/mastra/commit/758cf61beb2bdaa7f4b67d7f0fe770562e15f3f0), [`7434df9`](https://github.com/mastra-ai/mastra/commit/7434df9bc09f84002c88f5ff05e23275d3c3815b)]:
+  - @mastra/core@1.91.0
+
+## 2.2.0-alpha.0
+
+### Minor Changes
+
+- Experimental, behind `MASTRA_EXPERIMENTAL_COMPUTER=true`: `PlatformSandbox` can give an agent a Linux desktop. Build the template with `Template().desktop()` and pass `computer: true` to get screenshots, mouse and keyboard, the accessibility tree (read, act, set text) and a noVNC viewer link from `sandbox.computer.streamUrl()`. The Factory sandbox gains a matching `desktop` setting. Needs a Mastra Platform that supports the `desktop` template op, and `@mastra/core` 1.91.0 or later: with an older core the first computer call fails naming that version. Nothing loads unless the flag is set: the computer code is never imported, the `@mastra/core` peer range is unchanged, and `Template().desktop()` throws naming the flag. ([#30825](https://github.com/mastra-ai/mastra/pull/30825))
+
+### Patch Changes
+
+- Updated dependencies [[`3f4944c`](https://github.com/mastra-ai/mastra/commit/3f4944c1d1bca7e0ab2d423a314cadc55727132e), [`f63bad7`](https://github.com/mastra-ai/mastra/commit/f63bad79a5772d96604619c6aa208d42b098f9da), [`b29f5e4`](https://github.com/mastra-ai/mastra/commit/b29f5e4236f5cb6d31bb0206513df42d6dba1507), [`01eddb4`](https://github.com/mastra-ai/mastra/commit/01eddb4fe5018acd059f685fe05e1c1f679b3569), [`da701af`](https://github.com/mastra-ai/mastra/commit/da701afe4150ecbbc440aea4f20712ab70a183d8), [`7bbf6be`](https://github.com/mastra-ai/mastra/commit/7bbf6befed8747e160814fed1706a318177c9955), [`6671dad`](https://github.com/mastra-ai/mastra/commit/6671dad3b3aafaf397278aafa19192c5f0907778), [`9023e55`](https://github.com/mastra-ai/mastra/commit/9023e55e7426d959b0e77d26159e2a6b7bcf127e), [`77f2b31`](https://github.com/mastra-ai/mastra/commit/77f2b31f09d62ad6444a097681c9285dba8502fc)]:
+  - @mastra/core@1.91.0-alpha.0
+
 ## 2.1.0
 
 ### Minor Changes

@@ -23,6 +23,7 @@ import { ABORT_AGENT_CONTROLLER_SESSION_ROUTE } from '@mastra/server/handlers/ag
 import { Hono } from 'hono';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDispatcherBoardEngine } from '../board-engine/engine.js';
 import type { FactoryBoardEngine, FactoryBoardEngineFactory } from '../board-engine/engine.js';
 import { createWorkflowBoardEngine, WorkflowBoardEngine } from '../board-engine/workflow-engine.js';
 import { defineBoard } from '../boards/index.js';
@@ -36,6 +37,7 @@ import type { MemorySettingsStorage } from '../storage/domains/memory-settings/b
 import { factoryProjectSettingsUserId } from '../storage/domains/projects/base.js';
 import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { isolatedPostgresSchemaForTests } from '../storage/test-utils.js';
+import { FACTORY_KICKOFF_METADATA_KEY, observeSessionRunReports } from '../tools/run-watch.js';
 
 class TestSandbox extends MastraSandbox {
   readonly id = randomUUID();
@@ -409,12 +411,46 @@ function watchRunEndReportSends(
   };
 }
 
+/**
+ * Logs, as `factory-phase-watch:<side>:<json>` lines, what this process saw of `sessionId`'s
+ * runs: their starts, the signals they carried (kickoff or not), their ends with run ids, the
+ * outcome Factory's run watcher computed for each end, and how each run-end report send went.
+ */
+function logSessionRunView(
+  side: string,
+  session: { subscribe: (listener: (event: any) => void) => () => void } & Parameters<
+    typeof observeSessionRunReports
+  >[0],
+  agent: { sendNotificationSignal: (...args: any[]) => Promise<{ duplicate?: true }> },
+  sessionId: string,
+  log: (line: string) => void = line => console.log(line),
+) {
+  const write = (entry: Record<string, unknown>) => log(`factory-phase-watch:${side}:${JSON.stringify(entry)}`);
+  session.subscribe(event => {
+    if (event.type === 'agent_start') write({ event: 'agent_start' });
+    if (event.type === 'message_start') {
+      const signal = event.message?.content?.metadata?.signal as { metadata?: Record<string, unknown> } | undefined;
+      write({
+        event: 'message_start',
+        role: event.message?.role,
+        kickoff: signal?.metadata?.[FACTORY_KICKOFF_METADATA_KEY] !== undefined,
+      });
+    }
+    if (event.type === 'agent_end') write({ event: 'agent_end', reason: event.reason });
+  });
+  observeSessionRunReports(session, async (outcome, _since, run) => {
+    write({ event: 'outcome', outcome, runId: run?.id });
+  });
+  watchRunEndReportSends(agent, sessionId, result => write({ event: 'send', result }));
+}
+
 function spawnPhaseWorker(
   connectionString: string,
   keyPrefix: string,
   stopPath: string,
   sessionId?: string,
   holdSessionId?: string,
+  extraEnv: Record<string, string> = {},
 ) {
   const factoryDir = fileURLToPath(new URL('../..', import.meta.url));
   const processHandle = spawn(
@@ -439,6 +475,7 @@ function spawnPhaseWorker(
         FACTORY_PHASE_TEST_WORKER_STOP: stopPath,
         ...(sessionId ? { FACTORY_PHASE_TEST_PARK_SESSION: sessionId } : {}),
         ...(holdSessionId ? { FACTORY_PHASE_TEST_HOLD_SESSION: holdSessionId } : {}),
+        ...extraEnv,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     },
@@ -471,8 +508,9 @@ it.skipIf(!workerPrefix)(
     try {
       const sessionId = process.env.FACTORY_PHASE_TEST_PARK_SESSION;
       const holdSessionId = process.env.FACTORY_PHASE_TEST_HOLD_SESSION;
+      const watchSessionId = process.env.FACTORY_PHASE_TEST_WATCH_SESSION;
       // Boots once the other process has set up the schema and the session to hold.
-      if (holdSessionId) {
+      if (holdSessionId || watchSessionId) {
         await expect
           .poll(() => existsSync(`${process.env.FACTORY_PHASE_TEST_WORKER_STOP!}.hold`), { timeout: 120_000 })
           .toBe(true);
@@ -532,10 +570,50 @@ it.skipIf(!workerPrefix)(
             console.log(`factory-phase-held-report:${result}`),
           );
         }
+        let kickoffPoll: ReturnType<typeof setInterval> | undefined;
+        if (watchSessionId) {
+          // Holds a session the other process created, logging what this process sees of its runs.
+          const memory = (await storage.getMastraStorage().getStore('memory'))!;
+          const thread = (await memory.getThreadById({ threadId: watchSessionId }))!;
+          const [controller] = Object.values(runtime.mastra.listAgentControllers());
+          const requestContext = phaseUserContext();
+          const watched = await controller!.createSession({
+            id: watchSessionId,
+            resourceId: thread.resourceId,
+            threadId: watchSessionId,
+            ownerId: 'phase-user',
+            requestContext,
+          });
+          logSessionRunView('worker', watched, controller!.getCurrentAgent(watched), watchSessionId);
+          // Sends the board kickoff from this process once asked to, as a dispatcher here would.
+          const kickoffPath = `${process.env.FACTORY_PHASE_TEST_WORKER_STOP!}.kickoff`;
+          let kicked = false;
+          kickoffPoll = setInterval(() => {
+            if (kicked || !existsSync(kickoffPath)) return;
+            kicked = true;
+            const sent = watched.sendSignal(
+              {
+                type: 'user',
+                tagName: 'user',
+                contents: 'Say hello for the next stage.',
+                metadata: { [FACTORY_KICKOFF_METADATA_KEY]: 'stage-2' },
+              },
+              { requestContext, requireDelivery: true },
+            );
+            void sent.accepted.then(
+              settled =>
+                console.log(
+                  `factory-phase-watch:worker:${JSON.stringify({ event: 'kickoff-sent', action: settled.action })}`,
+                ),
+              error => console.error('factory-phase-watch kickoff failed', error),
+            );
+          }, 50);
+        }
         console.log('factory-phase-worker-ready');
         await expect
-          .poll(() => existsSync(process.env.FACTORY_PHASE_TEST_WORKER_STOP!), { timeout: 60_000 })
+          .poll(() => existsSync(process.env.FACTORY_PHASE_TEST_WORKER_STOP!), { timeout: 150_000 })
           .toBe(true);
+        if (kickoffPoll) clearInterval(kickoffPoll);
       } finally {
         await runtime.close();
       }
@@ -544,8 +622,9 @@ it.skipIf(!workerPrefix)(
       await storage.close();
     }
   },
-  // Hold mode waits up to 120s for the other process, then up to 60s more for its stop.
-  240_000,
+  // Hold and watch modes wait up to 120s for the other process, then up to 150s for its stop: longer than the other
+  // process's waits on two stages after this one is ready.
+  330_000,
 );
 
 it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
@@ -874,6 +953,142 @@ it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix)(
   240_000,
 );
 
+// COR-1761: a session already told its follower `done`, then a board kickoff starts its next stage.
+// With the session live in two processes, the next stage's `done` must still reach the follower.
+it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each(['main', 'worker', 'single'] as const)(
+  "tells a session's follower that a later stage finished (kickoff from %s)",
+  async kickoffFrom => {
+    const model = new LLMock({ port: 0 });
+    const keyPrefix = `factory-later-stage-${randomUUID()}`;
+    const pubsub = new RedisStreamsPubSub({ url: redisUrl!, keyPrefix });
+    const connectionString = await isolatedPostgresSchemaForTests(postgresUrl!);
+    const storage = new PgFactoryStorage({ id: 'factory-test', connectionString });
+    const appData = mkdtempSync(join(tmpdir(), 'factory-evented-later-stage-'));
+    const stopPath = join(appData, 'worker.stop');
+    vi.stubEnv('MASTRA_APP_DATA_DIR', appData);
+    vi.stubEnv('MASTRA_EVENTED_EXECUTION', 'true');
+    vi.stubEnv('MASTRACODE_EXPERIMENTAL_AGENT', 'evented');
+    vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
+    vi.stubEnv('MASTRACODE_DISABLE_TITLE_GENERATION', '1');
+    const originId = randomUUID();
+    const sideId = randomUUID();
+    model.on(
+      {
+        predicate: request => {
+          const messages = (request as { messages?: { role: string; content: unknown }[] }).messages ?? [];
+          const last = messages.at(-1);
+          const text = last?.role === 'user' ? JSON.stringify(last.content) : '';
+          return text.includes('<notification') && text.includes(sideId);
+        },
+      },
+      { content: 'Noted.' },
+    );
+    model.onMessage(/Say hello/, { content: 'Hello.' });
+
+    const mainLog: string[] = [];
+    try {
+      await model.start();
+      vi.stubEnv('OPENAI_BASE_URL', `${model.url.replace(/\/+$/, '')}/v1`);
+      vi.stubEnv('OPENAI_API_KEY', 'sk-phase-test');
+      const worker =
+        kickoffFrom === 'single'
+          ? undefined
+          : spawnPhaseWorker(connectionString, keyPrefix, stopPath, undefined, undefined, {
+              FACTORY_PHASE_TEST_WATCH_SESSION: sideId,
+            });
+      let closeRuntime: (() => Promise<void>) | undefined;
+      try {
+        const runtime = await startFactory(release, 'build', [publishSkill], { evented: { storage, pubsub } });
+        closeRuntime = runtime.close;
+        const createSession = async (sessionId: string) => {
+          const response = await runtime.send(
+            'POST',
+            `/web/source-control/projects/${runtime.projectRepository.id}/sessions`,
+            { sessionId },
+          );
+          expect(response.status, await response.text()).toBe(200);
+        };
+        await createSession(originId);
+        await runtime.sourceControl.sessions.create({
+          sessionId: sideId,
+          projectRepositoryId: runtime.projectRepository.id,
+          orgId: ORG,
+          userId: 'phase-user',
+          branch: `${USER_SESSION_BRANCH_PREFIX}${sideId}`,
+          baseBranch: 'main',
+          origin: { sessionId: originId, threadId: originId },
+        });
+        await createSession(sideId);
+        writeFileSync(`${stopPath}.hold`, '');
+        if (worker) await expect.poll(worker.output, { timeout: 90_000 }).toContain('factory-phase-worker-ready');
+
+        const [controller] = Object.values(runtime.mastra.listAgentControllers());
+        const requestContext = phaseUserContext();
+        const session = (await controller!.getSession(sideId, requestContext))!;
+        await session.state.set({ yolo: true });
+        logSessionRunView('main', session, controller!.getCurrentAgent(session), sideId, line => mainLog.push(line));
+
+        const notifications = (await storage.getMastraStorage().getStore('notifications'))!;
+        const doneReports = async () =>
+          (await notifications.listNotifications({ threadId: originId })).filter(
+            record => record.attributes?.backstop === 'true' && record.attributes?.['from-session'] === sideId,
+          );
+        const ends = (side: 'main' | 'worker') =>
+          (side === 'main' ? mainLog.join('\n') : (worker?.output() ?? '')).split('"event":"agent_end"').length - 1;
+
+        // Stage 1: the agent answers and reports nothing, so Factory tells the follower it finished.
+        await session.sendMessage({ content: 'Say hello.', requestContext });
+        await expect.poll(async () => (await doneReports()).length, { timeout: 30_000 }).toBe(1);
+        if (worker) await expect.poll(() => ends('worker'), { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
+        const mainEndsBefore = ends('main');
+        const workerEndsBefore = ends('worker');
+
+        // Stage 2: the board kicks the next stage off on the same session.
+        if (kickoffFrom !== 'worker') {
+          const sent = session.sendSignal(
+            {
+              type: 'user',
+              tagName: 'user',
+              contents: 'Say hello for the next stage.',
+              metadata: { [FACTORY_KICKOFF_METADATA_KEY]: 'stage-2' },
+            },
+            { requestContext, requireDelivery: true },
+          );
+          const settled = await sent.accepted;
+          mainLog.push(`factory-phase-watch:main:${JSON.stringify({ event: 'kickoff-sent', action: settled.action })}`);
+        } else {
+          writeFileSync(`${stopPath}.kickoff`, '');
+          await expect.poll(worker!.output, { timeout: 15_000 }).toContain('"event":"kickoff-sent"');
+        }
+        await expect.poll(() => ends('main'), { timeout: 30_000 }).toBeGreaterThan(mainEndsBefore);
+        if (worker) await expect.poll(() => ends('worker'), { timeout: 30_000 }).toBeGreaterThan(workerEndsBefore);
+        // Room for either process's report of the stage's end to be stored.
+        await new Promise(resolve => setTimeout(resolve, 5_000));
+
+        const reports = await doneReports();
+        const runView = [mainLog.join('\n'), worker?.output() ?? '']
+          .flatMap(text => text.split('\n'))
+          .filter(line => line.startsWith('factory-phase-watch:'))
+          .join('\n');
+        expect(
+          reports.map(record => record.summary),
+          runView,
+        ).toEqual([expect.stringMatching(/ finished\.$/), expect.stringMatching(/ finished\.$/)]);
+      } finally {
+        await worker?.stop();
+        await closeRuntime?.();
+      }
+    } finally {
+      await pubsub.close();
+      await storage.close();
+      await model.stop();
+      vi.unstubAllEnvs();
+      rmSync(appData, { recursive: true, force: true });
+    }
+  },
+  240_000,
+);
+
 it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
   'records an approved task in an evented Factory session (owner killed=%s)',
   async crash => {
@@ -1184,6 +1399,9 @@ it("flags a card on the workflow engine when its phase's agent ends two runs bef
     expect(requests.filter(text => text.includes(PUBLISH) && text.includes('quick fix')).length).toBeGreaterThanOrEqual(
       2,
     );
+    // The second run asks the agent for the outcome it didn't report, rather than starting the phase over.
+    expect(requests.at(-1)).toContain('ended without reporting how this phase ended');
+    expect(requests.at(-1)).toContain('`task_check`');
     await vi.waitFor(
       async () =>
         expect((await decisionsFor(quick)).map(record => [record.decision.type, record.status])).toEqual(
@@ -1229,6 +1447,88 @@ it("flags a card on the workflow engine with its failure's label once every atte
     );
     expect((await read(quick)).stages).toEqual(['build']);
     expect(failures).toBeGreaterThanOrEqual(5);
+  } finally {
+    await runtime.close();
+  }
+}, 90_000);
+
+it("pings a phase's agent on the workflow engine for the outcome its run ended without, and moves the card on its answer", async () => {
+  const requests: string[] = [];
+  const publish = publisher();
+  // The agent stops in words the first time, and reports the outcome once asked for it.
+  fakeModel(requests, text =>
+    text.includes('ended without reporting how this phase ended') ? publish(text) : undefined,
+  );
+  const runtime = await startFactory(release, 'build', [publishSkill], { boardEngine: createWorkflowBoardEngine });
+  try {
+    const { card, read } = runtime;
+    const quick = await card('quick fix', ['effort:low']);
+
+    await vi.waitFor(async () => expect((await read(quick)).stages).toEqual(['done']), {
+      timeout: 30_000,
+      interval: 250,
+    });
+    // The skill ran once; the second run was the ping, not the phase started over: the ping's request
+    // carries the first run's history, and no fresh activation of the skill on top of it.
+    const occurrences = (text: string) => text.split(PUBLISH).length - 1;
+    const first = requests.find(text => text.includes(PUBLISH) && text.includes('quick fix'));
+    const ping = requests.find(text => text.includes('ended without reporting how this phase ended'));
+    expect(first).toBeDefined();
+    expect(ping).toBeDefined();
+    expect(occurrences(ping!)).toBe(occurrences(first!));
+    expect(ping!.split('<skill').length).toBe(first!.split('<skill').length);
+    // What the probe sent, the request's latest message, is the ping as a system reminder, not a skill.
+    const sent = JSON.stringify((JSON.parse(ping!) as unknown[]).at(-1));
+    expect(sent).toContain('ended without reporting how this phase ended');
+    expect(sent).toContain('system-reminder');
+    expect(sent).not.toContain('<skill');
+    expect(sent).not.toContain(PUBLISH);
+    expect(requests.some(text => text.includes('`task_check`'))).toBe(true);
+  } finally {
+    await runtime.close();
+  }
+}, 90_000);
+
+it("starts a phase run that errored again on the workflow engine, resumed, and moves the card on the next attempt's outcome", async () => {
+  // The provider call fails once; after that the agent publishes, as `publisher` does.
+  const requests: string[] = [];
+  const decide = publisher();
+  let calls = 0;
+  let failures = 0;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (!url.endsWith('/responses')) throw new Error(`Unexpected external request: ${url}`);
+    if (failures === 0) {
+      failures += 1;
+      throw new Error('The model broke.');
+    }
+    const body = input instanceof Request ? await input.clone().text() : String(init?.body ?? '');
+    const text = JSON.stringify(JSON.parse(body).input);
+    requests.push(text);
+    const call = decide(text);
+    if (!call) return sse(textAnswer());
+    calls += 1;
+    return sse(toolCallAnswer(calls, call));
+  });
+  const runtime = await startFactory(release, 'build', [publishSkill], { boardEngine: createWorkflowBoardEngine });
+  try {
+    const { card, read, decisionsFor } = runtime;
+    const quick = await card('quick fix', ['effort:low']);
+
+    await vi.waitFor(async () => expect((await read(quick)).stages).toEqual(['done']), {
+      timeout: 30_000,
+      interval: 250,
+    });
+    expect(failures).toBe(1);
+    // The board started the phase's run again, as a continuation on its session, not a fresh kickoff.
+    expect(requests[0]).toContain('ended before the work was finished');
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await decisionsFor(quick)).map(record => [record.decision.type, record.status, record.attempts]),
+        ).toEqual([['invokeSkill', 'succeeded', 2]]),
+      { timeout: 10_000, interval: 250 },
+    );
   } finally {
     await runtime.close();
   }
@@ -1285,9 +1585,12 @@ it('flags a card on the workflow engine on its first attempt when a board rule r
       { timeout: 45_000, interval: 250 },
     );
     expect((await read(feature)).stages).toEqual(['planning']);
-    // Every retry would replay the refusal, so the phase ran once.
-    expect((await decisionsFor(feature)).map(record => [record.decision.type, record.status, record.attempts])).toEqual(
-      [['invokeSkill', 'failed', 1]],
+    // Every retry would replay the refusal, so the phase ran once. The card hears first, then the
+    // dispatcher settles the run's row.
+    await vi.waitFor(async () =>
+      expect(
+        (await decisionsFor(feature)).map(record => [record.decision.type, record.status, record.attempts]),
+      ).toEqual([['invokeSkill', 'failed', 1]]),
     );
   } finally {
     await runtime.close();
@@ -1350,8 +1653,8 @@ it("moves a card on the workflow engine by its agent's reported outcome once a s
 }, 90_000);
 
 describe.each([
-  ['dispatcher', undefined],
-  ['workflow', createWorkflowBoardEngine],
+  ['dispatcher', createDispatcherBoardEngine],
+  ['workflow', undefined],
 ] as const)('board phase fields at runtime (%s engine)', (engineName, boardEngine) => {
   it('starts a phase only for the cards its condition matches, and moves the card on the outcome its exit tool approves', async () => {
     const requests: string[] = [];

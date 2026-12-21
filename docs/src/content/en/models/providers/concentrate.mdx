@@ -286,18 +286,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.95
   },
   {
-    "model": "concentrate/deepseek-v4-1-fast",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 262144,
-    "inputCost": 0.6,
-    "outputCost": 2.4
-  },
-  {
     "model": "concentrate/deepseek-v4-1-flash",
     "imageInput": true,
     "audioInput": false,
@@ -562,6 +550,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 15
   },
   {
+    "model": "concentrate/gemini-helium",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 1.5,
+    "outputCost": 7.5
+  },
+  {
     "model": "concentrate/gemma-3-12b",
     "imageInput": false,
     "audioInput": false,
@@ -616,7 +616,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": false,
     "reasoning": true,
-    "contextWindow": 64000,
+    "contextWindow": 65536,
     "maxOutput": 16384,
     "inputCost": 0.6,
     "outputCost": 1.8

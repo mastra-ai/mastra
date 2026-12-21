@@ -1,5 +1,396 @@
 # @mastra/playground-ui
 
+## 75.2.0-alpha.7
+
+### Minor Changes
+
+- Removed chat UI props and variants that no Mastra app passed. Each part now draws the way its callers already used it, so nothing changes on screen. ([#34078](https://github.com/mastra-ai/mastra/pull/34078))
+
+  **Removed from `@mastra/playground-ui`**
+
+  - `ComposerHeader`: `placement`. The header always overlays the top edge of the composer, as `placement="overlay"` did
+  - `ComposerHeaderRow`: the `success` tone
+  - `ComposerInput`: `variant`. It always grows with the draft up to `maxHeight` (default `13rem`). Drop `variant: 'inline'` from a `SessionComposer` input
+  - `ThreadRail`: `currentAnchorId`, `visibleMessageIds`, `onSelect`, `label`, `maxHeight` and `scrollAreaClassName`. The rail reads the current turn from the `MessageScrollerProvider` around it
+  - `MessageScrollerProvider`: `reachStartThreshold`, `scrollEdgeThreshold` and `scrollMargin`. The `scrollMargin` scroll option is removed too
+  - `TaskList`: `hideWhenComplete`, `scrollActiveIntoView` and `defaultOpen`. The list starts open, follows the active task and hides once every task is done
+  - `ToolApproval`: `status`, `labels`, `children` and `onAlwaysAllow`. It draws a pending call with its arguments; compose `ToolApprovalStatus` and `ToolApprovalActions` for anything else
+  - `ToolApprovalCard`: `autoFocus`
+  - `Plan`: `collapsedHeight`
+  - `ToolCallGroup`: `leading`
+  - `AskUser`: `footer`. `AskUserOptionItem`: `disabled`. `AskUserCustomAnswer`: `label` and `inputLabel`
+  - `ActivityLabel`: `wrap`. `ActivityHeadline`: `leading`, and the `ActivityLeading` part. `ActivityItem`: `collapsible`; an item folds when it has children
+  - `TokenBudgetDetail`: `projected`, and the hatched fill it drew
+
+  **Removed from `@mastra/playground-ui/domains`**
+
+  - `ActivityFold`: `glyph`, `rollChangedPart`, `betweenCalls` and `disclosure`. `calm` sets all of them
+  - `ComposerAttachment`: `onEdit`
+  - `MessageRow`: `readOnly` and `renderToolCard`. To draw a message read back, use `MessageRowView` with `readOnly` and your own `renderToolCard`, as the trace view does
+  - `CodeModeCalls`: `renderRow`, and the `CodeModeCalls.Row` part
+  - `ChannelThreadStart`: `channelName`, `channelUrl` and `authorName`. It names the platform the thread started on
+  - `SessionSurface`: `composerColumnClassName`
+  - `CardDescription`: `ownLabel`
+  - `useSidebarHeaderSlots`: `triggerClassName`
+
+- Removed chat UI components and hooks that no Mastra app used. Nothing changes on screen. ([#34076](https://github.com/mastra-ai/mastra/pull/34076))
+
+  **Removed from `@mastra/playground-ui`**
+
+  - `ComposerToneLabel`, with its `ComposerTone` and `ComposerToneLabelProps` types and the `.composer-tone-label` styles
+  - `ComposerHeaderActions` and `ComposerHeaderActionsProps`. Put the row's buttons straight in `ComposerHeaderRow`
+  - `ThinkingLevelPicker` and `ThinkingLevelUnavailable`, with their props types. Use `ThinkingLevelRamp`, which takes `unavailableReason`
+  - `PlanFile` and `PlanFileProps`
+  - `ToolCallTime`
+  - `useMessageScroller`, `useMessageScrollerScrollable`, `useOptionalMessageScrollerScrollable` and `useMessageScrollerVisibility`. Use `useOptionalMessageScroller` and `useOptionalMessageScrollerVisibility`, which return `undefined` outside a `MessageScrollerProvider`
+
+  **Removed from `@mastra/playground-ui/domains`**
+
+  - `useChatThinking`. Use `useOptionalChatThinking`
+  - The `WorkspaceToolName` type from `domains/chat/tools/workspace-tool-constants`
+  - `resultBlock`, `truncate` and `stringify` from `domains/chat/transcript/components/transcript-shared`
+
+- The Factory session header now names the agent working the card, in a tab hanging under the phase pill, in place of the time spent in that phase. The tab joins the pill with inverted corners, like the notches on mastra.ai. A card waiting in a phase or done shows no tab. The time in each phase stays in the session panel's phase timeline. ([#34071](https://github.com/mastra-ai/mastra/pull/34071))
+
+  `CardStageBar` takes the agent's name in `agent`; its `enteredAt` and `elapsed` props are removed:
+
+  ```tsx
+  // Before
+  <CardStageBar current={planning} track={track} enteredAt={enteredAt} elapsed={elapsedLabel} onMove={move} />
+
+  // After
+  <CardStageBar current={planning} track={track} agent="Code agent" onMove={move} />
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`7c6156e`](https://github.com/mastra-ai/mastra/commit/7c6156e34b097c1bcfc70e801663b1f5feba9a8f), [`05852f6`](https://github.com/mastra-ai/mastra/commit/05852f67f17e4f14a3544d65af4f7feb52600aa9), [`ce654f1`](https://github.com/mastra-ai/mastra/commit/ce654f18ebd5668d0e288d72629905898d3ffb86), [`35d3300`](https://github.com/mastra-ai/mastra/commit/35d3300934aa922020472d971d916aa99cd863f8), [`7e8f030`](https://github.com/mastra-ai/mastra/commit/7e8f03099fb2df723f43233fe7e44009d188115c), [`d3dcf3e`](https://github.com/mastra-ai/mastra/commit/d3dcf3e3443f2704b0e642b0f83bdd139b87251a)]:
+  - @mastra/core@1.92.0-alpha.7
+  - @mastra/client-js@1.67.0-alpha.7
+  - @mastra/react@1.19.2-alpha.7
+
+## 75.2.0-alpha.6
+
+### Patch Changes
+
+- Speed up large Knowledge graph views by rendering the visible tree rows and skipping placeholder dots for children already in the graph. ([#34051](https://github.com/mastra-ai/mastra/pull/34051))
+- Updated dependencies [[`ce324e9`](https://github.com/mastra-ai/mastra/commit/ce324e933194467bb703b6dc26c7de09962cccaf), [`be820d4`](https://github.com/mastra-ai/mastra/commit/be820d4b0979aa3ec1da78f06148b702f16fdf51), [`d6c64de`](https://github.com/mastra-ai/mastra/commit/d6c64de6ca1d540daa03ff5272733c93cd600e23), [`ddcfe91`](https://github.com/mastra-ai/mastra/commit/ddcfe913eb104387e57a3a8cc502d05d4d885388), [`e88824d`](https://github.com/mastra-ai/mastra/commit/e88824d2abe86cb6d28138ad90b1c5d862331d0b), [`2ebfbe2`](https://github.com/mastra-ai/mastra/commit/2ebfbe22155425bccdf496a9e4ccedbbb6316503), [`f3cc1e5`](https://github.com/mastra-ai/mastra/commit/f3cc1e582848a1251a5f6a4f3ccbc447e17df839), [`22c0056`](https://github.com/mastra-ai/mastra/commit/22c00563ae5289e788f27e323b8ad622e5e292c0)]:
+  - @mastra/core@1.92.0-alpha.6
+  - @mastra/client-js@1.67.0-alpha.6
+  - @mastra/ai-sdk@1.12.5-alpha.2
+  - @mastra/react@1.19.2-alpha.6
+
+## 75.2.0-alpha.5
+
+### Patch Changes
+
+- Updated dependencies [[`8d2b3fb`](https://github.com/mastra-ai/mastra/commit/8d2b3fb4f4c1782ccf03d7f4b22da4d3a04fe124), [`2471ff7`](https://github.com/mastra-ai/mastra/commit/2471ff73f040f53c0fc7ebcfaf8f8a3d34f7647d), [`32a8dd9`](https://github.com/mastra-ai/mastra/commit/32a8dd91cca18d23599df3ca19c4faab128301b0), [`54b4cd4`](https://github.com/mastra-ai/mastra/commit/54b4cd4a74fab55d495ab9aab039b486197c170d), [`8e2b4e7`](https://github.com/mastra-ai/mastra/commit/8e2b4e7e13b242c457314d31706d159d95a4beff), [`6b459e8`](https://github.com/mastra-ai/mastra/commit/6b459e8b5f8cf6c85a99a66f4ee972847dc33279), [`bb6140c`](https://github.com/mastra-ai/mastra/commit/bb6140c7d8314b2ceb1895860465c1089333ea31), [`4c3aabe`](https://github.com/mastra-ai/mastra/commit/4c3aabecd8d80f6402909619c186f808a6d5e55f), [`229f47c`](https://github.com/mastra-ai/mastra/commit/229f47c308b4567edf6fa053c97ccc9eee8ea1c1)]:
+  - @mastra/ai-sdk@1.12.5-alpha.1
+  - @mastra/core@1.92.0-alpha.5
+  - @mastra/client-js@1.67.0-alpha.5
+  - @mastra/react@1.19.2-alpha.5
+
+## 75.2.0-alpha.4
+
+### Patch Changes
+
+- Updated dependencies [[`a1ead48`](https://github.com/mastra-ai/mastra/commit/a1ead487f053cd59b82f494082b21b2e25179d6c), [`b28c443`](https://github.com/mastra-ai/mastra/commit/b28c443d3ee9b34e2e3a6e18ce2a40b261e6bdd9), [`13b529c`](https://github.com/mastra-ai/mastra/commit/13b529c8e3d53546a483927831f6a20f71c1d161), [`bff3caf`](https://github.com/mastra-ai/mastra/commit/bff3cafb9fd454c9492e4b79e480bda84afb6036), [`3406d56`](https://github.com/mastra-ai/mastra/commit/3406d5652f8cbfbdd0cceeca6c5edcecc7ce442a), [`cdcc205`](https://github.com/mastra-ai/mastra/commit/cdcc2054d774a8044475d72af99fde71d7dc08e2), [`1920a8c`](https://github.com/mastra-ai/mastra/commit/1920a8cd5c38d1d293c3f84d452901dad43b86fb), [`45bd7a3`](https://github.com/mastra-ai/mastra/commit/45bd7a347c07cf925753e9c40ada6415a260ab2d), [`d965bf5`](https://github.com/mastra-ai/mastra/commit/d965bf56a1bac31b0e401f07a7d4b32e13626d5f), [`6745d20`](https://github.com/mastra-ai/mastra/commit/6745d20b23b363cba6a690d94abe25523cb1057b), [`440c5be`](https://github.com/mastra-ai/mastra/commit/440c5be411bd813cc24918cda448a1df51d39132), [`b28c443`](https://github.com/mastra-ai/mastra/commit/b28c443d3ee9b34e2e3a6e18ce2a40b261e6bdd9), [`0317ab8`](https://github.com/mastra-ai/mastra/commit/0317ab858045356a8581e6ca306c9eb17f053eb3), [`7bd94e0`](https://github.com/mastra-ai/mastra/commit/7bd94e0e5733ec8fbc8043832043c8a280afc30e)]:
+  - @mastra/core@1.92.0-alpha.4
+  - @mastra/memory@1.45.1-alpha.1
+  - @mastra/react@1.19.2-alpha.4
+  - @mastra/client-js@1.67.0-alpha.4
+  - @mastra/ai-sdk@1.12.5-alpha.0
+
+## 75.2.0-alpha.3
+
+### Patch Changes
+
+- Updated dependencies [[`a903b9d`](https://github.com/mastra-ai/mastra/commit/a903b9d94623587c5d0c89a49ba930f1d441e032), [`e6a46fa`](https://github.com/mastra-ai/mastra/commit/e6a46fabee375fe45e24d8db276f2a6463fe41a5), [`40bea51`](https://github.com/mastra-ai/mastra/commit/40bea51a2bfcae143fcd228587641c3ded499990), [`54666df`](https://github.com/mastra-ai/mastra/commit/54666df01889252ba76a47c6e2581a10161df290), [`631294a`](https://github.com/mastra-ai/mastra/commit/631294afe782fd8a04022cd6ad7fc61507bee676), [`58b26b1`](https://github.com/mastra-ai/mastra/commit/58b26b1e4272943233759c4fd8d7be6b0df94505), [`e5f9341`](https://github.com/mastra-ai/mastra/commit/e5f93418a0e437b6e59b88ae496730bd1db197d3), [`2dae48d`](https://github.com/mastra-ai/mastra/commit/2dae48d477cebed4ceffa26ba0032b957b4035b4), [`7e29d72`](https://github.com/mastra-ai/mastra/commit/7e29d72cbe009cbda52de55fc366327cf90f2963), [`0d28026`](https://github.com/mastra-ai/mastra/commit/0d28026c0795defac952c983a47733c5b06e8580), [`85d90a9`](https://github.com/mastra-ai/mastra/commit/85d90a9151a447ff6d382fbf5f707adb41be65af), [`7ba23ac`](https://github.com/mastra-ai/mastra/commit/7ba23acfa729dd8b50be832cff50a3ad807b5de5), [`4615e9b`](https://github.com/mastra-ai/mastra/commit/4615e9b0847f74c75996ae7300608d6d2eb96f21), [`65f2498`](https://github.com/mastra-ai/mastra/commit/65f249844594b40d7ca7935fbe63430935bd83a3), [`0acaef9`](https://github.com/mastra-ai/mastra/commit/0acaef95b6bc87404a68100831a3e2e8dd55b8b1), [`4a200f6`](https://github.com/mastra-ai/mastra/commit/4a200f6341c1f88ffd110cc164d94b29ea60c0db), [`0370bdb`](https://github.com/mastra-ai/mastra/commit/0370bdbeaee9109e37c0aa41d3609caf669430de)]:
+  - @mastra/core@1.92.0-alpha.3
+  - @mastra/ai-sdk@1.12.5-alpha.0
+  - @mastra/client-js@1.67.0-alpha.3
+  - @mastra/react@1.19.2-alpha.3
+
+## 75.2.0-alpha.2
+
+### Patch Changes
+
+- Fixed two layout issues in the Knowledge explorer. Search results no longer hide behind an open page when the toolbar is docked, and long author ids in "Mentioned in" cards now truncate inside the card instead of spilling past its edge, with the time and page reading on one line. ([#33847](https://github.com/mastra-ai/mastra/pull/33847))
+- Updated dependencies [[`d388b35`](https://github.com/mastra-ai/mastra/commit/d388b359e9960fc0b1db41be0d65cba3b6fb0fce), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`89148aa`](https://github.com/mastra-ai/mastra/commit/89148aae999bcfa2d479ba62ae53e5ec0737690e), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`a7e6614`](https://github.com/mastra-ai/mastra/commit/a7e6614cbc58bd2a8167dab2bd3caff41fd7c249), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8)]:
+  - @mastra/core@1.92.0-alpha.2
+  - @mastra/client-js@1.67.0-alpha.2
+  - @mastra/react@1.19.2-alpha.2
+  - @mastra/ai-sdk@1.12.4
+
+## 75.2.0-alpha.1
+
+### Patch Changes
+
+- A Factory card whose phase run the board stopped retrying now shows the reason the board gave up, or "Factory stopped retrying this run" when it recorded none, instead of "Agent run interrupted". Its Retry runs the phase again, also on a card whose failed run had a Retry of its own, and reads "Run this phase again" to screen readers. ([#33780](https://github.com/mastra-ai/mastra/pull/33780))
+
+- Fixed spacing in collapsible sidebar sections: the current row keeps the 1px gap to the rows around it, so selecting a row no longer shifts the rows below it, and the Show more row sits as close to the rows as they sit to each other. The Show more row's dots now match its label's color. ([#33872](https://github.com/mastra-ai/mastra/pull/33872))
+
+- Fixed the Factory onboarding illustration drawing without its outlines, and empty-state art losing colors, in apps whose Tailwind build never references those colors itself. Their stylesheets now read the theme's own color variables. ([#30569](https://github.com/mastra-ai/mastra/pull/30569))
+
+- Added an optional `href` to `PlatformManageLink`, so a Manage button can open a specific platform page, such as a connection's page in a project, instead of the platform's home. ([#30569](https://github.com/mastra-ai/mastra/pull/30569))
+
+  ```tsx
+  <PlatformManageLink
+    provider="github"
+    href="https://projects.mastra.ai/orgs/org_1/projects/proj_1/settings/connect/conn-github"
+  />
+  ```
+
+- Updated dependencies [[`c47905c`](https://github.com/mastra-ai/mastra/commit/c47905c0007e14307e316c16bf1df127b862f688), [`174f0b8`](https://github.com/mastra-ai/mastra/commit/174f0b83fd6fe02931ee2749ea656f73d8aa430d), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`b3e96d3`](https://github.com/mastra-ai/mastra/commit/b3e96d3c718da282c91923592943b3946e7b1a15), [`e792451`](https://github.com/mastra-ai/mastra/commit/e7924517826b0a45a60505e86e7f4051e505728e), [`1cd63bc`](https://github.com/mastra-ai/mastra/commit/1cd63bccbbc5c51e55ac733629b3003ce9fbd4e4), [`1977d8b`](https://github.com/mastra-ai/mastra/commit/1977d8bf8c02dc21bcc8934f3d080c6ff2343e0f), [`79ea9fb`](https://github.com/mastra-ai/mastra/commit/79ea9fbfb0a3137fa48ff763ea837a49c0fb1fa7), [`9e7b5bd`](https://github.com/mastra-ai/mastra/commit/9e7b5bdb6844228889313871bbe9e5a59b145bc9), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`4dd5b80`](https://github.com/mastra-ai/mastra/commit/4dd5b80059adee97912cb1bf8f85a0e9cdf7d537), [`6f696ff`](https://github.com/mastra-ai/mastra/commit/6f696ff6211b67611066f6a6d4bf6514ccb43430), [`1977d8b`](https://github.com/mastra-ai/mastra/commit/1977d8bf8c02dc21bcc8934f3d080c6ff2343e0f)]:
+  - @mastra/core@1.92.0-alpha.1
+  - @mastra/react@1.19.2-alpha.1
+  - @mastra/client-js@1.66.2-alpha.1
+  - @mastra/memory@1.45.1-alpha.0
+  - @mastra/ai-sdk@1.12.4
+
+## 75.2.0-alpha.0
+
+### Minor Changes
+
+- Improved breadcrumbs: they take less attention. ([#33723](https://github.com/mastra-ai/mastra/pull/33723))
+
+  - Improved `Breadcrumb`: it puts the same space on both sides of a thinner slash. Crumbs and their switcher are 24px tall with an 8px radius, so a name and its chevron hover as one height and shape.
+  - Improved crumb switchers: each shows an up-down chevron, so it reads as "switch" and not as "open". `crumbSwitcherTriggerProps` sets it.
+  - Added `chevron` to `Crumb`, for a crumb whose name and chevron are one button (the whole crumb opens a menu), with the same space at both ends: `<Crumb as="button" chevron>Acme</Crumb>`.
+  - Added `icon` to `Combobox`, shown instead of the chevron at icon sizes: `<Combobox options={options} size="icon-sm" icon={<IconChevronGrabberVertical />} aria-label="Switch agent" />`.
+
+- Added opt-in foldable sidebar sections, group rows that unfold their pages, and a row-style "Show more". Existing sidebars look the same. ([#33862](https://github.com/mastra-ai/mastra/pull/33862))
+
+  - `Sidebar.NavHeader` takes `open`, `onOpenChange` and `controls`: its title becomes a toggle with a chevron, and a closed section hides its action.
+  - `Sidebar.NavFold` holds a section's rows and opens and closes them in place, animated. Closed rows can't take focus.
+  - `Sidebar.NavFoldAround` folds a section's rows but keeps the current one in sight while closed.
+  - `useSidebarSectionOpen(key, { defaultOpen, openOnMount })` keeps a section's or group's open state in this browser.
+  - `Sidebar.NavGroup` is a row that unfolds its pages in place under it, along a thin line under its icon. Closed, it lights up when one of its pages is current.
+  - `Sidebar.NavShowMore` takes `variant="row"`: a nav row a step quieter than the rows above it, with a small ellipsis in the icon slot, so "Show N more" lines up with the labels above it.
+
+  ```tsx
+  const [open, setOpen] = useState(true);
+  const id = useId();
+
+  <Sidebar.NavSection aria-label="Agents">
+    <Sidebar.NavHeader open={open} onOpenChange={setOpen} controls={id}>
+      Agents
+    </Sidebar.NavHeader>
+    <Sidebar.NavFold id={id} open={open}>
+      {agents.map(agent => (
+        <Sidebar.NavLink key={agent.id} link={agent.link} />
+      ))}
+      <li>
+        <Sidebar.NavShowMore variant="row" foldedCount={hidden} expanded={all} onExpandedChange={setAll} />
+      </li>
+    </Sidebar.NavFold>
+  </Sidebar.NavSection>;
+  ```
+
+  ```tsx
+  <Sidebar.NavList>
+    <Sidebar.NavGroup
+      title="Observability"
+      icon={<MetricsIcon />}
+      open={open}
+      onOpenChange={setOpen}
+      isActive={pages.some(isCurrent)}
+    >
+      {pages.map(page => (
+        <Sidebar.NavLink key={page.url} link={page} isActive={isCurrent(page)} />
+      ))}
+    </Sidebar.NavGroup>
+  </Sidebar.NavList>
+  ```
+
+- `Avatar` with a `name` takes a `hue` from the categorical palette in place of `color` and `textColor`. The initial's circle gets a tint of that hue and drops its border; avatars up to `control` size get a stronger fill, `md` and up a soft one. `AgentAvatarUpload` takes `hue` the same way. ([#33833](https://github.com/mastra-ai/mastra/pull/33833))
+
+  **Breaking:** `color` and `textColor` are removed from `Avatar` and `AgentAvatarUpload`. Pass a `hue` instead.
+
+  ```tsx
+  import { hueForName } from '@mastra/playground-ui/utils/colors';
+
+  // Before
+  <Avatar name={agent.name} color="var(--badge-purple-strong)" textColor="var(--badge-purple-foreground)" />
+
+  // After
+  <Avatar name={agent.name} hue={hueForName(agent.id)} />
+  ```
+
+  Agent chat takes a `welcomeAvatar` slot that replaces the avatar in an empty thread's greeting, so a host can show the agent's own tinted face there.
+
+  ```tsx
+  <AgentChatFeaturesProvider value={{ slots: { welcomeAvatar: <Avatar name={agent.name} hue={hue} size="lg" /> } }}>
+    <AgentChat agentId={agent.id} threadId={threadId} />
+  </AgentChatFeaturesProvider>
+  ```
+
+### Patch Changes
+
+- Fixed the tooltip arrow keeping the default tooltip color when a tooltip's background is changed. The arrow now always matches the tooltip body. ([#33572](https://github.com/mastra-ai/mastra/pull/33572))
+
+- Fixed menus, selects and comboboxes showing a divider with nothing below it, for example when a search hides every option that followed the divider. ([#33568](https://github.com/mastra-ai/mastra/pull/33568))
+- Updated dependencies [[`dc5aa11`](https://github.com/mastra-ai/mastra/commit/dc5aa115ffb7ae2e3e8fe32ce600bf0da4db627a), [`626caaa`](https://github.com/mastra-ai/mastra/commit/626caaaa16e4b50d731a8f3b3b00e15306292e33), [`626caaa`](https://github.com/mastra-ai/mastra/commit/626caaaa16e4b50d731a8f3b3b00e15306292e33), [`2e1c7ac`](https://github.com/mastra-ai/mastra/commit/2e1c7accf47f9559aadec46bf11fbe4a24c1ca15), [`fde1399`](https://github.com/mastra-ai/mastra/commit/fde13992e3124342e90e2658b05f8508999d6cd4), [`e032722`](https://github.com/mastra-ai/mastra/commit/e032722c8ef0838d27ffe8d7486bd2ac03cf4753), [`76d964a`](https://github.com/mastra-ai/mastra/commit/76d964a2f81a272a91fd511d619847f166428d39), [`cc96d62`](https://github.com/mastra-ai/mastra/commit/cc96d623e91996af4b8cdb756d3a7ebccfd097c1), [`01428fd`](https://github.com/mastra-ai/mastra/commit/01428fd0e1ebc075f1f66dd4442fd12d64cd9f0c)]:
+  - @mastra/core@1.92.0-alpha.0
+  - @mastra/client-js@1.66.2-alpha.0
+  - @mastra/ai-sdk@1.12.4
+  - @mastra/react@1.19.2-alpha.0
+
+## 75.1.0
+
+### Minor Changes
+
+- Activity lines now have one look everywhere: inline text beside the reply, whose line lifts on hover. Studio's chat, which drew its tool calls, signals and skills as rows on a hover surface, now matches the managed-agents chat and Factory. Tool approval prompts and the trace views draw inline too. ([#33740](https://github.com/mastra-ai/mastra/pull/33740))
+
+  Signals, skills and notifications draw the same in every chat: a signal names its tag or state as words ("Knowledge scopes"), and skills and notifications read at answer size. A signal opens only when it has more to show than its line: the full detail, then the message, with a copy for it when `copyable` is set. A short message the line holds whole, or an empty one, leaves nothing to open, and a message read in the line keeps its paths as written. `ActivityDetail` takes `verbatim` for that: it shows the text as given instead of relative to the working directory. A long activity label is now cut with an ellipsis, after its detail has given up its room, so the status and duration after it stay in view.
+
+  **Removed from `@mastra/playground-ui`**
+
+  - The `appearance` prop on `Activity`, `ActivityItem`, `SignalActivity`, `NotificationActivity`, `SkillMessage`, `ActivityFold` and `ToolRunLine`
+  - `ActivityAppearanceProvider` and the `ActivityAppearance` type
+  - `activityAppearance` in `AgentChatFeatures`
+  - `ActivitySpacer`, which only filled the room in a full-width row
+
+  Drop the prop or setting; the inline look is what you get:
+
+  ```tsx
+  // Before
+  <AgentChatFeaturesProvider value={{ activityAppearance: 'inline', toolActivity: { summary: 'words' } }}>
+    <AgentChat agentId={agentId} threadId={threadId} />
+  </AgentChatFeaturesProvider>
+  <Activity appearance="inline" aria-label="Reasoning">…</Activity>
+
+  // After
+  <AgentChatFeaturesProvider value={{ toolActivity: { summary: 'words' } }}>
+    <AgentChat agentId={agentId} threadId={threadId} />
+  </AgentChatFeaturesProvider>
+  <Activity aria-label="Reasoning">…</Activity>
+  ```
+
+- Restyled the sidebar and app frame. ([#33791](https://github.com/mastra-ai/mastra/pull/33791))
+
+  - Added `LogoWithText`: the Mastra mark with the "mastra" letters, sized for a sidebar header. `mark` swaps in another mark.
+
+    ```tsx
+    <Sidebar.Header>
+      <LogoWithText />
+    </Sidebar.Header>
+    ```
+
+  - Made the sidebar more compact: rows sit 9px from its edge (was 10px) and their icons and text 10px in from the row's edge (was 12px). Headings, Show more and the header's logo line up with them. The values are CSS variables, `--sidebar-outside` and `--sidebar-inside`, for an app's own rows to read: `px-(--sidebar-inside)`.
+  - Tightened the app frame's corners from 24px to 18px (`--studio-frame-radius` now defaults to `1.125rem`).
+  - Moved the sidebar header's search and collapse buttons closer to the edge (6px).
+  - Dimmed and shrank (14px) the chevron on sidebar rows that open a submenu, so it hints instead of competing with the label. Its color is a new token, `--hint-icon` (`text-hint-icon`), which keeps 3:1 contrast in both themes.
+
+- Signals, pinned Knowledge, notifications and skills now draw one shared line, `SignalLine`, so they look the same in every chat. Each reads at answer size, with plain-text facts such as a signal's mode (`snapshot`, `delta`) or a notification's status and pending count beside its name. Only what needs color to stand out, such as a notification's priority, stays a pill. Pinned Knowledge now matches the signals around it: same size, its mode in plain text, a neutral pin. Each line keeps its own body, such as pinned Knowledge's changed pages, a notification's link and a skill's instructions. ([#33749](https://github.com/mastra-ai/mastra/pull/33749))
+
+  Build your own signal-style line with `SignalLine`:
+
+  ```tsx
+  import { SignalLine } from '@mastra/playground-ui/components/ai/activity';
+  import { IconPin } from '@mastra/playground-ui/icons/central/IconPin';
+
+  <SignalLine
+    icon={<IconPin aria-hidden />}
+    label="Pinned knowledge updated"
+    notes={['delta']}
+    detail="+1 ~1"
+    aria-label="Signal: Pinned knowledge updated"
+  >
+    <p>Security review lens was added and Dispatch rules changed.</p>
+  </SignalLine>;
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`3f4944c`](https://github.com/mastra-ai/mastra/commit/3f4944c1d1bca7e0ab2d423a314cadc55727132e), [`f63bad7`](https://github.com/mastra-ai/mastra/commit/f63bad79a5772d96604619c6aa208d42b098f9da), [`b29f5e4`](https://github.com/mastra-ai/mastra/commit/b29f5e4236f5cb6d31bb0206513df42d6dba1507), [`01eddb4`](https://github.com/mastra-ai/mastra/commit/01eddb4fe5018acd059f685fe05e1c1f679b3569), [`da701af`](https://github.com/mastra-ai/mastra/commit/da701afe4150ecbbc440aea4f20712ab70a183d8), [`7bbf6be`](https://github.com/mastra-ai/mastra/commit/7bbf6befed8747e160814fed1706a318177c9955), [`f92de77`](https://github.com/mastra-ai/mastra/commit/f92de778d9ca44a50136af4242ec7ae671677a2f), [`9023e55`](https://github.com/mastra-ai/mastra/commit/9023e55e7426d959b0e77d26159e2a6b7bcf127e), [`785e369`](https://github.com/mastra-ai/mastra/commit/785e3696b48ebb3d42bb92aff20941ba4061ce94), [`77f2b31`](https://github.com/mastra-ai/mastra/commit/77f2b31f09d62ad6444a097681c9285dba8502fc), [`1b4025c`](https://github.com/mastra-ai/mastra/commit/1b4025c99b9c199eb36a437c0eec0f7296c29687), [`758cf61`](https://github.com/mastra-ai/mastra/commit/758cf61beb2bdaa7f4b67d7f0fe770562e15f3f0), [`7434df9`](https://github.com/mastra-ai/mastra/commit/7434df9bc09f84002c88f5ff05e23275d3c3815b)]:
+  - @mastra/core@1.91.0
+  - @mastra/client-js@1.66.1
+  - @mastra/ai-sdk@1.12.4
+  - @mastra/react@1.19.1
+
+## 75.1.0-alpha.1
+
+### Patch Changes
+
+- Updated dependencies [[`f92de77`](https://github.com/mastra-ai/mastra/commit/f92de778d9ca44a50136af4242ec7ae671677a2f), [`785e369`](https://github.com/mastra-ai/mastra/commit/785e3696b48ebb3d42bb92aff20941ba4061ce94), [`1b4025c`](https://github.com/mastra-ai/mastra/commit/1b4025c99b9c199eb36a437c0eec0f7296c29687), [`758cf61`](https://github.com/mastra-ai/mastra/commit/758cf61beb2bdaa7f4b67d7f0fe770562e15f3f0), [`7434df9`](https://github.com/mastra-ai/mastra/commit/7434df9bc09f84002c88f5ff05e23275d3c3815b)]:
+  - @mastra/core@1.91.0-alpha.1
+  - @mastra/client-js@1.66.1-alpha.1
+  - @mastra/ai-sdk@1.12.4
+  - @mastra/react@1.19.1-alpha.1
+
+## 75.1.0-alpha.0
+
+### Minor Changes
+
+- Activity lines now have one look everywhere: inline text beside the reply, whose line lifts on hover. Studio's chat, which drew its tool calls, signals and skills as rows on a hover surface, now matches the managed-agents chat and Factory. Tool approval prompts and the trace views draw inline too. ([#33740](https://github.com/mastra-ai/mastra/pull/33740))
+
+  Signals, skills and notifications draw the same in every chat: a signal names its tag or state as words ("Knowledge scopes"), and skills and notifications read at answer size. A signal opens only when it has more to show than its line: the full detail, then the message, with a copy for it when `copyable` is set. A short message the line holds whole, or an empty one, leaves nothing to open, and a message read in the line keeps its paths as written. `ActivityDetail` takes `verbatim` for that: it shows the text as given instead of relative to the working directory. A long activity label is now cut with an ellipsis, after its detail has given up its room, so the status and duration after it stay in view.
+
+  **Removed from `@mastra/playground-ui`**
+
+  - The `appearance` prop on `Activity`, `ActivityItem`, `SignalActivity`, `NotificationActivity`, `SkillMessage`, `ActivityFold` and `ToolRunLine`
+  - `ActivityAppearanceProvider` and the `ActivityAppearance` type
+  - `activityAppearance` in `AgentChatFeatures`
+  - `ActivitySpacer`, which only filled the room in a full-width row
+
+  Drop the prop or setting; the inline look is what you get:
+
+  ```tsx
+  // Before
+  <AgentChatFeaturesProvider value={{ activityAppearance: 'inline', toolActivity: { summary: 'words' } }}>
+    <AgentChat agentId={agentId} threadId={threadId} />
+  </AgentChatFeaturesProvider>
+  <Activity appearance="inline" aria-label="Reasoning">…</Activity>
+
+  // After
+  <AgentChatFeaturesProvider value={{ toolActivity: { summary: 'words' } }}>
+    <AgentChat agentId={agentId} threadId={threadId} />
+  </AgentChatFeaturesProvider>
+  <Activity aria-label="Reasoning">…</Activity>
+  ```
+
+- Restyled the sidebar and app frame. ([#33791](https://github.com/mastra-ai/mastra/pull/33791))
+
+  - Added `LogoWithText`: the Mastra mark with the "mastra" letters, sized for a sidebar header. `mark` swaps in another mark.
+
+    ```tsx
+    <Sidebar.Header>
+      <LogoWithText />
+    </Sidebar.Header>
+    ```
+
+  - Made the sidebar more compact: rows sit 9px from its edge (was 10px) and their icons and text 10px in from the row's edge (was 12px). Headings, Show more and the header's logo line up with them. The values are CSS variables, `--sidebar-outside` and `--sidebar-inside`, for an app's own rows to read: `px-(--sidebar-inside)`.
+  - Tightened the app frame's corners from 24px to 18px (`--studio-frame-radius` now defaults to `1.125rem`).
+  - Moved the sidebar header's search and collapse buttons closer to the edge (6px).
+  - Dimmed and shrank (14px) the chevron on sidebar rows that open a submenu, so it hints instead of competing with the label. Its color is a new token, `--hint-icon` (`text-hint-icon`), which keeps 3:1 contrast in both themes.
+
+- Signals, pinned Knowledge, notifications and skills now draw one shared line, `SignalLine`, so they look the same in every chat. Each reads at answer size, with plain-text facts such as a signal's mode (`snapshot`, `delta`) or a notification's status and pending count beside its name. Only what needs color to stand out, such as a notification's priority, stays a pill. Pinned Knowledge now matches the signals around it: same size, its mode in plain text, a neutral pin. Each line keeps its own body, such as pinned Knowledge's changed pages, a notification's link and a skill's instructions. ([#33749](https://github.com/mastra-ai/mastra/pull/33749))
+
+  Build your own signal-style line with `SignalLine`:
+
+  ```tsx
+  import { SignalLine } from '@mastra/playground-ui/components/ai/activity';
+  import { IconPin } from '@mastra/playground-ui/icons/central/IconPin';
+
+  <SignalLine
+    icon={<IconPin aria-hidden />}
+    label="Pinned knowledge updated"
+    notes={['delta']}
+    detail="+1 ~1"
+    aria-label="Signal: Pinned knowledge updated"
+  >
+    <p>Security review lens was added and Dispatch rules changed.</p>
+  </SignalLine>;
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`3f4944c`](https://github.com/mastra-ai/mastra/commit/3f4944c1d1bca7e0ab2d423a314cadc55727132e), [`f63bad7`](https://github.com/mastra-ai/mastra/commit/f63bad79a5772d96604619c6aa208d42b098f9da), [`b29f5e4`](https://github.com/mastra-ai/mastra/commit/b29f5e4236f5cb6d31bb0206513df42d6dba1507), [`01eddb4`](https://github.com/mastra-ai/mastra/commit/01eddb4fe5018acd059f685fe05e1c1f679b3569), [`da701af`](https://github.com/mastra-ai/mastra/commit/da701afe4150ecbbc440aea4f20712ab70a183d8), [`7bbf6be`](https://github.com/mastra-ai/mastra/commit/7bbf6befed8747e160814fed1706a318177c9955), [`6671dad`](https://github.com/mastra-ai/mastra/commit/6671dad3b3aafaf397278aafa19192c5f0907778), [`9023e55`](https://github.com/mastra-ai/mastra/commit/9023e55e7426d959b0e77d26159e2a6b7bcf127e), [`77f2b31`](https://github.com/mastra-ai/mastra/commit/77f2b31f09d62ad6444a097681c9285dba8502fc)]:
+  - @mastra/core@1.91.0-alpha.0
+  - @mastra/client-js@1.66.1-alpha.0
+  - @mastra/react@1.19.1-alpha.0
+
 ## 75.0.0
 
 ### Minor Changes

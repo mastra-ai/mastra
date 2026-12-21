@@ -14,6 +14,8 @@ export interface StorageVaultGrant extends StorageVaultOwnerKey, VaultAuthority 
   label: string;
   hosts: string[];
   credential: VaultCredential;
+  /** Covered by the grant MAC. Adapters must return `undefined`, not `null`, when absent. */
+  delegateAgentId?: string;
   secretCiphertext?: string;
   createdAt: Date;
   revokedAt?: Date;
@@ -51,6 +53,9 @@ export abstract class VaultStorage extends MastraBase {
       owners: readonly VaultSubject[];
     },
   ): Promise<StorageVaultGrant[]>;
+
+  /** Active binding grants in the org whose credential is `{ type: 'parent', grantId: parentGrantId }`, oldest first. */
+  abstract listActiveLinkedGrants(input: { orgId: string; parentGrantId: string }): Promise<StorageVaultGrant[]>;
 
   /**
    * Atomically set `revokedAt`, `keyId`, and `mac` only if the active grant matches

@@ -1,6 +1,7 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MockAgent, setGlobalDispatcher } from 'undici';
+import { coreFeatures } from '@mastra/core/features';
 import { InMemoryChannelsStorage } from '@mastra/core/storage';
 import { Mastra } from '@mastra/core';
 import { Agent } from '@mastra/core/agent';
@@ -1557,5 +1558,24 @@ describe('DiscordProvider — AgentChannels wiring (parity with @mastra/slack)',
     expect(entry.toolDisplay).toBe('cards');
     expect(entry.gateway).toBe(false);
     expect(provider.getAdapter((await provider.getInstallation('cfg-agent'))!.id)).toBeDefined();
+  });
+});
+
+describe('DiscordProvider — dispatchAgent on a core without support', () => {
+  afterEach(() => {
+    coreFeatures.add('channel-dispatch-agent');
+  });
+
+  it('throws instead of letting the core ignore the hook', () => {
+    coreFeatures.delete('channel-dispatch-agent');
+    expect(() => new DiscordProvider({ dispatchAgent: () => undefined })).toThrow(
+      'dispatchAgent requires a newer @mastra/core',
+    );
+  });
+
+  it('constructs when the core supports the hook, or when the hook is not set', () => {
+    expect(() => new DiscordProvider({ dispatchAgent: () => undefined })).not.toThrow();
+    coreFeatures.delete('channel-dispatch-agent');
+    expect(() => new DiscordProvider({})).not.toThrow();
   });
 });

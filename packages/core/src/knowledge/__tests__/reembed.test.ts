@@ -19,6 +19,8 @@ import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
 import { KnowledgeSemanticIndex, KNOWLEDGE_MAX_PAGE_CHUNKS } from '../semantic';
 
+import { SemanticManifest } from '../semantic-manifest';
+
 class MemoryVector extends MastraVector {
   indexes = new Map<string, { dimension: number; rows: Map<string, number[]> }>();
   constructor() {
@@ -78,10 +80,18 @@ class MemoryVector extends MastraVector {
   }
 }
 
+function shouldPause(error: unknown) {
+  const e = error as { statusCode?: number; lastError?: { statusCode?: number } } | undefined;
+  return e?.statusCode === 422 || e?.lastError?.statusCode === 422;
+}
+
 type EmbedderState = {
   calls: number;
   /** Texts containing this word fail permanently (a 400, like an input the provider refuses). */
   reject?: string;
+  pauseOn?: string;
+  pauseAt?: number;
+  beforeEmbed?: (call: number) => Promise<void>;
   /** How many calls answer 429 before calls succeed again; Infinity keeps rate limiting. */
   rateLimited?: number;
   inputs?: string[];
@@ -104,6 +114,17 @@ function embedder(state: EmbedderState): MastraEmbeddingModel<string> {
     doEmbed: async ({ values }: { values: string[] }) => {
       state.calls++;
       state.inputs?.push(...values);
+      const call = state.calls;
+      await state.beforeEmbed?.(call);
+      if (call === state.pauseAt || (state.pauseOn && values.some(value => value.includes(state.pauseOn!)))) {
+        throw new APICallError({
+          message: 'Input rejected',
+          url: 'https://example.com',
+          requestBodyValues: {},
+          statusCode: 422,
+          isRetryable: false,
+        });
+      }
       if (
         (state.rateLimited && state.rateLimited-- > 0) ||
         (state.rateLimitAfter !== undefined && state.calls > state.rateLimitAfter) ||
@@ -142,13 +163,13 @@ describe('Knowledge reembed()', () => {
   let state: EmbedderState;
   let knowledge: Knowledge;
 
-  const withEmbedder = (s: EmbedderState) =>
+  const withEmbedder = (s: EmbedderState, maxRetries = 0) =>
     new Knowledge({
       storage,
       scopes: knowledgeMemoryScopes(),
       vector,
       embedder: embedder(s),
-      embedderOptions: { maxRetries: 0 },
+      embedderOptions: { maxRetries },
     });
 
   beforeEach(async () => {
@@ -248,6 +269,17 @@ describe('Knowledge reembed()', () => {
     expect(result.failed).toEqual([{ kind: 'page', id: p3.id, error: expect.stringContaining('input refused') }]);
     expect(result.embedded.pages).toBe(4);
     expect(result.nextCursor).toBeUndefined();
+  });
+
+  it('reports a 429 as a rate-limited retry for a single search source', async () => {
+    const [page] = await pageIds('org:acme');
+    state.rateLimited = Infinity;
+    const result = await knowledge.reconcileSearchSource({
+      source: { kind: 'page', id: page!.id },
+      isCurrent: async () => true,
+    });
+    expect(result).toMatchObject({ status: 'retry', rateLimited: true, storedChunks: 0 });
+    expect(result.paused).toBeUndefined();
   });
 
   it('resumes a rate-limited dimension check before sending page content', async () => {
@@ -490,6 +522,278 @@ describe('Knowledge reembed()', () => {
     expect(result.nextCursor).toBeDefined();
   });
 
+  it('pauses at a selected error on the dimension probe only when requested', async () => {
+    Object.assign(vector, { knowledgeIndexOptions: () => ({}) });
+    state.pauseOn = 'dimension';
+    await expect(knowledge.reembed()).rejects.toMatchObject({ statusCode: 422 });
+    state.inputs = [];
+    const paused = await knowledge.reembed({ pauseOnError: shouldPause });
+    expect(paused).toMatchObject({ paused: true, nextCursor: expect.any(String), failed: [] });
+    expect(paused.rateLimited).toBeUndefined();
+    expect(state.inputs).toEqual(['dimension']);
+    state.pauseOn = undefined;
+    const resumed = await knowledge.reembed({ pauseOnError: shouldPause, cursor: paused.nextCursor });
+    expect(state.inputs[1]).toBe('dimension');
+    expect(resumed.embedded.pages).toBe(6);
+  });
+
+  it('resumes at a rejected note without repeating the page or previous note', async () => {
+    await plain.addNote({ scope: 'org:globex', path: 'g1', text: 'First note' });
+    await plain.addNote({ scope: 'org:globex', path: 'g1', text: 'Next note' });
+    const { notes } = await (await storage.getStore('knowledge'))!.listNotes({
+      pageId: (await pageIds('org:globex'))[0]!.id,
+      read: 'all',
+    });
+    const scope = 'org:globex';
+    state.pauseOn = notes[1]!.text;
+    const normal = await knowledge.reembed({ scope });
+    expect(normal.failed).toMatchObject([{ kind: 'note', error: 'Input rejected' }]);
+    expect(normal.nextCursor).toBeUndefined();
+    state.inputs = [];
+    const paused = await knowledge.reembed({ scope, pauseOnError: shouldPause });
+    expect(paused).toMatchObject({
+      paused: true,
+      failed: [],
+      embedded: { pages: 1, notes: 1 },
+      nextCursor: expect.any(String),
+    });
+    expect(paused.rateLimited).toBeUndefined();
+    expect(state.inputs).toHaveLength(3);
+    state.pauseOn = undefined;
+    const resumed = await knowledge.reembed({ scope, pauseOnError: shouldPause, cursor: paused.nextCursor });
+    expect(resumed.embedded).toEqual({ pages: 0, notes: 1, items: 0 });
+    expect(state.inputs.slice(3)).toEqual([notes[1]!.text]);
+    state.rateLimited = Infinity;
+    const limited = await knowledge.reembed({ scope, pauseOnError: shouldPause });
+    expect(limited.rateLimited).toBe(true);
+    expect(limited.paused).toBeUndefined();
+  });
+
+  const seedLongPage = async () => {
+    const body = Array.from({ length: 5 }, (_, i) => `Section ${i}. ` + 'word '.repeat(1900)).join('\n\n');
+    await plain.upsertPage({ scope: 'org:busy', path: 'long', name: 'Long', body });
+  };
+
+  it.each(['embedding', 'upsert'])('discards the stored prefix when the index rolls over during %s', async phase => {
+    await seedLongPage();
+    const page = (await pageIds('org:busy')).find(p => p.name === 'Long')!;
+    const input = {
+      source: { kind: 'page' as const, id: page.id },
+      isCurrent: async () => true,
+      pauseOnError: shouldPause,
+    };
+    state.pauseAt = state.calls + 2;
+    await expect(knowledge.reconcileSearchSource(input)).resolves.toMatchObject({ paused: true, storedChunks: 1 });
+    const store = await knowledge.getStorage();
+    const [row] = await new SemanticManifest(store, vector, 'test', () => true).list('state:', 1);
+    const manifest = new SemanticManifest(store, vector, row!.key.slice('state:'.length), () => true);
+    const initial = (await manifest.state())!.state;
+    const rollover = async () => {
+      const replacement = await manifest.open(initial.dimension, true);
+      await manifest.activate(replacement.indexName);
+    };
+    if (phase === 'embedding') {
+      state.beforeEmbed = async () => {
+        state.beforeEmbed = undefined;
+        await rollover();
+      };
+    } else {
+      const upsert = vector.upsert.bind(vector);
+      vi.spyOn(vector, 'upsert').mockImplementationOnce(async params => {
+        const ids = await upsert(params);
+        await rollover();
+        return ids;
+      });
+    }
+    await expect(knowledge.reconcileSearchSource(input)).resolves.toMatchObject({ status: 'retry', storedChunks: 0 });
+    const current = (await manifest.state())!.state;
+    expect(current.generation).not.toBe(initial.generation);
+    expect((await manifest.active(input.source, current.indexName)).batch).toBeUndefined();
+    await expect(knowledge.reconcileSearchSource(input)).resolves.toMatchObject({ status: 'indexed' });
+  });
+
+  it('inspects without embedding and reconciles only the missing page chunks', async () => {
+    await seedLongPage();
+    const page = (await pageIds('org:busy')).find(p => p.name === 'Long')!;
+    const input = {
+      source: { kind: 'page' as const, id: page.id },
+      isCurrent: async () => true,
+      pauseOnError: shouldPause,
+    };
+    state.inputs = [];
+    await expect(knowledge.reconcileSearchSource({ ...input, inspectOnly: true })).resolves.toMatchObject({
+      eligible: true,
+      status: 'retry',
+      storedChunks: 0,
+    });
+    expect(state.inputs).toEqual([]);
+    state.pauseAt = state.calls + 2;
+    await expect(knowledge.reconcileSearchSource(input)).resolves.toMatchObject({
+      status: 'retry',
+      paused: true,
+      storedChunks: 1,
+    });
+    const first = state.inputs[0];
+    state.inputs = [];
+    await expect(knowledge.reconcileSearchSource(input)).resolves.toMatchObject({ status: 'indexed' });
+    expect(state.inputs).not.toContain(first);
+  });
+
+  it('resumes a rejected chunk without embedding the stored prefix again', async () => {
+    await seedLongPage();
+    const options = { scope: 'org:busy', pauseOnError: shouldPause };
+    state.inputs = [];
+    await knowledge.reembed(options);
+    const expected = state.inputs;
+    expect(expected.length).toBeGreaterThan(2);
+    state.inputs = [];
+    state.pauseAt = state.calls + 2;
+    const paused = await knowledge.reembed(options);
+    expect(paused).toMatchObject({ paused: true, nextCursor: expect.any(String), embedded: { pages: 0 } });
+    expect(state.inputs).toEqual(expected.slice(0, 2));
+    const resumed = await knowledge.reembed({ ...options, cursor: paused.nextCursor });
+    expect(resumed.embedded.pages).toBe(1);
+    expect(resumed.failed).toEqual([]);
+    expect(state.inputs.slice(2)).toEqual(expected.slice(1));
+  });
+
+  it('serializes parallel-capable chunk calls and stops at the first rejected call', async () => {
+    await seedLongPage();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    state.beforeEmbed = async call => {
+      if (call === 1) {
+        await gate;
+      }
+    };
+    state.pauseAt = 2;
+    const run = knowledge.reembed({ scope: 'org:busy', pauseOnError: shouldPause });
+    await vi.waitFor(() => expect(state.calls).toBeGreaterThan(0));
+    await new Promise(resolve => setImmediate(resolve));
+    const callsBeforeRelease = state.calls;
+    release();
+    const paused = await run;
+    expect(callsBeforeRelease).toBe(1);
+    expect(paused.paused).toBe(true);
+    expect(state.calls).toBe(2);
+  });
+
+  it.each([true, false])('keeps a fresh scoped scan inactive until a full scan (pause enabled: %s)', async enabled => {
+    const options = enabled ? { pauseOnError: shouldPause } : {};
+    const scoped = await knowledge.reembed({ ...options, scope: 'org:globex' });
+    expect(scoped.embedded.pages).toBe(1);
+    const manifest = await new KnowledgeSemanticIndex(
+      vector,
+      embedder(state),
+      async () => (await storage.getStore('knowledge'))!,
+    ).manifest();
+    expect((await manifest.state())?.state.ready).toBe(false);
+    expect(await manifest.read(['active'])).toEqual([]);
+    const query = { read: 'all' as const, query: 'unrelated' };
+    expect(await knowledge.searchPages(query)).toEqual([]);
+    expect((await knowledge.searchPages({ ...query, query: 'Acme' })).length).toBeGreaterThan(0);
+    expect((await knowledge.reembed(options)).failed).toEqual([]);
+    expect((await manifest.state())?.state.ready).toBe(true);
+    expect(await manifest.read(['active'])).toHaveLength(1);
+    expect((await knowledge.searchPages(query)).length).toBeGreaterThan(1);
+  });
+
+  it('keeps the full generation inactive after a completed page until successful completion', async () => {
+    Object.assign(vector, { knowledgeIndexOptions: () => ({}) });
+    const options = { pauseOnError: shouldPause };
+    state.inputs = [];
+    state.pauseAt = 3;
+    const paused = await knowledge.reembed(options);
+    expect(paused).toMatchObject({ paused: true, nextCursor: expect.any(String), embedded: { pages: 1 } });
+    const manifest = await new KnowledgeSemanticIndex(
+      vector,
+      embedder(state),
+      async () => (await storage.getStore('knowledge'))!,
+    ).manifest();
+    const current = (await manifest.state())!.state;
+    expect(current.ready).toBe(false);
+    expect(paused.nextCursor!.startsWith(`${current.generation}.ok.`)).toBe(true);
+    const [probe, completed, rejected] = state.inputs;
+    expect(probe).toBe('dimension');
+    const resumed = await knowledge.reembed({ ...options, cursor: paused.nextCursor });
+    expect(resumed.nextCursor).toBeUndefined();
+    expect(resumed.failed).toEqual([]);
+    expect(resumed.embedded.pages).toBe(5);
+    expect(state.inputs[3]).toBe(rejected);
+    expect(state.inputs.filter(input => input === completed || input === probe)).toEqual([probe, completed]);
+    expect(new Set(state.inputs).size).toBe(8);
+    expect(state.inputs).toHaveLength(9);
+    expect((await manifest.state())!.state).toMatchObject({ generation: current.generation, ready: true });
+  });
+
+  it('stops without retrying when the SDK wraps a selected error', async () => {
+    state.beforeEmbed = async () => {
+      throw Object.assign(new Error('wrapped'), { lastError: { statusCode: 422 } });
+    };
+    const paused = await knowledge.reembed({ pauseOnError: shouldPause });
+    expect(paused).toMatchObject({ paused: true, nextCursor: expect.any(String), failed: [] });
+    expect(state.calls).toBe(1);
+  });
+
+  const retryable = (statusCode: number) =>
+    new APICallError({
+      message: `Retryable ${statusCode}`,
+      statusCode,
+      isRetryable: true,
+      url: 'https://example.com',
+      requestBodyValues: {},
+      responseHeaders: { 'retry-after': '0' },
+    });
+
+  it.each([1, 3])('pauses before SDK retries a retryable 422 at call %i', async refusal => {
+    Object.assign(vector, { knowledgeIndexOptions: () => ({}) });
+    state.inputs = [];
+    state.beforeEmbed = async call => {
+      if (call === refusal) throw retryable(422);
+    };
+    const client = withEmbedder(state, 1);
+    const paused = await client.reembed({ pauseOnError: shouldPause });
+    expect(state.calls).toBe(refusal);
+    expect(paused).toMatchObject({ paused: true, nextCursor: expect.any(String), failed: [] });
+    const resumed = await client.reembed({ pauseOnError: shouldPause, cursor: paused.nextCursor });
+    expect(resumed.failed).toEqual([]);
+    expect(resumed.nextCursor).toBeUndefined();
+    expect(state.inputs[refusal]).toBe(state.inputs[refusal - 1]);
+    expect(new Set(state.inputs).size).toBe(8);
+    expect(state.calls).toBe(9);
+  });
+
+  it('pauses when a retryable service error is followed by a selected error', async () => {
+    state.beforeEmbed = async call => {
+      if (call === 1) throw retryable(503);
+      if (call === 2) throw retryable(422);
+    };
+    const paused = await withEmbedder(state, 2).reembed({ scope: 'org:globex', pauseOnError: shouldPause });
+    expect(paused).toMatchObject({ paused: true, nextCursor: expect.any(String), failed: [] });
+    expect(state.calls).toBe(2);
+  });
+
+  it('preserves SDK retries for default 422 and opted-in 429 and 503 responses', async () => {
+    KnowledgeSemanticIndex.retryDelaysMs = [];
+    for (const status of [422, 429, 503]) {
+      const run = {
+        calls: 0,
+        beforeEmbed: async (call: number) => {
+          if (call === 1) throw retryable(status);
+        },
+      };
+      const result = await withEmbedder(run, 1).reembed({
+        scope: 'org:globex',
+        pauseOnError: status !== 422 ? shouldPause : undefined,
+      });
+      expect(result.embedded.pages).toBe(1);
+      expect(run.calls).toBe(2);
+      expect(result.nextCursor).toBeUndefined();
+    }
+  });
+
   it('retries a passing 429 and carries on', async () => {
     state.rateLimited = 1;
     const result = await knowledge.reembed({ scope: 'org:acme' });
@@ -507,6 +811,9 @@ describe('Knowledge reembed()', () => {
     const result = await knowledge.reembed({ scope: 'org:globex' });
     const page = (await pageIds('org:globex')).find(p => p.name === 'Huge')!;
 
+    await expect(
+      knowledge.reconcileSearchSource({ source: { kind: 'page', id: page.id }, isCurrent: async () => true }),
+    ).resolves.toMatchObject({ status: 'unchanged', overChunkCap: true, storedChunks: KNOWLEDGE_MAX_PAGE_CHUNKS });
     expect(result.overChunkCap).toEqual([{ pageId: page.id, chunks: expect.any(Number) }]);
     expect(result.overChunkCap[0]!.chunks).toBeGreaterThan(KNOWLEDGE_MAX_PAGE_CHUNKS);
     expect(vector.sources().filter(id => id.startsWith(`page:${page.id}`))).toHaveLength(KNOWLEDGE_MAX_PAGE_CHUNKS);
@@ -565,6 +872,7 @@ describe('Knowledge reembed()', () => {
       await store.sequences!.upsertItems({
         sequenceId: page.id,
         items: Array.from({ length: count }, (_, i) => ({
+          writtenBy: 'test',
           externalId: `m${i}`,
           occurredAt: new Date(Date.UTC(2026, 0, 1, 0, i)),
           body: text(i),
@@ -581,6 +889,129 @@ describe('Knowledge reembed()', () => {
       return { page, ids: ids.sort() };
     };
     const itemVectors = () => vector.sources().filter(id => id.startsWith('item:'));
+
+    it('counts notes and items once and excludes them after parent deletion', async () => {
+      const { page, ids } = await seedSequence(1);
+      const store = (await storage.getStore('knowledge'))!;
+      const note = await store.addNote({
+        pageId: page.id,
+        text: 'policy',
+        stampScopeIds: [page.scopeId],
+        mentions: [],
+        provenance: { author: 'host' },
+      });
+      const refs = [
+        { kind: 'note', id: note.id },
+        { kind: 'item', id: ids[0]!.split('/')[1]!, sequenceId: page.id },
+      ] as const;
+      const reconcile = (source: (typeof refs)[number]) =>
+        knowledge.reconcileSearchSource({ source, isCurrent: async () => true });
+      for (const ref of refs)
+        await expect(reconcile(ref)).resolves.toMatchObject({ status: 'indexed', storedChunks: 1 });
+      const calls = state.calls;
+      for (const ref of refs) await expect(reconcile(ref)).resolves.toMatchObject({ status: 'unchanged' });
+      const live = await store.getPage({ id: page.id, read: 'all' });
+      await store.deletePage({ id: page.id, expectedVersion: live!.version, deletedBy: 'host' });
+      for (const ref of refs)
+        await expect(reconcile(ref)).resolves.toMatchObject({ status: 'removed', eligible: false });
+      expect(state.calls).toBe(calls);
+    });
+
+    it('resumes at the rejected item batch without replaying the page, note or completed items', async () => {
+      const { ids } = await seedSequence(4);
+      await plain.addNote({ scope: 'org:acme', path: 'feed', text: 'Feed note' });
+      const options = { scope: 'org:acme', pauseOnError: shouldPause };
+      state.inputs = [];
+      await knowledge.reembed(options);
+      const expected = state.inputs;
+      const rejected = expected.findIndex(input => input.includes('message 1'));
+      expect(rejected).toBeGreaterThan(1);
+      state.inputs = [];
+      state.pauseOn = 'message 1';
+      const paused = await knowledge.reembed(options);
+      expect(paused).toMatchObject({ paused: true, nextCursor: expect.any(String), embedded: { items: 2 } });
+      expect(state.inputs).toEqual(expected.slice(0, rejected + 1));
+      state.pauseOn = undefined;
+      const resumed = await knowledge.reembed({ ...options, cursor: paused.nextCursor });
+      expect(resumed.embedded.items).toBe(2);
+      expect(resumed.failed).toEqual([]);
+      expect(state.inputs.slice(rejected + 1)).toEqual(expected.slice(rejected));
+      expect(itemVectors()).toEqual(ids);
+    });
+
+    it('respects SDK byte limits and stops serial item calls at a selected error', async () => {
+      // Exactly 6 bytes, then a refused batch, an oversized singleton and four short values limited by count.
+      const valuesInOrder = ['éé', 'é', 'a', 'abcdefg', 'w', 'x', 'y', 'z'];
+      await seedSequence(valuesInOrder.length, n => valuesInOrder[valuesInOrder.length - 1 - n]!);
+      const calls: string[][] = [];
+      let refused = false;
+      const model = {
+        specificationVersion: 'v4' as const,
+        provider: 'test',
+        modelId: 'byte-limit',
+        maxEmbeddingsPerCall: 3,
+        supportsParallelCalls: true,
+        [Symbol.for('vercel.ai.embeddingModel.maxInputBytesPerCall')]: 6,
+        async doEmbed({ values }: { values: string[] }) {
+          if (valuesInOrder.includes(values[0]!)) {
+            calls.push(values);
+            if (!refused && values.includes('a')) {
+              refused = true;
+              throw retryable(422);
+            }
+          }
+          return { embeddings: values.map(() => [1, 0, 0, 0]), warnings: [] };
+        },
+      };
+      const client = new Knowledge({
+        storage,
+        scopes: knowledgeMemoryScopes(),
+        vector,
+        embedder: model,
+        embedderOptions: { maxRetries: 1 },
+      });
+      const options = { pauseOnError: shouldPause };
+      const paused = await client.reembed(options);
+      expect(paused.paused).toBe(true);
+      expect(calls).toEqual([['éé', 'é'], ['a']]);
+      const manifest = await new KnowledgeSemanticIndex(
+        vector,
+        model,
+        async () => (await storage.getStore('knowledge'))!,
+      ).manifest();
+      expect((await manifest.state())?.state.ready).toBe(false);
+      expect(paused.embedded.items).toBe(2);
+      const resumed = await client.reembed({ ...options, cursor: paused.nextCursor });
+      expect(resumed.failed).toEqual([]);
+      expect(resumed.embedded.items).toBe(6);
+      expect((await manifest.state())?.state.ready).toBe(true);
+      expect(calls.slice(2)).toEqual([['a'], ['abcdefg'], ['w', 'x', 'y'], ['z']]);
+    });
+
+    it('stops SDK retries on a retryable selected error during embedMany', async () => {
+      await seedSequence(3);
+      state.inputs = [];
+      let refused = false;
+      state.beforeEmbed = async () => {
+        if (!refused && state.inputs?.at(-1) === 'message 1') {
+          refused = true;
+          throw retryable(422);
+        }
+      };
+      const client = withEmbedder(state, 1);
+      const options = { scope: 'org:acme', pauseOnError: shouldPause };
+      const paused = await client.reembed(options);
+      expect(paused).toMatchObject({ paused: true, nextCursor: expect.any(String), embedded: { items: 1 } });
+      expect(state.inputs.filter(input => input.startsWith('message'))).toEqual(['message 2', 'message 1']);
+      const resumed = await client.reembed({ ...options, cursor: paused.nextCursor });
+      expect(resumed.embedded.items).toBe(2);
+      expect(state.inputs.filter(input => input.startsWith('message'))).toEqual([
+        'message 2',
+        'message 1',
+        'message 1',
+        'message 0',
+      ]);
+    });
 
     it("embeds a sequence page's items written before an embedder was configured", async () => {
       const { ids } = await seedSequence(3);
@@ -732,7 +1163,7 @@ describe('Knowledge reembed()', () => {
       ).toEqual([child.id, refused.id].sort());
     });
 
-    it('reports a failed vector cleanup once when a rate limit stops the same listing', async () => {
+    it.each(['rateLimited', 'paused'] as const)('reports failed vector cleanup once on %s', async reason => {
       const { page } = await seedSequence(3, n => (n === 0 ? 'slow down' : `Message ${n}`));
       await plain.upsertPage({ scope: 'org:acme', path: 'feed/child', name: 'Child', body: 'A child page' });
       const store = (await storage.getStore('knowledge'))!;
@@ -748,13 +1179,15 @@ describe('Knowledge reembed()', () => {
       vector.deleteVectors = async () => {
         throw new Error('delete by id unsupported');
       };
-      state.rateLimitOn = 'slow down';
-      let result = await knowledge.reembed({ scope: 'org:acme' });
-      expect(result.rateLimited).toBe(true);
+      if (reason === 'rateLimited') state.rateLimitOn = 'slow down';
+      else state.pauseOn = 'slow down';
+      const options = { scope: 'org:acme', pauseOnError: reason === 'paused' ? shouldPause : undefined };
+      let result = await knowledge.reembed(options);
+      expect(result[reason]).toBe(true);
       const failed = [...result.failed];
-      state.rateLimitOn = undefined;
+      state.rateLimitOn = state.pauseOn = undefined;
       while (result.nextCursor) {
-        result = await knowledge.reembed({ scope: 'org:acme', cursor: result.nextCursor });
+        result = await knowledge.reembed({ ...options, cursor: result.nextCursor });
         failed.push(...result.failed);
       }
 

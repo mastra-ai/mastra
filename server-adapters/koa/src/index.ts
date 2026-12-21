@@ -407,11 +407,9 @@ export class MastraServer extends MastraServerBase<Koa, Context, Context> {
 
     // Return 400 Bad Request if body parsing failed (e.g., malformed multipart data)
     if (params.bodyParseError) {
-      ctx.status = 400;
-      ctx.body = {
-        error: 'Invalid request body',
-        issues: [{ field: 'body', message: params.bodyParseError.message }],
-      };
+      const { status, body } = this.resolveBodyParseError(route, params.bodyParseError);
+      ctx.status = status;
+      ctx.body = body;
       return;
     }
 
@@ -445,7 +443,7 @@ export class MastraServer extends MastraServerBase<Koa, Context, Context> {
           error: error instanceof Error ? { message: error.message, stack: error.stack } : error,
         });
         if (isZodError(error)) {
-          const resolved = this.resolveValidationError(route, error, 'body');
+          const resolved = this.resolveValidationError(route, error, 'body', params.body);
           ctx.status = resolved.status;
           ctx.body = resolved.body;
           return;

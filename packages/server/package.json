@@ -1,6 +1,6 @@
 {
   "name": "@mastra/server",
-  "version": "1.90.0",
+  "version": "1.92.0-alpha.7",
   "description": "",
   "type": "module",
   "files": [

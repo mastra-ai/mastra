@@ -1,6 +1,11 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { standardSchemaToJSONSchema } from '../../schema';
 import type { KnowledgeStorage, KnowledgeSequencesStorage } from '../../storage/domains/knowledge';
+import {
+  KNOWLEDGE_SEQUENCE_POSITION,
+  MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS,
+  MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE,
+} from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
@@ -69,6 +74,51 @@ describe('knowledge_sequence: agents write their own items', () => {
 
     const read = await sam()('knowledge_read', { page: appended.item.ref });
     expect(read.item).toMatchObject({ ref: appended.item.ref, title: 'Shipped v2', version: 1 });
+  });
+
+  it('states the item title, link title, link count and position limits Core enforces', () => {
+    const properties = propertiesOf('knowledge_sequence') as Record<string, any>;
+    expect(properties.title).toMatchObject({ maxLength: MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE });
+    expect(properties.title.description).toContain(`at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} UTF-16 code units`);
+    expect(properties.links).toMatchObject({ maxItems: MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS });
+    expect(properties.links.items.properties.title).toMatchObject({ maxLength: MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE });
+    expect(properties.links.description).toContain(`at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} UTF-16 code units`);
+    expect(properties.position).toMatchObject({ pattern: KNOWLEDGE_SEQUENCE_POSITION.source });
+  });
+
+  it('refuses an over-long title at the tool boundary', async () => {
+    const log = await sequence('Deploys');
+    const result = await sam()('knowledge_sequence', {
+      op: 'append',
+      in: log.ref,
+      title: 'x'.repeat(MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE + 1),
+    });
+    expect(result).toMatchObject({ error: true });
+    expect((await sequences.listItems({ sequenceId: log.id, read: 'all' as never, limit: 10 })).items).toHaveLength(0);
+  });
+
+  it('measures both title fields in UTF-16 code units, as storage does', async () => {
+    const log = await sequence('Deploys');
+    const fits = '😀'.repeat(MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE / 2);
+    const over = '😀'.repeat(MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE / 2 + 1);
+    expect([fits.length, [...over].length]).toEqual([MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE, 151]);
+    const url = 'https://example.com';
+
+    const accepted = await sam()('knowledge_sequence', {
+      op: 'append',
+      in: log.ref,
+      title: fits,
+      links: [{ url, title: fits }],
+    });
+    expect(accepted.error).toBeUndefined();
+    expect(accepted.item.title).toBe(fits);
+
+    for (const input of [{ title: over }, { links: [{ url, title: over }] }]) {
+      const refused = await sam()('knowledge_sequence', { op: 'append', in: log.ref, ...input });
+      expect(refused).toMatchObject({ error: true });
+      expect(refused.message).toContain(`at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} UTF-16 code units`);
+    }
+    expect((await sequences.listItems({ sequenceId: log.id, read: 'all' as never, limit: 10 })).items).toHaveLength(1);
   });
 
   it('attributes activity to each host caller without transferring agent ownership', async () => {
@@ -290,12 +340,13 @@ describe('knowledge_sequence: agents write their own items', () => {
 
   it('writes nothing when the page ref for the response cannot be read', async () => {
     const log = await sequence('Deploys');
-    const getPages = store.getPages.bind(store);
-    store.getPages = async () => {
-      throw new Error('read failed');
-    };
-    await expect(sam()('knowledge_sequence', { op: 'append', in: log.id, body: 'x' })).rejects.toThrow(/read failed/);
-    store.getPages = getPages;
+    const chains = vi.spyOn(store, 'getPageChains').mockRejectedValueOnce(new Error('read failed'));
+    try {
+      await expect(sam()('knowledge_sequence', { op: 'append', in: log.id, body: 'x' })).rejects.toThrow(/read failed/);
+      expect(chains).toHaveBeenCalledOnce();
+    } finally {
+      chains.mockRestore();
+    }
     expect((await sequences.listItems({ sequenceId: log.id, read: 'all' as never, limit: 10 })).items).toEqual([]);
   });
 

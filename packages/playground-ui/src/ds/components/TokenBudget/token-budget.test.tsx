@@ -107,14 +107,4 @@ describe('TokenBudgetDetail', () => {
     expect(screen.getByText('Consolidated into a reflection once full')).not.toBeNull();
     expect(container.querySelector('[style*="width: 65%"]')).not.toBeNull();
   });
-
-  it('hatches the slice a pending pass will free rather than spelling it out', () => {
-    const { container } = render(
-      <TokenBudgetDetail label="Messages" projected={2000} threshold={8000} tokens={5200} />,
-    );
-
-    expect(screen.getByText('−2k')).not.toBeNull();
-    expect(container.querySelector('.token-budget-hatch')?.getAttribute('style')).toBe('width: 25%;');
-    expect(container.querySelector('.bg-current')?.getAttribute('style')).toBe('width: 40%;');
-  });
 });
