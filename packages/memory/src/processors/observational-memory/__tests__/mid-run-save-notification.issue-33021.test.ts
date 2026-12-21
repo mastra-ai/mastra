@@ -205,9 +205,7 @@ async function runScenario(mode: 'om' | 'per-step') {
 
     await vi.waitFor(
       () => {
-        expect(
-          replayed.some(chunk => chunk.type === 'text-delta' && chunk.payload?.text === 'Step two.'),
-        ).toBe(true);
+        expect(replayed.some(chunk => chunk.type === 'text-delta' && chunk.payload?.text === 'Step two.')).toBe(true);
       },
       { timeout: 10_000 },
     );

@@ -1736,7 +1736,11 @@ describe('MessageHistory', () => {
 
     it('does not notify when either persistence hook branch rejects', async () => {
       const scenarios: { name: string; messages: MastraDBMessage[]; generatedMessageIds?: string[] }[] = [
-        { name: 'generated-message branch', messages: [generatedMessage('generated')], generatedMessageIds: ['generated'] },
+        {
+          name: 'generated-message branch',
+          messages: [generatedMessage('generated')],
+          generatedMessageIds: ['generated'],
+        },
         { name: 'explicit-message branch', messages: [explicitMessage()] },
       ];
 
