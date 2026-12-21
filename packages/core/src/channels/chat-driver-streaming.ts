@@ -842,11 +842,25 @@ export async function runStreamingDriver({
       const runningCardMessageId = toolMessageIds.get(enr.toolCallId);
       const existing = getPendingApproval(enr.toolCallId);
       let messageId = privateEditTarget(runningCardMessageId ?? existing?.messageId, privateTo, privateIds);
+      // The card being replaced keeps its audience: a private one's repost goes to the requester alone.
+      const replacesPrivate = !!messageId && privateIds.has(messageId);
       if (messageId) {
         try {
           await adapter.editMessage(chatThread.id, messageId, approvalMessage);
         } catch {
-          messageId = await postToolMessage(chatThread, approvalMessage, privateTo, privateIds);
+          messageId =
+            replacesPrivate && !privateTo
+              ? await editOrPostMessage({
+                  adapter,
+                  chatThread,
+                  messageId: undefined,
+                  message: approvalMessage,
+                  privateTo: requesterId,
+                  privateIds,
+                  privateOnly: true,
+                  logger,
+                })
+              : await postToolMessage(chatThread, approvalMessage, privateTo, privateIds);
         }
       } else {
         messageId = await postToolMessage(chatThread, approvalMessage, privateTo, privateIds);
@@ -863,7 +877,7 @@ export async function runStreamingDriver({
         toolName: enr.toolName,
         args: (enr.args ?? {}) as Record<string, unknown>,
         private: !!messageId && privateIds.has(messageId),
-        requesterOnly: !!privateTo,
+        requesterOnly: !!privateTo || replacesPrivate,
       });
       continue;
     }

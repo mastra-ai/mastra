@@ -2311,6 +2311,20 @@ describe('ChatChannelOutputProcessor', () => {
         },
       );
 
+      it(// The static driver posts no running card for a function `toolDisplay`, so only streaming has one.
+      'keeps a private running card private when its approval edit fails', async () => {
+        // A private running card; the approval falls back to the built-in card, which asks for no visibility.
+        const toolDisplay = (event: any) =>
+          event.kind === 'running' ? { kind: 'post', message: 'RUNNING', visibility: 'requester' } : undefined;
+        const { channels, calls, chatThread, adapter } = makeChannels({ streaming: true, toolDisplay });
+        adapter.editMessage.mockRejectedValueOnce(new Error('expired'));
+        await drive(channels, approvalChunks, chatThread, undefined, new Map(), 'U1');
+
+        expect(calls.filter(c => c.kind === 'post')).toEqual([]);
+        expect(calls.filter(c => c.kind === 'postEphemeral').map(c => (c as any).user)).toEqual(['U1', 'U1']);
+        expect((channels as any).pendingApprovalCards.get('t1')?.requesterOnly).toBe(true);
+      });
+
       it('edits the private card a click came from', async () => {
         const { channels, calls, chatThread } = makeChannels({ streaming: true, toolDisplay: privately });
         // The click stores the card's id that edits it for the clicker (Slack: its response_url).

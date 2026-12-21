@@ -393,7 +393,8 @@ export async function runStaticDriver({
         toolName: enr.toolName,
         args: (enr.args ?? {}) as Record<string, unknown>,
         private: !!finalMessageId && privateIds.has(finalMessageId),
-        requesterOnly: !!approvalMessage?.privateTo,
+        // A card that replaced a private one answers only to the requester too.
+        requesterOnly: !!approvalMessage?.privateTo || (!!finalMessageId && privateIds.has(finalMessageId)),
       });
       continue;
     }
