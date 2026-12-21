@@ -855,6 +855,22 @@ describe('declarative builder output inference', () => {
     expectTypeOf(createEventedStep(agent, { structuredOutput: { schema } })).toExtend<StructuredStep>();
   });
 
+  it('agent steps infer the schema output type for .default() and .transform() (#32981)', () => {
+    const schema = z.object({ xs: z.array(z.string()).default([]), d: z.string().transform(v => new Date(v)) });
+    type Expected = { xs: string[]; d: Date };
+    type StructuredStep = Step<'typed-agent', unknown, { prompt: string }, Expected, unknown, unknown, any>;
+
+    createWorkflow({ id: 'wf', inputSchema: z.object({ prompt: z.string() }), outputSchema: z.any() })
+      .agent(agent, { structuredOutput: { schema } })
+      .map(async ({ inputData }) => {
+        expectTypeOf(inputData).toEqualTypeOf<Expected>();
+        return inputData;
+      });
+
+    expectTypeOf(createStep(agent, { structuredOutput: { schema } })).toExtend<StructuredStep>();
+    expectTypeOf(createEventedStep(agent, { structuredOutput: { schema } })).toExtend<StructuredStep>();
+  });
+
   it('.tool() advances prev schema to the tool output type', () => {
     createWorkflow({ id: 'wf', inputSchema: z.object({ value: z.number() }), outputSchema: z.any() })
       .tool(numberTool)

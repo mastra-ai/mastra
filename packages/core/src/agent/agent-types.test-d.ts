@@ -4,7 +4,7 @@ import { assertType, describe, expectTypeOf, it } from 'vitest';
 import { z as z3 } from 'zod/v3';
 import { z } from 'zod/v4';
 import type { RequestContext } from '../request-context';
-import type { PublicSchema } from '../schema';
+import type { PublicSchema, StandardSchemaWithJSON } from '../schema';
 import { createTool, webSearchTool } from '../tools';
 import { Agent } from './agent';
 import type { AgentExecutionOptions, PublicAgentExecutionOptions } from './agent.types';
@@ -543,6 +543,45 @@ describe('Agent Type Tests', () => {
       await agent.generate([{ id: '1', role: 'user', parts: [{ type: 'text', text: 123 }] }]);
       // @ts-expect-error unknown part types are only accepted from values typed elsewhere
       await agent.generate([{ id: '1', role: 'user', parts: [{ type: 'future-part', payload: 1 }] }]);
+    });
+  });
+  /**
+   * Issue #32981: result.object must use the schema output type, so .default() fields are required
+   * and .transform() fields carry the transformed type.
+   */
+  describe('Issue #32981: structuredOutput infers the schema output type', () => {
+    type Expected = { xs: string[]; d: Date };
+    const agent = new Agent({ id: 'typed', name: 'typed', instructions: '', model: {} as any });
+    const s3 = z3.object({ xs: z3.array(z3.string()).default([]), d: z3.string().transform(v => new Date(v)) });
+    const s4 = z.object({ xs: z.array(z.string()).default([]), d: z.string().transform(v => new Date(v)) });
+
+    it('generate with a zod v3 schema', async () => {
+      const result = await agent.generate('hi', { structuredOutput: { schema: s3 } });
+      expectTypeOf(result.object).toEqualTypeOf<Expected>();
+    });
+
+    it('generate with a zod v4 schema', async () => {
+      const result = await agent.generate('hi', { structuredOutput: { schema: s4 } });
+      expectTypeOf(result.object).toEqualTypeOf<Expected>();
+    });
+
+    it('stream with a zod v4 schema', async () => {
+      const stream = await agent.stream('hi', { structuredOutput: { schema: s4 } });
+      expectTypeOf(await stream.object).toEqualTypeOf<Expected>();
+    });
+
+    it('generate with a Standard Schema whose input and output differ', async () => {
+      const schema = {} as StandardSchemaWithJSON<{ xs?: string[]; d: string }, Expected>;
+      const result = await agent.generate('hi', { structuredOutput: { schema } });
+      expectTypeOf(result.object).toEqualTypeOf<Expected>();
+    });
+
+    it('keeps an explicit OUTPUT generic and accepts JSON Schema', async () => {
+      const explicit = await agent.generate<{ a: number }>('hi', {
+        structuredOutput: { schema: z3.object({ a: z3.number() }) },
+      });
+      expectTypeOf(explicit.object).toEqualTypeOf<{ a: number }>();
+      await agent.generate('hi', { structuredOutput: { schema: { type: 'object', properties: {} } } });
     });
   });
 });
