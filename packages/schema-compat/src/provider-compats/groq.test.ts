@@ -14,6 +14,30 @@ describe('GroqSchemaCompatLayer', () => {
   createSuite(layer);
   createOpenAISuite(layer);
 
+  it('merges nested Groq intersections even without strict generation', () => {
+    const schema = new OpenAISchemaCompatLayer(modelInfo, { strict: false }).processToJSONSchema({
+      type: 'object',
+      properties: {
+        value: {
+          allOf: [
+            { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] },
+            {
+              type: 'object',
+              properties: { count: { type: 'number' }, note: { type: 'string' } },
+              required: ['count'],
+            },
+          ],
+        },
+      },
+    });
+    expect(schema.properties?.value).toMatchObject({
+      type: 'object',
+      required: ['key', 'count'],
+      properties: { key: { type: 'string' }, count: { type: 'number' }, note: { type: 'string' } },
+    });
+    expect(schema.properties?.value).not.toHaveProperty('allOf');
+  });
+
   describe('shouldApply', () => {
     it.each([
       ['should apply for groq models', 'groq.chat', 'llama-3.1-8b-instant', true],
