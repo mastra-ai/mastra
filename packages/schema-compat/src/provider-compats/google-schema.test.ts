@@ -379,6 +379,20 @@ describe('Gemini schema rules: schema shape', () => {
     );
   });
 
+  it('describes only additional properties when other keys have their own schemas', () => {
+    const value = sent(
+      root({
+        type: 'object',
+        properties: { count: { type: 'number' } },
+        patternProperties: { '^x': { type: 'boolean' } },
+        additionalProperties: { type: 'string' },
+      }),
+    ).properties.v;
+    expect(value.description).toContain(
+      'For names outside the declared properties and patterns, values must be a string.',
+    );
+  });
+
   it('merges a root union with a constructor property', () => {
     const result = sent({
       anyOf: [
