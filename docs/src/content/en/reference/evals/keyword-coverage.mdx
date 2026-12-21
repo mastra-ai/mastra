@@ -63,7 +63,7 @@ This function returns an instance of the MastraScorer class. See the [MastraScor
 
 The scorer evaluates keyword coverage by matching keywords with the following features:
 
-- Keyword extraction with `keyword-extractor` for English and other text without CJK characters or punctuation
+- Keyword extraction with `keyword-extractor` for English and other text that contains Latin letters, even when it includes CJK punctuation
 - Unicode word segmentation for Japanese and Chinese text containing Han, Hiragana, Katakana, or common CJK punctuation
 - Common English word and stop word filtering on the `keyword-extractor` path
 - Case-insensitive matching and NFC normalization on the Unicode segmentation path
@@ -72,7 +72,7 @@ The scorer evaluates keyword coverage by matching keywords with the following fe
 ### Scoring process
 
 1. Extracts keywords from input and output text:
-   - Uses `keyword-extractor` with English stop-word filtering for text without CJK characters or punctuation
+   - Uses `keyword-extractor` with English stop-word filtering for text that contains Latin letters, and for text without CJK characters or common CJK punctuation
    - Uses fixed-locale Unicode word segmentation for Japanese and Chinese text, treating particles as keywords
    - Ignores decimal-only tokens and removes duplicate keywords
 1. Calculates keyword coverage:
@@ -102,7 +102,7 @@ The scorer handles several special cases:
 - Japanese and Chinese text: Segmented into Unicode words before exact matching. Particles count as keywords, and English stop-word filtering doesn't apply on this path.
 - Technical terms: Preserves compound technical terms on the `keyword-extractor` path (e.g., "React.js", "machine learning")
 - Case differences: "JavaScript" matches "javascript"
-- Common English words: Ignored by `keyword-extractor` on the English and other non-CJK path to focus on useful keywords
+- Common English words: Ignored by `keyword-extractor` for English and other text that contains Latin letters, to focus on useful keywords
 
 ## Example
 

@@ -5,12 +5,25 @@ import { getInputText, getStepOutputText, isAgentRun } from '../step-text';
 
 const cjkPattern = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const cjkPunctuationPattern = /[。、？！，]/u;
+const latinLetterPattern = /\p{Script=Latin}/u;
 const decimalOnlyPattern = /^\p{Nd}+$/u;
 // Fixed locale, so that scores don't depend on the machine's default locale
 const wordSegmenter = new Intl.Segmenter('en', { granularity: 'word' });
 
+// Text without spaces between words can't be split by the keyword extractor, so
+// it goes through Unicode word segmentation instead. Text that contains Latin
+// letters keeps the extractor's language handling even when it carries CJK
+// punctuation, so its stop-word filtering is unchanged.
+function usesUnicodeSegmentation(text: string): boolean {
+  if (cjkPattern.test(text)) {
+    return true;
+  }
+
+  return !latinLetterPattern.test(text) && cjkPunctuationPattern.test(text);
+}
+
 function extractKeywords(text: string): string[] {
-  if (!cjkPattern.test(text) && !cjkPunctuationPattern.test(text)) {
+  if (!usesUnicodeSegmentation(text)) {
     return keyword_extractor.extract(text, {
       language: 'english',
       remove_digits: true,

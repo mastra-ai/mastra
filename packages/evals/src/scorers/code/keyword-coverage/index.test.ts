@@ -209,3 +209,33 @@ describe('Japanese and Chinese keyword coverage', () => {
     expect(result.score).toBe(1);
   });
 });
+
+describe('Latin text that contains CJK punctuation', () => {
+  const scorer = createKeywordCoverageScorer();
+
+  const runScorer = (input: string, output: string, id: string) =>
+    scorer.run(
+      createAgentTestRun({
+        inputMessages: [createTestMessage({ content: input, role: 'user', id: `${id}-input` })],
+        output: [createTestMessage({ content: output, role: 'assistant', id: `${id}-output` })],
+      }),
+    );
+
+  it('keeps English stop-word filtering when the text carries CJK punctuation', async () => {
+    const plain = await runScorer(
+      'The quick brown fox jumps over the lazy dog',
+      'The quick brown fox jumps over the lazy dog',
+      'latin-cjk-plain',
+    );
+    const punctuated = await runScorer(
+      'The quick brown fox jumps over the lazy dog。',
+      'The quick brown fox jumps over the lazy dog。',
+      'latin-cjk-punctuated',
+    );
+
+    expect(punctuated.score).toBe(1);
+    expect(punctuated.analyzeStepResult?.totalKeywordsLength).toBe(6);
+    expect(punctuated.analyzeStepResult?.matchedKeywordsLength).toBe(6);
+    expect(punctuated.analyzeStepResult).toEqual(plain.analyzeStepResult);
+  });
+});
