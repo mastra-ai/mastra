@@ -84,14 +84,15 @@ export interface PlatformDatasetsStorageBatchErrorInit {
  * A `batchInsertItems` or `batchDeleteItems` call sent in several chunks failed after at least one chunk
  * went through. (When the first chunk fails, its own error is thrown instead.) `operation` says which.
  *
- * The first `savedItems` items are saved, or deleted. The rest may or may not be: the failed chunk may
+ * The first `savedItems` items are saved, or their deletes ran (an ID with no item is skipped, as in one
+ * request). The rest may or may not be: the failed chunk may
  * still run after this error, and later chunks weren't sent. For an import, `retrySafe` is `true` only
  * when every item had an `externalId`; then re-running the whole import is safe, because saved items
  * resolve to their existing ids. A delete is never `retrySafe`, because a repeat can add a dataset
  * version; deleting the same items again skips the ones already deleted.
  */
 export class PlatformDatasetsStorageBatchError extends PlatformDatasetsStorageError {
-  /** How many items, from the start of the input, are saved (or deleted, for `batchDeleteItems`). */
+  /** How many items, from the start of the input, are saved. For `batchDeleteItems`, how many IDs were processed. */
   readonly savedItems: number;
   /** How many items the call was given. */
   readonly totalItems: number;
@@ -99,7 +100,6 @@ export class PlatformDatasetsStorageBatchError extends PlatformDatasetsStorageEr
   constructor(init: PlatformDatasetsStorageBatchErrorInit) {
     const typed = init.cause instanceof PlatformDatasetsStorageError ? init.cause : undefined;
     const deleting = init.operation === 'batchDeleteItems';
-    const done = deleting ? 'deleted' : 'saved';
     const next = deleting
       ? 'Delete the same items again to finish: items already deleted are skipped.'
       : init.retrySafe
@@ -107,7 +107,7 @@ export class PlatformDatasetsStorageBatchError extends PlatformDatasetsStorageEr
         : 'Re-running this import is safe only if every item has an `externalId`.';
     super({
       id: 'DATASETS_STORAGE_BATCH_PARTIAL',
-      text: `${deleting ? 'Deleted' : 'Saved'} the first ${count(init.savedItems)} of ${count(init.totalItems)} items. The rest may or may not be ${done}: ${init.cause.message} ${next}`,
+      text: `${deleting ? 'Processed the deletes of' : 'Saved'} the first ${count(init.savedItems)} of ${count(init.totalItems)} items. The rest may or may not be ${deleting ? 'deleted' : 'saved'}: ${init.cause.message} ${next}`,
       category: 'THIRD_PARTY',
       operation: `datasets.${init.operation ?? 'batchInsertItems'}`,
       status: typed?.status ?? (init.cause as { status?: number }).status,

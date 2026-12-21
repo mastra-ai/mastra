@@ -230,7 +230,9 @@ describe.each(BACKINGS)('chunked batchInsertItems and batchDeleteItems (%s)', na
       totalItems: 1250,
       retrySafe: false,
     });
-    expect(error.message).toContain('Deleted the first 500 of 1,250 items. The rest may or may not be deleted:');
+    expect(error.message).toContain(
+      'Processed the deletes of the first 500 of 1,250 items. The rest may or may not be deleted:',
+    );
     expect(deletes()).toEqual([500, 500]);
     expect((await stored()).map(item => item.id).sort()).toEqual(ids.slice(500).sort());
   });

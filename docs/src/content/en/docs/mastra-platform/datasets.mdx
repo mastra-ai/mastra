@@ -136,7 +136,7 @@ If the first chunk fails, the call throws that chunk's error, as for a smaller c
 | Field | Description |
 | - | - |
 | `operation` | `datasets.batchInsertItems` or `datasets.batchDeleteItems`. |
-| `savedItems` | How many items, from the start of the input, are saved, or deleted for `batchDeleteItems`. |
+| `savedItems` | How many items, from the start of the input, are saved. For `batchDeleteItems`, how many IDs were processed: an ID with no item is skipped. |
 | `totalItems` | How many items the call was given. |
 | `retrySafe` | `true` only when every item has an `externalId`. Always `false` for `batchDeleteItems`, because a repeat can create a dataset version. |
 | `cause` | The failed chunk's error. |
