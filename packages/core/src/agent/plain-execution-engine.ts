@@ -232,11 +232,11 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
    * suspended-run discovery). The fallback is reused until a real Mastra is registered.
    */
   async workflowsStore(mastra: Mastra | undefined): Promise<WorkflowsStorage | undefined> {
-    const host = mastra ?? (await this.#getOrCreateEphemeralMastra());
+    const host = mastra ?? (await this.getOrCreateEphemeralMastra());
     return host.getStorage()?.getStore('workflows');
   }
 
-  async #getOrCreateEphemeralMastra(): Promise<Mastra> {
+  async getOrCreateEphemeralMastra(): Promise<Mastra> {
     if (this.#ephemeralMastra) {
       return this.#ephemeralMastra;
     }
