@@ -1,5 +1,36 @@
 # @mastra/core
 
+## 1.92.0-alpha.4
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`a1ead48`](https://github.com/mastra-ai/mastra/commit/a1ead487f053cd59b82f494082b21b2e25179d6c))
+
+- Fixed suspended storage v1 workflow runs reading their whole snapshot just to check the status before being evicted from memory. Eviction now reads only the status. `loadWorkflowRunStatus` accepts an optional `storageVersion` to look in one store, as `loadWorkflowSnapshot` does. ([#34004](https://github.com/mastra-ai/mastra/pull/34004))
+
+  Adapters report whether their status reads honor `storageVersion` with `supportsVersionedRunStatus()`. Older adapters that don't fall back to the full v1 snapshot read, so a v2 run with the same id can't change the result.
+
+- Fixed agents ignoring `readOnly` set on the Memory constructor. With `new Memory({ options: { readOnly: true } })`, `generate()` and `stream()` recall history but no longer save the new turn. A per-call `memory.options.readOnly` still takes precedence. ([#33989](https://github.com/mastra-ai/mastra/pull/33989))
+
+- Fixed Gemini and Vertex requests failing with "must include at least one parts field" after switching a chat from an OpenAI model. When `ProviderHistoryCompat` strips a foreign hosted tool call (such as OpenAI's `web_search`) from a step that otherwise only held reasoning, it now drops that step instead of leaving a reasoning-only turn. ([#34000](https://github.com/mastra-ai/mastra/pull/34000))
+
+- Fixed long semantic recall queries exceeding the embedder's input limit. Recall queries are now split the same way saved messages are, using the embedder's `maxInputTokens` (or `semanticRecall.maxChunkChars`), instead of a fixed 4,096-token chunk size. When the embedder declares `maxInputTokens`, a larger `maxChunkChars` is now capped at the matching character estimate. This is an estimate, so unusually dense text can still exceed the limit. Observation chunks are unchanged, so re-indexing an observation replaces its existing rows. ([#33994](https://github.com/mastra-ai/mastra/pull/33994))
+
+- Fixed type errors when returning `abort()` from a step with an `outputSchema`. `abort()` now has the same return type as `suspend()` and `bail()`. ([#33983](https://github.com/mastra-ai/mastra/pull/33983))
+
+- `agent.subscribeToThread({ threadId, withInitialHistory: { perPage: false } })` now typechecks, so you can load a thread's whole history when subscribing, the same as `memory.recall({ perPage: false })`. This already worked at runtime. ([#33982](https://github.com/mastra-ai/mastra/pull/33982))
+
+- Added `deleteAllStates({ threadId })` to thread state storage, so deleting a thread removes every kind of state it has (tasks, goals, workspace reads and any other type) on the in-memory, PostgreSQL and libSQL stores. Custom thread state adapters that don't override `deleteAllStates` fall back to clearing only tasks and goals; override it to clear every type. Deleting a thread from an agent controller without a configured Memory now clears that state too, and a failed cleanup leaves the thread in place so the delete can be retried. ([#33988](https://github.com/mastra-ai/mastra/pull/33988))
+
+- Added an optional third argument to `onValidationError` hooks containing the original request body for body validation errors, so a hook can build its response from the original request. Query and path validation errors receive `undefined`. ([#33996](https://github.com/mastra-ai/mastra/pull/33996))
+
+  ```ts
+  onValidationError: (error, context, input) => ({
+    status: 400,
+    body: { error: 'Invalid request', id: (input as { id?: string } | undefined)?.id },
+  }),
+  ```
+
 ## 1.92.0-alpha.3
 
 ### Minor Changes

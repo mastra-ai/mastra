@@ -1,5 +1,16 @@
 # @mastra/platform
 
+## 0.6.0-alpha.4
+
+### Patch Changes
+
+- `PlatformKnowledge` now sends page properties in the existing create, update and move requests. Page lookups return the properties and schema binding in one request. Date-shaped JSON in properties stays unchanged. ([#33944](https://github.com/mastra-ai/mastra/pull/33944))
+- Updated dependencies [[`a1ead48`](https://github.com/mastra-ai/mastra/commit/a1ead487f053cd59b82f494082b21b2e25179d6c), [`13b529c`](https://github.com/mastra-ai/mastra/commit/13b529c8e3d53546a483927831f6a20f71c1d161), [`bff3caf`](https://github.com/mastra-ai/mastra/commit/bff3cafb9fd454c9492e4b79e480bda84afb6036), [`cf1282a`](https://github.com/mastra-ai/mastra/commit/cf1282a1659b4b7ca84dd8f17a46eb0615895652), [`3406d56`](https://github.com/mastra-ai/mastra/commit/3406d5652f8cbfbdd0cceeca6c5edcecc7ce442a), [`1920a8c`](https://github.com/mastra-ai/mastra/commit/1920a8cd5c38d1d293c3f84d452901dad43b86fb), [`6745d20`](https://github.com/mastra-ai/mastra/commit/6745d20b23b363cba6a690d94abe25523cb1057b), [`440c5be`](https://github.com/mastra-ai/mastra/commit/440c5be411bd813cc24918cda448a1df51d39132), [`b28c443`](https://github.com/mastra-ai/mastra/commit/b28c443d3ee9b34e2e3a6e18ce2a40b261e6bdd9), [`0317ab8`](https://github.com/mastra-ai/mastra/commit/0317ab858045356a8581e6ca306c9eb17f053eb3), [`7bd94e0`](https://github.com/mastra-ai/mastra/commit/7bd94e0e5733ec8fbc8043832043c8a280afc30e)]:
+  - @mastra/core@1.92.0-alpha.4
+  - @mastra/pg@1.42.0-alpha.4
+  - @mastra/libsql@1.36.0-alpha.4
+  - @mastra/client-js@1.67.0-alpha.4
+
 ## 0.6.0-alpha.3
 
 ### Patch Changes
