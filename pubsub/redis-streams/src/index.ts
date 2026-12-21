@@ -719,6 +719,8 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
   // no-oping — otherwise the late-registering subscription (reader connection,
   // blocked read loop) would leak with nothing left to stop it.
   #pendingSubscribes: Map<string, Promise<void>> = new Map();
+  /** Keys whose in-flight subscribe was abandoned by an unsubscribe. */
+  #cancelledSubscribes: Set<string> = new Set();
   #cbIds: WeakMap<EventCallback, string> = new WeakMap();
   #pendingPublishes: Set<Promise<unknown>> = new Set();
   // Stream nacks waiting out their redelivery backoff. close() wakes them and
@@ -1168,9 +1170,24 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     // Register synchronously so an unsubscribe/close racing this subscribe can
     // find and await it. `#doSubscribe` runs synchronously up to its first
     // await, which keeps the localOnly registration guarantee documented there.
-    const promise = this.#doSubscribe(topic, cb, key, options).finally(() => {
-      this.#pendingSubscribes.delete(key);
-    });
+    const promise = this.#doSubscribe(topic, cb, key, options)
+      .then(
+        async () => {
+          if (!this.#cancelledSubscribes.has(key)) return;
+          // The caller left while setup was finishing: tear down what it built.
+          this.#pendingSubscribes.delete(key);
+          this.#cancelledSubscribes.delete(key);
+          await this.unsubscribe(topic, cb);
+        },
+        err => {
+          // A setup error for a subscription the caller already left is not theirs to handle.
+          if (!this.#cancelledSubscribes.has(key)) throw err;
+        },
+      )
+      .finally(() => {
+        this.#pendingSubscribes.delete(key);
+        this.#cancelledSubscribes.delete(key);
+      });
     this.#pendingSubscribes.set(key, promise);
     return promise;
   }
@@ -1189,6 +1206,8 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
 
     try {
       await this.#ensureWriterConnected();
+      // Unsubscribed while waiting on the writer: don't open a reader.
+      if (this.#cancelledSubscribes.has(key)) return;
 
       const groupAnchor = options?.startFrom === 'latest' ? '$' : '0';
       if (options?.group) {
@@ -1551,11 +1570,13 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     }
 
     const key = this.#subKey(topic, cb);
-    // A subscribe for this (topic, cb) may still be mid-flight (XGROUP CREATE +
-    // reader connect). Wait for it to register so the teardown below actually
-    // finds it — returning early here would orphan the subscription forever.
-    const pending = this.#pendingSubscribes.get(key);
-    if (pending) await pending.catch(() => {});
+    // A subscribe for this (topic, cb) may still be mid-flight. Mark it cancelled
+    // instead of waiting on Redis: the setup stops opening a reader, and tears
+    // down whatever it already built once it settles.
+    if (this.#pendingSubscribes.has(key)) {
+      this.#cancelledSubscribes.add(key);
+      return;
+    }
     const sub = this.#subscriptions.get(key);
     if (!sub) return;
     if (sub.teardown) return sub.teardown;

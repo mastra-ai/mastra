@@ -179,21 +179,42 @@ describe('unsubscribe acquired batches', () => {
     expect(cb).not.toHaveBeenCalled();
   });
 
-  it('tears down a subscription whose subscribe round trip was still in flight when unsubscribe ran', async () => {
+  it('tears down a subscription whose reader was already opening when unsubscribe ran', async () => {
     const connectGate = deferred<void>();
     reader.connect = vi.fn(() => connectGate.promise);
     const cb = vi.fn();
     const sub = ps.subscribe('topic', cb);
-    const stop = ps.unsubscribe('topic', cb); // subscribe has not registered yet
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0); // setup is now connecting the reader
+    expect(reader.connect).toHaveBeenCalledTimes(1);
+    await ps.unsubscribe('topic', cb); // returns without waiting on the connect
     expect(reader.quit).not.toHaveBeenCalled();
     connectGate.resolve();
     read.resolve(null);
-    await Promise.all([sub, stop]);
-    // Without awaiting the pending subscribe, unsubscribe would no-op and leak
-    // the reader connection plus its blocked read loop.
+    await sub;
+    // The setup tears down what it built once it sees the cancellation.
     expect(reader.quit).toHaveBeenCalledTimes(1);
     expect(writer.xGroupDestroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('unsubscribe returns at once and cancels a subscribe still waiting on Redis (#33468)', async () => {
+    const writerGate = deferred<void>();
+    writer.isOpen = false;
+    writer.connect = vi.fn(async () => {
+      await writerGate.promise;
+      writer.isOpen = true;
+    });
+    const cb = vi.fn();
+    const sub = ps.subscribe('topic', cb);
+    let stopped = false;
+    void ps.unsubscribe('topic', cb).then(() => {
+      stopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stopped).toBe(true);
+    writerGate.resolve();
+    await sub;
+    expect(writer.duplicate).not.toHaveBeenCalled();
+    expect(reader.xReadGroup).not.toHaveBeenCalled();
   });
 
   it('close() tears down a subscription registered by an in-flight subscribe', async () => {
@@ -214,10 +235,12 @@ describe('unsubscribe acquired batches', () => {
     reader.connect = vi.fn(() => connectGate.promise);
     const cb = vi.fn();
     const sub = ps.subscribe('topic', cb);
-    const stop = ps.unsubscribe('topic', cb); // waits on the pending subscribe
-    const close = ps.close(); // so does close
+    await vi.advanceTimersByTimeAsync(0); // setup is now connecting the reader
+    const stop = ps.unsubscribe('topic', cb); // cancels the pending subscribe
+    const close = ps.close(); // waits on it
     connectGate.reject(new Error('connect refused'));
-    await expect(sub).rejects.toThrow('connect refused');
+    // The caller already left, so the late setup error is not theirs (#33468).
+    await expect(sub).resolves.toBeUndefined();
     // A rejected subscribe never registered, so both teardowns must settle
     // cleanly with nothing left behind — not hang on the failed promise.
     await expect(stop).resolves.toBeUndefined();
