@@ -70,11 +70,20 @@ describe('AgentController durable run status', () => {
     const thread = await session.thread.create({ id: 'run-status-thread' });
     const signalId = 'message-1';
     const liveStatuses: Array<{ runId: string; status: string; failure?: unknown }> = [];
-    session.subscribe(event => {
-      if (event.type === 'run_status') liveStatuses.push(event);
-    });
+    session.subscribe(
+      event => {
+        if (event.type === 'run_status') liveStatuses.push(event);
+      },
+      { withRunStatus: true },
+    );
 
+    const defaultEvents: string[] = [];
+    session.subscribe(event => {
+      defaultEvents.push(event.type);
+    });
     const result: void = await session.sendMessage({ content: 'Complete this work', signalId });
+    expect(defaultEvents).toContain('message_end');
+    expect(defaultEvents).not.toContain('run_status');
 
     expect(result).toBeUndefined();
     expect(await session.thread.listMessages({ threadId: thread.id })).toEqual(
@@ -124,9 +133,12 @@ describe('AgentController durable run status', () => {
       createInitialThread: false,
     });
     const replayedStatuses: Array<{ runId: string; status: string; failure?: unknown }> = [];
-    restartedSession.subscribe(event => {
-      if (event.type === 'run_status') replayedStatuses.push(event);
-    });
+    restartedSession.subscribe(
+      event => {
+        if (event.type === 'run_status') replayedStatuses.push(event);
+      },
+      { withRunStatus: true },
+    );
     await restartedSession.thread.switch({ threadId: thread.id });
 
     await vi.waitFor(() =>
@@ -189,9 +201,12 @@ describe('AgentController durable run status', () => {
     await session.thread.create({ id: 'failing-run-status-thread' });
     const signalId = 'failed-message';
     const statuses: Array<{ runId: string; status: string; failure?: unknown }> = [];
-    session.subscribe(event => {
-      if (event.type === 'run_status') statuses.push(event);
-    });
+    session.subscribe(
+      event => {
+        if (event.type === 'run_status') statuses.push(event);
+      },
+      { withRunStatus: true },
+    );
 
     await session.sendMessage({ content: 'Fail', signalId });
 
@@ -313,10 +328,13 @@ describe('AgentController durable run status', () => {
     await session.thread.create({ id: 'suspended-run-status-thread' });
     let toolCallId: string | undefined;
     const statuses: Array<{ runId: string; status: string }> = [];
-    session.subscribe(event => {
-      if (event.type === 'tool_suspended') toolCallId = event.toolCallId;
-      if (event.type === 'run_status') statuses.push(event);
-    });
+    session.subscribe(
+      event => {
+        if (event.type === 'tool_suspended') toolCallId = event.toolCallId;
+        if (event.type === 'run_status') statuses.push(event);
+      },
+      { withRunStatus: true },
+    );
 
     await session.sendMessage({ content: 'Ask me', signalId: 'suspended-message' });
     await vi.waitFor(() => expect(toolCallId).toBe('name-question'));

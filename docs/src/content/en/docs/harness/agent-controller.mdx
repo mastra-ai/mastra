@@ -28,7 +28,7 @@ You could assemble all of this yourself on top of the [Agent class](/docs/agents
 
 ## Quickstart
 
-Create the backing [`Agent`](/reference/agents/agent), storage, and [`Workspace`](/reference/workspace/workspace-class). Call [`controller.init()`](/reference/agent-controller/agent-controller-class#init) once, then use [`controller.createSession()`](/reference/agent-controller/agent-controller-class#createsessionoptions) to create a Session. Subscribe with [`session.subscribe()`](/reference/agent-controller/session#subscribelistener) and send work with [`session.sendMessage()`](/reference/agent-controller/session#sendmessage-content-files-requestcontext-author-signalid-):
+Create the backing [`Agent`](/reference/agents/agent), storage, and [`Workspace`](/reference/workspace/workspace-class). Call [`controller.init()`](/reference/agent-controller/agent-controller-class#init) once, then use [`controller.createSession()`](/reference/agent-controller/agent-controller-class#createsessionoptions) to create a Session. Subscribe with [`session.subscribe()`](/reference/agent-controller/session#subscribelistener-options) and send work with [`session.sendMessage()`](/reference/agent-controller/session#sendmessage-content-files-requestcontext-author-signalid-):
 
 ```typescript title="src/mastra/agent-controller.ts"
 import { Agent } from '@mastra/core/agent'
@@ -139,15 +139,18 @@ Use [`session.thread.create()`](/reference/agent-controller/session#sessionthrea
 
 ### Monitor a run
 
-Subscribe before sending a message to follow the run as it progresses. Each `run_status` event includes the `runId` that Mastra assigns to the run. Pass your own `signalId` to `sendMessage()` so you can look up the run later even if you miss the event.
+Subscribe with `{ withRunStatus: true }` before sending a message to follow the run as it progresses. Each `run_status` event includes the `runId` that Mastra assigns to the run. Pass your own `signalId` to `sendMessage()` so you can look up the run later even if you miss the event.
 
 ```typescript
-const unsubscribe = session.subscribe(event => {
-  if (event.type === 'run_status') {
-    console.log(event.runId, event.status)
-    if (event.status === 'failed') console.error(event.failure)
-  }
-})
+const unsubscribe = session.subscribe(
+  event => {
+    if (event.type === 'run_status') {
+      console.log(event.runId, event.status)
+      if (event.status === 'failed') console.error(event.failure)
+    }
+  },
+  { withRunStatus: true },
+)
 
 await session.sendMessage({
   content: 'Summarize the support ticket.',

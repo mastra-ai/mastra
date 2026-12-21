@@ -5460,10 +5460,14 @@ export class Session<TState = unknown> {
   /**
    * Subscribe to this session's events. Returns an unsubscribe function.
    * Listeners are scoped to this session: a session never delivers its events
-   * to another session's subscribers.
+   * to another session's subscribers. Set `withRunStatus` to receive `run_status`
+   * events, including retained outcomes emitted when attaching to a thread.
    */
-  subscribe(listener: AgentControllerEventListener): () => void {
-    return this.#bus.subscribe(listener);
+  subscribe(listener: AgentControllerEventListener, options?: { withRunStatus?: boolean }): () => void {
+    if (options?.withRunStatus) return this.#bus.subscribe(listener);
+    return this.#bus.subscribe(event => {
+      if (event.type !== 'run_status') return listener(event);
+    });
   }
 
   /**
