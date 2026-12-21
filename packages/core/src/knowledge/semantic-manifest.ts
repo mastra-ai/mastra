@@ -14,7 +14,7 @@ export const sourceKey = (s: Source) => hash([s.kind, s.kind === 'item' ? s.sequ
 const retired = 'retired';
 const exclusion = (source: Source) => `excluded:${sourceKey(source)}`;
 const absent = (key: string) => ({ key, expected: null, value: null });
-type Retirement = { digest?: string; token: string; phase: number; after?: string };
+type Retirement = { digest?: string; token: string; phase: number; after?: string; retryWriters?: boolean };
 // Allow rolling workers the same window as an in-flight vector reservation.
 const GRACE_MS = 300_000;
 const drop = (r: KnowledgeIndexRecord) => ({ key: r.key, expected: r.version, value: null });
@@ -407,7 +407,7 @@ export class SemanticManifest {
     const target = source && sourceKey(source);
     let version = fence.version;
     // A reservation can turn into a watch or debt. A source can only turn into debt.
-    // Scan in that order, and never advance past an unresolved writer or orphan ID.
+    // Drain settled debt even if an upload is still outstanding. Only a writer-free pass can finish.
     const phases = ['source', 'pending', 'watch', 'debt', 'unverified', 'hit'];
     scanLoop: while (scan.phase < phases.length && limit) {
       const kind = phases[scan.phase];
@@ -427,6 +427,8 @@ export class SemanticManifest {
         if (!target || sourceKey(batch.source) === target) {
           if (kind === 'source') {
             detach.push(drop(row), add(`debt:${batch.indexName}:${batch.ids[0]}`, batch));
+          } else if (kind === 'pending' || kind === 'watch') {
+            scan.retryWriters = true;
           } else if (kind === 'debt' || kind === 'unverified') {
             await this.clean(row);
             if ((await this.read([row.key])).length) break scanLoop;
@@ -435,8 +437,14 @@ export class SemanticManifest {
         scan.after = row.key;
       }
       if (exhausted) {
-        scan.phase++;
         scan.after = undefined;
+        if (kind === 'unverified' && scan.retryWriters) {
+          // A writer may have released new debt behind our cursor. Recheck both on the next call.
+          scan.phase = phases.indexOf('pending');
+          scan.retryWriters = false;
+          break;
+        }
+        scan.phase++;
       }
       if (detach.length) {
         await check();
