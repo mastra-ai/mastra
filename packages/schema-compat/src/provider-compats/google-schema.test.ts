@@ -241,7 +241,7 @@ const rows: Row[] = [
     input: { type: 'array' },
     expected: {
       type: 'array',
-      items: { anyOf: ['string', 'number', 'integer', 'boolean', 'object'].map(type => ({ type })) },
+      items: {},
     } as JSONSchema7,
   },
   {
@@ -332,6 +332,10 @@ describe('Gemini schema rules: schema shape', () => {
   it('normalizes generated array branches', () => {
     const value = sent(root({ type: ['string', 'array'], minItems: 1 })).properties.v;
     expect(value.anyOf[1]).toMatchObject({ type: 'array', items: {}, description: 'At least 1 items.' });
+  });
+
+  it('leaves unrestricted items open to all JSON values', () => {
+    expect(sent(root({ type: 'array', items: false })).properties.v.items).toEqual({});
   });
 
   it('merges a root union with a constructor property', () => {
