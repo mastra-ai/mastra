@@ -4,7 +4,7 @@
 
 Factory reviews now show a merge-risk badge from 1 to 5 under the verdict, like a review score: higher is safer (5 Minimal, 4 Low, 3 Moderate, 2 High, 1 Critical).
 
-The reviewer rates the change itself, not its findings, and passes the rating to `source_control_review_change_request` as `mergeRisk`. Every verdict needs one, so a review cannot skip it. Factory puts the badge right after the `Reviewed head:` line, so the verdict lines Factory reads stay first, and the reviewer never writes the badge or its image links.
+The reviewer rates the change itself, not its findings, and passes the rating to `source_control_review_change_request` as `mergeRisk`. Every verdict needs one, so a review cannot skip it. On GitHub the badge sits under the verdict, and the `Reviewed head:` line moves to a small right-aligned note at the end of the review. The reviewer still writes it as line 2, where Factory checks it, and never writes the badge or its image links.
 
 ```ts
 source_control_review_change_request({

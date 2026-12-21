@@ -33,7 +33,12 @@ import {
   renderMergeRiskBadge,
   withMergeRiskBadge,
 } from '../review-merge-risk.js';
-import { normalizedVerdictLine, REVIEW_EXIT_OUTCOMES, reviewVerdict } from '../review-verdict.js';
+import {
+  normalizedVerdictLine,
+  REVIEW_EXIT_OUTCOMES,
+  reviewVerdict,
+  withReviewedHeadFooter,
+} from '../review-verdict.js';
 import { findSessionRunBinding } from '../rules/binding-context.js';
 import { exitOutcome, exitRefused } from '../rules/exit-result.js';
 import type { ExecutableSandbox } from '../sandbox/materialization.js';
@@ -1116,7 +1121,12 @@ export async function createSourceControlTools({
                 baseUrl: mergeRiskBadgeBaseUrl(process.env),
               })
             : undefined;
-        const body = badge ? withMergeRiskBadge(input.body, badge) : input.body;
+        // GitHub: the Reviewed head line Factory just checked moves to a small note at the end of the review.
+        const published = (text: string) => {
+          const laidOut = verdict && target.provider.id === 'github' ? withReviewedHeadFooter(text) : text;
+          return badge ? withMergeRiskBadge(laidOut, badge) : laidOut;
+        };
+        const body = input.body === undefined ? undefined : published(input.body);
         let review: Awaited<ReturnType<VersionControl['createReview']>>;
         let publishedAs: 'comment' | undefined;
         try {
@@ -1137,7 +1147,7 @@ export async function createSourceControlTools({
           review = await target.provider.versionControl.createReview({
             ...base,
             event: 'comment',
-            body: badge ? withMergeRiskBadge(warned, badge) : warned,
+            body: published(warned),
           });
           publishedAs = 'comment';
         }

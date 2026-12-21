@@ -1488,7 +1488,7 @@ describe('createSourceControlTools', () => {
         expect.objectContaining({
           event: 'comment',
           commitId: head,
-          body: `## Verdict: approve\nReviewed head: ${head}\n${OWN_CHANGE_REQUEST_WARNING}\n\n${GITHUB_BADGE}\n\nLooks good.`,
+          body: `## Verdict: approve\n${OWN_CHANGE_REQUEST_WARNING}\n\n${GITHUB_BADGE}\n\nLooks good.\n\n<p align="right"><sub>Reviewed head: ${head}</sub></p>`,
         }),
       );
     });
@@ -1608,7 +1608,7 @@ describe('createSourceControlTools', () => {
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ body: 'One question inline.' }));
     });
 
-    it('puts the GitHub badge and its reason right after the Reviewed head line', async () => {
+    it('puts the GitHub badge and its reason under the verdict and moves Reviewed head to the end', async () => {
       const { setup, execute } = await reviewTools('github');
       await expect(
         execute({ changeRequestId: 17, event: 'approve', body, mergeRisk: { level: 5, reason: ' Docs only. ' } }),
@@ -1619,8 +1619,6 @@ describe('createSourceControlTools', () => {
           body: [
             '## Verdict: approve',
             '',
-            `Reviewed head: ${head}`,
-            '',
             `<picture><source media="(prefers-color-scheme: dark)" srcset="${assets}/merge-risk-5-dark.png"><img alt="Merge risk: Minimal (5/5)" src="${assets}/merge-risk-5-light.png" width="260"></picture>`,
             '',
             'Docs only.',
@@ -1628,6 +1626,8 @@ describe('createSourceControlTools', () => {
             'Safe to merge: docs only.',
             '',
             'No findings.',
+            '',
+            `<p align="right"><sub>Reviewed head: ${head}</sub></p>`,
           ].join('\n'),
         }),
       );
