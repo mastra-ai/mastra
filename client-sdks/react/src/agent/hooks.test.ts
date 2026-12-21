@@ -1626,6 +1626,43 @@ describe('useChat forwards clientTools', () => {
     expect(threadSubscriptionUnsubscribeMock).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves a send made while a cancel is pending running when the ack arrives (#33192)', async () => {
+    keepSubscriptionOpen = true;
+    nextSubscribeChunks = [{ type: 'start', runId: 'run-1', from: 'AGENT', payload: {} }];
+    let acknowledge!: (value: unknown) => void;
+    abortThreadMock.mockImplementationOnce(() => new Promise(resolve => (acknowledge = resolve)));
+    const { result } = renderHook(
+      () =>
+        useChat({
+          agentId: 'test-agent',
+          resourceId: 'resource-1',
+          threadId: 'thread-1',
+          enableThreadSignals: true,
+        }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.isRunning).toBe(true));
+
+    let cancelled!: Promise<unknown>;
+    act(() => {
+      cancelled = result.current.cancelRun() as Promise<unknown>;
+    });
+    await waitFor(() => expect(abortThreadMock).toHaveBeenCalledTimes(1));
+    // The new send has not reported its run yet, as on a slow network.
+    streamMock.mockImplementationOnce(() => new Promise(() => {}));
+    act(() => {
+      void result.current.sendMessage({ message: 'next' });
+    });
+
+    await act(async () => {
+      acknowledge({ aborted: true });
+      await cancelled;
+    });
+    // The ack belongs to the cancelled run: the newer send keeps its live thread subscription.
+    expect(threadSubscriptionAbortMock).not.toHaveBeenCalled();
+    expect(threadSubscriptionUnsubscribeMock).not.toHaveBeenCalled();
+  });
+
   // Regression test for https://github.com/mastra-ai/mastra/issues/18768:
   // an aborted mount-time subscribe used to stay cached (so no send ever
   // retried the subscribe fetch) and the rejection escaped stream() uncaught,
