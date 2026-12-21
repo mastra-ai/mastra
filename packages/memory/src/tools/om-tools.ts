@@ -1187,6 +1187,8 @@ function renderFormattedParts(
 
 // ── Single-part fetch ────────────────────────────────────────────────
 
+const PLACEHOLDER_ARGS = new Set(['', 'x', 'none', 'null', 'undefined', 'n/a']);
+
 export async function recallPart({
   memory,
   threadId,
@@ -1856,6 +1858,10 @@ export const recallTool = (
       },
     } satisfies JSONSchema7,
     execute: async (inputData, context) => {
+      const raw = inputData as Record<string, unknown>;
+      // Strict-schema providers fill every optional argument with filler; treat those as absent (#32710).
+      const filled = (value: unknown) =>
+        typeof value === 'string' && PLACEHOLDER_ARGS.has(value.trim().toLowerCase()) ? undefined : value;
       const {
         mode,
         query,
@@ -1869,12 +1875,21 @@ export const recallTool = (
         detail,
         partType,
         toolName,
-        partIndex,
+        partIndex: rawPartIndex,
         charOffset,
         before,
         after,
         viewAttachment,
-      } = inputData as {
+      } = {
+        ...raw,
+        query: filled(raw.query),
+        groupId: filled(raw.groupId),
+        cursor: filled(raw.cursor),
+        threadId: filled(raw.threadId),
+        toolName: filled(raw.toolName),
+        before: filled(raw.before),
+        after: filled(raw.after),
+      } as {
         mode?: 'messages' | 'threads' | 'search' | 'observations';
         query?: string;
         groupId?: string;
@@ -1893,6 +1908,8 @@ export const recallTool = (
         after?: string;
         viewAttachment?: boolean;
       };
+      // A page request (limit > 1) with a filled-in partIndex is still a page request.
+      const partIndex = limit !== undefined && limit !== null && limit > 1 ? undefined : rawPartIndex;
       const memory = (context as any)?.memory as RecallMemory | undefined;
       const currentThreadId = context?.agent?.threadId;
       const resourceId = context?.agent?.resourceId;

@@ -278,6 +278,36 @@ describe('om-tools', () => {
       expect(result).toMatchObject({ messages: '(no message parts matched the current filters)' });
     });
 
+    describe('filler values from strict-schema providers (#32710)', () => {
+      const run = (input: Record<string, unknown>) =>
+        recallTool().execute?.(input as any, { memory, agent: { threadId, resourceId } } as any) as Promise<any>;
+
+      it('pages messages when a page request also carries a filled-in partIndex', async () => {
+        const result = await run({
+          mode: 'messages',
+          cursor: 'visible-anchor',
+          partIndex: 0,
+          charOffset: 0,
+          limit: 10,
+        });
+        expect(result).not.toHaveProperty('partIndex');
+        expect(result.messages).toContain('Public answer');
+      });
+
+      it('ignores placeholder strings for filters', async () => {
+        const filled = await run({ mode: 'messages', cursor: 'visible-anchor', toolName: 'none', limit: 10 });
+        const plain = await run({ mode: 'messages', cursor: 'visible-anchor', limit: 10 });
+        expect(filled.messages).toBe(plain.messages);
+        const fromStart = await run({ mode: 'messages', cursor: 'none', toolName: 'null', limit: 10 });
+        expect(fromStart.messages).toBe((await run({ mode: 'messages', limit: 10 })).messages);
+      });
+
+      it('still fetches a single part for an explicit cursor and partIndex', async () => {
+        const result = await run({ mode: 'messages', cursor: 'mixed-reply', partIndex: 3 });
+        expect(result).toMatchObject({ messageId: 'mixed-reply', partIndex: 3, type: 'text' });
+      });
+    });
+
     it('rejects direct recall of a reasoning-only message', async () => {
       await expect(recallPart({ memory, threadId, resourceId, cursor: 'private-only', partIndex: 0 })).rejects.toThrow(
         'has no visible content',
