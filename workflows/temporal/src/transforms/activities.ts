@@ -770,6 +770,17 @@ export async function buildTemporalActivitiesModule(
               }
 
               if (statement.declaration == null && statement.source) {
+                if (!isEntry) {
+                  const mastraSpecifiers = statement.specifiers.filter(
+                    specifier =>
+                      t.isExportSpecifier(specifier) && t.isIdentifier(specifier.exported, { name: 'mastra' }),
+                  );
+                  if (mastraSpecifiers.length > 0) {
+                    statements.push(t.exportNamedDeclaration(null, mastraSpecifiers, statement.source));
+                  }
+                  continue;
+                }
+
                 if (statement.specifiers.some(isMastraReExport)) {
                   statements.push(
                     t.importDeclaration(

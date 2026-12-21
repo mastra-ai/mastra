@@ -69,12 +69,14 @@ async function writeTemporalWorkflowShim(projectRoot: string): Promise<void> {
   );
 }
 
-function mockCompiledBundle(compiledEntrySource: string, mastraSource = 'export const unused = true;') {
+function mockCompiledBundle(compiledEntrySource: string, modules: Record<string, string> = {}) {
   return vi.spyOn(BuildBundler.prototype, 'bundle').mockImplementation(async (_entryFile, outputDirectory) => {
     const outputDir = path.join(outputDirectory, 'output');
     await mkdir(outputDir, { recursive: true });
     await writeFile(path.join(outputDir, 'index.mjs'), compiledEntrySource, 'utf8');
-    await writeFile(path.join(outputDir, 'mastra.mjs'), mastraSource, 'utf8');
+    for (const [fileName, source] of Object.entries({ 'mastra.mjs': 'export const unused = true;', ...modules })) {
+      await writeFile(path.join(outputDir, fileName), source, 'utf8');
+    }
   });
 }
 
@@ -444,13 +446,13 @@ describe('Temporal prebuild integration', () => {
       (globalThis as typeof globalThis & { __temporalTestObservability: unknown }).__temporalTestObservability =
         observability;
 
-      const mastraSource = 'export const mastra = { observability: globalThis.__temporalTestObservability };';
+      const mastraSource = 'const mastra = { observability: globalThis.__temporalTestObservability };';
       mockCompiledBundle(
         `
         import { init } from '@mastra/temporal';
 
         const { createWorkflow, createStep } = init({ client: undefined, taskQueue: 'mastra' });
-        ${reExportMastra ? "export { mastra } from './mastra.mjs';" : 'const mastra = { observability: globalThis.__temporalTestObservability };'}
+        ${reExportMastra ? "export { mastra } from './mastra.mjs';" : mastraSource}
 
         const pack = createStep({
           id: 'pack',
@@ -488,7 +490,7 @@ describe('Temporal prebuild integration', () => {
         export const suspendAndFailWorkflow = createWorkflow({ id: 'suspend-and-fail' }).parallel([approve, fail]).commit();
         export const twoApprovalsWorkflow = createWorkflow({ id: 'two-approvals' }).then(approve).then(approveB).commit();
       `,
-        mastraSource,
+        { 'mastra.mjs': "export { mastra } from './app.mjs';", 'app.mjs': `export ${mastraSource}` },
       );
 
       const plugin = new MastraPlugin(path.join(tempDir, 'src', 'index.ts'), tempDir);
@@ -561,7 +563,7 @@ describe('Temporal prebuild integration', () => {
       ]);
     });
 
-    it('records a run when the entry re-exports its Mastra instance from another module', async () => {
+    it('records a run when the entry re-exports its Mastra instance through other modules', async () => {
       const { workflows, exporter } = await buildWorker({ reExportMastra: true });
 
       await expect(workflows.packingWorkflow!({ inputData: {}, runId: 'run-1', tracing: {} })).resolves.toMatchObject({
