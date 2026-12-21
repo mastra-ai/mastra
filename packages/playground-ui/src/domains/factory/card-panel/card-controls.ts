@@ -1,4 +1,5 @@
 import type {
+  BoardCatalogResponse,
   FactoryDecisionSummary,
   InstalledBoardInfo,
   RunQueueResponse,
@@ -11,6 +12,11 @@ import type { CardTransition } from '../board-page/use-card-moves';
 export interface CardControlsData {
   /** The catalog's boards: a card's board decides where it may go. */
   boards: readonly InstalledBoardInfo[];
+  /**
+   * The agents a phase may name, the default first: the stage bar names the one working the card.
+   * Absent from a server older than phase agents, and from a host that doesn't read them.
+   */
+  agents?: BoardCatalogResponse['agents'];
   /** Per card: the run proposed on it, and the effect already in flight or failed behind it. */
   decisions: {
     proposalByItem: ReadonlyMap<string, FactoryDecisionSummary>;

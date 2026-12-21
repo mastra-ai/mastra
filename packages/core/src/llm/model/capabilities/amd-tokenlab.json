@@ -1,5 +1,12 @@
 {
-  "attachment": ["DeepSeek-V4.1-Flash", "Gemma-4-31B-IT", "MiniCPM-V-4.7-1B", "MiniCPM-V-4.7-35B-A3B", "Qwen3.8-27B"],
+  "attachment": [
+    "DeepSeek-V4.1-Flash",
+    "Gemma-4-31B-IT",
+    "MiniCPM-V-4.7-1B",
+    "MiniCPM-V-4.7-35B-A3B",
+    "Qwen3.8-27B",
+    "Qwen4-35B-A3B"
+  ],
   "temperature": [
     "DeepSeek-V4-Flash",
     "DeepSeek-V4.1-Flash",
@@ -7,7 +14,8 @@
     "MiniCPM-V-4.7-1B",
     "MiniCPM-V-4.7-35B-A3B",
     "MiniCPM5-2B",
-    "Qwen3.8-27B"
+    "Qwen3.8-27B",
+    "Qwen4-35B-A3B"
   ],
   "structuredOutput": [
     "DeepSeek-V4-Flash",
@@ -16,10 +24,16 @@
     "MiniCPM-V-4.7-1B",
     "MiniCPM-V-4.7-35B-A3B",
     "MiniCPM5-2B",
-    "Qwen3.8-27B"
+    "Qwen3.8-27B",
+    "Qwen4-35B-A3B"
   ],
   "reasoning": {
-    "DeepSeek-V4-Flash": [
+    "MiniCPM5-2B": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "DeepSeek-V4.1-Flash": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -31,10 +45,26 @@
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "DeepSeek-V4.1-Flash": [
+    "MiniCPM-V-4.7-35B-A3B": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "MiniCPM-V-4.7-1B": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "DeepSeek-V4-Flash": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "Qwen4-35B-A3B": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "xhigh"]
       }
     ]
   }

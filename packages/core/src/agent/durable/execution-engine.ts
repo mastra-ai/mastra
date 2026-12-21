@@ -911,7 +911,12 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       error.name = typeof serialized.details?.name === 'string' ? serialized.details.name : 'Error';
       return markErrorForStreamRejection(error);
     }
-    return new Error(typeof serialized.message === 'string' ? serialized.message : fallbackMessage);
+    const error = new Error(typeof serialized.message === 'string' ? serialized.message : fallbackMessage);
+    const { status, code, expose } = serialized as { status?: unknown; code?: unknown; expose?: unknown };
+    if (typeof status === 'number') Object.assign(error, { status });
+    if (typeof code === 'string' || typeof code === 'number') Object.assign(error, { code });
+    if (typeof expose === 'boolean') Object.assign(error, { expose });
+    return error;
   }
   workflowExecutionError(workflowError: unknown, fallbackMessage: string): Error {
     const serialized = (workflowError ?? {}) as { code?: unknown; id?: unknown };

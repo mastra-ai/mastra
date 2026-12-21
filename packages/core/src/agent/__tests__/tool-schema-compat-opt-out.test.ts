@@ -10,9 +10,9 @@ import { Agent } from '../agent';
 import { createDurableAgent } from '../durable/create-durable-agent';
 
 /**
- * Story: provider schema compat rewrites tool schemas for the agent's model. For OpenAI models it
- * moves every optional field into `required` as nullable, so models fill optional fields they
- * should leave out. `toolSchemaCompat: false` sends every tool the agent offers with its own schema.
+ * Story: provider schema compat changes tool schemas only where the agent's model would reject them,
+ * for example removing a JavaScript-only regex OpenAI cannot read. `toolSchemaCompat: false` sends
+ * every tool the agent offers with its own schema.
  */
 
 type SentTool = { name: string; inputSchema: { required?: string[]; properties?: Record<string, unknown> } };
@@ -52,6 +52,11 @@ const searchTool = (id: string) =>
       query: z.string().min(1),
       section: z.string().min(1).optional(),
       limit: z.number().int().min(1).max(50).optional(),
+      // `\p{...}` is JavaScript regex syntax OpenAI rejects with or without strict mode.
+      tag: z
+        .string()
+        .regex(/^\p{L}+$/u)
+        .optional(),
     }),
     execute: async () => ({ ok: true }),
   });
@@ -89,10 +94,12 @@ async function sentTools(config: { toolSchemaCompat?: boolean }, durable = false
 }
 
 describe('Agent toolSchemaCompat', () => {
-  it('rewrites optional fields as required for OpenAI models by default', async () => {
+  it('changes only what OpenAI rejects by default', async () => {
     const tools = await sentTools({});
 
-    expect(tools.assigned?.required).toEqual(['query', 'section', 'limit']);
+    expect(tools.assigned?.required).toEqual(['query']);
+    expect(tools.assigned?.properties?.limit).toMatchObject({ type: 'integer', minimum: 1, maximum: 50 });
+    expect(tools.assigned?.properties?.tag).not.toHaveProperty('pattern');
   });
 
   it.each([
@@ -104,6 +111,7 @@ describe('Agent toolSchemaCompat', () => {
     for (const name of ['assigned', 'fromToolset', 'loaded']) {
       expect(tools[name]?.required, name).toEqual(['query']);
       expect(tools[name]?.properties?.limit, name).toMatchObject({ type: 'integer', minimum: 1, maximum: 50 });
+      expect(tools[name]?.properties?.tag, name).toMatchObject({ pattern: '^\\p{L}+$' });
     }
   });
 });
