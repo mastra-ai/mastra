@@ -60,15 +60,15 @@ describe('renderReviewStatusComment', () => {
   it("matches the animation to the reader's GitHub theme", () => {
     const body = renderReviewStatusComment(view({ state: state({ phase: 'reviewing' }), gifDarkUrl: DARK_GIF }));
     const picture = [
-      '>',
-      '> <picture>',
-      `>   <source media="(prefers-color-scheme: dark)" srcset="${DARK_GIF}">`,
-      `>   <source media="(prefers-color-scheme: light)" srcset="${GIF}">`,
-      `>   <img src="${GIF}" alt="Animated diff line swept by a green caret: Shipyard is reviewing this pull request" width="320">`,
-      '> </picture>',
-      '>',
+      '',
+      '<picture>',
+      `  <source media="(prefers-color-scheme: dark)" srcset="${DARK_GIF}">`,
+      `  <source media="(prefers-color-scheme: light)" srcset="${GIF}">`,
+      `  <img src="${GIF}" alt="Animated diff line swept by a green caret: Shipyard is reviewing this pull request" width="320">`,
+      '</picture>',
+      '',
     ].join('\n');
-    // Blank quoted lines around the block keep GitHub from reading the markup as text inside the alert.
+    // Blank lines around the block keep GitHub from reading the markup as text.
     expect(body).toContain(picture);
     // The width sits on the fallback img, which sizes whichever source the theme picks.
     expect(body.match(/width="320"/g)).toHaveLength(1);
@@ -81,10 +81,10 @@ describe('renderReviewStatusComment', () => {
     }
   });
 
-  it('colors each status with a GitHub alert and keeps the hidden markers outside it', () => {
-    const cases: Array<[Partial<ReviewStatusView>, string]> = [
-      [{ state: state({ phase: 'queued' }) }, 'NOTE'],
-      [{ state: state({ phase: 'reviewing' }) }, 'NOTE'],
+  it('colors each status that needs attention with a GitHub alert and keeps the hidden markers outside it', () => {
+    const cases: Array<[Partial<ReviewStatusView>, string | undefined]> = [
+      [{ state: state({ phase: 'queued' }) }, undefined],
+      [{ state: state({ phase: 'reviewing' }) }, undefined],
       [{ state: state({ phase: 'retrying' }) }, 'WARNING'],
       [
         {
@@ -113,6 +113,12 @@ describe('renderReviewStatusComment', () => {
       const lines = renderReviewStatusComment(view(overrides)).trimEnd().split('\n');
       expect(lines[0]).toBe(REVIEW_STATUS_COMMENT_MARKER);
       expect(parseReviewStatusState(lines.join('\n'))).toEqual(overrides.state);
+      if (!type) {
+        // Waiting and running are plain text under a blank line: no box around the animation.
+        expect(lines[2]).toBe('');
+        expect(lines.slice(3).some(line => line.startsWith('>'))).toBe(false);
+        continue;
+      }
       expect(lines[2]).toBe(`> [!${type}]`);
       // Every visible line stays inside the alert, so GitHub draws one box.
       expect(lines.slice(3).every(line => line === '>' || line.startsWith('> '))).toBe(true);

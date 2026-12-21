@@ -246,14 +246,14 @@ function animation(view: ReviewStatusView): string[] {
   ];
 }
 
-type AlertType = 'NOTE' | 'TIP' | 'IMPORTANT' | 'WARNING' | 'CAUTION';
+type AlertType = 'TIP' | 'IMPORTANT' | 'WARNING' | 'CAUTION';
 
-/** The GitHub alert that colors each status: blue while waiting or running, green for approval, purple for a result to act on, yellow for a retry or cancellation, red for a failure. */
-function alertType(view: ReviewStatusView): AlertType {
+/** The GitHub alert that colors a status that needs attention: green for approval, purple for a result to act on, yellow for a retry or cancellation, red for a failure. Waiting and running get none: a plain note adds a box and says nothing. */
+function alertType(view: ReviewStatusView): AlertType | undefined {
   switch (view.state.phase) {
     case 'queued':
     case 'reviewing':
-      return 'NOTE';
+      return undefined;
     case 'retrying':
     case 'cancelled':
       return 'WARNING';
@@ -320,6 +320,8 @@ function statusLines(view: ReviewStatusView): string[] {
 
 /** The whole comment body for one lifecycle step: the hidden markers, then the status inside a GitHub alert. */
 export function renderReviewStatusComment(view: ReviewStatusView): string {
-  const quoted = statusLines(view).map(line => (line ? `> ${line}` : '>'));
-  return `${[REVIEW_STATUS_COMMENT_MARKER, stateLine(view.state), `> [!${alertType(view)}]`, ...quoted].join('\n')}\n`;
+  const alert = alertType(view);
+  const lines = statusLines(view);
+  const visible = alert ? [`> [!${alert}]`, ...lines.map(line => (line ? `> ${line}` : '>'))] : ['', ...lines];
+  return `${[REVIEW_STATUS_COMMENT_MARKER, stateLine(view.state), ...visible].join('\n')}\n`;
 }
