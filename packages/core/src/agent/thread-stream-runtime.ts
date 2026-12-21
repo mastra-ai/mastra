@@ -11042,6 +11042,14 @@ export class AgentThreadStreamRuntime {
       };
     }
 
+    // A target runId is a precondition: a signal meant for one run never lands in another run on the thread.
+    if (isActiveTarget && target.runId && runId !== target.runId) {
+      return {
+        signal,
+        accepted: Promise.resolve({ action: 'discard' as const }),
+      };
+    }
+
     if (isActiveTarget && activeBehavior !== 'deliver') {
       if (activeBehavior === 'persist') {
         if (!resourceId || !threadId) {

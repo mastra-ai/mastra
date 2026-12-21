@@ -19,6 +19,43 @@ describe('Agent signals: message ids', () => {
     agentThreadStreamRuntime.resetForTests();
   });
 
+  it('does not deliver a signal pinned to one run into another run active on the thread (#33465)', async () => {
+    const threadId = 'pinned-run-thread';
+    const resourceId = 'pinned-run-user';
+    const { model, releaseFirst } = createBlockingFirstTextStreamModel('first response', 'later response');
+    const agent = new Agent({ id: 'pinned-run-agent', name: 'Pinned Run Agent', instructions: 'Test', model });
+    new Mastra({ agents: { pinnedRunAgent: agent }, logger: false });
+
+    const subscription = await agent.subscribeToThread({ threadId, resourceId });
+    const stream = await agent.stream('Hello', { memory: { thread: threadId, resource: resourceId } });
+    try {
+      await expect(waitForActiveRun(subscription)).resolves.toBe(stream.runId);
+
+      const elsewhere = agent.sendMessage('meant for a finished run', {
+        runId: 'finished-run',
+        resourceId,
+        threadId,
+        ifActive: { behavior: 'deliver' },
+      });
+      await expect(elsewhere.accepted).resolves.toEqual({ action: 'discard' });
+
+      const pinned = agent.sendMessage('meant for the active run', {
+        runId: stream.runId,
+        resourceId,
+        threadId,
+        ifActive: { behavior: 'deliver' },
+      });
+      await expect(pinned.accepted).resolves.toMatchObject({ action: 'deliver', runId: stream.runId });
+
+      const unpinned = agent.sendMessage('thread follow-up', { resourceId, threadId });
+      await expect(unpinned.accepted).resolves.toMatchObject({ action: 'deliver', runId: stream.runId });
+    } finally {
+      releaseFirst();
+      await stream.consumeStream();
+      subscription.unsubscribe();
+    }
+  });
+
   it('starts an idle thread run when sendMessage is called', async () => {
     const agent = new Agent({
       id: 'idle-message-agent',
