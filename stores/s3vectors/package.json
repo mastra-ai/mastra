@@ -32,7 +32,7 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
-    "@aws-sdk/client-s3vectors": "^3.1189.0"
+    "@aws-sdk/client-s3vectors": "^3.1194.0"
   },
   "devDependencies": {
     "@internal/lint": "workspace:*",
