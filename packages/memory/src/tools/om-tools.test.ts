@@ -327,6 +327,18 @@ describe('om-tools', () => {
         expect(result.messages).not.toContain('needs both cursor and partIndex');
       });
 
+      it('keeps partIndex for a part continuation that also carries a page-sized limit', async () => {
+        const result = await run({
+          mode: 'messages',
+          cursor: 'mixed-reply',
+          partIndex: 3,
+          detail: 'high',
+          charOffset: 2,
+          limit: 10,
+        });
+        expect(result).toMatchObject({ messageId: 'mixed-reply', partIndex: 3 });
+      });
+
       it('still fetches a single part for an explicit cursor and partIndex', async () => {
         const result = await run({ mode: 'messages', cursor: 'mixed-reply', partIndex: 3 });
         expect(result).toMatchObject({ messageId: 'mixed-reply', partIndex: 3, type: 'text' });

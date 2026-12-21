@@ -1267,7 +1267,7 @@ export async function recallPart({
           const fallbackText = `${fallbackNote}${firstNextPart.text}`;
           const fallbackChunk = chunkTextByTokens(fallbackText, maxTokens, charOffset);
           const fallbackContinuation = fallbackChunk.nextCharOffset
-            ? `To continue this part, call recall cursor="${cursor}" partIndex=${partIndex} detail="high" charOffset=${fallbackChunk.nextCharOffset}.`
+            ? `To continue this part, call recall cursor="${cursor}" partIndex=${partIndex} detail="high" charOffset=${fallbackChunk.nextCharOffset} (limit omitted or 1).`
             : undefined;
 
           return {
@@ -1290,7 +1290,7 @@ export async function recallPart({
 
   const chunk = chunkTextByTokens(target.text, maxTokens, charOffset);
   const note = chunk.nextCharOffset
-    ? `To continue this part, call recall cursor="${target.messageId}" partIndex=${target.partIndex} detail="high" charOffset=${chunk.nextCharOffset}.`
+    ? `To continue this part, call recall cursor="${target.messageId}" partIndex=${target.partIndex} detail="high" charOffset=${chunk.nextCharOffset} (limit omitted or 1).`
     : undefined;
 
   return {
@@ -1907,8 +1907,10 @@ export const recallTool = (
         viewAttachment?: boolean;
       };
       // A page request (limit > 1) with a filled-in partIndex is still a page request,
-      // unless the caller asked to view an attachment, which needs the index.
-      const partIndex = !viewAttachment && typeof limit === 'number' && limit > 1 ? undefined : rawPartIndex;
+      // unless the caller asked to view an attachment or is continuing a part (detail high + charOffset > 0).
+      const continuingPart = detail === 'high' && typeof charOffset === 'number' && charOffset > 0;
+      const partIndex =
+        !viewAttachment && !continuingPart && typeof limit === 'number' && limit > 1 ? undefined : rawPartIndex;
       const memory = (context as any)?.memory as RecallMemory | undefined;
       const currentThreadId = context?.agent?.threadId;
       const resourceId = context?.agent?.resourceId;
