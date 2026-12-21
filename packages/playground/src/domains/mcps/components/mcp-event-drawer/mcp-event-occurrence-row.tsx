@@ -14,9 +14,9 @@ export function McpEventOccurrenceRow({ occurrence }: { occurrence: McpServerEve
   return (
     <Card>
       <Collapsible>
-        <CollapsibleTrigger className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left">
+        <CollapsibleTrigger inset="sm">
           <DisclosureChevron direction="right" className="size-4 shrink-0" />
-          <Txt as="span" variant="caption" font="mono" className="min-w-0 flex-1 truncate">
+          <Txt as="span" variant="caption" font="mono" truncate className="min-w-0 flex-1">
             {occurrence.eventId}
           </Txt>
           {occurrence.eventId.startsWith(TEST_EVENT_ID_PREFIX) && (
@@ -29,16 +29,17 @@ export function McpEventOccurrenceRow({ occurrence }: { occurrence: McpServerEve
           </Txt>
         </CollapsibleTrigger>
         <CollapsibleContent>
-          <CodeEditor
-            value={JSON.stringify(occurrence.data, null, 2)}
-            language="json"
-            editable={false}
-            lineNumbers={false}
-            showCopyButton={false}
-            variant="embedded"
-            aria-label={`Event ${occurrence.eventId} data`}
-            className="px-3 pb-3"
-          />
+          <div className="px-3 pb-3">
+            <CodeEditor
+              value={JSON.stringify(occurrence.data, null, 2)}
+              language="json"
+              editable={false}
+              lineNumbers={false}
+              showCopyButton={false}
+              variant="embedded"
+              aria-label={`Event ${occurrence.eventId} data`}
+            />
+          </div>
         </CollapsibleContent>
       </Collapsible>
     </Card>

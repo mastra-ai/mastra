@@ -1,7 +1,7 @@
 import { MastraError } from '@mastra/core/error';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-import { CloudflareVector } from './';
+import { CloudflareVector } from './index';
 
 function createVector() {
   return new CloudflareVector({ id: 'vectorize', accountId: 'account', apiToken: 'token' });

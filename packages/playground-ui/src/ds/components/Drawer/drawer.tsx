@@ -453,22 +453,36 @@ type DrawerContentProps = Omit<DrawerPrimitive.Popup.Props, 'className' | 'child
   children?: React.ReactNode;
   /** Shows the built-in top-right close button. Defaults to `true`. */
   showCloseButton?: boolean;
+  /**
+   * Keeps the last row of a bottom sheet clear of the phone's home indicator: the bottom inset becomes the
+   * safe-area inset, at least 12px. For content that runs to the bottom edge, like a list of options.
+   */
+  safeArea?: boolean;
 } & Pick<DrawerPopupVariantsProps, 'variant' | 'size'>;
 
 // Opinionated bundle: Portal + Backdrop + Viewport + Popup, with handle on top/bottom sheets.
 // Drop to the primitives for non-modal pages, custom portal targets, or chrome outside the popup.
 const DrawerContent = React.forwardRef<HTMLDivElement, DrawerContentProps>(
-  ({ className, children, variant, size, showCloseButton = true, ...props }, ref) => {
+  ({ className, children, variant, size, showCloseButton = true, safeArea = false, ...props }, ref) => {
     const { side, variant: contextVariant, size: contextSize, resolvedOverlay } = useDrawerContext();
     const resolvedVariant = variant ?? contextVariant;
     const resolvedSize = size ?? contextSize;
     const showHandle = side === 'top' || side === 'bottom';
+    // The default bottom sheet pads its 3rem swipe bleed below the screen edge; this swaps that padding for
+    // the safe-area inset and fills the bleed with an element instead.
+    const clearsHomeIndicator = safeArea && side === 'bottom' && resolvedVariant === 'default';
 
     return (
       <DrawerPortal>
         {resolvedOverlay !== 'none' && <DrawerBackdrop />}
         <DrawerViewport variant={resolvedVariant} size={resolvedSize}>
-          <DrawerPopup ref={ref} variant={resolvedVariant} size={resolvedSize} className={className} {...props}>
+          <DrawerPopup
+            ref={ref}
+            variant={resolvedVariant}
+            size={resolvedSize}
+            className={cn(clearsHomeIndicator && 'pb-[max(0.75rem,env(safe-area-inset-bottom))]', className)}
+            {...props}
+          >
             {showHandle && side === 'bottom' && <DrawerHandleBar />}
             <DrawerFloatingSideHandle side={side} variant={resolvedVariant} />
             <div
@@ -482,6 +496,7 @@ const DrawerContent = React.forwardRef<HTMLDivElement, DrawerContentProps>(
               {showCloseButton && <DrawerDefaultCloseButton />}
               {children}
             </div>
+            {clearsHomeIndicator && <div aria-hidden data-slot="drawer-bleed" className="h-12 shrink-0" />}
             {showHandle && side === 'top' && <DrawerHandleBar />}
           </DrawerPopup>
         </DrawerViewport>
@@ -500,26 +515,41 @@ const DrawerDefaultCloseButton = () => (
 );
 DrawerDefaultCloseButton.displayName = 'DrawerDefaultCloseButton';
 
-const DrawerHeader = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
+type DrawerEdgeProps = React.HTMLAttributes<HTMLDivElement> & {
+  /** Draws a rule between this part and the body, which scrolls under it. */
+  divided?: boolean;
+};
+
+const DrawerHeader = ({ className, divided = false, ...props }: DrawerEdgeProps) => (
   <div
     data-slot="drawer-header"
-    className={cn('flex flex-col gap-0.5 px-3 py-2.5 pr-12 text-left', className)}
+    className={cn('flex flex-col gap-0.5 p-3 pr-12 text-left', divided && 'border-b border-border', className)}
     {...props}
   />
 );
 DrawerHeader.displayName = 'DrawerHeader';
 
-const DrawerFooter = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
+const DrawerFooter = ({ className, divided = false, ...props }: DrawerEdgeProps) => (
   <div
     data-slot="drawer-footer"
-    className={cn('mt-auto flex flex-col-reverse gap-1.5 px-3 py-2.5 sm:flex-row sm:justify-end', className)}
+    className={cn(
+      'mt-auto flex flex-col-reverse gap-1.5 p-3 sm:flex-row sm:justify-end',
+      divided && 'border-t border-border',
+      className,
+    )}
     {...props}
   />
 );
 DrawerFooter.displayName = 'DrawerFooter';
 
+// The body scrolls on its own, like DialogBody, so the header and footer stay put. A body taller than the drawer
+// no longer scrolls the whole popup.
 const DrawerBody = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-  <div data-slot="drawer-body" className={cn('flex-1 px-3 py-2.5', className)} {...props} />
+  <div
+    data-slot="drawer-body"
+    className={cn('min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-3', className)}
+    {...props}
+  />
 );
 DrawerBody.displayName = 'DrawerBody';
 

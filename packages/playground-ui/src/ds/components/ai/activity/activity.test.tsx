@@ -11,7 +11,6 @@ import {
   ActivityLabel,
   ActivityHeadline,
   ActivityItem,
-  ActivitySpacer,
   ActivitySummary,
   ActivityTrailing,
   ActivityTrigger,
@@ -46,7 +45,6 @@ const Example = ({
         <ActivityLabel>Ran command</ActivityLabel>
         <ActivityDetail>pnpm test</ActivityDetail>
         <ActivitySummary>2 files</ActivitySummary>
-        <ActivitySpacer />
         <ActivityTrailing>Done</ActivityTrailing>
         <ActivityDisclosure data-testid="disclosure" />
       </ActivityHeader>

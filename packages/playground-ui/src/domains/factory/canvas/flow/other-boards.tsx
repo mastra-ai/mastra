@@ -1,5 +1,5 @@
-import { BoardStageIcon, phaseIconKind } from '../../board/board-icons';
-import type { BoardPhaseKind } from '../../board/board-icons';
+import { PhaseIcon } from '../../board/board-icons';
+import type { PhaseLook } from '../../board/board-icons';
 import { IncomingChip } from './incoming-chip';
 import type { FlowIncomingRule } from './incoming-chip';
 import { RuleChip, TriggerLabel } from './rule-chip';
@@ -16,8 +16,8 @@ export interface OtherBoardMove {
   line: FlowRuleLine;
   /** Opens the phase they land in, on its board. */
   href: string;
-  /** The phase they land in, drawn with its board's art; unset when the board or phase isn't known. */
-  stage: { key: string; boardId: string; kind: BoardPhaseKind } | undefined;
+  /** The phase they land in, drawn with its icon; unset when the board or phase isn't known. */
+  stage: PhaseLook | undefined;
   /** Unset when the board no longer has the phase. */
   phaseName: string | undefined;
   boardName: string;
@@ -45,7 +45,7 @@ export function OtherBoards({ leaving, stray, strayIncoming, LinkComponent: Link
               const { line, stage } = move;
               const dimmed = line.emphasis === 'dimmed';
               return (
-                <li key={`${line.event}:${line.ruleId}`} className="flex flex-wrap items-center gap-2.5">
+                <li key={`${line.event}:${line.ruleId}`} className="flex flex-wrap items-center gap-2">
                   <TriggerLabel trigger={line.trigger} dimmed={dimmed} />
                   <RuleChip line={line} LinkComponent={Link} />
                   <Link
@@ -53,15 +53,13 @@ export function OtherBoards({ leaving, stray, strayIncoming, LinkComponent: Link
                     className={cn(
                       raisedSurfaceStyle,
                       surfaceStateLayerStyle,
-                      'flex min-w-36 flex-col gap-0.5 rounded-2xl px-3.25 py-2.5 transition-opacity',
+                      'flex min-w-36 flex-col gap-0.5 rounded-2xl p-3 transition-opacity',
                       dimmed && 'opacity-35',
                       focusRing,
                     )}
                   >
                     <span className="flex items-center gap-2 text-card-title-strong text-foreground">
-                      {stage && (
-                        <BoardStageIcon stage={stage.key} kind={phaseIconKind(stage.boardId, stage.kind)} decorative />
-                      )}
+                      {stage && <PhaseIcon kind={stage.kind} icon={stage.icon} decorative />}
                       {move.phaseName ?? 'A removed phase'}
                     </span>
                     <span className="flex items-center gap-1 text-caption text-muted-foreground">
@@ -88,7 +86,7 @@ export function OtherBoards({ leaving, stray, strayIncoming, LinkComponent: Link
           </div>
           <ul className="flex flex-col items-start gap-1.5">
             {stray.map(line => (
-              <li key={`${line.event}:${line.ruleId}`} className="flex flex-wrap items-center gap-2.5">
+              <li key={`${line.event}:${line.ruleId}`} className="flex flex-wrap items-center gap-2">
                 <TriggerLabel trigger={line.trigger} dimmed={line.emphasis === 'dimmed'} />
                 <RuleChip line={line} LinkComponent={Link} />
               </li>

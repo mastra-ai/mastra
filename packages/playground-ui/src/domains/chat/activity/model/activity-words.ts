@@ -21,6 +21,13 @@ export interface CallsOutcome {
 
 type WordedCall = Pick<ActivityCall, 'toolName' | 'args' | 'status'>;
 
+/** The integration a call's tool comes from, such as "Slack" for `slack_send_message`; undefined for built-in tools. */
+export type ToolSource = (toolName: string) => string | undefined;
+
+/** What a call is called in a sentence: its integration when it has one, else its kind ("Read", "Run"). */
+const kindLabel = ({ toolName, args }: WordedCall, source: ToolSource | undefined) =>
+  source?.(toolName) ?? presentTool(toolName, args).label;
+
 const SUMMARY_KINDS = 3;
 
 function secondsDuration(elapsedMs: number | undefined): string | undefined {
@@ -29,10 +36,10 @@ function secondsDuration(elapsedMs: number | undefined): string | undefined {
 }
 
 /** "Read files, ran a command": each kind once, in order of first use. */
-function summarize(calls: readonly WordedCall[]): string {
+function summarize(calls: readonly WordedCall[], source?: ToolSource): string {
   const counts = new Map<string, number>();
-  for (const { toolName, args } of calls) {
-    const { label } = presentTool(toolName, args);
+  for (const call of calls) {
+    const label = kindLabel(call, source);
     counts.set(label, (counts.get(label) ?? 0) + 1);
   }
   const phrases = [...counts].map(([label, count]) => {
@@ -52,23 +59,40 @@ export function stretchPose(calls: readonly WordedCall[], live: boolean): AgentI
 }
 
 /** What the stretch is doing now: the latest running call, or thinking between calls. */
-export function liveWords(calls: readonly WordedCall[]): ActivityWords {
+export function liveWords(calls: readonly WordedCall[], source?: ToolSource): ActivityWords {
   const running = calls.findLast(call => call.status === 'running');
   if (!running) return { icon: agentGlyph('thinking'), label: 'Thinking' };
   const { icon, label, detail, description } = presentTool(running.toolName, running.args);
+  const integration = source?.(running.toolName);
+  if (integration) return { icon, label: toolPhrases(integration).live };
   if (description) return { icon, label: description };
   return { icon, label: toolPhrases(label).live, detail };
 }
 
+/**
+ * What a run still on these calls is doing: its running call, or between calls the latest one, so the line keeps
+ * its verb and only what changes ("Reading a.ts" → "Reading b.ts") moves.
+ */
+export function currentWords(calls: readonly WordedCall[], source?: ToolSource): ActivityWords {
+  const latest = calls.findLast(call => call.status === 'running') ?? calls.at(-1);
+  if (!latest) return liveWords(calls, source);
+  return liveWords([{ ...latest, status: 'running' }], source);
+}
+
 /** What the stretch did: a lone call in the past tense, several as one sentence of kinds. */
-export function settledWords(calls: readonly WordedCall[], elapsedMs?: number): ActivityWords {
+export function settledWords(calls: readonly WordedCall[], elapsedMs?: number, source?: ToolSource): ActivityWords {
   const duration = secondsDuration(elapsedMs);
   const [first] = calls;
   if (!first) return { icon: agentGlyph('idle'), label: duration ? `Thought for ${duration}` : 'Thought' };
   const { icon, label, detail } = presentTool(first.toolName, first.args);
-  if (calls.length === 1) return { icon, label: toolPhrases(label).done, detail, duration };
+  const integration = source?.(first.toolName);
+  if (calls.length === 1) {
+    return integration
+      ? { icon, label: toolPhrases(integration).done, duration }
+      : { icon, label: toolPhrases(label).done, detail, duration };
+  }
   const oneKind = new Set(calls.map(call => presentTool(call.toolName, call.args).pose)).size === 1;
-  return { icon: oneKind ? icon : agentGlyph('tool'), label: summarize(calls), duration };
+  return { icon: oneKind ? icon : agentGlyph('tool'), label: summarize(calls, source), duration };
 }
 
 /** The line's accessible name: what it says, as one phrase. */

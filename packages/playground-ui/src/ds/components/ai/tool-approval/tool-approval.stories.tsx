@@ -27,6 +27,10 @@ const meta = {
       options: [undefined, 'approved', 'declined'],
     },
     autoFocus: { description: 'Focuses Approve on mount, as Factory does for a new request.', control: 'boolean' },
+    labels: {
+      description: 'Words for the decisions and outcomes, for a product that names them differently.',
+      control: 'object',
+    },
     children: { description: 'Optional custom details that replace the argument renderer.', control: false },
   },
   decorators: [

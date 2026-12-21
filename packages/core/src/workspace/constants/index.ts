@@ -30,6 +30,7 @@ export const WORKSPACE_TOOLS = {
     EXECUTE_COMMAND: `${WORKSPACE_TOOLS_PREFIX}_execute_command` as const,
     GET_PROCESS_OUTPUT: `${WORKSPACE_TOOLS_PREFIX}_get_process_output` as const,
     KILL_PROCESS: `${WORKSPACE_TOOLS_PREFIX}_kill_process` as const,
+    RESTART_SANDBOX: `${WORKSPACE_TOOLS_PREFIX}_restart_sandbox` as const,
   },
   COMPUTER: {
     SCREENSHOT: `${WORKSPACE_TOOLS_PREFIX}_computer_screenshot` as const,
@@ -43,6 +44,9 @@ export const WORKSPACE_TOOLS = {
     SCROLL: `${WORKSPACE_TOOLS_PREFIX}_computer_scroll` as const,
     GET_SCREEN_INFO: `${WORKSPACE_TOOLS_PREFIX}_computer_get_screen_info` as const,
     WAIT: `${WORKSPACE_TOOLS_PREFIX}_computer_wait` as const,
+    ACCESSIBILITY_TREE: `${WORKSPACE_TOOLS_PREFIX}_computer_accessibility_tree` as const,
+    ACCESSIBILITY_ACT: `${WORKSPACE_TOOLS_PREFIX}_computer_accessibility_act` as const,
+    ACCESSIBILITY_SET_TEXT: `${WORKSPACE_TOOLS_PREFIX}_computer_accessibility_set_text` as const,
   },
   SEARCH: {
     SEARCH: `${WORKSPACE_TOOLS_PREFIX}_search` as const,

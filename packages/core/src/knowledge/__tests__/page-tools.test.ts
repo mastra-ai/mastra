@@ -120,6 +120,48 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
     expect((await admin().read('policy:acme#refund-policy')).page.body).toBe('Refunds over $500 need approval.');
   });
 
+  it('editing a page ignores a scope naming its own home, by address or id, and refuses any other', async () => {
+    await admin().page({ op: 'write', page: 'policy:acme#refund-policy', body: 'v0' });
+    const home = (await admin().read('policy:acme')).page;
+    for (const [i, scope] of ['policy:acme', home.id].entries()) {
+      await admin().page({ op: 'write', page: 'policy:acme#refund-policy', scope, body: `v${i + 1}` });
+      expect((await admin().read('policy:acme#refund-policy')).page.body).toBe(`v${i + 1}`);
+    }
+    await admin().page({ op: 'write', page: 'policy:acme', scope: 'policy:acme', body: 'scope body' });
+    expect((await admin().read('policy:acme')).page.body).toBe('scope body');
+
+    for (const scope of ['kb-internal:acme', 'team-public:acme:made-up', 'policy:acme#refund-policy', 'nonsense']) {
+      await expect(
+        admin().page({ op: 'write', page: 'policy:acme#refund-policy', scope, body: 'moved?' }),
+      ).rejects.toThrow('lives in scope "policy:acme"; editing it takes that scope or none. Use op "move"');
+    }
+    expect(await store.getScopesByAddress(['team-public:acme:made-up'])).toEqual([]);
+    for (const extra of [{ parent: 'policy:acme' }, { key: 'other' }]) {
+      await expect(
+        admin().page({ op: 'write', page: 'policy:acme#refund-policy', scope: 'policy:acme', ...extra, body: 'x' }),
+      ).rejects.toThrow('Editing a page takes no parent or key; use op "move" to relocate it.');
+    }
+    // Naming its own scope grants nothing: a viewer is still refused.
+    await expect(
+      support().page({ op: 'write', page: 'policy:acme#refund-policy', scope: 'policy:acme', body: 'x' }),
+    ).rejects.toThrow(/needs editor on "policy:acme"; this run has viewer/);
+    expect((await admin().read('policy:acme#refund-policy')).page.body).toBe('v2');
+  });
+
+  it('a first edit of a declared page naming its uncreated scope creates it, as without scope; another scope creates nothing', async () => {
+    expect(await store.getScopesByAddress(['policy:acme'])).toEqual([]);
+    await expect(
+      admin().page({ op: 'write', page: 'policy:acme#refund-policy', scope: 'kb-internal:acme', body: 'x' }),
+    ).rejects.toThrow('lives in scope "policy:acme"; editing it takes that scope or none.');
+    expect(await store.getScopesByAddress(['policy:acme'])).toEqual([]);
+    await expect(
+      support().page({ op: 'write', page: 'policy:acme#refund-policy', scope: 'policy:acme', body: 'x' }),
+    ).rejects.toThrow(/not found|needs editor/);
+
+    await admin().page({ op: 'write', page: 'policy:acme#refund-policy', scope: 'policy:acme', body: 'First.' });
+    expect((await admin().read('policy:acme#refund-policy')).page.body).toBe('First.');
+  });
+
   it('reading a scope that was never created is not found and creates nothing', async () => {
     const eng = as('eng', ['org:acme', 'team:acme:eng']);
     const before = await store.getScopesByAddress(['team-public:acme:made-up', 'policy:acme']);
@@ -240,6 +282,30 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
     expect(describe('knowledge_page').body!.description).toMatch(/markdown/);
     expect(describe('knowledge_note').text!.description).toMatch(/markdown/);
     expect(KNOWLEDGE_WRITE_INSTRUCTIONS).toMatch(/page bodies in markdown/);
+  });
+
+  it('tells the model, in the same words everywhere, to link with the full ref it was given', () => {
+    const link =
+      'Link a page with the `ref` a Knowledge result or pinned page shows for it, as in [[org:acme#policies/refund]] or [[org:acme#policies/refund|refund policy]] with a display label; never invent a scope address or write a bare [[a/b]] path.';
+    const body = (
+      standardSchemaToJSONSchema(tools.knowledge_page!.inputSchema as never, { io: 'input' }) as {
+        properties: Record<string, { description?: string }>;
+      }
+    ).properties.body!.description;
+    expect(KNOWLEDGE_WRITE_INSTRUCTIONS).toContain(link);
+    expect(body).toContain(link);
+    expect(tools.knowledge_note!.description).toContain(link);
+    expect(tools.knowledge_note!.description).not.toContain('[[Page Name]]');
+  });
+
+  it('tells the model what list child counts and pin delivery mean', () => {
+    const list = tools.knowledge_list!.description!;
+    expect(list).toContain('child pages and child scopes');
+    expect(list).toMatch(/list again with `from` set to its ref, or raise `depth`/);
+    expect(list).toMatch(/separate from `more`/);
+    const pin = tools.knowledge_pin!.description!;
+    expect(pin).toContain('the scopes it holds on that turn');
+    expect(pin).toContain('no option picks pins for one turn or call');
   });
 
   it('tells the model a read from a line is sized by the token cap, not by limit', () => {
@@ -578,6 +644,7 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
       expect(own).toEqual({
         role: 'owner',
         reasons: [{ principal: 'agent:acme:alex', role: 'owner', rule: 'agent:$orgId:$agentId', via: 'self' }],
+        denials: [],
       });
 
       // Unmaterialized scopes are explained from their declarations alone.
@@ -597,6 +664,7 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
       expect(await runtime.explainAccess(actors.support!, { page: internal.page.id })).toEqual({
         role: null,
         reasons: [],
+        denials: [],
         page: { id: internal.page.id, scope: 'account:acme:x/internal' },
         reason: 'hidden',
       });
@@ -606,6 +674,7 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
       expect(await runtime.explainAccess(actors.support!, { page: 'no-such-page' })).toEqual({
         role: null,
         reasons: [],
+        denials: [],
         reason: 'missing',
       });
       expect(await runtime.explainAccess(actors.support!, { page: 'account:acme:x/internal#nope' })).toMatchObject({
@@ -617,6 +686,7 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
       expect(await runtime.explainAccess(actors.bot!, { scope: 'kb-internal:acme' })).toEqual({
         role: null,
         reasons: [],
+        denials: [],
         reason: 'no-rule',
       });
     });

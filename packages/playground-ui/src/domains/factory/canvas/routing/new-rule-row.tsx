@@ -10,7 +10,7 @@ export function NewRuleRow({
 }) {
   return (
     <li className="flex h-5.5 items-center gap-1.5 rounded-md border border-dashed border-border-strong px-1.5">
-      <IconCircleDashed className="size-icon-xs shrink-0 text-muted-foreground" aria-hidden />
+      <IconCircleDashed tone="muted" className="size-icon-xs shrink-0" aria-hidden />
       <Txt as="span" variant="caption" tone="ink" className="flex-1">
         New rule
       </Txt>

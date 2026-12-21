@@ -103,37 +103,37 @@ Optional properties control route coverage and startup validation.
 
 <PropertiesTable
   content={[
-  {
-    name: 'requireForProtectedRoutes',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      'When true, protected routes without route-level FGA metadata or resolver output are denied instead of allowed through.',
-  },
-  {
-    name: 'auditProtectedRoutes',
-    type: "boolean | 'warn' | 'error'",
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      "Audits protected routes that lack built-in FGA metadata. Use true or 'warn' to log a startup warning, 'error' to fail startup, or false to disable.",
-  },
-  {
-    name: 'resolveRouteFGA',
-    type: 'FGARouteResolver',
-    isOptional: true,
-    description:
-      'Derives resource type, resource ID, and permission from the route, parsed params, and request context.',
-  },
-  {
-    name: 'validatePermissions',
-    type: '(permissions: MastraFGAPermissionInput[]) => void | Promise<void>',
-    isOptional: true,
-    description:
-      'Startup validation for provider-specific permission mappings. Throw when a permission Mastra may emit is not mapped.',
-  },
-]}
+    {
+      name: 'requireForProtectedRoutes',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        'When true, protected routes without route-level FGA metadata or resolver output are denied instead of allowed through.',
+    },
+    {
+      name: 'auditProtectedRoutes',
+      type: "boolean | 'warn' | 'error'",
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        "Audits protected routes that lack built-in FGA metadata. Use true or 'warn' to log a startup warning, 'error' to fail startup, or false to disable.",
+    },
+    {
+      name: 'resolveRouteFGA',
+      type: 'FGARouteResolver',
+      isOptional: true,
+      description:
+        'Derives resource type, resource ID, and permission from the route, parsed params, and request context.',
+    },
+    {
+      name: 'validatePermissions',
+      type: '(permissions: MastraFGAPermissionInput[]) => void | Promise<void>',
+      isOptional: true,
+      description:
+        'Startup validation for provider-specific permission mappings. Throw when a permission Mastra may emit is not mapped.',
+    },
+  ]}
 />
 
 ## Parameters
@@ -142,25 +142,25 @@ The `params` argument passed to `check`, `require`, and `requireActor`.
 
 <PropertiesTable
   content={[
-  {
-    name: 'resource',
-    type: '{ type: string; id: string }',
-    description: 'The resource being accessed.',
-  },
-  {
-    name: 'permission',
-    type: 'MastraFGAPermissionInput | MastraFGAPermissionInput[]',
-    description:
-      'The permission(s) being checked. When an array is provided, the actor needs any one of the listed permissions.',
-  },
-  {
-    name: 'context',
-    type: 'FGACheckContext',
-    isOptional: true,
-    description:
-      'Provider-specific context for resource resolution, including the owning resourceId, the request context, and action metadata.',
-  },
-]}
+    {
+      name: 'resource',
+      type: '{ type: string; id: string }',
+      description: 'The resource being accessed.',
+    },
+    {
+      name: 'permission',
+      type: 'MastraFGAPermissionInput | MastraFGAPermissionInput[]',
+      description:
+        'The permission(s) being checked. When an array is provided, the actor needs any one of the listed permissions.',
+    },
+    {
+      name: 'context',
+      type: 'FGACheckContext',
+      isOptional: true,
+      description:
+        'Provider-specific context for resource resolution, including the owning resourceId, the request context, and action metadata.',
+    },
+  ]}
 />
 
 ## `ActorSignal`
@@ -169,46 +169,46 @@ Identifies a call made by a trusted non-user actor rather than an authenticated 
 
 <PropertiesTable
   content={[
-  {
-    name: 'actorKind',
-    type: "'system'",
-    description: 'Marks the object form of the signal.',
-  },
-  {
-    name: 'agentId',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Identity of the acting system agent. Unlike the check resource (the target), this names the actor itself, so a provider can enforce per-agent least privilege.',
-  },
-  {
-    name: 'permissions',
-    type: 'MastraFGAPermissionInput[]',
-    isOptional: true,
-    description:
-      "Permission grants claimed for this actor. This is an untrusted, self-asserted hint; a provider enforcing real least privilege resolves the agent's authoritative grants from a trusted source keyed by agentId rather than trusting these values.",
-  },
-  {
-    name: 'scope',
-    type: 'Record<string, string>',
-    isOptional: true,
-    description: 'Additional provider-specific scope for the actor, for example tenant or environment.',
-  },
-  {
-    name: 'sourceWorkflow',
-    type: 'string',
-    isOptional: true,
-    description: 'Name of the workflow that started the actor run, when applicable.',
-  },
-  {
-    name: 'propagate',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      "Forwards this actor into the agent and tool calls the framework makes for the run's declarative .then(agent) and .then(tool) steps. Custom step execute functions aren't covered and must pass actor explicitly. Ignored by authorization itself.",
-  },
-]}
+    {
+      name: 'actorKind',
+      type: "'system'",
+      description: 'Marks the object form of the signal.',
+    },
+    {
+      name: 'agentId',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Identity of the acting system agent. Unlike the check resource (the target), this names the actor itself, so a provider can enforce per-agent least privilege.',
+    },
+    {
+      name: 'permissions',
+      type: 'MastraFGAPermissionInput[]',
+      isOptional: true,
+      description:
+        "Permission grants claimed for this actor. This is an untrusted, self-asserted hint; a provider enforcing real least privilege resolves the agent's authoritative grants from a trusted source keyed by agentId rather than trusting these values.",
+    },
+    {
+      name: 'scope',
+      type: 'Record<string, string>',
+      isOptional: true,
+      description: 'Additional provider-specific scope for the actor, for example tenant or environment.',
+    },
+    {
+      name: 'sourceWorkflow',
+      type: 'string',
+      isOptional: true,
+      description: 'Name of the workflow that started the actor run, when applicable.',
+    },
+    {
+      name: 'propagate',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        "Forwards this actor into the agent and tool calls the framework makes for the run's declarative .then(agent) and .then(tool) steps. Custom step execute functions aren't covered and must pass actor explicitly. Ignored by authorization itself.",
+    },
+  ]}
 />
 
 ## `FGADeniedError`

@@ -98,6 +98,66 @@ describe('RedisStreamsPubSub client injection', () => {
     expect(client.isOpen).toBe(true);
   });
 
+  // Every other client in this suite is on node-redis 6's default, RESP3. An
+  // injected client can still be on RESP2, where some commands reply in
+  // another shape (XINFO GROUPS as arrays instead of maps).
+  it('replays, reclaims and leases through injected RESP2 clients', async () => {
+    const keyPrefix = `resp2-${randomUUID()}`;
+    const resp2Pubsub = () => {
+      const client = createClient({ url: REDIS_URL, RESP: 2 });
+      client.on('error', () => {});
+      const ps = new RedisStreamsPubSub({
+        client,
+        keyPrefix,
+        blockMs: 100,
+        reclaimIntervalMs: 100,
+        reclaimIdleMs: 300,
+      });
+      pubsubs.push(ps);
+      return ps;
+    };
+    const ps = resp2Pubsub();
+    const collect = (into: string[]): EventCallback => {
+      return (event, ack) => {
+        into.push(event.runId!);
+        void ack?.();
+      };
+    };
+
+    // A late fan-out subscriber replays up to the group's last-delivered id
+    // (XINFO GROUPS, XRANGE); one starting from `latest` skips it (XREVRANGE).
+    const first: string[] = [];
+    const replayed: string[] = [];
+    const fresh: string[] = [];
+    await ps.subscribe('fanout', collect(first));
+    await ps.publish('fanout', { type: 'test', runId: 'a', data: {} });
+    await waitFor(() => first.length === 1);
+    await ps.subscribe('fanout', collect(replayed));
+    await ps.subscribe('fanout', collect(fresh), { startFrom: 'latest' });
+    await ps.publish('fanout', { type: 'test', runId: 'b', data: {} });
+    await waitFor(() => first.length === 2 && replayed.length === 2 && fresh.length === 1);
+    expect({ first, replayed, fresh }).toEqual({ first: ['a', 'b'], replayed: ['a', 'b'], fresh: ['b'] });
+
+    // A sibling reclaims an event its consumer never settles (XPENDING, XCLAIM).
+    const held: string[] = [];
+    const reclaimed: string[] = [];
+    await ps.subscribe('work', event => void held.push(event.runId!), { group: 'workers' });
+    await ps.publish('work', { type: 'test', runId: 'c', data: {} });
+    await waitFor(() => held.length === 1);
+    await resp2Pubsub().subscribe('work', collect(reclaimed), { group: 'workers' });
+    await waitFor(() => reclaimed.length === 1);
+    expect(reclaimed).toEqual(['c']);
+
+    expect(await ps.acquireLease('lease', 'a', 5_000)).toEqual({ acquired: true, owner: 'a' });
+    expect(await ps.acquireLease('lease', 'b', 5_000)).toEqual({ acquired: false, owner: 'a' });
+    expect(await ps.renewLease('lease', 'a', 5_000)).toBe(true);
+    expect(await ps.renewLease('lease', 'b', 5_000)).toBe(false);
+    expect(await ps.transferLease('lease', 'a', 'b', 5_000)).toBe(true);
+    expect(await ps.getLeaseOwner('lease')).toBe('b');
+    await ps.releaseLease('lease', 'b');
+    expect(await ps.getLeaseOwner('lease')).toBeUndefined();
+  });
+
   it('rejects an already-connected client', async () => {
     const client = quietClient();
     await client.connect();

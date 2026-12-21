@@ -22,7 +22,13 @@ export interface UpdateSpanPartial {
 }
 
 /** An observability event augmented with retry tracking for the buffer. */
-export type BufferableEvent = Exclude<ObservabilityEvent, { type: 'feedback_replacement' | 'feedback_review_status' }>;
+export type BufferableEvent = Exclude<
+  ObservabilityEvent,
+  { type: 'feedback_replacement' | 'feedback_review_status' }
+> & {
+  /** A span end that sets only the end time, because the span's own end event was not exported. */
+  closeOnly?: true;
+};
 export type BufferedEvent = BufferableEvent & RetryCount;
 
 /**
@@ -344,6 +350,14 @@ export class EventBuffer {
         this.#pendingCreateSpans.delete(this.exportedSpanKey(event.exportedSpan));
       }
     }
+  }
+
+  /** Whether an update of this span still waits in the buffer, for example for a retry. */
+  hasBufferedUpdate(span: AnyExportedSpan): boolean {
+    const key = this.exportedSpanKey(span);
+    return this.#updates.some(
+      event => event.type === TracingEventType.SPAN_UPDATED && this.exportedSpanKey(event.exportedSpan) === key,
+    );
   }
 
   /** Check whether a span's create record has already been flushed to storage. */

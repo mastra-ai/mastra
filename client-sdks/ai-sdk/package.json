@@ -1,6 +1,6 @@
 {
   "name": "@mastra/ai-sdk",
-  "version": "1.12.3-alpha.0",
+  "version": "1.12.5-alpha.1",
   "description": "Adds custom API routes to be compatible with the AI SDK UI parts",
   "type": "module",
   "main": "dist/index.js",
@@ -37,7 +37,7 @@
     "zod": "^3.25.0 || ^4.0.0"
   },
   "devDependencies": {
-    "@ai-sdk/openai-v7": "npm:@ai-sdk/openai@4.0.106",
+    "@ai-sdk/openai-v7": "npm:@ai-sdk/openai@4.0.134",
     "@ai-sdk/provider": "^2.0.5",
     "@internal/ai-sdk-v4": "workspace:*",
     "@internal/ai-sdk-v5": "workspace:*",
@@ -54,7 +54,8 @@
     "@types/json-schema": "^7.0.15",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
-    "tsdown": "0.23.1",
+    "ai-v7-consumer": "npm:ai@7.1.5",
+    "tsdown": "0.23.10",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:",

@@ -9,6 +9,10 @@ packages:
 
 The `CloudflareDeployer` bundles your Mastra server and generates a `wrangler.jsonc` file conforming to Cloudflare's [wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/). Cloudflare deploys this as a Cloudflare Worker.
 
+:::note
+For new projects, the recommended route is the [Deploy to Cloudflare](/integrations/deploy/cloudflare) guide. It runs Mastra in a Worker entry you write yourself with the Hono adapter and the `cf` CLI.
+:::
+
 ## Installation
 
 To use `CloudflareDeployer`, install the `@mastra/deployer-cloudflare` package:
@@ -183,3 +187,19 @@ export const mastra = new Mastra({ storage })
 ```
 
 :::
+
+## Async configuration
+
+Because the Babel plugin wraps `new Mastra({...})` in a function that isn't `async`, you can't use `await` inside that call. `mastra build` fails with:
+
+```text
+await isn't allowed in non-async function
+```
+
+Moving the `await` above `new Mastra({...})` lets the build pass, but the Worker then runs it as top-level `await` at startup. Cloudflare Workers reject a top-level `await` that waits on work the Worker can't finish during startup. For example, awaiting [`channels()`](/reference/connect/channels) from `@mastra/connect` this way fails Worker startup with:
+
+```text
+Uncaught Error: Top-level await in module is unsettled.
+```
+
+The [Deploy to Cloudflare](/integrations/deploy/cloudflare#channels) guide covers `channels()` in a Worker entry you write yourself.

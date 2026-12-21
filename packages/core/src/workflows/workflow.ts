@@ -157,6 +157,7 @@ import type {
   WorkflowRunStatus,
   WorkflowState,
   WorkflowStateField,
+  WorkflowRunOutputChunk,
   WorkflowStreamEvent,
   ToolStep,
   StepParams,
@@ -2292,6 +2293,8 @@ export class Workflow<
       sharePubsub: options.sharePubsub,
       autoRestartActiveRuns: options.autoRestartActiveRuns,
       leaseTtlMs: options.leaseTtlMs,
+      publishNestedFinish: options.publishNestedFinish,
+      onSuspendPersisted: options.onSuspendPersisted,
     };
 
     if (!executionEngine) {
@@ -4856,7 +4859,7 @@ export class Run<
     // No later event retries a failed read, so a transient storage error would keep the run cached.
     for (let attempt = 0; ; attempt++) {
       try {
-        storedStatus = (await this.runStorage.loadHeader())?.status;
+        storedStatus = (await this.runStorage.loadStatus()) ?? undefined;
         break;
       } catch {
         if (attempt === 2) return;
@@ -5519,9 +5522,9 @@ export class Run<
    * Observe the workflow stream
    * @returns A readable stream of the workflow events
    */
-  observeStream(): ReadableStream<WorkflowStreamEvent> {
+  observeStream(): ReadableStream<WorkflowRunOutputChunk> {
     if (!this.streamOutput) {
-      return new ReadableStream<WorkflowStreamEvent>({
+      return new ReadableStream<WorkflowRunOutputChunk>({
         pull(controller) {
           controller.close();
         },

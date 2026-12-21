@@ -69,14 +69,17 @@ export function ToolProviderDialog({ provider, onClose, selectedToolIds, onSubmi
       dialogDescription={provider?.description ?? 'Browse tools from this provider'}
       level={1}
     >
-      <SideDialog.Header className="px-9 pt-4">
-        <SideDialog.Heading>{provider?.name}</SideDialog.Heading>
-        {onSubmit && (
-          <Button icon={<ToolsIcon />} variant="primary" size="sm" onClick={handleSubmit}>
-            {selectionCount > 0 ? `Add ${selectionCount} tool${selectionCount !== 1 ? 's' : ''}` : 'Add tools'}
-          </Button>
-        )}
-      </SideDialog.Header>
+      {/* The header sits straight in the dialog, not in a SideDialog.Content, so it brings the inset itself. */}
+      <div className="px-8 pt-4">
+        <SideDialog.Header>
+          <SideDialog.Heading>{provider?.name}</SideDialog.Heading>
+          {onSubmit && (
+            <Button icon={<ToolsIcon />} variant="primary" size="sm" onClick={handleSubmit}>
+              {selectionCount > 0 ? `Add ${selectionCount} tool${selectionCount !== 1 ? 's' : ''}` : 'Add tools'}
+            </Button>
+          )}
+        </SideDialog.Header>
+      </div>
 
       <div className="grid h-full grid-cols-[220px_1fr] overflow-hidden">
         <div className="overflow-hidden border-r border-border">

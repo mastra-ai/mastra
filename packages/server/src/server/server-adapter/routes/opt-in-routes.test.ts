@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { KNOWLEDGE_ROUTES } from './knowledge';
 import { getEffectivePermission } from './permissions';
-import { ALL_SERVER_ROUTES, OPT_IN_ROUTES, SERVER_ROUTES } from '.';
+import { ALL_SERVER_ROUTES, OPT_IN_ROUTES, SERVER_ROUTES } from './index';
 
 describe('opt-in routes', () => {
   it('does not mount the Knowledge routes on every server', () => {

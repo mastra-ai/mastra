@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { ExperimentsPG } from '.';
+import { ExperimentsPG } from './index';
 
 const resultRow = {
   id: 'result-1',

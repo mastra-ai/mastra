@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { PostgresStore } from '../../index';
 import { connectionString as defaultConnectionString } from '../../test-utils';
 import { PgKnowledgeImporters } from './importers';
-import { KnowledgePG, pgKnowledgeTransactionClient } from '.';
+import { KnowledgePG, pgKnowledgeTransactionClient } from './index';
 
 /**
  * A service host (r352 S1, S4) against real concurrency: a flush parked on a lock is cut off where

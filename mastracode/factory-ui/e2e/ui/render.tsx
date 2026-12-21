@@ -14,13 +14,9 @@ import type {
   SessionLinkProps,
 } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
 import { FactoryPlatformConnect } from '../../src/ui/domains/settings/components/FactoryPlatformConnect';
+import { TEST_BASE_URL } from './msw-server';
 
-/**
- * Base URL every test stubs against. `src` is platform-agnostic and
- * takes the base URL via injection, so tests point it at an absolute origin
- * that MSW intercepts (the web app injects `''` for same-origin requests).
- */
-export const TEST_BASE_URL = 'http://localhost:4111';
+export { TEST_BASE_URL };
 
 /** The API config every test renders with, built once like the web entry's. */
 export const TEST_API = createApiConfig({ baseUrl: TEST_BASE_URL });

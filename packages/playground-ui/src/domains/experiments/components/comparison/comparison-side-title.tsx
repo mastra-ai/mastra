@@ -84,11 +84,7 @@ export function ComparisonSideTitle({ role, label, experiment, onSetBaseline, on
             <TooltipContent>Set as baseline</TooltipContent>
           </Tooltip>
         ) : (
-          <Badge
-            variant={sideVariant[role]}
-            size="md"
-            icon={role === 'baseline' ? <IconStar className="fill-current" /> : <IconStar />}
-          >
+          <Badge variant={sideVariant[role]} size="md" icon={<IconStar filled={role === 'baseline'} />}>
             {label}
           </Badge>
         )}

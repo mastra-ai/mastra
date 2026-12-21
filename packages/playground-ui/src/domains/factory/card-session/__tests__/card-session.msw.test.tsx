@@ -5,22 +5,30 @@ import type {
   BoardPhasesResponse,
   FactoryDecisionPage,
   InstalledBoardInfo,
+  PersonalModelDefaultsResponse,
   RunQueueResponse,
   SessionActivityResponse,
 } from '@mastra/client-js';
-import { useBindCardSession, useCardControls, useCardSessionPanel, useDraftCard } from '@mastra/react/hooks/factory';
+import {
+  factoryKeys,
+  useBindCardSession,
+  useCardControls,
+  useCardSessionPanel,
+  useDraftCard,
+  usePersonalModelDefaults,
+} from '@mastra/react/hooks/factory';
 import type { QueryClient } from '@tanstack/react-query';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { forwardRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { CardPanelHostContext } from '../../card-panel/card-panel-host';
 import type { CardPanelHost } from '../../card-panel/card-panel-host';
 import { SessionView } from '../../session/thread/chat/components/SessionView';
-import { SessionHostContext } from '../../session/thread/chat/context/SessionHostContext';
+import { SessionHostContext, useSessionHost } from '../../session/thread/chat/context/SessionHostContext';
 import type {
   SessionHost,
   SessionHostData,
@@ -33,6 +41,7 @@ import type { CardDraftStart } from '../card-draft-view';
 import { CardSessionFrame } from '../session-frame';
 import { useCardDraftStart } from '../use-card-draft-start';
 import type { CardDraftSession, CardDraftStartOptions } from '../use-card-draft-start';
+import { useContinuedCardDraftId, useDraftedCardId, useDraftedCardView } from '../use-drafted-card';
 import { SidebarProvider } from '@/ds/components/Sidebar';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
@@ -158,6 +167,14 @@ function serveCard(served: WireCard) {
     ),
     http.get(`${AGENT_URL}/threads/:threadId/objective`, () => HttpResponse.json({})),
     http.get(`${TEST_BASE_URL}/web/config/models`, () => HttpResponse.json({ models: [] })),
+    http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
+      HttpResponse.json({
+        modelId: null,
+        thinkingLevel: null,
+        modelPacks: [],
+        defaultModelPackId: null,
+      } satisfies PersonalModelDefaultsResponse),
+    ),
     http.get(`${TEST_BASE_URL}/api/memory/threads`, () =>
       HttpResponse.json({ threads: [], total: 0, page: 0, perPage: 100, hasMore: false }),
     ),
@@ -167,23 +184,37 @@ function serveCard(served: WireCard) {
   );
 }
 
-function renderHost(host: SessionHost, children: ReactNode) {
-  return renderWithProviders(
+/** The managed session as a host mounts it: the host reads the person's model defaults and hands them down. */
+function HostedSession({ threadId, children }: { threadId: string | undefined; children: ReactNode }) {
+  return (
+    <ManagedAgentSessionProvider
+      agentId={AGENT}
+      resourceId="user-1"
+      threadId={threadId}
+      baseUrl={TEST_BASE_URL}
+      personalDefaults={usePersonalModelDefaults()}
+    >
+      {children}
+    </ManagedAgentSessionProvider>
+  );
+}
+
+function hostTree(host: SessionHost, children: ReactNode) {
+  return (
     <SessionHostContext.Provider value={host}>
       <SidebarProvider>
         <OverlaysProvider>
-          <ManagedAgentSessionProvider
-            agentId={AGENT}
-            resourceId="user-1"
-            threadId={host.threadId}
-            baseUrl={TEST_BASE_URL}
-          >
+          <HostedSession threadId={host.threadId}>
             <CardPanelHostContext.Provider value={cardPanelHost}>{children}</CardPanelHostContext.Provider>
-          </ManagedAgentSessionProvider>
+          </HostedSession>
         </OverlaysProvider>
       </SidebarProvider>
-    </SessionHostContext.Provider>,
+    </SessionHostContext.Provider>
   );
+}
+
+function renderHost(host: SessionHost, children: ReactNode) {
+  return renderWithProviders(hostTree(host, children));
 }
 
 const draftStart = (): CardDraftStart => ({ ready: true, start: vi.fn(), ownsSession: () => false });
@@ -241,6 +272,73 @@ function CardDraftStartPage({ createSession }: Pick<CardDraftStartOptions, 'crea
   );
 }
 
+/** A host's session route: the card's draft it opened on, kept once the thread the draft started owns the route. */
+function DraftedCardRoute() {
+  const draftedCardId = useDraftedCardId();
+  if (!draftedCardId) return <SessionView emptyState={<p>No messages yet</p>} />;
+  return <DraftedCardPage workItemId={draftedCardId} />;
+}
+
+function DraftedCardPage({ workItemId }: { workItemId: string }) {
+  const draft = useDraftCard(FP, workItemId);
+  const view = useDraftedCardView(draft);
+  switch (view.kind) {
+    case 'error':
+      return <CardDraftView.Error message={view.error.message} onRetry={view.retry} />;
+    case 'not-found':
+      return <CardDraftView.NotFound />;
+    case 'loading':
+      return <CardDraftView.Skeleton />;
+    case 'ready':
+      return (
+        <CardDraftView
+          item={view.item}
+          board={draft.board}
+          start={draftStart()}
+          emptyThreadState={<p>No messages yet</p>}
+        />
+      );
+  }
+}
+
+/** A host's frame over whichever route it's on: a card's draft, or a session's thread. */
+function RoutedCardSessionFrame() {
+  const { workItemId, sessionId, threadId } = useSessionHost();
+  const draftedWorkItemId = useContinuedCardDraftId();
+  const panel = useCardSessionPanel(FP, { workItemId, sessionId, threadId, draftedWorkItemId, viewerId: undefined });
+  return (
+    <CardSessionFrame panel={panel} workspacePath={sessionId}>
+      <p>Transcript</p>
+    </CardSessionFrame>
+  );
+}
+
+/** The frame as hosts mount it: above the thread's session, so the draft opening its thread keeps it. */
+function frameTree(host: SessionHost) {
+  return (
+    <SessionHostContext.Provider value={host}>
+      <SidebarProvider>
+        <CardPanelHostContext.Provider value={cardPanelHost}>
+          <RoutedCardSessionFrame />
+        </CardPanelHostContext.Provider>
+      </SidebarProvider>
+    </SessionHostContext.Provider>
+  );
+}
+
+/** Serves the session's cards only once `release` is called, so the thread's first frame has none. */
+function holdSessionCards(sessionCard: WireCard) {
+  const { promise: released, resolve: release } = Promise.withResolvers<void>();
+  server.use(
+    http.get(`${API}/work-items`, async ({ request }) => {
+      if (!new URL(request.url).searchParams.has('sessionId')) return HttpResponse.json({ workItems: [card] });
+      await released;
+      return HttpResponse.json({ workItems: [sessionCard] });
+    }),
+  );
+  return release;
+}
+
 const otherCard: WireCard = { ...card, id: 'w2', title: 'Tidy the settings page' };
 
 /** Starts whichever card it shows, and switches cards while a start runs. */
@@ -286,7 +384,7 @@ describe('card session', () => {
     await waitFor(() =>
       expect(host.navigate).toHaveBeenCalledWith('/sessions/thread-2', {
         replace: true,
-        state: { continuesTranscript: true },
+        state: { continuesTranscript: 'w1' },
       }),
     );
   });
@@ -337,7 +435,7 @@ describe('card session', () => {
     await waitFor(() =>
       expect(host.navigate).toHaveBeenCalledWith('/sessions/thread-new', {
         replace: true,
-        state: expect.objectContaining({ handoffPrompt: 'Fix it', continuesTranscript: true }),
+        state: expect.objectContaining({ handoffPrompt: 'Fix it', continuesTranscript: 'w1' }),
       }),
     );
     expect(createSession).toHaveBeenCalledTimes(1);
@@ -437,5 +535,91 @@ describe('card session', () => {
     await user.click(screen.getByRole('button', { name: 'Other card' }));
     await screen.findByRole('heading', { name: 'Fix the login redirect' });
     expect(screen.getByText('The draft opens session-w1')).toBeTruthy();
+  });
+
+  it('says the card no longer exists while the route is still its draft', async () => {
+    serveCard(card);
+    server.use(http.get(`${API}/work-items`, () => HttpResponse.json({ workItems: [] })));
+    renderHost(draftHost(), <DraftedCardRoute />);
+
+    expect(await screen.findByText('This card no longer exists')).toBeTruthy();
+  });
+
+  it('keeps the conversation on screen when the card is deleted after its thread owns the route', async () => {
+    serveCard(card);
+    const { queryClient, rerender } = renderHost(draftHost(), <DraftedCardRoute />);
+    const composer = await screen.findByRole('textbox', { name: 'Message' });
+
+    // The draft's start opened its thread: the route is the thread's now, not the card's draft.
+    const threadHost = sessionHost({ routeKind: 'user-thread', sessionId: 'session-new', threadId: undefined });
+    rerender(hostTree(threadHost, <DraftedCardRoute />));
+    server.use(http.get(`${API}/work-items`, () => HttpResponse.json({ workItems: [] })));
+    await act(() => queryClient.refetchQueries({ queryKey: factoryKeys.workItem(FP, 'w1') }));
+    await waitFor(() => expect(queryClient.getQueryData(factoryKeys.workItem(FP, 'w1'))).toEqual({ workItems: [] }));
+
+    expect(screen.queryByText('This card no longer exists')).toBeNull();
+    expect(screen.queryByLabelText('Loading card')).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Message' })).toBe(composer);
+  });
+
+  it("keeps the card's stage and panel while the thread its first prompt opened reads the session's card", async () => {
+    // jsdom lays nothing out; a wide page shows the side panel.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, 1200, 800));
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
+    serveCard(card);
+    const { queryClient, rerender } = renderWithProviders(frameTree(draftHost()));
+    const stage = await screen.findByRole('group', { name: 'Card stage' });
+    const panel = screen.getByRole('complementary', { name: 'Session panel' });
+
+    const release = holdSessionCards({ ...card, sessions: { chat: { sessionId: 'session-new', threadId: THREAD } } });
+    const threadHost = sessionHost({
+      routeKind: 'user-thread',
+      sessionId: 'session-new',
+      threadId: THREAD,
+      // The state the draft's first prompt navigates with: it names the card it continues.
+      location: { pathname: '/sessions/session-new', search: '', state: { continuesTranscript: 'w1' } },
+    });
+    rerender(frameTree(threadHost));
+
+    expect(screen.getByRole('group', { name: 'Card stage' })).toBe(stage);
+    expect(screen.getByRole('complementary', { name: 'Session panel' })).toBe(panel);
+    expect(within(panel).getByText('Fix the login redirect')).toBeTruthy();
+
+    release();
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByRole('group', { name: 'Card stage' })).toBe(stage);
+    expect(within(panel).getByText('Fix the login redirect')).toBeTruthy();
+  });
+
+  it("shows the card's stage on a thread its card's draft opened, even where the frame mounts with the thread", async () => {
+    serveCard(card);
+    holdSessionCards({ ...card, sessions: { chat: { sessionId: 'session-new', threadId: THREAD } } });
+    renderWithProviders(
+      frameTree(
+        sessionHost({
+          routeKind: 'user-thread',
+          sessionId: 'session-new',
+          threadId: THREAD,
+          location: { pathname: '/sessions/session-new', search: '', state: { continuesTranscript: 'w1' } },
+        }),
+      ),
+    );
+
+    const stage = await screen.findByRole('group', { name: 'Card stage' });
+    expect(within(stage).getByRole('button', { name: 'Change stage from Backlog' })).toBeTruthy();
+  });
+
+  it("doesn't show the card it drafted over a session it went to without starting", async () => {
+    serveCard(card);
+    const { rerender } = renderWithProviders(frameTree(draftHost()));
+    await screen.findByRole('group', { name: 'Card stage' });
+
+    holdSessionCards({ ...otherCard, sessions: { chat: { sessionId: 'session-other', threadId: THREAD } } });
+    rerender(frameTree(sessionHost({ routeKind: 'user-thread', sessionId: 'session-other', threadId: THREAD })));
+
+    expect(screen.queryByRole('group', { name: 'Card stage' })).toBeNull();
+    expect(screen.queryByText('Fix the login redirect')).toBeNull();
   });
 });

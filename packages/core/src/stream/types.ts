@@ -432,6 +432,8 @@ export interface ToolOutputDeniedPayload {
 }
 
 interface AbortPayload {
+  /** Why the run stopped, when a processor named it (e.g. memory refusing to prepare a stopped run). */
+  reason?: string;
   [key: string]: unknown;
 }
 
@@ -890,6 +892,8 @@ interface ToolCallApprovalPayload extends DelegatedPauseIdentity {
   toolCallId: string;
   toolName: string;
   args: Record<string, any>;
+  /** What the tool passed to `suspend()` with its approval request. Absent when it passed nothing, or when the agent asked before running the tool. */
+  suspendPayload?: any;
   resumeSchema: string;
   /** Epoch ms when approval was requested; matches the tool part's `updatedAt`. */
   updatedAt?: number;
@@ -1178,6 +1182,9 @@ export type WorkflowStreamEvent =
         tripwire?: StepTripwireData;
       };
     });
+
+/** Chunks emitted on a workflow run's `fullStream`, including `data-*` chunks from `writer.custom()`. */
+export type WorkflowRunOutputChunk = WorkflowStreamEvent | (Omit<DataChunkType, 'data'> & { data: unknown });
 
 // Strongly typed chunk type (currently only OUTPUT is strongly typed, tools use dynamic types)
 export type TypedChunkType<OUTPUT = undefined> =

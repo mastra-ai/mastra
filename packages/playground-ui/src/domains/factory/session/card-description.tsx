@@ -27,9 +27,9 @@ function markClamped(content: HTMLDivElement) {
 export function SourceDescriptionLines() {
   return (
     <div aria-hidden className="px-2">
-      <SkeletonText line="text-caption" className="w-full motion-reduce:before:animate-none" />
-      <SkeletonText line="text-caption" className="w-4/5 motion-reduce:before:animate-none" />
-      <SkeletonText line="text-caption" className="w-2/3 motion-reduce:before:animate-none" />
+      <SkeletonText line="caption" className="w-full" />
+      <SkeletonText line="caption" className="w-4/5" />
+      <SkeletonText line="caption" className="w-2/3" />
     </div>
   );
 }
@@ -108,7 +108,7 @@ export function CardDescription({
         variant="default"
         size="sm"
         className={cn(
-          'hidden group-has-data-clamped/description:inline-flex',
+          'not-group-has-data-clamped/description:hidden',
           !expanded && 'absolute bottom-0 left-1/2 -translate-x-1/2',
         )}
         aria-expanded={expanded}

@@ -21,6 +21,7 @@
     "@mastra/core": "e2e-test",
     "@mastra/mcp": "e2e-test",
     "@mastra/client-js": "e2e-test",
+    "@mastra/server": "e2e-test",
     "@mastra/auth": "e2e-test",
     "@mastra/auth-workos": "e2e-test",
     "@mastra/voice-openai-realtime": "e2e-test",

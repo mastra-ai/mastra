@@ -34,19 +34,19 @@ packages:
 enableGlobalVirtualStore: true
 
 catalog:
-  '@microsoft/api-extractor': ^7.59.4
+  '@microsoft/api-extractor': ^7.61.0
   '@stryker-mutator/core': 10.0.0
   '@stryker-mutator/vitest-runner': 10.0.0
-  '@vitest/coverage-v8': 5.1.0
-  '@vitest/ui': 5.1.0
+  '@vitest/coverage-v8': 5.1.2
+  '@vitest/ui': 5.1.2
   date-fns: 4.4.0
   lucide-react: ^1.61.0
   react: ^19.3.1
   react-dom: ^19.3.1
   typescript: ^7.0.2
-  vitest: 5.1.0
+  vitest: 5.1.2
   zod: ^4.6.7
-  tsx: ^4.23.15
+  tsx: ^4.23.16
   oxfmt: 0.59.0
   sonner: 2.0.7
   # Each @chat-adapter/* release depends on the exact `chat` release with the same
@@ -68,15 +68,12 @@ peerDependencyRules:
 patchedDependencies:
   'body-parser@2.4.0': patches/body-parser@2.4.0.patch
   'co-body@6.2.0': patches/co-body@6.2.0.patch
-  '@changesets/get-dependents-graph@2.1.4': patches/@changesets__get-dependents-graph@2.1.4.patch
   '@earendil-works/pi-tui@0.80.6': patches/@earendil-works__pi-tui@0.80.6.patch
   '@joshwooding/vite-plugin-react-docgen-typescript@0.7.0': patches/@joshwooding__vite-plugin-react-docgen-typescript@0.7.0.patch
   react-docgen-typescript@2.4.0: patches/react-docgen-typescript@2.4.0.patch
-  read-yaml-file@1.1.0: patches/read-yaml-file@1.1.0.patch
   zod-to-ts@2.1.0: patches/zod-to-ts@2.1.0.patch
-  # minimatch 11 removed makeRe(); match package-access patterns with minimatch() instead (same nocase full-string match).
-  '@verdaccio/core@8.4.0': patches/@verdaccio__core@8.4.0.patch
-  docusaurus-theme-openapi-docs@5.2.0: patches/docusaurus-theme-openapi-docs@5.2.0.patch
+  docusaurus-theme-openapi-docs@5.3.0: patches/docusaurus-theme-openapi-docs@5.3.0.patch
+  '@changesets/get-dependents-graph@3.0.1': patches/@changesets__get-dependents-graph@3.0.1.patch
 
 packageExtensions:
   # platform-express 12.2 imports rxjs (multer utils) without declaring it; the
@@ -330,15 +327,6 @@ minimumReleaseAgeExclude:
   # Renovate security update: basic-ftp@6.2.4
   - basic-ftp@6.2.4
 trustPolicyExclude:
-  # Storybook 9.1.21 fixes the Storybook preview origin-validation advisories. It is
-  # the official `v9` backport (GitHub Actions trusted publisher), but pnpm compares
-  # trust by publish date and 10.x releases published earlier carry stronger evidence.
-  - '@storybook/react-vite@9.1.21'
-  - '@storybook/csf-plugin@9.1.21'
-  - '@storybook/react-dom-shim@9.1.21'
-  - '@storybook/react@9.1.21'
-  - '@storybook/builder-vite@9.1.21'
-  - 'storybook@9.1.21'
   # Vanta 2026-10-02: 7.4.6 fixes GHSA-g84c-rxfj-3j2c; earlier 7.4.x had trusted publisher
   # but 7.4.6 lacks that evidence (pnpm trustPolicy no-downgrade).
   - webpack-dev-middleware@7.4.6
@@ -361,20 +349,26 @@ trustPolicyExclude:
   - 'modal@0.10.1'
   # Same trusted publisher (Modal GitHub Actions OIDC config f7b14146) as 0.10.1; pnpm
   # flags it because modal stopped attaching provenance after 0.7.2.
-  - 'modal@0.11.1'
+  - 'modal@0.11.2'
+  # Vercel releases that npm lists under the same GitHub Actions trusted publisher as
+  # the version before them, but that pnpm reports without trust evidence. Lock file
+  # maintenance cannot regenerate pnpm-lock.yaml until they are excluded.
+  # @ai-sdk/gateway pins @vercel/oidc 6.0.3 exactly.
+  - '@vercel/oidc@6.0.3'
+  - '@vercel/cli-exec@2.0.2'
+  - '@vercel/cli-config@0.6.1'
 overrides:
   # Dependabot #3570 / GHSA-48c2-rrv3-qjmp (yaml >=1.0.0 <1.10.3, deep-nesting stack overflow). openapi-to-postmanv2
   # (docs, via docusaurus-plugin-openapi-docs) pins yaml 1.10.2 exactly, even in its latest 6.4.5; 1.10.3 is the same-major fix.
   'yaml@>=1.0.0 <1.10.3': 1.10.3
-  # Dependabot #3589 / CVE-2026-137199 (cross-spawn >=7.0.0 <7.1.0, Critical). @hey-api/shared and @opencode-ai/sdk pin
-  # cross-spawn 7.0.6 exactly (also in their latest releases), so a lockfile bump can't reach them; 7.1.2 is the same-major fix.
+  # Dependabot #3589 / CVE-2026-137199 (cross-spawn >=7.0.0 <7.1.0, Critical). @hey-api/shared pins cross-spawn 7.0.6
+  # exactly (also in its latest release), so a lockfile bump can't reach it; 7.1.2 is the same-major fix.
   'cross-spawn@>=7.0.0 <7.1.0': 7.1.2
+  # CVE-2026-140000 through -140005 (fixed by 0.8.2); CVE-2026-144295, -144302, -144303 (fixed only in 0.8.3).
+  # sockjs still requires ^0.7.4, so a lockfile refresh alone cannot reach the fix.
+  'websocket-driver@<0.8.3': 0.8.3
   # Vanta 2026-11-13: hono <4.13.16 advisories; 4.13.18 is the latest 4.x
   hono@<4.13.18: 4.13.18
-  # @mastra/server imports @mastra/mcp-apps-components only when an app installs it (an optional peer).
-  # Keep the published one out of the workspace: the server's tests mock it, and @mastra/hono's resolve
-  # the workspace build (see its vitest config).
-  '@mastra/server>@mastra/mcp-apps-components': '-'
   # The Lance adapter supplies vectors; its optional embedding providers are unused here.
   '@lancedb/lancedb>@huggingface/transformers': '-'
   '@lancedb/lancedb>openai': '-'
@@ -382,7 +376,7 @@ overrides:
   'miniflare@4.20260730.0>workerd': 1.20261023.1
   # Temporarily pinning to 7.2.0; will unpin shortly.
   bson: 7.2.0
-  '@types/node': 22.19.15
+  '@types/node': 22.20.8
   # Capped below 2: cookie@2 renamed parse/serialize to parseCookie/stringifyCookie,
   # which breaks react-router's build when renovate's pnpm dedupe floats it up.
   cookie: '>=1.1.1 <2'
@@ -425,7 +419,7 @@ overrides:
   ws@>=8.0.0 <8.23.0: 8.23.0
   # Vanta 2026-10-28: CVE-2026-110816 / GHSA-6pq8-jhm2-2vcw (qs <=6.16.0 stringify comma DoS) fixed in 6.16.1
   qs@>=6.7.0 <6.16.1: 6.16.1
-  e2b>undici8: npm:undici@8.12.4
+  e2b>undici8: npm:undici@8.14.1
   '@opentelemetry/core@>=2.0.0 <2.8.0': 2.12.0
   # SEC-323 2026-11-16: GHSA-qrww-3xmv-qhgm (@opentelemetry/resources <2.12.1 / >=3.0.0 <3.1.1). Older OTel SDKs
   # (0.207/0.211/0.220/0.300 lines) pin resources exactly; both fixes are same-major patch releases.
@@ -442,14 +436,10 @@ overrides:
   '@vitest/mocker@>=2.1.0 <4.1.12': 5.1.0
   jose@>=4.14.0 <6.2.12: 6.2.12
   katex@<0.18.2: 0.18.2
-  # Vanta 2026-10-23: CVE-2026-114141/-114143/-114144 (toml <=5.0.0, fixed only in 5.0.1). Sole consumer is
-  # effect 4.0.0-beta (via @opencode-ai/plugin, dev-only in integrations/opencode), which declares ^4.1.1 on every
-  # beta; 5.x keeps the same parse(input) API (new opt-in options only). Floor raised from <4.1.2 -> 4.2.0.
+  # Vanta 2026-10-23: CVE-2026-114141/-114143/-114144 (toml <=5.0.0, fixed only in 5.0.1). Added for effect
+  # 4.0.0-beta, which declared ^4.1.1 on every beta; no current dependency resolves toml. Kept as a floor so a
+  # vulnerable release cannot come back; 5.x keeps the same parse(input) API. Floor raised from <4.1.2 -> 4.2.0.
   toml@<5.0.1: 5.0.1
-  # Vanta 2026-11-11 (Dependabot #3443, effect >=4.0.0-beta.0 <4.0.0-beta.103, fixed in beta.103): @opencode-ai/plugin
-  # pins effect exactly (1.14.48 -> beta.59; even latest 1.19.5 -> beta.83), dev-only in integrations/opencode.
-  # Same 4.0.0-beta prerelease line; parent-scoped so nothing else is affected.
-  '@opencode-ai/plugin>effect': 4.0.0-beta.103
   # Vanta 2026-10-20 (CVE-2026-104844 / GHSA-rj75-hqrm-r3gf, fixed only in 7.1.6): these parents are on their
   # latest releases and still declare postcss-selector-parser 6.x (@tailwindcss/typography 0.5.x pins 6.0.10;
   # cssnano 6 plugins via @docusaurus/bundler 3.10.2). 7.0.0's only breaking change made insertions during
@@ -579,17 +569,12 @@ overrides:
   # Vanta 2026-10-02: force fixed majors for findings whose parents have no release on them yet.
   # Vanta 2026-10-20: raised to 8.12.2 (AIKIDO-2026-159850/393834/846025/559914/609286/634008/740957, fixed in 8.12.2)
   # Vanta 2026-11-12: raised to 8.12.4 (GHSA-mqg3-3v4r-cm32 High, -7xg3-fphp-28hg, -5rm8-gv32-r954, -9v6h-8rgp-m69f, -3g9m-rv3r-w5w2, -r4pc-4jcp-7pqc; all >=8.0.0 <8.12.4)
-  'undici@<8.12.4': 8.12.4
-  # @qdrant/js-client-rest builds an undici Agent and hands it to fetch as `dispatcher`.
-  # Forcing the 8.x line there pairs an undici 8 dispatcher with the undici that Node
-  # bundles for global fetch (7.x), and undici 8 rejects that handler with
-  # UND_ERR_INVALID_ARG ("invalid onRequestStart method"). Keep this one consumer on the
-  # 7.x line, which matches the undici Node bundles and is what qdrant declares (7.29.1).
-  # SEC-287 (AIKIDO-2026-54683): 7.30.2 is the lowest 7.x release that fixes both the
-  # 7.30.1 batch (GHSA-4w7w-5xrc-9h26, -2m5v-pch6-74hx, -qrxm-fqhp-jwvm, ...) and the
-  # 7.30.2 batch (GHSA-mqg3-3v4r-cm32, -7xg3-fphp-28hg, -5rm8-gv32-r954, -9v6h-8rgp-m69f,
-  # -3g9m-rv3r-w5w2, -r4pc-4jcp-7pqc).
-  '@qdrant/js-client-rest>undici': 7.30.2
+  'undici@<8.14.1': 8.14.1
+  # Qdrant passes its Undici Agent to Node's global fetch as the dispatcher.
+  # Keep the compatible 7.x dispatcher. The 8.x Agent rejects Node's fetch handler
+  # with UND_ERR_INVALID_ARG ("invalid onRequestStart method").
+  # 7.30.5 includes the 7.30.4 security fixes, including CVE-2026-141997.
+  '@qdrant/js-client-rest>undici': 7.30.5
   'yargs@<18.1.0': 18.2.0
   'raw-body@<4.0.0': 4.0.0
   'protobufjs@<8.8.0': 8.8.0

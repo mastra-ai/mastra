@@ -13,7 +13,7 @@ export function ProviderListError({ error, onRetry }: { error: unknown; onRetry?
           </Button>
         )}
       </ListHeading>
-      <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
+      <Txt as="p" variant="caption" tone="destructive" role="alert">
         {error instanceof Error ? error.message : 'Failed to load providers.'}
       </Txt>
     </div>

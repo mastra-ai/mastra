@@ -173,6 +173,7 @@ export { IconLineChart1 } from './IconLineChart1';
 export { IconLinebreak } from './IconLinebreak';
 export { IconListAdd } from './IconListAdd';
 export { IconListBullets } from './IconListBullets';
+export { IconListNumbers } from './IconListNumbers';
 export { IconLoadingCircle } from './IconLoadingCircle';
 export { IconLock } from './IconLock';
 export { IconMacbook } from './IconMacbook';

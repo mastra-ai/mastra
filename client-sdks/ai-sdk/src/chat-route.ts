@@ -14,6 +14,7 @@ import {
   createUIMessageStreamResponse as createUIMessageStreamResponseV7,
 } from '@internal/ai-v7';
 import type { UIMessageStreamOptions as UIMessageStreamOptionsV7 } from '@internal/ai-v7';
+import { isDurableAgentLike } from '@mastra/core/agent';
 import type { AgentExecutionOptions, AgentExecutionOptionsBase } from '@mastra/core/agent';
 import type { Mastra } from '@mastra/core/mastra';
 import { MastraMemory } from '@mastra/core/memory';
@@ -27,7 +28,10 @@ import type {
   V5UIMessageStream,
   V6UIMessage,
   V6UIMessageStream,
+  V7CheckedMessages,
+  V7StreamMessage,
   V7UIMessage,
+  V7UIMessageInput,
   V7UIMessageStream,
   WithTraceId,
 } from './public-types';
@@ -323,12 +327,15 @@ type ChatStreamHandlerOptionsV6<UI_MESSAGE extends V6UIMessage = V6UIMessage, OU
   messageMetadata?: WithTraceId<UIMessageStreamOptionsV6<UI_MESSAGE>['messageMetadata']>;
 };
 
-type ChatStreamHandlerOptionsV7<UI_MESSAGE extends V7UIMessage = V7UIMessage, OUTPUT = undefined> = Omit<
-  ChatStreamHandlerOptions<UI_MESSAGE, OUTPUT>,
-  'version' | 'messageMetadata'
+type ChatStreamHandlerOptionsV7<UI_MESSAGE extends V7UIMessageInput, OUTPUT> = Omit<
+  ChatStreamHandlerOptions<V7StreamMessage<UI_MESSAGE>, OUTPUT>,
+  'version' | 'params' | 'messageMetadata'
 > & {
   version: 'v7';
-  messageMetadata?: WithTraceId<UIMessageStreamOptionsV7<UI_MESSAGE>['messageMetadata']>;
+  params: Omit<ChatStreamHandlerParams<V7StreamMessage<UI_MESSAGE>, OUTPUT>, 'messages'> & {
+    messages: UI_MESSAGE[];
+  };
+  messageMetadata?: WithTraceId<UIMessageStreamOptionsV7<V7StreamMessage<UI_MESSAGE>>['messageMetadata']>;
 };
 
 /** Resolves the configured agent, including Editor-stored overrides and explicit version selectors. */
@@ -364,6 +371,8 @@ async function resolveChatAgent({
 }
 
 const MASTRA_AUTH_MODE_KEY = 'mastra__authMode';
+
+const isReservedBodyContextKey = (key: string) => key.startsWith('mastra__') || key === 'organizationId';
 
 type ChatFGAProvider = NonNullable<NonNullable<ReturnType<Mastra['getServer']>>['fga']>;
 
@@ -539,6 +548,9 @@ export function handleChatStream<UI_MESSAGE extends V6UIMessage = V6UIMessage, O
 export function handleChatStream<UI_MESSAGE extends V7UIMessage = V7UIMessage, OUTPUT = undefined>(
   options: ChatStreamHandlerOptionsV7<UI_MESSAGE, OUTPUT>,
 ): Promise<V7UIMessageStream<UI_MESSAGE>>;
+export function handleChatStream<UI_MESSAGE extends V7UIMessageInput = V7UIMessage, OUTPUT = undefined>(
+  options: ChatStreamHandlerOptionsV7<UI_MESSAGE, OUTPUT> & { params: { messages: V7CheckedMessages<UI_MESSAGE> } },
+): Promise<V7UIMessageStream<V7StreamMessage<UI_MESSAGE>>>;
 export async function handleChatStream<OUTPUT = undefined>({
   mastra,
   agentId,
@@ -554,8 +566,11 @@ export async function handleChatStream<OUTPUT = undefined>({
   includeSubAgentMetadata = true,
   onError,
   messageMetadata,
+  detachDurableOnDisconnect = false,
 }: Omit<ChatStreamHandlerOptions<any, OUTPUT>, 'messageMetadata'> & {
   messageMetadata?: any;
+  /** @internal Set by chatRoute(): its abort signal is the HTTP connection, not a caller's cancel. */
+  detachDurableOnDisconnect?: boolean;
 }): Promise<ReadableStream<any>> {
   const { messages, resumeData, runId, requestContext, trigger, ...rest } = params;
 
@@ -616,9 +631,17 @@ export async function handleChatStream<OUTPUT = undefined>({
     ...restOptions.providerOptions,
   };
 
+  // Durable runs outlive the connection, like on the built-in agent stream routes: a client disconnect
+  // detaches the observer instead of aborting the run. Only the route's connection signal is dropped;
+  // a signal a direct caller passes is an explicit cancel and is kept.
+  const durableAgent =
+    detachDurableOnDisconnect &&
+    (isDurableAgentLike(agentObj) ||
+      (agentObj as { __hasDurableExecution?: () => boolean }).__hasDurableExecution?.() === true);
   const baseOptions = {
     ...defaultOptionsRest,
     ...restOptions,
+    ...(durableAgent && { abortSignal: undefined, _detachObserverOnCancel: true }),
     ...(runId && { runId }),
     requestContext: requestContext || defaultOptions?.requestContext,
     ...(Object.keys(mergedProviderOptions).length > 0 && { providerOptions: mergedProviderOptions }),
@@ -921,6 +944,27 @@ export function chatRoute<OUTPUT = undefined, UI_MESSAGE extends SupportedUIMess
     },
     handler: async c => {
       const params = (await c.req.json()) as ChatStreamHandlerParams<SupportedUIMessage, OUTPUT>;
+      // Trusted server-side fields are never taken from a browser body, matching /agents/:agentId/stream.
+      for (const key of ['tools', 'actor', 'scopes']) delete (params as Record<string, unknown>)[key];
+      // A JSON body carries requestContext as a plain object, not a RequestContext.
+      // Keys only trusted server code may set are dropped, matching the server's reserved-key policy.
+      const bodyRequestContext: unknown = params.requestContext;
+      let bodyRequestContextResourceId: string | undefined;
+      if (
+        bodyRequestContext &&
+        typeof bodyRequestContext === 'object' &&
+        !(bodyRequestContext instanceof RequestContext)
+      ) {
+        const entries = Object.entries(bodyRequestContext);
+        bodyRequestContextResourceId = entries.find(([key]) => key === MASTRA_RESOURCE_ID_KEY)?.[1] as
+          | string
+          | undefined;
+        params.requestContext = new RequestContext(entries.filter(([key]) => !isReservedBodyContextKey(key)));
+      } else {
+        bodyRequestContextResourceId = (params.requestContext as RequestContext | undefined)?.get(
+          MASTRA_RESOURCE_ID_KEY,
+        ) as string | undefined;
+      }
       const mastra = c.get('mastra');
       const contextRequestContext = (c as any).get('requestContext') as RequestContext | undefined;
 
@@ -968,9 +1012,6 @@ export function chatRoute<OUTPUT = undefined, UI_MESSAGE extends SupportedUIMess
         | undefined;
       const resumableResourceId = trustedRequestContext?.get<string>(MASTRA_RESOURCE_ID_KEY);
       const bodyResourceId = typeof params.memory === 'object' ? params.memory?.resource : undefined;
-      const bodyRequestContextResourceId = (params.requestContext as RequestContext | undefined)?.get<string>(
-        MASTRA_RESOURCE_ID_KEY,
-      );
       if (resumable && (bodyResourceId || bodyRequestContextResourceId) && !resumableResourceId) {
         return c.json(
           {
@@ -1001,6 +1042,7 @@ export function chatRoute<OUTPUT = undefined, UI_MESSAGE extends SupportedUIMess
         } as any,
         defaultOptions,
         experimentalTransform,
+        detachDurableOnDisconnect: !resumable,
         sendStart,
         sendFinish,
         sendReasoning,

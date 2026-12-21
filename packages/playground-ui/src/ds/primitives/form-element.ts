@@ -85,11 +85,13 @@ export const inputSurfaceAndFocusStyle =
   ' outline-hidden focus-visible:outline-hidden ' +
   fieldRimFocus;
 
-export const inputSurfaceAndFocusWithinStyle =
+// A writing surface (MarkdownEditor) shows focus with its caret, not a rim.
+export const inputSurfaceWithinStyle =
   'bg-field shadow-input text-foreground has-[:disabled]:bg-field-disabled ' +
   surfaceTintHoverWithin +
-  ' outline-hidden focus-within:outline-hidden ' +
-  fieldRimFocusWithin;
+  ' outline-hidden focus-within:outline-hidden';
+
+export const inputSurfaceAndFocusWithinStyle = inputSurfaceWithinStyle + ' ' + fieldRimFocusWithin;
 
 // The same material, for a neutral control that is a button rather than a field: `Button`'s
 // `default` variant, and with it every trigger built on it (Select, Combobox, DateTimePicker).
@@ -124,3 +126,12 @@ export function resolveFieldVariant<TVariant extends string>(
 // Unstyled variant baseline — strips all chrome but still suppresses the
 // browser default focus ring so the field sits cleanly inside a styled parent.
 export const unstyledFormElementStyle = 'border-0 bg-transparent outline-hidden focus-visible:outline-hidden';
+
+// A value edited where it's shown (a title, a name, a description): no frame at rest, so it reads as the text it
+// edits. Hover and focus lay the lightest fill rung under it, and focus also draws the field's focus rim, so the
+// field being typed in is never told apart by its fill alone.
+export const inlineFieldStyle =
+  'rounded-md border-0 bg-transparent outline-hidden focus-visible:outline-hidden ' +
+  'not-disabled:hover:bg-fill-subtle focus:bg-fill-subtle ' +
+  'focus-visible:shadow-rim focus-visible:[--surface-rim:var(--border-focus)] ' +
+  sharedFormElementDisabledStyle;

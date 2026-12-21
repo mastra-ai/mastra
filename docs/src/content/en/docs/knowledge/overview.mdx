@@ -67,7 +67,7 @@ export const agent = new Agent({
   id: 'assistant',
   name: 'Assistant',
   instructions: 'You help your team and keep its knowledge up to date.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({ storage }),
   knowledge,
 })
@@ -104,6 +104,25 @@ The `resource:` and `thread:` scopes also tell Memory which user and thread the 
 On Dana's run, the agent calls `knowledge_page` to save a page in the `org:acme` scope and gets back a result such as `{ "page": { "name": "Refund window", "ref": "org:acme#refunds", "scope": "org:acme", "version": 1 } }`. On Bea's run, it calls `knowledge_search`, finds `org:acme#refunds`, reads it with `knowledge_read` and answers that the window is 30 days. Search only returns pages the run can read, so a run that holds a different `org:` scope doesn't find Acme's page.
 
 To see the page, run `mastra dev`, open Studio and select **Knowledge**. The `org:acme` scope shows the page the agent wrote.
+
+## Upgrade a store for structured pages
+
+LibSQL, PostgreSQL, MySQL, and MongoDB preserve existing pages when they add storage for page properties. Check `pageRecordsV1` on the Knowledge storage domain before using structured pages. The capability describes the adapter. It doesn't prevent older processes from writing to the same database.
+
+Before enabling protected writes, stop legacy writers and give only the service account access to a new database. Route writes through that service. Keep the old database separate. If you can't rule out other writers, keep protected writes disabled.
+
+For an embedded LibSQL service on POSIX, call `LibSQLStore.openKnowledgeOwner({ id, directory, mode, verifyIsolation })`. Use `create` with a new absolute directory under a trusted parent. Use `reopen` with the same directory after a clean shutdown. The asynchronous `verifyIsolation` callback must consult trusted deployment state and return the dedicated service account's numeric `serviceUid`, whether anyone else has `sharedRawAccess`, and the number of `otherWriters`. Throw if you can't verify isolation. The service must run as a non-root user.
+
+The owner checks the private directory, takes an exclusive lock, and checks the stored format before opening the database. Call `await store.close()` to release the lock. After a crash, verify that the previous process has stopped before removing a stale `owner.lock` directory. When you back up the database, include the `format` file. Restrict filesystem access for the service's entire lifetime because ordinary connections don't honor the lock.
+
+### Check the upgrade before switching writers
+
+1. Back up the database and restore it to an isolated test instance. Record the ID, version and body of an existing page.
+1. Upgrade the storage adapter and `@mastra/core` together. Initialize the store and confirm that the page still has the same ID, version and body.
+1. Register the same schema definitions on every writer. Write a test page with properties, close the store and reopen it. Read the page by ID and compare its properties. If you use the HTTP API, upgrade `@mastra/server` and `@mastra/client-js` and repeat the read through the client.
+1. For remote storage, wait for the service to confirm `pageRecordsV1` before writing structured pages.
+
+If a check fails, keep traffic on the original database. After accepting structured writes, reconcile new records before restoring a backup. An older writer can discard fields it doesn't recognize.
 
 ## Next steps
 

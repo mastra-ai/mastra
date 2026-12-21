@@ -186,7 +186,7 @@ const KIND_PHRASES = {
     'unfollowed sessions',
   ),
   'Answer approval': phrases('Answering approval', 'Answered approval', 'answered an approval', 'answered approvals'),
-  'Recreate sandbox': phrases('Recreating sandbox', 'Recreated sandbox', 'recreated a sandbox', 'recreated sandboxes'),
+  'Restart sandbox': phrases('Restarting sandbox', 'Restarted sandbox', 'restarted a sandbox', 'restarted sandboxes'),
   'Open sandbox port': phrases(
     'Opening sandbox port',
     'Opened sandbox port',

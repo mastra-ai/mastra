@@ -1,4 +1,4 @@
-import { BoardStageIcon, phaseIconKind } from '../../board/board-icons';
+import { PhaseIcon } from '../../board/board-icons';
 import type { PanelPhase } from './types';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ds/components/Popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
@@ -20,7 +20,6 @@ export function PhaseMovesPicker({
   phases,
   next,
   required,
-  boardId,
   disabled,
   onChange,
 }: {
@@ -29,7 +28,6 @@ export function PhaseMovesPicker({
   /** Where cards in this phase may go now. */
   next: readonly string[];
   required: readonly string[];
-  boardId: string;
   disabled: boolean;
   onChange: (nextPhases: string[]) => void;
 }) {
@@ -42,7 +40,7 @@ export function PhaseMovesPicker({
     );
 
   return (
-    <div className="flex flex-wrap items-center gap-1.25">
+    <div className="flex flex-wrap items-center gap-1.5">
       {allowed.length === 0 && (
         <Txt as="p" variant="caption" tone="muted">
           Cards stay here; no move is allowed.
@@ -55,15 +53,15 @@ export function PhaseMovesPicker({
             const chip = (
               <span
                 tabIndex={locked ? 0 : undefined}
-                className="inline-flex h-6 max-w-full min-w-0 items-center gap-1.25 rounded-xl bg-fill pr-2 pl-1.5 text-foreground"
+                className="inline-flex h-6 max-w-full min-w-0 items-center gap-1.5 rounded-xl bg-fill pr-2 pl-1.5 text-foreground"
               >
-                <PhaseIcon phase={other} boardId={boardId} />
-                <Txt as="span" variant="caption" className="truncate">
+                <PhaseIcon kind={other.kind} icon={other.icon} decorative />
+                <Txt as="span" variant="caption" truncate>
                   {other.name}
                 </Txt>
                 {locked && (
                   <>
-                    <IconLock aria-hidden className="size-icon-xs shrink-0 text-muted-foreground" />
+                    <IconLock aria-hidden tone="muted" className="size-icon-xs shrink-0" />
                     <span className="sr-only">(locked)</span>
                   </>
                 )}
@@ -89,8 +87,8 @@ export function PhaseMovesPicker({
           <PopoverTrigger size="icon-sm" variant="ghost" tooltip={`Change moves from ${phase.name}`}>
             <IconPlusMedium />
           </PopoverTrigger>
-          <PopoverContent align="start" className="w-72 p-1.5">
-            <Txt as="p" variant="caption" tone="muted" className="px-2 pt-0.5 pb-1.5">
+          <PopoverContent align="start" padding="menu">
+            <Txt as="p" variant="caption" tone="muted" className="mx-2 mt-0.5 mb-1.5">
               {phase.name} can move cards to
             </Txt>
             <ul aria-label={`Moves from ${phase.name}`} className="flex flex-col gap-0.5">
@@ -98,8 +96,8 @@ export function PhaseMovesPicker({
                 if (other.key === phase.key) {
                   return (
                     <li key={other.key} className="flex h-7.5 items-center gap-2 px-2">
-                      <PhaseIcon phase={other} boardId={boardId} />
-                      <Txt as="span" variant="body-sm" tone="muted" className="truncate">
+                      <PhaseIcon kind={other.kind} icon={other.icon} decorative />
+                      <Txt as="span" variant="body-sm" tone="muted" truncate>
                         {other.name}
                       </Txt>
                       <Txt as="span" variant="caption" tone="muted" className="ml-auto shrink-0">
@@ -121,8 +119,8 @@ export function PhaseMovesPicker({
                       onClick={locked ? undefined : () => toggle(other.key)}
                       className={cn(menuItemClass, 'w-full', locked && 'cursor-default')}
                     >
-                      <PhaseIcon phase={other} boardId={boardId} />
-                      <Txt as="span" variant="body-sm" tone={on ? 'ink' : 'muted'} className="truncate">
+                      <PhaseIcon kind={other.kind} icon={other.icon} decorative />
+                      <Txt as="span" variant="body-sm" tone={on ? 'ink' : 'muted'} truncate>
                         {other.name}
                       </Txt>
                       <span aria-hidden className="ml-auto grid shrink-0 place-items-center text-muted-foreground">
@@ -139,7 +137,7 @@ export function PhaseMovesPicker({
                 );
               })}
             </ul>
-            <Txt as="p" variant="caption" tone="muted" className="px-2 pt-1.5">
+            <Txt as="p" variant="caption" tone="muted" className="mx-2 mt-1.5">
               Waits for the board's Save.
             </Txt>
           </PopoverContent>
@@ -147,8 +145,4 @@ export function PhaseMovesPicker({
       )}
     </div>
   );
-}
-
-function PhaseIcon({ phase, boardId }: { phase: PanelPhase; boardId: string }) {
-  return <BoardStageIcon stage={phase.key} kind={phaseIconKind(boardId, phase.kind)} decorative />;
 }

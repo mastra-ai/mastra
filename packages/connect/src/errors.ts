@@ -19,7 +19,11 @@ export type MastraConnectErrorCode =
   // Raised at tool-execute time when the caller supplies a connection_name
   // that does not match any active connection for the provider. Recovery is
   // to call `<provider>__list_connections` and retry with a valid name.
-  | 'unknown_connection';
+  | 'unknown_connection'
+  // A proxy operation that has no meaning for this executor (for example
+  // connection/metadata access on Slack channel-app tools, which have no
+  // platform connection behind them).
+  | 'unsupported_operation';
 
 const MAX_DETAIL_LENGTH = 2000;
 

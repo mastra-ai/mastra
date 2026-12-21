@@ -3,7 +3,7 @@ import type { Connection } from 'oracledb';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { OracleTxClient } from '../../db';
-import { MemoryOracle } from '.';
+import { MemoryOracle } from './index';
 
 type SqlCall = {
   sql: string;

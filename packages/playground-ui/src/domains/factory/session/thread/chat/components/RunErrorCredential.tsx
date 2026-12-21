@@ -23,7 +23,7 @@ export function RunErrorCredential({ entryId, modelId }: { entryId: string; mode
   return (
     <Txt variant="body-sm" tone="muted">
       <Metadata>
-        <Metadata.Item className="gap-1.5">
+        <Metadata.Item>
           <HolderBadge holder={modelCredential.holder} />
           Runs on {modelCredential.credential}
         </Metadata.Item>

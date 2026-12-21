@@ -100,7 +100,7 @@ function SessionPreview({
   const linkShowsPullRequestState = card?.url != null && isPullRequestSource(card.source);
 
   return (
-    <div className="flex flex-col gap-3.5">
+    <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-2">
         <Txt as="p" variant="label" tone="ink" className="m-0 line-clamp-2 wrap-anywhere">
           {name}

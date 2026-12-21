@@ -29,10 +29,12 @@ export class MCPClientServerProxy extends MCPServerBase {
   private clientGetter: () => Promise<InternalMastraMCPClient>;
   private cachedClient: InternalMastraMCPClient | null = null;
   private cachedToolList: { tools: ToolInfo[] } | null = null;
+  private disconnector: (() => Promise<void>) | undefined;
 
   constructor(
     config: { name: string; version?: string; id?: string; description?: string },
     clientGetter: () => Promise<InternalMastraMCPClient>,
+    disconnector?: () => Promise<void>,
   ) {
     super({
       name: config.name,
@@ -42,6 +44,7 @@ export class MCPClientServerProxy extends MCPServerBase {
       tools: {},
     });
     this.clientGetter = clientGetter;
+    this.disconnector = disconnector;
   }
 
   /** The remote catalogue is fetched lazily; nothing is converted locally. */
@@ -153,6 +156,9 @@ export class MCPClientServerProxy extends MCPServerBase {
   public async close(): Promise<void> {
     this.cachedClient = null;
     this.cachedToolList = null;
+    if (this.disconnector) {
+      await this.disconnector();
+    }
   }
 
   public getServerInfo(): ServerInfo {

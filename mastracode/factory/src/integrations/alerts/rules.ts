@@ -6,7 +6,7 @@ import type {
   FactoryRuleDecision,
   PlatformAlertEvent,
 } from '@internal/factory-contract';
-import { boardForWorkItem, rulePhaseField, withBoardClosure, withIntakeTarget } from '../../boards/index.js';
+import { boardForWorkItem, isTerminalWorkItem, rulePhaseField, withIntakeTarget } from '../../boards/index.js';
 import type { BoardRegistry } from '../../boards/index.js';
 import { toBoardSource } from '../../boards/project-boards.js';
 import type { ProjectBoardSource } from '../../boards/project-boards.js';
@@ -301,7 +301,7 @@ export class PlatformAlertRules {
   #view(card: Card, boards: BoardRegistry): AlertCardView | null {
     const state = readState(card);
     if (!state) return null;
-    const terminal = withBoardClosure(boards, card).boardClosure?.itemTerminal ?? false;
+    const terminal = isTerminalWorkItem(boards, card);
     const entered = card.stageHistory.at(-1)?.enteredAt;
     return {
       id: card.id,
@@ -405,7 +405,6 @@ export class PlatformAlertRules {
             },
             board: boardForWorkItem(card),
             itemRevision: card.revision,
-            ...withBoardClosure(boards, card),
             ...rulePhaseField(boards, card),
           }
         : {}),
