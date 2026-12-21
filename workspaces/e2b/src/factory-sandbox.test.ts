@@ -400,7 +400,6 @@ describe('E2BFactorySandbox', () => {
         expect(sdk.getBuildStatus).not.toHaveBeenCalled();
       },
     );
-    });
 
     it('list returns the builds of the resolved template, newest first', async () => {
       const name = ref.slice(0, ref.lastIndexOf(':'));
