@@ -1071,7 +1071,9 @@ function searchTool(host: KnowledgePageToolHost) {
           ? []
           : hits.length === 0
             ? [
-                `results: no page or note contains any word of ${JSON.stringify(words || query)}. Search again with different key words, or browse with knowledge_list.`,
+                pageProperties !== undefined && !words
+                  ? 'results: no pages match these properties. Try different values or fewer properties.'
+                  : `results: no page or note contains any word of ${JSON.stringify(words || query)}. Search again with different key words, or browse with knowledge_list.`,
               ]
             : hits.length === max
               ? [
