@@ -24,3 +24,9 @@ Use readToolResult with toolCallId="call_1" and optional pattern. Lines: 482
 3   {"total":200,"vendor":"Vendor 1"},
 Next offset=4
 ```
+
+For an agent with a workspace, the processor writes each large result to a workspace file instead. The model reads it with the workspace file tools it already has, and no `readToolResult` tool is added. Set `storage` to force one or the other:
+
+```ts
+new ToolResultTruncationProcessor({ maxTokens: 300, storage: 'in-memory' }); // or 'workspace'
+```

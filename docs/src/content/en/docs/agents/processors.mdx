@@ -499,6 +499,8 @@ new ToolResultTruncationProcessor({
 })
 ```
 
+For an agent with a workspace, the processor writes large results to a workspace file instead. The model reads the file with its workspace file tools, and no extra tool is added. Set `storage` to `'in-memory'` or `'workspace'` to force one.
+
 See the [`ToolResultTruncationProcessor` reference](/reference/processors/tool-result-truncation-processor) for configuration options and the `readToolResult` input.
 
 ### `ToolSearchProcessor`

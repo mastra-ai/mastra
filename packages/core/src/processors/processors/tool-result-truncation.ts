@@ -1,8 +1,16 @@
-import type { LanguageModelV2Prompt, LanguageModelV2ToolResultOutput } from '@ai-sdk/provider-v5';
+import { createHash } from 'node:crypto';
+import type {
+  LanguageModelV2Prompt,
+  LanguageModelV2ToolResultOutput,
+  LanguageModelV2ToolResultPart,
+} from '@ai-sdk/provider-v5';
 import { estimateTokenCount } from 'tokenx';
 import { z } from 'zod/v4';
 import type { MastraDBMessage } from '../../agent/message-list';
 import { createTool } from '../../tools';
+import { WORKSPACE_TOOLS } from '../../workspace/constants';
+import { formatWithLineNumbers } from '../../workspace/line-utils';
+import type { AnyWorkspace } from '../../workspace/workspace';
 import type { ProcessInputStepArgs, ProcessLLMRequestArgs, ProcessLLMRequestResult, Processor } from '../index';
 
 /** Name of the tool this processor adds so the model can read truncated tool results. */
@@ -36,6 +44,23 @@ export interface ToolResultTruncationProcessorOptions {
    * @default true
    */
   enableSearch?: boolean;
+  /**
+   * Where the rest of a truncated result goes.
+   *
+   * - `'in-memory'`: held in memory for the step. The model reads it with `readToolResult`.
+   * - `'workspace'`: written to a file in the agent's workspace. The model reads it with the
+   *   workspace file tools it already has, and no `readToolResult` tool is added. Throws when
+   *   the agent has no workspace with a writable filesystem.
+   * - `'auto'`: `'workspace'` on a step where the agent has a writable workspace and the model
+   *   can call its read tool, `'in-memory'` otherwise.
+   * @default 'auto'
+   */
+  storage?: 'auto' | 'in-memory' | 'workspace';
+  /**
+   * Workspace directory the result files are written to.
+   * @default 'tool-results'
+   */
+  directory?: string;
 }
 
 /** One numbered line of a truncated result. `continued` marks a soft wrap of the line before it. */
@@ -47,7 +72,16 @@ type TruncationState = {
    * added the reader, filled by `processLLMRequest`, read by that step's reader.
    */
   results?: Map<string, ResultLine[]>;
+  /**
+   * Workspace mode: the preview of each result written in this request, by tool call id, with the
+   * text it was made from. A later step reuses it without laying the result out or touching the
+   * filesystem again.
+   */
+  files?: Map<string, { serialized: string; preview: string }>;
 };
+
+/** A tool result in the prompt that is over budget, with the value the model would have been sent. */
+type LargeResult = { part: LanguageModelV2ToolResultPart; serialized: string; value: unknown };
 
 /**
  * Keeps large tool results out of the prompt. A tool result over `maxTokens` is replaced, in the
@@ -58,7 +92,10 @@ type TruncationState = {
  * The reader sees the value the model would have seen: after redaction and `toModelOutput`. The
  * app, the stream and stored history keep the full original result.
  *
- * Lines are held in memory for the current step only and need no sandbox or external store.
+ * For an agent without a workspace, lines are held in memory for the current step only and the
+ * model reads them with a `readToolResult` tool this processor adds. For an agent with a
+ * workspace, the result is written to a workspace file instead and the model reads it with the
+ * workspace file tools. `storage` forces one or the other.
  *
  * @example
  * ```ts
@@ -77,6 +114,8 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
   private readonly maxTokens: number;
   private readonly previewLines: number;
   private readonly enableSearch: boolean;
+  private readonly storage: 'auto' | 'in-memory' | 'workspace';
+  private readonly directory: string;
   /** Longest line, in characters, before it is soft-wrapped. */
   private readonly lineWidth: number;
   /**
@@ -97,16 +136,35 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
     this.maxTokens = maxTokens;
     this.previewLines = previewLines;
     this.enableSearch = options.enableSearch ?? true;
+    this.storage = options.storage ?? 'auto';
+    this.directory = (options.directory ?? 'tool-results').replace(/\/+$/, '');
+    if (!this.directory) {
+      throw new Error('ToolResultTruncationProcessor: directory must not be empty');
+    }
     this.lineWidth = Math.min(2000, Math.max(40, maxTokens * 2));
     this.lineTokens = Math.max(1, Math.floor(maxTokens / 2));
   }
 
-  processInputStep({ messages, tools, activeTools, toolChoice, state }: ProcessInputStepArgs) {
+  async processInputStep({
+    messages,
+    tools,
+    activeTools,
+    toolChoice,
+    state,
+    agent,
+    requestContext,
+  }: ProcessInputStepArgs) {
     const stepState = state as TruncationState;
     // Lines from an earlier step must never leak into this one.
     stepState.results = undefined;
 
+    // A result in a workspace file is read with the workspace file tools: there is no reader to add.
+    if (this.storage === 'workspace') return;
     if (!this.hasLargeResult(messages)) return;
+    if (this.storage === 'auto') {
+      const access = fileAccess(await agent?.getWorkspace({ requestContext }), tools, activeTools);
+      if (access.filesystem && access.canRead) return;
+    }
     // A tool of the same name is the app's own: never shadow it.
     if (tools && READ_TOOL_RESULT_TOOL_NAME in tools) return;
     // The model must be able to call the reader, or a truncated result is lost to it.
@@ -122,43 +180,86 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
     };
   }
 
-  processLLMRequest({ prompt, tools, activeTools, state }: ProcessLLMRequestArgs): ProcessLLMRequestResult {
-    const { results } = state as TruncationState;
+  processLLMRequest(args: ProcessLLMRequestArgs): Promise<ProcessLLMRequestResult> | ProcessLLMRequestResult {
+    const { prompt, tools, activeTools, state } = args;
     // Set only when this step added the reader, which processInputStep never does over an app tool
-    // of the same name. Tools here are converted copies, so check by name.
+    // of the same name, or when the step's results go to a workspace file.
+    const { results } = state as TruncationState;
+    if (this.storage === 'workspace' || (this.storage === 'auto' && !results)) return this.offloadToWorkspace(args);
     if (!results) return;
     // Truncate only when the model will be offered the reader: a later processor or prepareStep
     // may have removed it or left it out of activeTools.
-    if (!tools || !(READ_TOOL_RESULT_TOOL_NAME in tools)) return;
-    if (activeTools && !activeTools.includes(READ_TOOL_RESULT_TOOL_NAME)) return;
+    if (!isOffered(READ_TOOL_RESULT_TOOL_NAME, tools, activeTools)) return;
 
-    let changed = false;
-    const nextPrompt = prompt.map(message => {
-      if (message.role !== 'tool') return message;
+    const previews = new Map<LanguageModelV2ToolResultPart, string>();
+    for (const { part, value } of this.largeResults(prompt, [READ_TOOL_RESULT_TOOL_NAME])) {
+      const lines = this.toLines(value);
+      results.set(part.toolCallId, lines);
+      previews.set(part, this.preview(part.toolCallId, lines));
+    }
+    return withPreviews(prompt, previews);
+  }
 
-      let messageChanged = false;
-      const content = message.content.map(part => {
-        if (part.type !== 'tool-result' || part.toolName === READ_TOOL_RESULT_TOOL_NAME) return part;
+  /**
+   * Writes each over-budget result to a file in the step's workspace and sends the model a
+   * preview that names the file and the workspace tools that read it.
+   */
+  private async offloadToWorkspace({
+    prompt,
+    tools,
+    activeTools,
+    workspace,
+    state,
+  }: ProcessLLMRequestArgs): Promise<ProcessLLMRequestResult> {
+    const { filesystem, readTool, grepTool, canRead, canSearch } = fileAccess(workspace, tools, activeTools);
 
+    // What the model reads back from a result file is never itself written to a file.
+    const large = this.largeResults(prompt, [readTool, grepTool]);
+    if (large.length === 0) return;
+
+    if (!filesystem) {
+      if (this.storage === 'auto') return;
+      throw new Error(
+        "ToolResultTruncationProcessor: storage 'workspace' needs an agent workspace with a writable filesystem",
+      );
+    }
+    // The model must be able to read the file, or a truncated result is lost to it.
+    if (!canRead) return;
+
+    const stepState = state as TruncationState;
+    const files = (stepState.files ??= new Map());
+    const previews = new Map<LanguageModelV2ToolResultPart, string>();
+    for (const { part, serialized, value } of large) {
+      let file = files.get(part.toolCallId);
+      if (file?.serialized !== serialized) {
+        const lines = logicalLines(value, this.lineWidth);
+        const content = lines.join('\n');
+        const path = `${this.directory}/${resultFileName(part.toolName, content)}`;
+        // The name carries a hash of the content, so a file that exists already holds this result.
+        if (!(await filesystem.exists(path))) {
+          await filesystem.writeFile(path, content, { recursive: true });
+        }
+        file = { serialized, preview: this.filePreview(path, lines, readTool, canSearch ? grepTool : undefined) };
+        files.set(part.toolCallId, file);
+      }
+      previews.set(part, file.preview);
+    }
+    return withPreviews(prompt, previews);
+  }
+
+  /** Tool results in the prompt that are over budget, leaving out what the `readers` returned. */
+  private largeResults(prompt: LanguageModelV2Prompt, readers: string[]): LargeResult[] {
+    const large: LargeResult[] = [];
+    for (const message of prompt) {
+      if (message.role !== 'tool') continue;
+      for (const part of message.content) {
+        if (part.type !== 'tool-result' || readers.includes(part.toolName)) continue;
         const visible = modelVisibleText(part.output);
-        if (visible === undefined || estimateTokenCount(visible.serialized) <= this.maxTokens) return part;
-
-        const lines = this.toLines(visible.value);
-        results.set(part.toolCallId, lines);
-        messageChanged = true;
-        const isError = part.output.type === 'error-text' || part.output.type === 'error-json';
-        return {
-          ...part,
-          output: { type: isError ? 'error-text' : 'text', value: this.preview(part.toolCallId, lines) } as const,
-        };
-      });
-
-      if (!messageChanged) return message;
-      changed = true;
-      return { ...message, content };
-    });
-
-    return changed ? { prompt: nextPrompt as LanguageModelV2Prompt } : undefined;
+        if (visible === undefined || estimateTokenCount(visible.serialized) <= this.maxTokens) continue;
+        large.push({ part, ...visible });
+      }
+    }
+    return large;
   }
 
   /**
@@ -247,6 +348,36 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
     return [header, ...indexes.map(i => renderLine(lines, i)), this.readFooter(lines, indexes)].join('\n');
   }
 
+  /**
+   * The preview of a result written to a workspace file. Its lines are numbered like the
+   * workspace read tool numbers them, so the model can carry on from the last one it saw.
+   */
+  private filePreview(path: string, lines: string[], readTool: string, searchTool: string | undefined): string {
+    const header =
+      `Full result saved to ${path}. Lines: ${lines.length}\n` +
+      `Read it with ${readTool} (path, offset, limit)` +
+      (searchTool ? ` or search it with ${searchTool}` : '') +
+      '.';
+    const shown: string[] = [];
+    // Tokens left for lines after the header. A line costs its text and its line number.
+    let room = this.maxTokens - estimateTokenCount(header);
+    for (const line of lines.slice(0, this.previewLines)) {
+      const cost = estimateTokenCount(line) + 2;
+      if (line.length <= this.lineWidth && cost <= room) {
+        shown.push(line);
+        room -= cost;
+        continue;
+      }
+      // The first line is too long for the preview: show its start. The file holds all of it.
+      if (shown.length === 0 && room > 4) {
+        const start = line.slice(0, pairBoundary(line, Math.min(this.lineWidth, line.length)));
+        shown.push(`${fitTokens(start, Math.min(this.lineTokens, room - 4))[0]}…`);
+      }
+      break;
+    }
+    return shown.length > 0 ? `${header}\n${formatWithLineNumbers(shown.join('\n'))}` : header;
+  }
+
   private readPage(lines: ResultLine[], offset: number, limit: number | undefined): string {
     const indexes = this.fitPage(lines, lineIndexesFrom(offset - 1, lines.length), limit, 0);
     return [...indexes.map(i => renderLine(lines, i)), this.readFooter(lines, indexes)].join('\n');
@@ -307,13 +438,80 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
 
   /** Splits a model-visible value into numbered lines, soft-wrapping any line over `lineWidth` or `lineTokens`. */
   private toLines(value: unknown): ResultLine[] {
-    const logical = typeof value === 'string' ? textLines(value, this.lineWidth) : jsonLines(value, this.lineWidth);
     const lines: ResultLine[] = [];
-    for (const line of logical) {
+    for (const line of logicalLines(value, this.lineWidth)) {
       wrap(line, this.lineWidth, this.lineTokens).forEach((text, i) => lines.push({ text, continued: i > 0 }));
     }
     return lines;
   }
+}
+
+/** Whether the model can call `name` on this step. Tools reach the request hook as converted copies, so check by name. */
+function isOffered(
+  name: string,
+  tools: Record<string, unknown> | undefined,
+  activeTools: string[] | undefined,
+): boolean {
+  return !!tools && name in tools && (!activeTools || activeTools.includes(name));
+}
+
+/**
+ * How a result file in `workspace` would be written and read on this step. `filesystem` is set
+ * only when the workspace has one that can be written to.
+ */
+function fileAccess(
+  workspace: AnyWorkspace | undefined,
+  tools: Record<string, unknown> | undefined,
+  activeTools: string[] | undefined,
+) {
+  // A workspace can rename its tools, so ask it what the model calls them.
+  const toolsConfig = workspace?.getToolsConfig();
+  const readTool = toolsConfig?.[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE]?.name ?? WORKSPACE_TOOLS.FILESYSTEM.READ_FILE;
+  const grepTool = toolsConfig?.[WORKSPACE_TOOLS.FILESYSTEM.GREP]?.name ?? WORKSPACE_TOOLS.FILESYSTEM.GREP;
+  const filesystem = workspace?.filesystem;
+  return {
+    filesystem: filesystem && !filesystem.readOnly ? filesystem : undefined,
+    readTool,
+    grepTool,
+    canRead: isOffered(readTool, tools, activeTools),
+    canSearch: isOffered(grepTool, tools, activeTools),
+  };
+}
+
+/** A copy of `prompt` with each tool result in `previews` replaced by its preview. An error result stays an error. */
+function withPreviews(
+  prompt: LanguageModelV2Prompt,
+  previews: Map<LanguageModelV2ToolResultPart, string>,
+): ProcessLLMRequestResult {
+  if (previews.size === 0) return;
+  const next = prompt.map(message => {
+    if (message.role !== 'tool' || !message.content.some(part => previews.has(part))) return message;
+    const content = message.content.map(part => {
+      const preview = previews.get(part);
+      if (preview === undefined) return part;
+      const isError = part.output.type === 'error-text' || part.output.type === 'error-json';
+      return { ...part, output: { type: isError ? 'error-text' : 'text', value: preview } as const };
+    });
+    return { ...message, content };
+  });
+  return { prompt: next as LanguageModelV2Prompt };
+}
+
+/**
+ * File name for a result in the workspace: the tool's name and a hash of the content. Tool call
+ * ids are no use here, since some providers reuse them across threads. With the hash, two
+ * different results never share a file, identical results share one, and a file that exists
+ * already holds exactly this result.
+ */
+function resultFileName(toolName: string, content: string): string {
+  const name = toolName.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80);
+  const hash = createHash('sha256').update(content).digest('hex').slice(0, 12);
+  return `${name}-${hash}.txt`;
+}
+
+/** Lines of a model-visible value before any soft wrap: text on its line breaks, JSON one entry per line. */
+function logicalLines(value: unknown, width: number): string[] {
+  return typeof value === 'string' ? textLines(value, width) : jsonLines(value, width);
 }
 
 /**

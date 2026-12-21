@@ -1,7 +1,12 @@
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import type { LanguageModelV2Prompt, LanguageModelV2ToolResultOutput } from '@ai-sdk/provider-v5';
 import { estimateTokenCount } from 'tokenx';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { MastraDBMessage } from '../../agent/message-list';
+import { LocalFilesystem } from '../../workspace/filesystem';
+import { Workspace } from '../../workspace/workspace';
 import type { ProcessInputStepArgs, ProcessLLMRequestArgs } from '../index';
 import { ToolResultTruncationProcessor } from './tool-result-truncation';
 import type { ToolResultTruncationProcessorOptions } from './tool-result-truncation';
@@ -31,14 +36,14 @@ function storedResult(result: unknown): MastraDBMessage {
 }
 
 /** Runs one step: the input-step hook, then the request hook on a prompt holding `output`. */
-function runStep(
+async function runStep(
   options: ToolResultTruncationProcessorOptions,
   output: LanguageModelV2ToolResultOutput,
   step: { activeTools?: string[]; toolChoice?: ProcessInputStepArgs['toolChoice'] } = {},
 ) {
   const processor = new ToolResultTruncationProcessor(options);
   const state: Record<string, unknown> = {};
-  const stepResult = processor.processInputStep({
+  const stepResult = await processor.processInputStep({
     messages: [storedResult(output.value)],
     tools: { fetch: {} },
     activeTools: step.activeTools,
@@ -49,7 +54,7 @@ function runStep(
   const prompt: LanguageModelV2Prompt = [
     { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'call_1', toolName: 'fetch', output }] },
   ];
-  const request = processor.processLLMRequest({
+  const request = await processor.processLLMRequest({
     prompt,
     tools,
     activeTools: stepResult?.activeTools,
@@ -100,7 +105,7 @@ describe('ToolResultTruncationProcessor', () => {
       i % 7 === 0 ? '' : `${i}: ${'🙂 status ok, '.repeat(i % 3 === 0 ? 40 : 2)}end`,
     ).join('\r\n');
     const maxTokens = 120;
-    const { output, read } = runStep({ maxTokens, previewLines: 2 }, { type: 'text', value: original });
+    const { output, read } = await runStep({ maxTokens, previewLines: 2 }, { type: 'text', value: original });
     expect(output.type).toBe('text');
 
     const { pages, logical } = await pageThrough(read);
@@ -117,7 +122,7 @@ describe('ToolResultTruncationProcessor', () => {
       '\n',
     );
     const maxTokens = 120;
-    const { read } = runStep({ maxTokens }, { type: 'text', value: original });
+    const { read } = await runStep({ maxTokens }, { type: 'text', value: original });
 
     const all = await read({});
     expect(estimateTokenCount(all)).toBeGreaterThan(maxTokens);
@@ -142,7 +147,7 @@ describe('ToolResultTruncationProcessor', () => {
   it('finds a search term that a soft wrap splits, on the line where it starts', async () => {
     // Line width is 2 * maxTokens = 80 characters, so "NEEDLE" spans lines 1 and 2.
     const value = `${'x'.repeat(77)}NEEDLE${'y'.repeat(400)}`;
-    const { read } = runStep({ maxTokens: 40 }, { type: 'text', value });
+    const { read } = await runStep({ maxTokens: 40 }, { type: 'text', value });
 
     expect(await read({ pattern: 'needle' })).toBe(`1   ${'x'.repeat(77)}NEE\nEnd of matches.`);
   });
@@ -151,7 +156,7 @@ describe('ToolResultTruncationProcessor', () => {
     // Line width is 80 characters, so the 170-character token runs from line 1 into line 4.
     const token = 'A1b2C3d4E5'.repeat(17);
     const value = `${'x'.repeat(77)}${token}${'y'.repeat(400)}`;
-    const { read } = runStep({ maxTokens: 40 }, { type: 'text', value });
+    const { read } = await runStep({ maxTokens: 40 }, { type: 'text', value });
 
     expect(await read({ pattern: token.toLowerCase() })).toBe(`1   ${'x'.repeat(77)}A1b\nEnd of matches.`);
   });
@@ -163,7 +168,7 @@ describe('ToolResultTruncationProcessor', () => {
       (_, i) => `{"id":${9007199254740993n + BigInt(i)},"price":1.50,"rate":1E+2,"name":"caf\\u00e9 ${i}"}`,
     );
     const value = `[\n  ${rows.join(',\n  ')}\n]`;
-    const { output, read } = runStep({ maxTokens: 100, previewLines: 2 }, { type: 'text', value });
+    const { output, read } = await runStep({ maxTokens: 100, previewLines: 2 }, { type: 'text', value });
 
     expect(output.value).toBe(
       [
@@ -184,7 +189,7 @@ describe('ToolResultTruncationProcessor', () => {
   it.each(['界', '☀'])('keeps every line and page of dense text (%s) within budget', async character => {
     const original = character.repeat(500);
     const maxTokens = 100;
-    const { output, read } = runStep({ maxTokens }, { type: 'text', value: original });
+    const { output, read } = await runStep({ maxTokens }, { type: 'text', value: original });
 
     expect(estimateTokenCount(output.value as string)).toBeLessThanOrEqual(maxTokens);
     const { pages, logical } = await pageThrough(read);
@@ -201,7 +206,7 @@ describe('ToolResultTruncationProcessor', () => {
     // "İ" lowercases to two characters, so the lowercased text is longer than the original.
     const pattern = 'İ'.repeat(170);
     const value = `${'x'.repeat(80)}${pattern}${'y'.repeat(400)}`;
-    const { read } = runStep({ maxTokens: 40 }, { type: 'text', value });
+    const { read } = await runStep({ maxTokens: 40 }, { type: 'text', value });
 
     const matches = (await read({ pattern })).split('\n');
     expect(matches.pop()).toBe('End of matches.');
@@ -210,7 +215,7 @@ describe('ToolResultTruncationProcessor', () => {
 
   it('pages search matches and says when more remain', async () => {
     const value = Array.from({ length: 300 }, (_, i) => `row ${i}`).join('\n');
-    const { read } = runStep({ maxTokens: 50 }, { type: 'text', value });
+    const { read } = await runStep({ maxTokens: 50 }, { type: 'text', value });
 
     expect(await read({ pattern: 'row 29', limit: 2 })).toBe('30   row 29\n291   row 290\nNext offset=292');
     expect(await read({ pattern: 'row 29', offset: 299, limit: 2 })).toBe(
@@ -218,8 +223,8 @@ describe('ToolResultTruncationProcessor', () => {
     );
   });
 
-  it('refuses a search pattern over 1000 characters', () => {
-    const { tools } = runStep({ maxTokens: 50 }, { type: 'text', value: 'row\n'.repeat(300) });
+  it('refuses a search pattern over 1000 characters', async () => {
+    const { tools } = await runStep({ maxTokens: 50 }, { type: 'text', value: 'row\n'.repeat(300) });
     const schema = (tools!.readToolResult as { inputSchema: { safeParse: (input: unknown) => { success: boolean } } })
       .inputSchema;
 
@@ -230,7 +235,7 @@ describe('ToolResultTruncationProcessor', () => {
   it('still returns one line a page when the budget is too small for any line', async () => {
     const rows = Array.from({ length: 30 }, (_, i) => `row ${i}`);
     const maxTokens = 5;
-    const { read } = runStep({ maxTokens }, { type: 'text', value: rows.join('\n') });
+    const { read } = await runStep({ maxTokens }, { type: 'text', value: rows.join('\n') });
 
     const { pages, logical } = await pageThrough(read);
     expect(pages[0]).toBe('1   row 0\nNext offset=2');
@@ -239,15 +244,15 @@ describe('ToolResultTruncationProcessor', () => {
     expect(logical).toEqual(rows);
   });
 
-  it('keeps a large error result an error', () => {
-    const { output } = runStep({ maxTokens: 50 }, { type: 'error-text', value: 'stack frame\n'.repeat(200) });
+  it('keeps a large error result an error', async () => {
+    const { output } = await runStep({ maxTokens: 50 }, { type: 'error-text', value: 'stack frame\n'.repeat(200) });
 
     expect(output.type).toBe('error-text');
     expect(output.value).toMatch(/^Use readToolResult with toolCallId="call_1" and optional pattern\. Lines: 201\n/);
   });
 
-  it('offers no pattern when search is off', () => {
-    const { output, tools } = runStep(
+  it('offers no pattern when search is off', async () => {
+    const { output, tools } = await runStep(
       { maxTokens: 50, enableSearch: false },
       { type: 'text', value: 'row\n'.repeat(300) },
     );
@@ -258,20 +263,251 @@ describe('ToolResultTruncationProcessor', () => {
   });
 
   it('answers RESULT_UNAVAILABLE for a tool call it did not truncate', async () => {
-    const { read } = runStep({ maxTokens: 50 }, { type: 'text', value: 'row\n'.repeat(300) });
+    const { read } = await runStep({ maxTokens: 50 }, { type: 'text', value: 'row\n'.repeat(300) });
 
     expect(await read({ toolCallId: 'call_unknown' })).toMatch(/^RESULT_UNAVAILABLE/);
   });
 
-  it('sends the full result when the model cannot call the reader', () => {
+  it('sends the full result when the model cannot call the reader', async () => {
     const value = 'row\n'.repeat(300);
 
-    expect(runStep({ maxTokens: 50 }, { type: 'text', value }, { toolChoice: 'none' }).output).toEqual({
-      type: 'text',
-      value,
+    const none = await runStep({ maxTokens: 50 }, { type: 'text', value }, { toolChoice: 'none' });
+    expect(none.output).toEqual({ type: 'text', value });
+    const forced = await runStep(
+      { maxTokens: 50 },
+      { type: 'text', value },
+      { toolChoice: { type: 'tool', toolName: 'fetch' } },
+    );
+    expect(forced.output).toEqual({ type: 'text', value });
+  });
+});
+
+describe('ToolResultTruncationProcessor with a workspace', () => {
+  let tempDir: string;
+
+  beforeEach(async () => {
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'truncation-workspace-'));
+  });
+
+  afterEach(async () => {
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+  });
+
+  const fileTools = { mastra_workspace_read_file: {}, mastra_workspace_grep: {} };
+
+  /** Runs the request hook on a prompt holding one tool result, as one step of a request. */
+  async function request(
+    processor: ToolResultTruncationProcessor,
+    value: string,
+    step: {
+      workspace?: Workspace<LocalFilesystem>;
+      tools?: Record<string, unknown>;
+      activeTools?: string[];
+      state?: Record<string, unknown>;
+    } = {},
+  ) {
+    const prompt: LanguageModelV2Prompt = [
+      {
+        role: 'tool',
+        content: [{ type: 'tool-result', toolCallId: 'call_1', toolName: 'fetch', output: { type: 'text', value } }],
+      },
+    ];
+    const result = await processor.processLLMRequest({
+      prompt,
+      workspace:
+        'workspace' in step
+          ? step.workspace
+          : new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir }) }),
+      tools: step.tools ?? fileTools,
+      activeTools: step.activeTools,
+      state: step.state ?? {},
+    } as unknown as ProcessLLMRequestArgs);
+    const sent = result && 'prompt' in result ? result.prompt! : prompt;
+    return (sent[0]!.content as Array<{ output: { value: string } }>)[0]!.output.value;
+  }
+
+  const savedPath = (preview: string) => /^Full result saved to (\S+)\. Lines: \d+\n/.exec(preview)![1]!;
+  const files = () => fs.readdir(path.join(tempDir, 'tool-results')).catch(() => [] as string[]);
+  const rows = (name: string) => Array.from({ length: 300 }, (_, i) => `${name} ${i}`).join('\n');
+
+  /** Runs both hooks of one step for an agent whose workspace is `workspace`, as the loop does. */
+  async function step(
+    processor: ToolResultTruncationProcessor,
+    workspace: Workspace<LocalFilesystem> | undefined,
+    tools: Record<string, unknown> = fileTools,
+  ) {
+    const state = {};
+    const stepResult = await processor.processInputStep({
+      messages: [storedResult(rows('row'))],
+      tools,
+      state,
+      agent: { getWorkspace: async () => workspace },
+    } as unknown as ProcessInputStepArgs);
+    const stepTools = stepResult?.tools ?? tools;
+    return {
+      toolNames: Object.keys(stepTools),
+      sent: await request(processor, rows('row'), { workspace, tools: stepTools, state }),
+    };
+  }
+
+  const localWorkspace = (config = {}) =>
+    new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir }), ...config });
+
+  it('picks the workspace file by default when the agent has a workspace, and adds no reader tool', async () => {
+    const { toolNames, sent } = await step(new ToolResultTruncationProcessor({ maxTokens: 50 }), localWorkspace());
+
+    expect(toolNames).not.toContain('readToolResult');
+    expect(sent).toMatch(/^Full result saved to tool-results\/fetch-[0-9a-f]{12}\.txt\. Lines: 300\n/);
+    expect(await files()).toHaveLength(1);
+  });
+
+  it('picks the in-memory reader by default when the agent has no workspace', async () => {
+    const { toolNames, sent } = await step(new ToolResultTruncationProcessor({ maxTokens: 50 }), undefined, {
+      fetch: {},
     });
-    expect(
-      runStep({ maxTokens: 50 }, { type: 'text', value }, { toolChoice: { type: 'tool', toolName: 'fetch' } }).output,
-    ).toEqual({ type: 'text', value });
+
+    expect(toolNames).toContain('readToolResult');
+    expect(sent).toMatch(/^Use readToolResult with toolCallId="call_1" and optional pattern\. Lines: 300\n/);
+  });
+
+  it('picks the in-memory reader by default when the workspace cannot be written to or read with a tool', async () => {
+    const processor = new ToolResultTruncationProcessor({ maxTokens: 50 });
+    const readOnly = new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir, readOnly: true }) });
+    const noReadTool = localWorkspace({ tools: { mastra_workspace_read_file: { enabled: false } } });
+
+    for (const [workspace, tools] of [
+      [readOnly, fileTools],
+      [noReadTool, { mastra_workspace_grep: {} }],
+    ] as const) {
+      const { toolNames, sent } = await step(processor, workspace, tools);
+      expect(toolNames).toContain('readToolResult');
+      expect(sent).toMatch(/^Use readToolResult with toolCallId="call_1"/);
+    }
+    expect(await files()).toEqual([]);
+  });
+
+  it("keeps results in memory with storage: 'in-memory', even when the agent has a workspace", async () => {
+    const { toolNames, sent } = await step(
+      new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'in-memory' }),
+      localWorkspace(),
+    );
+
+    expect(toolNames).toContain('readToolResult');
+    expect(sent).toMatch(/^Use readToolResult with toolCallId="call_1"/);
+    expect(await files()).toEqual([]);
+  });
+
+  it("adds no reader tool with storage: 'workspace'", async () => {
+    const { toolNames, sent } = await step(
+      new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' }),
+      localWorkspace(),
+    );
+
+    expect(toolNames).not.toContain('readToolResult');
+    expect(sent).toMatch(/^Full result saved to tool-results\/fetch-[0-9a-f]{12}\.txt/);
+  });
+
+  it("fails with a clear error with storage: 'workspace' when the agent has no workspace to write to", async () => {
+    const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
+
+    await expect(request(processor, rows('row'), { workspace: undefined })).rejects.toThrow(
+      "storage 'workspace' needs an agent workspace with a writable filesystem",
+    );
+    // A result within budget needs no workspace.
+    expect(await request(processor, 'small', { workspace: undefined })).toBe('small');
+  });
+
+  it('keeps two results that share a tool call id in separate files', async () => {
+    // Some providers number tool calls from 1 in every thread, and both results come from one tool.
+    const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
+
+    const first = savedPath(await request(processor, rows('alpha')));
+    const second = savedPath(await request(processor, rows('beta')));
+
+    expect(first).not.toBe(second);
+    expect(await fs.readFile(path.join(tempDir, first), 'utf8')).toBe(rows('alpha'));
+    expect(await fs.readFile(path.join(tempDir, second), 'utf8')).toBe(rows('beta'));
+  });
+
+  it('writes a result once, and sends the same preview on every step and every request', async () => {
+    const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
+    const state = {};
+
+    const preview = await request(processor, rows('row'), { state });
+    const [name] = await files();
+    const written = await fs.stat(path.join(tempDir, 'tool-results', name!));
+
+    // A later step of the same request, then a new request.
+    expect(await request(processor, rows('row'), { state })).toBe(preview);
+    expect(await request(processor, rows('row'))).toBe(preview);
+    expect(await files()).toEqual([name]);
+    expect((await fs.stat(path.join(tempDir, 'tool-results', name!))).mtimeMs).toBe(written.mtimeMs);
+  });
+
+  it('writes to the directory it is given and names the tools as the workspace renamed them', async () => {
+    const processor = new ToolResultTruncationProcessor({
+      maxTokens: 50,
+      previewLines: 1,
+      storage: 'workspace',
+      directory: 'scratch/results/',
+    });
+    const workspace = new Workspace({
+      filesystem: new LocalFilesystem({ basePath: tempDir }),
+      tools: { mastra_workspace_read_file: { name: 'view' }, mastra_workspace_grep: { name: 'search' } },
+    });
+
+    const preview = await request(processor, rows('row'), { workspace, tools: { view: {}, search: {} } });
+
+    expect(preview).toMatch(
+      /^Full result saved to scratch\/results\/fetch-[0-9a-f]{12}\.txt\. Lines: 300\nRead it with view \(path, offset, limit\) or search it with search\.\n {5}1→row 0$/,
+    );
+    expect(await fs.readFile(path.join(tempDir, savedPath(preview)), 'utf8')).toBe(rows('row'));
+  });
+
+  it('sends the full result when the model cannot call the read tool on this step', async () => {
+    const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
+
+    expect(await request(processor, rows('row'), { activeTools: ['fetch'] })).toBe(rows('row'));
+    expect(await request(processor, rows('row'), { tools: { fetch: {} } })).toBe(rows('row'));
+    expect(await files()).toEqual([]);
+  });
+
+  it('never writes what the model read back from a result file to another file', async () => {
+    const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
+    const prompt: LanguageModelV2Prompt = [
+      {
+        role: 'tool',
+        content: [
+          {
+            type: 'tool-result',
+            toolCallId: 'call_2',
+            toolName: 'mastra_workspace_read_file',
+            output: { type: 'text', value: rows('row') },
+          },
+        ],
+      },
+    ];
+
+    const result = await processor.processLLMRequest({
+      prompt,
+      workspace: new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir }) }),
+      tools: fileTools,
+      state: {},
+    } as unknown as ProcessLLMRequestArgs);
+
+    expect(result).toBeUndefined();
+    expect(await files()).toEqual([]);
+  });
+
+  it('cuts a long first line in the preview and keeps all of it in the file', async () => {
+    const maxTokens = 100;
+    const processor = new ToolResultTruncationProcessor({ maxTokens, storage: 'workspace' });
+    const value = `${'界'.repeat(5000)}\nsecond line`;
+
+    const preview = await request(processor, value);
+
+    expect(estimateTokenCount(preview)).toBeLessThanOrEqual(maxTokens);
+    expect(preview).toMatch(/\n {5}1→界+…$/);
+    expect(await fs.readFile(path.join(tempDir, savedPath(preview)), 'utf8')).toBe(value);
   });
 });

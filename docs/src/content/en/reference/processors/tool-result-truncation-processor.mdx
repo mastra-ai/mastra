@@ -11,6 +11,8 @@ The `ToolResultTruncationProcessor` is an **input processor** that keeps large t
 
 Only the outgoing prompt changes. Your application, the stream, and stored history keep the full original result.
 
+For an agent with a workspace, the processor writes each large result to a workspace file instead. The model then reads the file with its workspace file tools, and no `readToolResult` tool is added. See [Store results in a workspace file](#store-results-in-a-workspace-file).
+
 ## Usage example
 
 ```typescript title="src/mastra/agents/data-agent.ts"
@@ -69,6 +71,21 @@ export const agent = new Agent({
               isOptional: true,
               defaultValue: 'true',
             },
+            {
+              name: 'storage',
+              type: "'auto' | 'in-memory' | 'workspace'",
+              description:
+                "Where the rest of a truncated result goes. `'in-memory'` keeps it in memory for the step and adds the `readToolResult` tool. `'workspace'` writes it to a file in the agent's workspace, which the model reads with the workspace file tools. `'auto'` uses `'workspace'` on a step where the agent has a writable workspace and the model can call its read tool, and `'in-memory'` otherwise.",
+              isOptional: true,
+              defaultValue: "'auto'",
+            },
+            {
+              name: 'directory',
+              type: 'string',
+              description: 'Workspace directory the result files are written to.',
+              isOptional: true,
+              defaultValue: "'tool-results'",
+            },
           ],
         },
       ],
@@ -96,14 +113,14 @@ export const agent = new Agent({
       name: 'processInputStep',
       type: '(args: ProcessInputStepArgs) => ProcessInputStepResult | undefined',
       description:
-        'Adds the `readToolResult` tool for the step when a stored tool result is likely over budget. Returns undefined when no tool result is large.',
+        "Adds the `readToolResult` tool for the step when a stored tool result is likely over budget. Returns undefined when no tool result is large, or when the step's results go to a workspace file.",
       isOptional: false,
     },
     {
       name: 'processLLMRequest',
       type: '(args: ProcessLLMRequestArgs) => ProcessLLMRequestResult | undefined',
       description:
-        'Replaces each over-budget tool result in the outgoing prompt with a preview. Changes are transient and are not persisted to the message list or memory.',
+        "Replaces each over-budget tool result in the outgoing prompt with a preview. When the step's results go to a workspace file, it writes the file first. Changes to the prompt are transient and are not persisted to the message list or memory.",
       isOptional: false,
     },
   ]}
@@ -177,15 +194,77 @@ readToolResult({ toolCallId: 'call_1', pattern: 'Northfield' })
 
 A tool call ID that wasn't truncated in the current step returns `RESULT_UNAVAILABLE`.
 
+## Store results in a workspace file
+
+When the agent has a [workspace](/reference/workspace/workspace-class) with a writable filesystem, such as [`LocalFilesystem`](/reference/workspace/local-filesystem), the processor writes each over-budget result to a file in it and adds no tool. You don't pass the workspace to the processor. It uses the one the agent's tools use on that step:
+
+```typescript title="src/mastra/agents/data-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ToolResultTruncationProcessor } from '@mastra/core/processors'
+import { LocalFilesystem, Workspace } from '@mastra/core/workspace'
+
+export const agent = new Agent({
+  id: 'data-agent',
+  name: 'Data Agent',
+  instructions: 'You answer questions about sales data.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  tools: { queryDatabase },
+  workspace: new Workspace({
+    filesystem: new LocalFilesystem({ basePath: './workspace' }),
+  }),
+  inputProcessors: [
+    new ToolResultTruncationProcessor({
+      maxTokens: 300,
+      previewLines: 3,
+    }),
+  ],
+})
+```
+
+The preview names the file and the workspace tools that read it:
+
+```text
+Full result saved to tool-results/queryDatabase-3f2a9c1b04de.txt. Lines: 482
+Read it with mastra_workspace_read_file (path, offset, limit) or search it with mastra_workspace_grep.
+     1→[
+     2→{"total":200,"vendor":"Vendor 0"},
+     3→{"total":200,"vendor":"Vendor 1"},
+```
+
+The file holds the value the model would have seen, laid out the same way as the in-memory preview but without soft wraps. Its line numbers match what the read tool returns. Keep these points in mind:
+
+- **File names**: A file is named after the tool and a hash of its content. A result is written once, identical results share one file, and different results never do.
+- **Missing files**: When a file is gone on a later turn, for example because the sandbox was replaced, the processor writes it again from the stored result.
+- **Page size**: Results of the workspace read and search tools are never truncated or written to a file. Set their size with the workspace's [`maxOutputTokens` tool config](/reference/workspace/workspace-class#tool-configuration).
+- **Renamed tools**: The preview uses the names the workspace gives its tools.
+- **Cleanup**: The processor doesn't delete result files. They stay until you remove them or the workspace is discarded.
+- **Access**: Anything that can read the workspace can read the result files. Don't share one workspace between users whose tool results must stay separate.
+
+### Choose where results go
+
+By default, the processor decides on each step. It writes a workspace file when the agent has a writable workspace and the model can call the workspace read tool. Otherwise it keeps the result in memory and adds `readToolResult`. Set `storage` to force one:
+
+```typescript
+// Always keep results in memory, even when the agent has a workspace
+new ToolResultTruncationProcessor({ storage: 'in-memory' })
+
+// Always write a workspace file
+new ToolResultTruncationProcessor({ storage: 'workspace' })
+```
+
+With `storage: 'workspace'`, the processor throws an error if an over-budget result arrives and the agent has no workspace, or its filesystem is read-only.
+
 ## When the processor leaves results untouched
 
-The processor sends the full result when the model can't call `readToolResult` on that step:
+When results stay in memory, the processor sends the full result when the model can't call `readToolResult` on that step:
 
 - The agent already has a tool named `readToolResult`. The processor never replaces your tool.
 - `toolChoice` is `'none'` or forces a specific tool.
 - A later processor or `prepareStep()` removes `readToolResult` from the step's tools or active tools.
 
-Truncated lines are kept in memory for the current step only. The processor needs no sandbox or external store.
+With `storage: 'workspace'`, the processor sends the full result when the workspace read tool is turned off or isn't among the step's tools or active tools. With the default `storage`, it keeps the result in memory in that case.
+
+Lines kept in memory last for the current step only. Without a workspace, the processor needs no sandbox or external store.
 
 ## Related
 
