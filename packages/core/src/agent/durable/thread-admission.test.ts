@@ -1,3 +1,4 @@
+import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { describe, expect, it, vi } from 'vitest';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
@@ -8,6 +9,7 @@ import { InMemoryDB } from '../../storage/domains/inmemory-db';
 import { InMemoryMemory } from '../../storage/domains/memory/inmemory';
 import { Agent } from '../agent';
 import { maySignalsBeStored } from '../stored-signals';
+import { closeStoredSignalRun } from './stored-signal-drain';
 import { threadAdmissionStore } from './thread-admission';
 
 /** Storage whose memory store admits signal runs, as a shared database's adapter does. */
@@ -114,6 +116,16 @@ describe('threadAdmissionStore', () => {
     expect(await threadAdmissionStore(agent)).toBe(admitting.memory);
   });
 
+  it('a failed lookup leaves a thread abort to the lease', async () => {
+    const admitting = admittingStorage();
+    const { agent } = nativeAgent(new MockMemory({ storage: admitting.storage }), new InMemoryStore());
+    vi.spyOn(admitting.storage, 'getStore').mockRejectedValueOnce(new Error('storage unavailable'));
+
+    await expect(
+      agent.__abortThreadStreamAcrossProcesses({ threadId: 'thread', resourceId: 'resource' }),
+    ).resolves.toBe(false);
+  });
+
   // `maySignalsBeStored` reads only a settled answer, so it starts a lookup it never awaits.
   it('a failed lookup that only a non-waiting reader started is no unhandled rejection, and a waiting caller still gets it', async () => {
     const admitting = admittingStorage();
@@ -136,6 +148,44 @@ describe('threadAdmissionStore', () => {
     } finally {
       process.off('unhandledRejection', onUnhandled);
     }
+  });
+});
+
+describe('the end of a run its memory store did not admit', () => {
+  it('closes nothing and logs nothing for a run whose signals are not stored', async () => {
+    const storage = new InMemoryStore();
+    const { agent, mastra } = nativeAgent(new MockMemory({ storage }), storage);
+    const warn = vi.spyOn(mastra.getLogger(), 'warn');
+    agent.__updateModel({
+      model: new MockLanguageModelV2({
+        doStream: async () => ({
+          stream: convertArrayToReadableStream([
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 't' },
+            { type: 'text-delta', id: 't', delta: 'done' },
+            { type: 'text-end', id: 't' },
+            { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+          ]),
+          rawCall: { rawPrompt: null, rawSettings: {} },
+          warnings: [],
+        }),
+      }),
+    });
+
+    const output = await agent.stream('hello', { memory: { thread: 'thread', resource: 'resource' } });
+    expect((await output.getFullOutput()).text).toBe('done');
+    expect(warn).not.toHaveBeenCalled();
+
+    const closing = closeStoredSignalRun({
+      mastra,
+      runId: 'ended-run',
+      input: { agentId: 'admitted', state: { threadId: 'thread', resourceId: 'resource' } },
+      state: {},
+    });
+
+    expect(closing).toBeUndefined();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(warn).not.toHaveBeenCalled();
   });
 });
 

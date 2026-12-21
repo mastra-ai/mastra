@@ -369,6 +369,8 @@ export interface DurableAgenticWorkflowInput {
    * @internal
    */
   signalsStored?: boolean;
+  /** Whether the run's memory store admitted it to its thread, decided once when it was prepared. @internal */
+  threadAdmitted?: boolean;
   /**
    * Exact stored version id the run resolved to at start time. A run that
    * suspends while executing a stored version must resume on *that* version —

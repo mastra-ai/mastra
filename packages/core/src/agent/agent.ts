@@ -11095,7 +11095,10 @@ export class Agent<
     const runId = await this.executionEngine.threadHolderRunId(
       this.getPubSub(),
       options,
-      await this.__threadAdmissionStore(),
+      await this.__admittedOrLeased<SignalRunAdmissionStore | undefined>(
+        store => store,
+        () => undefined,
+      ),
     );
     if (!runId) return false;
     // Never stop a successor run the caller didn't mean (#24422).

@@ -969,6 +969,7 @@ async function prepareInScope<OUTPUT>(
     agentId: publicAgentId,
     agentName: publicAgentName,
     signalsStored,
+    threadAdmitted,
     // Pin the exact stored version this run resolved to (if any) so a resume
     // after a newer publish still re-resolves to the started version.
     agentVersionId: resolvedVersionId,

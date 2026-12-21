@@ -782,9 +782,7 @@ export class DurableRunRuntime {
       // open here: the workers' settle closes the last, and the thread's pending rows wait for the next run of the
       // others.
       const endedInput = fence && outcome.state !== undefined ? this.#runInputs.get(fence) : undefined;
-      // An admitted run names itself as the thread's signal run even when its signals are not stored, so the close
-      // decides whether there is anything to close. Its fence applies to an admitted run only.
-      if (finished && !totalTimeout && status !== 'success' && endedInput) {
+      if (finished && !totalTimeout && status !== 'success' && endedInput?.signalsStored) {
         const closing = closeStoredSignalRun({
           mastra: this.#mastra,
           runId,
