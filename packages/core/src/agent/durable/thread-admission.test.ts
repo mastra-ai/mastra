@@ -69,6 +69,16 @@ describe('threadAdmissionStore', () => {
     expect(await threadAdmissionStore(agent)).toBe(admitting.memory);
   });
 
+  it('a failed lookup leaves a thread abort to the lease', async () => {
+    const admitting = admittingStorage();
+    const { agent } = nativeAgent(new MockMemory({ storage: admitting.storage }), new InMemoryStore());
+    vi.spyOn(admitting.storage, 'getStore').mockRejectedValueOnce(new Error('storage unavailable'));
+
+    await expect(
+      agent.__abortThreadStreamAcrossProcesses({ threadId: 'thread', resourceId: 'resource' }),
+    ).resolves.toBe(false);
+  });
+
   // `maySignalsBeStored` reads only a settled answer, so it starts a lookup it never awaits.
   it('a failed lookup that only a non-waiting reader started is no unhandled rejection, and a waiting caller still gets it', async () => {
     const admitting = admittingStorage();
