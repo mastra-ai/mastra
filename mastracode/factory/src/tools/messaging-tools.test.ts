@@ -69,6 +69,44 @@ const ROWS: Record<string, SourceControlSession> = {
   }),
 };
 
+/**
+ * A Factory session report on session-1's thread, written straight to the store:
+ * delivered when `delivered`, else still waiting for delivery like one queued past the cap.
+ */
+async function reportTo(
+  env: ReturnType<typeof setup>,
+  {
+    sourceId,
+    priority = 'high',
+    delivered = false,
+    notBefore,
+    attributes,
+  }: {
+    sourceId: string;
+    priority?: 'high' | 'low';
+    delivered?: boolean;
+    notBefore?: Date;
+    attributes?: Record<string, string>;
+  },
+) {
+  const record = await env.notifications.createNotification({
+    resourceId: 'session-1',
+    threadId: 'thread-session-1',
+    source: 'factory-session',
+    sourceId,
+    kind: priority === 'high' ? 'done' : 'progress',
+    priority,
+    summary: `${sourceId} report`,
+    ...(attributes ? { attributes } : {}),
+    ...(notBefore
+      ? { deliverAt: notBefore, metadata: { [NOTIFICATION_NOT_BEFORE_METADATA_KEY]: notBefore.toISOString() } }
+      : {}),
+  });
+  return delivered
+    ? env.notifications.updateNotification({ id: record.id, threadId: record.threadId, status: 'delivered' })
+    : record;
+}
+
 function setup({
   subscriptions = [] as WorkItemSubscription[],
   bindings = [] as FactoryRunBindingRecord[],
@@ -85,11 +123,15 @@ function setup({
         const notBefore = input.metadata?.[NOTIFICATION_NOT_BEFORE_METADATA_KEY];
         const deliverAt =
           typeof notBefore === 'string' && Date.parse(notBefore) > Date.now() ? new Date(notBefore) : undefined;
-        const record = await notifications.createNotification({
+        const created = await notifications.createNotification({
           ...input,
           ...target,
           ...(deliverAt ? { deliverAt } : {}),
         });
+        // Delivered at once unless deferred, as core records it.
+        const record = deliverAt
+          ? created
+          : await notifications.updateNotification({ id: created.id, threadId: created.threadId, status: 'delivered' });
         return {
           record,
           decision: deliverAt ? { action: 'defer' as const, deliverAt } : { action: 'deliver' as const },
@@ -889,21 +931,13 @@ describe('factory_message_origin reports', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const start = new Date('2026-12-18T13:17:00Z');
-      vi.setSystemTime(start.getTime() + 30 * 60_000);
+      vi.setSystemTime(start.getTime() + 20 * 60_000);
       const env = setup();
       vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
         id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : (ROWS[id] ?? null),
       );
-      await env.notifications.createNotification({
-        resourceId: 'session-1',
-        threadId: 'thread-session-1',
-        source: 'factory-session',
-        sourceId: 'session-other',
-        kind: 'done',
-        priority: 'high',
-        payload: { message: 'other session finished' },
-        createdAt: new Date(start.getTime() + 20 * 60_000),
-      });
+      await reportTo(env, { sourceId: 'session-other', delivered: true });
+      vi.setSystemTime(start.getTime() + 30 * 60_000);
       await env.run(SIDE, 'factory_message_origin', { message: 'still on step 1', status: 'progress' });
       expect(env.sent[0]!.input.priority).toBe('low');
     } finally {
@@ -911,28 +945,65 @@ describe('factory_message_origin reports', () => {
     }
   });
 
-  it('wakes the follower with progress when the only recent report is still queued past the cap', async () => {
+  it('wakes the follower with progress when the only recent report still waits for delivery, past its scheduled time', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const start = new Date('2026-12-18T13:17:00Z');
-      vi.setSystemTime(start.getTime() + 30 * 60_000);
+      vi.setSystemTime(start.getTime() + 22 * 60_000);
       const env = setup();
       vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
         id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : (ROWS[id] ?? null),
       );
-      await env.notifications.createNotification({
-        resourceId: 'session-1',
-        threadId: 'thread-session-1',
-        source: 'factory-session',
-        sourceId: 'session-other',
-        kind: 'done',
-        priority: 'high',
-        payload: { message: 'queued report' },
-        metadata: { [NOTIFICATION_NOT_BEFORE_METADATA_KEY]: new Date(start.getTime() + 40 * 60_000).toISOString() },
-        createdAt: new Date(start.getTime() + 25 * 60_000),
-      });
+      // Scheduled for minute 25, but the dispatcher hasn't delivered it yet.
+      await reportTo(env, { sourceId: 'session-other', notBefore: new Date(start.getTime() + 25 * 60_000) });
+      vi.setSystemTime(start.getTime() + 30 * 60_000);
+
       await env.run(SIDE, 'factory_message_origin', { message: 'still on step 1', status: 'progress' });
       expect(env.sent.at(-1)!.input.priority).toBe('medium');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("doesn't wake the follower with progress just after a long-deferred report reached it", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = new Date('2026-12-18T13:17:00Z');
+      vi.setSystemTime(start.getTime() + 2 * 60_000);
+      const env = setup();
+      vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
+        id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : (ROWS[id] ?? null),
+      );
+      const queued = await reportTo(env, { sourceId: 'session-other' });
+      vi.setSystemTime(start.getTime() + 29 * 60_000);
+      await env.notifications.updateNotification({ id: queued.id, threadId: queued.threadId, status: 'delivered' });
+      vi.setSystemTime(start.getTime() + 30 * 60_000);
+
+      await env.run(SIDE, 'factory_message_origin', { message: 'still on step 1', status: 'progress' });
+      expect(env.sent.at(-1)!.input.priority).toBe('low');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("doesn't wake the follower with progress when a recent wake sits behind 100 newer queued reports", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = new Date('2026-12-18T13:17:00Z');
+      vi.setSystemTime(start.getTime() + 20 * 60_000);
+      const env = setup();
+      vi.mocked(env.deps.sessions.getBySessionId).mockImplementation(async id =>
+        id === 'session-side' ? row('session-side', { ...ROWS['session-side'], createdAt: start }) : (ROWS[id] ?? null),
+      );
+      await reportTo(env, { sourceId: 'session-other', delivered: true });
+      for (let n = 0; n < 101; n += 1) {
+        vi.setSystemTime(start.getTime() + 25 * 60_000 + n);
+        await reportTo(env, { sourceId: `session-queued-${n}`, notBefore: new Date(start.getTime() + 60 * 60_000) });
+      }
+      vi.setSystemTime(start.getTime() + 30 * 60_000);
+
+      await env.run(SIDE, 'factory_message_origin', { message: 'still on step 1', status: 'progress' });
+      expect(env.sent.at(-1)!.input.priority).toBe('low');
     } finally {
       vi.useRealTimers();
     }
@@ -948,15 +1019,7 @@ describe('factory_message_origin reports', () => {
       );
       const record = (sourceId: string, priority: 'high' | 'low', minute: number, n: number) => {
         vi.setSystemTime(start.getTime() + minute * 60_000 + n);
-        return env.notifications.createNotification({
-          resourceId: 'session-1',
-          threadId: 'thread-session-1',
-          source: 'factory-session',
-          sourceId,
-          kind: priority === 'high' ? 'done' : 'progress',
-          priority,
-          payload: { message: `${sourceId} ${n}` },
-        });
+        return reportTo(env, { sourceId, priority, delivered: true });
       };
       await record('session-other', 'high', 20, 0);
       for (let n = 0; n < 101; n += 1) await record(`session-quiet-${n}`, 'low', 25, n);
@@ -1094,6 +1157,26 @@ describe('factory_message_origin reports', () => {
     await env.run(SIDE, 'factory_message_origin', { message: 'Starting step 3', status: 'progress' });
 
     expect(env.sent.at(-1)!.input).toMatchObject({ kind: 'progress', priority: 'low' });
+  });
+
+  it("doesn't turn progress into an answer when a report queued before the origin asked reached it afterwards", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-18T13:00:00Z'));
+      const env = setup();
+      const queued = await reportTo(env, { sourceId: 'session-side', attributes: { 'from-session': 'session-side' } });
+      vi.setSystemTime(new Date('2026-12-18T13:10:00Z'));
+      await env.run(USER, 'factory_signal_session', { sessionId: 'session-side', message: 'How is it going?' });
+      vi.setSystemTime(new Date('2026-12-18T13:20:00Z'));
+      await env.notifications.updateNotification({ id: queued.id, threadId: queued.threadId, status: 'delivered' });
+      vi.setSystemTime(new Date('2026-12-18T13:21:00Z'));
+
+      await env.run(SIDE, 'factory_message_origin', { message: 'Starting step 3', status: 'progress' });
+
+      expect(env.sent.at(-1)!.input).toMatchObject({ kind: 'progress', priority: 'low' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps a muted side session's progress muted even while the origin waits on an answer", async () => {

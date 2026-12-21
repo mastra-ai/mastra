@@ -28,8 +28,7 @@ import {
 import type { FactoryDeliveryAgent, FactoryDeliveryController, FactoryDeliveryResult } from './deliver.js';
 import {
   progressWakesFollower,
-  reachedRecipient,
-  WAKING_PRIORITIES,
+  reachedSince,
   reportNotification,
   workItemReportAttributes,
   workItemReportRecipients,
@@ -451,20 +450,11 @@ export function createFactoryMessagingTools(
       record => record.kind === 'message' && record.sourceId === origin.sessionId,
     );
     if (!asked) return undefined;
-    // Filtered before the limit, so other sessions' low records can't hide what this one sent.
-    const waking = await messaging.notifications.listNotifications({
-      order: 'newest',
+    const heard = await reachedSince(messaging.notifications, {
       threadId: origin.threadId,
-      source: FACTORY_SESSION_NOTIFICATION_SOURCE,
-      priority: WAKING_PRIORITIES,
-      limit: RECENT_SCAN,
+      since: asked.createdAt,
+      match: record => record.attributes?.['from-session'] === scope.sessionId,
     });
-    const heard = waking.some(
-      record =>
-        record.attributes?.['from-session'] === scope.sessionId &&
-        record.createdAt >= asked.createdAt &&
-        reachedRecipient(record),
-    );
     return heard ? undefined : asked.id;
   }
 

@@ -5,7 +5,6 @@
  * sends it.
  */
 
-import { NOTIFICATION_NOT_BEFORE_METADATA_KEY } from '@mastra/code-sdk';
 import type {
   NotificationPriority,
   NotificationRecord,
@@ -65,23 +64,68 @@ export async function progressWakesFollower(
   }: { recipientThreadId: string; senderStartedAt?: Date; now?: number },
 ): Promise<boolean> {
   if (!senderStartedAt || now - senderStartedAt.getTime() < PROGRESS_WAKE_INTERVAL_MS) return false;
-  // Filtered before the limit, so newer low records can't push a recent wake out of the scan.
-  const records = await notifications.listNotifications({
-    order: 'newest',
+  return !(await reachedSince(notifications, {
     threadId: recipientThreadId,
-    source: FACTORY_SESSION_NOTIFICATION_SOURCE,
-    priority: WAKING_PRIORITIES,
-    limit: FINAL_REPORT_SCAN,
-  });
-  return !records.some(
-    record => reachedRecipient(record, now) && now - record.createdAt.getTime() < PROGRESS_WAKE_INTERVAL_MS,
-  );
+    // A wake exactly one interval ago no longer holds the next one back.
+    since: new Date(now - PROGRESS_WAKE_INTERVAL_MS + 1),
+  }));
 }
 
-/** Whether a notification has reached its thread: one queued past the signal cap hasn't until its not-before time. */
-export function reachedRecipient(record: Pick<NotificationRecord, 'metadata'>, now = Date.now()): boolean {
-  const notBefore = record.metadata?.[NOTIFICATION_NOT_BEFORE_METADATA_KEY];
-  return typeof notBefore !== 'string' || Date.parse(notBefore) <= now;
+/** Pages {@link reachedSince} reads before giving up, so a long-lived busy thread can't make one report scan its whole history. */
+const REACHED_SCAN_PAGES = 10;
+
+/**
+ * When a notification reached its thread: delivered in full, taken mid-run in
+ * a summary, or read from the inbox. One still waiting in the queue, such as a
+ * report held past the signal cap, hasn't, whatever its scheduled time.
+ */
+export function reachedAt(
+  record: Pick<
+    NotificationRecord,
+    'deliveredAt' | 'summarySignalId' | 'lastDeliveryAttemptAt' | 'updatedAt' | 'seenAt'
+  >,
+): Date | undefined {
+  if (record.deliveredAt) return record.deliveredAt;
+  if (record.summarySignalId) return record.lastDeliveryAttemptAt ?? record.updatedAt;
+  return record.seenAt;
+}
+
+/**
+ * Whether a Factory session notification that could wake `threadId` (not
+ * `low`) and matches `match` reached it at or after `since`. Reads the most
+ * recently updated first and stops at the first record last updated before
+ * `since`: a record is updated when it reaches the thread, so nothing older
+ * can match, and records still queued can't push a delivered one out of the
+ * scan.
+ */
+export async function reachedSince(
+  notifications: FactoryReporting['notifications'],
+  {
+    threadId,
+    since,
+    match = () => true,
+  }: { threadId: string; since: Date; match?: (record: NotificationRecord) => boolean },
+): Promise<boolean> {
+  let cursor: { order: 'newest'; updatedAt: Date; id: string } | undefined;
+  for (let page = 0; page < REACHED_SCAN_PAGES; page += 1) {
+    const records = await notifications.listNotifications({
+      order: 'newest',
+      threadId,
+      source: FACTORY_SESSION_NOTIFICATION_SOURCE,
+      priority: WAKING_PRIORITIES,
+      limit: FINAL_REPORT_SCAN,
+      ...(cursor ? { cursor } : {}),
+    });
+    for (const record of records) {
+      if (record.updatedAt < since) return false;
+      const at = reachedAt(record);
+      if (at && at >= since && match(record)) return true;
+    }
+    const last = records.at(-1);
+    if (!last || records.length < FINAL_REPORT_SCAN) return false;
+    cursor = { order: 'newest', updatedAt: last.updatedAt, id: last.id };
+  }
+  return false;
 }
 
 export interface FactoryReportSender {
