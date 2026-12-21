@@ -9078,10 +9078,6 @@ export class Agent<
     runId: string;
     method: string;
   }): Promise<void> {
-    // A run pinned to a stored version resolves that version's tools later; the current
-    // agent's schema may differ, so leave validation to the tool-call step.
-    if (getSnapshotAgentVersionId(snapshot)) return;
-
     // Without a toolCallId the target is only certain when exactly one call is suspended.
     const suspended = getSuspendedToolCalls(snapshot);
     const target =
@@ -9092,8 +9088,14 @@ export class Agent<
           : undefined;
     if (!target?.toolName || target.requiresApproval) return;
 
-    let tool: any = executableTools?.[target.toolName];
-    if (!executableTools) {
+    // A run pinned to a stored version resolves that version's tools later; the current
+    // agent's tool schema may differ, so only a schema persisted with the suspension (e.g. a
+    // hook's, #33166) is checked here and native tool validation is left to the tool-call step.
+    const pinned = !!getSnapshotAgentVersionId(snapshot);
+    if (pinned && !target.resumeSchema) return;
+
+    let tool: any = pinned ? undefined : executableTools?.[target.toolName];
+    if (!pinned && !executableTools) {
       const assigned = (await this.listTools({ requestContext, resolveWebSearch: false })) as Record<string, any>;
       const tools: Record<string, any> = {
         ...assigned,

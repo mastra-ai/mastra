@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { Mastra } from '../../mastra';
+import { MASTRA_VERSIONS_KEY, RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage';
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
@@ -8,7 +9,21 @@ import { convertArrayToReadableStream, MockLanguageModelV2 } from './mock-model'
 
 function createModel() {
   let calls = 0;
+  const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
   return new MockLanguageModelV2({
+    doGenerate: async () => {
+      calls++;
+      return {
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+        usage,
+        finishReason: calls === 1 ? 'tool-calls' : 'stop',
+        content:
+          calls === 1
+            ? [{ type: 'tool-call', toolCallId: 'call-1', toolName: 'ask', input: '{}' }]
+            : [{ type: 'text', text: 'done' }],
+      } as any;
+    },
     doStream: async () => {
       calls++;
       const parts: any[] =
@@ -153,13 +168,13 @@ describe('resume with data that fails the tool resumeSchema', () => {
           },
         },
       } as any);
-      new Mastra({ agents: { asker: agent }, storage: new InMemoryStore(), logger: false });
-      return agent;
+      const mastra = new Mastra({ agents: { asker: agent }, storage: new InMemoryStore(), logger: false });
+      return { agent, mastra };
     }
 
     for (const method of ['resumeGenerate', 'resumeStream'] as const) {
       it(`${method}() validates against the hook's schema`, async () => {
-        const agent = setupHooked();
+        const { agent } = setupHooked();
         const first = await (await agent.stream('go')).getFullOutput();
         expect(first.finishReason).toBe('suspended');
         const runId = first.runId!;
@@ -173,6 +188,38 @@ describe('resume with data that fails the tool resumeSchema', () => {
 
         const resumed = await (await agent.resumeStream({ decision: 'show' }, { runId })).getFullOutput();
         expect(resumed.text).toBe('done');
+      });
+    }
+
+    for (const method of ['resumeGenerate', 'resumeStream'] as const) {
+      it(`${method}() validates against the hook's schema on a version-pinned run`, async () => {
+        const { agent, mastra } = setupHooked();
+        const applyStoredOverrides = vi.fn(async (a: Agent, selector: any) => {
+          const fork = a.__fork();
+          fork.__setRawConfig({ ...(a.toRawConfig() ?? {}), resolvedVersionId: selector.versionId ?? 'v1' });
+          return fork;
+        });
+        vi.spyOn(mastra, 'getEditor').mockReturnValue({ agent: { applyStoredOverrides } } as any);
+        const requestContext = new RequestContext();
+        requestContext.set(MASTRA_VERSIONS_KEY, { agents: { asker: { status: 'published' } } });
+
+        const first = await (await agent.stream('go', { requestContext })).getFullOutput();
+        expect(first.finishReason).toBe('suspended');
+        const runId = first.runId!;
+
+        const resume = (data: unknown) =>
+          method === 'resumeStream'
+            ? agent.resumeStream(data, { runId, requestContext }).then(s => s.getFullOutput())
+            : agent.resumeGenerate(data, { runId, requestContext });
+
+        await expect(resume({ answer: 'blue', decision: 'other' })).rejects.toMatchObject({
+          id: 'AGENT_RESUME_INVALID_DATA',
+        });
+        expect((await agent.listSuspendedRuns()).total).toBe(1);
+
+        const resumed: any = await resume({ decision: 'show' });
+        expect(resumed.text).toBe('done');
+        expect(applyStoredOverrides.mock.calls.some(([, sel]) => sel?.versionId === 'v1')).toBe(true);
       });
     }
   });
