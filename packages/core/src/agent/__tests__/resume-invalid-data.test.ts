@@ -87,4 +87,65 @@ describe('resume with data that fails the tool resumeSchema', () => {
     });
     expect((await agent.listSuspendedRuns()).total).toBe(1);
   });
+
+  describe('a hook that suspends with its own resumeSchema (#33166)', () => {
+    const resumeDataOf = (context: any) => context?.resumeData ?? context?.agent?.resumeData;
+    function setupHooked() {
+      const agent = new Agent({
+        id: 'asker',
+        name: 'asker',
+        instructions: 'ask',
+        model: createModel(),
+        tools: {
+          ask: createTool({
+            id: 'ask',
+            description: 'Ask a person',
+            inputSchema: z.object({}),
+            resumeSchema: z.object({ answer: z.string() }),
+            execute: async () => ({ answer: 'blue' }),
+          }),
+        },
+        hooks: {
+          beforeToolCall: ({ context }: any) => {
+            const decision = (resumeDataOf(context) as { decision?: string } | undefined)?.decision;
+            if (decision) return { proceed: false as const, output: { shown: decision === 'show' } };
+          },
+          afterToolCall: async ({ context }: any) => {
+            if (resumeDataOf(context)) return;
+            await (context.suspend ?? context.agent.suspend)(
+              { question: 'Show the answer?' },
+              {
+                resumeSchema: {
+                  type: 'object',
+                  properties: { decision: { type: 'string', enum: ['show', 'hide'] } },
+                  required: ['decision'],
+                },
+              },
+            );
+          },
+        },
+      } as any);
+      new Mastra({ agents: { asker: agent }, storage: new InMemoryStore(), logger: false });
+      return agent;
+    }
+
+    for (const method of ['resumeGenerate', 'resumeStream'] as const) {
+      it(`${method}() validates against the hook's schema`, async () => {
+        const agent = setupHooked();
+        const first = await (await agent.stream('go')).getFullOutput();
+        expect(first.finishReason).toBe('suspended');
+        const runId = first.runId!;
+
+        await expect(
+          method === 'resumeStream'
+            ? agent.resumeStream({ answer: 'blue', decision: 'other' }, { runId }).then(s => s.getFullOutput())
+            : agent.resumeGenerate({ answer: 'blue', decision: 'other' }, { runId }),
+        ).rejects.toMatchObject({ id: 'AGENT_RESUME_INVALID_DATA' });
+        expect((await agent.listSuspendedRuns()).total).toBe(1);
+
+        const resumed = await (await agent.resumeStream({ decision: 'show' }, { runId })).getFullOutput();
+        expect(resumed.text).toBe('done');
+      });
+    }
+  });
 });

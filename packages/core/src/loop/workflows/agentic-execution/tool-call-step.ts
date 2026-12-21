@@ -57,7 +57,7 @@ import {
   TOOL_APPROVAL_VERDICTS_KEY,
   TOOL_PAYLOAD_TRANSFORM_KEY,
 } from '../../run-scope-keys';
-import { approvalResumeSchema } from '../../shared/approval-schema';
+import { approvalResumeSchema, toResumeJsonSchema } from '../../shared/approval-schema';
 import { dispatchBackgroundTool } from '../../shared/steps/background-dispatch-core';
 import {
   applyBackgroundToolExecution,
@@ -892,6 +892,11 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
               toolName: inputData.toolName,
               resumeLabel: options?.resumeLabel,
               suspendedToolRunId: options?.runId,
+              // The schema this suspension advertised, so resume validates against it
+              // instead of the tool's own resumeSchema (a hook can ask its own question). (#33166)
+              ...(options?.resumeSchema !== undefined
+                ? { __resumeSchema: toResumeJsonSchema(options.resumeSchema) }
+                : {}),
             },
             {
               resumeLabel: inputData.toolCallId,

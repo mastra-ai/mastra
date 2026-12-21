@@ -840,6 +840,8 @@ export interface AgentRunToolCall {
   requiresApproval: boolean;
   /** The tool-defined suspend payload when the tool itself called `suspend()`. */
   suspendPayload?: unknown;
+  /** The JSON Schema the suspension asked the resume data to match, when `suspend()` supplied one. */
+  resumeSchema?: Record<string, unknown>;
 }
 
 /**
@@ -9100,9 +9102,11 @@ export class Agent<
       };
       tool = tools[target.toolName] ?? Object.values(tools).find(t => t?.id === target.toolName);
     }
+    // A suspension that advertised its own schema (e.g. from a tool hook) is answered against it. (#33166)
+    const resumeSchema = target.resumeSchema ? toStandardSchema(target.resumeSchema as any) : tool?.resumeSchema;
     // Tools resolved elsewhere (workspace, processors) keep the tool-call step's validation.
-    if (!tool?.resumeSchema) return;
-    const validation = validateToolInput(tool.resumeSchema, resumeData, target.toolName);
+    if (!resumeSchema) return;
+    const validation = validateToolInput(resumeSchema, resumeData, target.toolName);
     if (!validation.error) return;
 
     throw new MastraError({
