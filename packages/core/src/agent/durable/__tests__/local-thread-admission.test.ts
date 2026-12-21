@@ -197,6 +197,47 @@ describe.each<Engine>(['default', 'evented'])('thread admission on one InMemoryS
     expect(seesInOrder(prompts[1]!, 'first question', 'second question')).toBe(true);
   }, 30_000);
 
+  // An abort reaches the turn through the bus it runs on: the other Mastra stops it when they share one bus object,
+  // and on its own local bus finds nothing to stop and says so, as with the lease.
+  it.each([
+    ['one shared bus', true],
+    ['separate local buses', false],
+  ] as const)(
+    'an abort from the other Mastra on %s stops the turn: %s',
+    async (buses, stops) => {
+      const storage = new InMemoryStore();
+      const prompts: Prompt[] = [];
+      let release!: () => void;
+      const holds = new Map([['first question', new Promise<void>(resolve => (release = resolve))]]);
+      const shared = new EventEmitterPubSub();
+      const bus = () => (buses === 'one shared bus' ? shared : new EventEmitterPubSub());
+      const first = startMastra(engine, storage, prompts, holds, bus());
+      const second = startMastra(engine, storage, prompts, holds, bus());
+
+      const output = await first.stream('first question', { memory });
+      const types: string[] = [];
+      let text = '';
+      const done = (async () => {
+        for await (const chunk of output.fullStream as AsyncIterable<any>) {
+          types.push(chunk.type);
+          if (chunk.type === 'text-delta') text += chunk.payload.text;
+        }
+      })();
+      await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(1);
+
+      expect(
+        await second.__abortThreadStreamAcrossProcesses({ resourceId: memory.resource, threadId: memory.thread }),
+      ).toBe(stops);
+      release();
+      await done;
+      expect(types.includes('abort')).toBe(stops);
+      expect(text).toBe(stops ? '' : 'answer to: first question');
+      const memoryStore = (await storage.getStore('memory'))!;
+      await expect.poll(() => memoryStore.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+    },
+    30_000,
+  );
+
   // One Mastra with its default buses: a message to the thread's running turn joins that turn.
   it.each(['sendSignal', 'sendMessage'] as const)(
     'one Mastra: %s to a thread whose turn is running joins that turn',
