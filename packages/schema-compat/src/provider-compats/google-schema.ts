@@ -73,29 +73,73 @@ function appendNote(node: Node, note: string): void {
 
 const formatValue = (value: unknown) => JSON.stringify(value);
 
-/**
- * Points every root self-reference (`$ref: "#"`, which zod emits for a recursive root) at a copy of the root stored
- * as a root-level definition. The v6 conversion only follows references to root-level definitions and throws
- * `Google schema conversion only supports references to direct children of root-level $defs or definitions`.
- * Other `$ref`s stay: inlining them collapses recursion, and Gemini then sends child nodes as empty objects.
- */
-function pointRootSelfRefsAtDefinition(schema: Node): void {
-  const references: Node[] = [];
+function referenceTarget(root: Node, ref: string): Node | undefined {
+  if (ref === '#') return root;
+  if (!ref.startsWith('#/')) return;
+  let pointer: string;
+  try {
+    pointer = decodeURIComponent(ref.slice(2));
+    if (/~(?![01])/.test(pointer)) return;
+  } catch {
+    return;
+  }
+  let target: unknown = root;
+  for (const token of pointer.split('/')) {
+    const key = token.replace(/~1/g, '/').replace(/~0/g, '~');
+    if ((!isNode(target) && !Array.isArray(target)) || !Object.hasOwn(target, key)) return;
+    target = (target as Node)[key];
+  }
+  return isNode(target) ? target : undefined;
+}
+
+/** Follow local references when reading the model's arguments. */
+export function derefLocal(schema: Node, root: Node): Node {
+  let node = schema;
+  for (let hops = 0; typeof node['$ref'] === 'string' && hops < 32; hops++) {
+    const target = referenceTarget(root, node['$ref']);
+    if (!target) break;
+    node = target;
+  }
+  return node;
+}
+
+/** The v6 converter follows only direct children of root-level definitions. Rewrite pointers
+ * before copying their targets so recursive edges refer to the same definition. */
+function pointRefsAtDefinitions(schema: Node): void {
+  const group = schema['$defs'] ? '$defs' : 'definitions';
+  const definitions = (schema[group] as Node) ?? {};
+  const names = new Map<Node, string>();
+  let next = 0;
   function collect(node: Node) {
-    if (node['$ref'] === '#') references.push(node);
+    const ref = node['$ref'];
+    if (typeof ref === 'string') {
+      const target = referenceTarget(schema, ref);
+      if (!target) {
+        delete node['$ref'];
+        node['type'] ??= 'object';
+      } else if (!/^#\/(?:\$defs|definitions)\/[^/]+$/.test(ref) || /%2f/i.test(ref)) {
+        let name = names.get(target);
+        if (!name) {
+          name = target === schema ? ROOT_DEFINITION : `__ref${next++}`;
+          while (Object.hasOwn(definitions, name)) name = `${target === schema ? ROOT_DEFINITION : '__ref'}${next++}`;
+          names.set(target, name);
+        }
+        node['$ref'] = `#/${group}/${name}`;
+      }
+    }
     forEachSubschema(node, collect);
   }
   collect(schema);
-  if (!references.length) return;
-
-  const group = schema['$defs'] ? '$defs' : 'definitions';
-  const definitions = (schema[group] as Node) ?? {};
-  let name = ROOT_DEFINITION;
-  for (let suffix = 1; Object.hasOwn(definitions, name); suffix++) name = `${ROOT_DEFINITION}${suffix}`;
-  const ref = `#/${group}/${name}`;
-  for (const node of references) node['$ref'] = ref;
-  const { $schema: _, definitions: _definitions, $defs: _defs, ...root } = structuredClone(schema);
-  schema[group] = { ...definitions, [name]: root };
+  const additions: Node = {};
+  for (const [target, name] of names) {
+    if (target === schema) {
+      const { $schema: _, definitions: _definitions, $defs: _defs, ...root } = schema;
+      additions[name] = structuredClone(root);
+    } else {
+      additions[name] = structuredClone(target);
+    }
+  }
+  if (names.size) schema[group] = { ...definitions, ...additions };
 }
 
 /**
@@ -410,7 +454,7 @@ function applyRules(node: Node): void {
  */
 export function toGeminiJSONSchema(schema: JSONSchema7): JSONSchema7 {
   const result = structuredClone(schema) as Node;
-  pointRootSelfRefsAtDefinition(result);
+  pointRefsAtDefinitions(result);
   rootToObject(result);
   applyRules(result);
   return result as JSONSchema7;

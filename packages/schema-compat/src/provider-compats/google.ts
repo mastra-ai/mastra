@@ -9,22 +9,7 @@ import type { PublicSchema } from '../schema.types';
 import { standardSchemaToJSONSchema, toStandardSchema } from '../standard-schema/standard-schema';
 import type { StandardSchemaWithJSON } from '../standard-schema/standard-schema.types';
 import type { ModelInformation } from '../types';
-import { toGeminiJSONSchema, withoutMastraMarkers } from './google-schema';
-
-/** Follows a local `$ref` (`#/definitions/...`, `#/$defs/...`, `#`) to the schema it points at. */
-function derefLocal(schema: Record<string, unknown>, root: Record<string, unknown>): Record<string, unknown> {
-  let node = schema;
-  for (let hops = 0; node && typeof node['$ref'] === 'string' && node['$ref'].startsWith('#') && hops < 32; hops++) {
-    let target: unknown = root;
-    for (const part of (node['$ref'] as string).slice(1).split('/').filter(Boolean)) {
-      const key = decodeURIComponent(part).replace(/~1/g, '/').replace(/~0/g, '~');
-      target = target && typeof target === 'object' ? (target as Record<string, unknown>)[key] : undefined;
-    }
-    if (!target || typeof target !== 'object') return node;
-    node = target as Record<string, unknown>;
-  }
-  return node;
-}
+import { derefLocal, toGeminiJSONSchema, withoutMastraMarkers } from './google-schema';
 
 /** Whether `schema` accepts `null`. */
 function allowsNull(schema: Record<string, unknown>, root: Record<string, unknown>): boolean {
@@ -109,8 +94,22 @@ export class GoogleSchemaCompatLayer extends SchemaCompatLayer {
     };
   }
 
-  #traverse(value: unknown, schema: Record<string, unknown>, root: Record<string, unknown>): unknown {
+  #traverse(
+    value: unknown,
+    schema: Record<string, unknown>,
+    root: Record<string, unknown>,
+    intersections?: Set<Record<string, unknown>>,
+  ): unknown {
     const resolved = this.#resolveAnyOf(derefLocal(schema, root), value, root);
+
+    if (Array.isArray(resolved.allOf) && !intersections?.has(resolved)) {
+      intersections ??= new Set();
+      intersections.add(resolved);
+      for (const member of resolved.allOf) {
+        if (member && typeof member === 'object') value = this.#traverse(value, member, root, intersections);
+      }
+      intersections.delete(resolved);
+    }
 
     if (resolved['x-date'] === true && typeof value === 'string') {
       return new Date(value);
