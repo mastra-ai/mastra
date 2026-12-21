@@ -8,7 +8,6 @@ import {
   ActivityHeader,
   ActivityIcon,
   ActivityLabel,
-  ActivityLeading,
   ActivitySummary,
   ActivityTrailing,
   ActivityTrigger,
@@ -31,14 +30,12 @@ export interface ToolCallGroupStep {
 
 export interface ToolCallGroupProps {
   steps: ToolCallGroupStep[];
-  /** Rendered ahead of the icon, e.g. the time the first step began. */
-  leading?: ReactNode;
   children: ReactNode;
 }
 
 const MAX_KIND_GLYPHS = 4;
 
-export function ToolCallGroup({ steps, leading, children }: ToolCallGroupProps) {
+export function ToolCallGroup({ steps, children }: ToolCallGroupProps) {
   const title = pluralize(steps.length, 'step');
   const running = steps.find(step => step.status === 'running');
   const live = running && presentTool(running.toolName, running.args);
@@ -47,7 +44,6 @@ export function ToolCallGroup({ steps, leading, children }: ToolCallGroupProps) 
     <Activity status={running ? 'running' : 'idle'} aria-label={`Tool group: ${title}`}>
       <ActivityTrigger>
         <ActivityHeader>
-          <ActivityLeading>{leading}</ActivityLeading>
           <ActivityIcon>
             <IconArrowsHide aria-hidden className="size-icon-sm text-subtle-foreground" />
           </ActivityIcon>
