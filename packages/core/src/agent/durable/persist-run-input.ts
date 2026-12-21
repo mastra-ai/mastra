@@ -1,5 +1,6 @@
 import { MastraFGAPermissions } from '../../auth/ee';
 import type { Mastra } from '../../mastra';
+import { isObservationalMemoryEnabled } from '../../memory/types';
 import { assertExecutionOwned } from './execution-fence';
 import { authorizeDurableMemory, getDurableMemoryAuthorizationChecks } from './memory-fga';
 import { getRunMessageRefs, releaseRunMessageRefs } from './run-message-refs';
@@ -11,6 +12,8 @@ import type { DurableAgenticWorkflowInput } from './types';
  * entry, before the run starts. No-op when the entry lacks memory or a message
  * list, the thread is unknown, memory is read-only, or an input processor
  * tripped the run. `beforeSave` runs once the save is authorized, right before it.
+ * Observational memory owns the turn's save, so only authorization and `beforeSave`
+ * run when it is enabled.
  * @internal
  */
 export async function persistDurableRunInput(
@@ -49,6 +52,14 @@ export async function persistDurableRunInput(
     await assertExecutionOwned({ runId, agentId: workflowInput.agentId, mastra, requestContext });
     await beforeSave();
   }
+
+  // OM restores stored history in its input processor and persists the merged turn itself.
+  // Flushing an outcome-only continuation here would replace the stored assistant message
+  // under its reused ID before OM can merge the client outcome into it.
+  if (isObservationalMemoryEnabled(entry.memory.getMergedThreadConfig(state.memoryConfig)?.observationalMemory)) {
+    return;
+  }
+
   // Input membership is also used by OM and tool context, not just persistence.
   // Save a copy so later consumers still see the accepted request; saves upsert by ID.
   const inputCopy = entry.messageList.clone();
