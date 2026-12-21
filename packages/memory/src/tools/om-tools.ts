@@ -1348,7 +1348,7 @@ export async function recallAttachmentView({
 
   if (!rawPart || (partType !== 'image' && partType !== 'file')) {
     return {
-      messages: `Part ${partIndex} of message ${cursor} is ${rawPart ? `a ${partType ?? 'unknown'}-type part` : 'missing'}, not an attachment. Call recall with the same cursor and partIndex without viewAttachment to read it.`,
+      messages: `Part ${partIndex} of message ${cursor} is ${rawPart ? `a ${partType ?? 'unknown'}-type part` : 'missing'}, not an attachment. Call recall with the same cursor and partIndex, no viewAttachment, and limit omitted or 1 to read it.`,
     };
   }
 
@@ -1840,7 +1840,7 @@ export const recallTool = (
           type: 'integer',
           minimum: 0,
           description:
-            'Fetch a single part from the cursor message by its positional index. When provided, returns only that part at high detail. Indices are shown as [p0], [p1], etc. in recall results.',
+            'Fetch a single part from the cursor message by its positional index. Returns only that part at high detail when limit is omitted or 1; with limit > 1 the call pages messages instead, unless viewAttachment is true. Indices are shown as [p0], [p1], etc. in recall results.',
         },
         charOffset: {
           type: 'integer',
