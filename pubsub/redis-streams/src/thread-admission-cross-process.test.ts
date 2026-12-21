@@ -1090,4 +1090,40 @@ describe('a thread runs one turn at a time across servers', () => {
       expect(await d.pendingSignals()).toEqual([]);
     }, 180_000);
   });
+
+  describe.each(ENGINES)('%s', engine => {
+    const ends = new Set(['finish', 'error', 'abort', 'thread-run-status']);
+    const endsOf = (server: Server, runId: string) =>
+      server.all('sub').filter(event => event.runId === runId && ends.has(event.part));
+
+    // A client watching the thread from a replica that never ran or saw the turn. Who runs the thread is read from the
+    // thread's signal run, not the thread lease.
+    it('a client subscribed on a server that never saw the turn follows it to its end, and its history names the run only while it runs', async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner');
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      const { runId } = await owner.next('started');
+      await d.opened('first');
+      // Started only now, so it never saw the run.
+      const watcher = await d.server('watcher');
+      watcher.send({ cmd: 'subscribe' });
+      expect(await watcher.next('sub')).toMatchObject({ part: 'thread-history', activeRunId: runId });
+      d.release('first');
+
+      expect(await owner.next('done')).toMatchObject({ runId, reply: 'noted' });
+      await until(
+        () => endsOf(watcher, runId).some(event => event.part === 'thread-run-status'),
+        'the watcher to see the end',
+      );
+      const seen = watcher.all('sub').filter(event => event.runId === runId);
+      expect(seen.filter(event => event.part === 'text-delta').map(event => event.text)).toEqual(['noted']);
+      expect(endsOf(watcher, runId).map(event => [event.part, event.status])).toEqual([
+        ['finish', undefined],
+        ['thread-run-status', 'success'],
+      ]);
+      watcher.send({ cmd: 'history' });
+      expect(await watcher.next('history')).toMatchObject({ activeRunId: null });
+    }, 180_000);
+  });
 });

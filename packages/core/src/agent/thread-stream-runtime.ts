@@ -9609,9 +9609,16 @@ export class AgentThreadStreamRuntime {
         const remoteRun = remoteRuns.get(streamId);
         if (done || remoteRunLeaseWatchTokens.get(streamId) !== watchToken || !remoteRun || remoteRun.done) return;
 
+        // An admitted run holds no lease: its execution claim says whether it still runs.
+        const claimRead = admittedOrLeased(
+          agent,
+          async () => (await this.#readRunClaimInTime({ agent, runId })) === 'live',
+          () => undefined,
+        );
+        const claimLive = claimRead instanceof Promise ? await claimRead : claimRead;
         let owner: string | undefined;
         try {
-          owner = await leaseProvider.getLeaseOwner(key);
+          if (claimLive === undefined) owner = await leaseProvider.getLeaseOwner(key);
         } catch {
           if (
             done ||
@@ -9632,26 +9639,8 @@ export class AgentThreadStreamRuntime {
         ) {
           return;
         }
-        if (owner && threadLeaseRunId(owner) === runId && !isRetakeLeaseOwner(owner)) {
+        if (claimLive || (owner && threadLeaseRunId(owner) === runId && !isRetakeLeaseOwner(owner))) {
           scheduleCheck();
-          return;
-        }
-        // An admitted run holds no lease: its execution claim says whether it still runs.
-        if (
-          await admittedOrLeased(
-            agent,
-            async () => (await this.#readRunClaimInTime({ agent, runId })) === 'live',
-            () => false,
-          )
-        ) {
-          if (
-            !done &&
-            remoteRunLeaseWatchTokens.get(streamId) === watchToken &&
-            remoteRuns.get(streamId) === remoteRun &&
-            !remoteRun.done
-          ) {
-            scheduleCheck();
-          }
           return;
         }
 
@@ -10406,6 +10395,19 @@ export class AgentThreadStreamRuntime {
       historyReadAt = Date.now();
       try {
         const history = await this.#loadThreadHistory(agent, options);
+        // An admitted run holds no lease: the thread's signal run answers, bounded like a lease read.
+        const admittedRead = admittedOrLeased(
+          agent,
+          async store => ({
+            runId: await this.#withinGrace(
+              Promise.resolve(this.#threadSignalRun(store, agent, key, true)),
+              AGENT_THREAD_LEASE_RENEW_INTERVAL_MS,
+              undefined,
+            ),
+          }),
+          () => undefined,
+        );
+        const signalRun = admittedRead instanceof Promise ? await admittedRead : admittedRead;
         // Only activeRunId depends on the lease backend, so it must not decide whether the subscription opens.
         // All reads share one renewal interval; a stalled or failing backend falls back to this process's view.
         const unreachable = Symbol('unreachable');
@@ -10448,8 +10450,8 @@ export class AgentThreadStreamRuntime {
         let leaseOwner: string | null | undefined | typeof unreachable;
         let localOwner = false;
         try {
-          leaseOwner = await readOwner();
-          for (let attempt = 0; attempt < 3 && leaseOwner !== unreachable; attempt++) {
+          leaseOwner = signalRun ? signalRun.runId : await readOwner();
+          for (let attempt = 0; attempt < 3 && !signalRun && leaseOwner !== unreachable; attempt++) {
             const tail = eventTail;
             await tail;
             // The deadline passed while earlier events were processed: keep the last answer rather than
@@ -10475,20 +10477,10 @@ export class AgentThreadStreamRuntime {
           localOwner = true;
         }
         // Only an owner read from the lease backend is encoded; a local run id round-trips unchanged.
-        const leaseRunId =
-          leaseOwner && !hasFallbackLeaseProvider && !localOwner ? threadLeaseRunId(leaseOwner) : leaseOwner;
-        // An admitted run holds no lease: the thread's signal run answers, bounded like a lease read.
-        const signalRun =
-          leaseRunId || localOwner
-            ? undefined
-            : admittedOrLeased(
-                agent,
-                store => this.#threadSignalRun(store, agent, key, true),
-                () => undefined,
-              );
-        const ownerRunId = signalRun
-          ? await this.#withinGrace(Promise.resolve(signalRun), AGENT_THREAD_LEASE_RENEW_INTERVAL_MS, undefined)
-          : leaseRunId;
+        const ownerRunId =
+          leaseOwner && !hasFallbackLeaseProvider && !localOwner && !signalRun
+            ? threadLeaseRunId(leaseOwner)
+            : leaseOwner;
         const snapshotRunId = ownerRunId && !settledRunIds.has(ownerRunId) ? ownerRunId : null;
         historyChunk = {
           type: 'thread-history',
