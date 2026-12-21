@@ -1602,6 +1602,27 @@ describe('GeminiLiveVoice', () => {
       expect(json).toContain('"anyOf"');
     });
 
+    async function setupParameters(inputSchema: z.ZodType) {
+      const v = new GeminiLiveVoice({ apiKey: 'k' });
+      v.addTools({ save: { id: 'save', description: 'Save details', inputSchema, execute: vi.fn() } });
+      vi.spyOn((v as any).connectionManager, 'waitForOpen').mockResolvedValue(undefined);
+      (v as any).waitForSessionCreated = vi.fn().mockResolvedValue(undefined);
+      await v.connect();
+      const sent = (v as any).connectionManager.getWebSocket().send.mock.calls;
+      const { setup } = sent.map(([body]: [string]) => JSON.parse(body)).find((msg: any) => msg.setup);
+      return setup.tools[0].function_declarations[0].parameters;
+    }
+
+    it.each(['root', 'nested'])('keeps both fields of a %s object intersection in Live setup', async position => {
+      const both = z.intersection(z.object({ a: z.string() }).describe('A fields'), z.object({ b: z.number() }));
+      const params = await setupParameters(position === 'root' ? both : z.object({ both }));
+      expect(position === 'root' ? params : params.properties.both).toMatchObject({
+        type: 'object',
+        properties: { a: { type: 'string' }, b: { type: 'number' } },
+        required: ['a', 'b'],
+      });
+    });
+
     it('describes minimum string lengths in Gemini Live setup without replacing existing descriptions', async () => {
       const v = new GeminiLiveVoice({ apiKey: 'k' });
       v.addTools({
