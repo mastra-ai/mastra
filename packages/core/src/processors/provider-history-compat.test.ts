@@ -2928,3 +2928,54 @@ describe('strip-foreign-provider-executed-tools reasoning-only turns (#33760)', 
     expect(out.prompt.map((m: any) => m.role)).toEqual(['user', 'user']);
   });
 });
+
+describe('tool-call-schema-key-order (#33168)', () => {
+  const prompt = [
+    { role: 'user', content: [{ type: 'text', text: 'go' }] },
+    {
+      role: 'assistant',
+      content: [{ type: 'tool-call', toolCallId: 'c1', toolName: 'search', input: { extra: 1, limit: 5, query: 'x' } }],
+    },
+    {
+      role: 'tool',
+      content: [{ type: 'tool-result', toolCallId: 'c1', toolName: 'search', output: { type: 'text', value: 'ok' } }],
+    },
+  ];
+  const tools = {
+    search: { parameters: { jsonSchema: { type: 'object', properties: { query: {}, limit: {} } } } },
+  };
+
+  it('puts history tool-call input keys in schema order, undeclared keys last', () => {
+    const result = new ProviderHistoryCompat().processLLMRequest({
+      prompt,
+      tools,
+      model: { provider: 'openai.responses', modelId: 'gpt-5' },
+    } as any);
+    const call = (result?.prompt ?? prompt)[1]!.content[0] as any;
+    expect(Object.keys(call.input)).toEqual(['query', 'limit', 'extra']);
+  });
+
+  it('leaves calls alone when the tool has no schema', () => {
+    const result = new ProviderHistoryCompat().processLLMRequest({
+      prompt,
+      tools: {},
+      model: { provider: 'openai.responses', modelId: 'gpt-5' },
+    } as any);
+    const call = (result?.prompt ?? prompt)[1]!.content[0] as any;
+    expect(Object.keys(call.input)).toEqual(['extra', 'limit', 'query']);
+  });
+
+  it('does not add an own property for an omitted argument', () => {
+    const withOptional = {
+      search: { parameters: { jsonSchema: { type: 'object', properties: { toString: {}, query: {}, limit: {} } } } },
+    };
+    const result = new ProviderHistoryCompat().processLLMRequest({
+      prompt,
+      tools: withOptional,
+      model: { provider: 'openai.responses', modelId: 'gpt-5' },
+    } as any);
+    const call = (result?.prompt ?? prompt)[1]!.content[0] as any;
+    expect(Object.keys(call.input)).toEqual(['query', 'limit', 'extra']);
+    expect(Object.hasOwn(call.input, 'toString')).toBe(false);
+  });
+});
