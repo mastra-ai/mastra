@@ -357,6 +357,15 @@ describe('Gemini schema rules: schema shape', () => {
     expect(result.properties.choice.description).toContain(JSON.stringify(literal));
   });
 
+  it('retains conflicting parent and allOf validation fields', () => {
+    const input: JSONSchema7 = {
+      type: 'object',
+      properties: { b: { type: 'number' } },
+      allOf: [{ type: 'object', properties: { a: { type: 'string' } }, required: ['a'], additionalProperties: false }],
+    };
+    expect(sent(root(input))).toEqual(asConverted(root(input)));
+  });
+
   it('merges a root union with a constructor property', () => {
     const result = sent({
       anyOf: [
