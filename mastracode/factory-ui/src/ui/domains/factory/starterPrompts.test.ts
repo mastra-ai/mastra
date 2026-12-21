@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { workBoardInfo as work } from '../../../../e2e/ui/board-catalog';
 import type { WorkItemStarters } from '../../../api/types';
-import { starterPrompts } from './starterPrompts';
-import type { StarterKind } from './starterPrompts';
+import { starterPrompts } from '@mastra/playground-ui/domains/factory';
+import type { StarterKind } from '@mastra/playground-ui/domains/factory';
 
 const NOW = new Date('2026-10-26T12:00:00.000Z');
 const DAY = 24 * 60 * 60 * 1000;

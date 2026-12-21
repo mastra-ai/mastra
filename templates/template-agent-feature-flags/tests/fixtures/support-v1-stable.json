@@ -1,0 +1,83 @@
+{
+  "runId": "1ecf2296-a2a6-4242-8b39-4295ff19ad8a",
+  "status": "suspended",
+  "value": {
+    "checkpoint": {
+      "version": 1,
+      "userId": "alice",
+      "organizationId": "acme",
+      "agentId": "support-agent",
+      "snapshot": {
+        "evaluatedAt": "2026-12-05T05:36:17.036Z",
+        "decisions": {
+          "advanced-document-analysis": {
+            "source": "provider",
+            "value": false
+          },
+          "beta-support-agent": {
+            "source": "provider",
+            "value": false
+          },
+          "experimental-model": {
+            "source": "provider",
+            "value": "stable"
+          },
+          "workflow-v2": {
+            "source": "provider",
+            "value": false
+          }
+        }
+      }
+    }
+  },
+  "context": {
+    "input": {
+      "message": "Help me troubleshoot a failed sync.",
+      "pauseBeforeResponse": true
+    },
+    "respond-to-support-request": {
+      "payload": {
+        "message": "Help me troubleshoot a failed sync.",
+        "pauseBeforeResponse": true
+      },
+      "startedAt": 1796448977026,
+      "status": "suspended",
+      "suspendPayload": {
+        "agentId": "support-agent",
+        "decisions": {
+          "documentAnalysis": false,
+          "modelVariant": "stable",
+          "workflowVariant": "stable"
+        }
+      },
+      "suspendedAt": 1796448977039
+    }
+  },
+  "activePaths": [0],
+  "stepExecutionPath": ["respond-to-support-request"],
+  "activeStepsPath": {},
+  "serializedStepGraph": [
+    {
+      "type": "step",
+      "step": {
+        "id": "respond-to-support-request",
+        "canSuspend": true
+      }
+    }
+  ],
+  "suspendedPaths": {
+    "respond-to-support-request": [0]
+  },
+  "waitingPaths": {},
+  "resumeLabels": {},
+  "requestContext": {
+    "supportSubject": {}
+  },
+  "timestamp": 1796448977040,
+  "tracingContext": {
+    "traceId": "02df2675365da7187552203b487b29bd",
+    "spanId": "0cd28200d3f57a7b",
+    "resumedFromSpanId": "0cd28200d3f57a7b",
+    "sampled": true
+  }
+}

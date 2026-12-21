@@ -1,6 +1,6 @@
 import type { IntakeRerouteApplyResponse, IntakeRerouteResponse } from '@mastra/client-js';
 
-import { RerouteNotice as SharedRerouteNotice } from '..';
+import { RerouteNotice as SharedRerouteNotice } from '../index';
 import { toast } from '@/ds/components/Toaster';
 import { usePendingAction } from '@/hooks/use-pending-action';
 

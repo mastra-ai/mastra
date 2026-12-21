@@ -4,6 +4,7 @@
  */
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
+import { getKeybindings } from '@earendil-works/pi-tui';
 import type { Component } from '@earendil-works/pi-tui';
 import type { BackgroundCompletionEvent } from '@mastra/code-sdk/agents/background-completion-events';
 import { onEmbedderPackageMissing } from '@mastra/code-sdk/agents/fastembed-subprocess';
@@ -308,6 +309,14 @@ export class MastraTUI {
           return;
         }
       }
+      // A free-text answer is typed into the input itself: only Esc (skip) goes to the question; Ctrl+C still
+      // reaches the editor's abort (pi-tui binds select.cancel to both).
+      else if (this.state.activeInlineQuestion?.takesTypedAnswer) {
+        if (data !== '\x03' && getKeybindings().matches(data, 'tui.select.cancel')) {
+          this.state.activeInlineQuestion.handleInput(data);
+          return;
+        }
+      }
       // If there's an active inline question, route input to it (same Ctrl+C
       // pass-through as plan approval above).
       else if (this.state.activeInlineQuestion) {
@@ -319,6 +328,9 @@ export class MastraTUI {
       // Otherwise, handle normally
       originalHandleInput(data);
     };
+
+    // A typed answer is submitted as typed: Enter doesn't apply a highlighted slash-command suggestion first.
+    this.state.editor.answersQuestion = () => Boolean(this.state.activeInlineQuestion?.takesTypedAnswer);
 
     // Wire clipboard image paste
     this.state.editor.onImagePaste = image => {
@@ -1440,6 +1452,18 @@ export class MastraTUI {
         return;
       }
 
+      // A question waiting for free text takes what was typed as its answer. Answers are text only, so images
+      // pasted into one are dropped with it instead of carrying over to the next message.
+      const question = this.state.activeInlineQuestion;
+      if (question?.takesTypedAnswer) {
+        if (question.submitTypedAnswer(text)) {
+          this.state.editor.setText('');
+          this.state.pendingImages = [];
+        }
+        flushRender(this.state);
+        return;
+      }
+
       // Add to history for arrow up/down navigation (skip empty)
       if (text.trim()) {
         this.state.editor.addToHistory(text);
@@ -1772,7 +1796,12 @@ export class MastraTUI {
     const modePack = result.modePack;
     const modes = this.state.controller.listModes();
 
-    await this.state.session.state.set({ yolo: result.yolo });
+    try {
+      await this.state.session.state.set({ yolo: result.yolo });
+    } catch (error) {
+      // Turning Auto-approve off can fail to save; finish onboarding and say so.
+      showError(this.state, error instanceof Error ? error.message : String(error));
+    }
     if (this.stopped) return;
 
     const settings = loadSettings();

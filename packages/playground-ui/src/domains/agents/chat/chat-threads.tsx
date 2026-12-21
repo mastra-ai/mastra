@@ -103,8 +103,8 @@ export const ChatThreads = ({
   return (
     <>
       <ThreadList embedded={embedded}>
-        {/* pt-[3px] lines the hide button up with the collapsed panel's expand button (top-2 vs border+p-1) */}
-        <div className="flex items-center gap-1 pt-[3px]">
+        {/* Lines the hide button up with the collapsed panel's expand button: its top-2 less the list's p-1 and border. */}
+        <div className="flex items-center gap-1 pt-[calc(var(--spacing)*2-var(--spacing)*1-1px)]">
           <ThreadListNewItem render={<Link href={newThreadLink} />}>
             <Icon>
               <IconPlusMedium />
@@ -254,7 +254,7 @@ function ThreadTitle({ title, id, createdAt }: { title?: string; id?: string; cr
         : `Thread ${id ? id.substring(id.length - 5) : ''}`;
 
   return (
-    <Txt as="span" variant="body-sm" className="block truncate">
+    <Txt as="span" variant="body-sm" truncate className="block">
       {titleText}
     </Txt>
   );
@@ -276,7 +276,7 @@ function CollapsibleSection({ labelId, label, collapsed, onToggle, children }: C
       onOpenChange={onToggle}
     >
       <h2 className="flex px-3 pt-3 pb-1 text-muted-foreground group-first-of-type/section:pt-0">
-        <CollapsibleTrigger id={labelId} className="inline-flex items-center gap-1 rounded-sm text-meta">
+        <CollapsibleTrigger id={labelId} variant="meta">
           {label}
           <DisclosureChevron direction="right" className="size-3" />
         </CollapsibleTrigger>

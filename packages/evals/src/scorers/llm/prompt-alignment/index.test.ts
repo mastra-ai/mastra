@@ -4,7 +4,7 @@ import { setupDummyApiKeys } from '@internal/test-utils';
 import { describe, it, expect, vi } from 'vitest';
 import { createAgentTestRun, createTestMessage } from '../../utils';
 import { createAnalyzePrompt, createReasonPrompt } from './prompts';
-import { createPromptAlignmentScorerLLM } from '.';
+import { createPromptAlignmentScorerLLM } from './index';
 
 setupDummyApiKeys(getLLMTestMode(), ['openai']);
 

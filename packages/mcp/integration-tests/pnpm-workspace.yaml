@@ -8,6 +8,7 @@ overrides:
   '@mastra/core': link:../../core
   '@mastra/mcp': link:../../mcp
   '@internal/test-utils': link:../../_test-utils
+  'undici@>=6.0.0 <7.30.5': 7.30.5
 
   proxy-addr: 2.0.8
   compression@<=1.8.1: 1.8.2

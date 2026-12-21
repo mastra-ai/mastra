@@ -1,47 +1,107 @@
+import type { FactoryBoardEngine, FactoryBoardRun } from '../board-engine/engine.js';
 import { isInteractiveDecision } from '../rules/dispatcher.js';
 import { isRunBearingDecision } from '../rules/run-bearing.js';
 import { currentStage } from '../rules/transition-service.js';
-import type { Card, FactoryDeferredDecisionRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import type {
+  Card,
+  FactoryDeferredDecisionRecord,
+  FactoryPendingStartRecord,
+  FactoryRunBindingRecord,
+  WorkItemsStorage,
+} from '../storage/domains/work-items/base.js';
 import type { RunQueueResponse } from './contracts.js';
 
-const LISTED_WAITING_RUNS = 50;
+/** How many runs each list names; the counts cover every run. */
+const LISTED_RUNS = 50;
 
 type RunQueueEntry = RunQueueResponse['claimed'][number];
 type RunSlots = Omit<NonNullable<RunQueueResponse['slots']>, 'scope'>;
 
-function laneOf(decision: FactoryDeferredDecisionRecord): RunQueueEntry['lane'] {
-  return isInteractiveDecision(decision.decision, decision) ? 'interactive' : 'automated';
+/**
+ * A run the queue shows: a run-bearing decision, or a kickoff a host starts on its own runtime.
+ * A kickoff carries the binding that names its card and role.
+ */
+type QueuedRun =
+  | { source: 'decision'; record: FactoryDeferredDecisionRecord }
+  | { source: 'kickoff'; record: FactoryPendingStartRecord; binding: FactoryRunBindingRecord };
+
+type KickoffRun = Extract<QueuedRun, { source: 'kickoff' }>;
+
+function laneOf(run: QueuedRun): RunQueueEntry['lane'] {
+  if (run.source === 'kickoff') return 'automated';
+  return isInteractiveDecision(run.record.decision, run.record) ? 'interactive' : 'automated';
 }
 
 /** A lease past its expiry belongs to a server that stopped renewing it: the next claim takes it back. */
-function holdsSlot(decision: FactoryDeferredDecisionRecord, now: Date): boolean {
-  return decision.status === 'leased' && (decision.leaseExpiresAt?.getTime() ?? 0) > now.getTime();
+function holdsLease(record: { status: string; leaseExpiresAt: Date | null }, now: Date): boolean {
+  return record.status === 'leased' && (record.leaseExpiresAt?.getTime() ?? 0) > now.getTime();
 }
 
-function waitsForSlot(decision: FactoryDeferredDecisionRecord, now: Date): boolean {
-  if (decision.status === 'leased') return !holdsSlot(decision, now);
+type RunState = 'running' | 'waiting';
+type BoardRuns = ReadonlyMap<string, FactoryBoardRun>;
+
+/** Kickoffs a host took: their run is the host's, and goes on outside any queue row. */
+const STARTED = new Set<FactoryPendingStartRecord['status']>(['sent', 'running']);
+
+/**
+ * Whether the run a host's kickoff started is going, from its card's board run: while the card's
+ * phase runs (or is being probed) on that kickoff's run, unless its last attempt failed and the
+ * next one hasn't started. A run paused for approval, one that ended, or one the card moved past
+ * doesn't count.
+ */
+function hostedRunGoing(run: KickoffRun, boardRuns: BoardRuns): boolean {
+  const board = boardRuns.get(run.binding.workItemId);
+  if (!board || (board.state !== 'running' && board.state !== 'probing')) return false;
+  if (board.runKey !== run.record.kickoffKey) return false;
+  return board.retryAt === undefined || run.record.attempts > (board.attempts ?? 0);
+}
+
+function runState(run: QueuedRun, now: Date, boardRuns: BoardRuns | undefined): RunState | undefined {
+  const { record } = run;
+  if (run.source === 'kickoff' && STARTED.has(run.record.status)) {
+    // Without the card's board run to go by, only a kickoff a host still holds open counts.
+    if (!boardRuns) return run.record.status === 'running' ? 'running' : undefined;
+    return hostedRunGoing(run, boardRuns) ? 'running' : undefined;
+  }
+  if (record.status === 'leased') return holdsLease(record, now) ? 'running' : 'waiting';
   // A postponed move or a retry backing off is not waiting on a slot yet.
-  return decision.availableAt.getTime() <= now.getTime();
+  return record.availableAt.getTime() <= now.getTime() ? 'waiting' : undefined;
 }
 
-function entry(
-  decision: FactoryDeferredDecisionRecord,
-  state: RunQueueEntry['state'],
-  cards: ReadonlyMap<string, Card>,
-): RunQueueEntry {
-  const payload = decision.decision;
-  const card = decision.workItemId ? cards.get(decision.workItemId) : undefined;
+function queueLanes(runs: QueuedRun[], now: Date, boardRuns: BoardRuns | undefined) {
+  const going: QueuedRun[] = [];
+  const waiting: Record<RunQueueEntry['lane'], QueuedRun[]> = { interactive: [], automated: [] };
+  for (const run of runs) {
+    const state = runState(run, now, boardRuns);
+    if (state === 'running') going.push(run);
+    if (state === 'waiting') waiting[laneOf(run)].push(run);
+  }
+  going.sort((a, b) => a.record.createdAt.getTime() - b.record.createdAt.getTime());
+  return { going, waitingReplies: waiting.interactive, waitingAutomated: waiting.automated };
+}
+
+function workItemIdOf(run: QueuedRun): string | null {
+  return run.source === 'kickoff' ? run.binding.workItemId : run.record.workItemId;
+}
+
+function entry(run: QueuedRun, state: RunQueueEntry['state'], cards: ReadonlyMap<string, Card>): RunQueueEntry {
+  const { record } = run;
+  const workItemId = workItemIdOf(run);
+  const card = workItemId ? cards.get(workItemId) : undefined;
   const since =
     state === 'claimed'
-      ? decision.updatedAt
-      : new Date(Math.max(decision.createdAt.getTime(), decision.availableAt.getTime()));
+      ? record.updatedAt
+      : new Date(Math.max(record.createdAt.getTime(), record.availableAt.getTime()));
+  const payload = run.source === 'decision' ? run.record.decision : undefined;
   return {
-    decisionId: decision.id,
+    id: record.id,
+    decisionId: run.source === 'decision' ? record.id : null,
     state,
-    type: payload.type as RunQueueEntry['type'],
-    lane: laneOf(decision),
-    role: typeof payload.role === 'string' ? payload.role : null,
-    skillName: payload.type === 'invokeSkill' && typeof payload.skillName === 'string' ? payload.skillName : null,
+    // A kickoff is the run of the phase decision that handed it over.
+    type: payload ? (payload.type as RunQueueEntry['type']) : 'invokeSkill',
+    lane: laneOf(run),
+    role: run.source === 'kickoff' ? run.binding.role : typeof payload?.role === 'string' ? payload.role : null,
+    skillName: payload?.type === 'invokeSkill' && typeof payload.skillName === 'string' ? payload.skillName : null,
     queuedSince: since.toISOString(),
     workItem: card
       ? {
@@ -56,37 +116,74 @@ function entry(
 }
 
 /**
- * The project's run-bearing decisions, oldest first, split into those waiting for a slot and
- * those a server already holds one for. Each lane is claimed oldest first, interactive first,
- * so the waiting list puts every waiting reply before the automated runs it would pass.
+ * Kickoffs that start a run, on a binding still active. A kickoff with no message starts none, and a
+ * revoked binding means its card moved on: the host neither starts it nor counts the card busy.
+ */
+async function openKickoffs(
+  workItems: WorkItemsStorage,
+  orgId: string,
+  factoryProjectId: string,
+): Promise<KickoffRun[]> {
+  return (await workItems.listOpenKickoffs(orgId, factoryProjectId)).map(kickoff => ({
+    source: 'kickoff' as const,
+    ...kickoff,
+  }));
+}
+
+/**
+ * Run-bearing decisions whose run no kickoff holds yet. A host that runs phase agents itself writes
+ * the kickoff, keyed by the decision's idempotency key, before the decision settles: from then on
+ * the kickoff is the run, and counting the decision too would show it both going and waiting.
+ */
+function decisionRunsNotHandedOff(
+  decisions: readonly FactoryDeferredDecisionRecord[],
+  kickoffs: readonly KickoffRun[],
+): QueuedRun[] {
+  const handedOff = new Set(kickoffs.map(kickoff => kickoff.record.kickoffKey));
+  return decisions
+    .filter(record => isRunBearingDecision(record.decision) && !handedOff.has(record.idempotencyKey))
+    .map(record => ({ source: 'decision', record }));
+}
+
+/**
+ * A run is a run-bearing decision or a kickoff a host runs on its own runtime. Whether a run a host
+ * started is still going comes from its card's board run, for a board engine that keeps one.
+ * Each lane is claimed oldest first, interactive first, and kickoffs before automated decisions,
+ * so the waiting list puts every waiting reply first, then kickoffs, then automated decisions.
  */
 export async function readRunQueue(input: {
   workItems: WorkItemsStorage;
   orgId: string;
   factoryProjectId: string;
+  /** This server's dispatcher slots, when the host reports them. */
   slots: RunSlots | undefined;
+  boardEngine?: Pick<FactoryBoardEngine, 'boardRuns'>;
   now: Date;
 }): Promise<RunQueueResponse> {
   const { workItems, orgId, factoryProjectId, now } = input;
-  const open = (
-    await workItems.listDeferredDecisions(orgId, factoryProjectId, { statuses: ['pending', 'retry', 'leased'] })
-  ).filter(decision => isRunBearingDecision(decision.decision));
-  const claimed = open.filter(decision => holdsSlot(decision, now));
-  const waiting = open.filter(decision => waitsForSlot(decision, now));
-  const waitingReplies = waiting.filter(decision => laneOf(decision) === 'interactive');
-  const waitingAutomated = waiting.filter(decision => laneOf(decision) === 'automated');
-  const listed = [...waitingReplies, ...waitingAutomated].slice(0, LISTED_WAITING_RUNS);
-  const positions = { automated: 0, interactive: 0 };
-  const ids = [...claimed, ...listed].flatMap(decision => (decision.workItemId ? [decision.workItemId] : []));
+  const [decisions, kickoffs] = await Promise.all([
+    workItems.listDeferredDecisions(orgId, factoryProjectId, { statuses: ['pending', 'retry', 'leased'] }),
+    openKickoffs(workItems, orgId, factoryProjectId),
+  ]);
+  const decisionRuns = decisionRunsNotHandedOff(decisions, kickoffs);
+
+  const started = kickoffs.filter(run => STARTED.has(run.record.status)).map(run => run.binding.workItemId);
+  const boardRuns = started.length ? await input.boardEngine?.boardRuns?.(started) : undefined;
+  const { going, waitingReplies, waitingAutomated } = queueLanes([...kickoffs, ...decisionRuns], now, boardRuns);
+  const listedGoing = going.slice(0, LISTED_RUNS);
+  const listedWaiting = [...waitingReplies, ...waitingAutomated].slice(0, LISTED_RUNS);
+
+  const ids = [...listedGoing, ...listedWaiting].flatMap(run => workItemIdOf(run) ?? []);
   const cards = new Map((await workItems.listByIds({ orgId, factoryProjectId, ids })).map(card => [card.id, card]));
+  const positions = { automated: 0, interactive: 0 };
   return {
     slots: input.slots ? { scope: 'server', ...input.slots } : null,
-    running: claimed.length,
-    claimed: claimed.map(decision => entry(decision, 'claimed', cards)),
-    queuedCount: waiting.length,
+    running: going.length,
+    claimed: listedGoing.map(run => entry(run, 'claimed', cards)),
+    queuedCount: waitingReplies.length + waitingAutomated.length,
     queuedByLane: { automated: waitingAutomated.length, interactive: waitingReplies.length },
-    queued: listed.map(decision => {
-      const queued = entry(decision, 'waiting', cards);
+    queued: listedWaiting.map(run => {
+      const queued = entry(run, 'waiting', cards);
       positions[queued.lane] += 1;
       return { ...queued, position: positions[queued.lane] };
     }),

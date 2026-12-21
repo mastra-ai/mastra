@@ -47,6 +47,12 @@ With every phase waiting for a person, Factory never starts agent work or spends
 
 The default GitHub rules allow an automatic run only for issues created after the Factory by an author with write or admin access to the repository, and only in a phase that starts on its own. Start other issues manually.
 
+## When the board stops retrying
+
+When a phase's run fails, Factory tries the phase again, up to five attempts in all. It stops sooner when another attempt would fail the same way, for example when Git is unavailable in the workspace. A run that a person stopped isn't run again, and a run that ended without finishing its phase is run once more to ask the agent how the phase ended. The card then stays in its phase and shows why Factory stopped, or **Factory stopped retrying this run** when no reason was recorded.
+
+Fix the cause if there is one, then select **Retry** on the card. Retry starts a new run of the phase in the card's session. For a phase that runs a skill, the run continues the work already in the session instead of starting over. Factory retries the new run again if it fails, with all five attempts. Selecting **Retry** more than once still starts one run.
+
 ## Understand source events
 
 The table describes built-in behavior. Event delivery and reconciliation are asynchronous.

@@ -70,12 +70,13 @@ export const BadgeWrapper = ({
       foldable={collapsible && hasBody}
       onOpenChange={setOpen}
       status={status}
-      className={cn(arrivedLive && 'fade-in-0 slide-in-from-bottom-1 motion-safe:animate-in')}
+      appear={arrivedLive}
       data-testid={dataTestId}
     >
-      <div className="flex w-full min-w-0 items-center">
+      {/* The extras sit beside the trigger, outside its header's inset, so the row keeps a little room of its own. */}
+      <div className={cn('flex w-full min-w-0 items-center', extraInfo && 'pr-1')}>
         <ActivityTrigger className="min-w-0 flex-1">{header}</ActivityTrigger>
-        {extraInfo && <ActivityTrailing className="gap-1 pr-1">{extraInfo}</ActivityTrailing>}
+        {extraInfo && <ActivityTrailing>{extraInfo}</ActivityTrailing>}
       </div>
       {hasBody && <ActivityContent>{children}</ActivityContent>}
     </Activity>

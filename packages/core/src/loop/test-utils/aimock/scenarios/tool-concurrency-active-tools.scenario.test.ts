@@ -5,8 +5,8 @@
  * must be based on the tools active for the step (activeTools, prepareStep
  * replacements), not every tool registered on the agent.
  *
- * Durable engines always run tool calls sequentially via workflow `foreach`, so
- * the peak-concurrency assertion only applies to the plain loop.
+ * Durable engines decide from the tools registered when the run started, so the
+ * prepareStep case only checks the plain loop's peak.
  */
 
 import { stepCountIs } from '@internal/ai-sdk-v5';
@@ -73,11 +73,30 @@ describeForAllEngines('AIMock loop scenario: tool concurrency with active tools'
     llm.on({ endpoint: 'chat', hasToolResult: true }, { content: 'done' });
   };
 
-  async function expectConcurrent(tracker: { peak: number; completed: string[] }, output: { text: Promise<string> }) {
+  async function expectConcurrent(
+    tracker: { peak: number; completed: string[] },
+    output: { text: Promise<string> },
+    onDurable = true,
+  ) {
     expect(await output.text).toBe('done');
     expect(tracker.completed).toEqual(expect.arrayContaining(['tool_1', 'tool_2']));
-    if (!isDurableEngineVariant(engine)) expect(tracker.peak).toBe(2);
+    if (onDurable || !isDurableEngineVariant(engine)) expect(tracker.peak).toBe(2);
   }
+
+  it('runs tool calls one at a time when an active tool needs approval', async () => {
+    const { tracker, tools } = trackedTools();
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'Use both tools',
+      tools: { ...tools, approval_tool: approvalTool },
+      stopWhen: stepCountIs(3),
+      fixtures,
+    });
+    expect(await output.text).toBe('done');
+    expect(tracker.completed).toEqual(expect.arrayContaining(['tool_1', 'tool_2']));
+    expect(tracker.peak).toBe(1);
+  });
 
   it.each([
     ['an approval tool', { approval_tool: approvalTool }],
@@ -107,6 +126,6 @@ describeForAllEngines('AIMock loop scenario: tool concurrency with active tools'
       stopWhen: stepCountIs(3),
       fixtures,
     });
-    await expectConcurrent(tracker, output);
+    await expectConcurrent(tracker, output, false);
   });
 });

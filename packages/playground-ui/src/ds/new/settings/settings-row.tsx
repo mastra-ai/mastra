@@ -38,13 +38,16 @@ const headingClassName = 'flex min-w-0 flex-col gap-px';
 const sideHeadingClassName =
   'sm:flex-[1_1_12rem] sm:min-h-[calc(var(--text-label)*1.5+1px+var(--text-caption)*1.5)] sm:justify-center';
 /**
- * The controls. With a text input they take at least 13.75rem; selects and other field triggers hug their value
- * (`--field-width: auto`, see `fieldTriggerWidthStyle`) up to that same width; switches and buttons keep their size,
- * so a row of only those never wraps for lack of room. The column is as tall as the row, so a control shorter than the
- * label column is centered against it.
+ * The controls. A field you type in takes 13.75rem, also inside a wrapper; selects and other field triggers hug their
+ * value up to that width (`fieldTriggerWidthStyle`); switches and buttons keep their size, so a row of only those never
+ * wraps. The column is as tall as the row, so a control shorter than the label column is centered against it.
  */
-const sideControlClassName =
-  'flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2 [--field-max-width:13.75rem] [--field-width:auto] sm:shrink-0 sm:self-stretch sm:has-[>input:not([aria-hidden]),>[data-slot=input-group]]:min-w-55';
+const sideControlClassName = cn(
+  'flex max-w-full min-w-0 flex-wrap items-center justify-end gap-2 [--field-max-width:13.75rem] [--field-width:auto] sm:shrink-0 sm:self-stretch',
+  'sm:has-[>input:not([aria-hidden]),>[data-slot=input-group]]:min-w-55',
+  'sm:[&>:is([data-slot=input-number].w-full,[data-slot=combobox-input],[data-slot=combobox-chips])]:w-55',
+  'sm:[&>:is(:not([data-slot]),[data-slot=field])>:is(input,[data-slot=input-group],[data-slot=input-number],[data-slot=combobox-input],[data-slot=combobox-chips]).w-full]:w-55',
+);
 
 export function SettingsRowControl({ viewOnly = false, children }: { viewOnly?: boolean; children: ReactNode }) {
   if (!viewOnly) return children;

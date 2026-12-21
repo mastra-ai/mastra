@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { ThinkingLevelIcon } from './thinking-level-icon';
 import { ThinkingLevelRamp } from './thinking-level-ramp';
 import type { ThinkingLevelOption } from './use-thinking-level-stop';
+import { Button } from '@/ds/components/Button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ds/components/Popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
@@ -26,6 +27,8 @@ export function ThinkingLevelUnavailable<T extends string>({
   const levelInEffect = options.find(option => option.value === value)?.label;
   return (
     <Tooltip>
+      {/* The focusable wrapper carries the name and the disabled state so the tooltip stays reachable by
+          keyboard; the button inside is the picker's own trigger box, inert (as `DisabledFeatureButton`). */}
       <TooltipTrigger
         render={
           <span
@@ -33,14 +36,13 @@ export function ThinkingLevelUnavailable<T extends string>({
             tabIndex={0}
             aria-disabled="true"
             aria-label={`${label}: ${levelInEffect ?? 'unavailable'}. ${reason}`}
-            className={cn(
-              'inline-flex h-control-sm shrink-0 cursor-not-allowed items-center rounded-full border border-transparent px-2.5 text-subtle-foreground',
-              focusRing,
-            )}
+            className={cn('inline-flex shrink-0 rounded-full', focusRing)}
           />
         }
       >
-        <ThinkingLevelIcon options={options} value={value} />
+        <Button variant="ghost" size="icon-sm" disabled aria-hidden="true" tabIndex={-1}>
+          <ThinkingLevelIcon options={options} value={value} />
+        </Button>
       </TooltipTrigger>
       <TooltipContent side="top" className="max-w-64">
         {reason}
@@ -80,7 +82,13 @@ export function ThinkingLevelPicker<T extends string>({
 
   return (
     <Popover>
-      <PopoverTrigger variant="ghost" size="sm" aria-label={triggerLabel} tooltip={triggerLabel} className="shrink-0">
+      <PopoverTrigger
+        variant="ghost"
+        size="icon-sm"
+        aria-label={triggerLabel}
+        tooltip={triggerLabel}
+        className="shrink-0"
+      >
         <ThinkingLevelIcon options={options} value={value} />
       </PopoverTrigger>
       <PopoverContent align="end" className="flex flex-col gap-3">

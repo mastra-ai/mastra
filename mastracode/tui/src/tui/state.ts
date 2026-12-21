@@ -6,7 +6,7 @@
  */
 import { Container, ProcessTerminal } from '@earendil-works/pi-tui';
 import type { CombinedAutocompleteProvider, Component, Terminal, Text, TUI } from '@earendil-works/pi-tui';
-import type { KnowledgeInspector } from '@mastra/code-sdk';
+import type { KnowledgeInspector, MastraCodeAgentController } from '@mastra/code-sdk';
 import type { BackgroundCompletionEvents } from '@mastra/code-sdk/agents/background-completion-events';
 import type { MastraCodeAnalytics } from '@mastra/code-sdk/analytics';
 import type { AuthStorage } from '@mastra/code-sdk/auth/storage';
@@ -35,6 +35,7 @@ import type { GradientAnimator } from './components/obi-loader.js';
 import type { OMMarkerComponent, OMMarkerData } from './components/om-marker.js';
 import type { OMProgressComponent } from './components/om-progress.js';
 import type { PlanApprovalInlineComponent } from './components/plan-approval-inline.js';
+import type { InlinePrompt } from './components/prompt-choices.js';
 import type { ShellStreamComponent } from './components/shell-output.js';
 import type { SlashCommandComponent } from './components/slash-command.js';
 import type { SubagentExecutionComponent } from './components/subagent-execution.js';
@@ -128,6 +129,7 @@ export interface FactoryRuntimeOptions {
 export type MastraTUIOptions = MastraTUIBaseOptions & (LocalRuntimeOptions | FactoryRuntimeOptions);
 
 export interface MastraTUIBaseOptions {
+  workspaceTrust?: MastraCodeAgentController['workspaceTrust'];
   /** Hook manager for session lifecycle hooks */
   hookManager?: HookManager;
 
@@ -233,6 +235,7 @@ export interface TUIState {
   /** Factory connection; set only when connected to a Factory. */
   factory?: FactoryRuntimeInfo;
   options: MastraTUIOptions;
+  workspaceTrust?: MastraTUIOptions['workspaceTrust'];
   hookManager?: HookManager;
   analytics?: MastraCodeAnalytics;
   authStorage?: AuthStorage;
@@ -330,13 +333,6 @@ export interface TUIState {
   /** Queue of pending inline questions waiting to be shown (when one is already active) */
   pendingInlineQuestions: Array<() => void>;
   activeInlinePlanApproval?: PlanApprovalInlineComponent;
-  /**
-   * Focus deferred because a command overlay was open when a plan approval
-   * arrived. Handed off (setFocus) when the overlay stack empties, guarded by
-   * `pendingFocus === activeInlinePlanApproval` so a stale value never steals
-   * focus. See installOverlayFocusHandoff in setup.ts.
-   */
-  pendingFocus?: Component;
   activeOnboarding?: OnboardingInlineComponent;
   lastSubmitPlanComponent?: Component;
   pendingSubmitPlanComponents: Map<string, PlanApprovalInlineComponent>;
@@ -356,6 +352,8 @@ export interface TUIState {
   pendingApprovalDismiss: ((context?: { reason?: string; message?: string }) => void) | null;
   /** Inline tool approval prompt currently waiting for y / a / Y / n. */
   activeInlineApproval?: { handleInput(data: string): void; handlesExpand?(): boolean };
+  /** Prompts whose choices are open in the prompt slot, and how to close them. */
+  inlinePromptChoices: Map<InlinePrompt, () => void>;
 
   // ── Status line ───────────────────────────────────────────────────────
   projectInfo: ProjectInfo;
@@ -483,6 +481,7 @@ export function createTUIState(options: MastraTUIOptions): TUIState {
     local: options.runtime === 'factory' ? undefined : { controller: options.controller, session: options.session },
     factory: options.runtime === 'factory' ? options.factory : undefined,
     options,
+    workspaceTrust: options.workspaceTrust,
     hookManager: options.hookManager,
     analytics: options.analytics,
     authStorage: options.authStorage,
@@ -542,6 +541,7 @@ export function createTUIState(options: MastraTUIOptions): TUIState {
     pendingSlashCommandMessageIds: [],
     pendingQueueSubmissions: 0,
     pendingApprovalDismiss: null,
+    inlinePromptChoices: new Map(),
 
     // Status line
     projectInfo: detectProject(process.cwd()),

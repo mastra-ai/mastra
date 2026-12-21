@@ -1526,6 +1526,63 @@ describe('Agent Routes Authorization', () => {
       }
     });
 
+    it('answers 409 with the reason and blocking run when the runtime blocks the signal (#32665)', async () => {
+      const blocked = vi.fn(() => ({
+        accepted: Promise.resolve({ action: 'blocked', reason: 'thread-blocked', runId: 'run-1' }),
+      }));
+      (mockAgent as any).sendSignal = blocked;
+      (mockAgent as any).sendMessage = blocked;
+      (mockAgent as any).queueMessage = blocked;
+      const base = { mastra, agentId: 'test-agent', requestContext: middlewareContext() };
+      const calls = [
+        () =>
+          (SEND_AGENT_SIGNAL_ROUTE.handler as any)({
+            ...base,
+            signal: { type: 'user-message', contents: 'hello' },
+            resourceId: 'user-a',
+            threadId: 'thread-a',
+          }),
+        () =>
+          (SEND_AGENT_SIGNAL_ROUTE.handler as any)({
+            ...base,
+            signal: { type: 'user-message', contents: 'hello' },
+            runId: 'run-1',
+          }),
+        () =>
+          (SEND_AGENT_MESSAGE_ROUTE.handler as any)({
+            ...base,
+            message: { contents: 'hello' },
+            resourceId: 'user-a',
+            threadId: 'thread-a',
+          }),
+        () => (SEND_AGENT_MESSAGE_ROUTE.handler as any)({ ...base, message: { contents: 'hello' }, runId: 'run-1' }),
+      ];
+      for (const call of calls) {
+        const error = await call().then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+        expect(error).toMatchObject({ status: 409 });
+        await expect((error as HTTPException).getResponse().json()).resolves.toMatchObject({
+          accepted: false,
+          reason: 'thread-blocked',
+          runId: 'run-1',
+        });
+      }
+    });
+
+    it('documents the blocked 409 response in OpenAPI for every signal route (#32665)', () => {
+      for (const route of [
+        SEND_AGENT_SIGNAL_ROUTE,
+        SEND_AGENT_MESSAGE_ROUTE,
+        QUEUE_AGENT_MESSAGE_ROUTE,
+        QUEUE_AGENT_SIGNAL_ROUTE,
+      ]) {
+        expect(route.openapi?.responses).toHaveProperty('409');
+        expect(route.openapi?.responses).toHaveProperty('200');
+      }
+    });
+
     it('maps a scopes conflict to HTTP 400 on generate and stream', async () => {
       for (const route of [GENERATE_AGENT_ROUTE, STREAM_GENERATE_ROUTE]) {
         await expect(
@@ -1706,6 +1763,33 @@ describe('Agent Routes Authorization', () => {
           },
         } as any),
       ).rejects.toThrow(new HTTPException(403, { message: 'Access denied: thread belongs to a different resource' }));
+    });
+
+    it('authorizes a caller-selected new thread before agent execution', async () => {
+      const requestContext = createContextWithReservedKeys({ resourceId: 'user-a' });
+      requestContext.set('user', { id: 'user-a' });
+      const require = vi.fn().mockRejectedValue(Object.assign(new Error('FGA denied'), { status: 403 }));
+      vi.spyOn(mastra, 'getServer').mockReturnValue({ fga: { require } } as any);
+      const generate = vi.spyOn(mockAgent, 'generate');
+
+      await expect(
+        GENERATE_AGENT_ROUTE.handler({
+          mastra,
+          agentId: 'test-agent',
+          requestContext,
+          abortSignal: new AbortController().signal,
+          messages: [{ role: 'user', content: 'test' }],
+          memory: { thread: 'new-thread', resource: 'user-a' },
+        } as any),
+      ).rejects.toMatchObject({ status: 403, message: 'FGA denied' });
+      expect(require).toHaveBeenCalledWith(
+        { id: 'user-a' },
+        expect.objectContaining({
+          resource: { type: 'thread', id: 'new-thread' },
+          permission: 'memory:write',
+        }),
+      );
+      expect(generate).not.toHaveBeenCalled();
     });
 
     it('strips a client-supplied actor before forwarding to agent.generate', async () => {

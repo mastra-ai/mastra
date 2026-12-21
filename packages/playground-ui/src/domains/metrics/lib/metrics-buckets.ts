@@ -59,3 +59,15 @@ export function gridIndex(grid: BucketLabels[], stepHours: number) {
 export function bucketWindow(ts: number, stepHours: number) {
   return { from: new Date(ts), to: new Date(nextBucket(ts, stepHours)) };
 }
+
+/**
+ * The time a run of buckets covers, e.g. dragged across on a chart: from the start of the first
+ * (`first`) to the end of the last (starting at `last`), kept inside `window`, which the edge
+ * buckets can stick out of.
+ */
+export function bucketsWindow(first: number, last: number, stepHours: number, window: { start: Date; end: Date }) {
+  return {
+    from: new Date(Math.max(first, window.start.getTime())),
+    to: new Date(Math.min(nextBucket(last, stepHours), window.end.getTime())),
+  };
+}

@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { Button } from '@/ds/components/Button';
-import { Card } from '@/ds/components/Card';
+import { Card, CardContent } from '@/ds/components/Card';
 import { Combobox } from '@/ds/components/Combobox';
 import { DateTimePicker } from '@/ds/components/DateTimePicker';
 import {
@@ -108,12 +108,14 @@ export const EverySurface: Story = {
         <Fields />
       </Column>
       <Column title="Card">
-        <Card className="p-5">
-          <Fields />
+        <Card>
+          <CardContent>
+            <Fields />
+          </CardContent>
         </Card>
       </Column>
       <Column title="Dialog">
-        <div className={`${dialogSurfaceStyle} rounded-xl p-5`}>
+        <div className={`${dialogSurfaceStyle} rounded-xl p-6`}>
           <Fields />
         </div>
       </Column>

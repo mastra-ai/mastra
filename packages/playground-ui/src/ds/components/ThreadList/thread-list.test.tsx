@@ -47,6 +47,9 @@ describe('ThreadList', () => {
   });
 });
 
+// The right padding a row keeps for its trailing button.
+const trailingRoom = 'pr-[calc(var(--spacing-control-sm)+--spacing(2))]';
+
 describe('ThreadListItem', () => {
   it('contains row content in a shrinkable overflow boundary', () => {
     render(
@@ -58,7 +61,7 @@ describe('ThreadListItem', () => {
     const link = screen.getByRole('link', { name: 'ThisIsAReallyLongUnbrokenThreadTitle' });
     expect(link.className).toContain('min-w-0');
     expect(link.className).toContain('text-left');
-    expect(link.className).toContain('pr-9');
+    expect(link.className).toContain(trailingRoom);
 
     const contentBoundary = link.querySelector('span');
     assert(contentBoundary, 'Expected content boundary');
@@ -75,7 +78,7 @@ describe('ThreadListItem', () => {
 
     expect(screen.queryByRole('button')).toBeNull();
     // The row reclaims the space the delete button would have taken.
-    expect(screen.getByRole('link', { name: 'A thread' }).className).not.toContain('pr-9');
+    expect(screen.getByRole('link', { name: 'A thread' }).className).not.toContain(trailingRoom);
   });
 
   it('deletes without following the thread link', () => {
@@ -135,7 +138,7 @@ describe('ThreadListItem', () => {
         </ThreadListItem>,
       );
 
-      expect(screen.getByRole('link', { name: 'A thread' }).className).toContain('pr-9');
+      expect(screen.getByRole('link', { name: 'A thread' }).className).toContain(trailingRoom);
     });
   });
 

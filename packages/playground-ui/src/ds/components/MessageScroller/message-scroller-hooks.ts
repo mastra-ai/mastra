@@ -13,11 +13,11 @@ const subscribeNowhere = () => () => {};
 const noVisibility = () => undefined;
 
 export const useMessageScroller = () => {
-  const { scrollToEnd, scrollToMessage, scrollToStart } =
+  const { scrollToEnd, scrollToMessage, scrollToStart, stopFollowing } =
     useRequiredMessageScrollerActionsContext('useMessageScroller');
   return React.useMemo(
-    () => ({ scrollToEnd, scrollToMessage, scrollToStart }),
-    [scrollToEnd, scrollToMessage, scrollToStart],
+    () => ({ scrollToEnd, scrollToMessage, scrollToStart, stopFollowing }),
+    [scrollToEnd, scrollToMessage, scrollToStart, stopFollowing],
   );
 };
 
@@ -29,6 +29,7 @@ export const useOptionalMessageScroller = () => {
       scrollToEnd: context.scrollToEnd,
       scrollToMessage: context.scrollToMessage,
       scrollToStart: context.scrollToStart,
+      stopFollowing: context.stopFollowing,
     };
   }, [context]);
 };

@@ -1,4 +1,4 @@
-import { CanvasViewTabs } from '..';
+import { CanvasViewTabs } from '../index';
 
 import { useBoardSettingsHost } from './board-settings-host';
 

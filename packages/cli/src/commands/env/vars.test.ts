@@ -507,3 +507,62 @@ describe('envVarsSetAction', () => {
     });
   });
 });
+
+describe('envVarsUnsetAction', () => {
+  beforeEach(() => {
+    mockUpdateEnvironmentVars.mockResolvedValue(environment({}));
+  });
+
+  async function runUnset(envArg: string | undefined, names: string[], options: { project?: string } = {}) {
+    const spy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const { envVarsUnsetAction } = await import('./vars.js');
+      await envVarsUnsetAction(envArg, names, options);
+      return spy.mock.calls.map(c => String(c[0])).join('\n');
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it('sends the stored vars back without the named ones, keeping secrets as their placeholder', async () => {
+    mockFetchEnvironmentList.mockResolvedValue({
+      environments: [
+        environment({ envVars: { OPENAI_API_KEY: '__mastra_secret__', LOG_LEVEL: 'info', FEATURE_X: 'on' } }),
+      ],
+    });
+
+    const output = await runUnset('my-app', ['LOG_LEVEL', 'FEATURE_X']);
+
+    expect(mockUpdateEnvironmentVars).toHaveBeenCalledWith('tok', 'org-1', 'proj-1', 'env-1', {
+      envVars: { OPENAI_API_KEY: '__mastra_secret__' },
+    });
+    expect(output).toContain('unset FEATURE_X, LOG_LEVEL');
+  });
+
+  it('treats a name in the environment slot as a variable when it names no environment', async () => {
+    mockFetchEnvironmentList.mockResolvedValue({ environments: [environment({ envVars: { A: '1', B: '2' } })] });
+
+    await runUnset('A', []);
+
+    expect(mockUpdateEnvironmentVars).toHaveBeenCalledWith('tok', 'org-1', 'proj-1', 'env-1', { envVars: { B: '2' } });
+  });
+
+  it('rejects a name that is not set without echoing it, and changes nothing', async () => {
+    mockFetchEnvironmentList.mockResolvedValue({ environments: [environment({ envVars: { A: '1' } })] });
+
+    const error = await runUnset('my-app', ['A', 'sk-pasted-by-mistake']).catch((e: Error) => e);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe('The variable in argument 2 is not set on my-app.');
+    expect(mockUpdateEnvironmentVars).not.toHaveBeenCalled();
+  });
+
+  it('requires a name and refuses legacy projects', async () => {
+    mockFetchEnvironmentList.mockResolvedValue({ environments: [environment({ envVars: { A: '1' } })] });
+    await expect(runUnset('my-app', [])).rejects.toThrow('Nothing to unset');
+
+    mockFetchEnvironmentList.mockResolvedValue({ envVarsAuthority: 'project', environments: [environment({})] });
+    await expect(runUnset(undefined, ['A'])).rejects.toThrow('legacy project settings');
+    expect(mockUpdateEnvironmentVars).not.toHaveBeenCalled();
+  });
+});

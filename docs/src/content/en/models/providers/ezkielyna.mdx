@@ -7,7 +7,7 @@ description: "Browse Ezkielyna model IDs, capabilities, context windows, and pri
 
 # <img src="https://models.dev/logos/ezkielyna.svg" alt="Ezkielyna logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Ezkielyna
 
-Access 5 Ezkielyna models through Mastra's model router. Authentication is handled automatically using the `EZKIELYNA_API_KEY` environment variable.
+Access 12 Ezkielyna models through Mastra's model router. Authentication is handled automatically using the `EZKIELYNA_API_KEY` environment variable.
 
 Learn more in the [Ezkielyna documentation](https://ezkielyna.store/models).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "ezkielyna/deepseek-v4-pro"
+  model: "ezkielyna/command-a-plus"
 });
 
 // Generate a response
@@ -46,6 +46,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 <ProviderModelsTable
   models={[
   {
+    "model": "ezkielyna/command-a-plus",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 128000,
+    "maxOutput": 64000,
+    "inputCost": 0.543,
+    "outputCost": 2.715
+  },
+  {
     "model": "ezkielyna/deepseek-v4-pro",
     "imageInput": false,
     "audioInput": false,
@@ -54,8 +66,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 384000,
-    "inputCost": 0.66,
-    "outputCost": 1.976
+    "inputCost": 2.23429,
+    "outputCost": 6.70286
   },
   {
     "model": "ezkielyna/deepseek-v4.1-flash",
@@ -66,8 +78,32 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 384000,
-    "inputCost": 0.04,
-    "outputCost": 0.16
+    "inputCost": 0.0233945,
+    "outputCost": 0.20888
+  },
+  {
+    "model": "ezkielyna/gemini-4-carbon",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 32768,
+    "inputCost": 0.6,
+    "outputCost": 3
+  },
+  {
+    "model": "ezkielyna/gemini-4-hydrogen",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.45,
+    "outputCost": 2.25
   },
   {
     "model": "ezkielyna/glm-5.3",
@@ -78,8 +114,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 131072,
-    "inputCost": 0.2244,
-    "outputCost": 0.7013
+    "inputCost": 0.376539,
+    "outputCost": 1.31789
   },
   {
     "model": "ezkielyna/glm-5.3-flash",
@@ -94,6 +130,54 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.5
   },
   {
+    "model": "ezkielyna/inkling-2-small",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 524288,
+    "maxOutput": 262144,
+    "inputCost": 0.724,
+    "outputCost": 2.41331
+  },
+  {
+    "model": "ezkielyna/nvidia-nemotron-3-ultra-550b-a55b",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 1.13125,
+    "outputCost": 5.65625
+  },
+  {
+    "model": "ezkielyna/qwen3.7-plus",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 131072,
+    "inputCost": 0.263752,
+    "outputCost": 1.31111
+  },
+  {
+    "model": "ezkielyna/qwen4-max",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 262144,
+    "inputCost": 3.62,
+    "outputCost": 10.86
+  },
+  {
     "model": "ezkielyna/step-5-preview",
     "imageInput": true,
     "audioInput": false,
@@ -102,8 +186,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 65536,
-    "inputCost": 0.4579,
-    "outputCost": 1.236
+    "inputCost": 0.457857,
+    "outputCost": 1.23621
   }
 ]}
 />
@@ -123,7 +207,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://api.ezkielyna.store/v1",
-    id: "ezkielyna/deepseek-v4-pro",
+    id: "ezkielyna/command-a-plus",
     apiKey: process.env.EZKIELYNA_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -145,7 +229,7 @@ const agent = new Agent({
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "ezkielyna/step-5-preview"
-      : "ezkielyna/deepseek-v4-pro";
+      : "ezkielyna/command-a-plus";
   }
 });
 ```

@@ -12,30 +12,30 @@ export function MountIcon({ mount }: { mount: WorkspaceMount }) {
   switch (mount.icon || mount.provider) {
     case 'aws-s3':
     case 's3':
-      return <AmazonIcon className="text-foreground" />;
+      return <AmazonIcon />;
     case 'google-cloud':
     case 'google-cloud-storage':
     case 'gcs':
       return <GoogleIcon />;
     case 'azure-blob':
     case 'azure':
-      return <AzureIcon className="text-badge-blue-indicator" />;
+      return <AzureIcon />;
     case 'cloudflare':
     case 'cloudflare-r2':
     case 'r2':
-      return <IconCloud className="text-badge-orange-indicator" />;
+      return <IconCloud tone="orange" />;
     case 'neon':
-      return <IconCloud className="text-badge-green-indicator" />;
+      return <IconCloud tone="green" />;
     case 'minio':
-      return <IconStorage className="text-badge-red-indicator" />;
+      return <IconStorage tone="red" />;
     case 'database':
-      return <IconServer1 className="text-badge-green-indicator" />;
+      return <IconServer1 tone="green" />;
     case 'local':
     case 'folder':
-      return <IconFolder1 className="text-badge-amber-indicator" />;
+      return <IconFolder1 tone="amber" />;
     case 'hard-drive':
-      return <IconStorage className="text-muted-foreground" />;
+      return <IconStorage tone="muted" />;
     default:
-      return <IconCloud className="text-muted-foreground" />;
+      return <IconCloud tone="muted" />;
   }
 }

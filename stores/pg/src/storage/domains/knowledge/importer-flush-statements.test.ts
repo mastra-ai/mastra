@@ -54,6 +54,7 @@ const byPath = (n: number, tag: string, { body = 'body', childrenFirst = false }
   return groups.flatMap(([parent, ...children]) => [...children, parent!]);
 };
 
+// Each structural transaction adds one query for the per-instance structural lock key.
 describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
   it('saves 5, 20 or 40 pages in at most 60 statements, settle slice included', async () => {
     await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
@@ -87,10 +88,63 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       const created = await flush(pages(n, `c${n}`));
       expect(created.receipt).toMatchObject({ created: n, refused: [], pending: false });
       expect(created.receipt).not.toHaveProperty('fallback');
-      expect(created.statements).toBeLessThanOrEqual(60);
+      expect(created.statements).toBeLessThanOrEqual(60 + 1);
       const edited = await flush(pages(n, `c${n}`, 'edited'));
       expect(edited.receipt).toMatchObject({ updated: n, refused: [], pending: false });
-      expect(edited.statements).toBeLessThanOrEqual(60);
+      expect(edited.statements).toBeLessThanOrEqual(60 + 1);
+    }
+  });
+
+  it('writes 200 or 500 sequence items with two sink reads beside the bulk statements', async () => {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${schemaName}`);
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new PostgresStore({ id: 'sequence-statements', pool, schemaName, transactionTimeoutHeadroomMs: 1_000 }),
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('run did not start');
+    let seq = 0;
+    const flush = async (ops: KnowledgeImporterOp[]) => {
+      const query = vi.spyOn(Client.prototype, 'query');
+      try {
+        const receipt = await host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+        return { receipt, statements: query.mock.calls.length };
+      } finally {
+        query.mockRestore();
+      }
+    };
+    const items = (n: number, tag: string): KnowledgeImporterOp[] =>
+      Array.from({ length: n }, (_, i) => ({
+        op: 'sequenceItem',
+        sequence: 'feed',
+        sequenceItem: {
+          externalId: `${tag}-${i}`,
+          occurredAt: new Date(Date.UTC(2026, 10, 29, 10, 0, 0, i)).toISOString(),
+          body: `message ${i}`,
+        },
+      }));
+    await flush([{ op: 'upsert', item: { sourceId: 'feed', title: 'Feed', body: '', sequence: {} } }]);
+    // The same flush with no items is the host's own cost; the items add only the sequence phase.
+    const baseline = (await flush([])).statements;
+    // Per sequence the sink adds one node read and one sequence read to the store's bulk upsert,
+    // which sequence-batch-writes.test.ts pins at 5 statements for 200 items and 11 for 500; inside
+    // the flush's transaction that upsert is a savepoint, which adds SAVEPOINT and RELEASE.
+    for (const [n, store] of [
+      [200, 5],
+      [500, 11],
+    ] as const) {
+      const written = await flush(items(n, `m${n}`));
+      expect(written.receipt).toMatchObject({ refused: [], items: { created: n, refused: 0 } });
+      expect(written.statements - baseline).toBe(2 + 2 + store);
     }
   });
 
@@ -158,7 +212,7 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       const arrived = await flush([{ op: 'upsert', item: { sourceId: parent, title: parent, body: parent } }]);
       expect(arrived.receipt).toMatchObject({ created: 1, moved: n, refused: [], pending: false });
       expect(arrived.receipt).not.toHaveProperty('fallback');
-      expect(arrived.settle).toBeLessThanOrEqual(60 + n);
+      expect(arrived.settle).toBeLessThanOrEqual(60 + 1 + n);
     }
   });
 
@@ -209,13 +263,13 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
         const created = await flush(byPath(n, tag, { childrenFirst }));
         expect(created.receipt).toMatchObject({ refused: [], moved: 0, pending: false });
         expect(created.receipt).not.toHaveProperty('fallback');
-        expect(created.save).toBeLessThanOrEqual(60);
-        expect(created.settle).toBeLessThanOrEqual(60);
+        expect(created.save).toBeLessThanOrEqual(60 + 1);
+        expect(created.settle).toBeLessThanOrEqual(60 + 1);
         const edited = await flush(byPath(n, tag, { body: 'edited', childrenFirst }));
         expect(edited.receipt).toMatchObject({ updated: n, refused: [], moved: 0, pending: false });
         expect(edited.receipt).not.toHaveProperty('fallback');
-        expect(edited.save).toBeLessThanOrEqual(60);
-        expect(edited.settle).toBeLessThanOrEqual(60);
+        expect(edited.save).toBeLessThanOrEqual(60 + 1);
+        expect(edited.settle).toBeLessThanOrEqual(60 + 1);
       }
     }
   });
@@ -278,8 +332,8 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       // No path, position or note read for a page in place, and no second read when the lock finds
       // every page at the version read, the target page's included: 28 and 29, where reading them
       // cost 38 and 40.
-      expect(counts[`parent ${n}`]).toBeLessThanOrEqual(28);
-      expect(counts[`path ${n}`]).toBeLessThanOrEqual(29);
+      expect(counts[`parent ${n}`]).toBeLessThanOrEqual(28 + 1);
+      expect(counts[`path ${n}`]).toBeLessThanOrEqual(29 + 1);
     }
     console.info('in-place rerun save statements', counts);
   });

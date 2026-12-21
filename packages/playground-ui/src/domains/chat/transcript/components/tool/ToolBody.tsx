@@ -3,7 +3,9 @@ import { toolCallStatus } from '../../services/transcript';
 
 import type { ToolCall } from '../../services/transcript';
 
+import { CodeModeToolBody } from './CodeModeToolBody';
 import { KNOWLEDGE_TOOLS, knowledgeCard } from '@/domains/chat/knowledge';
+import { getCodeModeCall } from '@/domains/chat/tools/code-mode';
 
 import { ToolCallBody, toolCallHasBody } from '@/ds/components/ai/tool-call';
 import type { ToolCallView } from '@/ds/components/ai/tool-call';
@@ -38,7 +40,11 @@ function toolCallView(tool: ToolCall, command: string | undefined): ToolCallView
 
 // eslint-disable-next-line react-refresh/only-export-components -- helper intentionally co-located with the components that use it
 export function toolHasBody(tool: ToolCall, command: string | undefined): boolean {
-  return Boolean(toolKnowledgeCard(tool)) || toolCallHasBody(toolCallView(tool, command));
+  return (
+    Boolean(toolKnowledgeCard(tool)) ||
+    getCodeModeCall(tool.args, tool.result) !== null ||
+    toolCallHasBody(toolCallView(tool, command))
+  );
 }
 
 /**
@@ -87,12 +93,32 @@ function Screenshot({ src }: { src: string }) {
   );
 }
 
-export function ToolBody({ tool, command }: { tool: ToolCall; command?: string }) {
+export function ToolBody({
+  tool,
+  command,
+  suspendPayload,
+}: {
+  tool: ToolCall;
+  command?: string;
+  /** The call's suspend payload, while it is suspended. */
+  suspendPayload?: unknown;
+}) {
   const screenshot = screenshotSrc(tool);
   if (screenshot) return <Screenshot src={screenshot} />;
 
   const knowledge = toolKnowledgeCard(tool);
   if (knowledge) return <>{knowledge.body}</>;
+
+  const codeMode = getCodeModeCall(tool.args, tool.result);
+  if (codeMode) {
+    return (
+      <CodeModeToolBody
+        call={codeMode}
+        suspendPayload={suspendPayload}
+        running={tool.status === 'running' && suspendPayload === undefined}
+      />
+    );
+  }
 
   return <ToolCallBody {...toolCallView(tool, command)} />;
 }

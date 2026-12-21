@@ -63,6 +63,22 @@ export const SetAboveADefault: Story = {
   },
 };
 
+export const UnsetDefault: Story = {
+  render: function Render() {
+    const [value, setValue] = useState<Level | undefined>();
+    return (
+      <ThinkingLevelRamp
+        options={ALL_LEVELS}
+        value={value}
+        label="Thinking"
+        unsetLabel="Default"
+        onChange={setValue}
+        reset={value ? { label: 'Use default', onClick: () => setValue(undefined) } : undefined}
+      />
+    );
+  },
+};
+
 export const SlowSave: Story = {
   render: () => <ControlledRamp slowSave />,
 };

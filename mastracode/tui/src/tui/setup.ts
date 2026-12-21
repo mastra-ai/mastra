@@ -10,17 +10,19 @@ import { loadCustomCommands } from '@mastra/code-sdk/utils/slash-command-loader'
 import type { AgentControllerEventListener } from '@mastra/core/agent-controller';
 import { reconcileChatBoundarySpacers } from './chat-boundary-reconciliation.js';
 import { isUserInvocable } from './commands/skill-filters.js';
+import { handleYoloCommand } from './commands/yolo.js';
 import { HeaderComponent } from './components/banner.js';
 import { IdleCounterComponent } from './components/idle-counter.js';
 import { keyHint } from './components/surface.js';
 import { TaskProgressComponent } from './components/task-progress.js';
 import { notifyForInputRequest, runPermissionHooksForEvent, showError, showInfo } from './display.js';
 import { isGoalJudgeInputLocked, showGoalJudgeInputLockInfo } from './goal-input-lock.js';
+import { closeAllPromptChoices } from './inline-prompt-choices.js';
 import { switchModeWithPack } from './model-packs/apply.js';
 import { isLocalOnlyCommand } from './runtime.js';
 import type { TUIState } from './state.js';
 import { updateStatusLine } from './status-line.js';
-import { theme } from './theme.js';
+import { getThemeGeneration, theme } from './theme.js';
 import { isEventRoutedToCurrentThread } from './thread-routing.js';
 import { isKnowledgeEnabled } from './utils/experimental-features.js';
 
@@ -62,6 +64,7 @@ export function setupKeyboardShortcuts(
       state.activeInlinePlanApproval = undefined;
       state.activeInlineQuestion = undefined;
       state.pendingInlineQuestions.length = 0;
+      closeAllPromptChoices(state);
     } else if (state.session.run.isRunning() || state.session.suspensions.hasPending()) {
       // Clean up active inline components on abort. suspensions.hasPending() covers
       // the case where the run is parked in a tool suspend() (e.g. ask_user) —
@@ -71,6 +74,7 @@ export function setupKeyboardShortcuts(
       state.activeInlineQuestion = undefined;
       state.pendingInlineQuestions.length = 0;
       state.pendingAskUserComponents?.clear();
+      closeAllPromptChoices(state);
       state.userInitiatedAbort = true;
       state.hookManager?.runInterrupt('user_interrupt').catch(() => {});
       state.session.abort();
@@ -182,9 +186,11 @@ export function setupKeyboardShortcuts(
 
   // Ctrl+Y - toggle YOLO mode
   state.editor.onAction('toggleYolo', () => {
-    const current = (state.session.state.get() as any)?.yolo === true;
-    void state.session.state.set({ yolo: !current } as any);
-    showInfo(state, current ? 'YOLO mode off' : 'YOLO mode on');
+    void handleYoloCommand({
+      state,
+      showInfo: message => showInfo(state, message),
+      showError: message => showError(state, message),
+    });
   });
 
   // Enter - submit immediately. The submit handler decides whether active input
@@ -303,14 +309,14 @@ export function buildLayout(state: TUIState, refreshModelAuthStatus: () => Promi
         state.projectInfo.isWorktree ? `Worktree of: ${state.projectInfo.mainRepoPath}` : null,
       ].filter((line): line is string => Boolean(line));
 
-  const sep = theme.fg('dim', ' · ');
-  const hintParts: string[] = [];
-  if (state.controller.listModes().length > 1) {
-    hintParts.push(keyHint('shift+tab', 'cycle modes'));
-  }
-  hintParts.push(keyHint('/help', 'info & shortcuts'));
   // As many hints as fit on one row; narrow terminals drop the later ones instead of wrapping.
   const renderHints = (width: number): string[] => {
+    const sep = theme.fg('dim', ' · ');
+    const hintParts: string[] = [];
+    if (state.controller.listModes().length > 1) {
+      hintParts.push(keyHint('shift+tab', 'cycle modes'));
+    }
+    hintParts.push(keyHint('/help', 'info & shortcuts'));
     for (let count = hintParts.length; count > 0; count--) {
       const row = `  ${hintParts.slice(0, count).join(sep)}`;
       if (visibleWidth(row) <= width) return [row];
@@ -348,12 +354,14 @@ export function buildLayout(state: TUIState, refreshModelAuthStatus: () => Promi
   state.footer.addChild(state.memoryStatusLine);
   state.ui.addChild(state.footer);
   updateStatusLine(state);
-  // The status rows are laid out for one width; lay them out again when the terminal is resized.
+  // The status rows are laid out for one width and theme; lay them out again when either changes.
   let statusWidth = 0;
+  let statusThemeGeneration = getThemeGeneration();
   const renderFooter = state.footer.render.bind(state.footer);
   state.footer.render = (width: number) => {
-    if (width !== statusWidth) {
+    if (width !== statusWidth || getThemeGeneration() !== statusThemeGeneration) {
       statusWidth = width;
+      statusThemeGeneration = getThemeGeneration();
       updateStatusLine(state);
     }
     return renderFooter(width);
@@ -362,43 +370,6 @@ export function buildLayout(state: TUIState, refreshModelAuthStatus: () => Promi
 
   // Set focus to editor
   state.ui.setFocus(state.editor);
-
-  installOverlayFocusHandoff(state.ui, state);
-}
-
-/**
- * #21139: hand deferred focus to a pending plan approval when the overlay
- * stack empties. A plan approval arriving while a command overlay (e.g. the
- * /models pack selector) is focused defers its focus into `state.pendingFocus`
- * instead of stealing it (see handlePlanApproval); this transparent wrapper
- * around `ui.hideOverlay` performs the hand-off on the close that empties the
- * stack. Guarded by `pendingFocus === activeInlinePlanApproval` (not a bare
- * null check) so a value left behind by the Ctrl+C/abort dismiss paths above,
- * which clear activeInlinePlanApproval outside the approval's own resolution
- * handlers, never steals focus later.
- */
-const installedHandoffUis = new WeakSet<object>();
-
-export function installOverlayFocusHandoff(
-  ui: Pick<TUIState['ui'], 'hideOverlay' | 'hasOverlay' | 'setFocus'>,
-  state: Pick<TUIState, 'pendingFocus' | 'activeInlinePlanApproval'>,
-): void {
-  if (installedHandoffUis.has(ui)) return;
-  installedHandoffUis.add(ui);
-  const originalHideOverlay = ui.hideOverlay.bind(ui);
-  ui.hideOverlay = (...args: Parameters<typeof originalHideOverlay>) => {
-    const result = originalHideOverlay(...args);
-    if (state.pendingFocus !== undefined) {
-      if (state.pendingFocus !== state.activeInlinePlanApproval) {
-        // Stale: the approval was dismissed/aborted before the overlay closed.
-        state.pendingFocus = undefined;
-      } else if (!ui.hasOverlay()) {
-        ui.setFocus(state.pendingFocus);
-        state.pendingFocus = undefined;
-      }
-    }
-    return result;
-  };
 }
 
 // =============================================================================
@@ -425,6 +396,9 @@ export function setupAutocomplete(state: TUIState): void {
   const slashCommands: SlashCommand[] = [
     { name: 'new', description: 'Start a new thread' },
     { name: 'clone', description: 'Clone the current thread' },
+    { name: 'branch', description: 'Branch the current thread from its latest message' },
+    { name: 'parent', description: 'Switch to the parent thread of a branch' },
+    { name: 'branches', description: 'List and switch to branches of this thread' },
     { name: 'thread', description: 'Show current thread info' },
     { name: 'threads', description: 'Switch between threads' },
     { name: 'resume', description: 'Alias for /threads' },
@@ -536,6 +510,10 @@ export function setupAutocomplete(state: TUIState): void {
           { value: 'clear', label: 'clear', description: 'Clear the current goal' },
           { value: 'judge', label: 'judge', description: 'Set the goal judge model and max attempts' },
         ].filter(command => command.value.startsWith(argumentPrefix.toLowerCase())),
+    },
+    {
+      name: 'trust',
+      description: 'Review or change trust for this folder',
     },
     {
       name: 'schedules',

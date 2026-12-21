@@ -39,13 +39,13 @@ export function ExperimentResultsBulkActions({
   return (
     <div className="flex min-h-8 items-center gap-2 whitespace-nowrap">
       <Button
+        numeric
         variant="ghost"
         size="sm"
         disabled={isEmpty}
         iconEnd={isEmpty ? undefined : <IconCrossMedium />}
         onClick={onClearSelection}
         tooltip={isEmpty ? undefined : 'Clear selection'}
-        className="tabular-nums"
       >
         {selectedResults.length} selected
       </Button>

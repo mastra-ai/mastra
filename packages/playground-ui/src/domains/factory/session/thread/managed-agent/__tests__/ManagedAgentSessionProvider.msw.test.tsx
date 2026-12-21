@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import '@/test/inert-resize-observer';
-import type { CreateMemoryThreadResponse } from '@mastra/client-js';
+import type { CreateMemoryThreadResponse, SerializedRouteResponse } from '@mastra/client-js';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { factoryWebKeys, usePersonalModelDefaults } from '@mastra/react/hooks/factory';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { forwardRef } from 'react';
+import { forwardRef, useState } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,11 +14,13 @@ import { SessionView } from '../../chat/components/SessionView';
 import { SessionHostContext } from '../../chat/context/SessionHostContext';
 import type { SessionHost, SessionHostData, SessionLinkProps } from '../../chat/context/SessionHostContext';
 import { useChatSessionActions } from '../../chat/context/useChatSessionActions';
+import { useChatTranscript } from '../../chat/context/useChatTranscript';
 import { OverlaysProvider } from '../../chat/overlays';
 import { ManagedAgentSessionProvider } from '../ManagedAgentSessionProvider';
+import type { CodeModeResult, CodeModeSuspension, CodeModeToolCall } from '@/domains/chat/tools/code-mode';
 import { SidebarProvider } from '@/ds/components/Sidebar';
 import { server } from '@/test/msw-server';
-import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
+import { renderWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '@/test/render';
 
 // jsdom has no layout, so it ships no scrollIntoView; the slash-command menu calls it.
 Element.prototype.scrollIntoView = () => {};
@@ -29,6 +31,14 @@ const THREAD = 'thread-1';
 const AGENT_URL = `${TEST_BASE_URL}/api/agents/${AGENT}`;
 
 const at = (seconds: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, seconds));
+
+const notesThread: SerializedRouteResponse<'GET /memory/threads/:threadId'> = {
+  id: THREAD,
+  title: 'Notes',
+  resourceId: RESOURCE,
+  createdAt: at(0).toISOString(),
+  updatedAt: at(0).toISOString(),
+};
 
 const question: MastraDBMessage = {
   id: 'm1',
@@ -141,9 +151,7 @@ function serveThread(history: MastraDBMessage[]) {
         hasMore: false,
       }),
     ),
-    http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () =>
-      HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE }),
-    ),
+    http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () => HttpResponse.json(notesThread)),
   );
   const emit = async (chunk: unknown) => {
     await act(async () => {
@@ -162,13 +170,13 @@ function HostedSession(props: Omit<ComponentProps<typeof ManagedAgentSessionProv
   return <ManagedAgentSessionProvider {...props} personalDefaults={usePersonalModelDefaults()} />;
 }
 
-function renderSession(
+function sessionView(
   children: ReactNode = <SessionView emptyState={<p>No messages yet</p>} />,
   onActivityChange?: (threadId: string, status: string | undefined) => void,
   beforeFirstSend?: () => Promise<void>,
   sessionHost: SessionHost = host,
 ) {
-  return renderWithProviders(
+  return (
     <SessionHostContext.Provider value={sessionHost}>
       <SidebarProvider>
         <OverlaysProvider>
@@ -184,11 +192,110 @@ function renderSession(
           </HostedSession>
         </OverlaysProvider>
       </SidebarProvider>
-    </SessionHostContext.Provider>,
+    </SessionHostContext.Provider>
   );
 }
 
+function renderSession(...args: Parameters<typeof sessionView>) {
+  return renderWithProviders(sessionView(...args));
+}
+
+function visit(userId: string) {
+  const viewer = { authEnabled: true, user: { userId } };
+  return sessionView(undefined, undefined, undefined, { ...host, data: { ...data, viewer } });
+}
+
 describe('ManagedAgentSessionProvider', () => {
+  it('lets you read a reopened thread once access is confirmed, but waits for live history to send or approve', async () => {
+    const user = userEvent.setup();
+    const first = serveThread([question, awaitingApproval]);
+    const { queryClient, rerender } = renderWithProviders(visit('alice'));
+    await first.ready();
+    await screen.findByRole('button', { name: /approve/i });
+    rerender(<></>);
+    queryClient.setDefaultOptions({ queries: { staleTime: Infinity, retry: false } });
+
+    const reopened = serveThread([question]);
+    const access = Promise.withResolvers<void>();
+    server.use(
+      http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async () => {
+        await access.promise;
+        return HttpResponse.json(notesThread);
+      }),
+    );
+    rerender(visit('alice'));
+    expect(screen.queryByText('Write the notes file')).toBeNull();
+    access.resolve();
+    await screen.findByText('Write the notes file');
+    expect(screen.queryByRole('button', { name: /approve/i })).toBeNull();
+    const composer = within(screen.getByRole('region', { name: 'Thread composer' })).getByRole('textbox');
+    await user.type(composer, 'Hello{Enter}');
+    expect(reopened.requests).toEqual([]);
+
+    await reopened.ready();
+    expect(screen.getAllByText('Write the notes file')).toHaveLength(1);
+    await user.type(composer, '{Enter}');
+    await waitFor(() => expect(reopened.requests.map(request => request.path)).toEqual(['send-message']));
+  });
+
+  it('clears the previous messages when the viewer changes', async () => {
+    const alice = serveThread([question]);
+    const { queryClient, rerender } = renderWithProviders(visit('alice'));
+    await alice.ready();
+    await screen.findByText('Write the notes file');
+
+    const bob = serveThread([]);
+    rerender(visit('bob'));
+    await waitForMutationsIdle(queryClient);
+    expect(screen.queryByText('Write the notes file')).toBeNull();
+    await bob.ready();
+    await screen.findByText('No messages yet');
+  });
+
+  it('replaces the preview with the error when the live history request fails', async () => {
+    const first = serveThread([question]);
+    const { rerender } = renderWithProviders(visit('alice'));
+    await first.ready();
+    await screen.findByText('Write the notes file');
+    rerender(<></>);
+
+    const failure = Promise.withResolvers<void>();
+    server.use(
+      http.post(`${AGENT_URL}/threads/subscribe`, async () => {
+        await failure.promise;
+        return HttpResponse.json({ error: 'unavailable' }, { status: 500 });
+      }),
+    );
+    rerender(visit('alice'));
+    await screen.findByText('Write the notes file');
+    failure.resolve();
+    await screen.findByText(/Failed to load messages/);
+    expect(screen.queryByText('Write the notes file')).toBeNull();
+  });
+
+  it('discards the preview when the thread becomes private', async () => {
+    const first = serveThread([question]);
+    const { queryClient, rerender } = renderWithProviders(visit('alice'));
+    await first.ready();
+    await screen.findByText('Write the notes file');
+    rerender(<></>);
+
+    server.use(
+      http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () => new HttpResponse(null, { status: 404 })),
+    );
+    rerender(visit('alice'));
+    await waitForMutationsIdle(queryClient);
+    expect(screen.queryByText('Write the notes file')).toBeNull();
+    rerender(<></>);
+
+    const restored = serveThread([]);
+    rerender(visit('alice'));
+    await waitForMutationsIdle(queryClient);
+    expect(screen.queryByText('Write the notes file')).toBeNull();
+    await restored.ready();
+    await screen.findByText('No messages yet');
+  });
+
   it('shows the stored thread and the tool call waiting on approval', async () => {
     const thread = serveThread([question, awaitingApproval]);
     renderSession();
@@ -299,6 +406,140 @@ describe('ManagedAgentSessionProvider', () => {
     // The send subscribes again; the hook would have run before it.
     await waitFor(() => expect(subscribes).toBeGreaterThan(subscribesBeforeSend));
     expect(hook).not.toHaveBeenCalled();
+  });
+
+  const sentClientMessageId = (requests: Array<{ path: string; body: unknown }>) =>
+    JSON.stringify(requests.find(request => request.path === 'send-message')?.body).match(
+      /"clientMessageId":"([^"]+)"/,
+    )?.[1];
+
+  const echo = (text: string, clientMessageId: string | undefined) => ({
+    type: 'data-user-message',
+    runId: 'run-1',
+    from: 'AGENT',
+    data: { id: 'signal-1', type: 'user-message', contents: text, metadata: { clientMessageId } },
+  });
+
+  it('keeps a sent message as one bubble when the server echoes it', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    renderSession();
+    await thread.ready();
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, 'Hello there{Enter}');
+    const bubble = await screen.findByText('Hello there');
+    await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+
+    await thread.emit(echo('Hello there', sentClientMessageId(thread.requests)));
+
+    expect(screen.getByText('Hello there')).toBe(bubble);
+  });
+
+  describe('on a draft whose thread id the host mints up front', () => {
+    /** Shows a card's prompt while its thread is created, then sends it, as a host's card start does. */
+    function CardStart({ prompt }: { prompt: string }) {
+      const { localUser } = useChatTranscript();
+      const { send } = useChatSessionActions();
+      const [shownMessageId, setShownMessageId] = useState<string>();
+      return (
+        <>
+          <button type="button" onClick={() => setShownMessageId(localUser(prompt))}>
+            Show prompt
+          </button>
+          <button type="button" onClick={() => void send({ text: prompt, shownMessageId })}>
+            Send prompt
+          </button>
+        </>
+      );
+    }
+
+    const draft = (newThread: boolean, resourceId = RESOURCE) => (
+      <SessionHostContext.Provider value={host}>
+        <SidebarProvider>
+          <OverlaysProvider>
+            <HostedSession
+              agentId={AGENT}
+              resourceId={resourceId}
+              threadId={THREAD}
+              newThread={newThread}
+              baseUrl={TEST_BASE_URL}
+            >
+              <SessionView emptyState={<p>No messages yet</p>} />
+              <CardStart prompt="Plan the launch" />
+            </HostedSession>
+          </OverlaysProvider>
+        </SidebarProvider>
+      </SessionHostContext.Provider>
+    );
+
+    it('shows the prompt at once and keeps it one bubble while its thread opens, sends and echoes', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      // The draft starts on the viewer's resource, then opens on the Factory's shared resource.
+      const view = renderWithProviders(draft(true, 'draft-owner'));
+
+      await user.click(await screen.findByRole('button', { name: 'Show prompt' }));
+      const bubble = await screen.findByText('Plan the launch');
+
+      view.rerender(draft(false));
+      expect(screen.getByRole('region', { name: 'Conversation' }).getAttribute('aria-busy')).toBe('false');
+      expect(screen.getByText('Plan the launch')).toBe(bubble);
+
+      await user.click(screen.getByRole('button', { name: 'Send prompt' }));
+      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+      expect(screen.getByText('Plan the launch')).toBe(bubble);
+
+      await thread.emit(echo('Plan the launch', sentClientMessageId(thread.requests)));
+      expect(screen.getByText('Plan the launch')).toBe(bubble);
+    });
+
+    it('reads nothing for the thread and does not subscribe to it until it exists', async () => {
+      const thread = serveThread([]);
+      const reads: string[] = [];
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () => {
+          reads.push('thread');
+          return HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE });
+        }),
+        http.post(`${AGENT_URL}/threads/subscribe`, () => {
+          reads.push('subscribe');
+          return new HttpResponse(new ReadableStream(), { headers: { 'content-type': 'text/event-stream' } });
+        }),
+      );
+      const view = renderWithProviders(draft(true));
+      await screen.findByText('No messages yet');
+      expect(reads).toEqual([]);
+      expect(thread.requests).toEqual([]);
+
+      view.rerender(draft(false));
+      await waitFor(() => expect(reads.toSorted()).toEqual(['subscribe', 'thread']));
+    });
+
+    it('keeps the prompt one bubble when the server takes it on the legacy route', async () => {
+      const user = userEvent.setup();
+      serveThread([]);
+      let streamed = false;
+      server.use(
+        http.post(`${AGENT_URL}/send-message`, () => new HttpResponse(null, { status: 404 })),
+        http.post(`${AGENT_URL}/signals`, () => new HttpResponse(null, { status: 404 })),
+        http.post(`${AGENT_URL}/stream`, () => {
+          streamed = true;
+          return new HttpResponse(new ReadableStream({ start: controller => controller.close() }), {
+            headers: { 'content-type': 'text/event-stream' },
+          });
+        }),
+      );
+      renderWithProviders(draft(false));
+
+      await user.click(await screen.findByRole('button', { name: 'Show prompt' }));
+      const bubble = await screen.findByText('Plan the launch');
+      await user.click(screen.getByRole('button', { name: 'Send prompt' }));
+      await waitFor(() => expect(streamed).toBe(true));
+
+      expect(screen.getByText('Plan the launch')).toBe(bubble);
+    });
   });
 
   it('stores the thinking level on the thread and sends the thread model with it', async () => {
@@ -674,6 +915,99 @@ describe('ManagedAgentSessionProvider', () => {
         threadId: THREAD,
       });
     });
+
+    it.each([
+      { order: 'the server shows it before the queue answers, and its run starts', answerFirst: false, end: 'starts' },
+      { order: 'the queue answers before the server shows it, and its run starts', answerFirst: true, end: 'starts' },
+      { order: 'the queue answers, then the server cancels it', answerFirst: true, end: 'cancelled' },
+      { order: 'the thread is idle, so its run starts with no queued copy', answerFirst: true, end: 'idle' },
+    ])('keeps a queued follow-up one bubble from the moment it shows, when $order', async ({ answerFirst, end }) => {
+      const answer = Promise.withResolvers<void>();
+      let queued: unknown;
+      server.use(
+        http.post(`${AGENT_URL}/queue-message`, async ({ request }) => {
+          queued = await request.json();
+          await answer.promise;
+          return HttpResponse.json({ accepted: true, signal: { id: 'signal-2' } });
+        }),
+      );
+      const queuedFollowUp = Promise.withResolvers<void>();
+      function FollowUp() {
+        const { localUser } = useChatTranscript();
+        const { followUp } = useChatSessionActions();
+        const queue = () =>
+          void followUp?.('And after lunch?', { shownMessageId: localUser('And after lunch?') })?.then(() =>
+            queuedFollowUp.resolve(),
+          );
+        return <button onClick={queue}>Queue</button>;
+      }
+      const thread = serveThread([]);
+      renderSession(
+        <>
+          <SessionView emptyState={<p>No messages yet</p>} />
+          <FollowUp />
+        </>,
+      );
+      await thread.ready();
+
+      await userEvent.setup().click(screen.getByRole('button', { name: 'Queue' }));
+      const bubble = await screen.findByText('And after lunch?');
+      await waitFor(() => expect(queued).toBeDefined());
+      const clientMessageId = JSON.stringify(queued).match(/"clientMessageId":"([^"]+)"/)?.[1];
+      expect(clientMessageId).toBeDefined();
+      const answerQueue = async () => {
+        await act(async () => {
+          answer.resolve();
+          await queuedFollowUp.promise;
+        });
+        expect(screen.getByText('And after lunch?')).toBe(bubble);
+      };
+
+      if (answerFirst) await answerQueue();
+      if (end === 'idle') {
+        // An idle thread starts the run at once: the server's only copy is the delivered one, keyed as the prompt.
+        await thread.emit({
+          type: 'data-user-message',
+          runId: 'run-2',
+          from: 'AGENT',
+          data: { id: 'signal-2', type: 'user', contents: 'And after lunch?', metadata: { clientMessageId } },
+        });
+        expect(screen.getByText('And after lunch?')).toBe(bubble);
+        return;
+      }
+      await thread.emit({
+        type: 'data-user-message-pending',
+        runId: 'run-1',
+        from: 'AGENT',
+        data: {
+          id: 'signal-2',
+          type: 'user',
+          contents: 'And after lunch?',
+          metadata: { status: 'queued', clientMessageId },
+        },
+      });
+      expect(screen.getByText('And after lunch?')).toBe(bubble);
+      if (!answerFirst) await answerQueue();
+
+      if (end === 'cancelled') {
+        await thread.emit({
+          type: 'data-user-message-cancelled',
+          runId: 'run-1',
+          from: 'AGENT',
+          data: { id: 'signal-2' },
+        });
+        await waitFor(() => expect(screen.queryByText('And after lunch?')).toBeNull());
+        return;
+      }
+      // Its run starts: the server's delivered copy names only the signal id.
+      await thread.emit({
+        type: 'data-user-message',
+        runId: 'run-2',
+        from: 'AGENT',
+        data: { id: 'signal-2', type: 'user', contents: 'And after lunch?' },
+      });
+      expect(screen.getByText('And after lunch?')).toBe(bubble);
+    });
   });
 
   describe('on a host other than standalone Factory', () => {
@@ -905,6 +1239,38 @@ describe('ManagedAgentSessionProvider', () => {
         expect(sentBody(thread.requests)).toContain(`"model":"${GPT}"`);
       });
 
+      it('keeps the composer focusable while a card draft waits on its model, and starts it once', async () => {
+        const user = userEvent.setup();
+        serveThread([]);
+        const defaults = Promise.withResolvers<void>();
+        servePersonalDefaults(null, defaults.promise);
+        const start = vi.fn(() => Promise.resolve());
+        renderSession(
+          <SessionView emptyState={<p>No messages yet</p>} start={{ ready: true, start }} />,
+          undefined,
+          undefined,
+          draftHost,
+        );
+        const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+          'textbox',
+        );
+        await user.type(composer, 'Start the notes{Enter}');
+        expect(await screen.findByRole('button', { name: 'Send message' })).toHaveProperty(
+          'title',
+          'Starting session…',
+        );
+
+        expect(composer).toHaveProperty('disabled', false);
+        expect(composer).toHaveProperty('readOnly', true);
+        await user.type(composer, ' and more{Enter}');
+        expect(composer).toHaveProperty('value', 'Start the notes');
+
+        await act(async () => defaults.resolve());
+        await waitFor(() => expect(start).toHaveBeenCalled());
+        expect(start).toHaveBeenCalledTimes(1);
+        expect(start).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'Start the notes' }));
+      });
+
       it('runs on the personal thinking default when the thread picked no level', async () => {
         const user = userEvent.setup();
         const thread = serveThread([]);
@@ -922,6 +1288,10 @@ describe('ManagedAgentSessionProvider', () => {
         renderSession();
         await thread.ready();
 
+        await user.click(await screen.findByRole('button', { name: 'Session model' }));
+        expect(await screen.findByRole('group', { name: 'Thinking: High (Personal default)' })).toBeTruthy();
+        await user.keyboard('{Escape}');
+
         const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
           'textbox',
         );
@@ -930,6 +1300,28 @@ describe('ManagedAgentSessionProvider', () => {
 
         await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
         expect(sentBody(thread.requests)).toContain('"providerOptions":{"openai":{"reasoningEffort":"high"}}');
+      });
+
+      it('shows the agent deciding the thinking when no level is picked anywhere, and sends none', async () => {
+        const user = userEvent.setup();
+        const thread = serveThread([]);
+        servePersonalDefaults();
+        serveThreadModel({ modelId: GPT });
+        renderSession();
+        await thread.ready();
+
+        await user.click(await screen.findByRole('button', { name: 'Session model' }));
+        const thinking = await screen.findByRole('group', { name: 'Thinking: Default (Agent default)' });
+        expect(within(thinking).getByText('Default (Agent default)')).toBeTruthy();
+        await user.keyboard('{Escape}');
+        const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+          'textbox',
+        );
+        await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+        await user.type(composer, 'Ship it{Enter}');
+
+        await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+        expect(sentBody(thread.requests)).not.toContain('providerOptions');
       });
 
       it('waits for slow model defaults, then sends on the pack the thread picked', async () => {
@@ -1153,6 +1545,239 @@ describe('ManagedAgentSessionProvider', () => {
 
         await waitFor(() => expect(patches).toHaveLength(1));
         expect(patches[0]).toMatchObject({ metadata: { sessionModel } });
+      });
+    });
+  });
+
+  describe('a Code Mode program in the transcript', () => {
+    const code = 'const issue = await tools["linear.get_issue"]({ id: "COR-1683" });\nreturn issue.state;';
+    const getIssue: CodeModeToolCall = {
+      key: 'k1',
+      tool: 'linear.get_issue',
+      status: 'success',
+      input: { id: 'COR-1683' },
+      durationMs: 12,
+    };
+
+    const program = (
+      invocation: { state: 'call' } | { state: 'result'; result: CodeModeResult },
+      metadata?: MastraDBMessage['content']['metadata'],
+    ): MastraDBMessage => ({
+      id: 'm2',
+      role: 'assistant',
+      createdAt: at(1),
+      threadId: THREAD,
+      resourceId: RESOURCE,
+      content: {
+        format: 2,
+        parts: [
+          {
+            type: 'tool-invocation',
+            toolInvocation: { ...invocation, toolCallId: 'call-1', toolName: 'execute', args: { code } },
+          },
+        ],
+        ...(metadata ? { metadata } : {}),
+      },
+    });
+
+    /** The program parked on a nested call, as core stores it on the message. */
+    const parkedOn = (suspension: CodeModeSuspension, resumeSchema: object) =>
+      program(
+        { state: 'call' },
+        {
+          suspendedTools: {
+            'call-1': {
+              toolCallId: 'call-1',
+              toolName: 'execute',
+              args: { code },
+              suspendPayload: suspension,
+              resumeSchema: JSON.stringify(resumeSchema),
+            },
+          },
+        },
+      );
+
+    const callRows = async () =>
+      within(await screen.findByTestId('code-mode-calls'))
+        .getAllByTestId('code-mode-call')
+        .map(row => [within(row).getByText(/^(linear\.|ask_user)/).textContent, row.getAttribute('data-call-status')]);
+
+    it('lists the calls a finished program made inside its row', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([
+        question,
+        program({
+          state: 'result',
+          result: {
+            success: true,
+            result: { state: 'open', comments: 0 },
+            toolCalls: [
+              getIssue,
+              { key: 'k2', tool: 'linear.list_comments', status: 'error', error: { message: 'Rate limited' } },
+            ],
+          },
+        }),
+      ]);
+      renderSession();
+      await thread.ready();
+
+      await user.click(await screen.findByRole('button', { name: /execute/i }));
+
+      expect(await callRows()).toEqual([
+        ['linear.get_issue', 'success'],
+        ['linear.list_comments', 'error'],
+      ]);
+      // The program is highlighted as code, as in Studio.
+      await waitFor(() =>
+        expect(screen.getByTestId('code-mode-program').querySelector('code span[class]')).not.toBeNull(),
+      );
+      // An object result opens in the JSON viewer, not as flat text.
+      expect(within(screen.getByTestId('code-mode-result')).getByRole('textbox', { name: 'Code editor' })).toBeTruthy();
+    });
+
+    it.each([
+      [0, '0'],
+      [false, 'false'],
+      [null, 'null'],
+      ['', ''],
+    ])('shows a program that returned %j as that value', async (value, shown) => {
+      const user = userEvent.setup();
+      const thread = serveThread([
+        question,
+        program({ state: 'result', result: { success: true, result: value, toolCalls: [getIssue] } }),
+      ]);
+      renderSession();
+      await thread.ready();
+
+      await user.click(await screen.findByRole('button', { name: /execute/i }));
+
+      expect((await screen.findByTestId('code-mode-result')).textContent).toBe(shown);
+    });
+
+    it("answers a nested ask_user with ask_user's own card and resumes the program with that answer", async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([
+        question,
+        parkedOn(
+          {
+            type: 'code-mode-suspended',
+            checkpoint: 'ckpt-1',
+            call: { key: 'k2', tool: 'ask_user' },
+            suspendPayload: {
+              question: 'Which team should own COR-1683?',
+              options: [{ label: 'Platform' }, { label: 'Growth' }],
+            },
+            toolCalls: [getIssue],
+          },
+          { anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] },
+        ),
+      ]);
+      renderSession();
+      await thread.ready();
+      // ask_user's card: the question with the options to pick from; no schema form.
+      const options = await screen.findByRole('radiogroup', { name: 'Which team should own COR-1683?' });
+      expect(within(options).getByRole('radio', { name: 'Growth' })).toBeTruthy();
+      expect(screen.queryByTestId('tool-resume')).toBeNull();
+      // The program's row stays above it, with the call it is parked on.
+      await user.click(screen.getByRole('button', { name: /execute/i }));
+      expect(await callRows()).toEqual([
+        ['linear.get_issue', 'success'],
+        ['ask_user', 'suspended'],
+      ]);
+
+      // A suggested answer submits as soon as it is picked.
+      await user.click(within(options).getByRole('radio', { name: 'Platform' }));
+
+      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-tool-approval'));
+      expect(thread.requests.find(request => request.path === 'send-tool-approval')?.body).toMatchObject({
+        toolCallId: 'call-1',
+        approved: true,
+        resumeData: 'Platform',
+        threadId: THREAD,
+      });
+    });
+
+    it('answers a nested ask_user whose question was capped through its resume schema', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([
+        question,
+        parkedOn(
+          {
+            type: 'code-mode-suspended',
+            checkpoint: 'ckpt-1',
+            call: { key: 'k2', tool: 'ask_user' },
+            // Code Mode caps a large suspend payload to a truncated JSON string.
+            suspendPayload: '{"question":"Which team should own COR-1683?","options":[{"label":"Platform"},…',
+            toolCalls: [getIssue],
+          },
+          { type: 'string' },
+        ),
+      ]);
+      renderSession();
+      await thread.ready();
+
+      const form = await screen.findByRole('region', { name: 'Answer ask_user' });
+      await user.type(within(form).getByRole('textbox', { name: /input/i }), 'Platform');
+      await user.click(within(form).getByRole('button', { name: 'Resume' }));
+
+      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-tool-approval'));
+      expect(thread.requests.find(request => request.path === 'send-tool-approval')?.body).toMatchObject({
+        toolCallId: 'call-1',
+        approved: true,
+        resumeData: 'Platform',
+      });
+    });
+
+    it('draws the program row once when it is parked on a nested request_access', async () => {
+      const thread = serveThread([
+        question,
+        parkedOn(
+          {
+            type: 'code-mode-suspended',
+            checkpoint: 'ckpt-1',
+            call: { key: 'k2', tool: 'request_access' },
+            // What request_access suspends with.
+            suspendPayload: { kind: 'sandbox_access_request', path: '/repo/secrets', reason: 'Read the deploy key' },
+            toolCalls: [getIssue],
+          },
+          { anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] },
+        ),
+      ]);
+      renderSession();
+      await thread.ready();
+
+      expect(await screen.findByRole('button', { name: 'Allow access to /repo/secrets' })).toBeTruthy();
+      expect(screen.getAllByRole('button', { name: /execute/i })).toHaveLength(1);
+      expect(screen.queryByRole('region', { name: /^Answer / })).toBeNull();
+    });
+
+    it("answers any other nested tool through its resume schema's form", async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([
+        question,
+        parkedOn(
+          {
+            type: 'code-mode-suspended',
+            checkpoint: 'ckpt-1',
+            call: { key: 'k2', tool: 'pick_size' },
+            suspendPayload: { question: 'Which size?' },
+            toolCalls: [getIssue],
+          },
+          { type: 'object', properties: { size: { type: 'string' } } },
+        ),
+      ]);
+      renderSession();
+      await thread.ready();
+
+      const form = await screen.findByRole('region', { name: 'Answer pick_size' });
+      await user.type(within(form).getByRole('textbox', { name: /size/i }), 'L');
+      await user.click(within(form).getByRole('button', { name: 'Resume' }));
+
+      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-tool-approval'));
+      expect(thread.requests.find(request => request.path === 'send-tool-approval')?.body).toMatchObject({
+        toolCallId: 'call-1',
+        approved: true,
+        resumeData: { size: 'L' },
       });
     });
   });

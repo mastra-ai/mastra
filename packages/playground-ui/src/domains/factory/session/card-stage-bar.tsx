@@ -1,23 +1,28 @@
-import { BoardStageIcon } from '../board/board-icons';
-import type { BoardPhaseKind } from '../board/board-icons';
-import { elapsedLabel, headerCapsuleClass } from './session-layout';
+import { useId, useState } from 'react';
+
+import { PhaseIcon } from '../board/board-icons';
+import type { PhaseLook } from '../board/board-icons';
+import { CardStageAgent } from './card-stage-agent';
+import { headerCapsuleClass } from './session-layout';
+import { AlertDialog } from '@/ds/components/AlertDialog';
 import { Button } from '@/ds/components/Button';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { Txt } from '@/ds/components/Txt';
 import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
 import { IconChevronLeftMedium } from '@/ds/icons/central/IconChevronLeftMedium';
 import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMedium';
-import { useClock } from '@/hooks/use-clock';
+import { cn } from '@/lib/utils';
 
-export interface CardStagePhase {
+/** A phase the card can sit in, drawn with the phase's icon and color. */
+export interface CardStagePhase extends PhaseLook {
   id: string;
   name: string;
-  /** Icon kind; leave unset where the board draws its own stage art. */
-  kind?: BoardPhaseKind;
   /** What moving there does; shown under the option. */
   description?: string;
   /** Why the card can't move there right now. Disables the option. */
   blockedReason?: string;
+  /** Moving there starts or ends work on the card, so the move asks first. */
+  confirmMove?: boolean;
 }
 
 export interface CardStageBarProps {
@@ -27,28 +32,37 @@ export interface CardStageBarProps {
   stop?: readonly CardStagePhase[];
   previous?: CardStagePhase;
   next?: CardStagePhase;
-  /** When the card entered a working phase; shows the time spent there. */
-  enteredAt?: number;
+  /** The agent working the card in its current phase, in a tab hanging under the pill. */
+  agent?: string;
   moving?: boolean;
-  /** How the time in phase reads; defaults to `<1m`, `20m`, `2h 5m`. */
-  elapsed?: (from: number, to: number) => string;
   onMove: (phaseId: string) => void;
 }
 
-/** The header pill that shows a card's phase and moves it: back, pick any phase, forward. */
+/**
+ * The header pill that shows a card's phase and moves it: back, pick any phase, forward.
+ * A move to a phase marked `confirmMove` waits for the person to confirm it.
+ */
 export function CardStageBar({
   current,
   track,
   stop = [],
   previous,
   next,
-  enteredAt,
+  agent,
   moving = false,
-  elapsed: formatElapsed = elapsedLabel,
   onMove,
 }: CardStageBarProps) {
-  const elapsed = useClock(now => (enteredAt === undefined ? undefined : formatElapsed(enteredAt, now)));
-  const icon = (phase: CardStagePhase) => <BoardStageIcon stage={phase.id} kind={phase.kind} decorative />;
+  const agentId = useId();
+  const [pending, setPending] = useState<{ from: string; to: CardStagePhase }>();
+  // A move asked about from one phase means nothing once the card is in another:
+  // confirming it then would re-enter the new phase and stop its run.
+  if (pending && pending.from !== current.id) setPending(undefined);
+  const confirming = pending?.from === current.id ? pending.to : undefined;
+  const requestMove = (phase: CardStagePhase) => {
+    if (phase.confirmMove) setPending({ from: current.id, to: phase });
+    else onMove(phase.id);
+  };
+  const icon = (phase: CardStagePhase) => <PhaseIcon kind={phase.kind} icon={phase.icon} decorative />;
   const option = (phase: CardStagePhase) => {
     const own = phase.id === current.id;
     return (
@@ -57,7 +71,7 @@ export function CardStageBar({
         value={phase.id}
         closeOnClick
         aria-label={own ? `${phase.name}, current stage` : `Move to ${phase.name}`}
-        className="items-start"
+        multiline
         disabled={!own && phase.blockedReason !== undefined}
       >
         {icon(phase)}
@@ -74,30 +88,29 @@ export function CardStageBar({
   };
 
   return (
-    <div role="group" aria-label="Card stage" className={headerCapsuleClass}>
-      {previous ? <NeighbourButton direction="previous" phase={previous} disabled={moving} onMove={onMove} /> : null}
+    <div role="group" aria-label="Card stage" className={cn(headerCapsuleClass, 'relative')}>
+      {previous ? (
+        <NeighbourButton direction="previous" phase={previous} disabled={moving} onMove={requestMove} />
+      ) : null}
       <DropdownMenu>
         <DropdownMenu.Trigger
           variant="subtle"
           size="sm"
           aria-label={`Change stage from ${current.name}`}
+          aria-describedby={agent ? agentId : undefined}
           disabled={moving}
           className="min-w-0"
         >
           {icon(current)}
           <span className="truncate">{current.name}</span>
-          {elapsed ? (
-            <Txt as="span" variant="meta" tone="muted" font="mono">
-              {elapsed}
-            </Txt>
-          ) : null}
           <IconChevronDownMedium aria-hidden />
         </DropdownMenu.Trigger>
         <DropdownMenu.Content align="center" className="max-h-(--available-height) w-72">
           <DropdownMenu.RadioGroup
             value={current.id}
             onValueChange={(stage: string) => {
-              if (stage !== current.id) onMove(stage);
+              const phase = [...track, ...stop].find(candidate => candidate.id === stage);
+              if (phase && stage !== current.id) requestMove(phase);
             }}
           >
             {track.map(option)}
@@ -106,7 +119,45 @@ export function CardStageBar({
           </DropdownMenu.RadioGroup>
         </DropdownMenu.Content>
       </DropdownMenu>
-      {next ? <NeighbourButton direction="next" phase={next} disabled={moving} onMove={onMove} /> : null}
+      {next ? <NeighbourButton direction="next" phase={next} disabled={moving} onMove={requestMove} /> : null}
+      {agent ? (
+        <>
+          <CardStageAgent agent={agent} />
+          {/* The trigger's label names the stage only, so the agent reaches screen readers as its description. */}
+          <span id={agentId} hidden>
+            {`Worked by ${agent}`}
+          </span>
+        </>
+      ) : null}
+      <AlertDialog
+        open={confirming !== undefined}
+        onOpenChange={open => {
+          if (!open) setPending(undefined);
+        }}
+      >
+        {confirming ? (
+          <AlertDialog.Content>
+            <AlertDialog.Header>
+              <AlertDialog.Title>
+                Move the card from {current.name} to {confirming.name}?
+              </AlertDialog.Title>
+              {confirming.description ? (
+                <AlertDialog.Description>{confirming.description}</AlertDialog.Description>
+              ) : null}
+            </AlertDialog.Header>
+            <AlertDialog.Footer>
+              <AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
+              <AlertDialog.Action
+                onClick={() => {
+                  if (confirming.id !== current.id) onMove(confirming.id);
+                }}
+              >
+                Move to {confirming.name}
+              </AlertDialog.Action>
+            </AlertDialog.Footer>
+          </AlertDialog.Content>
+        ) : null}
+      </AlertDialog>
     </div>
   );
 }
@@ -120,7 +171,7 @@ function NeighbourButton({
   direction: 'previous' | 'next';
   phase: CardStagePhase;
   disabled: boolean;
-  onMove: (phaseId: string) => void;
+  onMove: (phase: CardStagePhase) => void;
 }) {
   const action = direction === 'previous' ? `Move back to ${phase.name}` : `Move to ${phase.name}`;
   const reason = phase.blockedReason;
@@ -133,7 +184,7 @@ function NeighbourButton({
       aria-label={reason ? `${action}, ${reason}` : action}
       tooltip={reason ?? action}
       disabled={disabled || reason !== undefined}
-      onClick={() => onMove(phase.id)}
+      onClick={() => onMove(phase)}
       className="shrink-0"
     >
       <span className="hidden @2xl:inline">{phase.name}</span>
@@ -146,12 +197,12 @@ export function CardStageSummary({ phase, note }: { phase: CardStagePhase; note?
   return (
     <div role="group" aria-label="Card stage" className={headerCapsuleClass}>
       <span className="flex min-w-0 items-center gap-1.5 px-2 py-1">
-        <BoardStageIcon stage={phase.id} kind={phase.kind} decorative />
-        <Txt as="span" variant="label" className="truncate">
+        <PhaseIcon kind={phase.kind} icon={phase.icon} decorative />
+        <Txt as="span" variant="label" truncate>
           {phase.name}
         </Txt>
         {note ? (
-          <Txt as="span" variant="meta" tone="muted" className="truncate">
+          <Txt as="span" variant="meta" tone="muted" truncate>
             {note}
           </Txt>
         ) : null}

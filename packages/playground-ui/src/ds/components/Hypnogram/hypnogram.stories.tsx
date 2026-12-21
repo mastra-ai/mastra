@@ -82,7 +82,7 @@ function Chart({ segments, width = 'w-96' }: ChartProps) {
   const hatched = segments.some(segment => segment.fill === 'hatched');
   return (
     <div className={cn(width, 'flex flex-col gap-2 rounded-lg border border-border bg-surface-panel p-3')}>
-      <Txt as="p" variant="caption" tone={shown ? undefined : 'muted'} className="truncate">
+      <Txt as="p" variant="caption" tone={shown ? undefined : 'muted'} truncate>
         {shown
           ? `${lanes.find(lane => lane.id === shown.lane)?.label} · ${
               shown.shape === 'point'
