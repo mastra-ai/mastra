@@ -16,7 +16,6 @@ function data(id: string, prerequisites?: string[]): FactoryMigration {
     kind: 'data',
     scope: 'project',
     prerequisites,
-    rollout: { stage: 'expand' },
     batch: async () => null,
     residual: async () => 0,
   });
@@ -56,6 +55,7 @@ describe('shipped registry', () => {
       { id: '0007_work_build_hand_off', kind: 'data', scope: 'project', prerequisites: ['0006_work_review_tools'] },
       { id: '0008_intake_routes', kind: 'data', scope: 'project', prerequisites: ['0007_work_build_hand_off'] },
       { id: '0009_work_phase_icons', kind: 'data', scope: 'project', prerequisites: ['0008_intake_routes'] },
+      { id: '0010_work_review_exit', kind: 'data', scope: 'project', prerequisites: ['0009_work_phase_icons'] },
     ]);
   });
 });
@@ -120,7 +120,6 @@ describe('defineMigration', () => {
         id: '0001_a',
         kind: 'schema',
         scope: 'project' as 'global',
-        rollout: { stage: 'expand' },
         collections: [{ name: 't', columns: { id: { type: 'text', primaryKey: true } } }],
       }),
     ).toThrow('Schema migration "0001_a" must be global: project schema changes are not supported.');
@@ -128,19 +127,6 @@ describe('defineMigration', () => {
 
   it.each(['1_a', '0001-a', '0001_A', 'add_field', '00001_a'])('rejects malformed id %s', id => {
     expect(() => data(id)).toThrow(`Migration id "${id}" must look like 0001_snake_name.`);
-  });
-
-  it('rejects a rollout stage other than expand', () => {
-    expect(() =>
-      defineMigration({
-        id: '0001_a',
-        kind: 'data',
-        scope: 'global',
-        rollout: { stage: 'contract' as 'expand' },
-        batch: async () => null,
-        residual: async () => 0,
-      }),
-    ).toThrow('Migration "0001_a" must declare rollout stage "expand".');
   });
 });
 

@@ -158,6 +158,7 @@ function serveCard(served: WireCard) {
         parkedSessionIds: [],
         cardStatuses: {},
         sessionHeldCardIds: [],
+        sessionStatuses: {},
         cards: { working: 0, waiting: 0 },
       } satisfies SessionActivityResponse),
     ),

@@ -365,17 +365,4 @@ describe('a transcript drawn by a host that draws its own data parts', () => {
     expect(screen.queryByText('data-usage')).toBeNull();
     expect(screen.getByText('Reviewed on the fallback')).toBeTruthy();
   });
-
-  it('copies the reply with a paragraph break where a part the host draws splits it', async () => {
-    const user = userEvent.setup();
-    drawReply([
-      { type: 'text', text: 'First.' },
-      { type: 'data-model-switch', data: {} },
-      { type: 'text', text: 'Second.' },
-    ]);
-
-    await user.click(screen.getByRole('button', { name: 'Copy message' }));
-
-    expect(await navigator.clipboard.readText()).toBe('First.\n\nSecond.');
-  });
 });

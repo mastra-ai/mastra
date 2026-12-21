@@ -12,6 +12,9 @@ export interface KnowledgeImportLink {
 
 /** Puts an item in the tree before its body is fetched (search skips it until the body lands). */
 export interface KnowledgeImportDeclaration {
+  schema?: string;
+  type?: string;
+  properties?: Record<string, unknown>;
   /** Stable ID at the source, never the title. */
   sourceId: string;
   kind?: string;
@@ -164,6 +167,8 @@ export interface KnowledgeImportRefusal {
   /** Set for a sequence item: its `externalId`. */
   externalId?: string;
   reason: KnowledgeImportRefusalReason;
+  /** The item field Knowledge refused, when it knows which: a field name or `properties.<schema key>`. */
+  field?: string;
 }
 
 /** What a flush did to sequence items. `unchanged` takes replays, stale edits and items already deleted. */
@@ -264,6 +269,8 @@ export interface KnowledgeImporterFinishRequest {
   /** The last seq the runner had a receipt for; must equal the host's committed seq. */
   lastSeq: number;
   error?: KnowledgeImporterRunError;
+  /** The run re-read selected refused records: the host never chains another run from it. */
+  replay?: true;
 }
 
 /** What a host recorded when a run ended. Counts are summed from flush receipts, never sent by the runner. */

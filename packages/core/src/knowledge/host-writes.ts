@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { KnowledgeConflictError, KnowledgeNotFoundError } from '../storage/domains/knowledge/base';
 import type { KnowledgeStorage } from '../storage/domains/knowledge/base';
 import { assertKnowledgeNoteTextWithinBound, knowledgePagePath } from '../storage/domains/knowledge/pages';
@@ -8,6 +9,8 @@ import type {
   MoveKnowledgePageInput,
 } from '../storage/domains/knowledge/pages';
 import type { KnowledgePropertySchema } from '../storage/domains/knowledge/schemas';
+import { checkKnowledgeSequencePagePosition } from '../storage/domains/knowledge/sequences';
+import { bindKnowledgePattern } from './declarations';
 import {
   knowledgeSubtree,
   MAX_KNOWLEDGE_TREE_LINK_REFRESH_SOURCES,
@@ -17,8 +20,12 @@ import {
   syncKnowledgePageBodyLinks,
   updateKnowledgeLinks,
 } from './links';
+import { knowledgePageKeySeparatorProblem } from './page-path';
+import { hasPageFacts, pageRecord } from './page-record';
+import type { PageFactsInput } from './page-record';
 import { knowledgePageRefs } from './page-refs';
 import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
+import type { KnowledgeSchemaRuntime } from './schema-runtime';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
 import { knowledgeEmbedFailedWarning } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
@@ -27,7 +34,7 @@ import type { KnowledgeSemanticIndex } from './semantic';
  * A page an app writes from outside an agent run, e.g. a doc synced from a docs site.
  * @experimental
  */
-export interface KnowledgeUpsertPageInput {
+export interface KnowledgeUpsertPageInput extends PageFactsInput {
   /** Canonical scope address the page lives in, e.g. `docs:acme`. Created on first write. */
   scope: string;
   /**
@@ -98,6 +105,8 @@ export type KnowledgeRemovePageInput = (
 
 /** @experimental */
 export interface KnowledgeMovePageInput {
+  /** Position in a position sequence. Requires expected identity and version. */
+  position?: string;
   /** Scope address and key path of the page to move, as in {@link KnowledgeUpsertPageInput}. */
   scope: string;
   path: string;
@@ -181,6 +190,7 @@ export interface KnowledgeUpdateNoteInput {
 
 /** @internal */
 export interface KnowledgeHostWriter {
+  schemas?: KnowledgeSchemaRuntime;
   runtime: KnowledgeScopeRuntime;
   getStorage(): Promise<KnowledgeStorage>;
   semantic?: KnowledgeSemanticIndex;
@@ -245,12 +255,28 @@ async function upsertAt(
   fields: { name: string; description?: string; body?: string },
   provenance: KnowledgeProvenance,
   overwrite: boolean,
+  write?: { host: KnowledgeHostWriter; input: KnowledgeUpsertPageInput; parent: KnowledgePage },
 ): Promise<KnowledgeUpsertPageResult & { renamed?: boolean }> {
   for (let attempt = 1; ; attempt++) {
     const existing = await storage.getPageByPath({ scopeId, path, read: 'all' });
+    const problem = !existing && knowledgePageKeySeparatorProblem(path.at(-1)!);
+    if (problem) throw new Error(problem);
     try {
+      const record = write
+        ? await pageRecord(storage, write.host.schemas, write.input, {
+            host: true,
+            parent: write.parent,
+            current: existing ?? undefined,
+          })
+        : undefined;
       if (!existing) {
-        const page = await storage.createPage({ parentId, key: path[path.length - 1], ...fields, provenance });
+        const page = await storage.createPage({
+          ...(record && { record }),
+          parentId,
+          key: path[path.length - 1],
+          ...fields,
+          provenance,
+        });
         return { page, status: 'created' };
       }
       if (!overwrite || unchanged(fields, existing)) {
@@ -259,6 +285,7 @@ async function upsertAt(
       const page = await storage.updatePage({
         id: existing.id,
         expectedVersion: existing.version,
+        ...(record && { record }),
         ...fields,
         provenance,
       });
@@ -272,6 +299,24 @@ async function upsertAt(
   }
 }
 
+// Hosts have no run principals. Infer only parents fully bound by the written address;
+// a parent with missing parameters must still wait for a run to disambiguate it. These place the
+// scope only: the trusted host's write is never checked against `none` rules.
+function hostPlacementPrincipals(runtime: KnowledgeScopeRuntime, address: string): string[] {
+  const principals = new Set<string>();
+  let current: string | null = address;
+  while (current && !principals.has(current)) {
+    principals.add(current);
+    const match = runtime.compiled.match(current);
+    current = match?.compiled.child
+      ? current.slice(0, current.lastIndexOf('/'))
+      : match?.compiled.belongsTo
+        ? bindKnowledgePattern(match.compiled.belongsTo, match.params)
+        : null;
+  }
+  return [...principals];
+}
+
 /** @internal */
 export async function upsertKnowledgePage(
   host: KnowledgeHostWriter,
@@ -280,28 +325,37 @@ export async function upsertKnowledgePage(
   await host.runtime.resolve();
   const keys = splitPath(input.path);
   const provenance: KnowledgeProvenance = { author: input.author ?? 'host' };
+  if ('strict' in input) throw new Error('Strictness belongs to the property schema.');
   if (input.expected) return updateExpectedPage(host, input, keys, input.expected, provenance);
-  // No principals: the host is trusted, and the scope is placed (belongsTo) by the first run that holds it.
-  const scope = await host.runtime.materializeScope(input.scope, [], provenance);
+  if (hasPageFacts(input)) {
+    const store = await host.getStorage();
+    const [home] = await store.getScopesByAddress([input.scope]);
+    const current = home && (await store.getPageByPath({ scopeId: home.id, path: keys, read: 'all' }));
+    await pageRecord(store, host.schemas, input, { host: true, current: current ?? undefined });
+  }
+  const scope = await host.runtime.materializeScope(input.scope, [], provenance, {
+    placeUnder: hostPlacementPrincipals(host.runtime, input.scope),
+  });
   const storage = await host.getStorage();
-  let parentId = scope.id;
+  let destination = scope;
   for (let depth = 1; depth < keys.length; depth++) {
     const path = keys.slice(0, depth);
-    const parent = await upsertAt(storage, scope.id, parentId, path, { name: path.at(-1)! }, provenance, false);
+    const parent = await upsertAt(storage, scope.id, destination.id, path, { name: path.at(-1)! }, provenance, false);
     if (parent.status === 'created') {
       await embed(host, index => index.indexPage(parent.page), pageEmbedFailed(storage, parent.page));
       await updateKnowledgeLinks(host.warn, () => refreshKnowledgeLinksTo(storage, [parent.page]));
     }
-    parentId = parent.page.id;
+    destination = parent.page;
   }
   const { renamed, ...result } = await upsertAt(
     storage,
     scope.id,
-    parentId,
+    destination.id,
     keys,
     { name: input.name, description: input.description, body: input.body },
     provenance,
     true,
+    { host, input, parent: destination },
   );
   await afterPageWrite(host, storage, result, renamed);
   return result;
@@ -344,10 +398,22 @@ async function updateExpectedPage(
   const page = scope ? await storage.getPageByPath({ scopeId: scope.id, path: keys, read: 'all' }) : null;
   if (page?.id !== expected.id || page.version !== expected.version) throw new KnowledgeConflictError(expected.id);
   const fields = { name: input.name, description: input.description, body: input.body };
-  if (unchanged(fields, page)) return { page, status: 'unchanged' };
+  const record = await pageRecord(storage, host.schemas, input, {
+    host: true,
+    current: page,
+    expectedVersion: expected.version,
+  });
+  if (isDeepStrictEqual(record?.properties, page.properties) && unchanged(fields, page))
+    return { page, status: 'unchanged' };
   let updated: KnowledgePage;
   try {
-    updated = await storage.updatePage({ id: page.id, expectedVersion: expected.version, ...fields, provenance });
+    updated = await storage.updatePage({
+      id: page.id,
+      expectedVersion: expected.version,
+      ...(record && { record }),
+      ...fields,
+      provenance,
+    });
   } catch (error) {
     // Removed after the read: the stores report a page they can't find, which is a lost race here.
     if ((error as Error | undefined)?.name === 'KnowledgeNotFoundError') throw new KnowledgeConflictError(expected.id);
@@ -489,6 +555,11 @@ export async function moveKnowledgePage(
   const storage = await host.getStorage();
   const [scope] = await storage.getScopesByAddress([input.scope]);
   const page = scope ? await storage.getPageByPath({ scopeId: scope.id, path: keys, read: 'all' }) : null;
+  if (input.position !== undefined) {
+    if (!input.expected) throw new Error('An explicit position requires expected id and version.');
+    if (typeof input.position !== 'string') throw new Error('Invalid position.');
+    checkKnowledgeSequencePagePosition(input.position);
+  }
   const expected = input.expected;
   if (expected && (page?.id !== expected.id || page.version !== expected.version)) {
     throw new KnowledgeConflictError(expected.id);
@@ -503,17 +574,29 @@ export async function moveKnowledgePage(
   if (toAddress === input.scope && keys.every((key, i) => parentKeys[i] === key)) {
     throw new Error(`"${ref}" can't move under itself or its own subtree.`);
   }
+  if (toAddress !== input.scope) await pageRecord(storage, host.schemas, {}, { current: page });
   const destination =
-    toAddress === input.scope ? scope : await host.runtime.materializeScope(toAddress, [], provenance);
+    toAddress === input.scope
+      ? scope
+      : await host.runtime.materializeScope(toAddress, [], provenance, {
+          placeUnder: hostPlacementPrincipals(host.runtime, toAddress),
+        });
   const parent = parentKeys.length
     ? await storage.getPageByPath({ scopeId: destination.id, path: parentKeys, read: 'all' })
     : destination;
   if (!parent) throw new KnowledgeNotFoundError('page', `${toAddress}#${parentKeys.join('/')}`);
+  const record = await pageRecord(storage, host.schemas, {}, { current: page, parent });
   const destinationRef = parentKeys.length ? `${toAddress}#${parentKeys.join('/')}` : toAddress;
 
   const write = async (store: KnowledgeStorage) => {
     if (expected) await checkStillAt(store, scope.id, keys, page, parent.id, destinationRef);
+    if (input.position !== undefined) {
+      const sequence = await store.sequences?.getSequence({ pageId: parent.id });
+      if (sequence?.orderBy !== 'position') throw new Error('An explicit position requires a position sequence.');
+    }
     return store.movePage({
+      ...(input.position !== undefined && { position: input.position }),
+      ...(record && { record }),
       id: page.id,
       expectedVersion: expected?.version ?? input.expectedVersion ?? page.version,
       parentId: parent.id,
@@ -606,7 +689,14 @@ async function resolveMentions(storage: KnowledgeStorage, text: string): Promise
 
 async function stampScopeIds(host: KnowledgeHostWriter, stamps: string[], provenance: KnowledgeProvenance) {
   const ids: string[] = [];
-  for (const address of new Set(stamps)) ids.push((await host.runtime.materializeScope(address, [], provenance)).id);
+  for (const address of new Set(stamps))
+    ids.push(
+      (
+        await host.runtime.materializeScope(address, [], provenance, {
+          placeUnder: hostPlacementPrincipals(host.runtime, address),
+        })
+      ).id,
+    );
   return ids;
 }
 

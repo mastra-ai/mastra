@@ -1,37 +1,53 @@
 {
-  "attachment": ["deepseekv4.1-flash-1017", "deepseekv4.1-flash-1017-interactive", "gemma4", "glm5.3-flash"],
+  "attachment": [
+    "deepseekv4.1-flash-1017",
+    "deepseekv4.1-flash-1017-interactive",
+    "deepseekv4.1-flash-1214",
+    "gemma4",
+    "glm5.3-flash",
+    "qwen38-27b"
+  ],
   "temperature": [
     "deepseekv4.1-flash-1017",
     "deepseekv4.1-flash-1017-interactive",
+    "deepseekv4.1-flash-1214",
     "gemma4",
     "glm5.3",
     "glm5.3-flash",
+    "qwen38-27b",
     "sarvam-105b",
     "sarvam-105b-conversations"
   ],
   "structuredOutput": [
     "deepseekv4.1-flash-1017",
     "deepseekv4.1-flash-1017-interactive",
+    "deepseekv4.1-flash-1214",
     "gemma4",
     "glm5.3",
     "glm5.3-flash",
+    "qwen38-27b",
     "sarvam-105b",
     "sarvam-105b-conversations"
   ],
   "reasoning": {
-    "deepseekv4.1-flash-1017": [
+    "qwen38-27b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "deepseekv4.1-flash-1214": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "glm5.3-flash": [
+    "deepseekv4.1-flash-1017-interactive": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
-    "gemma4": [
+    "deepseekv4.1-flash-1017": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
@@ -43,10 +59,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseekv4.1-flash-1017-interactive": [
+    "glm5.3-flash": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["low", "high", "max"]
       }
     ],
     "sarvam-105b": [
@@ -56,6 +72,12 @@
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
+      }
+    ],
+    "gemma4": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ]
   }

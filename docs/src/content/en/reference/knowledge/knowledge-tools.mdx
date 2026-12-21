@@ -71,40 +71,57 @@ Sequence items match by keyword, and by meaning when the Knowledge instance has 
 
 <PropertiesTable
   content={[
-  {
-    name: 'query',
-    type: 'string',
-    description:
-      'Words to look for. A keyword match contains at least one of them, case-insensitively; a match by meaning may contain none of them. An empty query returns nothing.',
-  },
-  { name: 'scope', type: 'string[]', description: 'Only search pages in these scope addresses.', isOptional: true },
-  { name: 'limit', type: 'number', description: 'Maximum results, 1 to 50.', isOptional: true, defaultValue: '10' },
-  { name: 'in', type: 'string', description: 'Only items of this sequence page.', isOptional: true },
-  {
-    name: 'since',
-    type: 'string',
-    description: 'Only items that happened at or after this ISO 8601 date-time, with a zone.',
-    isOptional: true,
-  },
-  {
-    name: 'until',
-    type: 'string',
-    description: 'Only items that happened before this ISO 8601 date-time, with a zone.',
-    isOptional: true,
-  },
-  {
-    name: 'types',
-    type: 'string[]',
-    description: 'Only items of these types, such as `["deploy"]`. With `untyped`, untyped items as well.',
-    isOptional: true,
-  },
-  { name: 'untyped', type: 'boolean', description: 'Only items without a type.', isOptional: true },
-]}
+    {
+      name: 'query',
+      type: 'string',
+      description:
+        'Words to look for. A keyword match contains at least one of them, case-insensitively; a match by meaning may contain none of them. An empty query returns nothing.',
+    },
+    { name: 'scope', type: 'string[]', description: 'Only search pages in these scope addresses.', isOptional: true },
+    { name: 'limit', type: 'number', description: 'Maximum results, 1 to 50.', isOptional: true, defaultValue: '10' },
+    { name: 'in', type: 'string', description: 'Only items of this sequence page.', isOptional: true },
+    {
+      name: 'since',
+      type: 'string',
+      description: 'Only items that happened at or after this ISO 8601 date-time, with a zone.',
+      isOptional: true,
+    },
+    {
+      name: 'until',
+      type: 'string',
+      description: 'Only items that happened before this ISO 8601 date-time, with a zone.',
+      isOptional: true,
+    },
+    {
+      name: 'types',
+      type: 'string[]',
+      description: 'Only items of these types, such as `["deploy"]`. With `untyped`, untyped items as well.',
+      isOptional: true,
+    },
+    { name: 'untyped', type: 'boolean', description: 'Only items without a type.', isOptional: true },
+    {
+      name: 'properties',
+      type: 'Record<string, string | number | boolean | null>',
+      description:
+        'Return only keyword item hits matching all these top-level properties before ranking. Use {} to page through all keyword item hits.',
+      isOptional: true,
+    },
+    {
+      name: 'cursor',
+      type: 'string',
+      description: 'The previous search’s nextCursor, with the same query and filters.',
+      isOptional: true,
+    },
+  ]}
 />
 
 Returns `{ results }`, each `{ type: 'page', page }`, `{ type: 'note', page, note }` or `{ type: 'item', page, item }`. An item is `{ ref, externalId, occurredAt?, position?, editedAt?, deleted?, type?, title?, page?, body?, links?, properties? }`: fields it doesn't have are left out, and `page` is the ref of the child page it stands for. The result's own `page` is its sequence. A page result's `page` can also include body matches: a `snippet` of about 60 tokens around the words that matched, not counting the `…` it puts where the body was cut; the `line` the snippet is centred on, numbered as `knowledge_read` numbers lines; and `matchingLines`, how many lines contain a matched word. Every line of the snippet carries its line number, as in `knowledge_read` (`9│Any reimbursement over $500 needs a manager.`), and a line cut at either end keeps its number and the `…`. When the nearest markdown heading above the snippet isn't in it, the snippet starts with that heading line and its number (`6│## Expenses`), then the excerpt. The matching is the search's own (quote marks removed, case-insensitive), so these fields are included only when the body contains at least one of the words, and left out when only the name or description matched. When any page result has them, `more` says how to read on from `line` with `knowledge_read` (`from`) or see every match (`match`). Snippets are built only for pages the run can read.
 
-These searches also return `more`:
+With `properties`, search returns items by keyword only, even with semantic search enabled. For example, `{ "query": "release", "properties": { "region": "eu", "edition": 2 } }` matches the number `2`, not the string `"2"`. Strings are case-sensitive. A `null` value requires a present property with that value.
+
+When the result includes `nextCursor`, repeat the same search with that value as `cursor`. Stop when `nextCursor` is absent. Each call checks access again. This isn't a snapshot: if the last item stops matching or becomes unreadable, start again. Upgrade your storage adapter with Core before using these options. Hosted searches also need an updated `@mastra/platform` client and a service that supports `searchSequenceItemsWithOptions`. If the store or service lacks support, `knowledge_search` throws `KnowledgeUnsupportedCapabilityError` instead of returning unfiltered results.
+
+Without `properties` or `cursor`, these searches also return `more`:
 
 - A search that finds nothing suggests different key words or `knowledge_list`:
 
@@ -122,33 +139,35 @@ Lists the page tree under a starting point, so an agent can see how a scope or s
 
 <PropertiesTable
   content={[
-  { name: 'from', type: 'string', description: 'Where to start: a page reference.', isOptional: true },
-  {
-    name: 'depth',
-    type: 'number',
-    description: 'How many levels below `from` to list, 1 to 3.',
-    isOptional: true,
-    defaultValue: '1',
-  },
-  { name: 'limit', type: 'number', description: 'Maximum entries, 1 to 100.', isOptional: true, defaultValue: '50' },
-  {
-    name: 'descriptions',
-    type: 'boolean',
-    description: "Add each page's description to its entry.",
-    isOptional: true,
-    defaultValue: 'false',
-  },
-  {
-    name: 'cursor',
-    type: 'string',
-    description:
-      "The previous result's `nextCursor`, or the cursor `more` gives. Pass the same `from`. A cursor keeps the `depth` and `limit` of the result it came from.",
-    isOptional: true,
-  },
-]}
+    { name: 'from', type: 'string', description: 'Where to start: a page reference.', isOptional: true },
+    {
+      name: 'depth',
+      type: 'number',
+      description: 'How many levels below `from` to list, 1 to 3.',
+      isOptional: true,
+      defaultValue: '1',
+    },
+    { name: 'limit', type: 'number', description: 'Maximum entries, 1 to 100.', isOptional: true, defaultValue: '50' },
+    {
+      name: 'descriptions',
+      type: 'boolean',
+      description: "Add each page's description to its entry.",
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'cursor',
+      type: 'string',
+      description:
+        "The previous result's `nextCursor`, or the cursor `more` gives. Pass the same `from`. A cursor keeps the `depth` and `limit` of the result it came from.",
+      isOptional: true,
+    },
+  ]}
 />
 
 Returns `{ from?, entries, nextCursor?, more? }`. `from` is `{ ref, name }`. Each entry is `{ ref, name, depth, children, scope? }`, plus `description` when `descriptions` is `true`: `depth` is 1 for the starting point's children, `children` counts the readable child pages (and child scopes, for a scope), and `scope` is `true` for a scope. Held-scope entries also include `role?`, `can?` (`write`, `read` or `none`) and `empty?`. An `empty: true` entry has no page the run can read yet, and its `name` is the scope address.
+
+An entry also includes `links: { in, out }` when the store can count page links: `in` is how many other pages the run can read link to it, and `out` is how many such pages it links to, through bodies or notes the run can see. A page counts once however often it links, and pages the run can't read never count. `links` is left out when both counts are 0, on `empty` entries, and when the store can't count links or the count fails. In those cases the list still returns, and pinned listings never include link counts.
 
 A list shows only `depth` levels. At the last level it shows, an entry's `children` counts its readable child pages and child scopes that this result doesn't include. To see them, list again with `from` set to that entry's `ref`, or raise `depth`. For example, without `from` at `depth: 1`, each held scope shows with its `children` count and none of its pages.
 
@@ -162,80 +181,80 @@ A sequence page also returns its first 20 items as `sequence: { orderBy, itemSch
 
 <PropertiesTable
   content={[
-  { name: 'page', type: 'string', description: 'A page reference.', isOptional: true },
-  {
-    name: 'outline',
-    type: 'boolean',
-    description: "Return the body's headings, each with its level, line and size in tokens, instead of the body.",
-    isOptional: true,
-  },
-  {
-    name: 'section',
-    type: 'string',
-    description:
-      'Return only the section under this heading, subsections included, as numbered lines with their `range`. A unique part of the title works.',
-    isOptional: true,
-  },
-  {
-    name: 'match',
-    type: 'string | string[]',
-    description:
-      'Return only the lines that contain this term, or any of these terms (up to 10), case-insensitively, with `context` lines around each, like `grep -C`.',
-    isOptional: true,
-  },
-  {
-    name: 'context',
-    type: 'number',
-    description: 'With `match`: lines to show before and after each matching line, 0 to 20.',
-    isOptional: true,
-    defaultValue: '2',
-  },
-  {
-    name: 'from',
-    type: '{ line: number; col?: number }',
-    description:
-      'Where to start reading: in the chosen `section`, otherwise in the body. With `match`, where to continue matching. `more` gives it when a result is cut short. `col` (0-based) only appears inside a line too long for one read.',
-    isOptional: true,
-  },
-  {
-    name: 'notes',
-    type: 'boolean',
-    description: "Return only the page's notes, however long, without the body.",
-    isOptional: true,
-  },
-  {
-    name: 'mentionedIn',
-    type: 'boolean',
-    description: 'Return only the notes on other pages that mention this page, however long, without the body.',
-    isOptional: true,
-  },
-  {
-    name: 'cursor',
-    type: 'string',
-    description: "The previous result's `nextCursor`. Returns only the next notes.",
-    isOptional: true,
-  },
-  {
-    name: 'mentionedInCursor',
-    type: 'string',
-    description: "The previous result's `mentionedInCursor`. Returns only the next notes that mention this page.",
-    isOptional: true,
-  },
-  {
-    name: 'limit',
-    type: 'number',
-    description: 'Maximum notes, child pages and mentioning notes, 1 to 50.',
-    isOptional: true,
-    defaultValue: '10',
-  },
-  {
-    name: 'sequence',
-    type: '{ since?: string; until?: string; order?: "desc" | "asc"; types?: string[]; untyped?: boolean; cursor?: string; limit?: number }',
-    description:
-      "Read a sequence page's items instead of the page. `since` and `until` are ISO 8601 date-times, refused on a sequence ordered by position; `order` is `desc` or `asc`, defaulting to `desc` (newest first) on a dated sequence and `asc` (first first) on one ordered by position; `types` and `untyped` keep only items of those types or with none; `cursor` is the previous read's `nextCursor`, with the same other arguments; `limit` is 1 to 100, default 20. Can't be combined with `outline`, `section`, `match`, `from`, `notes` or `mentionedIn`.",
-    isOptional: true,
-  },
-]}
+    { name: 'page', type: 'string', description: 'A page reference.', isOptional: true },
+    {
+      name: 'outline',
+      type: 'boolean',
+      description: "Return the body's headings, each with its level, line and size in tokens, instead of the body.",
+      isOptional: true,
+    },
+    {
+      name: 'section',
+      type: 'string',
+      description:
+        'Return only the section under this heading, subsections included, as numbered lines with their `range`. A unique part of the title works.',
+      isOptional: true,
+    },
+    {
+      name: 'match',
+      type: 'string | string[]',
+      description:
+        'Return only the lines that contain this term, or any of these terms (up to 10), case-insensitively, with `context` lines around each, like `grep -C`.',
+      isOptional: true,
+    },
+    {
+      name: 'context',
+      type: 'number',
+      description: 'With `match`: lines to show before and after each matching line, 0 to 20.',
+      isOptional: true,
+      defaultValue: '2',
+    },
+    {
+      name: 'from',
+      type: '{ line: number; col?: number }',
+      description:
+        'Where to start reading: in the chosen `section`, otherwise in the body. With `match`, where to continue matching. `more` gives it when a result is cut short. `col` (0-based) only appears inside a line too long for one read.',
+      isOptional: true,
+    },
+    {
+      name: 'notes',
+      type: 'boolean',
+      description: "Return only the page's notes, however long, without the body.",
+      isOptional: true,
+    },
+    {
+      name: 'mentionedIn',
+      type: 'boolean',
+      description: 'Return only the notes on other pages that mention this page, however long, without the body.',
+      isOptional: true,
+    },
+    {
+      name: 'cursor',
+      type: 'string',
+      description: "The previous result's `nextCursor`. Returns only the next notes.",
+      isOptional: true,
+    },
+    {
+      name: 'mentionedInCursor',
+      type: 'string',
+      description: "The previous result's `mentionedInCursor`. Returns only the next notes that mention this page.",
+      isOptional: true,
+    },
+    {
+      name: 'limit',
+      type: 'number',
+      description: 'Maximum notes, child pages and mentioning notes, 1 to 50.',
+      isOptional: true,
+      defaultValue: '10',
+    },
+    {
+      name: 'sequence',
+      type: '{ since?: string; until?: string; order?: "desc" | "asc"; types?: string[]; untyped?: boolean; cursor?: string; limit?: number }',
+      description:
+        "Read a sequence page's items instead of the page. `since` and `until` are ISO 8601 date-times, refused on a sequence ordered by position; `order` is `desc` or `asc`, defaulting to `desc` (newest first) on a dated sequence and `asc` (first first) on one ordered by position; `types` and `untyped` keep only items of those types or with none; `cursor` is the previous read's `nextCursor`, with the same other arguments; `limit` is 1 to 100, default 20. Can't be combined with `outline`, `section`, `match`, `from`, `notes` or `mentionedIn`.",
+      isOptional: true,
+    },
+  ]}
 />
 
 A whole read returns `{ page, notes, children, childScopes?, mentionedIn, nextCursor?, mentionedInCursor?, more? }`, with the body on `page`. Anything cut short is listed in `more`, with how to get the rest:
@@ -261,37 +280,37 @@ Lists what changed in Knowledge over a period, newest first by default, so an ag
 
 <PropertiesTable
   content={[
-  {
-    name: 'since',
-    type: 'string',
-    description:
-      'Changes at or after this time: a date such as `2026-07-01` (UTC midnight), or a date-time with a zone such as `2026-07-01T09:30:00Z` or `2026-07-01T09:30:00+02:00`. A date-time without a zone, or a date that does not exist, is refused. Give `since`, `until` or both.',
-    isOptional: true,
-  },
-  { name: 'until', type: 'string', description: 'Changes before this time, in the same formats.', isOptional: true },
-  {
-    name: 'from',
-    type: 'string',
-    description: 'Only changes to this page, or to pages in this scope: a page reference.',
-    isOptional: true,
-  },
-  {
-    name: 'order',
-    type: "'newest' | 'oldest'",
-    description:
-      '`newest` lists the latest changes first. `oldest` lists them in feed order, where no change lands behind a cursor already held, for an agent that works through changes from where it last stopped.',
-    isOptional: true,
-    defaultValue: "'newest'",
-  },
-  { name: 'limit', type: 'number', description: 'Maximum changes, 1 to 100.', isOptional: true, defaultValue: '25' },
-  {
-    name: 'cursor',
-    type: 'string',
-    description:
-      "The previous result's `cursor`. Pass the same `since`, `until`, `from` and `order`; a cursor from other ones is refused.",
-    isOptional: true,
-  },
-]}
+    {
+      name: 'since',
+      type: 'string',
+      description:
+        'Changes at or after this time: a date such as `2026-07-01` (UTC midnight), or a date-time with a zone such as `2026-07-01T09:30:00Z` or `2026-07-01T09:30:00+02:00`. A date-time without a zone, or a date that does not exist, is refused. Give `since`, `until` or both.',
+      isOptional: true,
+    },
+    { name: 'until', type: 'string', description: 'Changes before this time, in the same formats.', isOptional: true },
+    {
+      name: 'from',
+      type: 'string',
+      description: 'Only changes to this page, or to pages in this scope: a page reference.',
+      isOptional: true,
+    },
+    {
+      name: 'order',
+      type: "'newest' | 'oldest'",
+      description:
+        '`newest` lists the latest changes first. `oldest` lists them in feed order, where no change lands behind a cursor already held, for an agent that works through changes from where it last stopped.',
+      isOptional: true,
+      defaultValue: "'newest'",
+    },
+    { name: 'limit', type: 'number', description: 'Maximum changes, 1 to 100.', isOptional: true, defaultValue: '25' },
+    {
+      name: 'cursor',
+      type: 'string',
+      description:
+        "The previous result's `cursor`. Pass the same `since`, `until`, `from` and `order`; a cursor from other ones is refused.",
+      isOptional: true,
+    },
+  ]}
 />
 
 Returns `{ from?, changes, more?, cursor? }`. Each change is `{ at, action, page, author, note? }`:
@@ -307,104 +326,107 @@ With `order: 'oldest'`, changes come in an order where none can land behind a cu
 
 ## `knowledge_page`
 
-Creates, edits, moves, merges and deletes pages. `scope` only names the destination: the home scope on create, the target scope on move. Edits and merges take no `scope`, and a delete ignores it. All three act on the page's own scope.
+For `op: "write"`, `schema` names the page definition, `type` selects a local type and `properties` holds a JSON object. Send the entire object and `expectedVersion` to replace it. Omitted fields keep their values. The schema declaration controls strictness. Only a host can set `requireStrictPages` when creating a collection.
+
+Creates, edits, moves, merges and deletes pages. `scope` only names the destination: the home scope on create, the target scope on move. An edit takes no `scope` or the page's own scope, by address or id; any other scope is refused, so use `op: 'move'` to change it. Merges take no `scope`, and a delete ignores it. All three act on the page's own scope.
 
 <PropertiesTable
   content={[
-  {
-    name: 'op',
-    type: "'write' | 'move' | 'merge' | 'delete'",
-    description: '`write` with `page` edits it; without `page` it creates one.',
-  },
-  { name: 'page', type: 'string', description: 'The page to edit, move, merge or delete.', isOptional: true },
-  {
-    name: 'scope',
-    type: 'string',
-    description: 'Create: the home scope. Move: the destination scope.',
-    isOptional: true,
-  },
-  {
-    name: 'parent',
-    type: 'string',
-    description:
-      'Create or move: the parent page in that scope; pass its `ref` from a Knowledge result or pinned page. A page id, a scope address (org:acme), a key path (<scope>#<key>/<child key>, e.g. policy:acme#policies/refund), or an exact page name.',
-    isOptional: true,
-  },
-  {
-    name: 'into',
-    type: 'string',
-    description: "Merge: the page that remains. Both pages' notes are kept.",
-    isOptional: true,
-  },
-  {
-    name: 'key',
-    type: 'string',
-    description:
-      'Create: one path segment, unique among the page\'s siblings, with no "/", "#" or "%". `parent` supplies the rest of the path. With a path in `name`, it keys the new page only.',
-    isOptional: true,
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description:
-      "The page's title. On create, a path like `a/b/c` nests the page: it is titled `c` and goes under `a/b` (below `parent`, or the scope), whose pages are reused or created empty; the result lists the ones it created in `createdParents`.",
-    isOptional: true,
-  },
-  {
-    name: 'description',
-    type: 'string',
-    description: 'A short synopsis, about 100 tokens at most. An empty string clears it.',
-    isOptional: true,
-  },
-  {
-    name: 'body',
-    type: 'string',
-    description:
-      'The curated long-form summary, in markdown. Replaces the whole body, or with `range` only those lines. An empty `body` with `range` removes the lines.',
-    isOptional: true,
-  },
-  {
-    name: 'range',
-    type: '{ start: { line: number; col?: number }; end: { line: number; col?: number } }',
-    description:
-      'Edit: the lines to replace, from a `knowledge_read` `range` or `matches` entry, or a smaller range inside one. Needs `expectedVersion`.',
-    isOptional: true,
-  },
-  {
-    name: 'expectedVersion',
-    type: 'number',
-    description: 'The version you read. The write is refused if the page changed since.',
-    isOptional: true,
-  },
-  {
-    name: 'withChildren',
-    type: 'boolean',
-    description:
-      'Delete: also delete every page under `page`. Needs `expectedPages`. Refused when any of those pages is declared in config. Only offered with `tools: { write: { allowBulkEdits: true } }`.',
-    isOptional: true,
-  },
-  {
-    name: 'expectedPages',
-    type: 'number',
-    description:
-      'Delete with `withChildren`: how many pages you expect to delete, the page itself included, at most 10,000. A different count deletes nothing. Only offered with `tools: { write: { allowBulkEdits: true } }`.',
-    isOptional: true,
-  },
-  {
-    name: 'sequence',
-    type: "{ orderBy: 'timeline' | 'position'; itemSchema?: string }",
-    description:
-      "Create only: make the new page a sequence, for items written with `knowledge_sequence`. `timeline` orders items by when they happened, newest first; `position` keeps them in a set order. The order can't change later. `itemSchema` names a property schema, from the Knowledge `propertySchemas` config or the store's schemas, that the items' properties must meet; left out, properties are free-form. An unknown name refuses the call without creating the page (the run's held scope pages may already exist, as on any write). Refused on any operation but creating a page, and on storage without sequences or transactions.",
-    isOptional: true,
-  },
-  {
-    name: 'occurredAt',
-    type: 'string | null',
-    description:
-      "Write only: when what the page is about happened, an ISO 8601 date-time with a zone, such as `2026-11-23T12:00:00Z`. Under a `timeline` sequence the page sorts at this time instead of when it was created. Under any other parent it's kept and returned by reads but doesn't change the order. `null` clears it on an edit and is refused on create. Refused on other operations, on scope pages, and when the value has no zone. A create that also makes parent pages sets it on the new page only.",
-    isOptional: true,
-  },
-]}
+    {
+      name: 'op',
+      type: "'write' | 'move' | 'merge' | 'delete'",
+      description: '`write` with `page` edits it; without `page` it creates one.',
+    },
+    { name: 'page', type: 'string', description: 'The page to edit, move, merge or delete.', isOptional: true },
+    {
+      name: 'scope',
+      type: 'string',
+      description:
+        "Create: the home scope. Move: the destination scope. Edit: optional; only the page's own scope is accepted.",
+      isOptional: true,
+    },
+    {
+      name: 'parent',
+      type: 'string',
+      description:
+        'Create or move: the parent page in that scope; pass its `ref` from a Knowledge result or pinned page. A page id, a scope address (org:acme), a key path (<scope>#<key>/<child key>, e.g. policy:acme#policies/refund), or an exact page name.',
+      isOptional: true,
+    },
+    {
+      name: 'into',
+      type: 'string',
+      description: "Merge: the page that remains. Both pages' notes are kept.",
+      isOptional: true,
+    },
+    {
+      name: 'key',
+      type: 'string',
+      description:
+        'Create: one path segment, unique among the page\'s siblings, with no "/", "#" or "%". `parent` supplies the rest of the path. With a path in `name`, it keys the new page only.',
+      isOptional: true,
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description:
+        "The page's title. On create, a path like `a/b/c` nests the page: it is titled `c` and goes under `a/b` (below `parent`, or the scope), whose pages are reused or created empty; the result lists the ones it created in `createdParents`.",
+      isOptional: true,
+    },
+    {
+      name: 'description',
+      type: 'string',
+      description: 'A short synopsis, about 100 tokens at most. An empty string clears it.',
+      isOptional: true,
+    },
+    {
+      name: 'body',
+      type: 'string',
+      description:
+        'The curated long-form summary, in markdown. Replaces the whole body, or with `range` only those lines. An empty `body` with `range` removes the lines.',
+      isOptional: true,
+    },
+    {
+      name: 'range',
+      type: '{ start: { line: number; col?: number }; end: { line: number; col?: number } }',
+      description:
+        'Edit: the lines to replace, from a `knowledge_read` `range` or `matches` entry, or a smaller range inside one. Needs `expectedVersion`.',
+      isOptional: true,
+    },
+    {
+      name: 'expectedVersion',
+      type: 'number',
+      description: 'The version you read. The write is refused if the page changed since.',
+      isOptional: true,
+    },
+    {
+      name: 'withChildren',
+      type: 'boolean',
+      description:
+        'Delete: also delete every page under `page`. Needs `expectedPages`. Refused when any of those pages is declared in config. Only offered with `tools: { write: { allowBulkEdits: true } }`.',
+      isOptional: true,
+    },
+    {
+      name: 'expectedPages',
+      type: 'number',
+      description:
+        'Delete with `withChildren`: how many pages you expect to delete, the page itself included, at most 10,000. A different count deletes nothing. Only offered with `tools: { write: { allowBulkEdits: true } }`.',
+      isOptional: true,
+    },
+    {
+      name: 'sequence',
+      type: "{ orderBy: 'timeline' | 'position'; itemSchema?: string }",
+      description:
+        "Create only: make the new page a sequence, for items written with `knowledge_sequence`. `timeline` orders items by when they happened, newest first; `position` keeps them in a set order. The order can't change later. `itemSchema` names a property schema, from the Knowledge `propertySchemas` config or the store's schemas, that the items' properties must meet; left out, properties are free-form. An unknown name refuses the call without creating the page (the run's held scope pages may already exist, as on any write). Refused on any operation but creating a page, and on storage without sequences or transactions.",
+      isOptional: true,
+    },
+    {
+      name: 'occurredAt',
+      type: 'string | null',
+      description:
+        "Write only: when what the page is about happened, an ISO 8601 date-time with a zone, such as `2026-11-23T12:00:00Z`. Under a `timeline` sequence the page sorts at this time instead of when it was created. Under any other parent it's kept and returned by reads but doesn't change the order. `null` clears it on an edit and is refused on create. Refused on other operations, on scope pages, and when the value has no zone. A create that also makes parent pages sets it on the new page only.",
+      isOptional: true,
+    },
+  ]}
 />
 
 A `body` write without `range` is refused when the stored body is longer than one read returns (the read cap, 1,000 tokens by default). A `range` is refused without `expectedVersion`, when it starts after it ends or runs past the end of the body, and when it covers more than one read from its first line shows:
@@ -415,7 +437,7 @@ Lines 1–150 run past what one knowledge_read from line 1 shows, so this can't 
 
 A `body` that still has the line numbers from a read is refused: `This body still has the line numbers a knowledge_read put in front of each line ("12│"). Write the text without them.`
 
-A `write` returns `{ page, createdParents?, rewrittenLinks?, unresolvedLinks?, uncheckedLinks?, hint? }`. On create, a `name` with `/` is a path: `runbooks/deploy` creates a page titled `deploy` under `runbooks`, below `parent` or at the scope root. Each segment is trimmed, so `CI / CD` makes `CD` under `CI`. Each earlier segment is keyed as the importer keys a path folder (`/`, `#`, `%`, `:` and `~` escaped). A page already at that key path is reused, and a missing one is created with an empty body. `createdParents` lists the parents this write created, each as `{ id, name, ref }`, and is left out when it created none. The new page takes `key` when given, else its title's key. The create is refused before anything is written when a segment is empty or blank (`a//b`, `/a`, `a/`), a page key is longer than 255 characters, the returned `ref` is longer than the 512 UTF-16 units a `[[link]]` can reach, the page would sit more than 10 levels below its scope, `parent` or one of its parents has no key, a page already has that key path, or the new page's `key` or `description` would be refused. On stores with transactions the parents and the page are written in one transaction: a failed create writes nothing. On stores without them, a store error after some parents were made leaves those parents. A held scope (and its held `belongsTo` parent) that the create made for its first write is left too, since it's made before the parents. Concurrent creates that need the same missing parent share one, and a concurrent create of the same page is refused as already existing. A title can't contain `/` on create: rename the page afterwards to give it one. `unresolvedLinks` lists the `[[links]]` in the saved body (after a `range` edit, the whole body, so a link inside a code fence is skipped) that don't resolve to one page the run can read. A name matching several readable pages counts as resolved when exactly one of them is in the page's own scope, the scope stored links look in first (pages the run can't read aren't counted, so this can differ from the stored link). Each entry is `{ ref, candidates?, incomplete? }`: `candidates` holds the refs of the readable pages an ambiguous name matches, plus the address of a held scope with that name that hasn't been created yet. A missing page and one the run can't read look the same. Up to 20 distinct links are checked; `uncheckedLinks` counts the rest, and is set whenever any are left unchecked, even if every checked link resolved. `hint` says to link with the ref a Knowledge result or pinned page shows. Before the write, a bare `[[key]]` that the run and the link index don't resolve to the same page is looked up by key near the page. The search checks the parent first, then each ancestor up to the scope. At each one it looks directly under it and one level below, and it stops at the first ancestor with a match. It only sees pages the run can read. One match is rewritten to its full ref and listed in `rewrittenLinks` as `{ ref, to }`. Several matches leave the link as written and come back as `candidates`. The search spends at most 200 lookups per write. A ref it couldn't finish comes back with `incomplete: true`, and the page may still exist. This feedback is looked up after the write commits, so if a lookup fails the write still succeeds and the feedback is left out.
+A `write` returns `{ page, createdParents?, rewrittenLinks?, unresolvedLinks?, uncheckedLinks?, hint? }`. On create, a `name` with `/` is a path: `runbooks/deploy` creates a page titled `deploy` under `runbooks`, below `parent` or at the scope root. Each segment is trimmed, so `CI / CD` makes `CD` under `CI`. Each earlier segment is keyed as the importer keys a path folder (`/`, `#`, `%`, `:` and `~` escaped). A page already at that key path is reused, and a missing one is created with an empty body. `createdParents` lists the parents this write created, each as `{ id, name, ref }`, and is left out when it created none. The new page takes `key` when given, else its title's key. The create is refused before anything is written when a segment is empty or blank (`a//b`, `/a`, `a/`), a page key is longer than 255 characters, the returned `ref` is longer than the store's [link limit](./limits), the page would exceed the store's nesting limit, `parent` or one of its parents has no key, a page already has that key path, or the new page's `key` or `description` would be refused. On stores with transactions the parents and the page are written in one transaction: a failed create writes nothing. On stores without them, a store error after some parents were made leaves those parents. A held scope (and its held `belongsTo` parent) that the create made for its first write is left too, since it's made before the parents. Concurrent creates that need the same missing parent share one, and a concurrent create of the same page is refused as already existing. A title can't contain `/` on create: rename the page afterwards to give it one. `unresolvedLinks` lists the `[[links]]` in the saved body (after a `range` edit, the whole body, so a link inside a code fence is skipped) that don't resolve to one page the run can read. A name matching several readable pages counts as resolved when exactly one of them is in the page's own scope, the scope stored links look in first (pages the run can't read aren't counted, so this can differ from the stored link). Each entry is `{ ref, candidates?, incomplete? }`: `candidates` holds the refs of the readable pages an ambiguous name matches, plus the address of a held scope with that name that hasn't been created yet. A missing page and one the run can't read look the same. Up to 20 distinct links are checked; `uncheckedLinks` counts the rest, and is set whenever any are left unchecked, even if every checked link resolved. `hint` says to link with the ref a Knowledge result or pinned page shows. Before the write, a bare `[[key]]` that the run and the link index don't resolve to the same page is looked up by key near the page. The search checks the parent first, then each ancestor up to the scope. At each one it looks directly under it and one level below, and it stops at the first ancestor with a match. It only sees pages the run can read. One match is rewritten to its full ref and listed in `rewrittenLinks` as `{ ref, to }`. Several matches leave the link as written and come back as `candidates`. The search spends at most 200 lookups per write. A ref it couldn't finish comes back with `incomplete: true`, and the page may still exist. This feedback is looked up after the write commits, so if a lookup fails the write still succeeds and the feedback is left out.
 
 | Operation | Role needed |
 | - | - |
@@ -439,7 +461,8 @@ Errors:
 ```text
 Creating a page needs scope and name.
 Editing a page needs at least one of name, description or body.
-Editing a page takes no scope, parent or key; use op "move" to relocate it.
+Editing a page takes no parent or key; use op "move" to relocate it.
+"org:acme#policies/escalation" lives in scope "org:acme"; editing it takes that scope or none. Use op "move" to relocate it.
 Moving a page needs the destination scope.
 Merging needs into: the page that remains.
 "Escalation" has child pages; move or delete them first.
@@ -447,6 +470,7 @@ Merging needs into: the page that remains.
 "org:acme" is a scope page; its name and description come from config, so only its body can be written.
 Knowledge page "org:acme#policies/escalation" not found or not readable. Check the reference and your held scopes and access.
 Knowledge page key "a/b" must not contain "/", "#" or "%"
+Knowledge page key "a|b" must not contain "|"; a [[link]] reads the text after "|" as its label.
 Knowledge page key "escalation" already exists under page aa8f6099-6111-4952-b9cb-04cb97eb2bb5. Keys are unique among siblings; pick another key or move one of the pages.
 "org:acme#policies/refund" is declared in config; change the scope's pages to move it.
 "org:acme#policies/refund" is declared in config; change the scope's pages to remove it.
@@ -469,62 +493,62 @@ The run must have an agent ID: it names the item's writer (`agent:<agentId>`) an
 
 <PropertiesTable
   content={[
-  { name: 'op', type: "'append' | 'edit' | 'remove'", description: 'What to do.' },
-  { name: 'in', type: 'string', description: 'Append: the sequence page, as a page reference.', isOptional: true },
-  {
-    name: 'item',
-    type: 'string',
-    description: 'Edit or remove: the item ref, `<page ref>@<item id>`, as `knowledge_read` and `append` return it.',
-    isOptional: true,
-  },
-  {
-    name: 'version',
-    type: 'number',
-    description: 'Edit or remove: the version you last read. The call is refused if the item changed since.',
-    isOptional: true,
-  },
-  { name: 'title', type: 'string', description: 'Append or edit: one line.', isOptional: true },
-  { name: 'body', type: 'string', description: 'Append or edit: markdown.', isOptional: true },
-  {
-    name: 'links',
-    type: '{ url: string; title?: string }[]',
-    description: 'Append or edit: up to 10 http(s) links.',
-    isOptional: true,
-  },
-  {
-    name: 'properties',
-    type: 'object',
-    description: "Append or edit: structured fields, checked against the sequence's schema when it has one.",
-    isOptional: true,
-  },
-  { name: 'type', type: 'string', description: 'Append or edit: the item kind, such as `deploy`.', isOptional: true },
-  {
-    name: 'occurredAt',
-    type: 'string',
-    description:
-      'Append: when it happened, an ISO 8601 date-time with a zone, at most a minute ahead of now and a day back. Defaults to now on a timeline. Edit keeps the stored time.',
-    isOptional: true,
-  },
-  {
-    name: 'position',
-    type: 'string',
-    description:
-      'Append or edit, ordered lists: an explicit position key. Without `position`, `after` or `before`, append adds the item at the end.',
-    isOptional: true,
-  },
-  {
-    name: 'after',
-    type: 'string',
-    description: 'Append or edit, ordered lists: place after this item ref.',
-    isOptional: true,
-  },
-  {
-    name: 'before',
-    type: 'string',
-    description: 'Append or edit, ordered lists: place before this item ref.',
-    isOptional: true,
-  },
-]}
+    { name: 'op', type: "'append' | 'edit' | 'remove'", description: 'What to do.' },
+    { name: 'in', type: 'string', description: 'Append: the sequence page, as a page reference.', isOptional: true },
+    {
+      name: 'item',
+      type: 'string',
+      description: 'Edit or remove: the item ref, `<page ref>@<item id>`, as `knowledge_read` and `append` return it.',
+      isOptional: true,
+    },
+    {
+      name: 'version',
+      type: 'number',
+      description: 'Edit or remove: the version you last read. The call is refused if the item changed since.',
+      isOptional: true,
+    },
+    { name: 'title', type: 'string', description: 'Append or edit: one line.', isOptional: true },
+    { name: 'body', type: 'string', description: 'Append or edit: markdown.', isOptional: true },
+    {
+      name: 'links',
+      type: '{ url: string; title?: string }[]',
+      description: 'Append or edit: up to 10 http(s) links.',
+      isOptional: true,
+    },
+    {
+      name: 'properties',
+      type: 'object',
+      description: "Append or edit: structured fields, checked against the sequence's schema when it has one.",
+      isOptional: true,
+    },
+    { name: 'type', type: 'string', description: 'Append or edit: the item kind, such as `deploy`.', isOptional: true },
+    {
+      name: 'occurredAt',
+      type: 'string',
+      description:
+        'Append: when it happened, an ISO 8601 date-time with a zone, in the past or the future. Defaults to now on a timeline. Edit keeps the stored time.',
+      isOptional: true,
+    },
+    {
+      name: 'position',
+      type: 'string',
+      description:
+        'Append or edit, ordered lists: an explicit position key. Without `position`, `after` or `before`, append adds the item at the end.',
+      isOptional: true,
+    },
+    {
+      name: 'after',
+      type: 'string',
+      description: 'Append or edit, ordered lists: place after this item ref.',
+      isOptional: true,
+    },
+    {
+      name: 'before',
+      type: 'string',
+      description: 'Append or edit, ordered lists: place before this item ref.',
+      isOptional: true,
+    },
+  ]}
 />
 
 Append needs `in`. Edit and remove need `item` and `version`. An item needs at least one of `title`, `body`, `links` or `properties`. Edit replaces the item's whole content, so pass every field you want to keep. Append and edit return `{ item }`, with the item's `ref` and new `version`. Remove returns `{ removed }`. Each write that creates, changes or removes an item notifies `Knowledge.onChange` listeners with `{ kind: 'item', op, pageId, itemId }`. `pageId` is the sequence page. The item write is refused, and no item changes, if the sequence page moves to another scope or is deleted while the call runs. Append and edit also refuse a changed item schema. Edit and remove refuse an item that stops being yours, except that an owner of the scope, or of the item's type, may still remove another writer's item. The refusal covers only the item write: scope pages the run created when it started stay. The returned ref names where the sequence page is when the write commits. Give at most one of `position`, `after` and `before`. A removed item stays in the sequence as deleted, with no content.
@@ -545,7 +569,6 @@ knowledge_sequence needs the run's agent id: items belong to the agent that wrot
 Appending an item needs in: the sequence page.
 op "edit" needs item and version.
 Knowledge page "Plain" is not a sequence.
-knowledge_sequence: occurredAt must be at most a minute ahead of now and a day back.
 knowledge_sequence: this sequence's item schema "deploys" is no longer in Knowledge config, so its items can't be written until it is back.
 knowledge_sequence: this sequence's item schema changed while writing to it; read it again.
 A sequence item's "env" property is not one of its allowed values (type "deploy").
@@ -558,30 +581,30 @@ Adds, restamps and removes notes. A note is one durable fact on a page. Link a p
 
 <PropertiesTable
   content={[
-  { name: 'op', type: "'add' | 'restamp' | 'remove'", description: 'What to do.' },
-  { name: 'page', type: 'string', description: 'Add: the page.', isOptional: true },
-  { name: 'note', type: 'string', description: 'Restamp or remove: the note ID.', isOptional: true },
-  {
-    name: 'scope',
-    type: 'string[]',
-    description:
-      "Add: the stamp scope addresses; defaults to the page's own scope. Pass narrower scopes to keep a note private. Restamp: the new stamp scope addresses (required).",
-    isOptional: true,
-  },
-  {
-    name: 'text',
-    type: 'string',
-    description: 'Add: the note, about 250 tokens at most; inline markdown is fine.',
-    isOptional: true,
-  },
-  {
-    name: 'when',
-    type: 'string',
-    description:
-      'Add: when it was true or observed, as an ISO 8601 date-time (`2026-10-29T14:30:00Z`) or a plain date (`2026-10-29`).',
-    isOptional: true,
-  },
-]}
+    { name: 'op', type: "'add' | 'restamp' | 'remove'", description: 'What to do.' },
+    { name: 'page', type: 'string', description: 'Add: the page.', isOptional: true },
+    { name: 'note', type: 'string', description: 'Restamp or remove: the note ID.', isOptional: true },
+    {
+      name: 'scope',
+      type: 'string[]',
+      description:
+        "Add: the stamp scope addresses; defaults to the page's own scope. Pass narrower scopes to keep a note private. Restamp: the new stamp scope addresses (required).",
+      isOptional: true,
+    },
+    {
+      name: 'text',
+      type: 'string',
+      description: 'Add: the note, about 250 tokens at most; inline markdown is fine.',
+      isOptional: true,
+    },
+    {
+      name: 'when',
+      type: 'string',
+      description:
+        'Add: when it was true or observed, as an ISO 8601 date-time (`2026-10-29T14:30:00Z`) or a plain date (`2026-10-29`).',
+      isOptional: true,
+    },
+  ]}
 />
 
 `add` returns `{ note, page, unresolvedLinks?, hint? }`. `unresolvedLinks` lists the `[[links]]` in the text that don't resolve to one page the run can read, in the same `{ ref, candidates? }` form. Those links stay plain text. A note whose text mentions an ambiguous name is now added, with the name reported here, instead of being refused.
@@ -608,26 +631,26 @@ Pins a page, or a listing of the pages under it, into the context of every run h
 
 <PropertiesTable
   content={[
-  { name: 'op', type: "'pin' | 'unpin'", description: 'What to do.' },
-  { name: 'page', type: 'string', description: 'The page to pin or unpin.' },
-  { name: 'audience', type: 'string[]', description: 'Scope addresses whose runs receive the pin.' },
-  {
-    name: 'kind',
-    type: "'page' | 'list'",
-    description:
-      '`page` pins the page. `list` pins a listing of the pages under it. A page can have one pin of each kind, pinned and unpinned separately.',
-    isOptional: true,
-    defaultValue: "'page'",
-  },
-  {
-    name: 'depth',
-    type: 'number',
-    description:
-      'Levels a `list` pin shows below the page, 1 to 3. Pinning a listing again sets its new depth. Only with `op: "pin"` and `kind: "list"`.',
-    isOptional: true,
-    defaultValue: '1',
-  },
-]}
+    { name: 'op', type: "'pin' | 'unpin'", description: 'What to do.' },
+    { name: 'page', type: 'string', description: 'The page to pin or unpin.' },
+    { name: 'audience', type: 'string[]', description: 'Scope addresses whose runs receive the pin.' },
+    {
+      name: 'kind',
+      type: "'page' | 'list'",
+      description:
+        '`page` pins the page. `list` pins a listing of the pages under it. A page can have one pin of each kind, pinned and unpinned separately.',
+      isOptional: true,
+      defaultValue: "'page'",
+    },
+    {
+      name: 'depth',
+      type: 'number',
+      description:
+        'Levels a `list` pin shows below the page, 1 to 3. Pinning a listing again sets its new depth. Only with `op: "pin"` and `kind: "list"`.',
+      isOptional: true,
+      defaultValue: '1',
+    },
+  ]}
 />
 
 Pinning and unpinning need `editor` on the page's scope and, for each audience scope, holding it or `editor` on it. A pinned page reaches only runs that can read it, and a pinned listing shows only the pages the run can read. Pinning a listing needs a storage adapter version that stores pin kinds. With an older adapter, page pins still work and a listing pin is refused before anything is stored.

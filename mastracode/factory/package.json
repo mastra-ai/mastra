@@ -1,6 +1,6 @@
 {
   "name": "@mastra/factory",
-  "version": "0.35.0-alpha.8",
+  "version": "0.36.0-alpha.6",
   "description": "Mastra Software Factory module: the server core behind the Mastra Software Factory — storage domains, integrations, and surfaces for agent-powered software delivery",
   "type": "module",
   "publishConfig": {
@@ -90,9 +90,9 @@
     "@mastra/libsql": "workspace:*",
     "@mastra/pg": "workspace:*",
     "@mastra/redis-streams": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "msw": "^2.12.11",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.10",
     "typescript": "catalog:ts6",
     "vitest": "catalog:"
   },

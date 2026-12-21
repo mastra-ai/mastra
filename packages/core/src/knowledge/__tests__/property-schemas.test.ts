@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage';
-import { KnowledgeSequenceSchemaInvalidError } from '../../storage/domains/knowledge';
+import {
+  checkKnowledgeProperties,
+  checkKnowledgeSchema,
+  KnowledgeSequenceSchemaInvalidError,
+} from '../../storage/domains/knowledge';
 import { Knowledge } from '../index';
-import { KNOWLEDGE_STORE_SCHEMAS_TTL_MS } from '../schema-runtime';
+import { KnowledgeSchemaRuntime, KNOWLEDGE_STORE_SCHEMAS_TTL_MS } from '../schema-runtime';
 
 const slack = {
   description: 'A Slack message.',
@@ -88,5 +92,64 @@ describe('Knowledge property schemas', () => {
     const { knowledge, getSchemas } = await withStoreSchemas({});
     await knowledge.schema('slack-message');
     expect(getSchemas).not.toHaveBeenCalled();
+  });
+});
+
+describe('record definitions', () => {
+  const family = { types: { message: { propertiesSchema: slack.propertiesSchema }, note: { label: 'Note' } } };
+  const strict = { ...family, strict: true, revision: 'review-1' };
+
+  it('takes strictness only from the declaration and preserves flexible extras', () => {
+    const properties = { channel: 'news', extra: true };
+    const input = { type: 'message', properties, strict: false };
+    expect(() => checkKnowledgeProperties({ ...input, resolvedSchema: strict })).toThrow(/extra/);
+    expect(() => checkKnowledgeProperties({ ...input, resolvedSchema: family })).not.toThrow();
+    expect(properties.extra).toBe(true);
+    expect(() => checkKnowledgeProperties({ ...input, resolvedSchema: family, properties: { channel: 5 } })).toThrow(
+      /channel/,
+    );
+    for (const type of [null, 'note', 'unknown']) {
+      expect(() => checkKnowledgeProperties({ type, properties: {}, resolvedSchema: strict })).toThrow(/declared type/);
+    }
+    expect(() =>
+      checkKnowledgeProperties({ ...input, properties: { channel: 'news' }, resolvedSchema: strict }),
+    ).not.toThrow();
+    for (const invalid of [{ revision: ' ' }, { strict: 1 }, { fingerprint: 'override' }]) {
+      expect(() => checkKnowledgeSchema(invalid)).toThrow(KnowledgeSequenceSchemaInvalidError);
+    }
+  });
+
+  it('reopens standalone bindings, detects drift and requires reviewed strict definitions for protected records', async () => {
+    const { knowledge } = await withStoreSchemas({});
+    const runtime = () =>
+      new KnowledgeSchemaRuntime(
+        { chat: strict, loose: family, draft: { ...family, strict: true } },
+        () => knowledge.getStorage(),
+        vi.fn(),
+      );
+    const { binding } = await runtime().record('chat', 'message', { protected: true });
+    expect(binding.typeId).toBe('chat:message');
+    expect((await runtime().record('chat', 'message', { binding })).binding).toEqual(binding);
+    for (const name of ['loose', 'draft'])
+      await expect(runtime().record(name, 'message', { protected: true })).rejects.toThrow(/reviewed/);
+    await expect(runtime().record('chat', 'message', { binding: { ...binding, revision: 'old' } })).rejects.toThrow(
+      /pinned/,
+    );
+    await expect(runtime().record('chat', 'chat:message')).rejects.toThrow(/local type/);
+  });
+
+  it('keeps legacy read precedence but never activates an ambiguous or stale definition', async () => {
+    const { knowledge, getSchemas } = await withStoreSchemas({ chat: family });
+    const runtime = new KnowledgeSchemaRuntime({ chat: slack }, () => knowledge.getStorage(), vi.fn());
+    expect(await runtime.schema('chat')).toEqual(slack);
+    await expect(runtime.record('chat', null)).rejects.toThrow(/conflicting/);
+    getSchemas.mockResolvedValue({ chat: slack, events: family });
+    expect((await runtime.record('chat', null)).resolved).toEqual(slack);
+    expect(await runtime.schema('events')).toEqual(family);
+    const { binding } = await runtime.record('events', 'message');
+    getSchemas.mockResolvedValue({ events: deploy });
+    await expect(runtime.record('events', 'message', { binding })).rejects.toThrow(/pinned/);
+    getSchemas.mockResolvedValue({});
+    await expect(runtime.record('events', 'message', { binding })).rejects.toThrow(/no definition/);
   });
 });

@@ -437,34 +437,37 @@ export class KnowledgeScopeRuntime {
    * ordinary page. Template pages belong to config: tools can't move them or merge them away.
    */
   async templatePageRef(page: KnowledgePage): Promise<string | undefined> {
-    if (page.isScope || !page.key) return undefined;
+    if (page.isScope || !page.key || !page.parentId) return undefined;
     const storage = await this.getStorage();
-    const path: string[] = [];
-    let current: KnowledgePage | null = page;
-    while (current && !current.isScope) {
-      if (!current.key) return undefined;
-      path.unshift(current.key);
-      current = current.parentId ? await storage.getPage({ id: current.parentId, read: 'all' }) : null;
+    const parents = await storage.getPageParents({ parentId: page.parentId, read: 'all' });
+    const scope = parents.at(-1);
+    if (!scope?.isScope || !scope.address) return undefined;
+    const path = [page.key];
+    for (const parent of parents.slice(0, -1)) {
+      if (!parent.key) return undefined;
+      path.push(parent.key);
     }
-    if (!current?.address) return undefined;
-    let templates = this.compiled.match(current.address)?.compiled.declaration.pages;
+    path.reverse();
+    let templates = this.compiled.match(scope.address)?.compiled.declaration.pages;
     for (const key of path) {
       const template = templates?.find(entry => entry.key === key);
       if (!template) return undefined;
       templates = template.pages;
     }
-    return `${current.address}#${path.join('/')}`;
+    return `${scope.address}#${path.join('/')}`;
   }
 
   async materializeScope(
     address: string,
     principals: readonly string[],
     provenance: KnowledgeProvenance,
+    options: { placeUnder?: readonly string[] } = {},
   ): Promise<KnowledgePage> {
     this.validatePrincipals(principals);
     await this.checkDeclarations();
     return this.#materialize(address, principals, provenance, [], {
-      held: await this.#heldFor(principals),
+      // `placeUnder` (a trusted host's bound parents) only places the scope; `none` rules check `principals`.
+      held: options.placeUnder ? this.#held(options.placeUnder) : await this.#heldFor(principals),
       principals,
     });
   }

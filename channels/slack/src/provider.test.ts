@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
+import { coreFeatures } from '@mastra/core/features';
 import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import type { ResolveResourceIdContext } from '@mastra/core/channels';
@@ -13,6 +14,8 @@ import { createMockModel } from '@mastra/core/test-utils/llm-mock';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 
 import { SlackManifestClient } from './client';
+import { encrypt } from './crypto';
+import { DEFAULT_BOT_SCOPES } from './manifest';
 import { SlackProvider, stripTrailingSlash, resolveSlackAdapterConfig, hashConfig } from './provider';
 import type { SlackConnectOptions, SlackProviderConfig } from './types';
 
@@ -129,6 +132,94 @@ describe('connect config hash', () => {
     expect(record?.configHash).toBe(
       hashConfig({ slashCommands: record!.data.slashCommands }, 'https://example.com', 'Helper', 'Helps'),
     );
+  });
+
+  it('changes the hash when the default scope set changes, triggering a manifest drift update', () => {
+    const stored = hashConfig({ slashCommands: undefined }, 'https://example.com', 'Helper', 'Helps');
+    // Simulates a future @mastra/slack release adding a scope: an installation
+    // whose hash was stored against the old scope set no longer matches, so
+    // #checkConfigDrift calls apps.manifest.update with the wider manifest.
+    const afterScopeAddition = hashConfig({ slashCommands: undefined }, 'https://example.com', 'Helper', 'Helps', [
+      ...DEFAULT_BOT_SCOPES,
+      'made-up:scope',
+    ]);
+    expect(afterScopeAddition).not.toBe(stored);
+  });
+
+  it('fingerprints DEFAULT_BOT_SCOPES by default so stored hashes stay reproducible', () => {
+    const implicit = hashConfig({ slashCommands: undefined }, 'https://example.com', 'Helper', 'Helps');
+    const explicit = hashConfig(
+      { slashCommands: undefined },
+      'https://example.com',
+      'Helper',
+      'Helps',
+      DEFAULT_BOT_SCOPES,
+    );
+    expect(explicit).toBe(implicit);
+  });
+});
+
+describe('getAgentBotToken', () => {
+  const encryptionKey = 'k'.repeat(32);
+
+  async function setupProvider() {
+    const store = new InMemoryStore();
+    await store.init();
+    const provider = new SlackProvider({
+      baseUrl: 'https://example.com',
+      tokenResolver: async () => 'config-token',
+      encryptionKey,
+    });
+    provider.__attach({
+      getStorage: () => store,
+      getAgentById: () => ({ name: 'Helper', getDescription: () => 'Helps' }),
+    } as unknown as Mastra);
+    const channels = (await store.getStore('channels'))!;
+    return { provider, channels };
+  }
+
+  function activeRecord(agentId: string, botTokenEncrypted: string) {
+    return {
+      id: `install-${agentId}`,
+      platform: 'slack',
+      agentId,
+      status: 'active' as const,
+      webhookId: `wh-${agentId}`,
+      configHash: 'hash',
+      data: {
+        appId: 'A1',
+        clientId: 'client-id',
+        clientSecret: encrypt('client-secret', encryptionKey),
+        signingSecret: encrypt('signing-secret', encryptionKey),
+        teamId: 'T1',
+        botToken: botTokenEncrypted,
+        botUserId: 'U1',
+      },
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+  }
+
+  it('returns the decrypted bot token for an active installation', async () => {
+    const { provider, channels } = await setupProvider();
+    await channels.saveInstallation(activeRecord('agent-1', encrypt('xoxb-secret-bot-token', encryptionKey)));
+
+    await expect(provider.getAgentBotToken('agent-1')).resolves.toBe('xoxb-secret-bot-token');
+  });
+
+  it('returns null when the agent has no installation', async () => {
+    const { provider } = await setupProvider();
+    await expect(provider.getAgentBotToken('agent-none')).resolves.toBeNull();
+  });
+
+  it('returns null when the installation is not active', async () => {
+    const { provider, channels } = await setupProvider();
+    await channels.saveInstallation({
+      ...activeRecord('agent-pending', encrypt('xoxb-not-yet', encryptionKey)),
+      status: 'pending' as const,
+    });
+
+    await expect(provider.getAgentBotToken('agent-pending')).resolves.toBeNull();
   });
 });
 
@@ -598,7 +689,7 @@ describe('memory owner resolvers', () => {
     vi.unstubAllGlobals();
   });
 
-  type ResolverOptions = Pick<SlackProviderConfig, 'resolveResourceId' | 'resolveThreadId'>;
+  type ResolverOptions = Pick<SlackProviderConfig, 'resolveResourceId' | 'resolveThreadId' | 'dispatchAgent'>;
 
   async function installedOwner(owner: 'agent' | 'controller', options: ResolverOptions = {}) {
     vi.spyOn(SlackManifestClient.prototype, 'createApp').mockResolvedValue({
@@ -741,6 +832,23 @@ describe('memory owner resolvers', () => {
     ]);
   });
 
+  it('routes inbound messages through the provider dispatchAgent hook', async () => {
+    const pinned = new Agent({ id: 'agent-evented', name: 'Helper', instructions: 'Helps', model: 'openai/gpt-4o' });
+    const sendMessage = vi.spyOn(pinned, 'sendMessage').mockReturnValue({
+      accepted: Promise.resolve({ action: 'deliver', runId: 'run-2' }),
+    } as never);
+    const dispatchAgent = vi.fn(async () => pinned);
+    const { mastra, channels } = await installedOwner('agent', { dispatchAgent });
+
+    const threads = await receiveSlackMessage(channels, mastra);
+
+    expect(dispatchAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId: threads[0]!.id, resourceId: 'slack:U-SLACK-42' }),
+    );
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(mastra.getAgentById('agent-1').sendMessage).not.toHaveBeenCalled();
+  });
+
   it('keeps the slack:<user id> owner when no resolver is configured', async () => {
     const { mastra, channels } = await installedOwner('agent');
 
@@ -875,5 +983,24 @@ describe('resolveResourceId', () => {
     } finally {
       await new Promise(resolve => slackApi.close(resolve));
     }
+  });
+});
+
+describe('SlackProvider — dispatchAgent on a core without support', () => {
+  afterEach(() => {
+    coreFeatures.add('channel-dispatch-agent');
+  });
+
+  it('throws instead of letting the core ignore the hook', () => {
+    coreFeatures.delete('channel-dispatch-agent');
+    expect(() => new SlackProvider({ dispatchAgent: () => undefined })).toThrow(
+      'dispatchAgent requires a newer @mastra/core',
+    );
+  });
+
+  it('constructs when the core supports the hook, or when the hook is not set', () => {
+    expect(() => new SlackProvider({ dispatchAgent: () => undefined })).not.toThrow();
+    coreFeatures.delete('channel-dispatch-agent');
+    expect(() => new SlackProvider({})).not.toThrow();
   });
 });

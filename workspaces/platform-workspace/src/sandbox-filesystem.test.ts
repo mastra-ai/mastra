@@ -456,7 +456,8 @@ describe('PlatformSandbox.filesystem', () => {
     expect(runs).toHaveLength(1);
     expect(runs[0]!.timeoutMs).toBe(10 * 60_000 + SANDBOX_TIMEOUT_GRACE_MS);
     expect(runs[0]!.command).toMatch(/^sh -c .*cp "\$src" "\$dest"/s);
-    expect(fetchMock.mock.calls.filter(isLeaseCall)).toHaveLength(1);
+    // Its timeout is only a safety cap, so it doesn't ask to keep the sandbox awake.
+    expect(fetchMock.mock.calls.filter(isLeaseCall).map(call => call[1]?.body)).toEqual([undefined]);
   });
 
   it('reattaches to a file command when its connection drops, instead of sending it again', async () => {
