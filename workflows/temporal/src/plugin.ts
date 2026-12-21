@@ -260,7 +260,9 @@ async function runStep(execute: () => Promise<unknown>, span?: AnySpan): Promise
     );
     return output;
   } catch (error) {
-    endSpan(span, { status: 'failed', error });
+    // Temporal names the reason in the message: a timed-out Activity also gets a CancelledFailure.
+    const canceled = error instanceof CancelledFailure && error.message === 'CANCELLED';
+    endSpan(span, canceled ? { status: 'canceled' } : { status: 'failed', error });
     // A step's own ApplicationFailure and Temporal's cancellation pass through unchanged.
     if (error instanceof ApplicationFailure || error instanceof CancelledFailure) {
       throw error;

@@ -58,6 +58,8 @@ class TemporalExecutionEngine {
   // The open span of the run. A suspension ends it, and the resume opens the next one.
   runSpan;
   suspendedSpan;
+  // The start of the resumed run span, which every step resumed with it waits for.
+  runSpanStart;
   constructor(params) {
     this.startToCloseTimeout = params?.options?.startToCloseTimeout ?? '1 minute';
     this.activityHandle = proxyActivities({
@@ -289,12 +291,11 @@ class TemporalExecutionEngine {
           this.resumeLabels.set(label, id);
         }
       }
-      if (this.runSpan?.snapshot) {
-        this.suspendedSpan = this.runSpan;
+      const endingSpan = this.runSpan?.snapshot ? this.runSpan : undefined;
+      if (endingSpan) {
+        this.suspendedSpan = endingSpan;
         this.runSpan = undefined;
-        await this.endSpan(this.suspendedSpan, {
-          status: 'suspended'
-        });
+        this.runSpanStart = undefined;
       }
       this.currentResult = {
         status: 'suspended',
@@ -312,6 +313,12 @@ class TemporalExecutionEngine {
       };
       this.suspendedSteps.add(id);
       try {
+        // The run reports the suspension and takes resumes while its span exports.
+        if (endingSpan) {
+          await this.endSpan(endingSpan, {
+            status: 'suspended'
+          });
+        }
         await condition(() => this.resumePayloads.has(id) || group?.failed === true);
         // A failed sibling branch ends the run, so the step stays suspended in the records.
         if (!this.resumePayloads.has(id)) {
@@ -336,10 +343,13 @@ class TemporalExecutionEngine {
       if (this.suspendedSpan) {
         const resumeFrom = this.suspendedSpan.context;
         this.suspendedSpan = undefined;
-        await this.startRunSpan({
+        this.runSpanStart = this.startRunSpan({
           input: resumeData,
           resumeFrom
         });
+      }
+      if (this.runSpanStart) {
+        await this.runSpanStart;
       }
       output = await attempt(resumeData);
     }
