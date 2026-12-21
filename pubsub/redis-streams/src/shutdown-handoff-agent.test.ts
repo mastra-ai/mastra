@@ -333,3 +333,184 @@ describe('shutdown() during a rolling deploy of an evented agent', () => {
     expect(seen.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.payload?.text)).toEqual([ANSWER]);
   });
 });
+
+/**
+ * Two instances of one app as in `startDeploy`, with a default-engine durable agent: a run executes in the instance
+ * that started it. The first turn's model request is held until released or aborted; every model request is recorded
+ * as `<instance>:<turn>` with the user and assistant messages its prompt carried.
+ */
+async function startDefaultDeploy({ admitted }: { admitted: boolean }) {
+  const suffix = randomUUID().replaceAll('-', '');
+  const schemaName = `drain_exec_${suffix}`;
+  const memory = { thread: `order-${suffix}`, resource: 'customer' };
+  const held = deferred();
+  const calls: Array<{ call: string; users: string[]; assistants: string[]; aborted?: boolean }> = [];
+  const threadLeaseCalls: string[] = [];
+  const threadPublishes: Array<{ instance: string; type: string; runId?: string; status?: string; at: number }> = [];
+  cleanups.push(async () => {
+    const store = new PostgresStore({ id: `cleanup-${suffix}`, connectionString: CONNECTION_STRING, schemaName });
+    await store.db.none(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    await store.close();
+  });
+  const instance = async (name: string) => {
+    const storage = new PostgresStore({ id: `${name}-${suffix}`, connectionString: CONNECTION_STRING, schemaName });
+    await storage.init();
+    if (!admitted) Object.defineProperty(await storage.getStore('memory'), 'tryAdmitSignalRun', { value: undefined });
+    const pubsub = new RedisStreamsPubSub({ url: REDIS_URL, keyPrefix: `exec-agent-${suffix}`, blockMs: 50 });
+    for (const method of ['acquireLease', 'renewLease', 'releaseLease', 'getLeaseOwner', 'transferLease'] as const) {
+      const call = (pubsub[method] as (...args: any[]) => Promise<any>).bind(pubsub);
+      (pubsub as any)[method] = (key: string, ...rest: any[]) => {
+        if (key.includes(`${memory.resource}\u0000${memory.thread}`)) threadLeaseCalls.push(`${name}:${method}`);
+        return call(key, ...rest);
+      };
+    }
+    const publish = pubsub.publish.bind(pubsub);
+    pubsub.publish = async (topic, event) => {
+      if (topic.startsWith('agent.thread-stream.') && event.data?.type) {
+        threadPublishes.push({
+          instance: name,
+          type: event.data.type,
+          runId: event.data.runId,
+          status: event.data.status,
+          at: Date.now(),
+        });
+      }
+      return publish(topic, event);
+    };
+    const model: Model = {
+      specificationVersion: 'v2',
+      provider: 'test',
+      modelId: `support-${name}`,
+      supportedUrls: {},
+      async doGenerate() {
+        throw new Error('stream only');
+      },
+      async doStream({ prompt, abortSignal }) {
+        const texts = (role: string) =>
+          prompt
+            .filter(message => message.role === role)
+            .map(message =>
+              typeof message.content === 'string'
+                ? message.content
+                : (message.content as Array<{ text?: string }>).map(part => part.text ?? '').join(''),
+            );
+        const users = texts('user');
+        const first = users.at(-1) === 'Where is order 42?';
+        const entry: (typeof calls)[number] = {
+          call: `${name}:${first ? 'first' : 'next'}`,
+          users,
+          assistants: texts('assistant'),
+        };
+        calls.push(entry);
+        if (first) {
+          await new Promise<void>(resolve => {
+            void held.promise.then(resolve);
+            abortSignal?.addEventListener('abort', () => resolve(), { once: true });
+          });
+          entry.aborted = !!abortSignal?.aborted;
+          if (abortSignal?.aborted) throw abortSignal.reason ?? new Error('aborted');
+        }
+        const parts: StreamPart[] = [
+          { type: 'text-start', id: 'answer' },
+          { type: 'text-delta', id: 'answer', delta: first ? ANSWER : 'Order 43 is on its way.' },
+          { type: 'text-end', id: 'answer' },
+        ];
+        return {
+          stream: new ReadableStream<StreamPart>({
+            start(controller) {
+              controller.enqueue({ type: 'stream-start', warnings: [] });
+              for (const part of parts) controller.enqueue(part);
+              controller.enqueue({ type: 'finish', finishReason: 'stop', usage });
+              controller.close();
+            },
+          }),
+        };
+      },
+    };
+    const mastra = new Mastra({
+      agents: {
+        support: new Agent({
+          id: 'support',
+          name: 'Support',
+          instructions: 'Answer about orders.',
+          model,
+          durable: { executionEngine: 'default' },
+          memory: new Memory({ storage, options: { generateTitle: false } }),
+        }),
+      },
+      storage,
+      pubsub,
+      logger: false,
+    });
+    cleanups.push(async () => {
+      held.resolve();
+      await mastra.shutdown({ drainTimeout: 0 });
+    });
+    return { mastra, storage, agent: mastra.getAgent('support') };
+  };
+  const old = await instance('old');
+  const next = await instance('new');
+  return { old, next, memory, calls, threadLeaseCalls, threadPublishes };
+}
+
+describe('shutdown() while the instance executes a run of a default-engine durable agent', () => {
+  // The shutting-down instance aborts the turn it executes and, within its drain window, ends it for the thread's
+  // watchers as interrupted. The thread then runs the direct turn another instance started meanwhile, once, with the
+  // thread's history and without the interrupted turn's reply; the interrupted turn is not run again and its claim is
+  // released. An admitted agent's direct turn waits for the interrupted one, holding no lease; one that is not
+  // admitted takes the lease, which does not keep a second turn from running alongside, as before admission.
+  it.each([
+    ['an admitted agent', true],
+    ['an agent that is not admitted', false],
+  ])(
+    'ends the run it executes and leaves the thread to the turn started elsewhere (%s)',
+    async (_, admitted) => {
+      const { old, next, memory, calls, threadLeaseCalls, threadPublishes } = await startDefaultDeploy({ admitted });
+      const output = await old.agent.stream('Where is order 42?', { memory });
+      void output.text.catch(() => {});
+      await vi.waitFor(() => expect(calls.map(entry => entry.call)).toEqual(['old:first']), { timeout: 10_000 });
+
+      const directText = next.agent.stream('And order 43?', { memory }).then(direct => direct.text);
+      directText.catch(() => {});
+      await new Promise(resolve => setTimeout(resolve, 2 * LEASE_TTL_MS));
+      if (admitted) expect(calls.map(entry => entry.call)).toEqual(['old:first']);
+
+      const drainTimeout = 2_000;
+      await old.mastra.shutdown({ drainTimeout });
+      const shutDownAt = Date.now();
+      expect(
+        threadPublishes
+          .filter(event => event.instance === 'old' && event.runId === output.runId && event.type !== 'stream-part')
+          .map(event => [event.type, event.status]),
+      ).toEqual([
+        ['run-registered', undefined],
+        ['run-completed', 'interrupted'],
+      ]);
+      expect(threadPublishes.find(event => event.status === 'interrupted')!.at).toBeLessThanOrEqual(shutDownAt);
+
+      await expect(directText).resolves.toBe('Order 43 is on its way.');
+      expect(calls.map(entry => [entry.call, entry.aborted])).toEqual([
+        ['old:first', true],
+        ['new:next', undefined],
+      ]);
+      expect(calls[1]).toMatchObject({ users: ['Where is order 42?', 'And order 43?'], assistants: [] });
+      const workflows = (await next.storage.getStore('workflows'))!;
+      await vi.waitFor(
+        async () => expect((await workflows.getRunOwnership({ runId: output.runId }))?.live ?? false).toBe(false),
+        { timeout: 4 * LEASE_TTL_MS },
+      );
+      const { messages } = await (await next.storage.getStore('memory'))!.listMessages({
+        threadId: memory.thread,
+        perPage: false,
+      });
+      const stored = messages.map(message => `${message.role}:${JSON.stringify(message.content)}`);
+      for (const text of ['user:Where is order 42?', 'user:And order 43?', 'assistant:Order 43 is on its way.']) {
+        const [role, said] = [text.slice(0, text.indexOf(':')), text.slice(text.indexOf(':') + 1)];
+        expect(stored.filter(entry => entry.startsWith(`${role}:`) && entry.includes(said))).toHaveLength(1);
+      }
+      expect(stored.filter(entry => entry.includes(ANSWER))).toEqual([]);
+      if (admitted) expect(threadLeaseCalls).toEqual([]);
+    },
+    60_000,
+  );
+});
