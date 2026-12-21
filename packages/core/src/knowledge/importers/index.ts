@@ -50,7 +50,7 @@ export {
   knowledgeImporterRegistry,
 } from './define';
 export type { RunKnowledgeImportOptions, RunKnowledgeImportResult } from './runner';
-export { runKnowledgeImport } from './runner';
+export { runKnowledgeImport, supportsKnowledgeImporterReplay } from './runner';
 export {
   MAX_KNOWLEDGE_IMPORT_FINGERPRINT_LENGTH,
   REMOVED_PARENT_BODY as KNOWLEDGE_IMPORT_REMOVED_PARENT_BODY,

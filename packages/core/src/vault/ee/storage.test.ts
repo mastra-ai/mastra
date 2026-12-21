@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { InMemoryDB } from '../../storage/domains/inmemory-db';
 import { InMemoryVaultStorage } from '../../storage/domains/vault/inmemory';
+import { LocalEncryption } from './encryption';
 import { HmacGrantSigner, Vault } from './index';
 
 async function setup() {
@@ -9,10 +10,13 @@ async function setup() {
   await storage.init();
   const options = {
     storage,
-    encryptionKey: 'e'.repeat(32),
+    encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
     signer: new HmacGrantSigner([{ id: 'current', secret: 's'.repeat(32) }]),
   };
-  const vault = new Vault(options);
+  const vault = new Vault({
+    encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
+    ...options,
+  });
   const scope = { orgId: 'org', userId: 'user' };
   const grant = await vault.grants.create({
     ...scope,
@@ -27,7 +31,16 @@ async function setup() {
     target: { type: 'server', serverId: 'server' },
   });
   const request = { method: 'GET', url: new URL('https://api.example.com/me') };
-  return { db, vault: new Vault(options), scope, grant, input: { token, request } };
+  return {
+    db,
+    vault: new Vault({
+      encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
+      ...options,
+    }),
+    scope,
+    grant,
+    input: { token, request },
+  };
 }
 
 it('recovers encrypted grants through the domain and respects revocation', async () => {

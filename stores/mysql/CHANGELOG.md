@@ -1,5 +1,27 @@
 # @mastra/mysql
 
+## 0.20.0-alpha.2
+
+### Patch Changes
+
+- `storage.prune()` on `MySQLStore` now applies `retention.memory.threads`, `messages` and `resources` policies. Previously only `runFences` was pruned and the other memory policies were silently ignored, unlike `@mastra/pg` and `@mastra/libsql`. ([#33986](https://github.com/mastra-ai/mastra/pull/33986))
+- Updated dependencies [[`a1ead48`](https://github.com/mastra-ai/mastra/commit/a1ead487f053cd59b82f494082b21b2e25179d6c), [`13b529c`](https://github.com/mastra-ai/mastra/commit/13b529c8e3d53546a483927831f6a20f71c1d161), [`bff3caf`](https://github.com/mastra-ai/mastra/commit/bff3cafb9fd454c9492e4b79e480bda84afb6036), [`3406d56`](https://github.com/mastra-ai/mastra/commit/3406d5652f8cbfbdd0cceeca6c5edcecc7ce442a), [`1920a8c`](https://github.com/mastra-ai/mastra/commit/1920a8cd5c38d1d293c3f84d452901dad43b86fb), [`6745d20`](https://github.com/mastra-ai/mastra/commit/6745d20b23b363cba6a690d94abe25523cb1057b), [`440c5be`](https://github.com/mastra-ai/mastra/commit/440c5be411bd813cc24918cda448a1df51d39132), [`b28c443`](https://github.com/mastra-ai/mastra/commit/b28c443d3ee9b34e2e3a6e18ce2a40b261e6bdd9), [`7bd94e0`](https://github.com/mastra-ai/mastra/commit/7bd94e0e5733ec8fbc8043832043c8a280afc30e)]:
+  - @mastra/core@1.92.0-alpha.4
+
+## 0.20.0-alpha.1
+
+### Minor Changes
+
+- Added storage for structured Knowledge pages. Existing pages retain their content and version when the store initializes. ([#33201](https://github.com/mastra-ai/mastra/pull/33201))
+
+### Patch Changes
+
+- Added a nullable text column for Knowledge note records. Existing notes keep their data and start with null records. ([#33934](https://github.com/mastra-ai/mastra/pull/33934))
+
+- Fixed a race that let concurrent Knowledge page updates, moves or deletes overwrite a newer version. MySQL now locks the page before checking its version. ([#33937](https://github.com/mastra-ai/mastra/pull/33937))
+- Updated dependencies [[`d388b35`](https://github.com/mastra-ai/mastra/commit/d388b359e9960fc0b1db41be0d65cba3b6fb0fce), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`89148aa`](https://github.com/mastra-ai/mastra/commit/89148aae999bcfa2d479ba62ae53e5ec0737690e), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`a7e6614`](https://github.com/mastra-ai/mastra/commit/a7e6614cbc58bd2a8167dab2bd3caff41fd7c249), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8)]:
+  - @mastra/core@1.92.0-alpha.2
+
 ## 0.19.1-alpha.0
 
 ### Patch Changes

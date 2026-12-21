@@ -1648,7 +1648,8 @@ export function KnowledgePageExplorer({
           className={cn(
             'flex shrink-0 flex-col',
             (!flush || floatingToolbar) && 'gap-2',
-            floatingToolbar && 'pointer-events-none absolute inset-x-0 top-0 z-30 p-2',
+            // Above the canvas overlays (drawers, the page over the graph) so the search results are not covered.
+            floatingToolbar ? 'pointer-events-none absolute inset-x-0 top-0 z-30 p-2' : 'relative z-30',
           )}
         >
           <ActionRow
