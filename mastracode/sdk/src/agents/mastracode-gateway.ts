@@ -1,6 +1,5 @@
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAI } from '@ai-sdk/openai';
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { CustomAvailableModel, CustomModelCatalogProvider } from '@mastra/core/agent-controller';
 import {
   GATEWAY_AUTH_HEADER,
@@ -19,13 +18,14 @@ import type {
 import { wrapLanguageModel } from 'ai';
 import { AuthStorage } from '../auth/storage.js';
 import type { CredentialStore } from '../auth/types.js';
+import { customProviderAuthHeaderName } from '../onboarding/custom-provider-headers.js';
 import { getCustomProviderId, loadSettings, MASTRA_GATEWAY_PROVIDER } from '../onboarding/settings.js';
-import type { AnthropicPromptCacheScope } from '../providers/anthropic-prompt-cache.js';
+import type { CustomProviderAuthScheme, CustomProviderHeader } from '../onboarding/settings.js';
+import { dropPromptCacheMarksMiddleware } from '../providers/anthropic-prompt-cache.js';
 import {
   buildAnthropicOAuthFetch,
   claudeCodeMiddleware,
   createAnthropicThinkingMiddleware,
-  createPromptCacheMiddleware,
   opencodeClaudeMaxProvider,
 } from '../providers/claude-max.js';
 import { githubCopilotProvider } from '../providers/github-copilot.js';
@@ -60,6 +60,7 @@ import {
 } from '../providers/provider-thinking.js';
 import { xaiProvider } from '../providers/xai.js';
 import { getAppDataDir } from '../utils/project.js';
+import { createCustomProviderChatModel } from './custom-provider-check.js';
 import { resolveCustomProviders } from './custom-provider-source.js';
 
 const PROVIDERS: Record<string, ProviderConfig> = PROVIDER_REGISTRY;
@@ -83,15 +84,21 @@ function isOrganizationGatewayKey(apiKey: string): boolean {
 
 type ModelRequestHeaders = Record<string, string>;
 
-export type MastraCodeCustomProvider = { name: string; url: string; apiKey?: string; models?: string[] };
+export type MastraCodeCustomProvider = {
+  name: string;
+  url: string;
+  apiKey?: string;
+  /** Absent means `bearer`. */
+  authScheme?: CustomProviderAuthScheme;
+  headers?: CustomProviderHeader[];
+  models?: string[];
+};
 
 export type MastraCodeGatewayOptions = {
   mastraGatewayBaseUrl: string;
   mastraGatewayApiKey?: string;
   routeThroughMastraGateway: boolean;
   thinkingLevel?: ThinkingLevel;
-  /** Anthropic prompt-cache breakpoints to write. Defaults to `conversation`. */
-  anthropicPromptCacheScope?: AnthropicPromptCacheScope;
   customProviders?: MastraCodeCustomProvider[];
   settingsPath?: string;
   /**
@@ -165,14 +172,11 @@ function anthropicApiKeyProvider(
   apiKey: string,
   headers: ModelRequestHeaders | undefined,
   thinkingLevel: ThinkingLevel | undefined,
-  promptCacheScope: AnthropicPromptCacheScope,
 ) {
   const anthropic = createAnthropic({ apiKey, headers });
   const thinkingMiddleware = createAnthropicThinkingMiddleware(modelId, thinkingLevel);
-  return wrapLanguageModel({
-    model: anthropic(modelId),
-    middleware: [createPromptCacheMiddleware(promptCacheScope), ...(thinkingMiddleware ? [thinkingMiddleware] : [])],
-  });
+  if (!thinkingMiddleware) return anthropic(modelId);
+  return wrapLanguageModel({ model: anthropic(modelId), middleware: [thinkingMiddleware] });
 }
 
 function openaiApiKeyProvider(
@@ -312,9 +316,6 @@ export function hasProviderEnvironmentKey(providerId: string): boolean {
   return (Array.isArray(envVars) ? envVars : [envVars]).some(envVar => Boolean(process.env[envVar]?.trim()));
 }
 
-/** Servers call custom endpoints too: a redirect could aim that call at an address the saved URL never named. */
-const fetchWithoutRedirects: typeof fetch = (input, init) => fetch(input, { ...init, redirect: 'error' });
-
 export class MastraCodeGateway extends MastraModelGateway {
   readonly id = MASTRACODE_GATEWAY_ID;
   readonly name = 'MastraCode Gateway';
@@ -324,7 +325,6 @@ export class MastraCodeGateway extends MastraModelGateway {
   readonly #mastraGatewayApiKey?: string;
   readonly #routeThroughMastraGateway: boolean;
   readonly #thinkingLevel?: ThinkingLevel;
-  readonly #anthropicPromptCacheScope: AnthropicPromptCacheScope;
   readonly #customProviders?: MastraCodeCustomProvider[];
   readonly #settingsPath?: string;
   readonly #credentials: CredentialStore;
@@ -334,7 +334,6 @@ export class MastraCodeGateway extends MastraModelGateway {
     mastraGatewayApiKey,
     routeThroughMastraGateway,
     thinkingLevel,
-    anthropicPromptCacheScope,
     customProviders,
     settingsPath,
     credentialStore,
@@ -345,7 +344,6 @@ export class MastraCodeGateway extends MastraModelGateway {
     this.#mastraGatewayApiKey = mastraGatewayApiKey;
     this.#routeThroughMastraGateway = routeThroughMastraGateway;
     this.#thinkingLevel = thinkingLevel;
-    this.#anthropicPromptCacheScope = anthropicPromptCacheScope ?? 'conversation';
     this.#customProviders = customProviders;
     this.#settingsPath = settingsPath;
     this.#credentials = credentialStore ?? getGlobalAuthStorage();
@@ -459,6 +457,7 @@ export class MastraCodeGateway extends MastraModelGateway {
     return this.#getCustomProviders().find(provider => providerId === getCustomProviderId(provider.name));
   }
 
+  /** The catalog entries for custom providers that list at least one model. */
   async fetchProviders(): Promise<Record<string, ProviderConfig>> {
     // Catalog auth (`handlesModel`, `resolveAuth`) reads this store, while
     // `/api-keys` and logins write through other AuthStorage instances. Pick
@@ -472,7 +471,7 @@ export class MastraCodeGateway extends MastraModelGateway {
         name: provider.name,
         url: provider.url,
         apiKeyEnvVar: '',
-        apiKeyHeader: 'Authorization',
+        apiKeyHeader: customProviderAuthHeaderName(provider.authScheme),
         gateway: this.id,
         models,
       };
@@ -512,6 +511,10 @@ export class MastraCodeGateway extends MastraModelGateway {
     return MastraCodeGateway.resolveProviderAuth(request, undefined, this.#credentials);
   }
 
+  /**
+   * The model a session calls. A custom provider wins over a built-in provider
+   * with the same id, and `args.headers` are Mastra's per-request headers.
+   */
   resolveLanguageModel(args: {
     modelId: string;
     providerId: string;
@@ -533,20 +536,21 @@ export class MastraCodeGateway extends MastraModelGateway {
       };
     }
     if (customProvider) {
-      const provider = createOpenAICompatible({
-        name: args.providerId,
-        baseURL: customProvider.url,
-        apiKey: args.apiKey,
-        headers: args.headers,
-        fetch: fetchWithoutRedirects,
+      // `args.apiKey` comes from `resolveAuth`, which hands a custom provider
+      // only its own key.
+      const model = createCustomProviderChatModel({
+        providerId: args.providerId,
+        connection: { ...customProvider, apiKey: args.apiKey },
+        modelId: args.modelId,
+        requestHeaders: args.headers,
       });
       const reasoningEffort = this.#thinkingLevel ? THINKING_LEVEL_TO_REASONING_EFFORT[this.#thinkingLevel] : undefined;
       const middleware = createReasoningEffortMiddleware(args.providerId, reasoningEffort);
       if (!middleware) {
-        return provider.chatModel(args.modelId);
+        return model;
       }
       return wrapLanguageModel({
-        model: provider.chatModel(args.modelId),
+        model,
         middleware: [middleware],
       });
     }
@@ -639,30 +643,27 @@ export class MastraCodeGateway extends MastraModelGateway {
 
         return wrapLanguageModel({
           model: anthropic(bareModelId),
-          middleware: [
-            claudeCodeMiddleware,
-            createPromptCacheMiddleware(this.#anthropicPromptCacheScope),
-            ...(thinkingMiddleware ? [thinkingMiddleware] : []),
-          ],
+          middleware: [claudeCodeMiddleware, ...(thinkingMiddleware ? [thinkingMiddleware] : [])],
         });
       }
 
-      // Project keys (`msk_…`) get server-side memory: that gateway rewrites the prompt, so it owns the cache layout.
+      // Project keys (`msk_…`) get server-side memory: that gateway rewrites the prompt, so it owns the cache layout,
+      // and the cache processor's marks would land on blocks the gateway moved.
       if (!isOrganizationGatewayKey(args.apiKey)) {
-        return this.#mastraGateway.resolveLanguageModel({ ...args, modelId: bareModelId });
+        return wrapLanguageModel({
+          model: this.#mastraGateway.resolveLanguageModel({ ...args, modelId: bareModelId }),
+          middleware: [dropPromptCacheMarksMiddleware],
+        });
       }
 
-      // Anthropic caches only on request, so this route needs the same breakpoints
-      // as the direct ones. The gateway refuses a cache request no route can serve
-      // unless the caller opts out of strict matching; opting out lets such a
-      // model run uncached. The opt-out covers prompt cache controls only.
-      return wrapLanguageModel({
-        model: this.#mastraGateway.resolveLanguageModel({
-          ...args,
-          modelId: bareModelId,
-          headers: { ...args.headers, [GATEWAY_STRICT_CAPABILITIES_HEADER]: 'false' },
-        }),
-        middleware: [createPromptCacheMiddleware(this.#anthropicPromptCacheScope)],
+      // Anthropic caches only on request, so this route keeps the cache processor's
+      // breakpoints. The gateway refuses a cache request no route can serve unless
+      // the caller opts out of strict matching; opting out lets such a model run
+      // uncached. The opt-out covers prompt cache controls only.
+      return this.#mastraGateway.resolveLanguageModel({
+        ...args,
+        modelId: bareModelId,
+        headers: { ...args.headers, [GATEWAY_STRICT_CAPABILITIES_HEADER]: 'false' },
       });
     }
 
@@ -671,29 +672,16 @@ export class MastraCodeGateway extends MastraModelGateway {
         headers: args.headers,
         authStorage: this.#credentials,
         thinkingLevel: this.#thinkingLevel,
-        promptCacheScope: this.#anthropicPromptCacheScope,
       }) as unknown as GatewayLanguageModel;
     }
 
     if (storedCred?.type === 'api_key' && storedCred.key.trim().length > 0) {
-      return anthropicApiKeyProvider(
-        bareModelId,
-        storedCred.key.trim(),
-        args.headers,
-        this.#thinkingLevel,
-        this.#anthropicPromptCacheScope,
-      );
+      return anthropicApiKeyProvider(bareModelId, storedCred.key.trim(), args.headers, this.#thinkingLevel);
     }
 
     const apiKey = getAnthropicApiKey(this.#credentials);
     if (apiKey) {
-      return anthropicApiKeyProvider(
-        bareModelId,
-        apiKey,
-        args.headers,
-        this.#thinkingLevel,
-        this.#anthropicPromptCacheScope,
-      );
+      return anthropicApiKeyProvider(bareModelId, apiKey, args.headers, this.#thinkingLevel);
     }
 
     // No stored credentials: use the OAuth-backed provider so the first request can trigger login.
@@ -701,7 +689,6 @@ export class MastraCodeGateway extends MastraModelGateway {
       headers: args.headers,
       authStorage: this.#credentials,
       thinkingLevel: this.#thinkingLevel,
-      promptCacheScope: this.#anthropicPromptCacheScope,
     }) as unknown as GatewayLanguageModel;
   }
 

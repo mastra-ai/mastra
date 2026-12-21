@@ -7,6 +7,8 @@ import { ResizeHandleIndicator } from '@/ds/primitives/resize-handle-indicator';
 import { VisuallyHidden } from '@/ds/primitives/visually-hidden';
 import { cn } from '@/lib/utils';
 
+import './sidebar-spacing.css';
+
 export type SidebarPanelProps = {
   children: React.ReactNode;
   className?: string;
@@ -248,9 +250,10 @@ export function SidebarPanel({ children, className, mobileMode = 'drawer' }: Sid
         className={cn(
           'flex h-full min-h-0 flex-col overflow-hidden',
           'transition-opacity duration-200 motion-reduce:transition-none',
-          // Inset on every side, like the mobile drawer's container, so the header and footer never touch an edge.
-          // 9px top and bottom puts the header on the same line as the main card's header.
-          'px-2 py-2.25',
+          // Inset on every side, like the mobile drawer's container, so the header and footer never touch an edge:
+          // 8px above and below, like the main card's frame, and across so the rows sit `--sidebar-outside` in (the nav
+          // and the footer add 2px of their own).
+          'px-[calc(var(--sidebar-outside)-2px)] py-2',
           // Collapsed, lay the rail out at its final width from the first frame: `--sidebar-width` is
           // already the rail width while the panel still animates down to it, so items that center
           // themselves (the credits meter, an avatar) don't start mid-panel and slide across

@@ -79,19 +79,22 @@ function entries(located: Located[], answers: (DashboardAlertAction | undefined)
 }
 
 /**
- * The open view's Create alert button, or nothing without an `alert` host. A view the page's filters
- * block, or contradict, gets a disabled button saying so; otherwise the host decides, for the whole
- * card or per source. A source whose query the page's filters contradict is disabled on its own.
+ * The open view's Create alert button, or nothing without an `alert` host, named after `name`, what
+ * the card calls the view (`viewMenu`'s `name`); a KPI group, which shows no heading, goes by the
+ * view's label, else the widget's title. A view the page's filters block, or contradict, gets a
+ * disabled button saying so; otherwise the host decides, for the whole card or per source. A source
+ * whose query the page's filters contradict is disabled on its own.
  */
 export function alertAction(
   alert: DashboardAlert | undefined,
   widget: DashboardWidget,
   view: DashboardWidgetView,
   source: AlertSource,
+  name?: string,
 ): ReactNode {
   if (!alert) return undefined;
-  const name = view.label?.trim() || widget.title?.trim();
-  const label = name ? `Create alert from ${name}` : 'Create alert';
+  const shown = name ?? (view.label?.trim() || widget.title?.trim());
+  const label = shown ? `Create alert from ${shown}` : 'Create alert';
   const button = (action: DashboardAlertAction) => (
     <AlertAction action={action} label={label} LinkComponent={alert.LinkComponent} />
   );
@@ -132,14 +135,18 @@ export function withAction(heading: ViewHeading, action: ReactNode): ViewHeading
   };
 }
 
-/** A pending card's heading: a view the page's filters block gets its disabled button, saying so. */
+/**
+ * A pending card's heading: a view the page's filters block gets its disabled button, saying so,
+ * named after `name` as `alertAction` names it.
+ */
 export function pendingHeading(
   heading: ViewHeading,
   gate: PendingGate,
   alert: DashboardAlert | undefined,
   widget: DashboardWidget,
   view: DashboardWidgetView,
+  name: string,
 ): ViewHeading {
   if (gate.status !== 'unsupported-filter') return heading;
-  return withAction(heading, alertAction(alert, widget, view, { blocked: gate.unsupportedFields }));
+  return withAction(heading, alertAction(alert, widget, view, { blocked: gate.unsupportedFields }, name));
 }

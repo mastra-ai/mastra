@@ -44,6 +44,29 @@ export interface AgentStreamEvent<T = unknown> {
    * before it was published, so the stream consumer must not run them again.
    */
   outputProcessed?: boolean;
+  /**
+   * The producer built structured output from this `text-delta` chunk and publishes the object
+   * itself, so the stream consumer must not accumulate the text into an object again.
+   */
+  structuredOutputBuilt?: boolean;
+  /**
+   * Set on an `object-result` chunk the producer built. `value` is the parsed answer before schema
+   * validation, absent when the text did not parse. A consumer that holds the live schema validates
+   * `value` itself, so Zod transforms run once, in the consumer, on a value that crossed the pubsub
+   * as JSON.
+   */
+  objectResultRaw?: { value?: unknown };
+  /**
+   * Set on an `error` chunk that reports a structured-output validation or truncation failure, so
+   * the consumer treats it as the plain engine treats its own: it drops the step's pending tool calls.
+   */
+  structuredOutputError?: boolean;
+  /**
+   * Set on a chunk its producer could not make final, which the plain engine would drop: a background task's result
+   * published after the run parked or ended. A produced thread stream does not take it; run-stream readers still do.
+   * @internal
+   */
+  notForThread?: boolean;
 }
 
 /**
@@ -53,6 +76,20 @@ export interface AgentStreamEvent<T = unknown> {
 export interface AgentStreamsConfig {
   /** Select the default (in-process) or evented durable engine, or false for the plain Agent loop. */
   executionEngine?: 'default' | 'evented' | false;
+
+  /** Maximum steps for the durable loop when neither defaultOptions nor the call sets a limit. */
+  maxSteps?: number;
+
+  /**
+   * Storage version for new durable runs. Version 2 uses the run journal when supported,
+   * otherwise new runs are stored as version 1. The agent logs a warning only when
+   * `storageVersion: 2` is set on the agent or on Mastra. Existing runs keep their stored version.
+   * The version comes from the agent's `storageVersion`, then Mastra's `durable.storageVersion`, then the
+   * engine's default: 2 for the evented engine and 1 for the default engine.
+   * @default Mastra's `durable.storageVersion`, else 2 with executionEngine 'evented' and 1 otherwise
+   * @experimental
+   */
+  storageVersion?: 1 | 2;
 
   /** Snapshot persistence policy for durable execution. */
   shouldPersistSnapshot?: ShouldPersistSnapshotFn;

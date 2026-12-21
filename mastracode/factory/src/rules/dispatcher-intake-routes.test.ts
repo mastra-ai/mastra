@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 
-import { describe, expect, it, vi } from 'vitest';
+import type { BoardEventFacts, FactoryCommitDecision, RuleGroup } from '@internal/factory-contract';
 
-import type { BoardEventFacts } from '../boards/board-events.js';
+import { describe, expect, it, vi } from 'vitest';
 import { createBoardRegistry, defineBoard } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
 import { arrivalRuleFacts } from '../boards/intake-routing.js';
@@ -13,12 +13,10 @@ import {
   DEFAULT_INTAKE_ROUTE,
   PULL_REQUEST_INTAKE_ROUTE,
 } from '../storage/domains/boards/base.js';
-import type { IntakeEvaluator, StoredIntakeRouteInput } from '../storage/domains/boards/base.js';
-import { asProjectFromBeforeIntakeEvaluator, createFactoryStorageForTests } from '../storage/test-utils.js';
+import type { StoredIntakeRouteInput } from '../storage/domains/boards/base.js';
+import { asProjectWithDerivedIntakeOrder, createFactoryStorageForTests } from '../storage/test-utils.js';
 import { FactoryDecisionDispatcher } from './dispatcher.js';
-import type { RuleGroup } from './rule-group.js';
 import { FactoryTransitionService } from './transition-service.js';
-import type { FactoryCommitDecision } from './types.js';
 
 type LinkedDecision = Extract<FactoryCommitDecision, { type: 'upsertLinkedWorkItem' }>;
 
@@ -46,9 +44,10 @@ const docsBoard = {
 
 /**
  * A real dispatcher over real storage, with the project's stored boards and intake routes.
- * Tests start without the default routes every project gets, unless they pass `withDefaultRoute`.
- * The project is one from before the evaluator setting, on the route list, unless `project` is
- * `new` (stamped with intake order, as one created today is).
+ * Tests start without the default routes every project gets, unless they pass `withDefaultRoute`;
+ * then one rule files whatever no other rule takes in Work › Intake, unless they pass `withoutCatchAll`.
+ * The project's intake order is derived from its rules unless `project` is `new` (its own order, as
+ * one created today has).
  */
 async function setup(
   options: {
@@ -57,20 +56,32 @@ async function setup(
     autoStart?: boolean;
     withDefaultRoute?: boolean;
     codeRegistry?: BoardRegistry;
-    intakeEvaluator?: IntakeEvaluator;
+    withoutCatchAll?: boolean;
     project?: 'new' | 'older';
   } = {},
 ) {
   const seeded = await createFactoryStorageForTests();
   const project = await seeded.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Routes' } });
   const scope = { orgId: 'org-1', factoryProjectId: project.id };
-  if (options.project !== 'new') await asProjectFromBeforeIntakeEvaluator(seeded.storage, scope);
+  if (options.project !== 'new') await asProjectWithDerivedIntakeOrder(seeded.storage, scope);
   const defaults = await seeded.boards.listIntakeRoutes(scope);
   const defaultRoute = defaults.find(route => route.name === DEFAULT_INTAKE_ROUTE.name);
   if (!options.withDefaultRoute) {
     // Last first, so no delete moves (and re-revisions) a route still to delete.
     for (const seededRoute of defaults.toReversed()) {
       await seeded.boards.deleteIntakeRoute(scope, seededRoute.id, { expectedRevision: seededRoute.revision });
+    }
+    if (!options.withoutCatchAll) {
+      await seeded.boards.createIntakeRoute(
+        scope,
+        {
+          name: 'Everything else',
+          on: ['work_item.created'],
+          when: null,
+          target: { boardKey: 'work', phaseKey: 'intake' },
+        },
+        'admin',
+      );
     }
   }
   const boards = new ProjectBoardCache({
@@ -99,7 +110,6 @@ async function setup(
       storage: workItems,
       boards,
       ...(withRoutesReader ? { intakeRoutes: seeded.boards } : {}),
-      ...(options.intakeEvaluator ? { intakeEvaluator: options.intakeEvaluator } : {}),
       ownerId: 'worker-routes',
     });
   let dispatcher = dispatcherWith(options.withRoutesReader !== false);
@@ -402,7 +412,7 @@ describe('intake routes placing linked cards', () => {
 
     const untrusted = await deliver({ sourceKey: 'github-issue:2', metadata: { authorTrusted: false } });
     expect(placed(untrusted)).toEqual({ board: 'work', stages: ['intake'] });
-    expect(untrusted?.metadata).not.toHaveProperty('intakeRouteId');
+    expect(untrusted?.metadata?.intakeRouteId).not.toBe(toTriage.id);
   });
 
   it("files outside authors' GitHub and GitLab cards in Work › Intake by the default route, and starts nothing", async () => {
@@ -534,7 +544,10 @@ describe('intake routes placing linked cards', () => {
           name: 'PR review',
           kind: 'working' as const,
           runner: { skill: 'factory-review', context: 'review' },
-          tools: ['factory_record_review_verdict', 'factory_review_source'],
+          outcomes: [
+            { key: 'approve', label: 'Approved', to: 'pr-review' },
+            { key: 'request-changes', label: 'Changes requested', to: 'doing' },
+          ],
           autoStart: true,
           nextPhases: ['doing', 'done', 'canceled'],
         },
@@ -625,7 +638,7 @@ describe('intake routes placing linked cards', () => {
   it.each(['older', 'new'] as const)(
     "still sends an outside author's pull request to Intake past a pull_request.opened route stored by 0.28 (%s project)",
     async project => {
-      const { storage, boards, scope, deliver } = await setup({ project });
+      const { storage, boards, scope, deliver } = await setup({ project, withoutCatchAll: true });
       // As 0.28 wrote them: a "PR opened → Review" card move ahead of the outside-authors hold, which named no events.
       const row = (id: string, position: number, fields: Record<string, unknown>) =>
         storage.ops.insertOne('factory_intake_routes', {
@@ -849,7 +862,7 @@ describe('intake routes placing linked cards', () => {
     const cards = await workItems.list(scope);
     expect(cards.map(item => item.id)).toEqual([card!.id]);
     expect(placed(cards[0])).toEqual({ board: 'work', stages: ['intake'] });
-    expect(cards[0]!.metadata).not.toHaveProperty('intakeRouteId');
+    expect(cards[0]!.metadata?.intakeRouteId).toBe(card!.metadata?.intakeRouteId);
     const decisions = await workItems.listDeferredDecisions('org-1', project.id);
     expect(decisions.map(decision => [decision.status, decision.lastError])).toEqual([
       ['succeeded', null],
@@ -957,7 +970,10 @@ describe('intake routes placing linked cards', () => {
               name: 'PR review',
               kind: 'working',
               runner: { skill: 'factory-review', context: 'review' },
-              tools: ['factory_record_review_verdict', 'factory_review_source'],
+              outcomes: [
+                { key: 'approve', label: 'Approved', to: 'pr-review' },
+                { key: 'request-changes', label: 'Changes requested', to: 'doing' },
+              ],
               nextPhases: ['doing', 'done'],
             },
             done: { name: 'Done', kind: 'terminal' },
@@ -1012,7 +1028,10 @@ describe('intake routes placing linked cards', () => {
             name: 'PR review',
             kind: 'working' as const,
             runner: { skill: 'factory-review', context: 'review' },
-            tools: ['factory_record_review_verdict', 'factory_review_source'],
+            outcomes: [
+              { key: 'approve', label: 'Approved', to: 'pr-review' },
+              { key: 'request-changes', label: 'Changes requested', to: 'doing' },
+            ],
             nextPhases: ['doing', 'done'],
           },
           { key: 'done', name: 'Done', kind: 'terminal' as const },
@@ -1075,16 +1094,6 @@ describe('intake routes placing linked cards', () => {
     expect(placed(await deliver({ sourceKey: 'github-issue:1', metadata: { labels: ['docs'] } }))).toEqual({
       board: 'work',
       stages: ['planning'],
-    });
-  });
-
-  it('places nothing without a routes reader under a forced route list, whatever the project stored', async () => {
-    const { route, deliver } = await setup({ withRoutesReader: false, intakeEvaluator: 'route-list' });
-    await route({ name: 'Everything to triage', target: { boardKey: 'work', phaseKey: 'triage' } });
-
-    expect(placed(await deliver({ sourceKey: 'github-issue:1', metadata: { authorTrusted: true } }))).toEqual({
-      board: 'work',
-      stages: ['intake'],
     });
   });
 });
@@ -1198,9 +1207,9 @@ describe('intake routes sending a repository, team or project to its own board',
   });
 
   it('places by the item key, state, provider and assignees every provider reports', async () => {
-    const { boards, scope, route, deliver } = await setup();
+    const { boards, scope, route, deliver } = await setup({ withoutCatchAll: true });
     await boards.create(scope, docsBoard, 'admin');
-    await route({ name: 'Key', when: when('item.key', 'equals', 'acme/app#21'), target: { boardKey: 'docs' } });
+    // Work's rules come first, so Work is asked first.
     await route({
       name: 'State',
       when: when('item.state', 'equals', 'in review'),
@@ -1211,10 +1220,11 @@ describe('intake routes sending a repository, team or project to its own board',
       when: when('item.assignees', 'contains', 'grace'),
       target: { boardKey: 'work', phaseKey: 'triage' },
     });
+    await route({ name: 'Key', when: when('item.key', 'equals', 'acme/app#21'), target: { boardKey: 'docs' } });
     await route({ name: 'Provider', when: when('source.provider', 'equals', 'linear'), target: { boardKey: 'docs' } });
 
     expect(placed(await deliver(githubIssue('acme/app', 21)))).toEqual({ board: 'docs', stages: ['inbox'] });
-    expect(placed(await deliver(githubIssue('acme/app', 22)))).toEqual({ board: 'work', stages: ['intake'] });
+    expect(await deliver(githubIssue('acme/app', 22))).toBeUndefined();
     expect(placed(await deliver(linearIssue('ENG', 5, 'In Review')))).toEqual({ board: 'work', stages: ['planning'] });
     expect(placed(await deliver(jiraIssue('OPS', 6)))).toEqual({ board: 'work', stages: ['triage'] });
     expect(placed(await deliver(linearIssue('ENG', 7)))).toEqual({ board: 'docs', stages: ['inbox'] });
@@ -1374,7 +1384,7 @@ describe('intake routes moving existing cards on status events', () => {
     expect(await runs(routine.id)).toEqual(['proposed']);
   });
 
-  it('re-reviews a pull request Factory opened when a route moves it back into review, and asks a person for any other', async () => {
+  it("asks a person before re-reviewing any pull request a route moves back into review, Factory's own included", async () => {
     const { route, deliver, deliverEvent, putAt, runs } = await setup();
     await route({
       name: 'Reopened back to review',
@@ -1397,10 +1407,8 @@ describe('intake routes moving existing cards on status events', () => {
     expect((await deliverEvent(theirs.id, { type: 'work_item.reopened' })).card).toMatchObject({
       stages: ['pr-review'],
     });
-    // Work's review phase doesn't start on its own: only Factory's own code goes back for review unasked.
-    const started = await runs(own.id);
-    expect(started).toHaveLength(1);
-    expect(started).not.toContain('proposed');
+    // Work's review phase doesn't start on its own, so neither does the review of Factory's own code.
+    expect(await runs(own.id)).toEqual(['proposed']);
     expect(await runs(theirs.id)).toEqual(['proposed']);
   });
 
@@ -1514,20 +1522,23 @@ describe('intake routes moving existing cards on status events', () => {
       expect(started).not.toContain('proposed');
     });
 
-    // An outside author's push may move even the pull request's own card where a rule says, but
-    // the run the auto-starting destination queues is code execution on that author's say-so: it
-    // parks for a person, the bar auto-review already holds. A trusted author's push starts it.
+    // A run the auto-starting destination queues is code execution on the pusher's say-so. The
+    // rule decides whose push may move the card: one that asks for a trusted actor never moves
+    // it on an outside author's push, so nothing runs; a trusted push moves it and starts the run.
     it.each([
-      ['parks the run', "an outside author's", false],
-      ['starts the run', "a trusted author's", true],
+      ['leaves the card and starts nothing', "an outside author's", 'pull_request.synchronized', false],
+      ['moves the card and starts the run', "a trusted author's", 'pull_request.synchronized', true],
+      ['leaves the card and starts nothing', "an outside author's", 'pull_request.reopened', false],
+      ['moves the card and starts the run', "a trusted author's", 'pull_request.reopened', true],
     ] as const)(
-      "%s when %s push moves the pull request's own card into an auto-starting phase",
-      async (_what, _whose, trusted) => {
+      '%s when %s %s reaches a rule into an auto-starting phase that asks for a trusted actor',
+      async (_what, _whose, type, trusted) => {
         const { boards, scope, route, deliver, deliverEvent, runs } = await setup();
         await boards.create(scope, shipBoard, 'admin');
         await route({
-          name: 'Pushed pull requests ship',
-          on: ['pull_request.synchronized'],
+          name: 'Trusted pull request events ship',
+          on: [type],
+          when: { operator: 'AND', conditions: [{ field: 'actor.trusted', operator: 'equals', value: true }] },
           target: { boardKey: 'work', moveToBoardKey: 'ship', phaseKey: 'ready' },
         });
         const card = (await deliver({
@@ -1537,89 +1548,27 @@ describe('intake routes moving existing cards on status events', () => {
           metadata: { authorTrusted: trusted, state: 'open' },
         }))!;
 
-        const moved = (
-          await deliverEvent(card.id, {
-            type: 'pull_request.synchronized',
-            pullRequestTrusted: trusted,
-            actorTrusted: trusted,
-          })
-        ).card!;
+        const moved = (await deliverEvent(card.id, { type, pullRequestTrusted: trusted, actorTrusted: trusted })).card!;
 
+        if (!trusted) {
+          expect(placed(moved)).toEqual(placed(card));
+          expect(await runs(card.id)).toEqual([]);
+          return;
+        }
         expect(placed(moved)).toEqual({ board: 'ship', stages: ['ready'] });
         const started = await runs(card.id);
         expect(started).toHaveLength(1);
-        if (trusted) expect(started).not.toContain('proposed');
-        else expect(started).toEqual(['proposed']);
+        expect(started).not.toContain('proposed');
       },
     );
 
-    // Reopening is no settling event either: the outside author's say-so still waits for a person.
-    it('parks the run when an outside author reopens their pull request and a rule moves its card into an auto-starting phase', async () => {
-      const { boards, scope, route, deliver, deliverEvent, runs } = await setup();
-      await boards.create(scope, shipBoard, 'admin');
-      await route({
-        name: 'Reopened pull requests ship',
-        on: ['pull_request.reopened'],
-        target: { boardKey: 'work', moveToBoardKey: 'ship', phaseKey: 'ready' },
-      });
-      const card = (await deliver({
-        sourceKey: 'github-pr:17',
-        source: 'github-pr',
-        title: 'PR 17',
-        metadata: { authorTrusted: false, state: 'open' },
-      }))!;
-
-      const moved = (
-        await deliverEvent(card.id, { type: 'pull_request.reopened', pullRequestTrusted: false, actorTrusted: false })
-      ).card!;
-
-      expect(placed(moved)).toEqual({ board: 'ship', stages: ['ready'] });
-      expect(await runs(card.id)).toEqual(['proposed']);
-    });
-
-    // With no stored rule handling the event, the provider's default move answers it instead.
-    // That move stands too, but the run its auto-starting destination queues on an outside
-    // author's pull request event parks for a person all the same.
+    // Only a rule moves a card on a push: the provider's default move no longer stands in for one,
+    // so with no rule handling the event the card stays and nothing is told or started.
     it.each([
-      ['parks the run', "an outside author's", false],
-      ['starts the run', "a trusted author's", true],
-    ] as const)(
-      '%s when %s push moves the card by the default move, no rule handling the event',
-      async (_what, _whose, trusted) => {
-        const { deliver, deliverDecision, runs } = await setup({ autoStart: true });
-        const card = (await deliver({
-          sourceKey: 'github-pr:17',
-          source: 'github-pr',
-          title: 'PR 17',
-          metadata: { authorTrusted: trusted, state: 'open' },
-        }))!;
-
-        const moved = (
-          await deliverDecision(card.id, {
-            type: 'transition',
-            idempotencyKey: 'push:re-review-updated',
-            board: 'work',
-            stage: 'pr-review',
-            event: { type: 'pull_request.synchronized', pullRequestTrusted: trusted, actorTrusted: trusted },
-          })
-        ).card!;
-
-        expect(placed(moved)).toEqual({ board: 'work', stages: ['pr-review'] });
-        const started = await runs(card.id);
-        expect(started).toHaveLength(1);
-        if (trusted) expect(started).not.toContain('proposed');
-        else expect(started).toEqual(['proposed']);
-      },
-    );
-
-    // The move's message always reaches the card's session either way; what an outside author's
-    // pull request event never buys is waking an idle session. The message persists in its
-    // notifications instead of starting it, and nothing waits on a person for the message itself.
-    it.each([
-      ['persists the move message without waking', "an outside author's", false, 'persist'],
-      ['wakes the session with the move message', "a trusted author's", true, 'wake'],
-    ] as const)('%s when %s push moves the card by the default move', async (_what, _whose, trusted, idleBehavior) => {
-      const { deliver, deliverDecision, workItems, project, retry } = await setup();
+      ["an outside author's", false],
+      ["a trusted author's", true],
+    ] as const)('leaves the card where it is when %s push reaches no rule', async (_whose, trusted) => {
+      const { deliver, deliverDecision, runs, workItems, project, retry } = await setup({ autoStart: true });
       const card = (await deliver({
         sourceKey: 'github-pr:17',
         source: 'github-pr',
@@ -1637,25 +1586,20 @@ describe('intake routes moving existing cards on status events', () => {
           event: { type: 'pull_request.synchronized', pullRequestTrusted: trusted, actorTrusted: trusted },
         })
       ).card!;
-      expect(placed(moved)).toEqual({ board: 'work', stages: ['pr-review'] });
 
+      expect(placed(moved)).toEqual(placed(card));
       await retry();
+      expect(await runs(card.id)).toEqual([]);
       const messages = (await workItems.listDeferredDecisions('org-1', project.id)).filter(
         record => record.workItemId === card.id && record.decision.type === 'sendMessage',
       );
-      expect(messages).toHaveLength(1);
-      expect(messages[0]!.decision).toMatchObject({ idleBehavior });
-      // The message is delivered either way, never parked waiting on a person.
-      expect(messages[0]!.status).not.toBe('proposed');
+      expect(messages).toEqual([]);
     });
 
     // Any decision marked as answering an outside author's pull request event parks for a
     // person before the consent check lets messages through — a wake holds a session for a
     // whole run, so it is never free.
-    it.each([
-      ['parks a wake marked as answering', true, 'proposed'],
-      ['delivers an unmarked wake', false, 'pending'],
-    ] as const)("%s an outside author's pull request event", async (_what, marked, status) => {
+    it("delivers a wake an older release marked as answering an outside author's pull request event like any other", async () => {
       const { deliver, deliverDecision, workItems, project, retry } = await setup();
       const card = (await deliver({
         sourceKey: 'github-pr:17',
@@ -1664,20 +1608,20 @@ describe('intake routes moving existing cards on status events', () => {
         metadata: { authorTrusted: false, state: 'open' },
       }))!;
 
+      // Routes decide outside authors' events now; the old marker is read and dropped, not refused.
       await deliverDecision(card.id, {
         type: 'sendMessage',
         idempotencyKey: 'wake:outsider-push',
         message: 'New commits on pull request #17.',
         idleBehavior: 'wake',
-        ...(marked ? { untrustedPullRequestEvent: true } : {}),
-      });
+        untrustedPullRequestEvent: true,
+      } as FactoryCommitDecision);
       await retry();
       const wakes = (await workItems.listDeferredDecisions('org-1', project.id)).filter(
         record => record.workItemId === card.id && record.decision.type === 'sendMessage',
       );
       expect(wakes).toHaveLength(1);
-      if (marked) expect(wakes[0]!.status).toBe(status);
-      else expect(wakes[0]!.status).not.toBe('proposed');
+      expect(wakes[0]!.status).toBe('succeeded');
     });
 
     it("keeps the run the new board asks for, even when another worker parks it before the old board's work is dropped", async () => {
@@ -1821,15 +1765,6 @@ describe('intake routes moving existing cards on status events', () => {
         reason: expect.stringContaining('"staging"'),
         sourceKey: 'github-issue:1',
       });
-    });
-  });
-
-  it('moves nothing without a routes reader under a forced route list', async () => {
-    const { route, deliver, deliverEvent } = await setup({ withRoutesReader: false, intakeEvaluator: 'route-list' });
-    await route({ name: 'Done', on: ['work_item.closed'], target: { boardKey: 'work', phaseKey: 'done' } });
-    const card = (await deliver({ sourceKey: 'github-issue:1' }))!;
-    expect((await deliverEvent(card.id, { type: 'work_item.closed', reason: 'completed' })).card).toMatchObject({
-      stages: ['intake'],
     });
   });
 });
@@ -2111,14 +2046,14 @@ describe('intake routes moving existing cards on pull request events', () => {
         decision => decision.workItemId === card.id && decision.decision.type === 'invokeSkill',
       ).length;
     const before = await reviewRuns();
-    // A push to a pull request in review: the rule re-enters PR review to restart the pass.
+    // A maintainer's push to a pull request in review: the rule re-enters PR review to restart the pass.
     const pushed = await harness.deliverDecision(card.id, {
       type: 'transition',
       idempotencyKey: 'push:re-review-updated',
       board: 'work',
       stage: 'pr-review',
       reenter: true,
-      event: { type: 'pull_request.synchronized' },
+      event: { type: 'pull_request.synchronized', actorTrusted: true },
     });
     // Re-entering the phase it sits in queues a fresh review pass.
     expect(pushed.card).toMatchObject({ stages: ['pr-review'] });
@@ -2203,7 +2138,7 @@ describe('intake routes moving existing cards on pull request events', () => {
       idempotencyKey: 'push:re-review-updated',
       board: 'work',
       stage: 'pr-review',
-      event: { type: 'pull_request.synchronized' },
+      event: { type: 'pull_request.synchronized', actorTrusted: true },
     });
     expect(pushed.card).toMatchObject({ stages: ['pr-review'] });
   });
@@ -2230,70 +2165,25 @@ describe('intake routes moving existing cards on pull request events', () => {
   });
 });
 
-describe('which evaluator decides a project’s arrivals', () => {
-  const docsRule = { name: 'Docs', when: DOCS, target: { boardKey: 'docs', phaseKey: null } };
-  /** A project whose only rule takes docs items; a bug report matches nothing. */
-  async function docsOnly(options: Parameters<typeof setup>[0] = {}) {
-    const seeded = await setup(options);
-    await seeded.boards.create(seeded.scope, docsBoard, 'admin');
-    await seeded.route(docsRule);
-    return seeded;
-  }
-  const bug = { sourceKey: 'github-issue:7', metadata: { labels: ['bug'] } };
-
-  it('decides a project created now by intake order with nothing forcing it', async () => {
-    const seeded = await docsOnly({ project: 'new' });
-
-    expect(await seeded.deliver(bug)).toBeUndefined();
-    expect((await seeded.boards.listNotRouted(seeded.scope)).notRouted).toMatchObject([
-      { sourceKey: 'github-issue:7', evaluator: 'intake-order' },
-    ]);
-  });
-
-  it('keeps a project from before the setting on the route list, which files an unmatched item on Work', async () => {
-    const seeded = await docsOnly({ project: 'older' });
-
-    expect(placed(await seeded.deliver(bug))).toEqual({ board: 'work', stages: ['intake'] });
-  });
-
-  it('lets a forced evaluator win over the project’s setting, either way', async () => {
-    const forcedOld = await docsOnly({ project: 'new', intakeEvaluator: 'route-list' });
-    expect(placed(await forcedOld.deliver(bug))).toEqual({ board: 'work', stages: ['intake'] });
-
-    const forcedNew = await docsOnly({ project: 'older', intakeEvaluator: 'intake-order' });
-    expect(await forcedNew.deliver(bug)).toBeUndefined();
-  });
-
-  it('decides the next arrival by the evaluator an older project is switched to', async () => {
-    const seeded = await docsOnly({ project: 'older' });
-    await seeded.boards.setIntakeEvaluator(seeded.scope, 'intake-order');
-
-    expect(await seeded.deliver(bug)).toBeUndefined();
-  });
-});
-
 describe('intake by intake order', () => {
   const docsRule = { name: 'Docs', when: DOCS, target: { boardKey: 'docs', phaseKey: null } };
   const everything = { name: 'Everything else', when: null, target: { boardKey: 'work', phaseKey: null } };
 
-  it.each(['route-list', 'intake-order'] as const)(
-    "files each arrival on the same board under %s when each board's rules sit together",
-    async intakeEvaluator => {
-      const seeded = await setup({ intakeEvaluator });
-      await seeded.boards.create(seeded.scope, docsBoard, 'admin');
-      await seeded.route(docsRule);
-      await seeded.route(everything);
+  it("files each arrival on the board whose rules take it when each board's rules sit together", async () => {
+    const seeded = await setup({ withoutCatchAll: true });
+    await seeded.boards.create(seeded.scope, docsBoard, 'admin');
+    await seeded.route(docsRule);
+    await seeded.route(everything);
 
-      const docs = await seeded.deliver({ sourceKey: 'github-issue:1', metadata: { labels: ['docs'] } });
-      const other = await seeded.deliver({ sourceKey: 'github-issue:2', metadata: { labels: ['bug'] } });
+    const docs = await seeded.deliver({ sourceKey: 'github-issue:1', metadata: { labels: ['docs'] } });
+    const other = await seeded.deliver({ sourceKey: 'github-issue:2', metadata: { labels: ['bug'] } });
 
-      expect(placed(docs)).toEqual({ board: 'docs', stages: ['inbox'] });
-      expect(placed(other)).toEqual({ board: 'work', stages: ['intake'] });
-    },
-  );
+    expect(placed(docs)).toEqual({ board: 'docs', stages: ['inbox'] });
+    expect(placed(other)).toEqual({ board: 'work', stages: ['intake'] });
+  });
 
   it('asks each board in intake order, so an interleaved list places by board, not by line', async () => {
-    const seeded = await setup({ intakeEvaluator: 'intake-order' });
+    const seeded = await setup({ withoutCatchAll: true });
     await seeded.boards.create(seeded.scope, docsBoard, 'admin');
     await seeded.route(everything);
     await seeded.route(docsRule);
@@ -2306,33 +2196,36 @@ describe('intake by intake order', () => {
     expect(placed(other)).toEqual({ board: 'work', stages: ['intake'] });
   });
 
-  it('files no card for an arrival no board takes, and records it Not routed with the arrival', async () => {
-    const seeded = await setup({ intakeEvaluator: 'intake-order' });
-    await seeded.boards.create(seeded.scope, docsBoard, 'admin');
-    await seeded.route(docsRule);
+  it.each(['new', 'older'] as const)(
+    'files no card for an arrival no board takes on a %s project, and records it Not routed with the arrival',
+    async project => {
+      const seeded = await setup({ project, withoutCatchAll: true });
+      await seeded.boards.create(seeded.scope, docsBoard, 'admin');
+      await seeded.route(docsRule);
 
-    const card = await seeded.deliver({ sourceKey: 'github-issue:9', metadata: { labels: ['bug'] } });
+      const card = await seeded.deliver({ sourceKey: 'github-issue:9', metadata: { labels: ['bug'] } });
 
-    expect(card).toBeUndefined();
-    expect(await seeded.workItems.list(seeded.scope)).toEqual([]);
-    const [notRouted, ...rest] = (await seeded.boards.listNotRouted(seeded.scope)).notRouted;
-    expect(rest).toEqual([]);
-    expect(notRouted).toMatchObject({
-      outcome: 'not_routed',
-      evaluator: 'intake-order',
-      sourceKey: 'github-issue:9',
-      title: 'Issue github-issue:9',
-      reason: expect.stringContaining("No board's intake rules match it"),
-      arrival: { type: 'upsertLinkedWorkItem', sourceKey: 'github-issue:9' },
-      resolvedAt: null,
-    });
-    // The arrival's decision is done; nothing is left to retry.
-    const decisions = await seeded.workItems.listDeferredDecisions('org-1', seeded.project.id);
-    expect(decisions.every(decision => decision.status !== 'pending')).toBe(true);
-  });
+      expect(card).toBeUndefined();
+      expect(await seeded.workItems.list(seeded.scope)).toEqual([]);
+      const [notRouted, ...rest] = (await seeded.boards.listNotRouted(seeded.scope)).notRouted;
+      expect(rest).toEqual([]);
+      expect(notRouted).toMatchObject({
+        outcome: 'not_routed',
+        evaluator: 'intake-order',
+        sourceKey: 'github-issue:9',
+        title: 'Issue github-issue:9',
+        reason: expect.stringContaining("No board's intake rules match it"),
+        arrival: { type: 'upsertLinkedWorkItem', sourceKey: 'github-issue:9' },
+        resolvedAt: null,
+      });
+      // The arrival's decision is done; nothing is left to retry.
+      const decisions = await seeded.workItems.listDeferredDecisions('org-1', seeded.project.id);
+      expect(decisions.every(decision => decision.status !== 'pending')).toBe(true);
+    },
+  );
 
   it('marks the Not routed record resolved once the item is filed after a rule is fixed', async () => {
-    const seeded = await setup({ intakeEvaluator: 'intake-order' });
+    const seeded = await setup({ withoutCatchAll: true });
     expect(await seeded.deliver({ sourceKey: 'github-issue:9', metadata: { labels: ['bug'] } })).toBeUndefined();
     await seeded.route(everything);
 
@@ -2343,7 +2236,7 @@ describe('intake by intake order', () => {
   });
 
   it('resolves the Not routed record on a retry when resolving failed after the card was filed', async () => {
-    const seeded = await setup({ intakeEvaluator: 'intake-order' });
+    const seeded = await setup({ withoutCatchAll: true });
     expect(await seeded.deliver({ sourceKey: 'github-issue:9', metadata: { labels: ['bug'] } })).toBeUndefined();
     await seeded.route(everything);
     vi.spyOn(seeded.boards, 'resolveNotRouted').mockRejectedValueOnce(new Error('storage unavailable'));
@@ -2357,8 +2250,8 @@ describe('intake by intake order', () => {
     expect(await seeded.workItems.list(seeded.scope)).toHaveLength(1);
   });
 
-  it("files nothing while the project's evaluator setting cannot be read, then files it once the boards domain is back", async () => {
-    // As when the boards domain failed to initialize: no intake rules, no evaluator setting, nothing forced.
+  it("files nothing while the project's intake rules cannot be read, then files it once the boards domain is back", async () => {
+    // As when the boards domain failed to initialize: no intake rules to read.
     const seeded = await setup({ withRoutesReader: false, project: 'new' });
     await seeded.boards.create(seeded.scope, docsBoard, 'admin');
     await seeded.boards.createIntakeRoute(
@@ -2378,7 +2271,7 @@ describe('intake by intake order', () => {
     expect(cards.map(placed)).toEqual([{ board: 'docs', stages: ['inbox'] }]);
   });
 
-  it("keeps an older project's arrival waiting too while its setting cannot be read", async () => {
+  it("keeps an older project's arrival waiting too while its intake rules cannot be read", async () => {
     const seeded = await setup({ withRoutesReader: false, withDefaultRoute: true });
     expect(await seeded.deliver({ sourceKey: 'github-issue:9', metadata: { labels: ['bug'] } })).toBeUndefined();
     expect(await seeded.workItems.list(seeded.scope)).toEqual([]);
@@ -2536,9 +2429,7 @@ describe('the intake tester and dry run answer what filing and dispatch do', () 
   ];
 
   it.each(ARRIVALS)('$name', async row => {
-    const seeded = await harness(
-      row.project ? { project: 'new', withDefaultRoute: true } : { intakeEvaluator: 'intake-order' },
-    );
+    const seeded = await harness(row.project ? { project: 'new', withDefaultRoute: true } : { withoutCatchAll: true });
     for (const rule of row.rules ?? []) await seeded.route(rule);
     if (row.order) await seeded.boards.setIntakeOrder(seeded.scope, row.order, { boards: ['work', 'docs'] });
     for (const arrival of row.before ?? []) {
@@ -2677,13 +2568,44 @@ describe('the intake tester and dry run answer what filing and dispatch do', () 
       rules: { 'Shipping pull requests': 'took' },
     },
     {
-      name: "an issue card goes to PR review when its own pull request opens, by the integration's move",
+      name: "an issue card goes from Building to PR review when its session opens its pull request, by the integration's move",
       project: 'new',
       card: { sourceKey: 'github-issue:1', metadata: { authorTrusted: true } },
+      at: 'execute',
       attachPullRequest: true,
-      pending: [{ transition: 'pr-review', event: { type: 'pull_request.opened', pullRequestTrusted: true } }],
+      pending: [
+        {
+          transition: 'pr-review',
+          event: {
+            type: 'pull_request.opened',
+            pullRequestTrusted: true,
+            actorTrusted: true,
+            pullRequestWorking: true,
+          },
+        },
+      ],
       outcome: 'rule_default',
       to: 'work/pr-review',
+    },
+    {
+      name: 'an issue card stays in Building when someone without write access opens a pull request on its branch',
+      project: 'new',
+      card: { sourceKey: 'github-issue:1', metadata: { authorTrusted: true } },
+      at: 'execute',
+      attachPullRequest: true,
+      pending: [
+        {
+          transition: 'pr-review',
+          event: {
+            type: 'pull_request.opened',
+            pullRequestTrusted: false,
+            actorTrusted: false,
+            pullRequestWorking: false,
+          },
+        },
+      ],
+      outcome: 'stays',
+      to: null,
     },
   ];
 

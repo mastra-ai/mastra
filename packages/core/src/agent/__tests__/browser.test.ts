@@ -1,10 +1,14 @@
+import { tmpdir } from 'node:os';
+
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { MastraBrowser } from '../../browser';
+import { BrowserContextProcessor } from '../../browser/processor';
 import { MockMemory } from '../../memory/mock';
 import { createTool } from '../../tools';
+import { Workspace, LocalFilesystem } from '../../workspace';
 import { Agent } from '../agent';
 
 function createMockModel() {
@@ -280,6 +284,85 @@ describe('Agent browser integration', () => {
       // Should not throw, returns degraded state instead of aborting
       expect(result.text).toBe('OK');
       expect(browser.getBrowserState).toHaveBeenCalled();
+    });
+  });
+
+  describe('prompt-cache stability across processes', () => {
+    // Each process gives its browser a new id (agent-browser uses `agent-browser-${Date.now()}`).
+    // A new process must send the same system text, or the provider cache after it is lost.
+    async function promptFor(options: {
+      id: string;
+      providerType: 'sdk' | 'cli';
+      cdpUrl?: string;
+      withThread?: boolean;
+    }) {
+      const browser = createMockBrowser(['browser_navigate'], {
+        id: options.id,
+        provider: 'agent-browser',
+        headless: false,
+      });
+      (browser as any).providerType = options.providerType;
+      (browser as any).getCdpUrl = vi.fn().mockReturnValue(options.cdpUrl ?? null);
+      browser.getInputProcessors = (configured, processorOptions) =>
+        MastraBrowser.prototype.getInputProcessors.call(browser, configured, processorOptions);
+
+      // Agent.browser takes SDK providers only. A CLI provider sits on the workspace, and its
+      // browser-context processor is registered by hand.
+      const browserConfig =
+        options.providerType === 'cli'
+          ? {
+              workspace: new Workspace({ filesystem: new LocalFilesystem({ basePath: tmpdir() }), browser }),
+              inputProcessors: [new BrowserContextProcessor()],
+            }
+          : { browser };
+
+      const model = createMockModel();
+      const agent = new Agent({
+        id: 'cache-browser-agent' as const,
+        name: 'cache-browser-agent',
+        instructions: 'test',
+        model,
+        memory: new MockMemory(),
+        ...browserConfig,
+      });
+      await agent.generate(
+        'Hello',
+        options.withThread === false ? {} : { memory: { thread: 'thread-1', resource: 'resource-1' } },
+      );
+
+      const prompt = model.doGenerateCalls[0]!.prompt as Array<{ role: string; content: unknown }>;
+      const system = prompt.filter(message => message.role === 'system').map(message => JSON.stringify(message));
+      const rest = prompt.filter(message => message.role !== 'system').map(message => JSON.stringify(message));
+      return { system: system.join('\n'), rest: rest.join('\n') };
+    }
+
+    it('sends identical system text when only the browser session id differs', async () => {
+      const first = await promptFor({ id: 'agent-browser-1000', providerType: 'sdk' });
+      const second = await promptFor({ id: 'agent-browser-2000', providerType: 'sdk' });
+
+      expect(first.system.includes('agent-browser-1000'), 'session id leaked into system text').toBe(false);
+      expect(first.system === second.system, 'system text differs between processes').toBe(true);
+      expect(first.rest.includes('Session ID: agent-browser-1000:thread-1'), 'session id missing from state').toBe(
+        true,
+      );
+    });
+
+    it('keeps the session id in the prompt when memory has no thread to carry the state', async () => {
+      // Memory is configured but this call names no thread, so the runner skips the state signal.
+      const { system } = await promptFor({ id: 'agent-browser-1000', providerType: 'sdk', withThread: false });
+      expect(system.includes('Session ID: agent-browser-1000'), 'session id missing from the prompt').toBe(true);
+    });
+
+    it('keeps the CLI CDP URL in system text and out of the thread state', async () => {
+      // A CDP URL can carry credentials. State signals are stored on the thread and streamed to
+      // clients, so the URL stays in the system message only.
+      const cdpUrl = 'wss://connect.example.test/?apiKey=secret-token';
+      const first = await promptFor({ id: 'agent-browser-1000', providerType: 'cli', cdpUrl });
+      const second = await promptFor({ id: 'agent-browser-2000', providerType: 'cli', cdpUrl });
+
+      expect(first.system.includes(`CDP WebSocket URL: ${cdpUrl}`), 'CDP URL missing from system text').toBe(true);
+      expect(first.system === second.system, 'system text differs between processes').toBe(true);
+      expect(first.rest.includes('secret-token'), 'CDP URL reached the thread state').toBe(false);
     });
   });
 });

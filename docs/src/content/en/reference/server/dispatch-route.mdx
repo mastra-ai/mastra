@@ -59,66 +59,66 @@ function dispatchRoute(
 
 <PropertiesTable
   content={[
-  {
-    name: 'route',
-    type: 'ServerRoute',
-    description:
-      'The route to run, such as one from `SERVER_ROUTES`, exported from `@mastra/server/handlers/*`, or created with [`createRoute()`](/reference/server/create-route).',
-    isOptional: false,
-  },
-  {
-    name: 'input.pathParams',
-    type: 'Record<string, unknown>',
-    description:
-      "Path parameters, validated against the route's `pathParamSchema`. Every `:param` in the route path needs a non-empty string that isn't `.` or `..`.",
-    isOptional: true,
-  },
-  {
-    name: 'input.query',
-    type: 'Record<string, unknown>',
-    description: "Query parameters, validated against the route's `queryParamSchema`.",
-    isOptional: true,
-  },
-  {
-    name: 'input.body',
-    type: 'unknown',
-    description: "Request body, validated against the route's `bodySchema`.",
-    isOptional: true,
-  },
-  {
-    name: 'context.mastra',
-    type: 'Mastra',
-    description: 'The Mastra instance the route runs against.',
-    isOptional: false,
-  },
-  {
-    name: 'context.requestContext',
-    type: 'RequestContext',
-    description:
-      "The caller's request context, already authenticated by Mastra server auth. Its user, permissions, and auth mode decide what the caller may do.",
-    isOptional: false,
-  },
-  {
-    name: 'context.abortSignal',
-    type: 'AbortSignal',
-    description: 'Cancels the route handler.',
-    isOptional: false,
-  },
-  {
-    name: 'context.request',
-    type: 'Request',
-    description:
-      "The caller's HTTP request. Its headers are passed to `authorizeUser`, and it's handed to route handlers that read the request.",
-    isOptional: true,
-  },
-  {
-    name: 'context.routePrefix',
-    type: 'string',
-    description:
-      'The prefix of the server adapter whose paths apply, such as `/api`. Required when no adapter is registered, or when several are and the request context comes from none of them.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'route',
+      type: 'ServerRoute',
+      description:
+        'The route to run, such as one from `SERVER_ROUTES`, exported from `@mastra/server/handlers/*`, or created with [`createRoute()`](/reference/server/create-route).',
+      isOptional: false,
+    },
+    {
+      name: 'input.pathParams',
+      type: 'Record<string, unknown>',
+      description:
+        "Path parameters, validated against the route's `pathParamSchema`. Every `:param` in the route path needs a non-empty string that isn't `.` or `..`.",
+      isOptional: true,
+    },
+    {
+      name: 'input.query',
+      type: 'Record<string, unknown>',
+      description: "Query parameters, validated against the route's `queryParamSchema`.",
+      isOptional: true,
+    },
+    {
+      name: 'input.body',
+      type: 'unknown',
+      description: "Request body, validated against the route's `bodySchema`.",
+      isOptional: true,
+    },
+    {
+      name: 'context.mastra',
+      type: 'Mastra',
+      description: 'The Mastra instance the route runs against.',
+      isOptional: false,
+    },
+    {
+      name: 'context.requestContext',
+      type: 'RequestContext',
+      description:
+        "The caller's request context, already authenticated by Mastra server auth. Its user, permissions, and auth mode decide what the caller may do.",
+      isOptional: false,
+    },
+    {
+      name: 'context.abortSignal',
+      type: 'AbortSignal',
+      description: 'Cancels the route handler.',
+      isOptional: false,
+    },
+    {
+      name: 'context.request',
+      type: 'Request',
+      description:
+        "The caller's HTTP request. Its headers are passed to `authorizeUser`, and it's handed to route handlers that read the request.",
+      isOptional: true,
+    },
+    {
+      name: 'context.routePrefix',
+      type: 'string',
+      description:
+        'The prefix of the server adapter whose paths apply, such as `/api`. Required when no adapter is registered, or when several are and the request context comes from none of them.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Returns
@@ -127,29 +127,30 @@ A `DispatchRouteResult`, which is one of two shapes:
 
 <PropertiesTable
   content={[
-  {
-    name: 'ok',
-    type: 'boolean',
-    description: '`true` when the handler ran, `false` when a check failed or the handler threw.',
-  },
-  {
-    name: 'result',
-    type: 'unknown',
-    description:
-      "When `ok` is `true`: the handler's raw return value. Streaming routes return their stream unconverted.",
-  },
-  {
-    name: 'status',
-    type: 'number',
-    description:
-      'When `ok` is `false`: the HTTP status an adapter would have answered with, such as `400`, `401`, or `403`.',
-  },
-  {
-    name: 'body',
-    type: 'unknown',
-    description: 'When `ok` is `false`: the JSON error body an adapter would have sent.',
-  },
-]}
+    {
+      name: 'ok',
+      type: 'boolean',
+      description: '`true` when the handler ran, `false` when a check failed or the handler threw.',
+    },
+    {
+      name: 'result',
+      type: 'unknown',
+      description:
+        "When `ok` is `true`: the handler's raw return value. Streaming routes return their stream unconverted.",
+    },
+    {
+      name: 'status',
+      type: 'number',
+      description:
+        'When `ok` is `false`: the HTTP status an adapter would have answered with, such as `400`, `401`, or `403`.',
+    },
+    {
+      name: 'body',
+      type: 'unknown',
+      description:
+        'When `ok` is `false`: the error body an adapter would have sent. Parsed as JSON, or a string when an `HTTPException` carries a non-JSON response.',
+    },
+  ]}
 />
 
 ## Behavior

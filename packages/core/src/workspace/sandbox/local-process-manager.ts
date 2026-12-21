@@ -203,6 +203,10 @@ class LocalProcessHandle extends ProcessHandle {
         } else {
           this.exitCode = toExitCode(code, signal);
         }
+        // 'close' means the process and whatever held its output are gone, so
+        // this is the real exit: anything coupled to the handle's lifetime can
+        // let go of it, and the run's abort signal is no longer needed.
+        this.notifyExited();
         settle(this.exitCode, signal);
       });
       // 'close' waits for stdout and stderr to close too, and a descendant the
@@ -226,6 +230,7 @@ class LocalProcessHandle extends ProcessHandle {
         flushStderrDecoder();
         this.emitStderr(err.message);
         this.exitCode = 1;
+        this.notifyExited();
         resolve({
           success: false,
           exitCode: 1,
@@ -387,15 +392,18 @@ export class LocalProcessManager extends SandboxProcessManager<LocalSandbox> {
       /^(sh|sh\.exe)$/i.test(path.win32.basename(invocation.command)) &&
       invocation.args[0] === '-c' &&
       invocation.args.length >= 2;
-    const wrapped = directShell
-      ? {
-          command: usesBash && /^sh(\.exe)?$/i.test(invocation.command) ? posixShell : invocation.command,
-          args: invocation.args,
-        }
-      : usesBash && invocation
-        ? // Quote the program too: bash reads the backslashes in C:\tools\node.exe as escapes.
-          { command: [invocation.command, ...invocation.args].map(shellQuote).join(' '), args: [] }
-        : this.sandbox.wrapCommandForIsolation(withRaisedOomScore(command));
+    const commandShell = this.sandbox.commandShell;
+    const wrapped = commandShell
+      ? { command: commandShell, args: ['-c', withRaisedOomScore(command)] }
+      : directShell
+        ? {
+            command: usesBash && /^sh(\.exe)?$/i.test(invocation.command) ? posixShell : invocation.command,
+            args: invocation.args,
+          }
+        : usesBash && invocation
+          ? // Quote the program too: bash reads the backslashes in C:\tools\node.exe as escapes.
+            { command: [invocation.command, ...invocation.args].map(shellQuote).join(' '), args: [] }
+          : this.sandbox.wrapCommandForIsolation(withRaisedOomScore(command));
 
     // Base options shared across all platforms.
     //
@@ -443,7 +451,7 @@ export class LocalProcessManager extends SandboxProcessManager<LocalSandbox> {
       execaOptions = {
         ...baseOptions,
         detached: true,
-        shell: this.sandbox.isolation === 'none',
+        shell: !commandShell && this.sandbox.isolation === 'none',
       };
     }
 

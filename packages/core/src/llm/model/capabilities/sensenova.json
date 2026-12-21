@@ -1,19 +1,42 @@
 {
-  "attachment": ["deepseek-flash", "kimi-k3", "sensenova-6.8-flash-lite"],
-  "temperature": ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro", "glm-5.2", "sensenova-6.8-flash-lite"],
+  "attachment": ["deepseek-flash", "kimi-k3", "sensenova-6.8-flash-lite", "sensenova-6.9-flash"],
+  "temperature": [
+    "deepseek-flash",
+    "deepseek-v4-flash",
+    "deepseek-v4-pro",
+    "glm-5.2",
+    "sensenova-6.8-flash-lite",
+    "sensenova-6.9-flash"
+  ],
   "structuredOutput": [
     "deepseek-flash",
     "deepseek-v4-flash",
     "deepseek-v4-pro",
     "glm-5.2",
     "kimi-k3",
-    "sensenova-6.8-flash-lite"
+    "sensenova-6.8-flash-lite",
+    "sensenova-6.9-flash"
   ],
   "reasoning": {
-    "deepseek-flash": [
+    "deepseek-v4-flash": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["none", "high"]
+      }
+    ],
+    "kimi-k3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "sensenova-6.9-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "deepseek-v4-pro": [
@@ -25,10 +48,10 @@
         "values": ["high", "max"]
       }
     ],
-    "deepseek-v4-flash": [
+    "deepseek-flash": [
       {
         "type": "effort",
-        "values": ["none", "high"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "sensenova-6.8-flash-lite": [
@@ -41,12 +64,6 @@
       {
         "type": "effort",
         "values": ["none", "high"]
-      }
-    ],
-    "kimi-k3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ]
   }

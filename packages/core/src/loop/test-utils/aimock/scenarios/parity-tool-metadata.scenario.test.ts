@@ -15,7 +15,7 @@
  *                      result is asserted.
  *
  * `provider-metadata` and `to-model-output` retain their metadata on public
- * tool-result chunks across all three engines (regression coverage for COR-1390).
+ * tool-result chunks across all three engines.
  *
  * Harness exclusions, not asserted here:
  *   - the agent-level transform policy (PR-only in the harness; it only records
@@ -34,6 +34,7 @@ import { MockMemory } from '../../../../memory/mock';
 import { createTool } from '../../../../tools';
 import {
   type CapturedRequest,
+  type EngineDifference,
   type EngineParityResults,
   type EngineRunResult,
   type ModelTape,
@@ -172,6 +173,27 @@ function observationOf(results: EngineParityResults, engine: ParityEngine): Engi
   return observation;
 }
 
+/**
+ * COR-1390: the wrapped engines emit a thrown tool error as the raw serialised
+ * error instead of plain's MastraError envelope. Only `error` is reshaped, so
+ * the rest of the payload (including `providerMetadata`) is still compared.
+ */
+const THROWN_ERROR_ENVELOPE: EngineDifference = {
+  reason:
+    "COR-1390: durable and evented re-emit a thrown tool error as the raw serialised error instead of plain's " +
+    'MastraError envelope.',
+  expect: plain => {
+    const expected = structuredClone(plain);
+    for (const turn of expected.turns) {
+      const index = turn.chunkTypes.indexOf('tool-error');
+      if (index < 0) continue;
+      const payload = turn.chunkPayloads[index] as { error?: Record<string, unknown> };
+      payload.error = { name: payload.error?.name, message: payload.error?.message };
+    }
+    return expected;
+  },
+};
+
 function runT34(target: ParityTarget, variant: Variant) {
   const spec = SPECS[variant];
   return expectParity(target, {
@@ -249,6 +271,56 @@ describeParity('tool-metadata parity', target => {
       }
     },
   );
+
+  // COR-1553: every tool-error path keeps the model's tool-call providerMetadata.
+  it.each([
+    { failure: 'tool throws', toolName: 'boom', input: JSON.stringify({ n: 1 }), envelopeDiffers: true },
+    { failure: 'unknown tool', toolName: 'missing', input: JSON.stringify({ n: 1 }), envelopeDiffers: false },
+    { failure: 'unparseable args', toolName: 'boom', input: '{not json', envelopeDiffers: false },
+  ])('tool-error keeps the call providerMetadata when the $failure', async ({ toolName, input, envelopeDiffers }) => {
+    const tape: ModelTape = [
+      { type: 'stream-start', warnings: [] },
+      { type: 'response-metadata', id: 'parity-id-tool', modelId: 'parity-model', timestamp: new Date(0) },
+      {
+        type: 'tool-call',
+        toolCallId: 'parity-call-1',
+        toolName,
+        input,
+        providerExecuted: false,
+        providerMetadata: T34_PROVIDER_METADATA,
+      },
+      { type: 'finish', finishReason: 'tool-calls', usage: { inputTokens: 15, outputTokens: 10, totalTokens: 25 } },
+    ];
+    const results = await expectParity(target, {
+      model: { respond: request => (toolResultCount(request) === 0 ? tape : textOnlyTape('done')) },
+      buildAgent: ({ model }) =>
+        new Agent({
+          id: 't34-tool-error-metadata',
+          name: 'T34 tool-error metadata',
+          instructions: 'Follow the script.',
+          model,
+          memory: new MockMemory(),
+          tools: {
+            boom: createTool({
+              id: 'boom',
+              description: 'Always throws.',
+              inputSchema: z.object({ n: z.number() }),
+              execute: async () => {
+                throw new Error('boom failed');
+              },
+            }),
+          },
+        }),
+      input: 'Go.',
+      options: TURN_OPTIONS,
+      ...(envelopeDiffers ? { differences: { [target]: THROWN_ERROR_ENVELOPE } } : {}),
+    });
+    for (const engine of ['plain', target] as const) {
+      const turn = observationOf(results, engine).turns[0]!;
+      expect(chunksOfType(turn, 'tool-error')).toBe(1);
+      expect(payloadOfType(turn, 'tool-error').providerMetadata).toEqual(T34_PROVIDER_METADATA);
+    }
+  });
 
   for (const variant of VARIANTS) {
     it(`${variant}: ${VARIANT_TITLES[variant]}`, async () => {

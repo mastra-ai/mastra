@@ -22,7 +22,7 @@
     "@mastra/observability": "latest",
     "ai": "^6.0.101",
     "pdf-parse": "^2.4.5",
-    "zod": "^4.3.6"
+    "zod": "^4.5.0"
   },
   "devDependencies": {
     "@types/node": "^22",

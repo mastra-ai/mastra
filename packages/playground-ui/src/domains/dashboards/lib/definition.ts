@@ -7,7 +7,7 @@ import type {
   FilterNode,
   FilterToken,
 } from '@mastra/client-js';
-import type { DrilldownScope } from '../../metrics/drilldown';
+import type { DrilldownScope, TimeRange } from '../../metrics/drilldown';
 import { isValidPreset } from '../../metrics/hooks/use-metrics';
 import type { DatePreset } from '../../metrics/hooks/use-metrics';
 import type { PropertyFilterToken } from '@/ds/components/PropertyFilter/types';
@@ -22,6 +22,12 @@ export type DashboardDrilldownPage = DashboardDrilldownTarget['page'];
 
 /** Where a widget's button or a click leads; the page turns it into a URL. */
 export type OnDashboardDrilldown = (page: DashboardDrilldownPage, scope: DrilldownScope) => void;
+
+/**
+ * The time span the user dragged across on a chart, from the first bucket's start to the last one's
+ * end, inside the page's window; e.g. to narrow the page's range to it.
+ */
+export type OnDashboardRangeSelect = (range: TimeRange) => void;
 
 /** The view's drilldown over the widget's, target by target. */
 export function viewDrilldown(widget: DashboardWidget, view: DashboardWidgetView): DashboardDrilldown {

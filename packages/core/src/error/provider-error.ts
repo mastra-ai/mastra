@@ -1,16 +1,51 @@
-import { capPersistedText, readRequestedModel, readRequestId } from '../loop/shared/provider-error-details';
+import {
+  capPersistedText,
+  readProviderErrorDetails,
+  readRequestedModel,
+  readRequestId,
+  readStructuredProviderExplanation,
+} from '../loop/shared/provider-error-details';
 
-export type ProviderFailureKind =
-  | 'auth'
-  | 'quota'
-  | 'rate_limited'
-  | 'context_overflow'
-  | 'model_rejected'
-  | 'tool_history_rejected'
-  | 'timeout'
-  | 'unavailable'
-  | 'invalid_request'
-  | 'unknown';
+export function singleLineLogText(value: string, limit = 1000): string {
+  const text = value.replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, ' ').trim();
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+
+export function summarizeProviderErrorForLog(error: Error): { summary: string; requestId?: string } {
+  const { statusCode, requestId } = readProviderErrorDetails(error);
+  const code = providerErrorFacts(error).codes?.[0];
+  const body = readField(error, 'responseBody');
+  const message = error.message.trim();
+  const fallback = message && !(typeof body === 'string' && message === body.trim()) ? message : undefined;
+  const reason = readStructuredProviderExplanation(error) ?? fallback ?? 'Model API request failed';
+  const context = [statusCode === undefined ? undefined : `HTTP ${statusCode}`, code && singleLineLogText(code, 100)]
+    .filter(Boolean)
+    .join(' ');
+  return {
+    summary: `${context ? `${context}: ` : ''}${singleLineLogText(reason)}`,
+    requestId: requestId && singleLineLogText(requestId, 100),
+  };
+}
+
+export function providerErrorLogLine(prefix: string, error: Error, runId?: string): string {
+  const { summary, requestId } = summarizeProviderErrorForLog(error);
+  return `${prefix}: ${summary}${requestId ? ` (request id ${requestId})` : ''}${runId ? ` (run id ${singleLineLogText(runId, 100)})` : ''}`;
+}
+
+export const PROVIDER_FAILURE_KINDS = [
+  'auth',
+  'quota',
+  'rate_limited',
+  'context_overflow',
+  'model_rejected',
+  'tool_history_rejected',
+  'timeout',
+  'unavailable',
+  'invalid_request',
+  'unknown',
+] as const;
+
+export type ProviderFailureKind = (typeof PROVIDER_FAILURE_KINDS)[number];
 
 export interface ProviderErrorFacts {
   statusCode?: number;
@@ -24,11 +59,13 @@ const ENVELOPE_TYPES = new Set(['error', 'response.failed']);
 const SYMBOLIC_STATUS = /^[A-Z][A-Z0-9_]+$/;
 
 const BILLING_EXHAUSTED =
-  /insufficient[_ ]quota|insufficient (?:balance|credits?)|credits? exhausted|credit balance|payment required/i;
+  /insufficient[_ ]quota|insufficient (?:balance|credits?)|credits? exhausted|credit balance|no credits remaining|payment required/i;
 const USAGE_CAPPED =
   /usage (?:limit|cap)|quota (?:exceeded|exhausted|reached)|exceeded (?:your )?current quota|weekly limit|monthly limit/i;
-// A cap that refills within the hour is a rate limit, whatever the provider calls it.
-const RENEWS_WITHIN_THE_HOUR = /per[_ -]?(?:second|minute|hour|min|sec)\b|\b[rt]pm\b/i;
+// A cap that refills within the hour is a rate limit, whatever the provider calls it. Gemini's free
+// tier names a per-day metric but says when to retry, in seconds.
+const RENEWS_WITHIN_THE_HOUR =
+  /per[_ -]?(?:second|minute|hour|min|sec)\b|\b[rt]pm\b|\b(?:retry|try again) in \d+(?:\.\d+)?\s*(?:ms|s|sec|seconds?|m|min|minutes?)\b/i;
 const ACCESS_DENIED_WORDING =
   /invalid[_ ]api[_ ]key|incorrect api key|api key not valid|authentication[_ ]error|permission_?(?:denied|error)|access[_ ]?denied/i;
 // Bare "unauthorized" or "forbidden" in free text can come from any service a run touches, not only the model provider.

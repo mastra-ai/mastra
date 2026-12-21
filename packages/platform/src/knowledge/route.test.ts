@@ -16,10 +16,12 @@ afterEach(async () => {
 });
 
 it('uses the project-scoped operation route with bearer auth', async () => {
+  let recordProtocol: string | string[] | undefined;
   const requests: { url?: string; authorization?: string; declarations?: string | string[]; body: string }[] = [];
   const server = createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
+    recordProtocol = req.headers['x-mastra-knowledge-page-records'];
     requests.push({
       url: req.url,
       authorization: req.headers.authorization,
@@ -40,7 +42,10 @@ it('uses the project-scoped operation route with bearer auth', async () => {
     accessToken: 'token',
   });
   const store = await knowledge.getStorage();
+  expect(store.getCapabilities().pageRecordsV1).toBe(true);
   expect(await store.listPages({ read: 'all' })).toEqual({ pages: [] });
+  expect(recordProtocol).toBeUndefined();
+  expect(store.getCapabilities().pageRecordsV1).toBe(true);
   expect(requests).toEqual([
     {
       url: '/v1/knowledge/instance%20two/operations/listPages',
@@ -50,6 +55,31 @@ it('uses the project-scoped operation route with bearer auth', async () => {
       body: JSON.stringify({ input: { read: 'all' } }),
     },
   ]);
+  await store.listPages({ read: 'all' });
+  expect(store.getCapabilities().pageRecordsV1).toBe(true);
+  await store.listPages({ read: 'all' });
+  expect(store.getCapabilities().pageRecordsV1).toBe(true);
+});
+
+it('calls an access token getter before every operation', async () => {
+  const auth: (string | null)[] = [];
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+    auth.push(new Headers(init?.headers).get('authorization'));
+    return new Response(JSON.stringify({ result: { pages: [] } }));
+  });
+  let minted = 0;
+  const store = (await new PlatformKnowledge({
+    apiUrl: 'http://localhost',
+    instanceId: 'kn_1',
+    accessToken: async () => `tok_${++minted}`,
+  }).getStorage())!;
+  try {
+    await store.listPages({ read: 'all' });
+    await store.listPages({ read: 'all' });
+    expect(auth).toEqual(['Bearer tok_1', 'Bearer tok_2']);
+  } finally {
+    vi.restoreAllMocks();
+  }
 });
 
 it('asks the hosted store for the scope declarations its instance supplies', async () => {

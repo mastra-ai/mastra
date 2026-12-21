@@ -29,57 +29,57 @@ if (result.status === 'suspended') {
 
 <PropertiesTable
   content={[
-  {
-    name: 'start',
-    type: '(options?: StartOptions) => Promise<WorkflowResult>',
-    description: 'Starts workflow execution with input data',
-    required: true,
-  },
-  {
-    name: 'resume',
-    type: '(options?: ResumeOptions) => Promise<WorkflowResult>',
-    description: 'Resumes a suspended workflow from a specific step',
-    required: true,
-  },
-  {
-    name: 'stream',
-    type: '(options?: StreamOptions) => MastraWorkflowStream',
-    description: 'Monitors workflow execution as a stream of events with enhanced streaming features',
-    required: true,
-  },
-  {
-    name: 'resumeStream',
-    type: '(options?: ResumeStreamOptions) => MastraWorkflowStream',
-    description: 'Resumes a suspended workflow with streaming support',
-    required: true,
-  },
-  {
-    name: 'cancel',
-    type: '() => Promise<void>',
-    description:
-      'Cancels the workflow execution and prevents subsequent steps from executing. It does not wait for running steps to finish: a running step only stops early if it checks its abortSignal.',
-    required: true,
-  },
-  {
-    name: 'restart',
-    type: '(options?: RestartOptions) => Promise<WorkflowResult>',
-    description: 'Restarts the workflow execution from last active step',
-    required: true,
-  },
-  {
-    name: 'timeTravel',
-    type: '(options?: TimeTravelOptions) => Promise<WorkflowResult>',
-    description:
-      'Re-executes a workflow starting from any specific step, using either stored snapshot data or custom context you provide.',
-    required: true,
-  },
-  {
-    name: 'timeTravelStream',
-    type: '(options?: TimeTravelOptions) => MastraWorkflowStream',
-    description: 'Time travels a workflow execution with streaming support',
-    required: true,
-  },
-]}
+    {
+      name: 'start',
+      type: '(options?: StartOptions) => Promise<WorkflowResult>',
+      description: 'Starts workflow execution with input data',
+      required: true,
+    },
+    {
+      name: 'resume',
+      type: '(options?: ResumeOptions) => Promise<WorkflowResult>',
+      description: 'Resumes a suspended workflow from a specific step',
+      required: true,
+    },
+    {
+      name: 'stream',
+      type: '(options?: StreamOptions) => MastraWorkflowStream',
+      description: 'Monitors workflow execution as a stream of events with enhanced streaming features',
+      required: true,
+    },
+    {
+      name: 'resumeStream',
+      type: '(options?: ResumeStreamOptions) => MastraWorkflowStream',
+      description: 'Resumes a suspended workflow with streaming support',
+      required: true,
+    },
+    {
+      name: 'cancel',
+      type: '() => Promise<void>',
+      description:
+        'Cancels the workflow execution and prevents subsequent steps from executing. It does not wait for running steps to finish: a running step only stops early if it checks its abortSignal.',
+      required: true,
+    },
+    {
+      name: 'restart',
+      type: '(options?: RestartOptions) => Promise<WorkflowResult>',
+      description: 'Restarts the workflow execution from last active step',
+      required: true,
+    },
+    {
+      name: 'timeTravel',
+      type: '(options?: TimeTravelOptions) => Promise<WorkflowResult>',
+      description:
+        'Re-executes a workflow starting from any specific step, using either stored snapshot data or custom context you provide.',
+      required: true,
+    },
+    {
+      name: 'timeTravelStream',
+      type: '(options?: TimeTravelOptions) => MastraWorkflowStream',
+      description: 'Time travels a workflow execution with streaming support',
+      required: true,
+    },
+  ]}
 />
 
 ## Run status
@@ -88,65 +88,66 @@ A workflow run's `status` indicates its current execution state. The possible va
 
 <PropertiesTable
   content={[
-  {
-    name: 'pending',
-    type: 'string',
-    description: "The run was created but hasn't started executing yet",
-  },
-  {
-    name: 'running',
-    type: 'string',
-    description: 'Workflow execution is in progress',
-  },
-  {
-    name: 'waiting',
-    type: 'string',
-    description: 'Workflow execution was interrupted before finishing, for example when the executor was aborted',
-  },
-  {
-    name: 'success',
-    type: 'string',
-    description: 'All steps finished executing successfully, with a valid result output',
-  },
-  {
-    name: 'failed',
-    type: 'string',
-    description: 'Workflow execution encountered an error during execution, with error details available',
-  },
-  {
-    name: 'tripwire',
-    type: 'string',
-    description: 'A processor tripwire stopped workflow execution, with tripwire details available',
-  },
-  {
-    name: 'suspended',
-    type: 'string',
-    description: 'Workflow execution is paused waiting for resume, with suspended step information',
-  },
-  {
-    name: 'paused',
-    type: 'string',
-    description: 'Workflow execution stopped after a single step because the run uses per-step execution',
-  },
-  {
-    name: 'canceled',
-    type: 'string',
-    description:
-      'Workflow execution was canceled via the cancel() method. Subsequent steps do not run, and running steps stop only if they respond to their abortSignal',
-  },
-  {
-    name: 'bailed',
-    type: 'string',
-    description:
-      'Internal status for a step that called bail() to end the workflow early. Runs never report it: a bailed run completes with status `success` and the bail payload as its result, and the bailing step is recorded as `success` too. With the evented engine and `perStep: true`, the run reports `paused` with no top-level result instead, and the bail payload stays in the step output',
-  },
-  {
-    name: 'skipped',
-    type: 'string',
-    description:
-      "Execution was skipped, for example a branch whose condition didn't match. Mainly reported for individual steps",
-  },
-]}
+    {
+      name: 'pending',
+      type: 'string',
+      description: "The run was created but hasn't started executing yet",
+    },
+    {
+      name: 'running',
+      type: 'string',
+      description: 'Workflow execution is in progress',
+    },
+    {
+      name: 'waiting',
+      type: 'string',
+      description: 'Workflow execution was interrupted before finishing, for example when the executor was aborted',
+    },
+    {
+      name: 'success',
+      type: 'string',
+      description: 'All steps finished executing successfully, with a valid result output',
+    },
+    {
+      name: 'failed',
+      type: 'string',
+      description: 'Workflow execution encountered an error during execution, with error details available',
+    },
+    {
+      name: 'tripwire',
+      type: 'string',
+      description: 'A processor tripwire stopped workflow execution, with tripwire details available',
+    },
+    {
+      name: 'suspended',
+      type: 'string',
+      description: 'Workflow execution is paused waiting for resume, with suspended step information',
+    },
+    {
+      name: 'paused',
+      type: 'string',
+      description:
+        'Workflow execution stopped after a single step because the run uses per-step execution. Continue it with `run.timeTravel()`, not `run.resume()`. See [Run one step at a time](./run-methods/start#run-one-step-at-a-time)',
+    },
+    {
+      name: 'canceled',
+      type: 'string',
+      description:
+        'Workflow execution was canceled via the cancel() method. Subsequent steps do not run, and running steps stop only if they respond to their abortSignal',
+    },
+    {
+      name: 'bailed',
+      type: 'string',
+      description:
+        'Internal status for a step that called bail() to end the workflow early. Runs never report it: a bailed run completes with status `success` and the bail payload as its result, and the bailing step is recorded as `success` too. With the evented engine and `perStep: true`, the run reports `paused` with no top-level result instead, and the bail payload stays in the step output',
+    },
+    {
+      name: 'skipped',
+      type: 'string',
+      description:
+        "Execution was skipped, for example a branch whose condition didn't match. Mainly reported for individual steps",
+    },
+  ]}
 />
 
 ## Related

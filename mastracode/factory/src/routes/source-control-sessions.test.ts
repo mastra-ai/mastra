@@ -14,6 +14,8 @@ import { Workspace } from '@mastra/core/workspace';
 import { Hono } from 'hono';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { operationOf } from '../api/http.js';
+import { createOperationTools } from '../api/mcp.js';
 import {
   getFactorySessionAddress,
   resolveFactorySessionAddress,
@@ -38,6 +40,8 @@ import { fakeRouteAuth, mountApiRoutes } from './test-utils.js';
 const user = { workosId: 'user-1', organizationId: 'org-1' };
 
 type Viewer = typeof user;
+/** Everyone in these tests is an org admin except this member. */
+const MEMBER = { workosId: 'member-1', organizationId: 'org-1' };
 
 type RouteOptions = Parameters<typeof buildSourceControlSessionRoutes>[0];
 
@@ -59,7 +63,7 @@ function buildApp(
   mountApiRoutes(
     app as never,
     buildSourceControlSessionRoutes({
-      auth: fakeRouteAuth(),
+      auth: fakeRouteAuth({ isOrganizationAdmin: async (_orgId, userId) => userId !== MEMBER.workosId }),
       sourceControls,
       projects,
       memorySettings,
@@ -111,10 +115,15 @@ async function seedGitLabRepository() {
   return { seed, sourceControl, projectRepository, project };
 }
 
-async function startOwnershipController(id: string, storage = new InMemoryStore({ id })) {
+async function startOwnershipController(
+  id: string,
+  storage = new InMemoryStore({ id }),
+  initialState?: Partial<MastraCodeState>,
+) {
   const controller = new AgentController<MastraCodeState>({
     id,
     stateSchema,
+    ...(initialState ? { initialState: initialState as MastraCodeState } : {}),
     storage,
     workspace: new Workspace({ name: 'test-workspace', skills: ['/tmp/test-skills'] }),
     modes: [
@@ -133,6 +142,13 @@ async function startOwnershipController(id: string, storage = new InMemoryStore(
   });
   await controller.init();
   return controller;
+}
+
+async function capabilities(app: Hono, sessionId: string) {
+  const body = (await (await app.request(`/web/user-sessions/${sessionId}`)).json()) as {
+    session: { capabilities: { takeOwnership: boolean; switchModel: boolean; ownershipLock?: string } };
+  };
+  return body.session.capabilities;
 }
 
 function takeOwnership(app: Hono, sessionId: string, expectedOwnerId: string, headers: Record<string, string> = {}) {
@@ -194,6 +210,8 @@ describe('source-control session routes', () => {
     });
     expect(session.identity.getId()).toBe(sessionId);
     expect(session.thread.getId()).toBe(threadId);
+    // Factory stamps a session's threads with its id; only a stamped thread is taken as the session's.
+    await (await storage.getStore('memory'))!.patchThread({ id: threadId, metadata: { factorySessionId: sessionId } });
     const prepared = await seed.workItems.prepareRunStart({
       orgId: 'org-1',
       userId: 'user-1',
@@ -248,10 +266,11 @@ describe('source-control session routes', () => {
     ).resolves.toMatchObject({ address, binding: { id: prepared.binding.id } });
     expect(session.state.get()).toMatchObject({ untrustedCheckout: true, baseRef: 'main' });
 
-    const unsubscribe = observeSessionRunEnd(session, { audit: seed.audit });
+    const unsubscribe = observeSessionRunEnd(session, { audit: seed.audit, openRuns: seed.openRuns });
     onTestFinished(unsubscribe);
     await recordSessionRunStart(session, {
       audit: seed.audit,
+      openRuns: seed.openRuns,
       actorType: 'human',
       observedEnd: () => undefined,
       run: {
@@ -267,20 +286,17 @@ describe('source-control session routes', () => {
         branch: row.branch,
       },
     });
-    await expect(listSessionOpenRuns(session)).resolves.toEqual([
+    await expect(listSessionOpenRuns(session, seed.openRuns)).resolves.toEqual([
       expect.objectContaining({ sessionId, threadId, kickoffId: 'review-kickoff' }),
     ]);
+    await expect(seed.openRuns.listByThread(sessionId)).resolves.toEqual([]);
     const memory = await storage.getStore('memory');
     const persistedThread = await memory!.getThreadById({ threadId });
-    expect(persistedThread?.metadata?.[FACTORY_OPEN_RUNS_SETTING]).toEqual([
-      expect.objectContaining({ sessionId, threadId }),
-    ]);
+    expect(persistedThread?.metadata).not.toHaveProperty(FACTORY_OPEN_RUNS_SETTING);
     await expect(memory!.getThreadById({ threadId: sessionId })).resolves.toBeNull();
     session.emit({ type: 'agent_end', reason: 'complete' });
     await waitForSessionRunAudit(session);
-    await expect(listSessionOpenRuns(session)).resolves.toEqual([]);
-    const endedThread = await memory!.getThreadById({ threadId });
-    expect(endedThread?.metadata?.[FACTORY_OPEN_RUNS_SETTING]).toEqual([]);
+    await expect(listSessionOpenRuns(session, seed.openRuns)).resolves.toEqual([]);
     const { events } = await seed.audit.list({ orgId: 'org-1' });
     expect(events.filter(event => event.action === 'factory.run.started')).toHaveLength(1);
     expect(events.filter(event => event.action === 'factory.run.ended')).toHaveLength(1);
@@ -580,6 +596,46 @@ describe('source-control session routes', () => {
     await expect(controller.queryThreadById({ threadId: 'their-conversation' })).resolves.toMatchObject({
       title: 'Their title',
     });
+  });
+
+  it("does not name a session after another Factory's conversation through a borrowed session id", async () => {
+    const { seed, sourceControl, projectRepository, project } = await seedGitLabRepository();
+    const other = await seed.projects.create({ orgId: 'org-1', userId: 'user-2', input: { name: 'Other Factory' } });
+    const sessionId = other.id;
+    await sourceControl.sessions.create({
+      sessionId,
+      projectRepositoryId: projectRepository.id,
+      factoryProjectId: project.id,
+      orgId: 'org-1',
+      userId: 'user-1',
+      branch: 'user/borrowed-id-generate',
+      baseBranch: 'main',
+      visibility: 'private',
+    });
+    const storage = new InMemoryStore({ id: 'factory-generate-borrowed-id' });
+    const controller = await startOwnershipController('factory-generate-borrowed-id', storage);
+    const memory = (await storage.getStore('memory'))!;
+    await memory.saveThread({
+      thread: {
+        id: 'their-conversation',
+        resourceId: other.id,
+        title: 'Their title',
+        metadata: { factorySessionId: 'their-session' },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    });
+    const generateTitle = vi.spyOn(controller, 'generateThreadTitle').mockResolvedValue('Their secrets');
+    const app = buildApp([sourceControl], seed, controller);
+
+    const response = await app.request(`/web/user-sessions/${sessionId}/title`, { method: 'POST' });
+
+    expect(response.status).toBe(409);
+    expect(generateTitle).not.toHaveBeenCalled();
+    await expect(controller.queryThreadById({ threadId: 'their-conversation' })).resolves.toMatchObject({
+      title: 'Their title',
+    });
+    await expect(sourceControl.sessions.getBySessionId(sessionId)).resolves.toMatchObject({ title: null });
   });
 
   it('refuses a typed title for a session with no conversation yet', async () => {
@@ -936,25 +992,59 @@ describe('source-control session routes', () => {
       workosId: 'user-2',
       organizationId: 'org-1',
     });
-    const capabilities = async (app: Hono, sessionId: string) => {
-      const body = (await (await app.request(`/web/user-sessions/${sessionId}`)).json()) as {
-        session: { capabilities: { takeOwnership: boolean; switchModel: boolean } };
-      };
-      return body.session.capabilities;
-    };
     const offersTakeover = async (app: Hono, sessionId: string) => (await capabilities(app, sessionId)).takeOwnership;
 
     expect(await offersTakeover(teammate, 'user-session')).toBe(true);
     expect(await offersTakeover(owner, 'user-session')).toBe(false);
+    await expect(capabilities(teammate, 'user-session')).resolves.not.toHaveProperty('ownershipLock');
     await expect(capabilities(teammate, 'user-session')).resolves.toMatchObject({ switchModel: false });
     await expect(capabilities(owner, 'user-session')).resolves.toMatchObject({ switchModel: true });
-    for (const sessionId of ['slack-thread', 'factory-run', 'side-session']) {
-      expect(await offersTakeover(teammate, sessionId)).toBe(false);
+    await expect(capabilities(owner, 'factory-run')).resolves.not.toHaveProperty('ownershipLock');
+    for (const [sessionId, lock] of [
+      ['slack-thread', 'slack-thread'],
+      ['factory-run', 'card'],
+      ['side-session', 'side-session'],
+    ] as const) {
+      await expect(capabilities(teammate, sessionId)).resolves.toMatchObject({
+        takeOwnership: false,
+        ownershipLock: lock,
+      });
       const refused = await takeOwnership(teammate, sessionId, 'user-1');
       expect(refused.status).toBe(409);
       await expect(refused.json()).resolves.toEqual({ error: 'Only user sessions can change owner' });
       await expect(sourceControl.sessions.getBySessionId(sessionId)).resolves.toMatchObject({ userId: 'user-1' });
     }
+  });
+
+  it('lets an org admin change the model of a card session the Factory owns, and keeps a member locked out', async () => {
+    const { seed, sourceControl, projectRepository, project } = await seedGitLabRepository();
+    await sourceControl.sessions.create({
+      sessionId: 'factory-phase',
+      projectRepositoryId: projectRepository.id,
+      orgId: 'org-1',
+      userId: `factory-project:${project.id}`,
+      branch: 'factory/run-1',
+      baseBranch: 'main',
+      visibility: 'org',
+    });
+    const controller = { queryThreadById: async () => null } as unknown as RouteOptions['controller'];
+    const workItems: RouteOptions['workItems'] = {
+      clearSessionReferences: async () => 0,
+      hasRunBindingForSession: async ({ sessionId }) => sessionId === 'factory-phase',
+    };
+    const admin = buildApp([sourceControl], seed, controller, workItems);
+    const member = buildApp([sourceControl], seed, controller, workItems, MEMBER);
+
+    await expect(capabilities(admin, 'factory-phase')).resolves.toMatchObject({
+      switchModel: true,
+      takeOwnership: false,
+      ownershipLock: 'card',
+    });
+    await expect(capabilities(member, 'factory-phase')).resolves.toMatchObject({
+      switchModel: false,
+      takeOwnership: false,
+      ownershipLock: 'card',
+    });
   });
 
   it('lists and opens a session stored in the GitLab partition', async () => {
@@ -1634,6 +1724,7 @@ describe('session sandbox recreate', () => {
     options: {
       sessionRetirement?: SessionRetirementCoordinator;
       sandboxRecreateSupported?: boolean;
+      sandboxRestartSupported?: boolean;
       isOrganizationAdmin?: (orgId: string, userId: string) => Promise<boolean>;
       controller?: RouteOptions['controller'];
       abortSettleTimeoutMs?: number;
@@ -1656,6 +1747,7 @@ describe('session sandbox recreate', () => {
         ...(options.controller ? { controller: options.controller } : {}),
         ...(options.sessionRetirement ? { sessionRetirement: options.sessionRetirement } : {}),
         sandboxRecreateSupported: options.sandboxRecreateSupported ?? true,
+        sandboxRestartSupported: options.sandboxRestartSupported ?? true,
         ...(options.abortSettleTimeoutMs !== undefined ? { abortSettleTimeoutMs: options.abortSettleTimeoutMs } : {}),
       }),
     );
@@ -1677,6 +1769,87 @@ describe('session sandbox recreate', () => {
   }
 
   const recreatePath = (sessionId: string) => `/web/user-sessions/${sessionId}/sandbox/recreate`;
+
+  describe('restarting a sandbox from the workspace panel', () => {
+    const restartPath = (sessionId: string) => `/web/user-sessions/${sessionId}/sandbox/restart`;
+
+    function restartCoordinator(restart: () => Promise<'restarted' | 'not-found' | 'not-here'>) {
+      return {
+        restartSessionSandbox: vi.fn(restart),
+        recreateSessionSandbox: vi.fn(async () => 'recreated' as const),
+      } as unknown as SessionRetirementCoordinator & {
+        restartSessionSandbox: ReturnType<typeof vi.fn>;
+        recreateSessionSandbox: ReturnType<typeof vi.fn>;
+      };
+    }
+
+    it("reboots the owner's sandbox in place", async () => {
+      const { seed, sourceControl, session } = await seedRecreateSession();
+      const sessionRetirement = restartCoordinator(async () => 'restarted');
+      const app = buildRecreateApp(seed, sourceControl, { sessionRetirement });
+
+      const response = await app.request(restartPath(session.sessionId), { method: 'POST' });
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ restarted: true, recreated: false, aborted: false });
+      expect(sessionRetirement.restartSessionSandbox).toHaveBeenCalledWith({
+        sourceControl,
+        orgId: 'org-1',
+        sessionId: session.sessionId,
+      });
+      expect(sessionRetirement.recreateSessionSandbox).not.toHaveBeenCalled();
+    });
+
+    it('replaces a sandbox the restart found already gone', async () => {
+      const { seed, sourceControl, session } = await seedRecreateSession();
+      const sessionRetirement = restartCoordinator(async () => {
+        throw Object.assign(new Error('Sandbox was destroyed'), { status: 410 });
+      });
+      const app = buildRecreateApp(seed, sourceControl, { sessionRetirement });
+
+      const response = await app.request(restartPath(session.sessionId), { method: 'POST' });
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ restarted: false, recreated: true, aborted: false });
+      expect(sessionRetirement.recreateSessionSandbox).toHaveBeenCalledTimes(1);
+    });
+
+    it('says to send a message when the session has no sandbox yet', async () => {
+      const { seed, sourceControl, session } = await seedRecreateSession();
+      const app = buildRecreateApp(seed, sourceControl, {
+        sessionRetirement: restartCoordinator(async () => 'not-here'),
+      });
+
+      const response = await app.request(restartPath(session.sessionId), { method: 'POST' });
+
+      expect(response.status).toBe(409);
+      await expect(response.json()).resolves.toEqual({
+        error: 'This session has no sandbox running yet. Send a message to start one.',
+      });
+    });
+
+    it('forbids a non-owner who is not an org admin', async () => {
+      const { seed, sourceControl, session } = await seedRecreateSession('someone-else');
+      const sessionRetirement = restartCoordinator(async () => 'restarted');
+      const app = buildRecreateApp(seed, sourceControl, { sessionRetirement });
+
+      const response = await app.request(restartPath(session.sessionId), { method: 'POST' });
+
+      expect(response.status).toBe(403);
+      expect(sessionRetirement.restartSessionSandbox).not.toHaveBeenCalled();
+    });
+
+    it("refuses when this server's sandboxes can't restart", async () => {
+      const { seed, sourceControl, session } = await seedRecreateSession();
+      const sessionRetirement = restartCoordinator(async () => 'restarted');
+      const app = buildRecreateApp(seed, sourceControl, { sessionRetirement, sandboxRestartSupported: false });
+
+      const response = await app.request(restartPath(session.sessionId), { method: 'POST' });
+
+      expect(response.status).toBe(503);
+      expect(sessionRetirement.restartSessionSandbox).not.toHaveBeenCalled();
+    });
+  });
 
   describe('starting a sandbox from the Files tab', () => {
     const startPath = (sessionId: string) => `/web/user-sessions/${sessionId}/sandbox/start`;
@@ -1907,7 +2080,12 @@ describe('session sandbox recreate', () => {
 
     const opened = await app.request(`/web/user-sessions/${session.sessionId}`);
     const body = (await opened.json()) as { session: { capabilities: { recreateSandbox: boolean } } };
-    expect(body.session.capabilities).toEqual({ recreateSandbox: false, takeOwnership: false, switchModel: true });
+    expect(body.session.capabilities).toEqual({
+      recreateSandbox: false,
+      restartSandbox: false,
+      takeOwnership: false,
+      switchModel: true,
+    });
   });
 
   it('returns 503 when the server has no retirement coordinator', async () => {
@@ -1967,6 +2145,7 @@ describe('session sandbox recreate', () => {
       expect(body.session.sessionId).toBe(session.sessionId);
       expect(body.session.capabilities).toEqual({
         recreateSandbox: expected,
+        restartSandbox: expected,
         takeOwnership: false,
         switchModel: owner === 'user-1',
       });
@@ -2140,5 +2319,179 @@ describe('scenario: a finished pull request run reopened from the browser', () =
     const prompt = await reopenAndPrompt(checkout);
 
     expect(prompt).not.toContain(pullRequestInstruction);
+  });
+});
+
+describe('scenario: Auto-approve turned off on another thread, then the session is reopened from the browser', () => {
+  it('reopens on the session thread with Auto-approve and smart editing still off', async () => {
+    const sessionId = 'auto-approve-reopen';
+    const { seed, sourceControl, projectRepository, project } = await seedGitLabRepository();
+    await sourceControl.sessions.create({
+      sessionId,
+      projectRepositoryId: projectRepository.id,
+      factoryProjectId: project.id,
+      orgId: 'org-1',
+      userId: 'user-1',
+      branch: 'factory/auto-approve',
+      baseBranch: 'main',
+      visibility: 'private',
+    });
+    // Factory hosts start sessions with Mastra Code's default, Auto-approve on.
+    const controller = await startOwnershipController(sessionId, undefined, { yolo: true });
+    onTestFinished(() => controller.deleteSession({ sessionId }));
+    const app = buildApp([sourceControl], seed, controller, seed.workItems);
+    // The route rebuilds a cold session before starting its sandbox; the test workspace has no sandbox, so it
+    // answers 409 after the rebuild.
+    const start = async () => {
+      const response = await app.request(`/web/user-sessions/${sessionId}/sandbox/start`, { method: 'POST' });
+      expect(response.status).toBe(409);
+    };
+
+    await start();
+    const first = (await controller.getSession(sessionId))!;
+    expect(first.thread.requireId()).toBe(sessionId);
+    expect(first.state.get()).toMatchObject({ yolo: true, smartEditing: true });
+    await first.thread.create();
+    await first.state.set({ yolo: false, smartEditing: false });
+
+    // Idle unload, then the user opens the session again.
+    await controller.deleteSession({ sessionId });
+    await start();
+
+    const reopened = (await controller.getSession(sessionId))!;
+    expect(reopened.thread.requireId()).toBe(sessionId);
+    expect(reopened.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+  });
+});
+
+describe('session housekeeping over MCP', () => {
+  async function overMcp() {
+    const { seed, sourceControl, projectRepository, project } = await seedGitLabRepository();
+    const session = (sessionId: string, userId: string, visibility: 'org' | 'private') =>
+      sourceControl.sessions.create({
+        sessionId,
+        projectRepositoryId: projectRepository.id,
+        factoryProjectId: project.id,
+        orgId: 'org-1',
+        userId,
+        branch: `user/${sessionId}`,
+        baseBranch: 'main',
+        visibility,
+      });
+    await session('mine', MEMBER.workosId, 'org');
+    await session('teammates', 'user-2', 'org');
+    await session('teammates-private', 'user-2', 'private');
+    const operations = buildSourceControlSessionRoutes({
+      auth: fakeRouteAuth(),
+      sourceControls: [sourceControl],
+      projects: seed.projects,
+      memorySettings: seed.memorySettings,
+      projectSessions: createProjectSessionsReader({ sourceControls: [sourceControl] }),
+      workItems: seed.workItems,
+    }).flatMap(route => operationOf(route) ?? []);
+    // A member who administers nothing, signed in to the MCP endpoint.
+    const toolsFor = (access: 'read' | 'write') =>
+      createOperationTools({
+        operations,
+        factoryProjectId: project.id,
+        access,
+        admin: false,
+        context: () => ({
+          tenant: { orgId: 'org-1', userId: MEMBER.workosId },
+          authEnabled: true,
+          surface: 'mcp',
+          isAdmin: async () => false,
+          audit: async () => {},
+          origin: () => ({ actorProfile: undefined, context: {} }),
+        }),
+      });
+    const overHttp = buildApp([sourceControl], seed, undefined, seed.workItems, MEMBER);
+    return { sourceControl, project, toolsFor, overHttp };
+  }
+
+  const SESSION_WRITES = [
+    'factory_session_title_update',
+    'factory_session_title_generate',
+    'factory_session_visibility_update',
+    'factory_session_delete',
+    'factory_session_sandbox_start',
+    'factory_session_sandbox_restart',
+    'factory_session_sandbox_recreate',
+    'factory_session_approval_answer',
+  ];
+
+  it('offers a read-only caller the session lookups and none of the changes', async () => {
+    const { toolsFor } = await overMcp();
+    const reader = toolsFor('read');
+    expect(reader.factory_session_list?.mcp?.annotations).toMatchObject({ readOnlyHint: true });
+    expect(reader.factory_session_get?.mcp?.annotations).toMatchObject({ readOnlyHint: true });
+    for (const name of SESSION_WRITES) expect(reader[name], name).toBeUndefined();
+
+    const writer = toolsFor('write');
+    for (const name of SESSION_WRITES) expect(writer[name], name).toBeDefined();
+    // Taking a teammate's session over stays in the browser.
+    expect(Object.keys(writer).filter(name => name.includes('owner'))).toEqual([]);
+    expect(writer.factory_session_delete?.mcp?.annotations).toMatchObject({ destructiveHint: true });
+    expect(writer.factory_session_sandbox_recreate?.mcp?.annotations).toMatchObject({ destructiveHint: true });
+    expect(writer.factory_session_sandbox_start?.mcp?.annotations).toMatchObject({ destructiveHint: false });
+  });
+
+  it("lists and opens the project's sessions the caller can see, as the routes do", async () => {
+    const { project, toolsFor, overHttp } = await overMcp();
+    const tools = toolsFor('read');
+
+    // The endpoint's project is filled in, so listing asks for nothing.
+    const listed = (await tools.factory_session_list!.execute!({}, {} as never)) as {
+      sessions: Array<{ sessionId: string }>;
+    };
+    expect(listed.sessions.map(row => row.sessionId).sort()).toEqual(['mine', 'teammates']);
+    const overHttpList = await overHttp.request(`/web/factory/projects/${project.id}/sessions`);
+    // Over the wire both answers are JSON.
+    expect(JSON.parse(JSON.stringify(listed))).toEqual(await overHttpList.json());
+
+    const opened = (await tools.factory_session_get!.execute!({ sessionId: 'teammates' }, {} as never)) as {
+      session: { sessionId: string; capabilities: { recreateSandbox: boolean } };
+    };
+    expect(opened.session.sessionId).toBe('teammates');
+    await expect(tools.factory_session_get!.execute!({ sessionId: 'teammates-private' }, {} as never)).rejects.toThrow(
+      '404',
+    );
+  });
+
+  it("changes and deletes the caller's own session, and leaves a teammate's alone", async () => {
+    const { sourceControl, toolsFor } = await overMcp();
+    const tools = toolsFor('write');
+    const before = await sourceControl.sessions.getBySessionId('mine');
+
+    await expect(
+      tools.factory_session_title_update!.execute!({ sessionId: 'mine', body: { title: '   ' } }, {} as never),
+    ).resolves.toMatchObject({ error: true, message: expect.stringContaining('body.title') });
+    await expect(
+      tools.factory_session_visibility_update!.execute!(
+        { sessionId: 'mine', body: { visibility: 'everyone' } },
+        {} as never,
+      ),
+    ).resolves.toMatchObject({ error: true, message: expect.stringContaining('body.visibility') });
+    expect(await sourceControl.sessions.getBySessionId('mine')).toMatchObject({
+      title: before?.title,
+      visibility: before?.visibility,
+    });
+
+    const unshared = (await tools.factory_session_visibility_update!.execute!(
+      { sessionId: 'mine', body: { visibility: 'private' } },
+      {} as never,
+    )) as { session: { visibility: string } };
+    expect(unshared.session.visibility).toBe('private');
+    expect((await sourceControl.sessions.getBySessionId('mine'))?.visibility).toBe('private');
+
+    await expect(tools.factory_session_delete!.execute!({ sessionId: 'teammates' }, {} as never)).rejects.toThrow(
+      '404',
+    );
+    expect(await sourceControl.sessions.getBySessionId('teammates')).not.toBeNull();
+
+    await expect(tools.factory_session_delete!.execute!({ sessionId: 'mine' }, {} as never)).resolves.toEqual({
+      removed: true,
+    });
+    expect(await sourceControl.sessions.getBySessionId('mine')).toBeNull();
   });
 });

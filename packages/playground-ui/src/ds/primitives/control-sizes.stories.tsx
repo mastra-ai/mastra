@@ -25,7 +25,7 @@ import type { ControlSize } from '@/ds/primitives/control-size';
  * The dashed lines mark the row's top and bottom: a control that misses them is off the rung.
  */
 const meta: Meta = {
-  title: 'Foundations/Control sizes',
+  title: 'Design System/Foundations/Control sizes',
   parameters: { layout: 'padded' },
 };
 
@@ -75,7 +75,7 @@ function SizeTabs({ size, variant }: { size: ControlSize; variant: TabListVarian
 function Row({ size, children }: { size: ControlSize; children: ReactNode }) {
   return (
     <div className="grid grid-cols-[4rem_1fr] items-center gap-4">
-      <Txt as="span" variant="meta" tone="muted" className="tabular-nums">
+      <Txt as="span" variant="meta" tone="muted" numeric>
         {size} · {HEIGHTS[size]}
       </Txt>
       <div className="relative flex flex-wrap items-center gap-3 border-y border-dashed border-border">{children}</div>

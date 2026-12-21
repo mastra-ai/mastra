@@ -27,6 +27,9 @@ vi.mock('../../utils/resolve-runtime', async () => ({
   // Cross-process rebuild is a no-op for these tests (no Mastra agent wired) —
   // return undefined so resolution falls through to the existing paths.
   rebuildRunToolsFromMastra: vi.fn().mockResolvedValue(undefined),
+  restoreWorkerApprovalPolicy: (
+    await vi.importActual<typeof import('../../utils/resolve-runtime')>('../../utils/resolve-runtime')
+  ).restoreWorkerApprovalPolicy,
 }));
 
 vi.mock('../../stream-adapter', () => ({
@@ -87,7 +90,7 @@ describe('durable tool-call provider-tool fallback', () => {
       suspend: vi.fn(),
       resumeData: undefined,
       requestContext: new Map(),
-      getInitData: () => makeInitData(),
+      getInitData: () => ({ ...makeInitData(), agentVersionId: 'pinned' }),
       [PUBSUB_SYMBOL]: mockPubsub(),
     });
 
@@ -168,6 +171,25 @@ describe('durable tool-call provider-tool fallback', () => {
     expect(executeMock).toHaveBeenCalledTimes(1);
     expect(result.error).toBeUndefined();
     expect(result.result).toEqual({ snippet: 'web-result' });
+  });
+
+  it('reports a missing tool without consulting the global catalog when the pinned agent cannot be rebuilt', async () => {
+    const listTools = vi.fn(() => ({}));
+    const step = createDurableToolCallStep();
+    const result = await (step as any).execute({
+      getState: async () => ({}),
+      inputData: { toolCallId: 'call-pinned', toolName: 'missingTool', args: {} },
+      mastra: { getLogger: () => undefined, listTools },
+      suspend: vi.fn(),
+      resumeData: undefined,
+      requestContext: new Map(),
+      getInitData: () => ({ ...makeInitData(), agentVersionId: 'pinned' }),
+      [PUBSUB_SYMBOL]: mockPubsub(),
+    });
+
+    expect(result.error?.name).toBe('ToolNotFoundError');
+    expect(resolveRuntime.resolveTool).not.toHaveBeenCalled();
+    expect(listTools).not.toHaveBeenCalled();
   });
 
   it('still emits ToolNotFoundError when no provider tool matches', async () => {

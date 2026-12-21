@@ -9,7 +9,7 @@ description: "Browse Kimi For Coding (kimi.ai) model IDs, capabilities, and cont
 
 Access 6 Kimi For Coding (kimi.ai) models through Mastra's model router. Authentication is handled automatically using the `KIMI_API_KEY` environment variable.
 
-Learn more in the [Kimi For Coding (kimi.ai) documentation](https://www.kimi.ai/code/docs/en/kimi-code/models.html).
+Learn more in the [Kimi For Coding (kimi.ai) documentation](https://www.kimi.com/code/docs/en/kimi-code/models.html).
 
 ```bash title=".env"
 KIMI_API_KEY=your-api-key
@@ -30,14 +30,14 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
 
 :::note
 
-Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-specific features may not be available. Check the [Kimi For Coding (kimi.ai) documentation](https://www.kimi.ai/code/docs/en/kimi-code/models.html) for details.
+Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-specific features may not be available. Check the [Kimi For Coding (kimi.ai) documentation](https://www.kimi.com/code/docs/en/kimi-code/models.html) for details.
 
 :::
 
@@ -45,30 +45,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
-  {
-    "model": "kimi-code-plan-global/k3",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 1048576,
-    "inputCost": null,
-    "outputCost": null
-  },
-  {
-    "model": "kimi-code-plan-global/k3-256k",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 262144,
-    "inputCost": null,
-    "outputCost": null
-  },
   {
     "model": "kimi-code-plan-global/k3.1-pro",
     "imageInput": true,
@@ -132,6 +108,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.kimi.ai/coding/v1",
     id: "kimi-code-plan-global/k3",
@@ -151,8 +128,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "kimi-code-plan-global/kimi-for-coding-highspeed"
       : "kimi-code-plan-global/k3";

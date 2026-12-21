@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { DateTimePicker } from './date-time-picker';
 
 const meta: Meta<typeof DateTimePicker> = {
-  title: 'Composite/DateTimePicker',
+  title: 'Design System/Composite/DateTimePicker',
   component: DateTimePicker,
   parameters: {
     layout: 'centered',

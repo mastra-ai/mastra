@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { useLocation } from 'react-router';
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import Metrics from '..';
+import Metrics from '../index';
 import {
   aggregate,
   breakdown,
@@ -177,6 +177,19 @@ describe('Metrics page filter bar', () => {
       await pickFilter('Environment', 'production');
 
       await waitFor(() => expect(window.localStorage.getItem(SAVED_FILTERS_KEY)).toBe('filterEnvironment=production'));
+    });
+  });
+
+  describe('when the user adds a Primitive type filter', () => {
+    it('scopes metrics requests to MCP server traces', async () => {
+      const { aggregateRequests } = setupHandlers();
+      await renderSettledPage();
+
+      await pickFilter('Primitive type', 'MCP Server');
+
+      await waitFor(() =>
+        expect(aggregateRequests.some(request => request.filters?.rootEntityType === 'mcp_server')).toBe(true),
+      );
     });
   });
 

@@ -11,7 +11,7 @@ Mastra Code is configured through project-level files, global settings, and envi
 
 ## Custom configuration directory
 
-When embedding Mastra Code, pass `configDir` to [`createMastraCode()`](/reference#createmastracodeoptions) to replace the `.mastracode` directory name:
+When embedding Mastra Code, pass `configDir` to [`createMastraCode()`](/reference#mastracodeconfig) to replace the `.mastracode` directory name:
 
 ```typescript
 import { createMastraCode } from 'mastracode'
@@ -191,7 +191,41 @@ Authenticating with a Claude Max subscription through OAuth is a grey area. Anth
 
 Use `/custom-providers` to add OpenAI-compatible providers. Each provider has a name, base URL, optional API key, and one or more model IDs. Saved models appear in selectors such as `/models` and `/subagents` alongside built-in models.
 
-Custom providers are stored in `settings.json` in the application data directory. API keys saved through this flow are stored locally in plaintext, so use it only on a trusted user account and machine.
+Custom providers are stored in `settings.json` in the application data directory. API keys and header values saved through this flow are stored locally in plaintext, so use it only on a trusted user account and machine.
+
+Select a provider in `/custom-providers` to manage it. **Add model** first asks the endpoint for its model list and waits a few seconds for it. Models that aren't configured yet appear in a picker: pick one at a time, select **Add all**, or type an ID under **Custom response**. Without an answer, or with nothing new to offer, you type the model ID.
+
+Besides adding, removing, editing, and deleting, the menu offers:
+
+- **Test connection**: Calls `GET <base URL>/models` and shows how many models the endpoint lists and how long it took to answer, or why the call failed. This check doesn't call a model.
+- **Headers**: Adds or removes extra headers sent on every call to the provider. Each header is saved as secret or plain. A secret value is masked while you type it and shows as `••••` in the list.
+- **Auth scheme**: Chooses how the API key is sent: **Bearer token** sends `Authorization: Bearer <key>`, and **x-api-key header** sends `x-api-key: <key>`. Bearer token is the default.
+
+When a check fails, Mastra Code shows what went wrong, such as the HTTP status and the URL it called, followed by the error text the endpoint returned. Mastra Code keeps the API key and secret header values out of that text. Checks don't follow redirects.
+
+Header names must be valid HTTP header names and unique regardless of case. A provider can send up to 20 custom headers, and each value can be up to 4,096 characters. Headers that the HTTP client sets, such as `Host` and `Content-Type`, are refused, as is the header that carries the API key for the chosen auth scheme.
+
+If you edit a provider and change its base URL to another origin (scheme, host, or port), Mastra Code removes its secret headers so their values aren't sent to the new address. Add them again under **Headers**.
+
+A provider with an auth scheme and headers looks like this in `settings.json`. A header without `"secret"` counts as secret.
+
+```json
+{
+  "customProviders": [
+    {
+      "name": "Acme Gateway",
+      "url": "https://llm.acme.dev/v1",
+      "apiKey": "sk-acme-...",
+      "authScheme": "x-api-key",
+      "headers": [
+        { "name": "X-Org-Id", "value": "org-123", "secret": false },
+        { "name": "X-Gateway-Token", "value": "gw-...", "secret": true }
+      ],
+      "models": ["acme-large"]
+    }
+  ]
+}
+```
 
 ## Direct shell passthrough
 
@@ -298,6 +332,12 @@ $env:MASTRACODE_SHELL_MODE = "login"
 ```
 
 PowerShell passthrough uses `-EncodedCommand` and preserves native command exit codes where practical. It treats cmdlet errors as failures so direct shell commands return a non-zero exit code. In `path` mode, it also uses `-NoProfile`. In `login` mode, it omits `-NoProfile` so PowerShell profiles can load.
+
+## Workspace trust
+
+When a workspace defines hooks, MCP servers, or plugins, Mastra Code asks before loading them. Choose **Trust** to allow them or **Don't trust** to continue without them. The TUI remembers your choice for this folder. Press **Esc** to skip once without saving. Run `/trust` to review the current choice and the entries it covers. **Cancel** leaves the choice unchanged. **Remove trust** stops workspace MCP servers and unloads workspace hooks and plugins immediately. If the folder has entries, Mastra Code asks again. Your user-level configuration still loads.
+
+This choice covers `.mastracode/hooks.json`, `.mastracode/plugins/plugins.json`, and the project MCP files listed below. Headless runs and the SDK ignore saved TUI choices. Use `--trust-workspace` for a headless run or pass `trustWorkspace: true` to `createMastraCode()` to allow project configuration.
 
 ## MCP servers
 
@@ -430,6 +470,32 @@ Use `callbackPort` as a shorthand for the redirect URL. It synthesizes `http://l
 ```
 
 `callbackPort` and `redirectUrl` are mutually exclusive. Setting both is a configuration error. Pick a port that's normally free on your machine. When the preferred port is busy, the callback server falls back to the next sequential port, and a provider that only registered the original redirect URL will reject the fallback.
+
+#### MCP tasks
+
+Some MCP servers implement the [MCP Tasks extension (SEP-2663)](https://modelcontextprotocol.github.io/ext-tasks/specification/2026-07-28/tasks.html), which lets them answer a long-running tool call with a task instead of holding the request open. Set `tasks` on a server, stdio or HTTP, to accept tasks from it. Mastra Code then polls each task until it finishes and returns the result as the tool result.
+
+```json title=".mastracode/mcp.json"
+{
+  "mcpServers": {
+    "reports": {
+      "url": "https://reports.example.com/mcp",
+      "tasks": { "maxWaitMs": 1800000 }
+    }
+  }
+}
+```
+
+`tasks` accepts `true` or an object with these optional fields:
+
+- `pollIntervalMs`: How often to poll a task, in milliseconds, when the server doesn't suggest an interval. Defaults to `5000`. A server's suggestion takes precedence, and either value is kept between 100 ms and 1 hour.
+- `maxWaitMs`: The longest time to wait for a task, in milliseconds. When it runs out, Mastra Code cancels the task and the tool call fails. No wait limit applies by default, so set one for servers whose tasks can stall.
+
+Tasks are off by default, and turning them on doesn't tell the server that Mastra Code accepts input requests. If a task asks for user input anyway, Mastra Code can't answer it: the tool call fails, and the task stays open on the server until its TTL ends. Mastra Code skips a server with an invalid `tasks` value and shows the reason, as it does for other invalid entries. See the [`MCPClient` `tasks` reference](https://mastra.ai/reference/tools/mcp-client#tasks-property-experimental) for how tasks behave.
+
+:::warning
+MCP Tasks support is experimental and may change in any release.
+:::
 
 #### Startup behavior
 
@@ -889,29 +955,29 @@ Mastra Code can use notification signals to communicate between agent threads. A
 `agent_connections_list` returns one `peers` collection. Each peer includes:
 
 - `relationship`: `none` or `saved`. This is the authoritative durable state for the current sender thread.
-- `presence`: `advertised` or `absent`. This reflects the current discovery pass.
+- `presence`: `advertised` or `absent`. A peer seen in a discovery pass within the last 60 seconds stays `advertised`, so one missed pass doesn't flip it to `absent`.
 - `displayStatus`: A derived, presentational value: `discovered`, `connected`, or `saved`.
-- `canAttemptSend`: `true` only when the peer is both saved and currently advertised.
+- `canAttemptSend`: `true` for any peer whose id is a well-formed exact endpoint. Saving a connection and current presence aren't required.
 
 The displayed statuses mean:
 
-| Status | Meaning | Can attempt a send? |
-| - | - | - |
-| `[discovered]` | Advertised now, but not saved by the current sender thread. | No |
-| `[connected]` | Saved by the current sender thread and advertised now. | Yes |
-| `[saved]` | Saved by the current sender thread, but not advertised now. | No |
+| Status | Meaning |
+| - | - |
+| `[discovered]` | Advertised recently, but not saved by the current sender thread. |
+| `[connected]` | Saved by the current sender thread and advertised recently. |
+| `[saved]` | Saved by the current sender thread, but not advertised in the last 60 seconds. |
 
 Use the connection tools for distinct operations:
 
-- `agent_connect` saves a freshly discovered exact peer in the current sender thread.
+- `agent_connect` saves a discovered exact peer in the current sender thread.
 - `agent_disconnect` removes a saved peer from the current sender thread. The peer doesn't need to be currently advertised, and repeated disconnects are safe.
-- `agent_signal_send` requires the exact peer to remain saved and freshly advertised at send time. A previously discovered or recently seen peer that's absent from the current discovery pass isn't sendable.
+- `agent_signal_send` accepts any well-formed peer id for an agent in this session's runtime. It doesn't require a saved connection or current presence, and it refuses ids for a different agent or for the current thread. Disconnecting a peer doesn't stop you sending to its id.
 
-Saved connections remain in the sender thread until explicitly disconnected. Every send independently refreshes discovery and verifies the exact endpoint before routing begins. A saved connection therefore records collaboration intent. It doesn't indicate current presence.
+A saved connection records collaboration intent. It doesn't indicate current presence.
 
 ### Send and receive signals
 
-After a send attempt reaches Core routing, the routing result is authoritative. The result can be `wake`, `deliver`, `persist`, `blocked`, or `discard`, depending on the target thread and notification policy. A send that fails a direct delivery because no thread owner acknowledged it isn't lost: the signal stays pending in the target's notification inbox and the send reports `persist` instead of claiming delivery. The notification dispatcher retries that delivery on its own, so the sender doesn't need to resend it. The `messageId` isn't recorded in sent history and isn't rejected as a duplicate, although the pending notification still matches on it. A resend with the same `messageId` merges into that notification while it's pending, and delivers a second copy once the retry has succeeded. A send made with `expectsReply: true` returns an error there, because the reply obligation isn't established until the signal is delivered.
+A send to a peer that isn't running is stored as a pending notification in the shared notification storage and delivered when that thread next runs. This only works when the receiver reads the same notification storage as the sender. A stored notification isn't a guarantee of delivery. After a send attempt reaches Core routing, the routing result is authoritative. The result can be `wake`, `deliver`, `persist`, `blocked`, or `discard`, depending on the target thread and notification policy. A send that fails a direct delivery because no thread owner acknowledged it isn't lost: the signal stays pending in the target's notification inbox and the send reports `persist` instead of claiming delivery. The notification dispatcher retries that delivery on its own, so the sender doesn't need to resend it. The `messageId` isn't recorded in sent history and isn't rejected as a duplicate, although the pending notification still matches on it. A resend with the same `messageId` merges into that notification while it's pending, and delivers a second copy once the retry has succeeded. A send made with `expectsReply: true` returns an error there, because the reply obligation isn't established until the signal is delivered.
 
 When the delivery policy routes a signal to a notification summary rather than delivering it directly, the send records the `messageId`, so retrying with the same id reports a duplicate instead of routing again. A low-priority send always takes this route and reports `persist`. A high- or medium-priority send to an active thread takes it too, but there the summary signal is emitted immediately, so the send reports that signal's routing result (`wake`, `deliver`, or `persist`) and records the `messageId` the same way, including when `expectsReply: true`. Only when the policy schedules a summary without emitting a signal at send time does an `expectsReply: true` send fail to establish its reply obligation: it returns an error and doesn't record the send in sent history, so establishing the reply obligation takes a new signal at a priority that routes directly.
 
@@ -923,13 +989,23 @@ With cross-agent communication on, `agent_connections_list` lists Mastra Code in
 - When you pass your own `pubsub`.
 - When the resource ID, set through `MASTRA_RESOURCE_ID` or `resourceId` in `.mastracode/database.json`, can't be used as a directory name. That covers IDs that are empty, are longer than 128 characters, contain `/`, `\` or control characters, or equal `.`, `..` or `_shared`. Mastra Code logs one warning at startup, and the instance only lists instances that share its resource ID.
 
-Mastra Code routes a thread's messages and run leases to the socket directory of the thread's project. Thread-owner lookup and peer discovery, which lists the threads you can connect to, both run in a shared `/tmp/mc/_shared` directory. Instances running versions before this change can't see or be seen by updated instances, so restart every instance after updating.
+Mastra Code routes a thread's messages and run leases to the socket directory of the thread's project. Thread-owner lookup and peer discovery, which lists the threads you can connect to, both run in a shared `_shared` directory under the socket root described below. Instances running versions before this change can't see or be seen by updated instances, so restart every instance after updating.
 
 ### Security and socket isolation
 
 Any local process running as your user can list the threads your instances advertise and message them, so only turn on cross-agent communication on machines and accounts you trust.
 
-To isolate an instance or a test from the shared `/tmp/mc` directory, set `MASTRACODE_SIGNALS_SOCKET_ROOT` to another absolute path. Relative paths are ignored. Keep the path short, because macOS limits Unix socket paths to 104 bytes. The root also holds every thread's run and ownership leases. An instance with a different root doesn't coordinate threads with instances that use the default root.
+Signal sockets live in a directory that only your user can access:
+
+- On macOS, `mc` in `$TMPDIR`, or in your user's temporary directory when `$TMPDIR` is unset.
+- On Linux, `mc` in `$XDG_RUNTIME_DIR`, or in `/run/user/<uid>` when `$XDG_RUNTIME_DIR` is unset.
+- Otherwise, `/tmp/mc-<uid>`.
+
+Mastra Code creates the directory with mode `0700`. Mastra Code checks the directory at startup. When the path is a symbolic link, is owned by another user, or is accessible to other users, Mastra Code logs a warning and runs without signals between instances. Because notification delivery is coordinated through the same directory, two instances of the same project can then both deliver one scheduled notification. Earlier versions used a shared `/tmp/mc` directory, and instances still running an earlier version can't reach updated instances or share their thread leases. Restart every instance after updating. Mastra Code leaves any old `/tmp/mc` directory in place, and you can delete it when no running instance uses it.
+
+Every instance must resolve the same directory to reach the others. An instance started from a launch agent, `ssh` session or terminal multiplexer can see a different `$TMPDIR` or `$XDG_RUNTIME_DIR`. If instances can't see each other, set `MASTRACODE_SIGNALS_SOCKET_ROOT` to the same path everywhere.
+
+To isolate an instance or a test from the default directory, set `MASTRACODE_SIGNALS_SOCKET_ROOT` to another absolute path. Mastra Code uses that path as given, without the ownership checks. Relative paths are ignored. Keep the path short, because macOS limits Unix socket paths to 104 bytes. The root also holds every thread's run and ownership leases. An instance with a different root doesn't coordinate threads with instances that use the default root.
 
 ## Telemetry
 

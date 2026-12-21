@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { useRef, useState } from 'react';
-import { Sidebar, useSidebar } from '.';
+import { useId, useRef, useState } from 'react';
+import { Sidebar, useSidebar, useSidebarSectionOpen } from './index';
 import { Avatar } from '@/ds/components/Avatar';
 import {
   Dialog,
@@ -18,15 +18,19 @@ import { TooltipProvider } from '@/ds/components/Tooltip';
 import { LogsIcon, MetricsIcon, TraceIcon } from '@/ds/icons';
 import { IconAgents } from '@/ds/icons/central/IconAgents';
 import { IconBell2 } from '@/ds/icons/central/IconBell2';
+import { IconBlocks } from '@/ds/icons/central/IconBlocks';
 import { IconBox } from '@/ds/icons/central/IconBox';
+import { IconCloud } from '@/ds/icons/central/IconCloud';
 import { IconExclamationTriangle } from '@/ds/icons/central/IconExclamationTriangle';
 import { IconHome } from '@/ds/icons/central/IconHome';
 import { IconKey2 } from '@/ds/icons/central/IconKey2';
 import { IconLab } from '@/ds/icons/central/IconLab';
 import { IconLayoutGrid1 } from '@/ds/icons/central/IconLayoutGrid1';
+import { IconLibrary } from '@/ds/icons/central/IconLibrary';
 import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
 import { IconMaintenance } from '@/ds/icons/central/IconMaintenance';
 import { IconPlugin1 } from '@/ds/icons/central/IconPlugin1';
+import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import { IconServer1 } from '@/ds/icons/central/IconServer1';
 import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
 import { IconTodos } from '@/ds/icons/central/IconTodos';
@@ -38,7 +42,7 @@ import { useKeydown } from '@/lib/keyboard/use-keydown';
 import { cn } from '@/lib/utils';
 
 const meta: Meta<typeof Sidebar> = {
-  title: 'Layout/Sidebar',
+  title: 'Design System/Layout/Sidebar',
   component: Sidebar,
   decorators: [
     (Story, context) => (
@@ -82,6 +86,9 @@ type SidebarStoryProps = {
   header?: 'default' | 'command';
   version?: string;
   variant?: 'default' | 'raised';
+  /** Customize sidebar rearranges the whole sidebar rather than only showing and hiding its optional links. */
+  customizable?: boolean;
+  reorderable?: boolean;
 };
 
 function SidebarSearchDialog() {
@@ -107,7 +114,20 @@ function SidebarSearchDialog() {
   );
 }
 
-function SidebarStory({ header = 'default', version, variant = 'default' }: SidebarStoryProps) {
+function storyViewForUrl(pathname: string) {
+  if (pathname === '/gateway' || pathname.startsWith('/gateway/')) return 'gateway';
+  if (pathname === '/environments' || pathname.startsWith('/environments/')) return 'environments';
+  if (pathname === '/settings') return 'settings';
+  return undefined;
+}
+
+function SidebarStory({
+  header = 'default',
+  version,
+  variant = 'default',
+  customizable,
+  reorderable,
+}: SidebarStoryProps) {
   const { state, expand } = useSidebar();
   const [view, setView] = useState('root');
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
@@ -119,7 +139,7 @@ function SidebarStory({ header = 'default', version, variant = 'default' }: Side
 
   return (
     <div className={variant === 'raised' ? 'flex h-dvh w-dvw bg-sidebar' : 'flex h-dvh w-dvw bg-background'}>
-      <Sidebar variant={variant} className={variant === 'default' ? 'border-r border-border' : undefined}>
+      <Sidebar variant={variant === 'default' ? 'divided' : variant}>
         {header === 'command' ? (
           <Sidebar.CommandHeader>
             <a href="/projects" aria-label="Project list" className={cn('flex min-w-0 flex-1 rounded-md', focusRing)}>
@@ -146,9 +166,11 @@ function SidebarStory({ header = 'default', version, variant = 'default' }: Side
         )}
 
         <Sidebar.Nav>
-          <Sidebar.NavStack value={view} onValueChange={setView}>
+          <Sidebar.NavStack value={view} onValueChange={setView} viewForUrl={storyViewForUrl}>
             <Sidebar.NavStack.Root>
               <Sidebar.Sections
+                customizable={customizable}
+                reorderable={reorderable}
                 sections={[
                   {
                     key: 'overview',
@@ -169,7 +191,7 @@ function SidebarStory({ header = 'default', version, variant = 'default' }: Side
                     title: 'Infrastructure',
                     links: [
                       { name: 'Deploys', url: '/deploys', icon: <IconBox /> },
-                      { name: 'Gateway', url: '/gateway', icon: <WorkflowIcon />, opensView: true },
+                      { name: 'Gateway', url: '/gateway', icon: <WorkflowIcon /> },
                       { name: 'Databases', url: '/databases', icon: <IconServer1 /> },
                     ],
                     moreLinks: [
@@ -191,8 +213,8 @@ function SidebarStory({ header = 'default', version, variant = 'default' }: Side
                     key: 'project-settings',
                     separator: true,
                     links: [
-                      { name: 'Environments', url: '/environments', icon: <IconAgents />, opensView: true },
-                      { name: 'Settings', url: '/settings', icon: <IconSettingsGear5 />, opensView: true },
+                      { name: 'Environments', url: '/environments', icon: <IconAgents /> },
+                      { name: 'Settings', url: '/settings', icon: <IconSettingsGear5 /> },
                     ],
                   },
                 ]}
@@ -231,7 +253,7 @@ function SidebarStory({ header = 'default', version, variant = 'default' }: Side
             value="$4"
             status="Credits are low"
             tone="warning"
-            icon={<IconExclamationTriangle className="size-3 shrink-0 text-warning-foreground" aria-hidden />}
+            icon={<IconExclamationTriangle tone="warning" className="size-3 shrink-0" aria-hidden />}
             href="/organization/billing"
             linkLabel="Credit balance"
           />
@@ -250,11 +272,7 @@ function SidebarStory({ header = 'default', version, variant = 'default' }: Side
                 }
               />
             </Sidebar.NavList>
-            <DropdownMenu.Content
-              align="start"
-              sideOffset={8}
-              className="w-64 border-border bg-popover text-foreground"
-            >
+            <DropdownMenu.Content align="start" sideOffset={8} className="w-64">
               <div className="px-2 py-1 text-meta text-muted-foreground">justin@mastra.ai</div>
               <DropdownMenu.Separator />
               <DropdownMenu.Item onSelect={() => openView('gateway')}>
@@ -307,6 +325,30 @@ export const Default: Story = {
       description: {
         story:
           'The standard header keeps contextual controls and collapse together. It does not include global search.',
+      },
+    },
+  },
+};
+
+export const Customizable: Story = {
+  render: () => <SidebarStory customizable />,
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'With `customizable`, More opens Customize sidebar to show or hide the optional links, and a group ends with More even when nothing is folded. `reorderable` turns this on too. Unset, it follows whether any section has `moreLinks`; with `customizable={false}`, More only appears when it holds folded links.',
+      },
+    },
+  },
+};
+
+export const Reorderable: Story = {
+  render: () => <SidebarStory reorderable />,
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'With `reorderable`, More → Customize sidebar rearranges the whole sidebar: drag links by their grip within or between groups, hide any link, add groups, and reset.',
       },
     },
   },
@@ -390,6 +432,191 @@ export const ShowMore: Story = {
       description: {
         story:
           'NavShowMore folds a long nav list to its first rows. It hides itself when the sidebar collapses to its rail and when nothing is folded.',
+      },
+    },
+  },
+};
+
+const AGENTS = ['Researcher', 'Planner', 'Writer', 'Reviewer', 'Deployer', 'Support', 'Analyst', 'Scheduler'];
+const SHOWN_AGENTS = 5;
+
+function CollapsibleSectionStory() {
+  const [open, setOpen] = useSidebarSectionOpen('story-agents', { defaultOpen: true });
+  const [all, setAll] = useState(false);
+  const id = useId();
+  // The agent you're on stays listed when it's past the first five, and in sight while the section is closed.
+  const current = 'Analyst';
+  const folded = AGENTS.filter((name, index) => index < SHOWN_AGENTS || name === current);
+  const shown = all ? AGENTS : folded;
+  return (
+    <div className="flex h-screen">
+      <Sidebar>
+        <Sidebar.Nav>
+          <Sidebar.NavSection aria-label="Project">
+            <Sidebar.NavList>
+              <Sidebar.NavLink link={{ name: 'Overview', url: '#', icon: <IconHome /> }} />
+              <Sidebar.NavLink link={{ name: 'Traces', url: '#', icon: <TraceIcon /> }} />
+              <Sidebar.NavLink link={{ name: 'Logs', url: '#', icon: <LogsIcon /> }} />
+            </Sidebar.NavList>
+          </Sidebar.NavSection>
+          <Sidebar.NavSection aria-label="Agents">
+            <Sidebar.NavHeader
+              open={open}
+              onOpenChange={setOpen}
+              controls={id}
+              action={
+                <Sidebar.NavAction aria-label="New agent">
+                  <IconPlusMedium />
+                </Sidebar.NavAction>
+              }
+            >
+              Agents
+            </Sidebar.NavHeader>
+            <Sidebar.NavFoldAround
+              id={id}
+              open={open}
+              rows={shown.map(name => ({
+                key: name,
+                isActive: name === current,
+                row: <Sidebar.NavLink link={{ name, url: '#', icon: <IconAgents /> }} isActive={name === current} />,
+              }))}
+            />
+            {open ? (
+              <Sidebar.NavShowMore
+                variant="row"
+                controls={id}
+                foldedCount={AGENTS.length - folded.length}
+                expanded={all}
+                onExpandedChange={setAll}
+              />
+            ) : null}
+          </Sidebar.NavSection>
+        </Sidebar.Nav>
+      </Sidebar>
+    </div>
+  );
+}
+
+export const CollapsibleSection: Story = {
+  render: () => <CollapsibleSectionStory />,
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'A NavHeader given `open` and `onOpenChange` becomes a toggle with a chevron, and its rows sit in a NavFold that opens and closes in place. NavFoldAround keeps the current agent (Analyst) in sight while closed, and useSidebarSectionOpen keeps the choice in this browser.',
+      },
+    },
+  },
+};
+
+function ShowMoreRowStory() {
+  const [expanded, setExpanded] = useState(false);
+  const visibleThreads = expanded ? RECENT_THREADS : RECENT_THREADS.slice(0, FOLDED_THREAD_COUNT);
+  return (
+    <div className="flex h-screen">
+      <Sidebar>
+        <Sidebar.Nav>
+          <Sidebar.NavHeader>Recent threads</Sidebar.NavHeader>
+          <Sidebar.NavList>
+            {visibleThreads.map(name => (
+              <Sidebar.NavLink key={name} link={{ name, url: '#', icon: <IconTodos /> }} />
+            ))}
+            <li>
+              <Sidebar.NavShowMore
+                variant="row"
+                foldedCount={RECENT_THREADS.length - FOLDED_THREAD_COUNT}
+                expanded={expanded}
+                onExpandedChange={setExpanded}
+              />
+            </li>
+          </Sidebar.NavList>
+        </Sidebar.Nav>
+      </Sidebar>
+    </div>
+  );
+}
+
+export const ShowMoreRow: Story = {
+  render: () => <ShowMoreRowStory />,
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'The `row` variant of NavShowMore is a quiet nav row: a small ellipsis in the icon slot, so "Show N more" lines up with the labels above it.',
+      },
+    },
+  },
+};
+
+const GROUPS = [
+  {
+    key: 'resources',
+    title: 'Resources',
+    icon: <IconBlocks />,
+    links: [
+      { name: 'Knowledge', url: '#knowledge', icon: <IconLibrary /> },
+      { name: 'Connect', url: '#connect', icon: <IconPlugin1 /> },
+    ],
+  },
+  {
+    key: 'observability',
+    title: 'Observability',
+    icon: <MetricsIcon />,
+    links: [
+      { name: 'Traces', url: '#traces', icon: <TraceIcon /> },
+      { name: 'Logs', url: '#logs', icon: <LogsIcon /> },
+    ],
+  },
+  {
+    key: 'infrastructure',
+    title: 'Infrastructure',
+    icon: <IconCloud />,
+    links: [
+      { name: 'Deploys', url: '#deploys', icon: <IconBox /> },
+      { name: 'Settings', url: '#settings', icon: <IconSettingsGear5 /> },
+    ],
+  },
+];
+
+function NavGroupStory() {
+  const [open, setOpen] = useState<Record<string, boolean>>({ observability: true });
+  const current = '#logs';
+  return (
+    <div className="flex h-screen">
+      <Sidebar>
+        <Sidebar.Nav>
+          <Sidebar.NavSection aria-label="Project">
+            <Sidebar.NavList>
+              <Sidebar.NavLink link={{ name: 'Overview', url: '#', icon: <IconHome /> }} />
+              {GROUPS.map(group => (
+                <Sidebar.NavGroup
+                  key={group.key}
+                  title={group.title}
+                  icon={group.icon}
+                  open={open[group.key] ?? false}
+                  onOpenChange={next => setOpen(prev => ({ ...prev, [group.key]: next }))}
+                  isActive={group.links.some(link => link.url === current)}
+                >
+                  {group.links.map(link => (
+                    <Sidebar.NavLink key={link.url} link={link} isActive={link.url === current} />
+                  ))}
+                </Sidebar.NavGroup>
+              ))}
+            </Sidebar.NavList>
+          </Sidebar.NavSection>
+        </Sidebar.Nav>
+      </Sidebar>
+    </div>
+  );
+}
+
+export const NavGroup: Story = {
+  render: () => <NavGroupStory />,
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'A NavGroup is a row that unfolds its pages in place under it, along a thin line under its icon. Closed, it lights up when one of its pages is the current one.',
       },
     },
   },

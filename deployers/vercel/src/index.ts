@@ -102,7 +102,11 @@ if (mastra.getStorage()) {
   mastra.__registerInternalWorkflow(scoreTracesWorkflow);
 }
 
-const app = await createHonoServer(mastra, { tools: getToolExports(tools) });
+// Vercel exposes waitUntil through its request context (what @vercel/functions reads), not through
+// Hono's context, so hand it to the server explicitly to keep background work like title generation alive.
+const waitUntil = (promise) => globalThis[Symbol.for('@vercel/request-context')]?.get?.()?.waitUntil?.(promise);
+
+const app = await createHonoServer(mastra, { tools: getToolExports(tools), waitUntil });
 
 export const GET = handle(app);
 export const POST = handle(app);

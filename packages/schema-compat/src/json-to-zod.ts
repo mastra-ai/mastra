@@ -211,7 +211,21 @@ function parseObject(objectSchema: JsonSchemaObject & { type: 'object' }, refs: 
   return output;
 }
 
-const parserOverride = (schema: JsonSchemaObject, refs: Refs) => {
+const parserOverride = (schema: JsonSchemaObject, refs: Refs): string | undefined => {
+  // Upstream writes `discriminator.propertyName` into the generated code unescaped.
+  // Drop the hint when the name needs escaping so the oneOf is parsed as a plain union.
+  const discriminator = (schema as { discriminator?: { propertyName?: unknown } }).discriminator;
+  if (
+    schema.oneOf &&
+    discriminator &&
+    typeof discriminator === 'object' &&
+    typeof discriminator.propertyName === 'string' &&
+    JSON.stringify(discriminator.propertyName) !== `"${discriminator.propertyName}"`
+  ) {
+    const { discriminator: _discriminator, ...rest } = schema as JsonSchemaObject & { discriminator?: unknown };
+    return parseSchema(rest as JsonSchemaObject, refs);
+  }
+
   let parsed = '';
   let seen = refs.seen.get(schema);
   if (its.an.anyOf(schema)) {
@@ -258,7 +272,7 @@ const parserOverride = (schema: JsonSchemaObject, refs: Refs) => {
         if (discriminators.length > 0) {
           const discriminator = discriminators[0];
           if (discriminator) {
-            parsed = `z.discriminatedUnion("${discriminator}", [${schema.anyOf
+            parsed = `z.discriminatedUnion(${JSON.stringify(discriminator)}, [${schema.anyOf
               .map((schema, i) =>
                 parseSchema(schema, {
                   ...refs,

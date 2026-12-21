@@ -336,7 +336,7 @@ const workspace = new Workspace({
 The index tool accepts the same supplied `path`, `content`, and optional metadata as `workspace.index()`. Because it can trigger embedding calls and vector-store writes, require approval when agents shouldn't mutate the index without review:
 
 ```typescript title="src/mastra/workspaces.ts"
-import { Workspace, LocalFilesystem } from '@mastra/core/workspace'
+import { Workspace, LocalFilesystem, WORKSPACE_TOOLS } from '@mastra/core/workspace'
 
 const workspace = new Workspace({
   filesystem: new LocalFilesystem({ basePath: './workspace' }),

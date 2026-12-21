@@ -19,17 +19,17 @@ npx create-mastra@latest
 
 The default starter creates an agent harness with workspace tools, memory, task tracking, web access, recurring schedules, storage, and observability. Select the Mastra Gateway, OpenAI, Anthropic, Gemini, or xAI as your model provider.
 
-Provide both the project name and provider to create the project without prompts. This example uses Anthropic; you can also pass `openai`, `google`, `xai`, or `mastra`. With `mastra`, also pass `--llm-api-key` to skip the browser sign-in, see [Mastra Gateway](#mastra-gateway):
+Provide both the project name and provider to create the project without prompts. This example uses Mastra Gateway, which is recommended for new projects because one key works across providers and calls show per-request cost. You can also pass `openai`, `anthropic`, `google`, or `xai`. With `mastra`, the command opens the browser to sign in and create a key; pass `--llm-api-key` to skip the browser sign-in, see [Mastra Gateway](#mastra-gateway):
 
 ```bash npm2yarn
-npx create-mastra@latest my-mastra-project --llm anthropic
+npx create-mastra@latest my-mastra-project --llm mastra
 ```
 
 Omit `--llm` to select the provider and optionally enter its API key interactively. The interactive setup also offers to connect your project to the Mastra platform. If enabled, the command opens the browser authentication flow and creates a platform project with the same name as the local project. It then writes `MASTRA_PLATFORM_ACCESS_TOKEN` and `MASTRA_PROJECT_ID` to `.env`.
 
 ### Mastra Gateway
 
-Select **Mastra Gateway** to call every model with one key. The command opens the browser to sign in to Mastra, creates a Gateway API key, and writes it to `.env` as `MASTRA_GATEWAY_API_KEY`. The agent's models use the `mastra/` prefix, for example `mastra/openai/gpt-6.1-sol`.
+Mastra Gateway is the recommended provider for new projects. If you already have an OpenAI, Anthropic, Google, or xAI API key, you can select that provider instead and keep using your key. Select **Mastra Gateway** to call every model with one key. The command opens the browser to sign in to Mastra, creates a Gateway API key, and writes it to `.env` as `MASTRA_GATEWAY_API_KEY`. The agent's models use the `mastra/` prefix, for example `__MASTRA_GATEWAY_OPENAI_MODEL__`.
 
 Model calls are paid per token from your Gateway credits. If your balance is $0, the command offers to open the Add credits page of the Mastra dashboard, where you pick an amount and can turn on automatic top-ups. Setup continues while you do that, and the final summary links the page again.
 
@@ -50,6 +50,14 @@ npx create-mastra@latest my-mastra-project --template agent-harness
 ```bash npm2yarn
 npx create-mastra@latest my-mastra-project --template https://github.com/mastra-ai/template-agent-harness
 ```
+
+To use a template that lives in a folder of a GitHub repository, pass the folder in degit format, `<owner>/<repository>[/<path>][#<ref>]`. Without `#<ref>`, the CLI uses `main`, then `master`:
+
+```bash npm2yarn
+npx create-mastra@latest my-mastra-project --template mastra-ai/mastra/templates/template-agent-harness#main
+```
+
+The folder must be a standalone Mastra project with its own `package.json` and `src/mastra/index.ts`. Its dependencies can't use `workspace:`, `catalog:`, `link:`, or `file:` specifiers. GitHub folder URLs (`https://github.com/<owner>/<repository>/tree/...`) aren't supported.
 
 Leave the template value blank to select a template interactively:
 
@@ -74,6 +82,8 @@ After installing dependencies, the command:
 1. Detects supported coding assistants on `PATH` and installs Mastra skills. If none are detected, it installs universal skills.
 1. Creates an initial Git commit when the current directory and generated project aren't already inside Git repositories.
 
+Mastra skills give coding agents current Mastra APIs and model IDs. Without them, agents write Mastra code from memory and can use outdated APIs or model IDs. Skip them only when you manage skills another way or no coding agent works in the project, for example in CI.
+
 Use `--no-skills` or `--no-git` to skip these steps. Skills and Git setup failures produce warnings but don't remove a successfully created project.
 
 ## Conflicts and validation
@@ -88,74 +98,76 @@ Invalid flags, project names, and GitHub URLs are rejected before any project fi
 
 <PropertiesTable
   content={[
-  {
-    name: '[project-name]',
-    type: 'string',
-    description: 'Project directory and package name. When omitted, the command prompts for it.',
-    isOptional: true,
-  },
-  {
-    name: '--empty',
-    type: 'boolean',
-    description: 'Create a minimal, provider-free Mastra project.',
-    isOptional: true,
-  },
-  {
-    name: '-l, --llm <provider>',
-    type: 'string',
-    description: 'Managed agent-harness provider: mastra, openai, anthropic, google, or xai.',
-    isOptional: true,
-  },
-  {
-    name: '-k, --llm-api-key <key>',
-    type: 'string',
-    description:
-      'Write the selected provider API key to the generated .env file when automatic provider setup succeeds.',
-    isOptional: true,
-  },
-  {
-    name: '--no-skills',
-    type: 'boolean',
-    description: 'Skip automatic Mastra skills installation.',
-    isOptional: true,
-  },
-  {
-    name: '--no-git',
-    type: 'boolean',
-    description: 'Skip automatic Git initialization and the initial commit.',
-    isOptional: true,
-  },
-  {
-    name: '--no-install',
-    type: 'boolean',
-    description: 'Skip dependency installation.',
-    isOptional: true,
-  },
-  {
-    name: '-t, --template [template]',
-    type: 'string',
-    description: 'Use a template slug or public GitHub URL. Omit the value to select interactively.',
-    isOptional: true,
-  },
-  {
-    name: '--timeout <milliseconds>',
-    type: 'number',
-    description: 'Positive integer timeout for dependency installation. Defaults to 60000.',
-    isOptional: true,
-  },
-  {
-    name: '--version',
-    type: 'boolean',
-    description: 'Print the create-mastra version.',
-    isOptional: true,
-  },
-  {
-    name: '--help',
-    type: 'boolean',
-    description: 'Display command help.',
-    isOptional: true,
-  },
-]}
+    {
+      name: '[project-name]',
+      type: 'string',
+      description: 'Project directory and package name. When omitted, the command prompts for it.',
+      isOptional: true,
+    },
+    {
+      name: '--empty',
+      type: 'boolean',
+      description: 'Create a minimal, provider-free Mastra project.',
+      isOptional: true,
+    },
+    {
+      name: '-l, --llm <provider>',
+      type: 'string',
+      description: 'Managed agent-harness provider: mastra, openai, anthropic, google, or xai.',
+      isOptional: true,
+    },
+    {
+      name: '-k, --llm-api-key <key>',
+      type: 'string',
+      description:
+        'Write the selected provider API key to the generated .env file when automatic provider setup succeeds.',
+      isOptional: true,
+    },
+    {
+      name: '--no-skills',
+      type: 'boolean',
+      description:
+        'Skip installing Mastra skills. Coding agents use them for current Mastra APIs and model IDs; keep them unless you install skills another way.',
+      isOptional: true,
+    },
+    {
+      name: '--no-git',
+      type: 'boolean',
+      description: 'Skip automatic Git initialization and the initial commit.',
+      isOptional: true,
+    },
+    {
+      name: '--no-install',
+      type: 'boolean',
+      description: 'Skip dependency installation.',
+      isOptional: true,
+    },
+    {
+      name: '-t, --template [template]',
+      type: 'string',
+      description:
+        'Use a template slug, a public GitHub URL, or a GitHub folder in degit format (`<owner>/<repository>[/<path>][#<ref>]`). Omit the value to select interactively.',
+      isOptional: true,
+    },
+    {
+      name: '--timeout <milliseconds>',
+      type: 'number',
+      description: 'Positive integer timeout for dependency installation. Defaults to 60000.',
+      isOptional: true,
+    },
+    {
+      name: '--version',
+      type: 'boolean',
+      description: 'Print the create-mastra version.',
+      isOptional: true,
+    },
+    {
+      name: '--help',
+      type: 'boolean',
+      description: 'Display command help.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Telemetry

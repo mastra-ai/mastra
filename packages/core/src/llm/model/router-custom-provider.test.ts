@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Agent } from '../../agent/index.js';
 import { createMockModel } from '../../test-utils/llm-mock.js';
+import { ModelRouterLanguageModel } from './router.js';
 
 // Mock the @ai-sdk/openai-compatible-v6 module BEFORE importing it
 vi.mock('@ai-sdk/openai-compatible-v6', async () => {
@@ -57,6 +58,51 @@ describe('ModelRouter - Custom Provider Support', () => {
       // Verify chatModel was called with the modelId
       const mockInstance = vi.mocked(createOpenAICompatible).mock.results[0].value;
       expect(mockInstance.chatModel).toHaveBeenCalledWith('my-model');
+    });
+  });
+
+  describe('OpenCode Go session header on the custom-URL route', () => {
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+    const resolveOpencodeGo = (headers?: Record<string, string>) =>
+      new ModelRouterLanguageModel({
+        id: 'opencode-go/deepseek-v4.1-flash',
+        url: 'https://opencode.ai/inference/go/openai/v1',
+        apiKey: 'test-key',
+        ...(headers ? { headers } : {}),
+      });
+
+    it('reuses x-thread-id as the session header instead of generating a new value', async () => {
+      const model = resolveOpencodeGo({ 'x-thread-id': 'conversation-123' });
+
+      await model.resolveApiProviderId();
+
+      expect(createOpenAICompatible).toHaveBeenCalledWith(
+        expect.objectContaining({
+          headers: { 'x-thread-id': 'conversation-123', 'x-opencode-session': 'conversation-123' },
+        }),
+      );
+    });
+
+    it('preserves an explicitly supplied session header', async () => {
+      const model = resolveOpencodeGo({ 'X-OpenCode-Session': 'explicit-session' });
+
+      await model.resolveApiProviderId();
+
+      expect(createOpenAICompatible).toHaveBeenCalledWith(
+        expect.objectContaining({ headers: { 'X-OpenCode-Session': 'explicit-session' } }),
+      );
+    });
+
+    it('generates a stable UUID and reuses the cached model across repeated resolutions', async () => {
+      const model = resolveOpencodeGo();
+
+      await model.resolveApiProviderId();
+      await model.resolveApiProviderId();
+
+      expect(createOpenAICompatible).toHaveBeenCalledTimes(1);
+      const headers = vi.mocked(createOpenAICompatible).mock.calls[0]![0].headers as Record<string, string>;
+      expect(headers['x-opencode-session']).toMatch(UUID_RE);
     });
   });
 

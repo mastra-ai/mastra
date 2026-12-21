@@ -4,10 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { GithubIssueReconciler } from '../../github/issue-reconciler.js';
 import type { GithubPullRequestDiscovery, GithubPullRequestReconciler } from '../../github/rules.js';
-import type { dispatchGithubWebhook } from '../../github/webhook.js';
+import type { dispatchGithubWebhook, GithubWebhookDispatchIntegration } from '../../github/webhook.js';
 import { createPlatformConnectClient } from '../platform-connect.js';
 import { PlatformGithubEventWorker } from './event-worker.js';
-import type { PlatformGithubEventDispatchIntegration, PlatformGithubEventStorage } from './event-worker.js';
+import type { PlatformGithubEventStorage } from './event-worker.js';
+import { legacyGithubEventHandler } from './legacy-events.js';
+import { LinkedGithubRepositories } from './linked-repositories.js';
+import { PlatformGithubModes } from './mode.js';
+import type { PlatformGithubModeStorage } from './mode.js';
+
+/** What a legacy GitHub App webhook names: the linked repository and its installation. */
+const LINKED = { repository: { id: 101, full_name: 'acme/repo' }, installation: { id: 7 } };
 
 const baseUrl = 'https://platform.example.com';
 const accessToken = 'platform-token';
@@ -36,14 +43,14 @@ function createSettingsStorage(initial: unknown = null) {
   };
 }
 
-function createGithub(): PlatformGithubEventDispatchIntegration {
+function createGithub(): GithubWebhookDispatchIntegration {
   return {
     integrationStorage: {} as never,
     sourceControlStorage: {
       sessions: { getBySessionId: async () => ({ userId: 'user-1', orgId: 'org-1' }) },
     },
     getRepositoryCollaboratorPermission: vi.fn<
-      PlatformGithubEventDispatchIntegration['getRepositoryCollaboratorPermission']
+      GithubWebhookDispatchIntegration['getRepositoryCollaboratorPermission']
     >(async () => 'write'),
   };
 }
@@ -76,7 +83,7 @@ function createWorker(input: {
   pullRequestReconcileIntervalMs?: number;
   issueReconcileIntervalMs?: number;
   pollEventsEnabled?: boolean;
-  github?: PlatformGithubEventDispatchIntegration;
+  github?: GithubWebhookDispatchIntegration;
   /**
    * Repositories the worker should treat as linked to a factory project. Pass
    * `[]` for a "nothing configured" scenario. Defaults to the installation/repo
@@ -111,13 +118,45 @@ function createWorker(input: {
       }),
     },
   };
+  const client = createPlatformConnectClient({ baseUrl, accessToken, fetch: input.fetchImpl });
+  const ingestFactoryEvent = input.ingestFactoryEvent;
+  // Every org is on the legacy app, so each linked repository's events reach it.
+  const handle = legacyGithubEventHandler({
+    delivery: {
+      controller: {} as never,
+      github: input.github ?? createGithub(),
+      ingestFactoryEvent: ingestFactoryEvent ? event => ingestFactoryEvent(event) : undefined,
+      dispatch: input.dispatch,
+    },
+    repositories: new LinkedGithubRepositories(() => sourceControl.projectRepositories as never),
+    modes: new PlatformGithubModes(
+      () => ({ integrationId: 'github', settings: { get: async () => null, save: async () => {} } }) as unknown as PlatformGithubModeStorage,
+    ),
+  });
   return new PlatformGithubEventWorker({
-    client: createPlatformConnectClient({ baseUrl, accessToken, fetch: input.fetchImpl }),
-    controller: {} as never,
-    github: input.github ?? createGithub(),
+    client,
+    handle,
+    // As the integration does for legacy installations.
+    refreshRepositoryNames: async targets => {
+      for (const installationId of new Set(targets.map(target => target.installationId))) {
+        try {
+          const { repositories } = await client.request<{ repositories: Array<{ id: number; fullName: string }> }>(
+            'GET',
+            `/v1/server/github-app/installations/${installationId}/repositories`,
+          );
+          for (const target of targets) {
+            const name = target.installationId === installationId
+              ? repositories.find(repository => repository.id === target.id)?.fullName
+              : undefined;
+            if (name) target.fullName = name;
+          }
+        } catch {
+          // The integration logs a failed refresh and sweeps under the stored name.
+        }
+      }
+    },
     storage: input.storage,
     sourceControl: sourceControl as never,
-    ingestFactoryEvent: input.ingestFactoryEvent,
     reconcileFactoryState: input.reconcileFactoryState,
     reconcileIssuesFactoryState: input.reconcileIssuesFactoryState,
     discoverPullRequests: input.discoverPullRequests,
@@ -128,7 +167,6 @@ function createWorker(input: {
     pollEventsEnabled: input.pollEventsEnabled,
     intervalMs: input.intervalMs ?? 1_000,
     now: input.now,
-    dispatch: input.dispatch,
   });
 }
 
@@ -167,37 +205,37 @@ describe('PlatformGithubEventWorker', () => {
                 id: '1000-0',
                 deliveryId: 'delivery-opened',
                 event: 'issues',
-                payload: { action: 'opened' },
+                payload: { ...LINKED, action: 'opened' },
               },
               {
                 id: '1000-1',
                 deliveryId: 'delivery-pr-opened',
                 event: 'pull_request',
-                payload: { action: 'opened' },
+                payload: { ...LINKED, action: 'opened' },
               },
               {
                 id: '1001-0',
                 deliveryId: 'delivery-sync',
                 event: 'pull_request',
-                payload: { action: 'synchronize' },
+                payload: { ...LINKED, action: 'synchronize' },
               },
               {
                 id: '1002-0',
                 deliveryId: 'delivery-review-requested',
                 event: 'pull_request',
-                payload: { action: 'review_requested' },
+                payload: { ...LINKED, action: 'review_requested' },
               },
               {
                 id: '1003-0',
                 deliveryId: 'delivery-1',
                 event: 'pull_request',
-                payload: { action: 'closed' },
+                payload: { ...LINKED, action: 'closed' },
               },
               {
                 id: '1004-0',
                 deliveryId: 'delivery-push',
                 event: 'push',
-                payload: { ref: 'refs/heads/main' },
+                payload: { ...LINKED, ref: 'refs/heads/main' },
               },
             ],
             nextCursor: '1004-0',
@@ -222,32 +260,32 @@ describe('PlatformGithubEventWorker', () => {
     const parsedIssueOpened = {
       event: 'issues',
       deliveryId: 'delivery-opened',
-      payload: { action: 'opened' },
+      payload: { ...LINKED, action: 'opened' },
     };
     const parsedPullRequestOpened = {
       event: 'pull_request',
       deliveryId: 'delivery-pr-opened',
-      payload: { action: 'opened' },
+      payload: { ...LINKED, action: 'opened' },
     };
     const parsedSynchronize = {
       event: 'pull_request',
       deliveryId: 'delivery-sync',
-      payload: { action: 'synchronize' },
+      payload: { ...LINKED, action: 'synchronize' },
     };
     const parsedReviewRequested = {
       event: 'pull_request',
       deliveryId: 'delivery-review-requested',
-      payload: { action: 'review_requested' },
+      payload: { ...LINKED, action: 'review_requested' },
     };
     const parsedClosed = {
       event: 'pull_request',
       deliveryId: 'delivery-1',
-      payload: { action: 'closed' },
+      payload: { ...LINKED, action: 'closed' },
     };
     const parsedPush = {
       event: 'push',
       deliveryId: 'delivery-push',
-      payload: { ref: 'refs/heads/main' },
+      payload: { ...LINKED, ref: 'refs/heads/main' },
     };
     const dispatchDependencies = expect.objectContaining({
       controller: expect.anything(),
@@ -273,7 +311,7 @@ describe('PlatformGithubEventWorker', () => {
       {
         event: 'issues',
         deliveryId: 'delivery-opened',
-        payload: { action: 'opened' },
+        payload: { ...LINKED, action: 'opened' },
       },
       dispatchDependencies,
     );
@@ -326,31 +364,31 @@ describe('PlatformGithubEventWorker', () => {
                 id: '2000-0',
                 deliveryId: 'delivery-review',
                 event: 'pull_request_review',
-                payload: { action: 'submitted' },
+                payload: { ...LINKED, action: 'submitted' },
               },
               {
                 id: '2001-0',
                 deliveryId: 'delivery-comment',
                 event: 'issue_comment',
-                payload: { action: 'created' },
+                payload: { ...LINKED, action: 'created' },
               },
               {
                 id: '2002-0',
                 deliveryId: 'delivery-comment-edited',
                 event: 'issue_comment',
-                payload: { action: 'edited' },
+                payload: { ...LINKED, action: 'edited' },
               },
               {
                 id: '2003-0',
                 deliveryId: 'delivery-pr-comment-edited',
                 event: 'issue_comment',
-                payload: { action: 'edited', issue: { pull_request: { url: 'pr' } } },
+                payload: { ...LINKED, action: 'edited', issue: { pull_request: { url: 'pr' } } },
               },
               {
                 id: '2004-0',
                 deliveryId: 'delivery-review-edited',
                 event: 'pull_request_review',
-                payload: { action: 'edited' },
+                payload: { ...LINKED, action: 'edited' },
               },
             ],
             nextCursor: '2004-0',
@@ -381,12 +419,12 @@ describe('PlatformGithubEventWorker', () => {
     expect(ingestFactoryEvent).toHaveBeenNthCalledWith(1, {
       event: 'pull_request_review',
       deliveryId: 'delivery-review',
-      payload: { action: 'submitted' },
+      payload: { ...LINKED, action: 'submitted' },
     });
     expect(ingestFactoryEvent).toHaveBeenNthCalledWith(2, {
       event: 'issue_comment',
       deliveryId: 'delivery-comment',
-      payload: { action: 'created' },
+      payload: { ...LINKED, action: 'created' },
     });
     expect(ingestFactoryEvent).toHaveBeenNthCalledWith(
       3,
@@ -426,11 +464,21 @@ describe('PlatformGithubEventWorker', () => {
                 id: `300${index}-0`,
                 deliveryId: `delivery-${action}`,
                 event: 'issues',
-                payload: { action },
+                payload: { ...LINKED, action },
               })),
-              { id: '3100-0', deliveryId: 'delivery-pr-labeled', event: 'pull_request', payload: { action: 'labeled' } },
-              { id: '3101-0', deliveryId: 'delivery-pr-reopened', event: 'pull_request', payload: { action: 'reopened' } },
-              { id: '3102-0', deliveryId: 'delivery-pr-edited', event: 'pull_request', payload: { action: 'edited' } },
+              {
+                id: '3100-0',
+                deliveryId: 'delivery-pr-labeled',
+                event: 'pull_request',
+                payload: { ...LINKED, action: 'labeled' },
+              },
+              {
+                id: '3101-0',
+                deliveryId: 'delivery-pr-reopened',
+                event: 'pull_request',
+                payload: { ...LINKED, action: 'reopened' },
+              },
+              { id: '3102-0', deliveryId: 'delivery-pr-edited', event: 'pull_request', payload: { ...LINKED, action: 'edited' } },
             ],
             nextCursor: '3102-0',
           });
@@ -439,7 +487,13 @@ describe('PlatformGithubEventWorker', () => {
       }
       throw new Error(`Unexpected request: ${url}`);
     });
-    const worker = createWorker({ fetchImpl, storage: settings.storage, now: () => 1_000, dispatch, ingestFactoryEvent });
+    const worker = createWorker({
+      fetchImpl,
+      storage: settings.storage,
+      now: () => 1_000,
+      dispatch,
+      ingestFactoryEvent,
+    });
 
     await worker.init(createDeps());
     await worker.start();
@@ -456,12 +510,16 @@ describe('PlatformGithubEventWorker', () => {
     await worker.stop();
   });
 
-  it('advances the cursor when one subscription fails so the bad target does not poison later events', async () => {
+  it('retries an event that fails for a subscription on later polls, then moves past it so it does not poison later events', async () => {
     const settings = createSettingsStorage();
     const dispatch = vi
       .fn<typeof dispatchGithubWebhook>()
-      .mockResolvedValueOnce({ delivered: 1, failed: 1, skipped: 0, ignored: false })
-      .mockResolvedValue({ delivered: 1, failed: 0, skipped: 0, ignored: false });
+      .mockImplementation(async event => ({
+        delivered: 1,
+        failed: event.deliveryId === 'delivery-1' ? 1 : 0,
+        skipped: 0,
+        ignored: false,
+      }));
     const eventCursors: string[] = [];
     const fetchImpl = vi.fn<typeof fetch>(async input => {
       const url = new URL(String(input));
@@ -479,7 +537,7 @@ describe('PlatformGithubEventWorker', () => {
                 id: '1002-0',
                 deliveryId: 'delivery-2',
                 event: 'pull_request',
-                payload: { action: 'synchronize' },
+                payload: { ...LINKED, action: 'synchronize' },
               },
             ],
             nextCursor: '1002-0',
@@ -491,7 +549,7 @@ describe('PlatformGithubEventWorker', () => {
               id: '1001-0',
               deliveryId: 'delivery-1',
               event: 'pull_request',
-              payload: { action: 'synchronize' },
+              payload: { ...LINKED, action: 'synchronize' },
             },
           ],
           nextCursor: '1001-0',
@@ -506,26 +564,25 @@ describe('PlatformGithubEventWorker', () => {
     await worker.start();
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(dispatch).toHaveBeenCalledTimes(2);
-    expect(eventCursors[0]).toContain('afterTimestamp=');
-    expect(eventCursors[1]).toContain('afterEventId=1001-0');
-    expect(eventCursors[2]).toContain('afterEventId=1002-0');
+    // The first attempt fails, so the cursor stays and the next poll reads the event again.
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(settings.read()?.repositories['101']).not.toHaveProperty('afterEventId');
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(dispatch.mock.calls.map(([event]) => event.deliveryId)).toEqual([
+      'delivery-1',
+      'delivery-1',
+      'delivery-1',
+      'delivery-2',
+    ]);
     expect(settings.read()).toEqual({
       version: 1,
       repositories: { '101': { afterEventId: '1002-0' } },
     });
-    expect(deps.logger.warn).toHaveBeenCalledWith(
-      'Platform GitHub event completed with failed subscription deliveries',
-      {
-        repositoryId: 101,
-        deliveryId: 'delivery-1',
-        delivered: 1,
-        failed: 1,
-      },
-    );
-    expect(deps.logger.error).not.toHaveBeenCalledWith(
-      'Platform GitHub repository event polling failed',
-      expect.anything(),
+    expect(deps.logger.error).toHaveBeenCalledWith(
+      'Platform GitHub event gave up on failed subscription deliveries',
+      expect.objectContaining({ repositoryId: 101, deliveryId: 'delivery-1', failed: 1, attempts: 3 }),
     );
     await worker.stop();
   });
@@ -547,7 +604,7 @@ describe('PlatformGithubEventWorker', () => {
       if (url.pathname.endsWith('/repositories/101/events')) {
         if (url.searchParams.has('afterEventId')) return json({ events: [], nextCursor: null });
         return json({
-          events: [{ id: '1001-0', deliveryId: 'delivery-1', event: 'pull_request', payload: { action: 'closed' } }],
+          events: [{ id: '1001-0', deliveryId: 'delivery-1', event: 'pull_request', payload: { ...LINKED, action: 'closed' } }],
           nextCursor: '1001-0',
         });
       }
@@ -596,7 +653,7 @@ describe('PlatformGithubEventWorker', () => {
               id: '1001-0',
               deliveryId: 'delivery-1',
               event: 'issues',
-              payload: { action: 'closed' },
+              payload: { ...LINKED, action: 'closed' },
             },
           ],
           nextCursor: '1001-0',
@@ -1209,7 +1266,7 @@ describe('PlatformGithubEventWorker', () => {
       } as never;
     }
 
-    async function captureGate(github?: PlatformGithubEventDispatchIntegration) {
+    async function captureGate(github?: GithubWebhookDispatchIntegration) {
       const dispatch = vi.fn<typeof dispatchGithubWebhook>().mockResolvedValue({
         delivered: 1,
         failed: 0,
@@ -1227,7 +1284,7 @@ describe('PlatformGithubEventWorker', () => {
         if (url.pathname.endsWith('/repositories/101/events')) {
           if (url.searchParams.has('afterTimestamp')) {
             return json({
-              events: [{ id: '1000-0', deliveryId: 'delivery-1', event: 'issues', payload: { action: 'opened' } }],
+              events: [{ id: '1000-0', deliveryId: 'delivery-1', event: 'issues', payload: { ...LINKED, action: 'opened' } }],
               nextCursor: '1000-0',
             });
           }

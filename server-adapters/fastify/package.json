@@ -1,6 +1,6 @@
 {
   "name": "@mastra/fastify",
-  "version": "1.5.30-alpha.6",
+  "version": "1.5.36-alpha.5",
   "description": "Mastra Fastify adapter for the server",
   "type": "module",
   "main": "dist/index.js",
@@ -31,8 +31,9 @@
     "@mastra/server": "workspace:*"
   },
   "devDependencies": {
-    "@ai-sdk/openai": "^2.0.139",
+    "@ai-sdk/openai": "^2.0.146",
     "@copilotkit/aimock": "^1.46.0",
+    "@fastify/cors": "^11.4.3",
     "@fastify/swagger": "^9.9.2",
     "@fastify/swagger-ui": "^6.1.2",
     "@internal/lint": "workspace:*",
@@ -45,15 +46,15 @@
     "@mastra/memory": "workspace:*",
     "@mastra/observability": "workspace:*",
     "@mastra/server-adapters-test-suite": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "fastify": "^5.12.7",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.10",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "zod": "catalog:"
   },
   "peerDependencies": {
-    "@mastra/core": ">=1.85.1-0 <2.0.0-0",
+    "@mastra/core": ">=1.86.0-0 <2.0.0-0",
     "fastify": "^5.0.0"
   },
   "engines": {

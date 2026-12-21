@@ -309,7 +309,7 @@ export const listExperimentResultsQuerySchema = paginationQuerySchema.extend({
 });
 
 const targetTypeQuerySchema = z
-  .enum(['agent', 'workflow', 'scorer', 'processor'])
+  .enum(['agent', 'agent-controller', 'workflow', 'scorer', 'processor'])
   .optional()
   .describe('Only return records attached to targets of this type');
 
@@ -402,6 +402,12 @@ export const addItemBodySchema = z.object({
 });
 
 export const updateItemBodySchema = z.object({
+  expectedItemVersion: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe('Only update if the current item has this datasetVersion'),
   input: z.unknown().optional().describe('Input data for the dataset item'),
   groundTruth: z.unknown().optional().describe('Expected output for comparison'),
   expectedTrajectory: trajectoryExpectationSchema,
@@ -430,10 +436,15 @@ export const triggerExperimentBodySchema = z
         'When true (default), spawns the in-process runner. When false, creates the experiment without running it: the caller drives the loop via run-item (targeted) or result submission (target-less).',
       ),
     targetType: z
-      .enum(['agent', 'workflow', 'scorer'])
+      .enum(['agent', 'agent-controller', 'workflow', 'scorer'])
       .optional()
-      .describe('Type of target to run against. Required when start is true. Optional for create-only experiments.'),
-    targetId: z.string().optional().describe('ID of the target. Required when targetType is set.'),
+      .describe(
+        'Type of target to run against. Required when start is true. Optional for create-only experiments. An agent-controller target runs each item in a new session of that agent controller.',
+      ),
+    targetId: z
+      .string()
+      .optional()
+      .describe('ID of the target (the registration key for an agent controller). Required when targetType is set.'),
     id: z
       .string()
       .optional()
@@ -450,9 +461,22 @@ export const triggerExperimentBodySchema = z
       .object({ provider: z.string().min(1), modelId: z.string().min(1) })
       .optional()
       .describe(
-        'Model to run an agent target on for this experiment only, instead of the model the agent is configured with. Passed per call; the agent itself is not changed and the model is not stored on the experiment.',
+        'Model to run an agent or agent-controller target on for this experiment only, instead of the model the agent is configured with. Passed per call; the agent itself is not changed and the model is not stored on the experiment.',
       ),
-    maxConcurrency: z.number().optional().describe('Maximum concurrent executions'),
+    maxConcurrency: z.number().int().positive().optional().describe('Maximum concurrent executions'),
+    itemTimeout: z.number().int().positive().optional().describe('Per-item timeout in milliseconds'),
+    maxRetries: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe('Retries per item after a failed attempt (tool-mock and abort errors are never retried)'),
+    durable: z
+      .boolean()
+      .optional()
+      .describe(
+        'Start the experiment as a durable evented workflow instead of in this process. Its events go on the Mastra pubsub, so it only runs where something handles them. Only serializable options are allowed.',
+      ),
     provenance: z
       .object({
         source: z.string().optional(),
@@ -488,9 +512,9 @@ export const triggerExperimentBodySchema = z
       .optional()
       .describe('Version overrides for sub-agent delegation during experiment execution'),
   })
-  .refine(body => !body.agentModel || body.targetType === 'agent', {
+  .refine(body => !body.agentModel || body.targetType === 'agent' || body.targetType === 'agent-controller', {
     path: ['agentModel'],
-    message: 'agentModel is only supported when targetType is "agent"',
+    message: 'agentModel is only supported when targetType is "agent" or "agent-controller"',
   })
   .refine(body => !body.agentModel || body.start !== false, {
     path: ['agentModel'],
@@ -499,6 +523,12 @@ export const triggerExperimentBodySchema = z
 
 export const runExperimentItemBodySchema = z.object({
   attempt: z.number().int().min(0).optional().describe('Zero-based repetition index. Defaults to 0.'),
+  agentModel: z
+    .object({ provider: z.string().min(1), modelId: z.string().min(1) })
+    .optional()
+    .describe(
+      'Model to run an agent or agent-controller target on for this item, instead of the model the agent is configured with.',
+    ),
   requestContext: z
     .record(z.string(), z.unknown())
     .optional()
@@ -617,9 +647,14 @@ export const experimentResponseSchema = z.object({
   datasetId: z.string().nullable(),
   datasetVersion: z.number().int().nullable(),
   agentVersion: z.string().nullable().optional(),
-  targetType: z.enum(['agent', 'workflow', 'scorer', 'processor']).nullable(),
+  targetType: z.enum(['agent', 'agent-controller', 'workflow', 'scorer', 'processor']).nullable(),
   targetId: z.string().nullable(),
   scorerIds: z.array(z.string()).nullable().optional(),
+  scorerVersions: z
+    .record(z.string(), z.string())
+    .nullable()
+    .optional()
+    .describe('Stored-scorer version IDs pinned for this experiment, keyed by scorer ID'),
   name: z.string().optional(),
   description: z.string().optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
@@ -728,6 +763,10 @@ export const experimentResultResponseSchema = z.union([
     output: agentExperimentOutputSchema.nullable(),
   }),
   experimentResultBaseSchema.extend({
+    targetType: z.literal('agent-controller'),
+    output: agentExperimentOutputSchema.pick({ text: true }).nullable(),
+  }),
+  experimentResultBaseSchema.extend({
     targetType: z.literal('scorer'),
     output: scorerExperimentOutputSchema.nullable(),
   }),
@@ -736,6 +775,19 @@ export const experimentResultResponseSchema = z.union([
     output: z.unknown().nullable(),
   }),
 ]);
+
+// Returned by the submit-result route: the upserted result row plus the scores that couldn't be saved.
+// Optional because servers older than this field don't send it; clients must not read its absence as success.
+export const submitExperimentResultResponseSchema = experimentResultResponseSchema.and(
+  z.object({
+    scoreFailures: z
+      .array(z.object({ scorerId: z.string(), error: z.string() }))
+      .optional()
+      .describe(
+        'Scores that could not be saved; the result row is saved regardless. Missing from servers that predate this field, in which case whether every score was saved is unknown.',
+      ),
+  }),
+);
 
 // Returned by the run-item route: the upserted result row plus the scorer runs.
 export const runExperimentItemResponseSchema = z.object({

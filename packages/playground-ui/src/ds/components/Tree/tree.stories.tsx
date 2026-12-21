@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { FolderGit2 } from 'lucide-react';
 import { useState, useCallback } from 'react';
 import { Button } from '../Button';
+import { Card, CardContent } from '../Card';
 import { TooltipProvider } from '../Tooltip';
 import { Tree } from './tree';
 import { IconFileBend } from '@/ds/icons/central/IconFileBend';
@@ -13,7 +14,7 @@ import { IconScript } from '@/ds/icons/central/IconScript';
 import { TrashIcon } from '@/ds/icons/TrashIcon';
 
 const meta: Meta<typeof Tree> = {
-  title: 'DataDisplay/Tree',
+  title: 'Design System/DataDisplay/Tree',
   component: Tree,
   parameters: {
     layout: 'centered',
@@ -29,28 +30,28 @@ export const Default: Story = {
       <Tree>
         <Tree.Folder defaultOpen>
           <Tree.FolderTrigger>
-            <Tree.Icon className="text-muted-foreground">
+            <Tree.Icon tone="muted">
               <IconFolder1 />
             </Tree.Icon>
             <Tree.Label>src</Tree.Label>
           </Tree.FolderTrigger>
           <Tree.FolderContent>
             <Tree.File id="src/index.ts">
-              <Tree.Icon className="text-foreground">
+              <Tree.Icon tone="ink">
                 <IconScript />
               </Tree.Icon>
               <Tree.Label>index.ts</Tree.Label>
             </Tree.File>
             <Tree.Folder defaultOpen>
               <Tree.FolderTrigger>
-                <Tree.Icon className="text-muted-foreground">
+                <Tree.Icon tone="muted">
                   <IconFolder1 />
                 </Tree.Icon>
                 <Tree.Label>components</Tree.Label>
               </Tree.FolderTrigger>
               <Tree.FolderContent>
                 <Tree.File id="src/components/App.tsx">
-                  <Tree.Icon className="text-foreground">
+                  <Tree.Icon tone="ink">
                     <IconScript />
                   </Tree.Icon>
                   <Tree.Label>App.tsx</Tree.Label>
@@ -58,7 +59,7 @@ export const Default: Story = {
               </Tree.FolderContent>
             </Tree.Folder>
             <Tree.File id="src/utils.ts">
-              <Tree.Icon className="text-foreground">
+              <Tree.Icon tone="ink">
                 <IconScript />
               </Tree.Icon>
               <Tree.Label>utils.ts</Tree.Label>
@@ -66,19 +67,19 @@ export const Default: Story = {
           </Tree.FolderContent>
         </Tree.Folder>
         <Tree.File id="package.json">
-          <Tree.Icon className="text-muted-foreground">
+          <Tree.Icon tone="muted">
             <IconFileText />
           </Tree.Icon>
           <Tree.Label>package.json</Tree.Label>
         </Tree.File>
         <Tree.File id="README.md">
-          <Tree.Icon className="text-foreground">
+          <Tree.Icon tone="ink">
             <IconFileText />
           </Tree.Icon>
           <Tree.Label>README.md</Tree.Label>
         </Tree.File>
         <Tree.File id="LICENSE">
-          <Tree.Icon className="text-muted-foreground">
+          <Tree.Icon tone="muted">
             <IconFileBend />
           </Tree.Icon>
           <Tree.Label>LICENSE</Tree.Label>
@@ -96,20 +97,20 @@ function WithSelectionExample() {
       <Tree selectedId={selected} onSelect={setSelected}>
         <Tree.Folder defaultOpen>
           <Tree.FolderTrigger>
-            <Tree.Icon className="text-muted-foreground">
+            <Tree.Icon tone="muted">
               <IconFolder1 />
             </Tree.Icon>
             <Tree.Label>src</Tree.Label>
           </Tree.FolderTrigger>
           <Tree.FolderContent>
             <Tree.File id="src/index.ts">
-              <Tree.Icon className="text-foreground">
+              <Tree.Icon tone="ink">
                 <IconScript />
               </Tree.Icon>
               <Tree.Label>index.ts</Tree.Label>
             </Tree.File>
             <Tree.File id="src/utils.ts">
-              <Tree.Icon className="text-foreground">
+              <Tree.Icon tone="ink">
                 <IconScript />
               </Tree.Icon>
               <Tree.Label>utils.ts</Tree.Label>
@@ -117,7 +118,7 @@ function WithSelectionExample() {
           </Tree.FolderContent>
         </Tree.Folder>
         <Tree.File id="package.json">
-          <Tree.Icon className="text-muted-foreground">
+          <Tree.Icon tone="muted">
             <IconFileText />
           </Tree.Icon>
           <Tree.Label>package.json</Tree.Label>
@@ -129,6 +130,36 @@ function WithSelectionExample() {
 
 export const WithSelection: Story = {
   render: () => <WithSelectionExample />,
+};
+
+/** `variant="inset"`: the tree as a well inside a card, its selected row's wash kept clear of the rounded edge. */
+export const Inset: Story = {
+  render: () => (
+    <Card className="w-75">
+      <CardContent>
+        <Tree variant="inset" selectedId="pages/onboarding">
+          <Tree.File id="pages/onboarding">
+            <Tree.Icon tone="muted">
+              <IconFileText />
+            </Tree.Icon>
+            <Tree.Label>Onboarding</Tree.Label>
+          </Tree.File>
+          <Tree.File id="pages/billing">
+            <Tree.Icon tone="muted">
+              <IconFileText />
+            </Tree.Icon>
+            <Tree.Label>Billing</Tree.Label>
+          </Tree.File>
+          <Tree.File id="pages/roadmap">
+            <Tree.Icon tone="muted">
+              <IconFileText />
+            </Tree.Icon>
+            <Tree.Label>Roadmap</Tree.Label>
+          </Tree.File>
+        </Tree>
+      </CardContent>
+    </Card>
+  ),
 };
 
 export const WithActions: Story = {
@@ -146,14 +177,14 @@ export const WithActions: Story = {
                 </span>
               }
             >
-              <Tree.Icon className="text-muted-foreground">
+              <Tree.Icon tone="muted">
                 <IconFolder1 />
               </Tree.Icon>
               <Tree.Label>src</Tree.Label>
             </Tree.FolderTrigger>
             <Tree.FolderContent>
               <Tree.File id="src/index.ts">
-                <Tree.Icon className="text-foreground">
+                <Tree.Icon tone="ink">
                   <IconScript />
                 </Tree.Icon>
                 <Tree.Label>index.ts</Tree.Label>
@@ -173,14 +204,14 @@ export const WithActions: Story = {
                     </span>
                   }
                 >
-                  <Tree.Icon className="text-muted-foreground">
+                  <Tree.Icon tone="muted">
                     <IconFolder1 />
                   </Tree.Icon>
                   <Tree.Label>components</Tree.Label>
                 </Tree.FolderTrigger>
                 <Tree.FolderContent>
                   <Tree.File id="src/components/App.tsx">
-                    <Tree.Icon className="text-foreground">
+                    <Tree.Icon tone="ink">
                       <IconScript />
                     </Tree.Icon>
                     <Tree.Label>App.tsx</Tree.Label>
@@ -210,14 +241,14 @@ export const CustomContent: Story = {
           <Tree.FolderContent>
             <Tree.File>
               <Tree.Icon>
-                <IconScript className="text-muted-foreground" />
+                <IconScript tone="muted" />
               </Tree.Icon>
               <Tree.Label>core</Tree.Label>
               <span className="ml-auto text-meta text-muted-foreground">v2.1.0</span>
             </Tree.File>
             <Tree.File>
               <Tree.Icon>
-                <IconScript className="text-muted-foreground" />
+                <IconScript tone="muted" />
               </Tree.Icon>
               <Tree.Label>cli</Tree.Label>
               <span className="ml-auto text-meta text-muted-foreground">v1.0.3</span>
@@ -272,7 +303,7 @@ function WithInlineCreationExample() {
                 </span>
               }
             >
-              <Tree.Icon className="text-muted-foreground">
+              <Tree.Icon tone="muted">
                 <IconFolder1 />
               </Tree.Icon>
               <Tree.Label>src</Tree.Label>
@@ -290,7 +321,7 @@ function WithInlineCreationExample() {
                 file.type === 'folder' ? (
                   <Tree.Folder key={file.id}>
                     <Tree.FolderTrigger>
-                      <Tree.Icon className="text-muted-foreground">
+                      <Tree.Icon tone="muted">
                         <IconFolder1 />
                       </Tree.Icon>
                       <Tree.Label>{file.name}</Tree.Label>
@@ -299,7 +330,7 @@ function WithInlineCreationExample() {
                   </Tree.Folder>
                 ) : (
                   <Tree.File key={file.id} id={file.id}>
-                    <Tree.Icon className="text-foreground">
+                    <Tree.Icon tone="ink">
                       <IconScript />
                     </Tree.Icon>
                     <Tree.Label>{file.name}</Tree.Label>

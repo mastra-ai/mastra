@@ -319,6 +319,15 @@ export const providerSchema = z.object({
   docUrl: z.string().optional(),
   models: z.array(z.string()),
   modelReleaseDates: z.record(z.string(), z.string()).optional(),
+  /** The Mastra Gateway's credits for the server's key, as the gateway reports them. Only on the `mastra` provider. */
+  credits: z
+    .object({
+      /** Requests fail until credits are added; false while the organization's own provider keys (BYOK) can serve them. */
+      outOfCredits: z.boolean(),
+      /** The gateway's add-credits page for the key's organization, when the gateway sends one. */
+      topUpUrl: z.string().optional(),
+    })
+    .optional(),
 });
 
 /**
@@ -335,6 +344,24 @@ export type ProviderListItem = z.infer<typeof providerSchema>;
  * Returns a record of agent ID to serialized agent
  */
 export const listAgentsResponseSchema = z.record(z.string(), serializedAgentSchema);
+
+/**
+ * One agent as `GET /agents/list/light` reports it: the fields a list, a picker or a sidebar reads, and
+ * nothing else. A stored agent is reported from one coherent version — its latest, the one
+ * `GET /agents` shows for it — read without building the agent, and a code agent from the agent
+ * itself.
+ */
+export const agentLightSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string().optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
+
+/**
+ * Schema for `GET /agents/list/light`: a record of agent id to the fields a list reads.
+ */
+export const listAgentsLightResponseSchema = z.record(z.string(), agentLightSchema);
 
 /**
  * Schema for list tools endpoint response
@@ -807,6 +834,36 @@ export const subscribeAgentThreadBodySchema = agentThreadBodySchema.extend({
     .describe('Emit one thread-history chunk with stored messages before live parts'),
 });
 
+export const setAgentObjectiveBodySchema = z.object({
+  objective: z.string(),
+  judgeModelId: z.string().optional(),
+  maxRuns: z.number().optional(),
+});
+
+export const updateAgentObjectiveBodySchema = z.object({
+  judgeModelId: z.string().optional(),
+  maxRuns: z.number().optional(),
+  status: z.enum(['active', 'paused', 'done']).optional(),
+});
+
+export const agentObjectiveRecordSchema = z.object({
+  id: z.string().optional(),
+  objective: z.string(),
+  status: z.enum(['active', 'paused', 'done']),
+  runsUsed: z.number(),
+  maxRuns: z.number().optional(),
+  judgeModelId: z.string().optional(),
+  startedAt: z.number(),
+  updatedAt: z.number(),
+  pausedReason: z.string().optional(),
+});
+
+export const agentObjectiveResponseSchema = z.object({ goal: agentObjectiveRecordSchema.optional() });
+
+export const agentThreadPathParams = agentIdPathParams.extend({ threadId: z.string().min(1) });
+
+export const agentThreadQuerySchema = z.object({ resourceId: z.string().optional() });
+
 export const abortAgentThreadBodySchema = agentThreadBodySchema.extend({
   threadId: z.string().min(1),
   clearPendingSignals: z.boolean().optional(),
@@ -836,6 +893,10 @@ export const sendToolApprovalBodySchema = z.object({
 
 export const abortAgentThreadResponseSchema = z.object({
   aborted: z.boolean(),
+  // Set only when an abort could not stop anything because the target run has
+  // already finished. Clients stop retrying on this marker instead of polling
+  // an abort that can never be acknowledged. Absent on every other response.
+  reason: z.literal('finished').optional(),
 });
 
 /**

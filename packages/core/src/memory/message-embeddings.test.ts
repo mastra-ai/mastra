@@ -74,6 +74,32 @@ describe('extractMessageEmbeddingText', () => {
     expect(extractMessageEmbeddingText(msg)).toBe('first second');
   });
 
+  it('embeds a message that only has a structured tool result (#33674)', () => {
+    const msg = message({ role: 'assistant' });
+    msg.content.parts = [
+      {
+        type: 'tool-invocation',
+        toolInvocation: {
+          state: 'result',
+          toolCallId: 'c1',
+          toolName: 'weather',
+          args: {},
+          result: { city: 'Paris', tempC: 21 },
+        },
+      },
+    ] as any;
+    expect(extractMessageEmbeddingText(msg)).toBe('weather: {"city":"Paris","tempC":21}');
+  });
+
+  it('keeps text-only embedding for messages that have text and tool results', () => {
+    const msg = message({ role: 'assistant', text: 'It is sunny' });
+    msg.content.parts.push({
+      type: 'tool-invocation',
+      toolInvocation: { state: 'result', toolCallId: 'c1', toolName: 'weather', args: {}, result: { tempC: 21 } },
+    } as any);
+    expect(extractMessageEmbeddingText(msg)).toBe('It is sunny');
+  });
+
   it('prefers content.content when it has text', () => {
     const msg = message({ text: 'from parts' });
     msg.content.content = 'from content';
@@ -96,8 +122,13 @@ describe('chunkMessageText', () => {
 });
 
 describe('resolveMaxChunkChars', () => {
-  it('uses the explicit option first', () => {
-    expect(resolveMaxChunkChars({ maxChunkChars: 2000, embedder: { maxInputTokens: 512 } })).toBe(2000);
+  it('caps an explicit maxChunkChars at the embedder input limit', () => {
+    expect(resolveMaxChunkChars({ maxChunkChars: 2000, embedder: { maxInputTokens: 512 } })).toBe(1536);
+  });
+
+  it('keeps an explicit maxChunkChars below the embedder limit or without a declared limit', () => {
+    expect(resolveMaxChunkChars({ maxChunkChars: 1000, embedder: { maxInputTokens: 512 } })).toBe(1000);
+    expect(resolveMaxChunkChars({ maxChunkChars: 32768 })).toBe(32768);
   });
 
   it('converts the embedder token window with headroom when no option is set', () => {
@@ -171,6 +202,19 @@ describe('buildMessageEmbeddingRows', () => {
     expect(memoryIndex.ids).toEqual([MESSAGE_ID]);
   });
 
+  it('keeps record keys free of NUL, which PostgreSQL strips from stored snapshot keys', async () => {
+    const rows = await buildMessageEmbeddingRows({
+      items: [{ message: message() }],
+      embed,
+      maxChunkChars: 100,
+      embeddedMessages: new Map(),
+      indexName: 'memory_messages_2000',
+    });
+
+    expect(rows.embeddedEntries.map(([key]) => key)).toEqual([JSON.stringify(['memory_messages_2000', MESSAGE_ID])]);
+    expect(rows.embeddedEntries.every(([key]) => !key.includes('\0'))).toBe(true);
+  });
+
   it('reads thread metadata only when something will be written', async () => {
     const loadThreadMetadata = vi.fn(async () => new Map([['thread-1', { projectId: 'p1' }]]));
     const embeddedMessages = new Map<string, string>();
@@ -223,7 +267,7 @@ describe('buildMessageEmbeddingRows', () => {
     });
 
     expect(rows.metadata.map(row => row.message_id)).toEqual(['ok']);
-    expect(rows.embeddedEntries.map(([key]) => key)).toEqual(['i\u0000ok']);
+    expect(rows.embeddedEntries.map(([key]) => key)).toEqual([JSON.stringify(['i', 'ok'])]);
     expect(onEmbedError).toHaveBeenCalledWith(
       expect.objectContaining({ message: 'rate limited' }),
       expect.objectContaining({ id: 'bad' }),

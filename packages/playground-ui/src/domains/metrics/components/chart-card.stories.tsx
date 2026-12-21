@@ -5,7 +5,7 @@ import { EDGE_BUCKET_AXIS } from '../lib/chart-axis';
 import { CHART_COLORS } from '../lib/chart-colors';
 import { formatAxisUsd } from '../lib/chart-format';
 import { ChartArea } from './chart-area';
-import { ChartCard } from './chart-card';
+import { ChartCard, ChartCardSkeleton } from './chart-card';
 import { Button } from '@/ds/components/Button';
 import { MetricsLineChart, MetricsLineChartLegend } from '@/ds/components/MetricsLineChart';
 import type { MetricsLineChartSeries } from '@/ds/components/MetricsLineChart';
@@ -228,21 +228,15 @@ export const EditableTitle: Story = {
   ),
 };
 
-/** `isLoading`: a skeleton in place of the total. */
+/** `ChartCardSkeleton`: a skeleton in place of the total. */
 export const CompactLoading: Story = {
   render: () => (
     <div className="w-[min(32rem,calc(100vw-3rem))]">
-      <ChartCard
-        variant="compact"
-        title="Tokens"
-        total="1.6M"
-        isLoading
-        toolbar={<MetricsLineChartLegend series={tokenSeries} />}
-      >
+      <ChartCardSkeleton variant="compact" title="Tokens" toolbar={<MetricsLineChartLegend series={tokenSeries} />}>
         <ChartArea>
           <MetricsLineChart data={data} series={tokenSeries} height="fill" showLegend={false} isLoading />
         </ChartArea>
-      </ChartCard>
+      </ChartCardSkeleton>
     </div>
   ),
 };
@@ -306,13 +300,13 @@ export const Hero: Story = {
   ),
 };
 
-/** `variant="hero"` with `isLoading`: the skeleton keeps the total's trimmed height, so the header doesn't move when it lands. */
+/** `ChartCardSkeleton` with `variant="hero"`: the skeleton keeps the total's trimmed height, so the header doesn't move when it lands. */
 export const HeroLoading: Story = {
   render: () => (
     <div className="w-[min(56rem,calc(100vw-3rem))]">
-      <ChartCard variant="hero" title="Spend sum" total="$138.92" change="+71.4%" isLoading>
+      <ChartCardSkeleton variant="hero" title="Spend sum">
         <MetricsLineChart data={data} series={byModel} height={384} showLegend={false} isLoading />
-      </ChartCard>
+      </ChartCardSkeleton>
     </div>
   ),
 };

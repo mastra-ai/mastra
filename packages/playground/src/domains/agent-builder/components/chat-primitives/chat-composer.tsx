@@ -1,6 +1,5 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { IconArrowUp } from '@mastra/playground-ui/icons/central/IconArrowUp';
-import { IconLoadingCircle } from '@mastra/playground-ui/icons/central/IconLoadingCircle';
 import type { CSSProperties } from 'react';
 import { useEffect, useMemo, useRef } from 'react';
 import { useAgentColor } from '../../contexts/agent-color-context';
@@ -52,7 +51,7 @@ export const ChatComposer = ({
   return (
     <form onSubmit={onSubmit} className="shrink-0">
       <div
-        className="rounded-3xl border border-border bg-background px-3 pt-2.5 transition-colors focus-within:border-[var(--agent-color-bg)]"
+        className="rounded-3xl border border-border bg-background px-3 pt-3 transition-colors focus-within:border-[var(--agent-color-bg)]"
         style={containerStyle}
         data-testid={containerTestId}
       >
@@ -73,8 +72,9 @@ export const ChatComposer = ({
             tooltip={isRunning ? 'Generating…' : 'Send'}
             disabled={!canSubmit}
             data-testid={submitTestId}
+            loading={isRunning}
           >
-            {isRunning ? <IconLoadingCircle className="animate-spin" /> : <IconArrowUp />}
+            <IconArrowUp />
           </Button>
         </div>
       </div>

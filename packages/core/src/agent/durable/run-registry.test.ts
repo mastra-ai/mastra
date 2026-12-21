@@ -12,14 +12,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
+import { InMemoryStore } from '../../storage';
 import { Agent } from '../agent';
 import { createDurableAgent } from './create-durable-agent';
+import { createEventedAgent } from './create-evented-agent';
 import {
   endRunSpansWithError,
   ExtendedRunRegistry,
   getActiveDurableAgentWorkflowExecutions,
   globalRunRegistry,
   RunRegistry,
+  shareColdBuild,
 } from './run-registry';
 
 // ---------------------------------------------------------------------------
@@ -326,12 +329,12 @@ describe('globalRunRegistry missing-key lookups', () => {
     await expect(mastra.shutdown()).resolves.toBeUndefined();
   });
 
-  it('skips valueless entries while collecting active workflow executions', async () => {
+  it('does not create an entry when reading an unknown run', async () => {
     const mastra = new Mastra();
-    const runId = 'valueless-run';
+    const runId = 'unread-run';
 
     expect(globalRunRegistry.get(runId)).toBeUndefined();
-    expect([...globalRunRegistry.keys()]).toContain(runId);
+    expect([...globalRunRegistry.keys()]).not.toContain(runId);
     expect(getActiveDurableAgentWorkflowExecutions(mastra)).toEqual([]);
     await expect(mastra.shutdown()).resolves.toBeUndefined();
   });
@@ -342,5 +345,60 @@ describe('globalRunRegistry missing-key lookups', () => {
     expect(() => endRunSpansWithError(runId, new Error('test error'))).not.toThrow();
     expect(globalRunRegistry.has(runId)).toBe(false);
     expect([...globalRunRegistry.keys()]).not.toContain(runId);
+  });
+
+  it.each([
+    { where: 'in one process', deliversAcrossProcesses: false, concurrentUpdates: true, ends: 1 },
+    {
+      where: 'behind a broker, where a worker ends it',
+      deliversAcrossProcesses: true,
+      concurrentUpdates: true,
+      ends: 0,
+    },
+    { where: 'on the in-process fallback', deliversAcrossProcesses: true, concurrentUpdates: false, ends: 1 },
+  ])('ends the open model step $ends times $where', async ({ deliversAcrossProcesses, concurrentUpdates, ends }) => {
+    const pubsub = new EventEmitterPubSub();
+    vi.spyOn(pubsub, 'deliversAcrossProcesses', 'get').mockReturnValue(deliversAcrossProcesses);
+    const storage = new InMemoryStore();
+    vi.spyOn((await storage.getStore('workflows'))!, 'supportsConcurrentUpdates').mockReturnValue(concurrentUpdates);
+    const agent = createEventedAgent({
+      agent: new Agent({ id: 'evented', name: 'evented', instructions: '', model: 'openai/gpt-4o' }),
+    });
+    new Mastra({ agents: { agent }, pubsub, storage, logger: false });
+    const openStepSpan = { error: vi.fn() };
+    globalRunRegistry.set('failed-run', makeEntry({ openStepSpan }));
+
+    await (agent as any).emitError('failed-run', new Error('run failed'));
+
+    globalRunRegistry.delete('failed-run');
+    expect(openStepSpan.error).toHaveBeenCalledTimes(ends);
+  });
+});
+
+describe('shareColdBuild', () => {
+  // `start` runs before the starter's abort listener exists; an abort it causes must still stop the starter.
+  it('stops the starter when its signal aborts while the build starts', async () => {
+    const mastra = new Mastra({ logger: false });
+    const controller = new AbortController();
+    let abandoned: (() => boolean) | undefined;
+
+    const shared = shareColdBuild(
+      'start-aborts-run',
+      mastra,
+      'key',
+      isAbandoned => {
+        abandoned = isAbandoned;
+        controller.abort(new Error('claim lost'));
+        return new Promise<never>(() => {});
+      },
+      controller.signal,
+    );
+
+    await expect(shared.build).rejects.toThrow('claim lost');
+    expect(abandoned?.()).toBe(true);
+    // The slot is gone, so the next caller starts its own build instead of joining the abandoned one.
+    const next = shareColdBuild('start-aborts-run', mastra, 'key', async () => 'fresh');
+    expect(next.started).toBeDefined();
+    await expect(next.build).resolves.toBe('fresh');
   });
 });

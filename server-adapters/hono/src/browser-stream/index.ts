@@ -1,4 +1,3 @@
-import type { createNodeWebSocket as CreateNodeWebSocket } from '@hono/node-ws';
 import type { Mastra } from '@mastra/core/mastra';
 import { handleInputMessage, ViewerRegistry } from '@mastra/server/browser-stream';
 import type { BrowserStreamConfig, BrowserStreamResult } from '@mastra/server/browser-stream';
@@ -6,6 +5,8 @@ import type { Context, Env, Hono, MiddlewareHandler, Schema } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 
 import { createAuthMiddleware } from '../auth-middleware';
+import { createNodeWebSocket } from './node-websocket';
+import type { UpgradableServer } from './node-websocket';
 import { UpgradeTicketStore } from './upgrade-tickets';
 
 const TICKET_BODY_MAX_BYTES = 4 * 1024;
@@ -98,6 +99,10 @@ function isSameOrigin(origin: string, requestHost: string | undefined): boolean 
   return originHost !== '' && originHost.toLowerCase() === host.toLowerCase();
 }
 
+function importAtRuntime(specifier: string): Promise<unknown> {
+  return import(/* @vite-ignore */ /* webpackIgnore: true */ specifier);
+}
+
 /**
  * Set up WebSocket-based browser stream endpoint for real-time screencast viewing.
  *
@@ -145,20 +150,20 @@ export async function setupBrowserStream<E extends Env, S extends Schema, B exte
   app: Hono<E, S, B>,
   config: HonoBrowserStreamConfig,
 ): Promise<BrowserStreamResult | null> {
-  // Dynamic import to avoid bundling ws into non-Node environments (e.g. Cloudflare Workers).
-  // The variable-based specifier prevents bundlers from resolving the module at build time.
-  let createNodeWebSocket: typeof CreateNodeWebSocket;
+  // Dynamic import to avoid bundling ws into non-Node environments (e.g. Cloudflare Workers)
+  // or into `mastra build` output, where its optional native addons would become hard imports.
+  // Passing the specifier through a function keeps bundlers from folding it into a literal.
+  let WebSocketServer: typeof import('ws').WebSocketServer;
   try {
-    const mod = '@hono/node-ws';
-    const honoNodeWs = await import(/* @vite-ignore */ /* webpackIgnore: true */ mod);
-    createNodeWebSocket = honoNodeWs.createNodeWebSocket;
+    const ws = (await importAtRuntime('ws')) as typeof import('ws');
+    WebSocketServer = ws.WebSocketServer ?? (ws as unknown as { default: typeof import('ws') }).default.WebSocketServer;
   } catch {
-    // @hono/node-ws is not available (e.g. no ws package installed).
+    // ws is not available.
     // This is expected in non-Node environments — silently disable browser streaming.
     return null;
   }
 
-  const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app });
+  const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket(app, WebSocketServer);
   const registry = new ViewerRegistry();
 
   // Normalize the API prefix so we can build paths like `${apiPrefix}/agents/...`
@@ -300,7 +305,7 @@ export async function setupBrowserStream<E extends Env, S extends Schema, B exte
     // route is usable from clients that can't send a body.
     let threadId = c.req.query('threadId');
     try {
-      const body = await c.req.json();
+      const body = await c.req.json<{ threadId?: unknown } | null>();
       if (!threadId && typeof body?.threadId === 'string') {
         threadId = body.threadId;
       }
@@ -359,8 +364,13 @@ export async function setupBrowserStream<E extends Env, S extends Schema, B exte
       // Parse threadId from request body
       let threadId: string | undefined;
       try {
-        const body = await c.req.json();
-        threadId = body?.threadId;
+        const body = await c.req.json<{ threadId?: unknown } | null>();
+        if (body?.threadId !== undefined && body.threadId !== null && typeof body.threadId !== 'string') {
+          return c.json({ error: 'threadId must be a string' }, 400);
+        }
+        if (typeof body?.threadId === 'string') {
+          threadId = body.threadId;
+        }
       } catch {
         // No body or invalid JSON - proceed without threadId
       }
@@ -390,5 +400,5 @@ export async function setupBrowserStream<E extends Env, S extends Schema, B exte
     }
   });
 
-  return { injectWebSocket: injectWebSocket as (server: unknown) => void, registry };
+  return { injectWebSocket: server => injectWebSocket(server as UpgradableServer), registry };
 }

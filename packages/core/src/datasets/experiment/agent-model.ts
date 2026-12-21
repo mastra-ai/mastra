@@ -6,12 +6,22 @@ import type { ExperimentConfig } from './types';
 export function assertAgentModelTarget(
   config: Pick<ExperimentConfig, 'agentModel' | 'targetType'> & { task?: unknown },
 ) {
-  if (config.agentModel && (config.task || config.targetType !== 'agent')) {
+  if (!config.agentModel) return;
+  // An agent controller session selects its model by id, so it takes only a `provider/model` string.
+  if (!config.task && config.targetType === 'agent-controller' && typeof config.agentModel !== 'string') {
     throw new MastraError({
       id: 'EXPERIMENT_INVALID_AGENT_MODEL',
       domain: 'STORAGE',
       category: 'USER',
-      text: 'agentModel is only supported for agent targets (targetType: "agent")',
+      text: 'agentModel for agent-controller targets must be a "provider/model" string',
+    });
+  }
+  if (config.task || (config.targetType !== 'agent' && config.targetType !== 'agent-controller')) {
+    throw new MastraError({
+      id: 'EXPERIMENT_INVALID_AGENT_MODEL',
+      domain: 'STORAGE',
+      category: 'USER',
+      text: 'agentModel is only supported for agent and agent-controller targets',
     });
   }
 }

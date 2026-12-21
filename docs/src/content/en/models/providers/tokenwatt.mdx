@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "tokenwatt/qwen/qwen3-coder-30b-a3b-instruct"
+  model: "tokenwatt/qwen/qwen3.8-27b"
 });
 
 // Generate a response
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -46,16 +46,16 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 <ProviderModelsTable
   models={[
   {
-    "model": "tokenwatt/qwen/qwen3-coder-30b-a3b-instruct",
+    "model": "tokenwatt/qwen/qwen3.8-27b",
     "imageInput": false,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 131072,
+    "reasoning": true,
+    "contextWindow": 262144,
     "maxOutput": 65536,
-    "inputCost": 0.07,
-    "outputCost": 0.28
+    "inputCost": 0.06,
+    "outputCost": 2
   }
 ]}
 />
@@ -72,9 +72,10 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.tokenwatt.io/v1",
-    id: "tokenwatt/qwen/qwen3-coder-30b-a3b-instruct",
+    id: "tokenwatt/qwen/qwen3.8-27b",
     apiKey: process.env.TOKENWATT_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -91,11 +92,12 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "tokenwatt/qwen/qwen3-coder-30b-a3b-instruct"
-      : "tokenwatt/qwen/qwen3-coder-30b-a3b-instruct";
+      ? "tokenwatt/qwen/qwen3.8-27b"
+      : "tokenwatt/qwen/qwen3.8-27b";
   }
 });
 ```

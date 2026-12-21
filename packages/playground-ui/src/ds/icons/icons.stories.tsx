@@ -2,13 +2,12 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import * as centralIconModules from './central';
 import { Icon } from './Icon';
 import type { IconSize } from './Icon';
+import { iconTones } from './icon-tones';
+import type { IconTone } from './icon-tones';
 import {
   AgentIcon,
-  AgentCoinIcon,
-  AgentNetworkCoinIcon,
   AiIcon,
   ApiIcon,
-  BranchIcon,
   ByteDanceIcon,
   CohereBrandIcon,
   FireworksIcon,
@@ -22,28 +21,16 @@ import {
   CheckIcon,
   CircleDotIcon,
   ClaudeIcon,
-  ChevronIcon,
   CommitIcon,
   CrossIcon,
-  DbIcon,
-  DebugIcon,
   DeepSeekIcon,
-  DeploymentIcon,
-  DividerIcon,
   DocsIcon,
-  EnvIcon,
-  FiltersIcon,
   FolderIcon,
   GeminiIcon,
-  GithubCoinIcon,
   GithubIcon,
   GoogleIcon,
-  HomeIcon,
-  InfoIcon,
   JudgeIcon,
-  LatencyIcon,
   LogsIcon,
-  McpCoinIcon,
   McpServerIcon,
   MetaIcon,
   MicrosoftIcon,
@@ -56,18 +43,13 @@ import {
   OpenRouterIcon,
   PromptIcon,
   QwenIcon,
-  RepoIcon,
   SakanaIcon,
   SettingsIcon,
   SlashIcon,
   TencentIcon,
-  ToolCoinIcon,
   ToolsIcon,
   TraceIcon,
-  TsIcon,
   TypesafeIcon,
-  VariablesIcon,
-  WorkflowCoinIcon,
   WorkflowIcon,
   XaiIcon,
   ZaiIcon,
@@ -87,7 +69,7 @@ import { IconSquareBehindSquare1 } from '@/ds/icons/central/IconSquareBehindSqua
 import { Sizes } from '@/ds/tokens/sizes';
 
 const meta: Meta<typeof Icon> = {
-  title: 'Icons/All Icons',
+  title: 'Design System/Icons/All Icons',
   component: Icon,
   parameters: {
     layout: 'centered',
@@ -104,7 +86,7 @@ export const CentralIcons: Story = {
     <div className="grid w-200 grid-cols-4 gap-4">
       {centralIcons.map(([name, CentralIcon]) => (
         <div key={name} className="flex min-w-0 flex-col items-center gap-2 rounded-lg bg-card p-3">
-          <Icon size="lg" className="text-foreground">
+          <Icon size="lg" tone="ink">
             <CentralIcon />
           </Icon>
           <span className="max-w-full truncate text-caption text-muted-foreground">{name.replace(/^Icon/, '')}</span>
@@ -116,46 +98,26 @@ export const CentralIcons: Story = {
 
 const icons = [
   { name: 'AgentIcon', component: AgentIcon },
-  { name: 'AgentCoinIcon', component: AgentCoinIcon },
-  { name: 'AgentNetworkCoinIcon', component: AgentNetworkCoinIcon },
   { name: 'AiIcon', component: AiIcon },
   { name: 'ApiIcon', component: ApiIcon },
-  { name: 'BranchIcon', component: BranchIcon },
   { name: 'CheckIcon', component: CheckIcon },
   { name: 'CircleDotIcon', component: CircleDotIcon },
-  { name: 'ChevronIcon', component: ChevronIcon },
   { name: 'CommitIcon', component: CommitIcon },
   { name: 'CrossIcon', component: CrossIcon },
-  { name: 'DbIcon', component: DbIcon },
-  { name: 'DebugIcon', component: DebugIcon },
-  { name: 'DeploymentIcon', component: DeploymentIcon },
-  { name: 'DividerIcon', component: DividerIcon },
   { name: 'DocsIcon', component: DocsIcon },
-  { name: 'EnvIcon', component: EnvIcon },
-  { name: 'FiltersIcon', component: FiltersIcon },
   { name: 'FolderIcon', component: FolderIcon },
-  { name: 'GithubCoinIcon', component: GithubCoinIcon },
   { name: 'GithubIcon', component: GithubIcon },
   { name: 'GoogleIcon', component: GoogleIcon },
-  { name: 'HomeIcon', component: HomeIcon },
-  { name: 'InfoIcon', component: InfoIcon },
   { name: 'JudgeIcon', component: JudgeIcon },
-  { name: 'LatencyIcon', component: LatencyIcon },
   { name: 'LogsIcon', component: LogsIcon },
-  { name: 'McpCoinIcon', component: McpCoinIcon },
   { name: 'McpServerIcon', component: McpServerIcon },
   { name: 'MemoryIcon', component: MemoryIcon },
   { name: 'OpenAIIcon', component: OpenAIIcon },
   { name: 'PromptIcon', component: PromptIcon },
-  { name: 'RepoIcon', component: RepoIcon },
   { name: 'SettingsIcon', component: SettingsIcon },
   { name: 'SlashIcon', component: SlashIcon },
-  { name: 'ToolCoinIcon', component: ToolCoinIcon },
   { name: 'ToolsIcon', component: ToolsIcon },
   { name: 'TraceIcon', component: TraceIcon },
-  { name: 'TsIcon', component: TsIcon },
-  { name: 'VariablesIcon', component: VariablesIcon },
-  { name: 'WorkflowCoinIcon', component: WorkflowCoinIcon },
   { name: 'WorkflowIcon', component: WorkflowIcon },
 ];
 
@@ -163,7 +125,7 @@ const IconGrid = ({ size = 'md' }: { size?: IconSize }) => (
   <div className="grid grid-cols-6 gap-4">
     {icons.map(({ name, component: IconComponent }) => (
       <div key={name} className="flex flex-col items-center gap-2 rounded-lg bg-card state-layer p-3">
-        <Icon size={size} className="text-foreground">
+        <Icon size={size} tone="ink">
           <IconComponent />
         </Icon>
         <span className="text-center text-caption text-muted-foreground">{name.replace('Icon', '')}</span>
@@ -201,7 +163,7 @@ export const IconSizes: Story = {
     <div className="flex items-end gap-8">
       {(['xs', 'sm', 'md', 'lg'] as const).map(size => (
         <div key={size} className="flex flex-col items-center gap-2">
-          <Icon size={size} className="text-foreground">
+          <Icon size={size} tone="ink">
             <AgentIcon />
           </Icon>
           <span className="text-caption text-muted-foreground">
@@ -213,27 +175,18 @@ export const IconSizes: Story = {
   ),
 };
 
+/** Every `tone`: the text inks, then the hues that tell kinds apart. */
 export const IconColors: Story = {
   render: () => (
-    <div className="flex gap-4">
-      <Icon className="text-muted-foreground">
-        <AgentIcon />
-      </Icon>
-      <Icon className="text-foreground">
-        <AgentIcon />
-      </Icon>
-      <Icon className="text-foreground">
-        <AgentIcon />
-      </Icon>
-      <Icon className="text-success-indicator">
-        <AgentIcon />
-      </Icon>
-      <Icon className="text-success-indicator">
-        <AgentIcon />
-      </Icon>
-      <Icon className="text-destructive-foreground">
-        <AgentIcon />
-      </Icon>
+    <div className="flex flex-wrap gap-4">
+      {(Object.keys(iconTones) as IconTone[]).map(tone => (
+        <div key={tone} className="flex flex-col items-center gap-2">
+          <Icon tone={tone}>
+            <AgentIcon />
+          </Icon>
+          <span className="text-caption text-muted-foreground">{tone}</span>
+        </div>
+      ))}
     </div>
   ),
 };
@@ -242,22 +195,10 @@ export const AgentIcons: Story = {
   render: () => (
     <div className="flex gap-4">
       <div className="flex flex-col items-center gap-2 rounded-lg bg-card p-3">
-        <Icon size="lg" className="text-foreground">
+        <Icon size="lg" tone="ink">
           <AgentIcon />
         </Icon>
         <span className="text-caption text-muted-foreground">Agent</span>
-      </div>
-      <div className="flex flex-col items-center gap-2 rounded-lg bg-card p-3">
-        <Icon size="lg" className="text-foreground">
-          <AgentCoinIcon />
-        </Icon>
-        <span className="text-caption text-muted-foreground">AgentCoin</span>
-      </div>
-      <div className="flex flex-col items-center gap-2 rounded-lg bg-card p-3">
-        <Icon size="lg" className="text-foreground">
-          <AgentNetworkCoinIcon />
-        </Icon>
-        <span className="text-caption text-muted-foreground">AgentNetworkCoin</span>
       </div>
     </div>
   ),
@@ -267,16 +208,10 @@ export const WorkflowIcons: Story = {
   render: () => (
     <div className="flex gap-4">
       <div className="flex flex-col items-center gap-2 rounded-lg bg-card p-3">
-        <Icon size="lg" className="text-foreground">
+        <Icon size="lg" tone="ink">
           <WorkflowIcon />
         </Icon>
         <span className="text-caption text-muted-foreground">Workflow</span>
-      </div>
-      <div className="flex flex-col items-center gap-2 rounded-lg bg-card p-3">
-        <Icon size="lg" className="text-foreground">
-          <WorkflowCoinIcon />
-        </Icon>
-        <span className="text-caption text-muted-foreground">WorkflowCoin</span>
       </div>
     </div>
   ),
@@ -286,16 +221,10 @@ export const ToolIcons: Story = {
   render: () => (
     <div className="flex gap-4">
       <div className="flex flex-col items-center gap-2 rounded-lg bg-card p-3">
-        <Icon size="lg" className="text-foreground">
+        <Icon size="lg" tone="ink">
           <ToolsIcon />
         </Icon>
         <span className="text-caption text-muted-foreground">Tools</span>
-      </div>
-      <div className="flex flex-col items-center gap-2 rounded-lg bg-card p-3">
-        <Icon size="lg" className="text-foreground">
-          <ToolCoinIcon />
-        </Icon>
-        <span className="text-caption text-muted-foreground">ToolCoin</span>
       </div>
     </div>
   ),
@@ -303,7 +232,6 @@ export const ToolIcons: Story = {
 
 const brandIcons = [
   { name: 'Github', component: GithubIcon },
-  { name: 'GithubCoin', component: GithubCoinIcon },
   { name: 'Google', component: GoogleIcon },
   { name: 'OpenAI', component: OpenAIIcon },
   { name: 'Claude', component: ClaudeIcon },
@@ -339,7 +267,7 @@ export const BrandIcons: Story = {
     <div className="grid w-200 grid-cols-6 gap-4">
       {brandIcons.map(({ name, component: BrandIcon }) => (
         <div key={name} className="flex flex-col items-center gap-2 rounded-lg bg-card p-3">
-          <Icon size="lg" className="text-foreground">
+          <Icon size="lg" tone="ink">
             <BrandIcon />
           </Icon>
           <span className="text-caption text-muted-foreground">{name}</span>

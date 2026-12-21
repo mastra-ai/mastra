@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { needsApproval } from '@internal/factory-contract';
 
+import { describe, expect, it } from 'vitest';
 import { awaitsAcceptance, defineBoard, workBoard } from '../boards/index.js';
 import { triageWorkBoard } from '../boards/test-utils.js';
-import { needsApproval } from './types.js';
 
 describe('needsApproval', () => {
   const labeled = { workItem: { labels: ['bug', 'Status: Needs Approval'] } };
@@ -34,7 +34,10 @@ describe('needsApproval', () => {
           name: 'PR',
           kind: 'working',
           runner: { context: 'review' },
-          tools: ['factory_review_source', 'factory_record_review_verdict'],
+          outcomes: [
+            { key: 'approve', label: 'Approved', to: 'pr' },
+            { key: 'ship', label: 'Shipped', to: 'shipped' },
+          ],
           nextPhases: ['shipped'],
         },
         shipped: { name: 'Shipped', kind: 'terminal' },

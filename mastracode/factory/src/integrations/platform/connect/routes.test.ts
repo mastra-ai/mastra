@@ -3,7 +3,9 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { fakeRouteAuth, mountApiRoutes } from '../../../routes/test-utils.js';
 import type { TestAuthUser } from '../../../routes/test-utils.js';
+import { createFactoryStorageForTests } from '../../../storage/test-utils.js';
 import { PlatformConnectBinding } from '../foundation/connect-binding.js';
+import type { PlatformConnectLinkStore } from '../foundation/connect-binding.js';
 import { createPlatformConnectClient } from '../platform-connect.js';
 import { buildConnectToolListRoute, buildConnectToolsRoute, buildPlatformConnectRoutes } from './routes.js';
 import type { ConnectToolsSetupMissing, ConnectToolsSource } from './routes.js';
@@ -34,6 +36,10 @@ function buildApp(
     missing?: ConnectToolsSetupMissing;
     resolveTools?: ConnectToolsSource['resolveTools'];
     isAdmin?: boolean;
+    reconnectParams?: (connectionId: string) => Promise<Record<string, string>>;
+    onConnectSession?: (input: { orgId: string; connectionId: string }) => Promise<void>;
+    /** Storage the bindings remember linked connections in, as boot linking gives them. */
+    linkStore?: PlatformConnectLinkStore;
   } = {},
 ): Hono {
   const app = new Hono();
@@ -51,12 +57,24 @@ function buildApp(
     projectId: 'proj_factory',
     fetch: fetchImpl,
   });
-  const providers = ['jira', 'incident-io', 'gitlab', 'vanta'].map(integrationId => ({
-    provider: integrationId,
-    integrationId,
-    connectionIntegrationIds: [integrationId],
-    binding: new PlatformConnectBinding({ integrationId, providerKeys: [integrationId], connect: client }),
-  }));
+  const providers = ['jira', 'incident-io', 'gitlab', 'vanta'].map(integrationId => {
+    // As in production: these providers link the org's existing connections.
+    const binding = new PlatformConnectBinding({
+      integrationId,
+      providerKeys: [integrationId],
+      connect: client,
+      linkOrgConnectionsAtBoot: true,
+    });
+    if (options.linkStore) void binding.ensureBootLinked(options.linkStore);
+    return {
+      provider: integrationId,
+      integrationId,
+      connectionIntegrationIds: [integrationId],
+      binding,
+      ...(integrationId === 'gitlab' && options.reconnectParams ? { reconnectParams: options.reconnectParams } : {}),
+      ...(integrationId === 'gitlab' && options.onConnectSession ? { onConnectSession: options.onConnectSession } : {}),
+    };
+  });
   const projectId = options.connectToolsProjectId;
   const source: ConnectToolsSource | { missing: ConnectToolsSetupMissing } = projectId
     ? {
@@ -77,7 +95,7 @@ function buildApp(
 const org1 = (): TestAuthUser => ({ workosId: 'u1', organizationId: 'org1' });
 
 describe('platform connect routes', () => {
-  it("lists the project's connections that sessions use, not the organization's or GitHub's", async () => {
+  it("lists the project's connections that sessions use, not the organization's or source control's", async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async input => {
       const url = String(input);
       if (url.endsWith('/v2/projects/proj_1/connections')) {
@@ -86,6 +104,8 @@ describe('platform connect routes', () => {
             connection('conn-mcp', 'neon-mcp', 'needs_reauth'),
             connection('conn-linear', 'linear'),
             connection('conn-github', 'github'),
+            connection('conn-gitlab', 'gitlab'),
+            connection('conn-gitlab-self-hosted', 'gitlab-self-hosted'),
           ],
         });
       }
@@ -268,6 +288,82 @@ describe('platform connect routes', () => {
     );
   });
 
+  it('tells the provider which org started the session, and the connection it is for', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => json(SESSION, 201));
+    const onConnectSession = vi.fn(async () => {});
+    const app = buildApp(org1(), fetchImpl, { onConnectSession });
+
+    const response = await app.request('/web/integrations/platform/gitlab/connect-session', { method: 'POST' });
+
+    expect(response.status).toBe(201);
+    expect(onConnectSession).toHaveBeenCalledWith({ orgId: 'org1', connectionId: 'conn-new' });
+  });
+
+  it("drops the new connection and hands out no session when the provider can't record it", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async (_input, init) => (init?.method === 'DELETE' ? new Response(null, { status: 204 }) : json(SESSION, 201)));
+    const onConnectSession = vi.fn(async () => {
+      throw new Error('storage unavailable');
+    });
+    const app = buildApp(org1(), fetchImpl, { onConnectSession });
+
+    const response = await app.request('/web/integrations/platform/gitlab/connect-session', { method: 'POST' });
+
+    expect(response.status).toBe(502);
+    expect(JSON.stringify(await response.json())).not.toContain('conn-new');
+    expect(fetchImpl).toHaveBeenCalledWith(
+      'https://integrations.example.com/v2/connections/conn-new',
+      expect.objectContaining({ method: 'DELETE' }),
+    );
+  });
+
+  it('passes the connection settings the form collected to the platform when minting the session', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => json(SESSION, 201));
+    const app = buildApp(org1(), fetchImpl);
+
+    const response = await app.request('/web/integrations/platform/gitlab/connect-session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ params: { hostname: 'gitlab.example.com' } }),
+    });
+
+    expect(response.status).toBe(201);
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(url).toBe('https://integrations.example.com/v2/projects/proj_factory/integrations/gitlab/connect-sessions');
+    expect(JSON.parse(String(init?.body))).toEqual({ connectionConfig: { hostname: 'gitlab.example.com' } });
+
+    const invalid = await app.request('/web/integrations/platform/gitlab/connect-session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ params: { hostname: 42 } }),
+    });
+    expect(invalid.status).toBe(400);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('mints a session for a bodyless request and rejects malformed or null bodies before calling the platform', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => json(SESSION, 201));
+    const app = buildApp(org1(), fetchImpl);
+    const url = '/web/integrations/platform/gitlab/connect-session';
+
+    const bodyless = await app.request(url, { method: 'POST' });
+    expect(bodyless.status).toBe(201);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body ?? '{}'))).not.toHaveProperty('connectionConfig');
+
+    for (const body of ['{"params":', 'null']) {
+      const response = await app.request(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+      });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: 'invalid_body' });
+    }
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it('mints a reconnect session only for a project connection owned by the provider', async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async input => {
       const url = String(input);
@@ -293,6 +389,27 @@ describe('platform connect routes', () => {
     );
     expect(crossProvider.status).toBe(404);
     await expect(crossProvider.json()).resolves.toEqual({ error: 'connection_not_found' });
+  });
+
+  it('returns the settings a reconnect must keep, so the form cannot change the instance', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async input => {
+      const url = String(input);
+      if (url.endsWith('/v2/projects/proj_factory/connections')) {
+        return json({ connections: [connection('conn-gitlab', 'gitlab', 'needs_reauth')] });
+      }
+      if (url.endsWith('/v2/connections/conn-gitlab/reconnect-session')) return json(SESSION, 201);
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    const reconnectParams = vi.fn(async () => ({ hostname: 'gitlab.example.com' }));
+    const app = buildApp(org1(), fetchImpl, { reconnectParams });
+
+    const response = await app.request('/web/integrations/platform/gitlab/connections/conn-gitlab/reconnect-session', {
+      method: 'POST',
+    });
+
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toEqual({ ...SESSION, params: { hostname: 'gitlab.example.com' } });
+    expect(reconnectParams).toHaveBeenCalledWith('conn-gitlab');
   });
 
   it("refuses to reconnect an organization connection that isn't linked to the Factory's project", async () => {
@@ -342,13 +459,49 @@ describe('platform connect routes', () => {
       method: 'POST',
     });
     expect(admin.status).toBe(200);
-    await expect(admin.json()).resolves.toEqual({ linked: ['conn-jira'], needsLinking: [] });
+    await expect(admin.json()).resolves.toEqual({ linked: ['conn-jira'], needsLinking: [], detached: [] });
     expect(linked).toEqual(new Set(['conn-jira']));
 
     const signedOut = await buildApp(null, fetchImpl).request('/web/integrations/platform/jira/link-connections', {
       method: 'POST',
     });
     expect(signedOut.status).toBe(401);
+  });
+
+  it('lets an organization admin link again a connection someone detached from the project', async () => {
+    const linked = new Set<string>();
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/v2/connections')) return json({ connections: [connection('conn-jira', 'jira')] });
+      if (url.endsWith('/v2/projects/proj_factory/connections')) {
+        return json({ connections: [...linked].map(id => connection(id, 'jira')) });
+      }
+      if (init?.method === 'POST' && url.endsWith('/v2/projects/proj_factory/connections/conn-jira')) {
+        linked.add('conn-jira');
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected fetch: ${init?.method ?? 'GET'} ${url}`);
+    });
+    // The project had conn-jira linked before; it was detached since.
+    const linkStore = (await createFactoryStorageForTests()).integrations.forIntegration('jira');
+    await linkStore.settings.save('__platform_connect_links__', 'project:proj_factory', {
+      version: 1,
+      connectionIds: ['conn-jira'],
+    });
+
+    const app = buildApp(org1(), fetchImpl, { linkStore });
+
+    // Boot leaves it detached, and the connections listing says so apart from needsLinking.
+    await vi.waitFor(async () => {
+      const listing = await app.request('/web/integrations/platform/jira/connections');
+      await expect(listing.json()).resolves.toEqual({ connections: [], detached: ['conn-jira'] });
+    });
+    expect(linked).toEqual(new Set());
+
+    const admin = await app.request('/web/integrations/platform/jira/link-connections', { method: 'POST' });
+
+    await expect(admin.json()).resolves.toEqual({ linked: ['conn-jira'], needsLinking: [], detached: [] });
+    expect(linked).toEqual(new Set(['conn-jira']));
   });
 
   it('mints a GitLab connect session through the platform registry', async () => {

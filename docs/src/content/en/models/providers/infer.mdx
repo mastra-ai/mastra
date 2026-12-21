@@ -7,7 +7,7 @@ description: "Browse Infer by Flow7 model IDs, capabilities, context windows, an
 
 # <img src="https://models.dev/logos/infer.svg" alt="Infer by Flow7 logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Infer by Flow7
 
-Access 10 Infer by Flow7 models through Mastra's model router. Authentication is handled automatically using the `INFER_API_KEY` environment variable.
+Access 27 Infer by Flow7 models through Mastra's model router. Authentication is handled automatically using the `INFER_API_KEY` environment variable.
 
 Learn more in the [Infer by Flow7 documentation](https://infer.flow7.org/opencode).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -47,6 +47,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   models={[
   {
     "model": "infer/infer/claude-fable-5-1:low-cost",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 4.91,
+    "outputCost": 24.53
+  },
+  {
+    "model": "infer/infer/claude-fable-5-2:low-cost",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 3.93,
+    "outputCost": 19.62
+  },
+  {
+    "model": "infer/infer/claude-fable-5:low-cost",
     "imageInput": false,
     "audioInput": false,
     "videoInput": false,
@@ -82,16 +106,28 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 4.91
   },
   {
-    "model": "infer/infer/gemini-3.1-pro-preview:low-cost",
+    "model": "infer/infer/gemini-3.1-pro-preview:official",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 199999,
+    "maxOutput": 65536,
+    "inputCost": 2.5,
+    "outputCost": 15
+  },
+  {
+    "model": "infer/infer/gemini-3.5-flash-lite:low-cost",
     "imageInput": false,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 199999,
+    "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 1.18,
-    "outputCost": 5.3
+    "inputCost": 0.09,
+    "outputCost": 0.74
   },
   {
     "model": "infer/infer/gemini-3.8-flash:low-cost",
@@ -106,6 +142,66 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 2.21
   },
   {
+    "model": "infer/infer/gemini-4-carbon:low-cost",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 1.18,
+    "outputCost": 5.89
+  },
+  {
+    "model": "infer/infer/gemini-4-hydrogen:low-cost",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.45,
+    "outputCost": 2.21
+  },
+  {
+    "model": "infer/infer/gemini-4-neon:low-cost",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.89,
+    "outputCost": 4.42
+  },
+  {
+    "model": "infer/infer/gpt-5.5:low-cost",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 271999,
+    "maxOutput": 128000,
+    "inputCost": 0.3,
+    "outputCost": 1.77
+  },
+  {
+    "model": "infer/infer/gpt-5.6-sol:low-cost",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 271999,
+    "maxOutput": 128000,
+    "inputCost": 0.59,
+    "outputCost": 2.65
+  },
+  {
     "model": "infer/infer/gpt-5.6-sol:official",
     "imageInput": true,
     "audioInput": false,
@@ -114,8 +210,20 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 271999,
     "maxOutput": 128000,
-    "inputCost": 2.5,
-    "outputCost": 12.5
+    "inputCost": 6.25,
+    "outputCost": 37.5
+  },
+  {
+    "model": "infer/infer/gpt-5.6-terra:low-cost",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 271999,
+    "maxOutput": 128000,
+    "inputCost": 0.24,
+    "outputCost": 1.06
   },
   {
     "model": "infer/infer/gpt-6-astra:low-cost",
@@ -142,6 +250,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 62.5
   },
   {
+    "model": "infer/infer/gpt-6-luna:low-cost",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 271999,
+    "maxOutput": 128000,
+    "inputCost": 0.03,
+    "outputCost": 0.12
+  },
+  {
+    "model": "infer/infer/gpt-6-sol:low-cost",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 271999,
+    "maxOutput": 128000,
+    "inputCost": 0.24,
+    "outputCost": 0.89
+  },
+  {
     "model": "infer/infer/gpt-6.1-sol:low-cost",
     "imageInput": false,
     "audioInput": false,
@@ -152,6 +284,78 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": 0.24,
     "outputCost": 0.89
+  },
+  {
+    "model": "infer/infer/gpt-6.1-terra:low-cost",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 271999,
+    "maxOutput": 128000,
+    "inputCost": 0.12,
+    "outputCost": 0.45
+  },
+  {
+    "model": "infer/infer/gpt-6.2-astra:low-cost",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 271999,
+    "maxOutput": 128000,
+    "inputCost": 0.95,
+    "outputCost": 3.54
+  },
+  {
+    "model": "infer/infer/gpt-6.2-sol:low-cost",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 271999,
+    "maxOutput": 128000,
+    "inputCost": 0.24,
+    "outputCost": 0.89
+  },
+  {
+    "model": "infer/infer/gpt-6.3-astra:low-cost",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 271999,
+    "maxOutput": 128000,
+    "inputCost": 0.95,
+    "outputCost": 3.54
+  },
+  {
+    "model": "infer/infer/grok-4.5:low-cost",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 199999,
+    "maxOutput": 199999,
+    "inputCost": 0.44,
+    "outputCost": 1.3
+  },
+  {
+    "model": "infer/infer/grok-4.6:low-cost",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 199999,
+    "maxOutput": 199999,
+    "inputCost": 0.44,
+    "outputCost": 1.3
   },
   {
     "model": "infer/infer/grok-4.7:low-cost",
@@ -180,6 +384,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://infer.flow7.org/v1",
     id: "infer/infer/claude-fable-5-1:low-cost",
@@ -199,8 +404,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "infer/infer/grok-4.7:low-cost"
       : "infer/infer/claude-fable-5-1:low-cost";

@@ -39,6 +39,10 @@ export function getRouteSpecificSchemaDefaults(route: ServerRoute): {
   query?: Record<string, unknown>;
   body?: Record<string, unknown>;
 } {
+  if (route.method === 'GET' && route.path === '/auth/sso/callback') {
+    return { query: { code: 'test-authorization-code', error: undefined } };
+  }
+
   if (route.path === '/observability/feedback/:feedbackId' && route.method === 'PUT') {
     return {
       body: {
@@ -498,6 +502,9 @@ export function getDefaultValidPathParams(route: ServerRoute): Record<string, an
   if (route.path.includes(':experimentId')) params.experimentId = 'test-experiment';
   if (route.path.includes(':resultId')) params.resultId = 'test-result';
   if (route.path.includes(':datasetVersion')) params.datasetVersion = '1';
+
+  // Agent controller tool categories are an enum
+  if (route.path.includes('/grants/categories/:category')) params.category = 'edit';
 
   // Tool provider route params
   if (route.path.includes(':providerId')) params.providerId = 'test-provider';
