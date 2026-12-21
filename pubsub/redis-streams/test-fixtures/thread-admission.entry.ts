@@ -14,6 +14,8 @@
  *   {"cmd":"abort","resourceId","threadId"} -> abort {aborted, error?}  (the method the abort route calls)
  *   {"cmd":"recover-active"}               -> recovered-active {runs}   (what a boot with automatic recovery runs)
  *   {"cmd":"recover","runId":...}          -> recovered {reply, types, error?}
+ *   {"cmd":"subscribe"}                    -> sub {part, runId, ...} per part a thread subscriber reads
+ *   {"cmd":"history"}                      -> history {activeRunId}     (what a client opening the thread is shown)
  * and reports model-open/model-close {who, ...}, pay-executed, thread-lease {method} (any PubSub lease call on the
  * thread's key), and admission-refused (each time the store answers this process that another run holds the thread;
  * the test uses it only to know a turn reached the gate). It exits when stdin closes.
@@ -451,7 +453,37 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
     const out = await agent.recover(cmd.runId);
     emit('recovered', await drain(out));
   },
+  // Follows the thread as a client does, with its history and run outcomes; each part is reported as sub {part, ...}.
+  async subscribe() {
+    const subscription = await agent.subscribeToThread({ ...target, withInitialHistory: true, withRunStatus: true });
+    void (async () => {
+      for await (const chunk of subscription.stream as AsyncIterable<any>) emit('sub', subPart(chunk));
+      emit('sub-closed');
+    })().catch(error => emit('sub-closed', { error: errorOf(error) }));
+  },
+  // What a client opening the thread now is shown as its running run.
+  async history() {
+    const subscription = await agent.subscribeToThread({ ...target, withInitialHistory: true });
+    const { value } = await (subscription.stream as AsyncIterable<any>)[Symbol.asyncIterator]().next();
+    subscription.unsubscribe();
+    emit('history', { part: value?.type, activeRunId: value?.payload?.activeRunId });
+  },
 };
+
+function subPart(chunk: any) {
+  const part = { part: chunk.type, runId: chunk.runId };
+  switch (chunk.type) {
+    case 'thread-history':
+      return { ...part, activeRunId: chunk.payload?.activeRunId };
+    case 'text-delta':
+      return { ...part, text: chunk.payload?.text };
+    case 'thread-run-status':
+      return { ...part, status: chunk.payload?.status };
+    case 'error':
+      return { ...part, error: chunk.payload?.error?.name ?? errorOf(chunk.payload?.error).message };
+  }
+  return part;
+}
 
 // A failed command answers with the event its success would have used, carrying the error.
 const answerOf: Record<string, string> = {
