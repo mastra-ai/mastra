@@ -418,7 +418,19 @@ overrides:
   axios@>=1.0.0 <1.20.0: 1.20.0
   # Vanta 2026-11-10: CVE-2026-118764 (minimatch >=7.0.0 <11.0.1, fixed only in 11.0.1; target raised to 11.0.9 on 2026-11-18). Cross-major, approved.
   # 11.x drops makeRe()/Minimatch#regexp; @verdaccio/core 8.4.0 (e2e registry) is patched to use minimatch().
-  minimatch@>=7.0.0 <11.0.9: 11.0.9
+  # 2026-12-21: target raised to 11.0.10 (Dependabot low, minimatch >=11.0.6 <=11.0.9).
+  minimatch@>=7.0.0 <11.0.10: 11.0.10
+  # Dependabot 2026-12-21: tar <8.0.2 (fixed only in 8.x). tar 8 changes the stream API, so move parents to
+  # releases built on tar 8 instead of forcing it under tar 7 code. @daytona/sdk 0.234.3 declares ^7 || ^8.
+  # pacote (via @opencode/* devDeps) has no tar 8 release and stays on tar 7.
+  '@npmcli/run-script>node-gyp': ^13.2.0
+  couchbase>cmake-js: ^9.0.0
+  '@daytona/sdk>tar': ^8.1.4
+  # Dependabot 2026-12-21: css-what <8.1.0 (fixed only in 8.x). Cross-major. css-select/cheerio-select/svgo use
+  # parse/stringify, which 8.x keeps; 8.x is ESM-only and loads through require(esm) on our Node floor.
+  css-what@<8.1.0: 8.1.0
+  semver@>=7.0.0 <7.8.6: 7.8.6
+  papaparse@<5.7.1: 5.7.1
   ws@>=8.0.0 <8.23.0: 8.23.0
   # Vanta 2026-10-28: CVE-2026-110816 / GHSA-6pq8-jhm2-2vcw (qs <=6.16.0 stringify comma DoS) fixed in 6.16.1
   qs@>=6.7.0 <6.16.1: 6.16.1
