@@ -465,10 +465,27 @@ describe('useAgentControllerConnection', () => {
     streamUp = true;
     await waitFor(() => expect(result.current.status).toBe('ready'), { timeout: 12_000 });
 
-    // Let the post-reconnect state refetch settle before dropping the stream.
-    const settled = stateCalls.length;
-    await new Promise(resolve => setTimeout(resolve, 300));
-    await waitFor(() => expect(stateCalls.length).toBeGreaterThanOrEqual(settled));
+    // Wait for the state refetch the reconnect triggers, and for its response to land, before dropping the stream.
+    const connectedAt = streamCalls[streamCalls.length - 1];
+    let refetchSettled = false;
+    server.use(
+      http.get(sessionUrl, () => {
+        stateCalls.push(Date.now() - start);
+        queueMicrotask(() => setTimeout(() => (refetchSettled = true), 0));
+        return HttpResponse.json({
+          controllerId,
+          resourceId,
+          modeId: 'build',
+          modelId: 'openai/gpt-4o-mini',
+          threadId: 'state-thread',
+          settings: { yolo: false, thinkingLevel: 'medium', notifications: 'bell', smartEditing: true },
+        });
+      }),
+    );
+    if (!stateCalls.some(t => t >= connectedAt)) {
+      await waitFor(() => expect(refetchSettled).toBe(true), { timeout: 5000 });
+    }
+    await waitFor(() => expect(result.current.status).toBe('ready'));
 
     streamUp = false;
     const dropAt = Date.now() - start;
