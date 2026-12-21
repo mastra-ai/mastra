@@ -483,6 +483,8 @@ describe('Temporal prebuild integration', () => {
         export const failingWorkflow = createWorkflow({ id: 'failing-workflow' }).then(fail).commit();
         export const pairWorkflow = createWorkflow({ id: 'pair-workflow' }).parallel([approve, approveB]).commit();
         export const cancelledWorkflow = createWorkflow({ id: 'cancelled-workflow' }).then(cancelled).commit();
+        export const suspendAndFailWorkflow = createWorkflow({ id: 'suspend-and-fail' }).parallel([approve, fail]).commit();
+        export const twoApprovalsWorkflow = createWorkflow({ id: 'two-approvals' }).then(approve).then(approveB).commit();
       `);
 
       const plugin = new MastraPlugin(path.join(tempDir, 'src', 'index.ts'), tempDir);
@@ -542,6 +544,13 @@ describe('Temporal prebuild integration', () => {
         `└── workflow_run: "workflow run: 'trip-workflow' (resumed)"`,
         `    └── workflow_step: "workflow step: 'approve'"`,
       ]);
+      // Exporters such as Langfuse name the trace after its root spans. A resumed run span is one in core too.
+      expect(
+        exporter
+          .getAllSpans()
+          .filter(span => span.isRootSpan)
+          .map(span => span.name),
+      ).toEqual(["workflow run: 'trip-workflow'", "workflow run: 'trip-workflow' (resumed)"]);
       expect(exporter.getAllSpans().filter(span => span.name.includes('approve'))).toMatchObject([
         { output: { question: 'ok?' }, attributes: { status: 'suspended' } },
         { output: { city: 'Delhi' }, attributes: { status: 'success' } },
@@ -560,11 +569,11 @@ describe('Temporal prebuild integration', () => {
       expect(exporter.getIncompleteSpans()).toEqual([]);
     });
 
-    it('ends the span of a cancelled step as canceled and of a timed-out one as failed', async () => {
+    it('ends the span of a cancelled or shut-down step as canceled and of a timed-out one as failed', async () => {
       const { workflows, exporter } = await buildWorker();
       const testGlobal = globalThis as typeof globalThis & { __temporalTestCancellation: unknown };
 
-      for (const reason of ['CANCELLED', 'TIMED_OUT']) {
+      for (const reason of ['CANCELLED', 'WORKER_SHUTDOWN', 'TIMED_OUT']) {
         const cancellation = new CancelledFailure(reason);
         testGlobal.__temporalTestCancellation = cancellation;
         await expect(workflows.cancelledWorkflow!({ inputData: {}, tracing: {} })).rejects.toBe(cancellation);
@@ -575,7 +584,7 @@ describe('Temporal prebuild integration', () => {
           .getAllSpans()
           .filter(span => span.name === "workflow step: 'cancelled'")
           .map(span => span.attributes?.status),
-      ).toEqual(['canceled', 'failed']);
+      ).toEqual(['canceled', 'canceled', 'failed']);
     });
 
     it('reports a suspension and takes its resume while the run span is still exporting', async () => {
@@ -629,24 +638,47 @@ describe('Temporal prebuild integration', () => {
       ).toEqual(["workflow step: 'approve'", "workflow step: 'approve-b'"]);
     });
 
-    it('returns no span ID from a resume whose run span did not start', async () => {
-      const { workflows, activities, handlers } = await buildWorker();
+    it('starts the resumed run span on the next resume when one fails to start', async () => {
+      const { workflows, activities, handlers, exporter } = await buildWorker();
       const startSpan = activities['mastra.span.start']!;
+      let resumedStarts = 0;
       activities['mastra.span.start'] = async params => {
-        if ((params as { resumeFrom?: unknown }).resumeFrom) {
+        if ((params as { resumeFrom?: unknown }).resumeFrom && resumedStarts++ === 0) {
           throw new Error('span start failed');
         }
         return startSpan(params);
       };
+      const status = () => handlers['mastra.status']![0]!() as { suspended?: string[][]; spanId?: string };
 
-      const run = workflows.tripWorkflow!({ inputData: { city: 'Delhi' }, tracing: {} });
-      await vi.waitFor(() => expect(handlers['mastra.status']![0]!()).toMatchObject({ status: 'suspended' }));
-      const { traceId } = handlers['mastra.status']![0]!() as { traceId: string };
+      const run = workflows.twoApprovalsWorkflow!({ inputData: {}, tracing: {} });
+      await vi.waitFor(() => expect(status().suspended).toEqual([['approve']]));
       handlers['mastra.resume']![0]!({ step: 'approve', resumeData: { ok: true } });
+      await vi.waitFor(() => expect(status().suspended).toEqual([['approve-b']]));
+      // The ended span of the first suspension is no span of this part of the run.
+      expect(status().spanId).toBeUndefined();
+      handlers['mastra.resume']![0]!({ step: 'approve-b', resumeData: { ok: true } });
 
       const result = await run;
-      expect(result).toMatchObject({ status: 'success', traceId });
-      expect(result.spanId).toBeUndefined();
+      const resumed = exporter.getAllSpans().find(span => span.name.endsWith('(resumed)'))!;
+      expect(result.spanId).toBe(resumed.id);
+      expect(
+        exporter
+          .getAllSpans()
+          .filter(span => span.parentSpanId === resumed.id)
+          .map(span => span.name),
+      ).toEqual(["workflow step: 'approve-b'"]);
+    });
+
+    it('fails the run span when a parallel branch fails while another is suspended', async () => {
+      const { workflows, exporter } = await buildWorker();
+
+      await expect(workflows.suspendAndFailWorkflow!({ inputData: {}, tracing: {} })).rejects.toThrow('boom');
+      expect(
+        exporter
+          .getAllSpans()
+          .filter(span => span.type === 'workflow_run')
+          .map(span => span.attributes?.status),
+      ).toEqual(['failed']);
     });
 
     it('runs a step when observability throws in its Activity', async () => {

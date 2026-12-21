@@ -144,7 +144,9 @@ describe('TemporalRun', () => {
         configs: { default: { serviceName: 'test', exporters: [new TestExporter()] } },
       }),
     });
-    const caller = mastra.observability.getSelectedInstance({})!.startSpan({ type: SpanType.GENERIC, name: 'caller' });
+    const caller = mastra.observability
+      .getSelectedInstance({})!
+      .startSpan({ type: SpanType.GENERIC, name: 'caller', input: { messages: ['a long conversation'] } });
 
     await (
       await workflow.createRun({ runId: 'run-1' })
@@ -153,11 +155,11 @@ describe('TemporalRun', () => {
       tracingContext: { currentSpan: caller },
     });
 
-    expect(start.mock.calls[0]![1].args[0].tracing.parent).toMatchObject({
-      traceId: caller.traceId,
-      spanId: caller.id,
-      sampled: true,
-    });
+    const { tracing } = start.mock.calls[0]![1].args[0];
+    expect(tracing.parent).toMatchObject({ traceId: caller.traceId, spanId: caller.id, sampled: true });
+    // The Worker rebuilds the caller's span as the run span's parent. Its data stays out of the history.
+    expect(tracing.parentSnapshot).toMatchObject({ id: caller.id, traceId: caller.traceId });
+    expect(tracing.parentSnapshot).not.toHaveProperty('input');
   });
 
   it('returns the traceId and spanId of a failed run', async () => {

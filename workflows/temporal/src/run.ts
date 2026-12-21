@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { RequestContext } from '@mastra/core/di';
 import { getErrorFromUnknown } from '@mastra/core/error';
 import { getWorkflowResumeTracingContext } from '@mastra/core/observability';
+import type { SpanSnapshot, SpanType } from '@mastra/core/observability';
 import { Run } from '@mastra/core/workflows';
 import type { Step, WorkflowResult, WorkflowRunStartOptions } from '@mastra/core/workflows';
 import {
@@ -34,6 +35,11 @@ type TemporalRunStartArgs<TState, TInput, TRequestContext> = {
   initialState?: TState;
   requestContext?: RequestContext<TRequestContext>;
 } & WorkflowRunStartOptions;
+
+/** The caller's span without its data, which the run span needs only as its parent. */
+function withoutData({ input, output, attributes, ...snapshot }: SpanSnapshot<SpanType>) {
+  return snapshot;
+}
 
 export class TemporalWorkflowStatusUnknownError extends Error {
   constructor(runId: string, cause: unknown, afterResumeSignal = false) {
@@ -131,12 +137,16 @@ export class TemporalRun<
     requestContext: RequestContext,
   ): TracingParams | undefined {
     try {
-      return this.executionEngine.mastra?.observability.getSelectedInstance({ requestContext })
-        ? {
-            tracingPolicy: this.tracingPolicy,
-            parent: getWorkflowResumeTracingContext(args.tracingContext?.currentSpan),
-          }
-        : undefined;
+      if (!this.executionEngine.mastra?.observability.getSelectedInstance({ requestContext })) {
+        return undefined;
+      }
+      const caller = args.tracingContext?.currentSpan;
+      const callerSnapshot = caller?.isValid ? caller.snapshot() : undefined;
+      return {
+        tracingPolicy: this.tracingPolicy,
+        parent: getWorkflowResumeTracingContext(caller),
+        ...(callerSnapshot && { parentSnapshot: withoutData(callerSnapshot) }),
+      };
     } catch {
       return undefined;
     }

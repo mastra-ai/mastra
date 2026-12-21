@@ -223,9 +223,17 @@ export class TemporalExecutionEngine {
     }
   }
 
-  // What a step or a child run needs to put its span under `span`.
+  // What a step or a child run needs to put its span under `span`. The Worker rebuilds `span` from
+  // its snapshot to start the new span as its child. The snapshot leaves out the span's data, which
+  // can be large and would go into the history of every Activity.
   under(span) {
-    return span && { tracing: { ...this.tracing, parent: span.context } };
+    if (!span) {
+      return undefined;
+    }
+    const { input, output, attributes, ...parentSnapshot } = span.snapshot ?? {};
+    return {
+      tracing: { ...this.tracing, parent: span.context, parentSnapshot: span.snapshot && parentSnapshot },
+    };
   }
 
   // Records a sleep as waiting while its Timer runs and as succeeded with its input as output
@@ -274,12 +282,6 @@ export class TemporalExecutionEngine {
           this.resumeLabels.set(label, id);
         }
       }
-      const endingSpan = this.runSpan?.snapshot ? this.runSpan : undefined;
-      if (endingSpan) {
-        this.suspendedSpan = endingSpan;
-        this.runSpan = undefined;
-        this.runSpanStart = undefined;
-      }
       this.currentResult = {
         status: 'suspended',
         input: this.initData,
@@ -292,9 +294,22 @@ export class TemporalExecutionEngine {
       };
 
       this.suspendedSteps.add(id);
+      if (group) {
+        group.running--;
+      }
       try {
-        // The run reports the suspension and takes resumes while its span exports.
+        // The run is suspended only when nothing in it still runs. A sibling branch that still runs
+        // keeps the run span open, so its failure still fails the run span.
+        if (this.runSpan?.snapshot && group?.running > 0) {
+          await condition(() => this.resumePayloads.has(id) || group.failed || group.running === 0);
+        }
+        const endingSpan =
+          this.runSpan?.snapshot && !this.resumePayloads.has(id) && !group?.failed ? this.runSpan : undefined;
         if (endingSpan) {
+          this.suspendedSpan = endingSpan;
+          this.runSpan = undefined;
+          this.runSpanStart = undefined;
+          // The run reports the suspension and takes resumes while its span exports.
           await this.endSpan(endingSpan, { status: 'suspended' });
         }
         await condition(() => this.resumePayloads.has(id) || group?.failed === true);
@@ -306,6 +321,9 @@ export class TemporalExecutionEngine {
         this.resumePayloads.delete(id);
       } finally {
         this.suspendedSteps.delete(id);
+        if (group) {
+          group.running++;
+        }
         for (const [label, stepId] of this.resumeLabels.entries()) {
           if (stepId === id) {
             this.resumeLabels.delete(label);
@@ -319,9 +337,14 @@ export class TemporalExecutionEngine {
         steps: stepResults,
       };
       if (this.suspendedSpan) {
-        const resumeFrom = this.suspendedSpan.context;
+        const suspendedSpan = this.suspendedSpan;
         this.suspendedSpan = undefined;
-        this.runSpanStart = this.startRunSpan({ input: resumeData, resumeFrom });
+        this.runSpanStart = this.startRunSpan({ input: resumeData, resumeFrom: suspendedSpan.context }).then(() => {
+          // A resumed span that did not start leaves the next resume to try again.
+          if (!this.runSpan) {
+            this.suspendedSpan = suspendedSpan;
+          }
+        });
       }
       if (this.runSpanStart) {
         await this.runSpanStart;
@@ -444,14 +467,22 @@ export class TemporalExecutionEngine {
         log.info('parallel', { steps: entry.steps.map(entryId) });
         // Waits for every branch, as a local run does, so a failed run keeps the others' records.
         // A failed branch also ends the wait of a suspended one, which would otherwise keep the run
-        // open until a resume. The flag is per group so a later parallel starts clean.
-        const group = { failed: false };
+        // open until a resume. The flag is per group so a later parallel starts clean. `running`
+        // counts the branches that neither ended nor wait for a resume.
+        const group = { failed: false, running: entry.steps.length };
         const settled = await Promise.allSettled(
           entry.steps.map(step =>
-            this.executeEntry(step, inputData, stepResults, group).catch(error => {
-              group.failed = true;
-              throw error;
-            }),
+            this.executeEntry(step, inputData, stepResults, group).then(
+              output => {
+                group.running--;
+                return output;
+              },
+              error => {
+                group.running--;
+                group.failed = true;
+                throw error;
+              },
+            ),
           ),
         );
         const failures = settled.filter(outcome => outcome.status === 'rejected');

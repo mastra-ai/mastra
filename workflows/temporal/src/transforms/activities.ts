@@ -352,18 +352,12 @@ function hasLocalMastraBinding(ast: t.File): boolean {
 }
 
 function createTemporalActivitiesHelperStatements(
-  mastraImportPath: string | null,
   hasMastraBinding: boolean,
   requestContextClassName: string,
 ): t.Statement[] {
-  const executeBody = mastraImportPath
-    ? `
-      const { mastra } = await import(${JSON.stringify(mastraImportPath)});
-      return executeTemporalStep(args, { ...withRequestContext(params, args), mastra });
-    `
-    : hasMastraBinding
-      ? 'return executeTemporalStep(args, { ...withRequestContext(params, args), mastra: params.mastra ?? mastra });'
-      : 'return executeTemporalStep(args, withRequestContext(params, args));';
+  const executeBody = hasMastraBinding
+    ? 'return executeTemporalStep(args, { ...withRequestContext(params, args), mastra: params.mastra ?? mastra });'
+    : 'return executeTemporalStep(args, withRequestContext(params, args));';
 
   const helperSource = `
     function withRequestContext(params, args) {
@@ -489,9 +483,7 @@ export async function buildTemporalActivitiesModule(
               return;
             }
 
-            statements.push(
-              ...createTemporalActivitiesHelperStatements(null, hasMastraBinding, requestContextClassName),
-            );
+            statements.push(...createTemporalActivitiesHelperStatements(hasMastraBinding, requestContextClassName));
             helperInserted = true;
           };
 

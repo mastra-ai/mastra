@@ -1,4 +1,10 @@
-import type { ResumeTracingContext, TracingOptions, TracingPolicy } from '@mastra/core/observability';
+import type {
+  ResumeTracingContext,
+  SpanSnapshot,
+  SpanType,
+  TracingOptions,
+  TracingPolicy,
+} from '@mastra/core/observability';
 import type { ActivityOptions } from '@temporalio/workflow';
 
 export type WorkflowRuntimeOptions = {
@@ -27,6 +33,8 @@ export type StepWaitingResult = {
 export interface TracingParams {
   /** The span to go under. A run the client starts has none. */
   parent?: ResumeTracingContext;
+  /** That span without its input, output and attributes, so the Worker can rebuild it as the parent. */
+  parentSnapshot?: Omit<SpanSnapshot<SpanType>, 'input' | 'output' | 'attributes'>;
   tracingPolicy?: TracingPolicy;
 }
 

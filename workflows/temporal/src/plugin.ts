@@ -116,12 +116,18 @@ function stepSpanOptions(stepId: string, input: unknown) {
   };
 }
 
-/** Starts a span under one that another Activity or Worker made, so only its ids are here. */
+/**
+ * Starts a span under one that another Activity or Worker made. Rebuilt from its snapshot, that
+ * span is the new span's parent, as in a local run. An unsampled one has no snapshot, only ids.
+ */
 function startSpanUnder<TType extends SpanType>(
   observability: ObservabilityInstance,
-  { parent, tracingPolicy }: TracingParams,
+  { parent, parentSnapshot, tracingPolicy }: TracingParams,
   options: StartSpanOptions<TType>,
 ) {
+  if (parentSnapshot) {
+    return observability.startSpan({ ...options, tracingPolicy, parent: observability.rebuildSpan(parentSnapshot) });
+  }
   return observability.startSpan({
     ...options,
     tracingPolicy,
@@ -260,8 +266,10 @@ async function runStep(execute: () => Promise<unknown>, span?: AnySpan): Promise
     );
     return output;
   } catch (error) {
-    // Temporal names the reason in the message: a timed-out Activity also gets a CancelledFailure.
-    const canceled = error instanceof CancelledFailure && error.message === 'CANCELLED';
+    // Temporal names the reason in the message. A cancel request or a Worker shutdown stops the
+    // attempt from outside, and Temporal runs the step again after a shutdown. A timeout and the
+    // other reasons record the attempt as failed.
+    const canceled = error instanceof CancelledFailure && ['CANCELLED', 'WORKER_SHUTDOWN'].includes(error.message);
     endSpan(span, canceled ? { status: 'canceled' } : { status: 'failed', error });
     // A step's own ApplicationFailure and Temporal's cancellation pass through unchanged.
     if (error instanceof ApplicationFailure || error instanceof CancelledFailure) {
