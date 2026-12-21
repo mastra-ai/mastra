@@ -24,7 +24,7 @@ import type { PubSub } from '../../../events/pubsub';
 import { reachesOtherProcesses } from '../../../events/reach';
 import type { Event, EventCallback } from '../../../events/types';
 import type { Mastra } from '../../../mastra';
-import type { TracingContext } from '../../../observability';
+import type { AnySpan, TracingContext } from '../../../observability';
 import { SpanType, getWorkflowResumeTracingContext } from '../../../observability';
 import { RequestContext } from '../../../request-context/';
 import type { WorkflowsStorage } from '../../../storage/domains/workflows/base';
@@ -71,11 +71,13 @@ import {
   validateStepResumeData,
 } from '../../utils';
 import {
+  endCanceledRunSpan,
   isNonRedeliverable,
   markNonRedeliverable,
   resolveCurrentState,
   restoreLiveRequestContext,
   RunFailure,
+  startWorkflowRunSpan,
   withoutAuthToken,
 } from '../helpers';
 import { StepExecutor } from '../step-executor';
@@ -290,6 +292,10 @@ export class WorkflowEventProcessor extends EventProcessor {
   private cancelHandledControllers: WeakSet<AbortController> = new WeakSet();
   // Map of child runId -> parent runId for tracking nested workflows
   private parentChildRelationships: Map<string, string> = new Map();
+  // Run spans this processor opened (see `processWorkflowStart`), by run id, while another process can
+  // handle the run's end. See `#endOnFinish`.
+  #openedRunSpans = new Map<string, AnySpan>();
+  #finishSubscription?: { pubsub: PubSub; callback: EventCallback; ready: Promise<boolean> };
   // This processor's single ungrouped subscription to WORKFLOW_CONTROL_TOPIC,
   // opened on its first step and held for the processor's lifetime. See
   // ensureControlSubscription. `isReady` flips once subscribe() resolved;
@@ -747,7 +753,11 @@ export class WorkflowEventProcessor extends EventProcessor {
     return undefined;
   }
 
-  private endRunSpans(args: ProcessorArgs, status: WorkflowRunStatus) {
+  private endRunSpans(
+    args: Pick<ProcessorArgs, 'runId' | 'workflowId'> & Partial<Pick<ProcessorArgs, 'workflow' | 'prevResult'>>,
+    status: WorkflowRunStatus,
+    root = this.mastra.__getRunTracingContext(args.runId)?.currentSpan,
+  ) {
     const failure = args.prevResult?.status === 'failed' ? args.prevResult : undefined;
     const termination =
       failure && args.workflow?.options?.isOwnershipLostError?.(failure.error)
@@ -757,22 +767,89 @@ export class WorkflowEventProcessor extends EventProcessor {
             error: failure?.error,
             tripwire: failure?.tripwire,
           });
-    const root = this.mastra.__getRunTracingContext(args.runId)?.currentSpan;
     if (root?.type === SpanType.WORKFLOW_RUN && root.entityId === args.workflowId) {
-      completeWorkflowSpan(
-        root,
-        failure && termination.outcome !== 'interrupted'
-          ? { error: { ...termination, error: getErrorFromUnknown(failure?.error), endTree: true } }
-          : {
-              end: {
-                ...termination,
-                output: args.prevResult?.status === 'success' ? args.prevResult.output : undefined,
-                endTree: true,
+      if (status === 'canceled' && !failure) endCanceledRunSpan(root);
+      else
+        completeWorkflowSpan(
+          root,
+          failure && termination.outcome !== 'interrupted'
+            ? { error: { ...termination, error: getErrorFromUnknown(failure?.error), endTree: true } }
+            : {
+                end: {
+                  ...termination,
+                  output: args.prevResult?.status === 'success' ? args.prevResult.output : undefined,
+                  endTree: true,
+                },
               },
-            },
-      );
-      this.mastra.__unregisterRunTracingContext(args.runId);
+        );
+      // A resume of this run may have registered the span of its own execution since.
+      if (this.mastra.__getRunTracingContext(args.runId)?.currentSpan === root)
+        this.mastra.__unregisterRunTracingContext(args.runId);
     }
+    // The span of such a resume ends here. The span opened here still waits for its own finish.
+    if (!root || root === this.#openedRunSpans.get(args.runId)) this.#forgetOpenedRunSpan(args.runId);
+  }
+
+  /**
+   * Another worker can handle the end of a run whose span this processor opened, and it has no live span
+   * to end. `workflows-finish` reaches every process, so the span is ended from there, by the process that
+   * holds it. The subscription lives only while this processor holds such a span. Without the subscription
+   * the span cannot wait for the run, so it ends here.
+   */
+  async #endOnFinish(runId: string, span: AnySpan) {
+    const pubsub = this.mastra.pubsub;
+    if (!reachesOtherProcesses(pubsub)) return;
+    this.#openedRunSpans.set(runId, span);
+    if (this.#finishSubscription?.pubsub !== pubsub) {
+      const callback: EventCallback = (event, ack) => {
+        void ack?.().catch(() => {});
+        const data = event.data as ProcessorArgs | undefined;
+        const opened = event.runId ? this.#openedRunSpans.get(event.runId) : undefined;
+        if (!opened || !data) return;
+        // The span is of the first execution. The finish of a resume says that one suspended, and it comes first
+        // when the notice of the suspend is late. Its result is not the result of this span.
+        if (data.resumeSteps?.length) return this.endRunSpans({ ...data, prevResult: undefined }, 'suspended', opened);
+        let status: WorkflowRunStatus;
+        if (event.type === 'workflow.end')
+          status = endedPaused(data) ? 'paused' : (data.prevResult?.status ?? 'pending');
+        else if (event.type === 'workflow.fail') status = 'failed';
+        else if (event.type === 'workflow.suspend') status = 'suspended';
+        // The outcome was too large to publish: the run ended, and this event does not say how.
+        else if (event.type === 'workflow.publish-failed') status = 'pending';
+        else return;
+        this.endRunSpans(data, status, opened);
+      };
+      // `latest`: this is called before the run's first step is published, so its finish comes later.
+      const subscription = {
+        pubsub,
+        callback,
+        ready: pubsub.subscribe('workflows-finish', callback, { startFrom: 'latest' }).then(
+          () => true,
+          error => {
+            // Dropped so the next run subscribes again.
+            if (this.#finishSubscription === subscription) this.#finishSubscription = undefined;
+            this.mastra
+              .getLogger()
+              ?.warn('Failed to subscribe to workflows-finish; the run span ends before the run', { runId, error });
+            return false;
+          },
+        ),
+      };
+      this.#finishSubscription = subscription;
+    }
+    if (await this.#finishSubscription.ready) return;
+    completeWorkflowSpan(span, { end: workflowTermination({ status: 'pending' }) });
+    this.mastra.__unregisterRunTracingContext(runId);
+    this.#forgetOpenedRunSpan(runId);
+  }
+
+  #forgetOpenedRunSpan(runId: string) {
+    if (!this.#openedRunSpans.delete(runId) || this.#openedRunSpans.size > 0) return;
+    const subscription = this.#finishSubscription;
+    this.#finishSubscription = undefined;
+    void subscription?.ready
+      .then(() => subscription.pubsub.unsubscribe('workflows-finish', subscription.callback))
+      .catch(() => {});
   }
 
   /**
@@ -1389,7 +1466,33 @@ export class WorkflowEventProcessor extends EventProcessor {
     // Both read the same row and nothing is written between them, so they don't wait on each other.
     const [storedResourceId, header] = await Promise.all([runStorage.loadResourceId(), runStorage.loadHeader()]);
     const resourceId = storedResourceId ?? eventResourceId;
-    const tracingContext = header?.tracingContext;
+    let tracingContext = header?.tracingContext;
+    // A run that reaches a worker without a run span (`startAsync()`, a scheduled fire) gets one here. The
+    // worker runs the steps, so it nests them under the span and ends it with the run (see `endRunSpans`).
+    const isFirstStart = !parentWorkflow && !restart && !timeTravel && !resumeSteps?.length;
+    if (isFirstStart && !tracingContext && !workflow.isInternal) {
+      // A repeated delivery of the start finds the span its first delivery opened.
+      let runSpan = this.mastra.__getRunTracingContext(runId)?.currentSpan;
+      if (!runSpan) {
+        runSpan = startWorkflowRunSpan({
+          workflowId,
+          runId,
+          resourceId,
+          input: prevResult?.status === 'success' ? prevResult.output : undefined,
+          tracingPolicy: workflow.options?.tracingPolicy,
+          requestContext: new RequestContext(Object.entries(requestContext ?? {})),
+          mastra: this.mastra,
+        });
+        if (runSpan) {
+          this.mastra.__registerRunTracingContext(runId, { currentSpan: runSpan });
+          await this.#endOnFinish(runId, runSpan);
+        }
+      } else {
+        // The first delivery may still wait in `#endOnFinish`. This one must not start the run before it.
+        await this.#finishSubscription?.ready;
+      }
+      tracingContext = getWorkflowResumeTracingContext(runSpan);
+    }
 
     // Check shouldPersistSnapshot option - default to true if not specified
     // This is particularly important for resume: if shouldPersist returns false for 'running',
@@ -1536,7 +1639,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         // of this start is recognized (see `#admitStart`).
         ...(header?.startEventId
           ? { startEventId: header.startEventId }
-          : !parentWorkflow && !restart && !timeTravel && !resumeSteps?.length && eventId && { startEventId: eventId }),
+          : isFirstStart && eventId && { startEventId: eventId }),
         value: initialState,
         // A cancel sent before the first step result reads its execution claim from here.
         requestContext: withoutAuthToken(requestContext),

@@ -54,8 +54,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 131072,
-    "inputCost": 0.78,
-    "outputCost": 2.34
+    "inputCost": 0.9,
+    "outputCost": 2.7
   },
   {
     "model": "huggingface/ByteDance-Seed/UI-TARS-1.5-7B",
@@ -342,8 +342,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": false,
     "contextWindow": 131072,
     "maxOutput": 131072,
-    "inputCost": 0.04,
-    "outputCost": 0.05
+    "inputCost": 0.05,
+    "outputCost": 0.1
   },
   {
     "model": "huggingface/google/gemma-4-26B-A4B-it",
@@ -354,8 +354,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 32768,
-    "inputCost": 0.08,
-    "outputCost": 0.22
+    "inputCost": 0.05625,
+    "outputCost": 0.16875
   },
   {
     "model": "huggingface/google/gemma-4-31B-it",
@@ -366,8 +366,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 32768,
-    "inputCost": 0.096,
-    "outputCost": 0.288
+    "inputCost": 0.108,
+    "outputCost": 0.324
   },
   {
     "model": "huggingface/Gryphe/MythoMax-L2-13b",
@@ -514,6 +514,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.18
   },
   {
+    "model": "huggingface/meta-models/Muse-Glimmer-1.5-30B",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 0.3,
+    "outputCost": 1.2
+  },
+  {
     "model": "huggingface/meta-models/Muse-Glimmer-30B",
     "imageInput": true,
     "audioInput": false,
@@ -522,8 +534,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 131072,
     "maxOutput": 131072,
-    "inputCost": 0.13,
-    "outputCost": 0.9
+    "inputCost": 0.3,
+    "outputCost": 1.2
   },
   {
     "model": "huggingface/meta-models/Muse-Spark-Open-816B-A42B",
@@ -637,7 +649,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "model": "huggingface/moonshotai/Kimi-K2.5",
     "imageInput": true,
     "audioInput": false,
-    "videoInput": true,
+    "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 262144,
@@ -654,8 +666,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 262144,
-    "inputCost": 0.57,
-    "outputCost": 2.4
+    "inputCost": 0.7125,
+    "outputCost": 3.41
   },
   {
     "model": "huggingface/moonshotai/Kimi-K2.7-Code",
@@ -748,7 +760,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1048576,
+    "contextWindow": 262144,
     "maxOutput": 262144,
     "inputCost": 0.025,
     "outputCost": 0.1
@@ -800,6 +812,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.07,
     "outputCost": 0.2
+  },
+  {
+    "model": "huggingface/PrimeIntellect/INTELLECT-4",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.1,
+    "outputCost": 0.4
   },
   {
     "model": "huggingface/Qwen/Qwen2.5-72B-Instruct",
@@ -942,7 +966,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": false,
     "contextWindow": 32768,
     "maxOutput": null,
-    "inputCost": 0.01,
+    "inputCost": 0.02,
     "outputCost": null
   },
   {
@@ -1050,8 +1074,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 65536,
-    "inputCost": 0.081,
-    "outputCost": 0.119
+    "inputCost": 0.085,
+    "outputCost": 0.125
   },
   {
     "model": "huggingface/Qwen/Qwen3.6-27B",

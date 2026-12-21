@@ -61,7 +61,7 @@ The `/memory` command, alias `/om`, is also in the **Memory** group of the comma
 | `/memory detach` | Turns memory off for the session, and its requests go out unchanged from the next one. `/memory attach` turns it back on and observes what was said meanwhile. |
 | `/memory clear` | After confirmation, deletes the session's observations and the plugin's copy of its messages. |
 
-In OpenCode Desktop, the plugin adds a **Memory** pill to the composer, with the status, observations, attach and clear, and a **Memory** page in the settings for the thresholds. The desktop part is experimental. OpenCode Desktop loads plugins from your global `opencode.json`.
+In OpenCode Desktop, the plugin adds a **Memory** pill to the composer, showing the session's memory status and observations. Its menu offers **Attach** only for an existing long (`backlog`) or detached session with no attach already running; otherwise, it offers **Clear**. The `/memory attach` and `/memory detach` commands are available in the terminal UI, and `/memory detach` has no Desktop control. The plugin also adds a **Memory** page in the settings for the thresholds. The desktop part is experimental. OpenCode Desktop loads plugins from your global `opencode.json`.
 
 ## Choose the observer and reflector models
 

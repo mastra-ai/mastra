@@ -579,7 +579,7 @@ export function runsToInspect(runs) {
  * (settleDay counts the days in a row and stops waiting on it after MAX_DEFERRALS). A deferred run
  * is tried again the next day; one marked `unreadable` is not, until a rerun bumps its attempt.
  * Returns the failures, the runs that settled, the runs still waiting, the deferred runs with the
- * error, and how many were left (deferred or cut off by the deadline).
+ * error, and how many were left (missing a job log, deferred or cut off by the deadline).
  */
 export function inspectRuns(tiers, runs, inspectRun, { deadline, now = Date.now, ready = () => true }) {
   const pending = runs
@@ -595,7 +595,8 @@ export function inspectRuns(tiers, runs, inspectRun, { deadline, now = Date.now,
   const waiting = [];
   const deferred = [];
   const queue = pending.map(run => ({ run, retry: false }));
-  const stop = i => ({ failures, settled, waiting, deferred, left: queue.length - i + deferred.length });
+  let missingLogs = 0;
+  const stop = i => ({ failures, settled, waiting, deferred, left: queue.length - i + deferred.length + missingLogs });
   for (const [i, { run, retry }] of queue.entries()) {
     if (now() >= deadline) return stop(i);
     if (i % 50 === 0 && !retry) console.error(`  run ${i + 1}/${pending.length}`);
@@ -603,6 +604,12 @@ export function inspectRuns(tiers, runs, inspectRun, { deadline, now = Date.now,
     try {
       found = inspectRun(run);
     } catch (error) {
+      if (error instanceof MissingJobLog) {
+        // Keep the whole run pending. Unlike transient deferrals, missing evidence must never allow move-out.
+        console.error(`Warning: skipping run ${run.id}: ${error.message}`);
+        missingLogs++;
+        continue;
+      }
       // Retries already ran out; keep what is settled rather than lose the whole day.
       if (!isTransientGhError(error)) throw error;
       const reason = String(error.stderr ?? error.message).trim();
@@ -624,7 +631,7 @@ export function inspectRuns(tiers, runs, inspectRun, { deadline, now = Date.now,
     if (!open.length) settled.push(run);
     else waiting.push({ run });
   }
-  return { failures, settled, waiting, deferred, left: deferred.length };
+  return stop(queue.length);
 }
 
 // A run GitHub keeps failing on is left for the next day; on its third day in a row it is marked
@@ -1011,17 +1018,29 @@ const isGroupedJob = name => /^Combined Store Tests \/ test \(containers \d+/.te
 const ENDED_EARLY = new Set(['cancelled', 'timed_out']);
 // Workflows with jobs tiered as a whole, beside Prebuild's.
 const JOB_WORKFLOWS = ['prebuild.yml', 'secrets.test-workspaces.yml', 'lint.yml'];
-// Job logs contain terminal colour codes; newer gh refuses to print them without
-// --allow-escape-sequences, older gh doesn't know the flag.
-const jobLog = jobId => {
+class MissingJobLog extends Error {}
+
+export function jobLog(jobId, request = gh) {
   const url = `repos/${repo}/actions/jobs/${jobId}/logs`;
+  const read = (...flags) => {
+    try {
+      return request(...flags, url);
+    } catch (error) {
+      if (/\bHTTP 404\b/.test(error.stderr)) {
+        throw new MissingJobLog(`log for job ${jobId} not found (HTTP 404)`, { cause: error });
+      }
+      throw error;
+    }
+  };
+  // Job logs contain terminal colour codes; newer gh refuses to print them without
+  // --allow-escape-sequences, older gh doesn't know the flag.
   try {
-    return gh('--allow-escape-sequences', url);
+    return read('--allow-escape-sequences');
   } catch (error) {
     if (!/unknown flag/.test(String(error.stderr))) throw error;
-    return gh(url);
+    return read();
   }
-};
+}
 
 function packageDir(file) {
   const parts = file.split('/');

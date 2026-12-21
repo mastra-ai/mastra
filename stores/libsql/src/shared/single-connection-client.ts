@@ -1,5 +1,22 @@
 import type { Client, Transaction, TransactionMode } from '@libsql/client';
 
+const readsGated = new WeakSet<object>();
+
+/**
+ * Records that a client's reads never fail while one of its own transactions is open: it either
+ * queues them behind the transaction (the gates in this package) or runs transactions on their
+ * own connection (remote clients). Returns `client`.
+ */
+export function markReadsGated<T extends object>(client: T): T {
+  readsGated.add(client);
+  return client;
+}
+
+/** Whether {@link markReadsGated} recorded `client`. A caller-supplied raw client is not. */
+export function readsAreGated(client: object): boolean {
+  return readsGated.has(client);
+}
+
 /**
  * Whether `@libsql/client` backs this database with exactly one connection.
  *
@@ -101,23 +118,25 @@ export function gateSingleConnectionClient(client: Client): Client {
     });
   };
 
-  return new Proxy(client, {
-    get(target, prop) {
-      switch (prop) {
-        case 'transaction':
-          return transaction;
-        case 'execute':
-        case 'batch':
-        case 'executeMultiple':
-        case 'migrate':
-        case 'sync':
-          return (...args: unknown[]) =>
-            waitForGate(() => (target[prop] as (...a: unknown[]) => Promise<unknown>).apply(target, args));
-        default: {
-          const value = Reflect.get(target, prop);
-          return typeof value === 'function' ? value.bind(target) : value;
+  return markReadsGated(
+    new Proxy(client, {
+      get(target, prop) {
+        switch (prop) {
+          case 'transaction':
+            return transaction;
+          case 'execute':
+          case 'batch':
+          case 'executeMultiple':
+          case 'migrate':
+          case 'sync':
+            return (...args: unknown[]) =>
+              waitForGate(() => (target[prop] as (...a: unknown[]) => Promise<unknown>).apply(target, args));
+          default: {
+            const value = Reflect.get(target, prop);
+            return typeof value === 'function' ? value.bind(target) : value;
+          }
         }
-      }
-    },
-  });
+      },
+    }),
+  );
 }

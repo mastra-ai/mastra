@@ -337,6 +337,11 @@ Returns the `displayLabel` for a scope address with its `$params` filled in: `'$
 
 ```typescript oxfmt:false
 upsertPage(input: {
+  schema?: string
+  type?: string
+  properties?: Record<string, unknown>
+  requireStrictPages?: boolean
+  expected?: { id: string; version: number }
   scope: string
   path: string
   name: string
@@ -347,6 +352,12 @@ upsertPage(input: {
 ```
 
 Creates or updates the page at `path` (keys joined by `/`, such as `guides/install`) in `scope`, creating the scope and any missing pages along the path. Writing the same path again updates that page. `description` and `body` keep their stored values when left out. An `unchanged` result means nothing was written. The page keeps its version, emits no change event and isn't re-embedded. `author` is recorded as the writer and defaults to `host`. A path with no keys throws `Knowledge page path "<path>" needs at least one key.` See [Load your content](/docs/knowledge/load-your-content).
+
+Use `schema` to name a property schema and `type` to select a local type within it. For example, a child of a sequence can use `schema: 'help-desk/tickets'` and `type: 'incident'` independently of the sequence's `itemSchema`. The sequence entry references the page by ID. Without a schema, `properties` can contain any JSON object.
+
+On an edit, omit `properties` to keep them. To replace the entire object, pass `expected` with the page ID and version you read. Knowledge rejects stale versions, changes to the page's schema or type, and writes whose original schema definition changed or disappeared.
+
+Set `requireStrictPages: true` when creating a collection to require each direct child to use a strict schema with a reviewed revision. This rule also applies to pages moved into the collection. Only the host can set the rule, and only at creation. Structured writes require a store with `pageRecordsV1` support, such as `InMemoryStore`.
 
 #### `removePage()`
 
@@ -398,10 +409,13 @@ Removing the deleted content from the vector store is best effort. When it fails
 
 #### `movePage()`
 
+For a parent sequence ordered by position, pass `position` with `expected` to place the child at an unused key. Generate keys with `knowledgePositionBetween(before, after)` from `@mastra/core/knowledge`. Knowledge rejects malformed keys, occupied positions and explicit positions on timelines.
+
 ```typescript oxfmt:false
 movePage(input: {
   scope: string
   path: string
+  position?: string
   parent?: string
   toScope?: string
   expectedVersion?: number
@@ -510,6 +524,32 @@ do {
   cursor = result.nextCursor
 } while (cursor)
 ```
+
+#### `cleanupEmbeddings()`
+
+Use this experimental method from host code to retry interrupted vector deletions. It requires `vector` and `embedder`, but doesn't call the embedding model. Each call scans up to `limit` records (default 50, range 1 to 500). Pass `nextCursor` as `cursor` until it returns `null`.
+
+```typescript
+let cursor: string | undefined
+do {
+  const result = await knowledge.cleanupEmbeddings({ cursor, limit: 100 })
+  const { remaining, pending, unverified, unresolved, restores, generationWork } = result
+  if (remaining || pending || unverified || unresolved || restores || generationWork) {
+    console.warn({ remaining, pending, unverified, unresolved, restores, generationWork })
+  }
+  cursor = result.nextCursor ?? undefined
+} while (cursor)
+```
+
+`complete: true` means the scan ended, not that every deletion succeeded. Check the result of every call. The counts cover only the records scanned in that call:
+
+- `remaining`: vector IDs in batches that still need a deletion retry.
+- `pending`: vector IDs that a delayed write could still add.
+- `unverified`: vector IDs whose removal the adapters couldn't confirm.
+- `unresolved`: records that Knowledge couldn't check or update.
+- `restores`: restored notes that still need matching embeddings. Run `reembed()` to index them.
+
+`generationWork` is `true` when index setup or retirement still needs attention. Start a new scan without a cursor after concurrent writes finish or to retry outstanding work. If the index changes and Knowledge rejects the cursor, restart the scan. Adapters without exact ID checks can keep reporting `unverified` even after a delete succeeds.
 
 #### `reindexLinks()`
 
