@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { CustomEditor } from '../components/custom-editor.js';
 import { MenuList } from '../components/menu-list.js';
+import { PlanApprovalInlineComponent } from '../components/plan-approval-inline.js';
 import { SettingsMenu } from '../components/settings-menu.js';
+import { openPromptChoices } from '../inline-prompt-choices.js';
 import { MouseController } from '../mouse/controller.js';
 import { showModalOverlay } from '../overlay.js';
 import { MastraTUI, PromptSlot } from '../prompt-slot.js';
@@ -59,6 +61,8 @@ function createApp({ cols = 80, rows = 24, chatLines = 60 } = {}) {
   return {
     ui,
     editor,
+    chat,
+    slotContainer,
     say,
     render: async () => {
       (ui as unknown as { doRender(): void }).doRender();
@@ -103,6 +107,78 @@ function openList(ui: MastraTUI, count: number) {
 
 const rowWith = (rows: string[], text: string) => rows.findIndex(row => row.includes(text));
 
+const chatRows = (app: ReturnType<typeof createApp>) =>
+  [...app.scrollback(), ...app.screen()].filter(row => row.startsWith('chat '));
+
+describe('the composer layout rule', () => {
+  it('keeps the input on its row when what opened under it shrinks or closes, with the freed rows empty', async () => {
+    app = createApp();
+    await app.render();
+    const under = new Text(Array.from({ length: 8 }, (_, i) => `under ${i}`).join('\n'), 0, 0);
+    app.slotContainer.addChild(under);
+    app.ui.requestRender();
+    await app.render();
+    const input = rowWith(app.screen(), '→');
+    // Opening scrolls the chat up: the input moves up once and the newest chat stays right above it.
+    expect(
+      app
+        .screen()
+        .slice(0, input)
+        .filter(row => row.startsWith('chat '))
+        .at(-1),
+    ).toBe('chat 60');
+    expect(app.screen().at(-1)).toContain('status line');
+
+    under.setText('under 0\nunder 1');
+    await app.render();
+    expect(rowWith(app.screen(), '→')).toBe(input);
+    expect(app.screen().at(-1)).toBe('');
+
+    app.slotContainer.removeChild(under);
+    await app.render();
+    expect(rowWith(app.screen(), '→')).toBe(input);
+    expect(rowWith(app.screen(), 'status line')).toBeGreaterThan(input);
+    expect(chatRows(app)).toEqual(Array.from({ length: 60 }, (_, i) => `chat ${i + 1}`));
+
+    // The conversation growing takes the freed rows first, then scrolls as usual.
+    app.say(61, 80);
+    await app.render();
+    expect(app.screen().at(-1)).toContain('status line');
+    expect(chatRows(app)).toEqual(Array.from({ length: 80 }, (_, i) => `chat ${i + 1}`));
+  });
+});
+
+describe('approval prompts on screen', () => {
+  it('ask in place of the input, and put the input back on the same row once answered', async () => {
+    app = createApp();
+    await app.render();
+    const inputRow = () => app!.screen().findLastIndex(row => row.startsWith('▄▄▄'));
+    const approval = new PlanApprovalInlineComponent(
+      { toolCallId: 'tc', title: 'Ship it', plan: 'Step one\nStep two', onApprove: () => {}, onReject: () => {} },
+      app.ui,
+    );
+    app.chat.addChild(approval);
+    openPromptChoices({ ui: app.ui, editor: app.editor, inlinePromptChoices: new Map() }, approval);
+    await app.render();
+    // The plan is in the chat; Approve / Request changes take the input's place.
+    const choices = inputRow();
+    expect(rowWith(app.screen(), 'Request changes')).toBeGreaterThan(choices);
+    expect(rowWith(app.screen(), 'Ship it')).toBeLessThan(choices);
+    const above = app.screen().slice(0, choices);
+    const status = rowWith(above, 'Approve the plan or request changes below');
+    expect(status).toBeGreaterThanOrEqual(0);
+
+    app.send('\r');
+    await app.render();
+    expect(rowWith(app.screen(), 'Request changes')).toBe(-1);
+    expect(inputRow()).toBe(choices);
+    // The status row turns into the answer in place; every other row above stays as it was.
+    const after = app.screen().slice(0, choices);
+    expect(after[status]).toContain('✓ Approved');
+    expect(after.filter((_, row) => row !== status)).toEqual(above.filter((_, row) => row !== status));
+  });
+});
+
 describe('menus in the prompt slot on screen', () => {
   it('fits a short terminal: the search row, the selected row, the hints and the status line stay visible', async () => {
     app = createApp({ rows: 14 });
@@ -138,9 +214,9 @@ describe('menus in the prompt slot on screen', () => {
     for (let i = 0; i < 18; i++) {
       await app.render();
       const rows = app.screen();
-      expect(rowWith(rows, `→ Setting ${i % 16}`)).toBeGreaterThan(rowWith(rows, 'settings'));
       expect(rowWith(rows, 'settings')).toBeGreaterThanOrEqual(0);
-      expect(rows.at(-1)).toContain('status line');
+      expect(rowWith(rows, `→ Setting ${i % 16}`)).toBeGreaterThan(rowWith(rows, 'settings'));
+      expect(rowWith(rows, 'status line')).toBeGreaterThan(rowWith(rows, `→ Setting ${i % 16}`));
       app.send('\x1b[B');
     }
   });
@@ -170,26 +246,28 @@ describe('menus in the prompt slot on screen', () => {
     expect(rowWith(app.screen(), '→ item-0')).toBeGreaterThan(0);
   });
 
-  it('leaves the status line at the bottom and the scrollback alone while filtering and after closing', async () => {
+  it('keeps the search row in place while filtering, and puts the prompt where the menu was when it closes', async () => {
     app = createApp();
     await app.render();
-    const before = { screen: app.screen(), scrollback: app.scrollback() };
     openList(app.ui, 12);
     await app.render();
     const search = rowWith(app.screen(), 'pick one');
     // The newest chat stays right above the menu.
     expect(app.screen()[search - 2]).toContain('chat 60');
+    const above = app.screen().slice(0, search);
 
-    app.send('z');
+    app.send('item-1z');
     await app.render();
-    expect(rowWith(app.screen(), 'no matches')).toBeGreaterThan(0);
-    expect(app.screen()[search]).toContain('z');
-    expect(app.screen().at(-1)).toContain('status line');
+    expect(app.screen()[search]).toContain('item-1z');
+    expect(rowWith(app.screen(), 'no matches')).toBeGreaterThan(search);
+    expect(app.screen().slice(0, search)).toEqual(above);
 
     app.send('\x1b');
     await app.render();
-    expect(app.screen()).toEqual(before.screen);
-    expect(app.scrollback()).toEqual(before.scrollback);
+    expect(app.screen().slice(0, search)).toEqual(above);
+    expect(rowWith(app.screen(), '→')).toBe(search);
+    const chat = [...app.scrollback(), ...app.screen()].filter(row => row.startsWith('chat '));
+    expect(chat).toEqual(Array.from({ length: 60 }, (_, i) => `chat ${i + 1}`));
   });
 
   it('keeps the whole conversation in order in the scrollback when the chat grows under an open menu', async () => {
@@ -226,13 +304,9 @@ describe('menus in the prompt slot on screen', () => {
     }
     app.send('\x1b');
     await app.render();
-    expect(app.screen().at(-1)).toContain('status line');
-    expect(
-      app
-        .screen()
-        .filter(row => row.startsWith('chat '))
-        .at(-1),
-    ).toBe('chat 60');
+    expect(rowWith(app.screen(), 'status line')).toBeGreaterThan(0);
+    const chat = [...app.scrollback(), ...app.screen()].filter(row => row.startsWith('chat '));
+    expect(chat.at(-1)).toBe('chat 60');
   });
 
   it.each([60, 3])('picks the row under a click and marks the hovered one (%i chat lines)', async chatLines => {
@@ -266,36 +340,43 @@ describe('command suggestions on screen', () => {
       applyCompletion: (lines, cursorLine, cursorCol) => ({ lines, cursorLine, cursorCol }),
     });
 
-  it('leave the screen and the scrollback as they were when they shrink and close', async () => {
+  it('keep the prompt on its row while they narrow, widen and close, with empty rows under it', async () => {
     app = createApp();
     suggest();
     await app.render();
-    const before = { screen: app.screen(), scrollback: app.scrollback() };
     await type('/');
-    expect(rowWith(app.screen(), 'c4')).toBeGreaterThan(0);
-    expect(app.screen().at(-1)).toContain('status line');
+    const prompt = rowWith(app.screen(), '/');
+    expect(rowWith(app.screen(), 'c4')).toBeGreaterThan(prompt);
+    const above = app.screen().slice(0, prompt);
 
     await type('c');
     expect(rowWith(app.screen(), 'c4')).toBe(-1);
-    expect(app.screen().at(-1)).toContain('status line');
+    expect(app.screen()[prompt]).toMatch(/\/\s*c/);
+    expect(rowWith(app.screen(), 'status line')).toBeGreaterThan(rowWith(app.screen(), 'c1'));
+
+    await type('\x7f');
+    expect(rowWith(app.screen(), '/')).toBe(prompt);
+    expect(rowWith(app.screen(), 'c4')).toBeGreaterThan(prompt);
 
     app.editor.setText('');
     await app.render();
-    expect(app.screen()).toEqual(before.screen);
-    expect(app.scrollback()).toEqual(before.scrollback);
+    // The input stays where it was; the rows the list took are empty under the status line (pi's editor).
+    expect(rowWith(app.screen(), '→')).toBe(prompt);
+    expect(app.screen().slice(0, prompt)).toEqual(above);
+    expect(app.screen().at(-1)).toBe('');
+    const chat = [...app.scrollback(), ...app.screen()].filter(row => row.startsWith('chat '));
+    expect(chat).toEqual(Array.from({ length: 60 }, (_, i) => `chat ${i + 1}`));
   });
 
-  it('leave no blank rows under the status line once the menu they opened closes', async () => {
+  it('keep the prompt on screen when the terminal gets shorter while they are open', async () => {
     app = createApp();
     suggest();
     await app.render();
-    const before = app.screen();
-    await type('/c');
-    app.editor.setText('');
-    openList(app.ui, 12);
+    await type('/');
+    await type('c');
+    app.resize(80, 7);
     await app.render();
-    app.send('\x1b');
-    await app.render();
-    expect(app.screen()).toEqual(before);
+    expect(app.screen().some(row => /\/\s*c/.test(row))).toBe(true);
+    expect(rowWith(app.screen(), 'status line')).toBeGreaterThan(0);
   });
 });

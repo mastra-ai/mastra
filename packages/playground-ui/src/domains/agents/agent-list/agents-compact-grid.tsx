@@ -21,7 +21,7 @@ function AgentsCompactGridSkeleton() {
     <div className={compactGridClassName}>
       {Array.from({ length: 6 }, (_, index) => (
         <Card key={index} className="min-h-24">
-          <CardContent density="compact" className="grid gap-2">
+          <CardContent density="compact">
             <Skeleton className="h-4 w-36" />
             <Skeleton className="h-3 w-full max-w-72" />
             <div className="flex items-center justify-between gap-4">
@@ -46,7 +46,9 @@ export function AgentsCompactGrid({
       {isLoading ? <AgentsCompactGridSkeleton /> : null}
 
       {!isLoading && agents.length === 0 && hasSearch ? (
-        <Txt className="py-5 text-center">No Agents match your search</Txt>
+        <div className="py-6">
+          <Txt align="center">No Agents match your search</Txt>
+        </div>
       ) : null}
 
       {!isLoading && agents.length > 0 ? (

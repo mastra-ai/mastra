@@ -112,9 +112,9 @@ async function readRoutedModelDefaults(
 }
 
 /**
- * The pack or model named by the phase this thread's run works its card in. Read on every model
- * resolution, so a card that moved to another phase of the same session changes model with its next
- * run. Only a phase Factory's code agent runs counts: another agent runs on its own models.
+ * The pack or model named by the phase this thread's run works its card in. Read when a run
+ * resolves its route, once per run, so a card that moved to another phase of the same session
+ * changes model with its next run. Only a phase Factory's code agent runs counts: another agent runs on its own models.
  */
 async function runPhaseModel(
   controller: AgentControllerRequestContext,

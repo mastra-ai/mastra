@@ -1,12 +1,15 @@
-import React from 'react';
+import type { SVGProps } from 'react';
+import { iconToneProps } from './icon-tones';
+import type { IconToneProps } from './icon-tones';
 
-export const MemoryIcon = (props: React.SVGProps<SVGSVGElement>) => (
+export const MemoryIcon = ({ tone, className, ...props }: SVGProps<SVGSVGElement> & IconToneProps) => (
   <svg
     width="19.125"
     height="18"
     viewBox="-1.0625 -1 19.125 18"
     fill="none"
     xmlns="http://www.w3.org/2000/svg"
+    {...iconToneProps(tone, className)}
     {...props}
   >
     <path

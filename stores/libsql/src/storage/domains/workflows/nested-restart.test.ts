@@ -2,8 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe } from 'vitest';
-import { LibSQLStore } from '../..';
 import { describeNestedRestartCases } from '../../../../../../packages/core/src/workflows/test-utils/nested-restart-cases';
+import { LibSQLStore } from '../../index';
 
 // A real file database, which stores snapshots as JSON: an `undefined` value doesn't survive it.
 describe('LibSQL nested workflow restart', () => {

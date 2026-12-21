@@ -17,7 +17,7 @@ function revealResult(node: HTMLDivElement | null) {
 function FailureDetail({ detail }: { detail: string | undefined }) {
   if (!detail) return null;
   return (
-    <Txt as="p" variant="caption" font="mono" className="whitespace-pre-wrap">
+    <Txt as="p" variant="caption" font="mono" wrap="pre">
       {detail}
     </Txt>
   );
@@ -84,7 +84,7 @@ export function ModelTestResult({ model, result }: { model: string; result: Cust
   return (
     <div ref={revealResult}>
       <Notice variant="success" role="status" title={`${model} replied in ${result.latencyMs} ms`}>
-        <Txt as="p" variant="caption" font="mono" className="whitespace-pre-wrap">
+        <Txt as="p" variant="caption" font="mono" wrap="pre">
           {result.reply}
         </Txt>
       </Notice>

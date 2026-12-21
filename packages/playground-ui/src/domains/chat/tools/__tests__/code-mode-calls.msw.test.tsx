@@ -170,8 +170,7 @@ function renderChat() {
 const rows = () => within(screen.getByTestId('code-mode-calls')).getAllByTestId('code-mode-call');
 const statuses = () => rows().map(row => row.getAttribute('data-call-status'));
 
-// @mastra/psychoscript refuses to build its tool on Node older than 24.
-describe.skipIf(Number(process.versions.node.split('.')[0]) < 24)('a @mastra/psychoscript call in Studio chat', () => {
+describe('a @mastra/psychoscript call in Studio chat', () => {
   it('shows each nested call as a row while the program runs and after it finishes', { timeout: 30_000 }, async () => {
     const { comments, issue } = serveCodeModeAgent();
     renderChat();
@@ -185,17 +184,18 @@ describe.skipIf(Number(process.versions.node.split('.')[0]) < 24)('a @mastra/psy
     expect(rows()[0]?.textContent).toContain('linear.list_comments');
     expect(rows()[0]?.textContent).toContain('[issueId=COR-1683]');
 
-    // The second event for a key updates its row; a new key adds one; logs show while it runs.
+    // The second event for a key updates its row; a new key adds one. Logs come with the result.
     comments.open();
     await waitFor(() => expect(statuses()).toEqual(['success', 'running']), TURN);
-    // The program sees what toModelOutput makes of the result ('MODEL VIEW'), as the model would.
-    expect(screen.getByTestId('code-mode-logs').textContent).toContain('fetched 10');
+    expect(screen.queryByTestId('code-mode-logs')).toBeNull();
 
-    // Finished: the rows come from the result's toolCalls, next to the result.
+    // Finished: the rows come from the result's toolCalls, next to the result and its logs.
     issue.open();
     await screen.findByText('There are 2 comments.', undefined, TURN);
     await waitFor(() => expect(screen.getByTestId('code-mode-result')).toBeTruthy(), TURN);
     expect(statuses()).toEqual(['success', 'error']);
+    // The program sees what toModelOutput makes of the result ('MODEL VIEW'), as the model would.
+    expect(screen.getByTestId('code-mode-logs').textContent).toContain('fetched 10');
 
     // A row expands to its input and its raw output, not what the tool's toModelOutput shows the model.
     const [listed, failed] = rows();

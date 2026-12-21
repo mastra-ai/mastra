@@ -17,10 +17,12 @@ afterEach(async () => {
 });
 
 it('uses the project-scoped operation route with bearer auth', async () => {
+  let recordProtocol: string | string[] | undefined;
   const requests: { url?: string; authorization?: string; declarations?: string | string[]; body: string }[] = [];
   const server = createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
+    recordProtocol = req.headers['x-mastra-knowledge-page-records'];
     requests.push({
       url: req.url,
       authorization: req.headers.authorization,
@@ -43,7 +45,10 @@ it('uses the project-scoped operation route with bearer auth', async () => {
     accessToken: 'token',
   });
   const store = await knowledge.getStorage();
+  expect(store.getCapabilities().pageRecordsV1).toBe(true);
   expect(await store.listPages({ read: 'all' })).toEqual({ pages: [] });
+  expect(recordProtocol).toBeUndefined();
+  expect(store.getCapabilities().pageRecordsV1).toBe(true);
   expect(requests).toEqual([
     { url: '/v1/knowledge/instance%20two', authorization: 'Bearer token', declarations: undefined, body: '' },
     {
@@ -54,6 +59,10 @@ it('uses the project-scoped operation route with bearer auth', async () => {
       body: JSON.stringify({ input: { read: 'all' } }),
     },
   ]);
+  await store.listPages({ read: 'all' });
+  expect(store.getCapabilities().pageRecordsV1).toBe(true);
+  await store.listPages({ read: 'all' });
+  expect(store.getCapabilities().pageRecordsV1).toBe(true);
 });
 
 it('calls an access token getter before every operation', async () => {

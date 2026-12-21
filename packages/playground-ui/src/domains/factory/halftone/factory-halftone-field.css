@@ -39,10 +39,10 @@
 }
 
 @media (width < 31.25rem) {
+  /* The label text goes (sr-only on the Txt) and the dot stays, centred in its quarter. */
   .factory-stage-label {
     justify-content: center;
     gap: 0;
-    font-size: 0;
   }
 
   .factory-stage-label::before {

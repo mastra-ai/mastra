@@ -33,6 +33,14 @@ export function registerEnvVarsCommands(env: Command): void {
     .option('--secret', 'Store every variable in the command as a secret: write-only, delivered at boot')
     .option('--config', 'Store every variable in the command as config: readable, stored on the provider')
     .action(wrapAction(envVarsSetAction));
+
+  vars
+    .command('unset')
+    .description('Remove env vars from an environment')
+    .argument('[environment]', 'Environment name, slug, or ID (optional when the project has exactly one)')
+    .argument('[names...]', 'Names of the variables to remove')
+    .option('--project <project>', 'Project name, slug, or ID (default: linked project)')
+    .action(wrapAction(envVarsUnsetAction));
 }
 
 /** True when a filesystem error means the target path already exists (`EEXIST`). */
@@ -274,5 +282,48 @@ export async function envVarsSetAction(
   if (changedNames.length > 0) parts.push(`set ${[...changedNames].sort().join(', ')}`);
   if (kind) parts.push(`${kind}: ${[...kindNames].sort().join(', ')}`);
   console.info(`\n  Updated ${environment.slug} (${parts.join('; ')}).`);
+  console.info('  Redeploy or run `mastra env restart` to apply.\n');
+}
+
+/**
+ * `mastra env vars unset [environment] <names...>` — sends the stored vars back
+ * without the named ones. Write-only secrets go back as their placeholder, which
+ * keeps them.
+ */
+export async function envVarsUnsetAction(
+  envArg: string | undefined,
+  nameArgs: string[],
+  options: { project?: string },
+): Promise<void> {
+  const token = await getToken();
+  const { orgId } = await resolveCurrentOrg(token);
+  const project = await resolveProject(token, orgId, options.project);
+  const { environments, envVarsAuthority } = await fetchEnvironmentList(token, orgId, project.id);
+
+  // As with `set`, the first name can land in the environment slot.
+  const namedEnvironment = envArg === undefined ? undefined : findEnvironment(environments, envArg);
+  const names = envArg !== undefined && !namedEnvironment ? [envArg, ...nameArgs] : nameArgs;
+  if (names.length === 0) throw new Error('Nothing to unset. Pass the names of the variables to remove.');
+
+  const environment = namedEnvironment ?? pickEnvironment(environments, undefined, 'unset');
+  if (envVarsAuthority === 'project') {
+    throw new Error(
+      `${environment.slug} still reads env vars from the legacy project settings. Remove them in the Mastra dashboard.`,
+    );
+  }
+
+  const stored = environment.envVars ?? {};
+  for (const [index, name] of names.entries()) {
+    if (!Object.hasOwn(stored, name)) {
+      throw new Error(`The variable in argument ${index + 1} is not set on ${environment.slug}.`);
+    }
+  }
+
+  const removed = new Set(names);
+  const envVars: Record<string, string> = Object.create(null);
+  for (const [name, value] of Object.entries(stored)) if (!removed.has(name)) envVars[name] = value;
+  await updateEnvironmentVars(token, orgId, project.id, environment.id, { envVars });
+
+  console.info(`\n  Updated ${environment.slug} (unset ${[...removed].sort().join(', ')}).`);
   console.info('  Redeploy or run `mastra env restart` to apply.\n');
 }

@@ -108,6 +108,7 @@ export const NoAllowance: Story = {
   },
 };
 
+// Stories with sources stand the meter at the foot of a taller stage, so its key tooltip has room to open above.
 export const WithSources: Story = {
   args: { value: 148, max: 360, 'aria-label': 'Memory', 'aria-valuetext': '148 of 360 GB-hours' },
   parameters: {
@@ -119,7 +120,7 @@ export const WithSources: Story = {
     },
   },
   render: args => (
-    <div className="max-w-md pt-24">
+    <div className="flex min-h-32 max-w-md flex-col justify-end">
       <Meter {...args}>
         <Meter.Source label="research-workflows" value={112} />
         <Meter.Source label="Sandboxes" value={36} />
@@ -139,7 +140,7 @@ export const WithSourcesOverAllowance: Story = {
     },
   },
   render: args => (
-    <div className="max-w-md pt-24">
+    <div className="flex min-h-32 max-w-md flex-col justify-end">
       <Meter {...args}>
         <Meter.Source label="research-workflows" value={88} />
         <Meter.Source label="Sandboxes" value={24} />
@@ -163,7 +164,7 @@ export const ManySources: Story = {
     },
   },
   render: args => (
-    <div className="max-w-md pt-40">
+    <div className="flex min-h-48 max-w-md flex-col justify-end">
       <Meter {...args}>
         <Meter.Source label="support-agent" value={41_200} />
         <Meter.Source label="research-workflows" value={28_900} />
@@ -198,7 +199,7 @@ function AllowanceReading({ name, value, max, unit }: Allowance) {
         <Txt as="span" id={labelId} variant="label" tone="ink">
           {name}
         </Txt>
-        <Txt as="span" variant="body-sm" tone="muted" className="tabular-nums">
+        <Txt as="span" variant="body-sm" tone="muted" numeric>
           <span className={valueClassName}>{formatFullNumber(value)}</span> {allowance}
         </Txt>
       </div>
@@ -218,10 +219,12 @@ export const UsageCard: Story = {
   },
   render: () => (
     <Card className="max-w-3xl">
-      <CardContent className="grid gap-x-10 gap-y-6 sm:grid-cols-2">
-        {ALLOWANCES.map(allowance => (
-          <AllowanceReading key={allowance.name} {...allowance} />
-        ))}
+      <CardContent>
+        <div className="grid gap-x-8 gap-y-6 sm:grid-cols-2">
+          {ALLOWANCES.map(allowance => (
+            <AllowanceReading key={allowance.name} {...allowance} />
+          ))}
+        </div>
       </CardContent>
     </Card>
   ),
@@ -308,7 +311,7 @@ export const BillingStates: Story = {
 export const PaidFromCreditsWithSources: Story = {
   ...PaidFromCredits,
   render: args => (
-    <div className="max-w-md pt-24">
+    <div className="flex min-h-32 max-w-md flex-col justify-end">
       <Meter {...args}>
         <Meter.Source label="research-workflows" value={88} />
         <Meter.Source label="Sandboxes" value={24} />

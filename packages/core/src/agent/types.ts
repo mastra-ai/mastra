@@ -365,6 +365,21 @@ export interface SendAgentStreamResumeResult {
   toolCallId?: string;
 }
 
+/**
+ * @internal Optional capability for agents (e.g. the Inngest durable wrapper)
+ * that report a tool suspension before `listSuspendedRuns()` can see it.
+ * Resolves `true` once the exact suspended tool call is listed, or `false`
+ * after a bounded wait. It never resumes or claims the run.
+ */
+export interface SuspendedRunVisibilityWaiter {
+  __waitForSuspendedRunVisibility(address: {
+    threadId: string;
+    resourceId: string;
+    runId: string;
+    toolCallId: string;
+  }): Promise<boolean>;
+}
+
 export type SendAgentStateSignalOptions<OUTPUT = unknown> = SendAgentSignalOptions<OUTPUT>;
 
 export type SendAgentStateSignalResult<OUTPUT = unknown> =
@@ -401,6 +416,12 @@ export type SendAgentNotificationSignalResult<OUTPUT = unknown> = {
    * See {@link SendAgentSignalResult.accepted}.
    */
   accepted?: Promise<SendAgentSignalAccepted<OUTPUT>>;
+  /**
+   * Set when an earlier send with the same `idempotencyKey` already stored this notification.
+   * `record` is the stored row; nothing was written or delivered, and `decision` is
+   * `{ action: 'persist', reason: 'duplicate' }`.
+   */
+  duplicate?: true;
 };
 
 export interface AgentThreadRun<OUTPUT = unknown> {
@@ -441,7 +462,7 @@ export interface AgentSubscribeToThreadOptions extends AgentThreadIdentityOption
    * newer than that history, then live parts. Pending approval and suspension
    * chunks are always emitted.
    */
-  withInitialHistory?: boolean | { perPage?: number };
+  withInitialHistory?: boolean | { perPage?: number | false };
   /** Emit ordered thread-run-status chunks, including retained outcomes. Defaults to false. */
   withRunStatus?: boolean;
   /** Request context used to resolve the agent's memory when loading initial history. */
@@ -535,7 +556,8 @@ export type StructuredOutputOptions<OUTPUT = {}> = StructuredOutputOptionsBase<O
 };
 
 export type PublicStructuredOutputOptions<OUTPUT = {}> = StructuredOutputOptionsBase<OUTPUT> & {
-  schema: PublicSchema<OUTPUT>;
+  // `any` input: OUTPUT is inferred from the schema's parsed output only, so `.default()` fields are present (#32981).
+  schema: PublicSchema<OUTPUT, any>;
 };
 
 export type SerializableStructuredOutputOptions<OUTPUT = {}> = Omit<StructuredOutputOptionsBase<OUTPUT>, 'model'> & {
@@ -612,6 +634,11 @@ export interface GoalConfig {
    * budget). When omitted the judge uses the model loop's default (5).
    */
   maxSteps?: number;
+  /**
+   * Input processors for the default goal judge's Agent, for example a cache
+   * processor. None by default. Ignored when a custom `scorer` is supplied.
+   */
+  inputProcessors?: InputProcessorOrWorkflow[];
   /**
    * Custom goal scorer (a {@link MastraScorer} or a registered scorer id). When
    * omitted, a default rubric scorer judges the objective with the judge model.
@@ -972,6 +999,15 @@ interface AgentConfigBase<
    * runs no error processors. Defaults to `true` (defaults on).
    */
   errorProcessorDefaults?: boolean;
+  /**
+   * Set to `false` to send every tool's input schema as written, without the provider-specific
+   * schema compat rewrites Mastra applies for the agent's model. This turns off the rewrites for
+   * every provider: for OpenAI models they list every optional field as required and nullable, and
+   * for Gemini, Anthropic, DeepSeek and Llama models they remove keywords those providers do not
+   * support. With `false`, those providers may reject a schema that uses such keywords.
+   * Defaults to `true`. A single tool opts out with `strict: false`.
+   */
+  toolSchemaCompat?: boolean;
   /**
    * Options to pass to the agent upon creation.
    */

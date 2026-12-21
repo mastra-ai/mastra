@@ -1,6 +1,6 @@
 {
   "name": "@mastra/platform",
-  "version": "0.4.0-alpha.3",
+  "version": "0.6.0-alpha.7",
   "description": "Mastra Platform hosted Memory, Knowledge, Browser, and workspace clients",
   "type": "module",
   "main": "dist/index.js",
@@ -12,8 +12,18 @@
         "default": "./dist/index.js"
       },
       "require": {
-        "types": "./dist/index.d.ts",
+        "types": "./dist/index.d.cts",
         "default": "./dist/index.cjs"
+      }
+    },
+    "./auth": {
+      "import": {
+        "types": "./dist/auth/index.d.ts",
+        "default": "./dist/auth/index.js"
+      },
+      "require": {
+        "types": "./dist/auth/index.d.cts",
+        "default": "./dist/auth/index.cjs"
       }
     },
     "./package.json": "./package.json"
@@ -31,13 +41,14 @@
   "devDependencies": {
     "@internal/ai-sdk-v5": "workspace:*",
     "@internal/lint": "workspace:*",
+    "@internal/storage-test-utils": "workspace:*",
     "@internal/types-builder": "workspace:*",
     "@mastra/core": "workspace:*",
     "@mastra/memory": "workspace:*",
-    "@types/node": "22.20.1",
+    "@types/node": "22.20.8",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
-    "tsdown": "0.22.9",
+    "tsdown": "0.23.10",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "zod": "catalog:",
@@ -51,7 +62,7 @@
     "playwright-core": "^1.64.1"
   },
   "peerDependencies": {
-    "@mastra/core": ">=1.86.0-0 <2.0.0-0",
+    "@mastra/core": ">=1.90.0-alpha.8 <2.0.0-0",
     "zod": "^3.25.0 || ^4.0.0",
     "@mastra/libsql": ">=1.0.0-0 <2.0.0-0",
     "@mastra/pg": ">=1.0.0-0 <2.0.0-0",

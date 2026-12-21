@@ -1,6 +1,5 @@
 import type { SystemModelMessage } from '@internal/ai-sdk-v5';
 import xxhash from 'xxhash-wasm';
-import type { Processor } from '..';
 import { MessageList, isMastraSignalMessage } from '../../agent';
 import type { IMastraLogger } from '../../logger';
 import { parseMemoryRequestContext } from '../../memory';
@@ -10,11 +9,18 @@ import type { ObservabilityContext } from '../../observability';
 import type { RequestContext } from '../../request-context';
 import type { MemoryStorage } from '../../storage';
 import type { MastraEmbeddingModel, MastraEmbeddingOptions, MastraVector, VectorFilter } from '../../vector';
+import type { Processor } from '../index';
 import { globalEmbeddingCache } from './embedding-cache';
 import { assertEmbeddingDimension, isEmbeddingDimensionMismatchError } from './embedding-dimension';
 
 const DEFAULT_TOP_K = 4;
 const DEFAULT_MESSAGE_RANGE = 1; // Will be used for both before and after
+
+type SemanticRecallMessageRetriever = (args: {
+  query: string;
+  threadId: string;
+  resourceId?: string;
+}) => Promise<MastraDBMessage[] | undefined>;
 
 export interface SemanticRecallOptions {
   /**
@@ -179,7 +185,10 @@ export class SemanticRecall implements Processor {
     return !this.embedder && this.vector.isSelfEmbedding;
   }
 
-  constructor(options: SemanticRecallOptions) {
+  constructor(
+    options: SemanticRecallOptions,
+    private readonly messageRetriever?: SemanticRecallMessageRetriever,
+  ) {
     this.storage = options.storage;
     this.vector = options.vector;
     this.embedder = options.embedder;
@@ -439,6 +448,9 @@ export class SemanticRecall implements Processor {
     threadId: string;
     resourceId?: string;
   }): Promise<MastraDBMessage[]> {
+    const retrieved = await this.messageRetriever?.({ query, threadId, resourceId });
+    if (retrieved) return retrieved;
+
     // Ensure vector index exists
     const indexName = this.indexName || this.getDefaultIndexName();
 

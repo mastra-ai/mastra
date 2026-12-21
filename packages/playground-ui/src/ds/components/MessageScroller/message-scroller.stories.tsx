@@ -3,6 +3,8 @@ import { useState } from 'react';
 import { expect, within } from 'storybook/test';
 
 import { Button } from '../Button';
+import { Card, CardContent } from '../Card';
+import { Message } from '../Message';
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -79,23 +81,24 @@ function MessageScrollerDemo({ autoScroll = false }: { autoScroll?: boolean }) {
         </Button>
       </div>
       <MessageScrollerProvider autoScroll={autoScroll} defaultScrollPosition="end" preserveScrollOnPrepend>
-        <MessageScroller className="h-96 rounded-xl border border-border bg-background">
-          <MessageScrollerViewport aria-label="Conversation messages">
-            <MessageScrollerContent className="gap-4 p-4">
-              {messages.map(message => (
-                <MessageScrollerItem
-                  key={message.id}
-                  messageId={message.id}
-                  scrollAnchor={message.role === 'user'}
-                  className={message.role === 'user' ? 'ml-12 rounded-xl bg-muted p-3' : 'mr-12 p-3'}
-                >
-                  <p className="text-caption text-foreground">{message.text}</p>
-                </MessageScrollerItem>
-              ))}
-            </MessageScrollerContent>
-          </MessageScrollerViewport>
-          <MessageScrollerButton busy={busy} />
-        </MessageScroller>
+        <Card className="h-96">
+          <CardContent className="h-full">
+            <MessageScroller>
+              <MessageScrollerViewport aria-label="Conversation messages">
+                <MessageScrollerContent>
+                  {messages.map(message => (
+                    <MessageScrollerItem key={message.id} messageId={message.id} scrollAnchor={message.role === 'user'}>
+                      <Message from={message.role} flush>
+                        {message.text}
+                      </Message>
+                    </MessageScrollerItem>
+                  ))}
+                </MessageScrollerContent>
+              </MessageScrollerViewport>
+              <MessageScrollerButton busy={busy} />
+            </MessageScroller>
+          </CardContent>
+        </Card>
       </MessageScrollerProvider>
     </div>
   );

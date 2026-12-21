@@ -6,7 +6,7 @@ import type { MemoryStorage } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import type { PoolConfig } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PostgresStore } from '../..';
+import { PostgresStore } from '../../index';
 import { connectionString } from '../../test-utils';
 
 // Postgres-specific behavior of pending agent signals. The shared conformance tests run from

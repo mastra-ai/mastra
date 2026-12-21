@@ -21,7 +21,7 @@ export const supabaseAgent = new Agent({
   name: 'Supabase agent',
   instructions:
     'You help people query and change table rows, call database functions, and manage storage buckets, files, and auth users in Supabase.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['supabase'] }),
 })
 ```

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 
+import { Badge } from '@/ds/components/Badge';
 import { Metadata } from '@/ds/components/Metadata';
 import { Txt } from '@/ds/components/Txt';
 
@@ -39,7 +40,7 @@ export function BoardCardRows({
       <div className="absolute top-2 right-2 z-20 flex items-center gap-1.5">{controls}</div>
       <div className="flex min-w-0 flex-col gap-1.5">
         <div className="flex min-w-0 items-center gap-1.5 pr-8">
-          <Txt as="span" variant="meta" tone="faint" className="min-w-0 truncate">
+          <Txt as="span" variant="meta" tone="faint" truncate className="min-w-0">
             <Metadata singleLine>
               {meta.map((part, index, parts) => (
                 <Metadata.Item
@@ -55,7 +56,7 @@ export function BoardCardRows({
         </div>
         <div className="flex min-w-0 items-center gap-1.5">
           {icon}
-          <Txt as="span" variant="card-title-tight" tone="ink" className="min-w-0 flex-1 truncate">
+          <Txt as="span" variant="card-title-tight" tone="ink" truncate className="min-w-0 flex-1">
             {title}
           </Txt>
         </div>
@@ -64,15 +65,9 @@ export function BoardCardRows({
       {otherStages.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
           {otherStages.map(stage => (
-            <Txt
-              as="span"
-              variant="meta"
-              tone="muted"
-              key={stage}
-              className="rounded-full border border-border px-2 py-0.5"
-            >
+            <Badge key={stage} size="sm" emphasis="outline" shape="pill">
               {stage}
-            </Txt>
+            </Badge>
           ))}
         </div>
       )}

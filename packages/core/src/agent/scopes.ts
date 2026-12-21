@@ -115,16 +115,66 @@ export function getRunAgentScopes(requestContext: { get(key: string): unknown } 
   return [...(scopes as string[])];
 }
 
-/**
- * Re-marks `mastra__scopes` on a context Core rebuilt from its own persisted run state (durable
- * snapshots, durable step input). The mark does not survive JSON, and these scopes already passed
- * resolution when the run started.
- */
-export function restoreRunAgentScopes(requestContext: RequestContext<any>): void {
-  const scopes = requestContext.get(MASTRA_SCOPES_KEY);
-  if (Array.isArray(scopes) && scopes.every(scope => typeof scope === 'string')) {
-    setRunAgentScopes(requestContext, scopes);
+export const CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT = Symbol('captureDurableToolRequestContext');
+
+export interface DurableRunScopeGrant {
+  version: 1;
+  scopes: string[];
+}
+
+/** Only Core's durable state, never a raw request context entry, can restore trust. */
+export function readDurableRunScopeGrant(grant: unknown): string[] {
+  if (!grant || typeof grant !== 'object' || !('version' in grant) || grant.version !== 1) return [];
+  const scopes = 'scopes' in grant ? grant.scopes : undefined;
+  return Array.isArray(scopes) && scopes.every(scope => typeof scope === 'string') ? scopes : [];
+}
+
+export function intersectDurableRunScopeGrants(ceiling: unknown, ...checkpoints: unknown[]): DurableRunScopeGrant {
+  let scopes = readDurableRunScopeGrant(ceiling);
+  for (const checkpoint of checkpoints) {
+    const held = new Set(readDurableRunScopeGrant(checkpoint));
+    scopes = scopes.filter(scope => held.has(scope));
   }
+  return { version: 1, scopes };
+}
+
+export function narrowDurableRunScopeGrant(grant: unknown, requestContext: RequestContext<any>): DurableRunScopeGrant {
+  const allowed = new Set(readDurableRunScopeGrant(grant));
+  return { version: 1, scopes: getRunAgentScopes(requestContext).filter(scope => allowed.has(scope)) };
+}
+
+export function restoreRunAgentScopes(requestContext: RequestContext<any>, grant: unknown, live = false): void {
+  const scopes = live ? narrowDurableRunScopeGrant(grant, requestContext).scopes : readDurableRunScopeGrant(grant);
+  if (scopes.length) {
+    if (!live || scopes.length !== getRunAgentScopes(requestContext).length) setRunAgentScopes(requestContext, scopes);
+  } else if (requestContext.get(MASTRA_SCOPES_KEY) !== undefined) {
+    requestContext.delete(MASTRA_SCOPES_KEY);
+  }
+}
+
+/**
+ * Reads the scope set Core persisted with a suspended run. `undefined` marks a run suspended before
+ * the scopes upgrade; a recorded set, `[]` included, is authoritative.
+ *
+ * A malformed set is corrupted persisted state, a system fault rather than a caller error, so the
+ * error carries no `details.status` and server handlers surface it as HTTP 500. It is never coerced
+ * to "no scopes": that would drop the run's scopes and falsely reject re-supplied ones as additions.
+ */
+export function readPersistedRunScopes(
+  scopes: unknown,
+  malformed: { text: string; details: Record<string, string> },
+): string[] | undefined {
+  if (scopes === undefined) return undefined;
+  if (!Array.isArray(scopes) || scopes.some(scope => typeof scope !== 'string')) {
+    throw new MastraError({
+      id: 'AGENT_SCOPES_INVALID',
+      domain: ErrorDomain.AGENT,
+      category: ErrorCategory.SYSTEM,
+      text: malformed.text,
+      details: malformed.details,
+    });
+  }
+  return scopes;
 }
 
 /**

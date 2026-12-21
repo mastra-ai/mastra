@@ -25,10 +25,10 @@ import {
   workItemActivityQueryOptions,
   workItemStartersQueryOptions,
   useSessionActivityQuery,
+  FeedEventsProvider,
 } from '@mastra/react/hooks/factory';
 import { useSessionRowsQuery } from '../../../../../hooks/useSessionRows';
 import { createQueryClient } from '../../../../../query-client';
-import { FeedEventsProvider } from '../FeedEventsProvider';
 
 const PROJECT_ID = 'project-1';
 const BOARD_URL = `${TEST_BASE_URL}/web/factory/projects/${PROJECT_ID}/work-items`;
@@ -55,6 +55,7 @@ const NO_SESSION_ACTIVITY: SessionActivity = {
   parkedSessionIds: [],
   cardStatuses: {},
   sessionHeldCardIds: [],
+  sessionStatuses: {},
   cards: { working: 0, waiting: 0 },
 };
 const PHASES_URL = `${TEST_BASE_URL}/web/factory/projects/${PROJECT_ID}/boards/:boardKey/phases`;

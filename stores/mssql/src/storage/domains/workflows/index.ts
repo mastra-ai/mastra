@@ -901,7 +901,7 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
         columns = `[workflow_name], [run_id], ${resourceIdColumn}${SUMMARY_SNAPSHOT_SQL} AS [snapshot], [createdAt], [updatedAt]`;
       }
 
-      let query = `SELECT ${columns} FROM ${tableName} ${whereClause} ORDER BY [seq_id] DESC`;
+      let query = `SELECT ${columns} FROM ${tableName} ${whereClause} ORDER BY [createdAt] DESC, [seq_id] DESC`;
       if (usePagination) {
         const normalizedPerPage = normalizePerPage(perPage, Number.MAX_SAFE_INTEGER);
         const offset = page! * normalizedPerPage;

@@ -78,7 +78,7 @@ export function ScorerEditSidebar({
             <FieldError>{errors.model?.provider?.message ?? errors.model?.name?.message}</FieldError>
           </Field>
 
-          <Fieldset className="flex flex-col gap-1.5">
+          <Fieldset>
             <FieldsetLegend>Score Range</FieldsetLegend>
             <div className="flex items-center gap-2">
               <Controller
@@ -117,10 +117,7 @@ export function ScorerEditSidebar({
               control={control}
               render={({ field }) => (
                 <Field>
-                  <Fieldset
-                    className="flex flex-col gap-1.5"
-                    render={<RadioGroup value={field.value ?? 'none'} onValueChange={field.onChange} />}
-                  >
+                  <Fieldset render={<RadioGroup value={field.value ?? 'none'} onValueChange={field.onChange} />}>
                     <FieldsetLegend>Default Sampling</FieldsetLegend>
                     <FieldItem>
                       <RadioGroupItem value="none" />

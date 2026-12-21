@@ -25,6 +25,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { autoStartingBoards, commitDecisions, createLifecycleTestRegistry } from '../boards/test-utils.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
+import type { FactoryRunOutcome } from '../tools/reports.js';
+import { observeSessionRunReports } from '../tools/run-watch.js';
 import { FactoryDecisionDispatcher } from './dispatcher.js';
 import { FactoryTransitionService } from './transition-service.js';
 
@@ -170,6 +172,9 @@ async function mountFactory() {
   const count = (type: string) => events.filter(event => event.type === type).length;
   const lastEndReason = () => events.filter(event => event.type === 'agent_end').at(-1)?.reason;
   const decision = async () => (await storage.listDeferredDecisions('org-1', PROJECT_ID))[0];
+  // How the Factory's run-end listener reads each run, as the session-created hook attaches it.
+  const runEnds: FactoryRunOutcome[] = [];
+  observeSessionRunReports(session, async outcome => void runEnds.push(outcome));
 
   return {
     session,
@@ -177,6 +182,7 @@ async function mountFactory() {
     decision,
     count,
     lastEndReason,
+    runEnds,
     modelResolutions,
     streamCalls: () => streamCalls,
     firstAttempt,
@@ -242,5 +248,8 @@ describe('scenario: a Factory retry after an aborted attempt (#23053)', () => {
     expect(factory.count('error')).toBe(0);
     expect(factory.lastEndReason()).toBe('complete');
     expect(factory.modelResolutions).not.toContain(false);
+    // The aborted attempt says nothing. The follow-up a person typed ends as any run does, and the
+    // run that took the retry's kickoff ends as one the board started.
+    expect(factory.runEnds).toEqual([{ status: 'done' }, { status: 'done', boardStarted: true }]);
   });
 });

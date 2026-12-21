@@ -66,6 +66,7 @@ async function main() {
     // describe bodies (shared fixtures) need a plain tsc run.
     check('tsc', ['exec', 'tsc', '--noEmit', '-p', 'tsconfig.json']);
     check('tsc (exactOptionalPropertyTypes)', ['exec', 'tsc', '--noEmit', '-p', 'tsconfig.exact-optional.json']);
+    check('tsc (NodeNext)', ['exec', 'tsc', '--noEmit', '-p', 'tsconfig.nodenext.json']);
   } finally {
     await teardown();
   }

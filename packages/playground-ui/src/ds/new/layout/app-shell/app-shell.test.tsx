@@ -5,12 +5,14 @@ import { AppShell } from './app-shell';
 import { MainCard } from './main-card';
 
 function renderShell({
+  banner = false,
   edgeToEdge,
   mobileHeader = true,
   sidebar = false,
-}: { edgeToEdge?: boolean; mobileHeader?: boolean; sidebar?: boolean } = {}) {
+}: { banner?: boolean; edgeToEdge?: boolean; mobileHeader?: boolean; sidebar?: boolean } = {}) {
   return renderToStaticMarkup(
     <AppShell
+      banner={banner ? <aside>Install banner</aside> : undefined}
       edgeToEdge={edgeToEdge}
       mobileHeader={mobileHeader ? <header>Mobile header</header> : undefined}
       sidebar={sidebar ? <nav>Sidebar</nav> : undefined}
@@ -54,8 +56,8 @@ describe('AppShell', () => {
     });
 
     it('reserves a sidebar column beside the content from lg', () => {
-      const shellClasses = markup.match(/data-slot="app-shell" class="([^"]*)"/)?.[1].split(/\s+/) ?? [];
-      expect(shellClasses).toEqual(expect.arrayContaining(['lg:grid', 'lg:grid-cols-[auto_minmax(0,1fr)]']));
+      const frameClasses = markup.match(/data-slot="app-shell-frame"[^>]*? class="([^"]*)"/)?.[1].split(/\s+/) ?? [];
+      expect(frameClasses).toEqual(expect.arrayContaining(['lg:grid', 'lg:grid-cols-[auto_minmax(0,1fr)]']));
     });
 
     it('lets wide content scroll inside itself instead of widening the content column', () => {
@@ -75,6 +77,15 @@ describe('AppShell', () => {
 
     it('keeps the mobile header outside the inset body', () => {
       expect(markup.indexOf('Mobile header')).toBeLessThan(markup.indexOf('data-slot="app-shell-body"'));
+    });
+  });
+
+  describe('when a banner is provided', () => {
+    it('places it above the sidebar and the page, outside the frame the mobile sidebar opens in', () => {
+      const markup = renderShell({ banner: true, sidebar: true });
+
+      expect(markup.indexOf('Install banner')).toBeLessThan(markup.indexOf('data-slot="app-shell-frame"'));
+      expect(markup.indexOf('data-slot="app-shell-frame"')).toBeLessThan(markup.indexOf('Sidebar'));
     });
   });
 

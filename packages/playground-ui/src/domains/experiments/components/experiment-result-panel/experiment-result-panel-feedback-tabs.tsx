@@ -23,7 +23,7 @@ export function ExperimentResultPanelFeedbackTabs({
   const { result } = useExperimentResultPanel();
   if (!result.traceId) return children;
   return (
-    <Tabs<'details' | 'feedback'> defaultTab="details" className="grid h-full min-h-0 grid-rows-[auto_1fr]">
+    <Tabs<'details' | 'feedback'> defaultTab="details" layout="fill" className="h-full min-h-0">
       <DataPanel.Header>
         <TabList variant="pill-ghost" size="sm">
           <Tab value="details">Details</Tab>

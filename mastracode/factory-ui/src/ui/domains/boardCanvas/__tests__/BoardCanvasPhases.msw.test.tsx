@@ -21,9 +21,9 @@ import { storedWorkBoard } from '../../boardConfig/__tests__/fixtures/work-board
 
 const BUGS_CONFIG = `/factories/${FACTORY_ID}/boards/bugs/config`;
 
-/** Opens the instructions, goal, session and tools of the phase whose panel is open. */
+/** Opens the instructions, goal and session of the phase whose panel is open. */
 async function openRuns(name: string, user: UserEvent) {
-  await user.click(screen.getByRole('button', { name: 'Instructions, goal, session, tools' }));
+  await user.click(screen.getByRole('button', { name: 'Instructions, goal, session' }));
   return within(await screen.findByRole('complementary', { name: `${name} agent runs` }));
 }
 
@@ -146,7 +146,7 @@ describe("Editing a board's phases", () => {
     expect(reported.queryByRole('button', { name: 'Remove Reported' })).not.toBeInTheDocument();
   });
 
-  it("saves a phase's skill, goal and Factory tools", async () => {
+  it("saves a phase's skill and goal", async () => {
     serveProject();
     const saved = serveSaves(BOARD_URL, body => storedWorkBoard({ ...body, revision: 2 }));
     const user = userEvent.setup();
@@ -163,11 +163,6 @@ describe("Editing a board's phases", () => {
     await user.clear(runs);
     await user.type(runs, '5');
 
-    await openPhase('Review', user);
-    const verdict = (await openRuns('Review', user)).getByRole('switch', { name: 'Review: Record a review verdict' });
-    expect(verdict).toBeChecked();
-    await user.click(verdict);
-
     const triage = await openPhase('Triage', user);
     await user.click(triage.getByRole('combobox', { name: 'Triage skill' }));
     await user.click(await screen.findByRole('option', { name: 'No skill' }));
@@ -176,7 +171,11 @@ describe("Editing a board's phases", () => {
     await waitForMutationsIdle(client);
     const phases = new Map(saved.mock.calls[0]?.[0].phases.map(phase => [phase.key, phase]));
     expect(phases.get('execute')?.runner?.goal).toEqual({ objective: 'Every test passes.', maxRuns: 5 });
-    expect(phases.get('pr-review')?.tools).toEqual(['factory_review_source']);
+    // Review, left alone, keeps the review tools it grants.
+    expect(phases.get('pr-review')?.tools).toEqual([
+      'source_control_review_change_request',
+      'source_control_request_reviewers',
+    ]);
     expect(phases.get('triage')?.runner).toEqual({ context: 'triage' });
   });
 
@@ -308,7 +307,7 @@ describe("Editing a phase's outcomes", () => {
     });
   });
 
-  it("says which outcome the exit tool's success reports, warns when none is picked, and customizes at most 20", async () => {
+  it("says which outcome the exit tool's success reports, leaves it to the agent when none follows, and customizes at most 20", async () => {
     const extra = Array.from({ length: 21 }, (_, index) => ({
       key: `step-${index + 1}`,
       name: `Step ${index + 1}`,
@@ -336,9 +335,15 @@ describe("Editing a phase's outcomes", () => {
     const { client } = renderAt(`${BUGS_CONFIG}/fixing`);
 
     const panel = within(await screen.findByRole('complementary', { name: 'Fixing' }));
-    // 21 moves into working phases, so the defaults pick no outcome for the exit tool.
-    expect(await panel.findByText(/no outcome is picked, so the card waits for the agent/)).toBeInTheDocument();
+    // No outcome is picked for an approved exit tool: the call or the agent names one, as the server accepts.
+    expect(await panel.findByText(/names the outcome it reports/)).toHaveTextContent(
+      'A submit_plan call names the outcome it reports, or the agent reports one once the call is approved.',
+    );
+    expect(panel.getByRole('combobox', { name: 'Fixing: outcome a approved submit_plan reports' })).toHaveTextContent(
+      'Call or agent names it',
+    );
     await user.click(panel.getByRole('button', { name: 'Customize outcomes' }));
+    expect(screen.queryByText('Fix Fixing to save.')).not.toBeInTheDocument();
     expect(panel.getByRole('textbox', { name: 'Fixing outcome 20 key' })).toBeInTheDocument();
     expect(panel.queryByRole('textbox', { name: 'Fixing outcome 21 key' })).not.toBeInTheDocument();
     expect(panel.queryByRole('button', { name: 'Add outcome' })).not.toBeInTheDocument();
@@ -346,14 +351,184 @@ describe("Editing a phase's outcomes", () => {
     const key = panel.getByRole('textbox', { name: 'Fixing outcome 3 key' });
     await user.clear(key);
     await user.type(key, 'advance');
-    expect(panel.queryByText(/no outcome is picked/)).not.toBeInTheDocument();
-    expect(panel.getByText(/succeeds, it reports/)).toHaveTextContent(
-      'When submit_plan succeeds, it reports advance, moving the card to Step 1.',
+    // An `advance` key is no default: the approval reports it once picked.
+    expect(panel.getByText(/names the outcome it reports/)).toBeInTheDocument();
+    await user.click(panel.getByRole('combobox', { name: 'Fixing: outcome a approved submit_plan reports' }));
+    await user.click(await screen.findByRole('option', { name: 'Step 1 → Step 1' }));
+    expect(panel.queryByText(/names the outcome it reports/)).not.toBeInTheDocument();
+    expect(panel.getByText(/An approved/)).toHaveTextContent(
+      'An approved submit_plan reports advance, moving the card to Step 1.',
     );
 
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitForMutationsIdle(client);
     expect(saved.mock.calls[0]?.[1].phases.find(phase => phase.key === 'fixing')?.outcomes).toHaveLength(20);
+  });
+});
+
+describe("Granting a phase's tools", () => {
+  /** Todo → Make → QA → Done, where QA may say "fix" (back to Make) or "ship" (to Done). */
+  function delivery(qa: Record<string, unknown> = {}) {
+    return storedBoard('delivery', 'Delivery', {
+      phases: [
+        { key: 'todo', name: 'Todo', kind: 'resting', nextPhases: ['make'] },
+        { key: 'make', name: 'Make', kind: 'working', runner: { context: 'work' }, nextPhases: ['qa'] },
+        {
+          key: 'qa',
+          name: 'QA',
+          kind: 'working',
+          runner: { context: 'review' },
+          nextPhases: ['make', 'done'],
+          outcomes: [
+            { key: 'fix', label: 'Fix it', to: 'make' },
+            { key: 'ship', label: 'Ship it', to: 'done' },
+          ],
+          ...qa,
+        },
+        { key: 'done', name: 'Done', kind: 'terminal', nextPhases: [] },
+      ],
+    });
+  }
+  const DELIVERY_CONFIG = `/factories/${FACTORY_ID}/boards/delivery/config`;
+  const named = () =>
+    delivery({
+      tools: ['source_control_create_change_request'],
+      exitTool: { id: 'source_control_create_change_request', approved: 'ship', refused: 'fix' },
+    });
+
+  it('lets QA alone open change requests, approved with ship and refused with fix, and the server compiles it', async () => {
+    const { saved } = serveProject({ stored: [delivery()] });
+    const user = userEvent.setup();
+    const { client } = renderAt(`${DELIVERY_CONFIG}/qa`);
+
+    // QA ends by opening the change request first, so it is the self-review and can take the grant.
+    const panel = within(await screen.findByRole('complementary', { name: 'QA' }));
+    await user.type(panel.getByRole('textbox', { name: 'QA exit tool' }), 'source_control_create_change_request');
+    await user.click(
+      panel.getByRole('combobox', { name: 'QA: outcome a approved source_control_create_change_request reports' }),
+    );
+    expect((await screen.findAllByRole('option')).map(option => option.textContent)).toEqual([
+      'Call or agent names it',
+      'Fix it → Make',
+      'Ship it → Done',
+    ]);
+    await user.click(screen.getByRole('option', { name: 'Ship it → Done' }));
+    const refused = panel.getByRole('combobox', {
+      name: 'QA: outcome a refused source_control_create_change_request reports',
+    });
+    expect(refused).toHaveTextContent('Stays, agent revises');
+    await user.click(refused);
+    await user.click(await screen.findByRole('option', { name: 'Fix it → Make' }));
+    expect(panel.getByRole('switch', { name: 'QA: opens change requests' })).toBeDisabled();
+
+    // No phase grants it yet, so Make may open change requests too; turning it off there leaves it to QA.
+    const make = await openPhase('Make', user);
+    const makes = make.getByRole('switch', { name: 'Make: opens change requests' });
+    expect(makes).toBeChecked();
+    await user.click(makes);
+    expect(makes).not.toBeChecked();
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitForMutationsIdle(client);
+    const phases = saved.mock.calls[0]?.[1].phases;
+    const qa = phases?.find(phase => phase.key === 'qa');
+    expect(qa?.tools).toEqual(['source_control_create_change_request']);
+    expect(qa?.exitTool).toEqual({ id: 'source_control_create_change_request', approved: 'ship', refused: 'fix' });
+    expect(phases?.find(phase => phase.key === 'make')?.tools ?? null).toBeNull();
+    const compiled = compileStoredBoard(storedBoardInputSchema.parse({ key: 'delivery', name: 'Delivery', phases }));
+    expect(compiled.phases.qa).toMatchObject({
+      tools: ['source_control_create_change_request'],
+      exitTool: { id: 'source_control_create_change_request', approved: 'ship', refused: 'fix' },
+    });
+  });
+
+  it('gives Make the grant too and takes the named outcomes back', async () => {
+    const { saved } = serveProject({ stored: [named()] });
+    const user = userEvent.setup();
+    const { client } = renderAt(`${DELIVERY_CONFIG}/make`);
+
+    // Only QA may open change requests; giving Make the tool too leaves it to every phase. Both keep granting it, since
+    // Factory finds a board's self-review by that grant.
+    const make = within(await screen.findByRole('complementary', { name: 'Make' }));
+    const makes = await make.findByRole('switch', { name: 'Make: opens change requests' });
+    expect(makes).not.toBeChecked();
+    expect(make.getByText('Only in QA')).toBeInTheDocument();
+    await user.click(makes);
+    const panel = await openPhase('QA', user);
+    expect(panel.getByRole('switch', { name: 'QA: opens change requests' })).toBeChecked();
+    const approved = panel.getByRole('combobox', {
+      name: 'QA: outcome a approved source_control_create_change_request reports',
+    });
+    expect(approved).toHaveTextContent('Ship it → Done');
+    await user.click(approved);
+    await user.click(await screen.findByRole('option', { name: 'Call or agent names it' }));
+    await user.click(
+      panel.getByRole('combobox', { name: 'QA: outcome a refused source_control_create_change_request reports' }),
+    );
+    await user.click(await screen.findByRole('option', { name: 'Stays, agent revises' }));
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitForMutationsIdle(client);
+    const phases = saved.mock.calls[0]?.[1].phases;
+    const qa = phases?.find(phase => phase.key === 'qa');
+    expect(qa?.tools).toEqual(['source_control_create_change_request']);
+    expect(phases?.find(phase => phase.key === 'make')?.tools).toEqual(['source_control_create_change_request']);
+    expect(qa?.exitTool).toEqual({ id: 'source_control_create_change_request' });
+  });
+
+  it('clears the approval when QA stops reporting ship, keeping the refusal, and the server compiles it', async () => {
+    const { saved } = serveProject({ stored: [named()] });
+    const user = userEvent.setup();
+    const { client } = renderAt(`${DELIVERY_CONFIG}/qa`);
+
+    const panel = within(await screen.findByRole('complementary', { name: 'QA' }));
+    await user.click(await panel.findByRole('button', { name: 'Remove outcome ship' }));
+    expect(
+      panel.getByRole('combobox', { name: 'QA: outcome a approved source_control_create_change_request reports' }),
+    ).toHaveTextContent('Call or agent names it');
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitForMutationsIdle(client);
+    const phases = saved.mock.calls[0]?.[1].phases;
+    const qa = phases?.find(phase => phase.key === 'qa');
+    expect(qa?.outcomes?.map(outcome => outcome.key)).toEqual(['fix']);
+    expect(qa?.exitTool).toEqual({ id: 'source_control_create_change_request', refused: 'fix' });
+    expect(() =>
+      compileStoredBoard(storedBoardInputSchema.parse({ key: 'delivery', name: 'Delivery', phases })),
+    ).not.toThrow();
+  });
+
+  it('follows the named outcomes to the keys a person retypes', async () => {
+    const { saved } = serveProject({ stored: [named()] });
+    const user = userEvent.setup();
+    const { client } = renderAt(`${DELIVERY_CONFIG}/qa`);
+
+    const panel = within(await screen.findByRole('complementary', { name: 'QA' }));
+    const key = await panel.findByRole('textbox', { name: 'QA outcome 2 key' });
+    await user.clear(key);
+    await user.type(key, 'release');
+    const fix = panel.getByRole('textbox', { name: 'QA outcome 1 key' });
+    await user.clear(fix);
+    await user.type(fix, 'rework');
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitForMutationsIdle(client);
+    const phases = saved.mock.calls[0]?.[1].phases;
+    expect(phases?.find(phase => phase.key === 'qa')?.exitTool).toMatchObject({
+      approved: 'release',
+      refused: 'rework',
+    });
+    expect(() =>
+      compileStoredBoard(storedBoardInputSchema.parse({ key: 'delivery', name: 'Delivery', phases })),
+    ).not.toThrow();
+  });
+
+  it('offers no tools on a phase that runs no agent', async () => {
+    serveProject({ stored: [delivery()] });
+    renderAt(`${DELIVERY_CONFIG}/todo`);
+
+    const panel = within(await screen.findByRole('complementary', { name: 'Todo' }));
+    expect(panel.queryByRole('region', { name: 'Tools' })).not.toBeInTheDocument();
   });
 });
 

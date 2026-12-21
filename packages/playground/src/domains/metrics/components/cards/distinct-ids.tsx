@@ -1,5 +1,4 @@
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { CardUpdating } from '@mastra/playground-ui/domains/metrics/components/card-updating';
 import {
   DISTINCT_IDS_TITLE,
@@ -14,6 +13,7 @@ import { traceAggregateGate } from '@mastra/playground-ui/domains/metrics/lib/ag
 import type { TraceAggregateScope } from '@mastra/playground-ui/domains/metrics/lib/aggregate-gates';
 import { distinctIdsRequests } from '@mastra/playground-ui/domains/metrics/lib/distinct-ids';
 import { useMetricsDistinctIds } from '@mastra/react/hooks/metrics';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 
 export type DistinctIdsProps = {
   /** The store's capabilities: the card needs trace aggregates. */
@@ -47,7 +47,7 @@ function LoadedDistinctIds({
   if (ids.error)
     return (
       <DistinctIdsCardError
-        sessionExpired={<SessionExpired />}
+        sessionExpired={<StudioSessionExpired />}
         error={ids.error}
         onRetry={ids.retry}
         totals={ids.data?.totals}

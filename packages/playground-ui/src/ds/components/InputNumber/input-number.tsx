@@ -6,7 +6,7 @@ import { inputGroupClassName, inputGroupControlClassName } from '@/ds/components
 import { IconMinusMedium } from '@/ds/icons/central/IconMinusMedium';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import { Icon } from '@/ds/icons/Icon';
-import { ControlSizeContext, controlHeight } from '@/ds/primitives/control-size';
+import { ControlSizeContext, controlHeight, controlMinHeight } from '@/ds/primitives/control-size';
 import type { ControlSize } from '@/ds/primitives/control-size';
 import { textFieldAutofillProps } from '@/ds/primitives/password-manager-autofill';
 import { cn } from '@/lib/utils';
@@ -34,6 +34,7 @@ function InputNumberGroup({ className, size, ...props }: InputNumberGroupProps) 
       className={cn(
         inputGroupClassName,
         controlHeight[resolved],
+        controlMinHeight[resolved],
         'has-[>[data-slot=input-number-decrement]]:[&>[data-slot=input-number-input]]:pl-0',
         'has-[>[data-slot=input-number-increment]]:[&>[data-slot=input-number-input]]:pr-0',
         className,

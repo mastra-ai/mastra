@@ -63,18 +63,19 @@ describe('sandboxToModelOutput', () => {
     expect(sandboxToModelOutput('hello')).toEqual({ type: 'text', value: 'hello' });
   });
 
-  it('returns non-string values as-is', () => {
-    expect(sandboxToModelOutput(42)).toBe(42);
-    expect(sandboxToModelOutput(null)).toBeNull();
-    expect(sandboxToModelOutput({ key: 'val' })).toEqual({ key: 'val' });
-  });
-
-  it('returns undefined as-is', () => {
+  // Unrecognized values must not be returned as a model output: an untyped
+  // object in the prompt crashed TokenLimiterProcessor (#32867). Returning
+  // undefined keeps the raw result, which gets the default JSON mapping.
+  it('opts out of mapping for unrecognized values', () => {
+    expect(sandboxToModelOutput(42)).toBeUndefined();
+    expect(sandboxToModelOutput(null)).toBeUndefined();
     expect(sandboxToModelOutput(undefined)).toBeUndefined();
+    expect(sandboxToModelOutput([1, 2, 3])).toBeUndefined();
+    expect(sandboxToModelOutput({ key: 'val' })).toBeUndefined();
   });
 
-  it('returns an array as-is', () => {
-    expect(sandboxToModelOutput([1, 2, 3])).toEqual([1, 2, 3]);
+  it('opts out of mapping for a structured blocking-hook result (#32867)', () => {
+    expect(sandboxToModelOutput({ blocked: true, message: 'Blocked by application policy' })).toBeUndefined();
   });
 
   it('tags a validation-error envelope as error-json', () => {
@@ -95,12 +96,12 @@ describe('sandboxToModelOutput', () => {
 
   it('does not tag an object with error: true but no validationErrors', () => {
     const output = { error: true, message: 'something failed' };
-    expect(sandboxToModelOutput(output)).toBe(output);
+    expect(sandboxToModelOutput(output)).toBeUndefined();
   });
 
   it('does not tag an object with validationErrors but error not true', () => {
     const output = { error: false, validationErrors: { errors: [], fields: {} } };
-    expect(sandboxToModelOutput(output)).toBe(output);
+    expect(sandboxToModelOutput(output)).toBeUndefined();
   });
 });
 
