@@ -329,6 +329,11 @@ describe('Gemini schema rules: keyword matrix', () => {
 });
 
 describe('Gemini schema rules: schema shape', () => {
+  it('normalizes generated array branches', () => {
+    const value = sent(root({ type: ['string', 'array'], minItems: 1 })).properties.v;
+    expect(value.anyOf[1]).toMatchObject({ type: 'array', items: {}, description: 'At least 1 items.' });
+  });
+
   it('merges a root union with a constructor property', () => {
     const result = sent({
       anyOf: [
