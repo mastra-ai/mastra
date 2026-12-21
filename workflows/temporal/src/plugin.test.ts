@@ -629,6 +629,26 @@ describe('Temporal prebuild integration', () => {
       ).toEqual(["workflow step: 'approve'", "workflow step: 'approve-b'"]);
     });
 
+    it('returns no span ID from a resume whose run span did not start', async () => {
+      const { workflows, activities, handlers } = await buildWorker();
+      const startSpan = activities['mastra.span.start']!;
+      activities['mastra.span.start'] = async params => {
+        if ((params as { resumeFrom?: unknown }).resumeFrom) {
+          throw new Error('span start failed');
+        }
+        return startSpan(params);
+      };
+
+      const run = workflows.tripWorkflow!({ inputData: { city: 'Delhi' }, tracing: {} });
+      await vi.waitFor(() => expect(handlers['mastra.status']![0]!()).toMatchObject({ status: 'suspended' }));
+      const { traceId } = handlers['mastra.status']![0]!() as { traceId: string };
+      handlers['mastra.resume']![0]!({ step: 'approve', resumeData: { ok: true } });
+
+      const result = await run;
+      expect(result).toMatchObject({ status: 'success', traceId });
+      expect(result.spanId).toBeUndefined();
+    });
+
     it('runs a step when observability throws in its Activity', async () => {
       const { workflows, activities, observability } = await buildWorker();
       const startSpan = activities['mastra.span.start']!;

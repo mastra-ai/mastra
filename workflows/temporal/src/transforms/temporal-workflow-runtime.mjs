@@ -193,6 +193,9 @@ export class TemporalExecutionEngine {
     this.runSpan = await this.startSpan({ tracing: this.tracing, ...params });
     if (this.runSpan?.snapshot) {
       this.trace = { traceId: this.runSpan.snapshot.traceId, spanId: this.runSpan.snapshot.id };
+    } else if (this.trace) {
+      // A resume whose span did not start keeps the trace, but has no span of its own to name.
+      this.trace = { traceId: this.trace.traceId };
     }
   }
 
