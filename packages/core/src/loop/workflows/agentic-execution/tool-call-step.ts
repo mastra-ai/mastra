@@ -894,7 +894,8 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
               suspendedToolRunId: options?.runId,
               // The schema this suspension advertised, so resume validates against it
               // instead of the tool's own resumeSchema (a hook can ask its own question). (#33166)
-              ...(options?.resumeSchema !== undefined
+              ...(options?.resumeSchema !== undefined &&
+              !(options as { __toolResumeSchema?: boolean }).__toolResumeSchema
                 ? { __resumeSchema: toResumeJsonSchema(options.resumeSchema) }
                 : {}),
             },

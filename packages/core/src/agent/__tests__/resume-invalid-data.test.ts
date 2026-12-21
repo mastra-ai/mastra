@@ -88,6 +88,27 @@ describe('resume with data that fails the tool resumeSchema', () => {
     expect((await agent.listSuspendedRuns()).total).toBe(1);
   });
 
+  it("keeps the tool's own refinements when the suspension advertised the tool's schema", async () => {
+    const answers: string[] = [];
+    const agent = setup({
+      ask: createTool({
+        id: 'ask',
+        description: 'Ask a person',
+        inputSchema: z.object({}),
+        resumeSchema: z.object({ answer: z.string() }).refine(v => v.answer !== 'bad', 'not that one'),
+        execute: async (_input, { agent }) => {
+          if (!agent?.resumeData) return agent!.suspend({ question: 'which one?' });
+          answers.push((agent.resumeData as { answer: string }).answer);
+          return { answer: (agent.resumeData as { answer: string }).answer };
+        },
+      }),
+    });
+    const first = await (await agent.stream('go')).getFullOutput();
+    expect(first.finishReason).toBe('suspended');
+    await (await agent.resumeStream({ answer: 'bad' }, { runId: first.runId! })).getFullOutput().catch(() => {});
+    expect(answers).not.toContain('bad');
+  });
+
   describe('a hook that suspends with its own resumeSchema (#33166)', () => {
     const resumeDataOf = (context: any) => context?.resumeData ?? context?.agent?.resumeData;
     function setupHooked() {
