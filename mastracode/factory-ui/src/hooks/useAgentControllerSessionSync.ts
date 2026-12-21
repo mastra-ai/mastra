@@ -1,5 +1,6 @@
 import type { AgentControllerTaskSnapshot } from '@mastra/client-js';
 import { useQuery } from '@tanstack/react-query';
+import { useRef } from 'react';
 import type { RefObject } from 'react';
 
 import { queryKeys } from '../api/keys';
@@ -27,12 +28,15 @@ export function reconnectRefetchInterval(
   sseConnected: boolean,
   fetchFailureCount: number,
   running = false,
+  disconnectedPolls = 0,
 ): false | number {
   // The stream is best-effort and does not replay events. A missed final
   // message/end event must not leave an apparently active run stale forever.
   if (sseConnected) return running ? 15_000 : false;
   if (fetchFailureCount >= 10) return false;
-  return Math.min(1000 * 2 ** fetchFailureCount, 30_000);
+  // Successful state requests reset fetchFailureCount, so back off on polls made while the stream
+  // stays down too; otherwise a working API with a broken stream polls every second forever (#33151).
+  return Math.min(1000 * 2 ** Math.max(fetchFailureCount, disconnectedPolls), 30_000);
 }
 
 export function useAgentControllerSessionSync({
@@ -52,11 +56,15 @@ export function useAgentControllerSessionSync({
     enabled,
   });
 
+  const disconnectedPolls = useRef(0);
+  if (sseConnected) disconnectedPolls.current = 0;
+
   return useQuery({
     queryKey: queryKeys.agentControllerConnectionState(agentControllerId, sessionId, threadId),
     queryFn: async () => {
       const generationAtRequestStart = liveEventGeneration.current;
       const state = await session!.state({ threadId });
+      if (!sseConnected) disconnectedPolls.current++;
       const latest = liveState.current;
       const liveEventOvertookRequest = generationAtRequestStart !== liveEventGeneration.current;
       // A stream event that landed while the request was in flight is newer
@@ -74,6 +82,11 @@ export function useAgentControllerSessionSync({
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     refetchInterval: query =>
-      reconnectRefetchInterval(sseConnected, query.state.fetchFailureCount, query.state.data?.running === true),
+      reconnectRefetchInterval(
+        sseConnected,
+        query.state.fetchFailureCount,
+        query.state.data?.running === true,
+        disconnectedPolls.current,
+      ),
   });
 }

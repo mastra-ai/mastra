@@ -411,6 +411,14 @@ describe('useAgentControllerConnection', () => {
     expect(reconnectRefetchInterval(false, 10)).toBe(false);
   });
 
+  it('given state requests succeed while the stream stays down, then polling still backs off (#33151)', () => {
+    expect(reconnectRefetchInterval(false, 0, false, 0)).toBe(1000);
+    expect(reconnectRefetchInterval(false, 0, false, 1)).toBe(2000);
+    expect(reconnectRefetchInterval(false, 0, true, 3)).toBe(8000);
+    expect(reconnectRefetchInterval(false, 0, false, 50)).toBe(30_000);
+    expect(reconnectRefetchInterval(true, 0, false, 50)).toBe(false);
+  });
+
   it('given synced state exists before the stream connects, then status remains connecting', () => {
     expect(
       deriveConnectionStatus({
