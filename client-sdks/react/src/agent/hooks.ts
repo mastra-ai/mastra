@@ -501,6 +501,8 @@ export const useChat = ({
   // The thread this hook currently shows, so a late generate response for another thread is dropped (#33176).
   const historyKeyRef = useRef(historyKey);
   historyKeyRef.current = historyKey;
+  // Bumped by every generate, approval and decline so a late reply can tell it was superseded.
+  const generateOpRef = useRef(0);
   const historyConfigKey = !withInitialHistory
     ? ''
     : withInitialHistory === true
@@ -1057,6 +1059,7 @@ export const useChat = ({
     clientTools,
     clientToolsResolver,
   }: GenerateArgs) => {
+    const op = generateOpRef.current;
     const {
       frequencyPenalty,
       presencePenalty,
@@ -1115,7 +1118,7 @@ export const useChat = ({
     });
 
     // A newer request or a thread switch happened while this one was in flight; drop its reply.
-    if (_currentRunId.current !== runId) return;
+    if (_currentRunId.current !== runId || generateOpRef.current !== op) return;
     if (historyKeyRef.current !== requestHistoryKey) {
       setIsRunning(false);
       return;
@@ -1715,6 +1718,7 @@ export const useChat = ({
     setToolCallApprovals(prev => ({ ...prev, [toolCallId]: { status: 'approved' } }));
 
     const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
+    const op = ++generateOpRef.current;
     try {
       const requestHistoryKey = historyKeyRef.current;
       const response = await agent.approveToolCallGenerate({
@@ -1722,6 +1726,7 @@ export const useChat = ({
         toolCallId,
         ...continuation,
       });
+      if (generateOpRef.current !== op) return;
       if (historyKeyRef.current !== requestHistoryKey) {
         setIsRunning(false);
         return;
@@ -1741,7 +1746,7 @@ export const useChat = ({
         delete next[toolCallId];
         return next;
       });
-      setIsRunning(false);
+      if (generateOpRef.current === op) setIsRunning(false);
       throw error;
     }
   };
@@ -1759,6 +1764,7 @@ export const useChat = ({
     setToolCallApprovals(prev => ({ ...prev, [toolCallId]: { status: 'declined' } }));
 
     const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
+    const op = ++generateOpRef.current;
     try {
       const requestHistoryKey = historyKeyRef.current;
       const response = await agent.declineToolCallGenerate({
@@ -1766,6 +1772,7 @@ export const useChat = ({
         toolCallId,
         ...continuation,
       });
+      if (generateOpRef.current !== op) return;
       if (historyKeyRef.current !== requestHistoryKey) {
         setIsRunning(false);
         return;
@@ -1785,7 +1792,7 @@ export const useChat = ({
         delete next[toolCallId];
         return next;
       });
-      setIsRunning(false);
+      if (generateOpRef.current === op) setIsRunning(false);
       throw error;
     }
   };
@@ -1920,6 +1927,7 @@ export const useChat = ({
       setMessages(s => [...s, withClientMessageKey(dbUserMessage, requestedClientMessageId)]);
     }
 
+    const generateOp = mode === 'generate' ? ++generateOpRef.current : undefined;
     try {
       if (mode === 'generate') {
         await generate({ ...args, coreUserMessages });
@@ -1941,7 +1949,9 @@ export const useChat = ({
         !!liveRunId.current &&
         !liveRunFinished.current &&
         pendingToolApprovalIdsRef.current.size === 0;
-      if (!replyGoesOn) setIsRunning(false);
+      // A generate superseded by a newer one leaves the running state to the newer request.
+      const superseded = generateOp !== undefined && generateOpRef.current !== generateOp;
+      if (!replyGoesOn && !superseded) setIsRunning(false);
       // Drop the optimistic bubble instead of leaving it pending until reload
       // (issue #26831). If the server did accept the turn before the response
       // was lost, the message can still reappear through the live subscription
