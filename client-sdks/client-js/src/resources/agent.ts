@@ -1038,6 +1038,7 @@ export class Agent extends BaseResource {
         const guardedOnChunk = async (chunk: ChunkType) => {
           try {
             await onChunk(chunk);
+            if (isClosed()) return;
             await handleSubscribedChunk(chunk);
           } catch (cause) {
             throw { [onChunkErrorSentinel]: true, cause };
@@ -3203,7 +3204,11 @@ export class Agent extends BaseResource {
     }) => {
       await processMastraStream({
         stream: streamResponse.body as ReadableStream<Uint8Array>,
-        onChunk,
+        // Canceling the reader would detach the transport and stop retries of the remote abort.
+        onChunk: chunk => {
+          if (signal.aborted || processedParams.abortSignal?.aborted) return;
+          return onChunk(chunk);
+        },
       });
     };
 

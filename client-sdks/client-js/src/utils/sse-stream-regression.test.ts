@@ -87,6 +87,47 @@ for (const process of [processMastraStream, processMastraNetworkStream]) {
       expect(tail).toEqual([]);
     });
 
+    it('stops delivering events from the same read when onChunk aborts', async () => {
+      const abort = new AbortController();
+      const wire = `${sse('first')}\n\n${sse('stale')}\n\n`;
+      const stream = bytesStream(wire, wire.length);
+      const chunks: unknown[] = [];
+
+      await process({
+        stream,
+        signal: abort.signal,
+        onChunk: chunk => {
+          chunks.push(chunk);
+          abort.abort();
+        },
+      });
+
+      expect(chunks).toEqual([event('first')]);
+      expect(stream.locked).toBe(false);
+    });
+
+    it('handles a rejected source cancellation when aborted', async () => {
+      const abort = new AbortController();
+      const failure = new Error('cancel failed');
+      const cancel = vi.fn(() => Promise.reject(failure));
+      const stream = new ReadableStream<Uint8Array>({ cancel });
+      const unhandled: unknown[] = [];
+      const record = (reason: unknown) => void unhandled.push(reason);
+      globalThis.process.on('unhandledRejection', record);
+      try {
+        const reading = process({ stream, signal: abort.signal, onChunk: () => {} });
+        abort.abort();
+        await reading;
+        // Node reports unhandled rejections at the end of the turn.
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(unhandled).not.toContain(failure);
+        expect(stream.locked).toBe(false);
+      } finally {
+        globalThis.process.off('unhandledRejection', record);
+      }
+    });
+
     it('cancels an unfinished event and releases the reader', async () => {
       const abort = new AbortController();
       let cancelled = false;
