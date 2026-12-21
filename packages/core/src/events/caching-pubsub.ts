@@ -586,7 +586,8 @@ export class CachingPubSub extends PubSub {
         deferred = true;
         return (async () => {
           await backfill(seq);
-          if (closed) return;
+          // Nobody will process the frame that triggered the backfill; acknowledge so it is not stranded.
+          if (closed) return ack?.();
           if (seq < next) {
             // The log supplied this frame; the transport copy is a duplicate.
             await ack?.();
@@ -631,7 +632,8 @@ export class CachingPubSub extends PubSub {
 
       if (pending) {
         return track(
-          pending.then(() => reconcile(event, ack, nack)),
+          // The caller may have left while this frame waited; acknowledge it rather than deliver it.
+          pending.then(() => (closed ? ack?.() : reconcile(event, ack, nack))),
           nack,
         );
       }

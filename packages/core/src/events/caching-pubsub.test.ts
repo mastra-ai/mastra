@@ -673,6 +673,67 @@ describe('CachingPubSub', () => {
         expect(received).toEqual(['b']);
       });
 
+      const wrappedOf = (topic: string, cb: unknown) =>
+        (cachingPubsub as any).subscriptions.get(topic)?.get(cb)?.wrapped as
+          | ((event: Event, ack?: () => Promise<void>) => unknown)
+          | undefined;
+      const gateListFromTo = () => {
+        const range = cache.listFromTo.bind(cache);
+        let release!: () => void;
+        const gate = new Promise<void>(r => (release = r));
+        let entered!: () => void;
+        const reading = new Promise<void>(r => (entered = r));
+        const spy = vi.spyOn(cache, 'listFromTo').mockImplementation(async (...args: Parameters<typeof range>) => {
+          entered();
+          await gate;
+          return range(...args);
+        });
+        return { release, reading, spy };
+      };
+
+      it('acknowledges, without delivering, a live frame queued behind history once unsubscribed', async () => {
+        const topic = 'queued-after-close';
+        for (let i = 0; i < 2; i++) await cachingPubsub.publish(topic, { type: 'chunk', runId: 'r', data: { i } });
+        const history = await cachingPubsub.getHistory(topic);
+        const { release, reading } = gateListFromTo();
+        const cb = vi.fn();
+        const setup = cachingPubsub.subscribeFromOffset(topic, 0, cb);
+        await reading;
+        const ack = vi.fn(async () => {});
+        const queued = wrappedOf(topic, cb)!(
+          { type: 'chunk', runId: 'r', data: { i: 2 }, index: history.at(-1)!.index! + 1 } as Event,
+          ack,
+        );
+        await cachingPubsub.unsubscribe(topic, cb);
+        release();
+        await setup;
+        await queued;
+        expect(cb).not.toHaveBeenCalled();
+        expect(ack).toHaveBeenCalledTimes(1);
+      });
+
+      it('acknowledges the frame that triggered a gap read interrupted by unsubscribe', async () => {
+        const topic = 'gap-after-close';
+        await cachingPubsub.publish(topic, { type: 'chunk', runId: 'r', data: { i: 0 } });
+        const history = await cachingPubsub.getHistory(topic);
+        const cb = vi.fn();
+        await cachingPubsub.subscribeFromOffset(topic, 0, cb);
+        cb.mockClear();
+        const wrapped = wrappedOf(topic, cb)!;
+        const { release, reading } = gateListFromTo();
+        const ack = vi.fn(async () => {});
+        const gap = wrapped(
+          { type: 'chunk', runId: 'r', data: { i: 9 }, index: history.at(-1)!.index! + 5 } as Event,
+          ack,
+        );
+        await reading;
+        await cachingPubsub.unsubscribe(topic, cb);
+        release();
+        await gap;
+        expect(cb).not.toHaveBeenCalled();
+        expect(ack).toHaveBeenCalledTimes(1);
+      });
+
       it('stops deliveries after unsubscribe once setup has finished', async () => {
         const received: number[] = [];
         const cb = (e: Event) => void received.push(e.data.i);
