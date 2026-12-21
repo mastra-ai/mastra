@@ -1,6 +1,8 @@
 import type { IMastraLogger } from '../../logger';
 import type { Mastra } from '../../mastra';
 import type { RequestContext } from '../../request-context';
+import { resolveRunFence } from '../../storage/run-fencing';
+import type { RunFence } from '../../storage/run-fencing';
 import type { MessageList } from '../message-list';
 import type { CreatedAgentSignal } from '../signals';
 import { pendingSignalsStoreOf, storedRowsToSignals } from '../stored-signals';
@@ -31,7 +33,10 @@ export function inputSignalIds(messageList: MessageList): string[] {
 }
 
 type DurableRunInput = Partial<
-  Pick<DurableAgenticWorkflowInput, 'agentId' | 'agentVersionId' | 'requestContextEntries' | 'signalsStored'>
+  Pick<
+    DurableAgenticWorkflowInput,
+    'agentId' | 'agentVersionId' | 'requestContextEntries' | 'signalsStored' | 'threadAdmitted'
+  >
 > & {
   state?: Partial<Pick<DurableAgenticWorkflowInput['state'], 'threadId' | 'resourceId' | 'scopeGrant'>>;
 };
@@ -126,6 +131,7 @@ export function closeStoredSignalRun({
   requestContext,
   state,
   deadline,
+  fence,
 }: {
   mastra: Mastra | undefined;
   runId: string;
@@ -135,6 +141,8 @@ export function closeStoredSignalRun({
   state: unknown | (() => unknown);
   /** Set by the close of the run's total deadline. */
   deadline?: boolean;
+  /** The closing execution's claim, for an admitted run. Defaults to the fence of the current run scope. */
+  fence?: RunFence;
 }): Promise<boolean> | undefined {
   const resolving = durableRunSignalsStore({ mastra, runId, input, requestContext });
   if (!resolving) return undefined;
@@ -157,7 +165,15 @@ export function closeStoredSignalRun({
         return false;
       }
       const saved = typeof state === 'function' ? await state() : state;
-      await queue.store.closeSignalRun({ threadId: queue.threadId, runId, consumedIds: readConsumedSignalIds(saved) });
+      // An admitted run has no thread lease to stop a close that races a successor: the memory fence a successor
+      // raised refuses it.
+      const closeFence = input?.threadAdmitted ? resolveRunFence(queue.store, fence, runId) : undefined;
+      await queue.store.closeSignalRun({
+        threadId: queue.threadId,
+        runId,
+        consumedIds: readConsumedSignalIds(saved),
+        ...(closeFence ? { fence: closeFence } : {}),
+      });
       return true;
     } catch (error) {
       mastra?.getLogger?.()?.warn?.('Could not close the stored signals of an ended run', { runId, error });
@@ -184,13 +200,21 @@ export async function claimStoredSignals({
   runId,
   consumed,
   logger,
+  fence,
 }: {
   queue: ThreadSignalsStore;
   runId: string;
   consumed: readonly string[];
   logger?: IMastraLogger;
+  /** The claiming execution's fence, for an admitted run: a claim a successor's memory fence covers is refused. */
+  fence?: RunFence;
 }): Promise<StoredSignalDrain> {
-  const rows = await store.claimPendingSignals({ threadId, runId, consumedIds: [...consumed] });
+  const rows = await store.claimPendingSignals({
+    threadId,
+    runId,
+    consumedIds: [...consumed],
+    ...(fence ? { fence } : {}),
+  });
   const signals = storedRowsToSignals(rows, (id, error) =>
     logger?.warn?.('Skipped a stored agent signal this version cannot read', { runId, signalId: id, error }),
   );
@@ -235,6 +259,7 @@ export function storedSignalDrain({
         runId,
         consumed: readConsumedSignalIds(await getState([CONSUMED_SIGNAL_IDS_KEY])),
         logger,
+        ...(input?.threadAdmitted ? { fence: resolveRunFence(queue.store, undefined, runId) } : {}),
       });
     } catch (error) {
       logger?.warn?.('Could not read the stored signals of a run', { runId, error });

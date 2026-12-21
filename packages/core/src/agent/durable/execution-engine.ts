@@ -1,11 +1,15 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { ErrorCategory, ErrorDomain, MastraError, getErrorFromUnknown } from '../../error';
 import type { PubSub } from '../../events/pubsub';
 import { reachesOtherProcesses } from '../../events/reach';
 import type { IMastraLogger } from '../../logger';
 import type { Mastra } from '../../mastra';
+import type { MastraMemory } from '../../memory/memory';
 import type { ObservabilityContext } from '../../observability';
 import type { RequestContext } from '../../request-context';
 import type { MemoryStorage, WorkflowsStorage } from '../../storage';
+import { hasInMemoryBacking, sameInMemoryBacking } from '../../storage/domains/inmemory-backing';
+import type { RunFence } from '../../storage/run-fencing';
 import { isUndispatched } from '../../workflows/evented/helpers';
 import { warnProcessLocalServerCache, warnUnsupportedEventedSetup } from '../../workflows/evented/setup-warning';
 import type { ShouldPersistSnapshotFn, WorkflowRunState, WorkflowRunStatus } from '../../workflows/types';
@@ -13,9 +17,11 @@ import { AgentExecutionEngine } from '../execution-engine';
 import type { AgentRunLog, AgentRunOwner, SuspendedRequestContextLookup } from '../execution-engine';
 import type { DurableRunScopeGrant } from '../scopes';
 import { intersectDurableRunScopeGrants } from '../scopes';
+import { memoryStorageOf, pendingSignalsStoreOf } from '../stored-signals';
 import type { AgentRunRecord } from '../streams/run-records';
 import { durableReplayOwnerKey, readAgentRunRecord, readDurableReplayOwner } from '../streams/run-records';
-import { agentThreadStreamRuntime } from '../thread-stream-runtime';
+import { AgentThreadLeaseConflictError, agentThreadStreamRuntime } from '../thread-stream-runtime';
+import type { AgentThreadIdentityOptions } from '../types';
 import {
   AGENT_STREAM_TOPIC,
   AgentStreamEventTypes,
@@ -32,6 +38,7 @@ import {
 import type { UntrackedRunLiveness } from './execution-fence';
 import {
   DurableExecutionFenceError,
+  EXECUTION_LEASE_TTL_MS,
   EXECUTION_UNVERIFIED_ERROR_ID,
   ExecutionFence,
   fencePubSub,
@@ -43,11 +50,14 @@ import {
   setExecutionClaim,
 } from './execution-fence';
 import { withExecutionStreamProducer } from './execution-stream-publisher';
+import { currentRunFenceScope } from './run-fence-scope';
 import type { ExtendedRunRegistry } from './run-registry';
-import { getRunRegistryEntry } from './run-registry';
+import { getRunRegistryEntry, isRunRegisteredOnBus } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
-import { closeStoredSignalRun } from './stored-signal-drain';
+import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun, readConsumedSignalIds } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
+import { admissionStoreOf, endedRunStatus } from './thread-admission';
+import type { SignalRunAdmissionStore } from './thread-admission';
 import type {
   DurableAgentActiveRun,
   DurableAgentListActiveRunsOptions,
@@ -87,6 +97,8 @@ export interface ExecutionStart {
   threadId: string | undefined;
   resourceId: string | undefined;
   sharedExecution: boolean;
+  /** The run's memory store admitted it to its thread, so it takes no thread lease. */
+  threadAdmitted?: boolean;
 }
 
 /**
@@ -97,6 +109,106 @@ export type TerminalPublishWrapper = (
   publish: () => Promise<void>,
   event: { type: string; runId: string; data: unknown },
 ) => Promise<void>;
+
+/**
+ * What the storages say about admission: the store that admits, and whether it does so only within this process
+ * (`inProcess`), which then also needs every bus of the agent to stay in the process.
+ */
+type StorageAdmission = { store: SignalRunAdmissionStore; inProcess: boolean };
+
+/**
+ * Answers of the storages for `threadAdmissionStore` by the storages they were read from: Mastra's storage, then the
+ * memory's. `null` admits nothing; a promise is a resolution in flight, dropped if it rejects. The buses are not
+ * kept: an agent's pubsub can be set after registration, so they are read at every call.
+ */
+const admissionAnswers = new WeakMap<
+  object,
+  WeakMap<object, StorageAdmission | null | Promise<StorageAdmission | null>>
+>();
+
+/**
+ * A start, resume or recovery that makes its run the thread's signal run before input processors read history (start)
+ * or an approval is consumed (resume); see `DefaultAgentExecutionEngine.#admitThreadRun`.
+ */
+interface ThreadAdmission {
+  store: SignalRunAdmissionStore;
+  threadId: string;
+  resourceId: string;
+  fence: RunFence;
+  /** The thread's existing wait for a run that holds it, until that run ends. */
+  waitForHolder: (runId: string) => Promise<unknown>;
+  /**
+   * The existing nonforced recovery of a crashed run of the agent, for a `recover` verdict. Settles when that attempt
+   * is over. A recovery's own admission refuses before it judges a holder, so it never starts another.
+   */
+  recoverHolder: (runId: string) => Promise<unknown>;
+  abortSignal?: AbortSignal;
+  logger?: IMastraLogger;
+  /** `recovery`: one attempt, no wait and no retirement (a recovery of a run that already held the thread). */
+  mode?: 'start' | 'resume' | 'recovery';
+}
+
+/** What a start, resume or recovery passes to its engine's thread admission; see `threadAdmission`. */
+export interface ThreadAdmissionRun {
+  executionFence: ExecutionFence;
+  /** The agent's fixed memory and its resolution, as `threadAdmissionStore` takes them. */
+  memory: MastraMemory | undefined;
+  resolveMemory: () => Promise<MastraMemory | undefined>;
+  /** The buses the agent's runs use besides Mastra's, as `threadAdmissionStore` takes them. */
+  buses: () => (PubSub | undefined)[];
+  /** The thread's existing wait for a run that holds it, until that run ends. */
+  waitForHolder: (thread: { threadId: string; resourceId: string }, runId: string) => Promise<unknown>;
+  /** The existing nonforced recovery of a crashed run of the agent. Settles when that attempt is over. */
+  recoverHolder: (runId: string) => Promise<unknown>;
+  abortSignal?: AbortSignal;
+  logger?: IMastraLogger;
+}
+
+/** Admits a run to `thread`; see `DefaultAgentExecutionEngine.#admitThreadRun`. */
+export type ThreadAdmitter = (thread: { threadId: string; resourceId: string }) => Promise<void>;
+
+type AdmitResult = Awaited<ReturnType<SignalRunAdmissionStore['tryAdmitSignalRun']>>;
+
+type HolderVerdict =
+  | { kind: 'wait' }
+  | { kind: 'refuse'; reason: string }
+  | { kind: 'recover' }
+  | {
+      kind: 'retire';
+      reason: 'abandoned-before-checkpoint' | 'parked' | 'stopped-unrecovered' | 'ended';
+      snapshot: WorkflowRunState | null;
+      generation: number;
+    };
+
+// Captured at load, outside any caller's run, span or delivery scope: a recovery started on contact belongs to the
+// crashed run, not to the contender that found it.
+const runOutsideCallerContext = AsyncLocalStorage.snapshot();
+
+const admitArgs = (admission: ThreadAdmission) => (admission.mode === 'resume' ? { resume: true } : {});
+
+function admissionRefusal(admission: ThreadAdmission, holder: string, reason: string): Error {
+  admission.logger?.debug?.('Thread admission refused', { threadId: admission.threadId, holder, reason });
+  if (admission.mode === 'recovery') {
+    return new MastraError({
+      id: RECOVER_RUN_NOT_ACTIVE_ERROR_ID,
+      domain: ErrorDomain.AGENT,
+      category: ErrorCategory.USER,
+      text: `Run ${admission.fence.runId} was not recovered: run ${holder} holds thread ${admission.threadId}`,
+    });
+  }
+  return new AgentThreadLeaseConflictError(admission.fence.runId, holder);
+}
+
+/** `waiting`, ended early with the abort's reason when `signal` aborts. */
+function untilAborted<T>(waiting: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return waiting;
+  return new Promise<T>((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    waiting.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
 
 /** Recoveries in progress in this process, keyed by agent and run. */
 const localRecoveryClaims = new Map<string, string>();
@@ -112,6 +224,12 @@ const ACTIVE_RUNS_STORAGE_BATCH_SIZE = 100;
  */
 function isActiveSnapshot(snapshot: WorkflowRunState | null | undefined): boolean {
   return snapshot?.status === 'running' || (snapshot?.status === 'pending' && snapshot.startRequested === true);
+}
+
+/** The run id of a loop's last iteration: evented iterations have their own, which the loop records. */
+function lastIterationRunId(loop: WorkflowRunState, runId: string): string {
+  const nestedRunId = loop.context?.[DurableStepIds.AGENTIC_EXECUTION]?.metadata?.nestedRunId;
+  return typeof nestedRunId === 'string' ? nestedRunId : runId;
 }
 
 export interface DurableWorkflowOptions {
@@ -403,10 +521,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   ): Promise<unknown> {
     let latest: unknown;
     try {
-      // Evented iterations have their own run id; the parent records the active one.
-      const nestedRunId = fallbackSnapshot.context?.[DurableStepIds.AGENTIC_EXECUTION]?.metadata?.nestedRunId;
       const nested = await workflowsStore.getWorkflowRunById({
-        runId: typeof nestedRunId === 'string' ? nestedRunId : runId,
+        runId: lastIterationRunId(fallbackSnapshot, runId),
         workflowName: DurableStepIds.AGENTIC_EXECUTION,
       });
       const snapshot = typeof nested?.snapshot === 'string' ? JSON.parse(nested.snapshot) : nested?.snapshot;
@@ -715,6 +831,446 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
    */
   closeParkedRunSignals(_runId: string): Promise<boolean> | undefined {
     return undefined;
+  }
+
+  /**
+   * Close the stored signals of a run whose saved snapshot already ended, for a recovery that only replays that end:
+   * no step of it runs to close them. Closed with the consumed ids its committed state records; left open when those
+   * can't be read, for the thread's next run to settle as it settles any ended run.
+   */
+  async closeEndedRunSignals(runId: string, snapshot: WorkflowRunState, fence: RunFence): Promise<void> {
+    const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
+    const input = (snapshot.context as Record<string, any> | undefined)?.input;
+    if (!workflowsStore) return;
+    const consumedIds = input?.signalsStored ? await this.committedConsumedSignalIds(workflowsStore, snapshot) : [];
+    if (!consumedIds) return;
+    await closeStoredSignalRun({
+      mastra: this.mastra,
+      runId,
+      input,
+      state: { [CONSUMED_SIGNAL_IDS_KEY]: consumedIds },
+      fence,
+    });
+  }
+
+  /**
+   * The latest committed workflow state of a parked run, or `undefined` when
+   * it can't be determined. Until the loop's snapshot is saved as suspended
+   * (or canceled from there), the suspended iteration's state may not have
+   * reached it. While the run parks inside an iteration, the state is that
+   * iteration's own run: the same run a resume continues.
+   */
+  async parkedRunState(
+    workflowsStore: WorkflowsStorage,
+    snapshot: WorkflowRunState,
+  ): Promise<{ state: unknown } | undefined> {
+    if (snapshot.status !== 'suspended' && snapshot.status !== 'canceled') return undefined;
+    const context = snapshot.context as Record<string, any>;
+    const suspended = Object.entries(context).find(
+      ([, result]) => result?.status === 'suspended' && result.suspendPayload?.__workflow_meta?.runId,
+    );
+    if (!suspended) return { state: context.__state ?? snapshot.value };
+    const [workflowName, result] = suspended;
+    const nested = await workflowsStore
+      .loadWorkflowSnapshot({ workflowName, runId: result.suspendPayload.__workflow_meta.runId })
+      .catch(() => null);
+    if (!nested) return undefined;
+    const nestedContext = nested.context as Record<string, any> | undefined;
+    return { state: nestedContext?.__state ?? nested.value };
+  }
+
+  /**
+   * The committed consumed signal ids of a run that no longer runs, or `undefined` while they can't be determined.
+   * A parked or canceled run reads them from the state of the iteration it parked in, `undefined` while that state
+   * can't be read. A run that ended otherwise, or stopped where nothing continues it, saved its consumed set with each
+   * transcript it committed, in its loop's state and in the state of the iteration it ran last: every id in either
+   * was committed, so both count. `undefined` when neither state was saved.
+   */
+  committedConsumedSignalIds = async (
+    workflowsStore: WorkflowsStorage,
+    snapshot: WorkflowRunState,
+  ): Promise<string[] | undefined> => {
+    if (snapshot.status === 'suspended' || snapshot.status === 'canceled') {
+      const committed = await this.parkedRunState(workflowsStore, snapshot);
+      return committed ? readConsumedSignalIds(committed.state) : undefined;
+    }
+    const stateOf = (run: WorkflowRunState | null | undefined) =>
+      (run?.context as Record<string, any> | undefined)?.__state ?? run?.value ?? undefined;
+    const iterationRunId = lastIterationRunId(snapshot, snapshot.runId);
+    const iteration = iterationRunId
+      ? await workflowsStore.loadWorkflowSnapshot({
+          workflowName: DurableStepIds.AGENTIC_EXECUTION,
+          runId: iterationRunId,
+        })
+      : null;
+    const states = [stateOf(snapshot), stateOf(iteration)].filter(state => state !== undefined && state !== null);
+    if (!states.length) return undefined;
+    return [...new Set(states.flatMap(state => readConsumedSignalIds(state)))];
+  };
+
+  /**
+   * Admits the agent's runs only when its memory is a fixed instance, Mastra's workflows store claims runs with
+   * generations, and the memory store implements `tryAdmitSignalRun` and fences run writes. The memory store also
+   * either shares its signal rows across processes, or is the in-memory store over the same database as Mastra's
+   * workflows store, not declaring its rows shared, with Mastra's bus and every bus in `buses` staying in this
+   * process. What the storages say is kept per pair of Mastra and memory storages, so a swapped storage is asked
+   * again; the buses are read at every call. A storage failure rejects, is not kept, and is asked again.
+   */
+  threadAdmissionStore(
+    memory: MastraMemory | undefined,
+    resolveMemory: () => Promise<MastraMemory | undefined>,
+    buses: () => (PubSub | undefined)[],
+  ): SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined> {
+    const mastraStorage = this.mastra?.getStorage();
+    if (!memory || !mastraStorage) return undefined;
+    // A memory without storage of its own reads Mastra's, which `resolveMemory` gives it.
+    const memoryStorage = memory.hasOwnStorage ? memoryStorageOf(memory) : mastraStorage;
+    if (!memoryStorage) return undefined;
+    let answers = admissionAnswers.get(mastraStorage);
+    if (!answers) admissionAnswers.set(mastraStorage, (answers = new WeakMap()));
+    const known = answers.get(memoryStorage);
+    if (known instanceof Promise) return this.#admissionWhenSettled(known, buses);
+    if (known !== undefined) return this.#admissionOf(known, buses);
+    const byMemory = answers;
+    const resolution: Promise<StorageAdmission | null> = (async () => {
+      const workflowsStore = await mastraStorage.getStore('workflows');
+      if (!(await supportsRunFencing(workflowsStore))) return null;
+      const signalsStore = await pendingSignalsStoreOf(await resolveMemory());
+      if (!hasInMemoryBacking(signalsStore)) {
+        const shared = await admissionStoreOf(signalsStore);
+        return shared ? { store: shared, inProcess: false } : null;
+      }
+      // An in-memory store's thread pointers and fences stay in this process, so it admits only runs whose claims
+      // are in the same database, and never when it declares its rows shared across processes.
+      if (
+        !signalsStore ||
+        signalsStore.pendingSignalsSharedAcrossProcesses ||
+        typeof signalsStore.tryAdmitSignalRun !== 'function' ||
+        !sameInMemoryBacking(signalsStore, workflowsStore) ||
+        !(await supportsRunFencing(signalsStore))
+      ) {
+        return null;
+      }
+      return { store: signalsStore as SignalRunAdmissionStore, inProcess: true };
+    })().then(
+      answer => {
+        byMemory.set(memoryStorage, answer);
+        return answer;
+      },
+      error => {
+        if (byMemory.get(memoryStorage) === resolution) byMemory.delete(memoryStorage);
+        throw error;
+      },
+    );
+    byMemory.set(memoryStorage, resolution);
+    return this.#admissionWhenSettled(resolution, buses);
+  }
+
+  /**
+   * `#admissionOf` once `resolution` settles. A caller that only reads a settled answer (`maySignalsBeStored`) starts
+   * this without awaiting it; its failure must not surface as an unhandled rejection. Callers that await it still get
+   * the rejection.
+   */
+  #admissionWhenSettled(
+    resolution: Promise<StorageAdmission | null>,
+    buses: () => (PubSub | undefined)[],
+  ): Promise<SignalRunAdmissionStore | undefined> {
+    const answer = resolution.then(settled => this.#admissionOf(settled, buses));
+    answer.catch(() => {});
+    return answer;
+  }
+
+  /**
+   * The store `answer` admits through, or `undefined` for an in-process store while any bus reaches other processes:
+   * a run of another process, which the in-process store can't see, could then hold the thread.
+   */
+  #admissionOf(
+    answer: StorageAdmission | null,
+    buses: () => (PubSub | undefined)[],
+  ): SignalRunAdmissionStore | undefined {
+    if (!answer) return undefined;
+    if (!answer.inProcess) return answer.store;
+    const mastraBus = this.mastra?.pubsub;
+    if (!mastraBus || reachesOtherProcesses(mastraBus)) return undefined;
+    return buses().every(bus => !bus || !reachesOtherProcesses(bus)) ? answer.store : undefined;
+  }
+
+  /** Runs on Mastra's shared log, and runs admitted to their threads, keep their signals in storage. */
+  mayStoreSignals(
+    logger: IMastraLogger,
+    admission: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>,
+  ): boolean | Promise<boolean> {
+    if (this.usesSharedRunLog(logger)) return true;
+    const store = admission();
+    return store instanceof Promise ? store.then(admitting => admitting !== undefined) : store !== undefined;
+  }
+
+  /** A lookup that fails reads as for a run that takes the lease. */
+  admittedOrLeased<T>(
+    admission: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>,
+    admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
+    leased: () => T | Promise<T>,
+  ): T | Promise<T> {
+    const store = admission();
+    if (!(store instanceof Promise)) return store ? admitted(store) : leased();
+    return store.then(
+      found => (found ? admitted(found) : leased()),
+      () => leased(),
+    );
+  }
+
+  /**
+   * The run a thread abort stops when no run here answered: the thread's signal run where `admission` admits this
+   * agent's runs, else the thread lease owner. Like the lease key, the thread counts only under its own resource.
+   */
+  async threadHolderRunId(
+    pubsub: PubSub | undefined,
+    thread: AgentThreadIdentityOptions,
+    admission: SignalRunAdmissionStore | undefined,
+  ): Promise<string | undefined> {
+    if (!admission) return agentThreadStreamRuntime.getThreadLeaseOwnerRunId(pubsub, thread);
+    if ((await admission.getThreadById({ threadId: thread.threadId }))?.resourceId !== thread.resourceId)
+      return undefined;
+    const runId = (await admission.getSignalRun({ threadId: thread.threadId })) ?? undefined;
+    // A bus that reaches no other process reaches only a run this process holds on that bus.
+    if (!runId || !pubsub || reachesOtherProcesses(pubsub) || isRunRegisteredOnBus(runId, pubsub)) return runId;
+    return agentThreadStreamRuntime.getThreadLeaseOwnerRunId(pubsub, thread);
+  }
+
+  /**
+   * What a run that finds its thread held by a run of this agent that stopped while `running` does about it. With
+   * automatic recovery it starts that run's recovery, as the next boot or re-check would; otherwise nothing ever
+   * continues the run, so it takes the thread over.
+   */
+  strandedHolderVerdict(): 'recover' | 'retire' {
+    return this.mastra?.recoveryConfig?.durableAgents === 'auto' ? 'recover' : 'retire';
+  }
+
+  /**
+   * The admission a writable start makes before input processors read the thread's history, or `undefined` when the
+   * run takes the thread lease. Asked before preparation, which adds the input of a run that may wait after it.
+   */
+  beforeHistoryRead(run: ThreadAdmissionRun): Promise<ThreadAdmitter | undefined> {
+    return this.threadAdmission(run, 'start');
+  }
+
+  /**
+   * Runs before a recovered run continues, after its memory fence is raised. A writable recovered run of a thread
+   * must still be (or become) its thread's signal run, in one attempt: a thread another run took is refused, never
+   * retired, from here. A saved end is replayed without running a step, so no step closes the run's signals: they
+   * are closed here, so the run does not keep the thread after its end is replayed.
+   */
+  async beforeRecoveredRun(
+    run: ThreadAdmissionRun,
+    workflowInput: DurableAgenticWorkflowInput,
+    snapshot: WorkflowRunState,
+    entry: { threadAdmitted?: boolean },
+  ): Promise<void> {
+    const { threadId, resourceId } = readRunThread(workflowInput);
+    if (!threadId || !resourceId || workflowInput.state?.memoryConfig?.readOnly) return;
+    const admit = await this.threadAdmission(run, 'recovery');
+    if (!admit) return;
+    await admit({ threadId, resourceId });
+    entry.threadAdmitted = true;
+    const { executionFence } = run;
+    if (
+      executionFence.generation !== undefined &&
+      (snapshot.status === 'success' || snapshot.status === 'failed' || snapshot.status === 'tripwire')
+    ) {
+      await this.closeEndedRunSignals(executionFence.runId, snapshot, {
+        runId: executionFence.runId,
+        generation: executionFence.generation,
+        ownerId: executionFence.executionId,
+      });
+    }
+  }
+
+  /**
+   * The admission that makes `run` its thread's signal run, or `undefined` when the run takes the thread lease: its
+   * claim has no generation, or `threadAdmissionStore` names no store.
+   */
+  async threadAdmission(
+    run: ThreadAdmissionRun,
+    mode: 'start' | 'resume' | 'recovery',
+  ): Promise<ThreadAdmitter | undefined> {
+    const { executionFence } = run;
+    if (executionFence.generation === undefined) return undefined;
+    const store = await this.threadAdmissionStore(run.memory, run.resolveMemory, run.buses);
+    if (!store) return undefined;
+    const fence = {
+      runId: executionFence.runId,
+      generation: executionFence.generation,
+      ownerId: executionFence.executionId,
+    };
+    return thread =>
+      this.#admitThreadRun({
+        ...run,
+        ...thread,
+        store,
+        fence,
+        mode,
+        waitForHolder: holder => run.waitForHolder(thread, holder),
+      });
+  }
+
+  /**
+   * Makes the caller the thread's signal run. Each live holder is waited for once with the thread's existing wait,
+   * then the caller tries again, so a caller that loses the thread to another waiter waits for that one next. A holder
+   * still there after its wait refuses the caller. A holder that nothing existing ever moves off the thread (parked or ended on this
+   * agent, or stopped where nothing recovers it) is retired by a nonforced takeover of its run claim, as `tryRecover`
+   * claims a run, a raised memory fence, a revalidation and an admission that names it as the exact predecessor with
+   * its committed consumed signal ids. A crashed holder this engine recovers is recovered, then waited for.
+   *
+   * An aborted caller is still admitted to a free thread; refused, it throws the signal's reason without taking over
+   * or waiting for the holder. Throws `AgentThreadLeaseConflictError` (a recovery: a not-active recovery error) for a
+   * holder it may neither wait for nor retire, that the caller runs inside, or that still holds the thread after the
+   * wait.
+   */
+  async #admitThreadRun(admission: ThreadAdmission): Promise<void> {
+    const { store, threadId, resourceId, fence, abortSignal } = admission;
+    const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
+    // `threadAdmissionStore` named a store only where Mastra's workflows store claims runs with generations.
+    if (!workflowsStore) throw new AgentThreadLeaseConflictError(fence.runId, 'an unknown run');
+    // Each step is taken at most once per holder: a live holder's wait, a crashed holder's recovery, a retry after a
+    // declined retirement. A holder still there after its step made no progress. A changed answer is retried once.
+    const taken = new Set<string>();
+    const once = (step: HolderVerdict['kind'] | 'changed', holder: string) => {
+      const key = `${step}:${holder}`;
+      if (taken.has(key)) throw admissionRefusal(admission, holder, `still-held-${step}`);
+      taken.add(key);
+    };
+    for (;;) {
+      let result = await store.tryAdmitSignalRun({ threadId, resourceId, fence, ...admitArgs(admission) });
+      if (result.acquired) return;
+      abortSignal?.throwIfAborted();
+      // `null`: the thread's signal run changed while the store answered.
+      const holder = result.holder;
+      if (holder !== null) {
+        if (admission.mode === 'recovery') throw admissionRefusal(admission, holder, 'held-by-another-run');
+        // The caller runs inside the holder's execution (a tool of the holder's run started this one): waiting would
+        // never end. Read from the execution's scope, since a caller may reuse an ended turn's request context.
+        if (currentRunFenceScope()?.generationFor?.(holder) !== undefined) {
+          throw admissionRefusal(admission, holder, 'nested');
+        }
+        const verdict = await this.#judgeHolder(workflowsStore, holder, admission, false);
+        if (verdict.kind === 'refuse') throw admissionRefusal(admission, holder, verdict.reason);
+        if (verdict.kind === 'retire') {
+          result = await this.#retireAndAdmit(workflowsStore, holder, verdict, admission);
+          if (result.acquired) return;
+        }
+        once(verdict.kind, holder);
+        // A declined retirement changed hands meanwhile: try again at once.
+        if (verdict.kind === 'retire') continue;
+        if (verdict.kind === 'recover') {
+          admission.logger?.info?.('Recovering the crashed signal run of a thread', { threadId, holder });
+          const recovering = runOutsideCallerContext(() => admission.recoverHolder(holder)).catch(error =>
+            admission.logger?.warn?.('Could not recover the crashed signal run of a thread', {
+              threadId,
+              holder,
+              error,
+            }),
+          );
+          await untilAborted(recovering, abortSignal);
+        }
+        await untilAborted(admission.waitForHolder(holder), abortSignal);
+      } else {
+        once('changed', 'another run');
+      }
+    }
+  }
+
+  /**
+   * What a contender may do about `holder`, from existing facts only: its run claim and its saved loop snapshot.
+   * `claimed` is set for the revalidation, when the contender itself holds the holder's claim.
+   */
+  async #judgeHolder(
+    workflowsStore: WorkflowsStorage,
+    holder: string,
+    admission: ThreadAdmission,
+    claimed: boolean,
+  ): Promise<HolderVerdict> {
+    const ownership = await workflowsStore.getRunOwnership({ runId: holder });
+    if (ownership?.live && !claimed) return { kind: 'wait' };
+    const snapshot = await workflowsStore.loadWorkflowSnapshot({
+      workflowName: DurableStepIds.AGENTIC_LOOP,
+      runId: holder,
+    });
+    const generation = ownership?.generation ?? 0;
+    if (!snapshot) return { kind: 'retire', reason: 'abandoned-before-checkpoint', snapshot: null, generation };
+    const input = (snapshot.context as Record<string, any> | undefined)?.input;
+    if (snapshot.status === 'suspended') {
+      // Another agent's parked approval keeps the thread.
+      return input?.agentId === this.id
+        ? { kind: 'retire', reason: 'parked', snapshot, generation }
+        : { kind: 'refuse', reason: 'parked-other-agent' };
+    }
+    const ended = endedRunStatus(snapshot);
+    if (ended) {
+      // An ended run whose close did not clear the thread (its terminal delivery was abandoned) is settled as that
+      // close would, from the consumed set its committed state records. Only a run whose committed state can't be read
+      // keeps the thread.
+      return !input?.signalsStored || (await this.committedConsumedSignalIds(workflowsStore, snapshot)) !== undefined
+        ? { kind: 'retire', reason: 'ended', snapshot, generation }
+        : { kind: 'refuse', reason: `ended-${ended}` };
+    }
+    // A row with no restartable input (default engine, recovery off) can never be recovered.
+    if (snapshot.status === 'pending' && !input) {
+      return { kind: 'retire', reason: 'abandoned-before-checkpoint', snapshot, generation };
+    }
+    if (snapshot.status === 'running' && input?.agentId === this.id) {
+      // Nothing recovers it: it never leaves the thread otherwise.
+      if (this.strandedHolderVerdict() === 'retire') {
+        return { kind: 'retire', reason: 'stopped-unrecovered', snapshot, generation };
+      }
+      if (!claimed) return { kind: 'recover' };
+    }
+    return { kind: 'refuse', reason: `stopped-${snapshot.status}` };
+  }
+
+  /**
+   * A nonforced takeover of a holder that existing facts show is gone, as `tryRecover` claims a run, then an admission
+   * past it.
+   */
+  async #retireAndAdmit(
+    workflowsStore: WorkflowsStorage,
+    holder: string,
+    observed: Extract<HolderVerdict, { kind: 'retire' }>,
+    admission: ThreadAdmission,
+  ): Promise<AdmitResult> {
+    const { store, threadId, resourceId, fence, logger } = admission;
+    // An aborted caller never displaces a holder, such as a parked approval.
+    admission.abortSignal?.throwIfAborted();
+    const claim = await workflowsStore.claimRunOwnership({
+      runId: holder,
+      ownerId: fence.ownerId,
+      leaseMs: EXECUTION_LEASE_TTL_MS,
+      expectedGeneration: observed.generation,
+    });
+    if (!claim.acquired) return { acquired: false, holder };
+    const predecessorFence: RunFence = { runId: holder, generation: claim.record.generation, ownerId: fence.ownerId };
+    try {
+      // Every successful takeover fences the holder's memory writes, even when the revalidation declines.
+      await (store as MemoryStorage).raiseRunFence(predecessorFence);
+      const recheck = await this.#judgeHolder(workflowsStore, holder, admission, true);
+      if (recheck.kind !== 'retire' || recheck.reason !== observed.reason) return { acquired: false, holder };
+      const input = (recheck.snapshot?.context as Record<string, any> | undefined)?.input;
+      const consumed =
+        recheck.snapshot && input?.signalsStored
+          ? await this.committedConsumedSignalIds(workflowsStore, recheck.snapshot)
+          : [];
+      // The committed consumed set is unknown: refuse rather than guess.
+      if (!consumed) return { acquired: false, holder };
+      logger?.info?.('Retiring the signal run of a thread', { threadId, holder, reason: recheck.reason });
+      return await store.tryAdmitSignalRun({
+        threadId,
+        resourceId,
+        fence,
+        predecessor: { fence: predecessorFence, consumedIds: consumed },
+        ...admitArgs(admission),
+      });
+    } finally {
+      await workflowsStore.releaseRunOwnership(predecessorFence).catch(() => false);
+    }
   }
 
   async isRunCanceledInStorage(runId: string): Promise<boolean> {
@@ -1041,9 +1597,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     getLogger: () => IMastraLogger,
   ): Promise<number | undefined> {
     try {
-      const nestedRunId = parentSnapshot.context?.[DurableStepIds.AGENTIC_EXECUTION]?.metadata?.nestedRunId;
       const nested = await workflowsStore.getWorkflowRunById({
-        runId: typeof nestedRunId === 'string' ? nestedRunId : runId,
+        runId: lastIterationRunId(parentSnapshot, runId),
         workflowName: DurableStepIds.AGENTIC_EXECUTION,
       });
       const snapshot = typeof nested?.snapshot === 'string' ? JSON.parse(nested.snapshot) : nested?.snapshot;
@@ -1550,6 +2105,11 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
     await this.ensureEngineWorkersStarted(logger);
     const { runId, pubsub, executionFence, requestContext, threadId, resourceId } = start;
     if (!start.sharedExecution || !pubsub || !requestContext || !executionFence || !threadId) return;
+    // An admitted run holds no thread lease, and its claim names no thread, so workers renew none for it.
+    if (start.threadAdmitted) {
+      await executionFence.verify();
+      return;
+    }
     await agentThreadStreamRuntime.claimDurableThreadLease(
       pubsub,
       runId,

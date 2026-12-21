@@ -1,7 +1,9 @@
 import type { PubSub } from '../events/pubsub';
 import type { IMastraLogger } from '../logger';
 import type { Mastra } from '../mastra';
+import type { MastraMemory } from '../memory/memory';
 import type { ExtendedRunRegistry } from './durable/run-registry';
+import type { SignalRunAdmissionStore } from './durable/thread-admission';
 import type { AgentStreamBus } from './streams/bus';
 import type { AgentRunRecord } from './streams/run-records';
 
@@ -92,4 +94,37 @@ export abstract class AgentExecutionEngine {
 
   /** The value of `key` in the request context a suspended run saved, or undefined. */
   abstract getSuspendedRequestContextValue(lookup: SuspendedRequestContextLookup): Promise<unknown>;
+
+  /**
+   * Whether runs of this agent may keep their signals in storage. `admission` reads `threadAdmissionStore`. Without
+   * a promise once that is known; a promise while the admission answer is still resolving.
+   */
+  abstract mayStoreSignals(
+    logger: IMastraLogger,
+    admission: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>,
+  ): boolean | Promise<boolean>;
+
+  /**
+   * Decides between the two ways this agent's runs hold a thread: `admitted`, with the store that admits them, when
+   * this engine admits them, so they hold no thread lease; `leased` otherwise, as for every run that takes the lease.
+   * `admission` reads `threadAdmissionStore`; `leased` runs without waiting where its answer is known.
+   */
+  abstract admittedOrLeased<T>(
+    admission: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>,
+    admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
+    leased: () => T | Promise<T>,
+  ): T | Promise<T>;
+
+  /**
+   * The memory store that admits this agent's runs to their threads, or `undefined` when they take the thread lease.
+   * `memory` is the agent's fixed memory instance; `resolveMemory` resolves it with Mastra's storage. `buses` reads
+   * the buses the agent's runs use besides Mastra's (its pubsub and its run stream bus) at the time of the call.
+   * A settled answer is returned without a promise; until then every caller gets the pending one. Read-only calls
+   * are never admitted, whatever this answers.
+   */
+  abstract threadAdmissionStore(
+    memory: MastraMemory | undefined,
+    resolveMemory: () => Promise<MastraMemory | undefined>,
+    buses: () => (PubSub | undefined)[],
+  ): SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>;
 }

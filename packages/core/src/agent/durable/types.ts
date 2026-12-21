@@ -369,6 +369,8 @@ export interface DurableAgenticWorkflowInput {
    * @internal
    */
   signalsStored?: boolean;
+  /** Whether the run's memory store admitted it to its thread, decided once when it was prepared. @internal */
+  threadAdmitted?: boolean;
   /**
    * Exact stored version id the run resolved to at start time. A run that
    * suspends while executing a stored version must resume on *that* version —
@@ -1090,6 +1092,12 @@ export interface RunRegistryEntry {
    * @internal
    */
   pendingSignalsStore?: ThreadSignalsStore;
+  /**
+   * The run's memory store admitted it to its thread (see `threadAdmissionStore`), so it holds no thread lease. Set
+   * by preparation, a resume or a recovery in the process that admitted it.
+   * @internal
+   */
+  threadAdmitted?: boolean;
   /**
    * Thread title generation closure — mirrors the non-durable `#executeOnFinish`
    * title-generation branch, which was never ported to the durable finish step

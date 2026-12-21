@@ -95,6 +95,21 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
     return false;
   }
 
+  /** Plain runs take the thread lease. */
+  threadAdmissionStore(): undefined {
+    return undefined;
+  }
+
+  /** Plain runs keep their signals in the thread runtime's queues. */
+  mayStoreSignals(): false {
+    return false;
+  }
+
+  /** Plain runs take the thread lease. */
+  admittedOrLeased<T>(_admission: unknown, _admitted: unknown, leased: () => T | Promise<T>): T | Promise<T> {
+    return leased();
+  }
+
   getRunOwner(runId: string): AgentRunOwner | undefined {
     return this.getPublishedRunOwner(runId);
   }
