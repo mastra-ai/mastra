@@ -28,6 +28,7 @@ import {
 import type { FactoryDeliveryAgent, FactoryDeliveryController, FactoryDeliveryResult } from './deliver.js';
 import {
   progressWakesFollower,
+  reachedRecipient,
   WAKING_PRIORITIES,
   reportNotification,
   workItemReportAttributes,
@@ -439,8 +440,8 @@ export function createFactoryMessagingTools(
 
   /**
    * The origin's newest message to this side session, when the origin hasn't
-   * heard from it since: nothing above `low` from this session on the origin's
-   * thread. A progress report sent then wakes the origin.
+   * heard from it since: nothing above `low` from this session has reached the
+   * origin's thread. A progress report sent then wakes the origin.
    */
   async function unansweredOriginMessage(
     messaging: FactoryMessaging,
@@ -459,7 +460,10 @@ export function createFactoryMessagingTools(
       limit: RECENT_SCAN,
     });
     const heard = waking.some(
-      record => record.attributes?.['from-session'] === scope.sessionId && record.createdAt >= asked.createdAt,
+      record =>
+        record.attributes?.['from-session'] === scope.sessionId &&
+        record.createdAt >= asked.createdAt &&
+        reachedRecipient(record),
     );
     return heard ? undefined : asked.id;
   }
