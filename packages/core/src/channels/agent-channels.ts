@@ -59,7 +59,12 @@ import {
   normalizeInlineLinks,
 } from './inline-media';
 import type { InlineLinkRule } from './inline-media';
-import { ChatChannelOutputProcessor, CHAT_CHANNEL_RENDER_CONTEXT_KEY, isUsableRenderContext } from './output-processor';
+import {
+  ChatChannelOutputProcessor,
+  CHAT_CHANNEL_RENDER_CONTEXT_KEY,
+  isUsableRenderContext,
+  setChannelRenderContext,
+} from './output-processor';
 import type { ChatChannelRenderContext } from './output-processor';
 import { ChatChannelProcessor } from './processor';
 import { ChannelReplyModeProcessor, channelReplyTypingStatus, threadLinkOptions } from './reply-mode';
@@ -1140,7 +1145,7 @@ export class AgentChannels {
                 requestContext.set('channel', channelContext);
 
                 const renderContext = this._buildRenderContext(chatThread, platform, { requesterId: resumedFor });
-                requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, renderContext);
+                setChannelRenderContext(requestContext, renderContext);
 
                 try {
                   await this.dispatchDecline({
@@ -1190,7 +1195,7 @@ export class AgentChannels {
                 approvalContext: { toolCallId, messageId, byUser },
                 requesterId: resumedFor,
               });
-              requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, renderContext);
+              setChannelRenderContext(requestContext, renderContext);
 
               await this.dispatchApproval({
                 runId,
@@ -2036,7 +2041,7 @@ export class AgentChannels {
     // produces the chunks, so only the Lambda that won the wake race
     // (signals reservation) renders the reply.
     const renderContext = this._buildRenderContext(chatThread, platform, { requesterId: message.author?.userId });
-    requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, renderContext);
+    setChannelRenderContext(requestContext, renderContext);
 
     void chatThread.subscribe().catch(err => {
       this.log('debug', 'chatThread.subscribe failed', { platform, threadId: chatThread.id, error: err });

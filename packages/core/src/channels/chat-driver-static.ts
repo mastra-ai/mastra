@@ -156,12 +156,17 @@ export async function runStaticDriver({
     messageId: string | undefined,
     content: PostableMessage,
     privateTo?: string,
-    knownPrivate = false,
+    /** The card's approval record, which says whether everyone or only the requester sees it. */
+    card?: PendingApprovalRecord,
   ) => {
-    if (knownPrivate && messageId) privateIds.add(messageId);
-    // Whatever replaces a private card stays private, so a failed edit never posts it to the channel.
-    const to = privateTo ?? (messageId && privateIds.has(messageId) ? requesterId : undefined);
-    const target = privateEditTarget(messageId, to, privateIds);
+    if (card?.private && messageId) privateIds.add(messageId);
+    // A record without an audience came from another instance's click, so whether everyone sees the
+    // card is unknown. Whatever replaces a private or unknown card falls back to the requester alone,
+    // so a failed edit never posts it to the channel.
+    const unknownAudience = card !== undefined && card.private === undefined;
+    const fallbackPrivately = !!messageId && (privateIds.has(messageId) || unknownAudience);
+    const to = privateTo ?? (fallbackPrivately ? requesterId : undefined);
+    const target = privateEditTarget(messageId, privateTo, privateIds);
     return editOrPostMessage({
       adapter,
       chatThread,
@@ -314,7 +319,7 @@ export async function runStaticDriver({
         isError: !!chunk.payload.isError,
       });
       if (result != null) {
-        await editOrPost(messageId, result.message, result.privateTo, approvalStash?.private);
+        await editOrPost(messageId, result.message, result.privateTo, approvalStash);
       }
       continue;
     }
@@ -349,7 +354,7 @@ export async function runStaticDriver({
         durationMs: enr.durationMs ?? 0,
       });
       if (errored != null) {
-        await editOrPost(messageId, errored.message, errored.privateTo, approvalStash?.private);
+        await editOrPost(messageId, errored.message, errored.privateTo, approvalStash);
       }
       continue;
     }
@@ -384,7 +389,7 @@ export async function runStaticDriver({
         runId: chunk.runId,
         toolName: enr.toolName,
         args: (enr.args ?? {}) as Record<string, unknown>,
-        ...(finalMessageId && privateIds.has(finalMessageId) && { private: true }),
+        private: !!finalMessageId && privateIds.has(finalMessageId),
       });
       continue;
     }

@@ -31,7 +31,10 @@ export interface PendingApprovalRecord {
   requesterId?: string;
   /** Set once the card's Approve was pressed: who pressed it, for the settled card. */
   approval?: { byUser?: string };
-  /** The card shows only to the requester (`visibility: 'requester'`). */
+  /**
+   * Whether only the requester sees the card (`visibility: 'requester'`). Unset when this instance
+   * never posted the card, as on a click handled by another instance: the audience is unknown.
+   */
   private?: boolean;
 }
 

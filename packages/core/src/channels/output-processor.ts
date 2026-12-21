@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { IMastraLogger } from '../logger/logger';
 import { parseMemoryRequestContext } from '../memory/types';
 import type { ProcessOutputStreamArgs } from '../processors';
+import type { RequestContext } from '../request-context';
 import type { AgentChunkType, ChunkType } from '../stream/types';
 
 import type { AgentChannels } from './agent-channels';
@@ -61,6 +62,18 @@ const TEXT_CHUNK_TYPES: ReadonlySet<string> = new Set(['text-start', 'text-delta
 
 /** Key the processor reads off `requestContext` to locate its render deps. */
 export const CHAT_CHANNEL_RENDER_CONTEXT_KEY = '__mastra_chat_channel_render';
+
+/**
+ * Who started the run, as plain data beside the render context. Durable snapshots drop the render
+ * context (it holds live handles), so a replica that restores the run reads the requester from here.
+ */
+export const CHAT_CHANNEL_REQUESTER_KEY = '__mastra_chat_channel_requester';
+
+/** Stashes a run's render context, and its requester where a durable snapshot keeps it. */
+export function setChannelRenderContext(requestContext: RequestContext, render: ChatChannelRenderContext): void {
+  requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, render);
+  if (render.requesterId) requestContext.set(CHAT_CHANNEL_REQUESTER_KEY, render.requesterId);
+}
 
 /**
  * Whether a `requestContext` entry is a live render context rather than the
@@ -270,9 +283,10 @@ export class ChatChannelOutputProcessor {
 
     const threadId = parseMemoryRequestContext(requestContext)?.thread?.id;
     if (this.#agentChannels && threadId) {
-      // The husk keeps its data, so requester-only cards still go to the person who asked.
-      const { requesterId } =
-        restoredRequester.safeParse(requestContext?.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY)).data ?? {};
+      // A durable snapshot keeps the requester key; an in-process JSON copy keeps the husk's data.
+      const requesterId =
+        z.string().min(1).safeParse(requestContext?.get(CHAT_CHANNEL_REQUESTER_KEY)).data ??
+        restoredRequester.safeParse(requestContext?.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY)).data?.requesterId;
       const rebuilt = await this.#agentChannels.buildRenderContextForThread(threadId, { requesterId });
       // Cache `null` too, so a non-channel thread isn't re-resolved per chunk.
       state.render = rebuilt ?? null;

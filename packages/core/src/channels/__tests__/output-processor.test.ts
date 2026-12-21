@@ -1,9 +1,15 @@
 import { describe, it, expect, vi, beforeAll } from 'vitest';
 
+import { restoreRequestContext, snapshotRequestContextEntries } from '../../agent/request-context-snapshot';
+import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage/mock';
 import { AgentChannels } from '../agent-channels';
 import { getChatModule } from '../chat-lazy';
-import { ChatChannelOutputProcessor, CHAT_CHANNEL_RENDER_CONTEXT_KEY } from '../output-processor';
+import {
+  ChatChannelOutputProcessor,
+  CHAT_CHANNEL_RENDER_CONTEXT_KEY,
+  setChannelRenderContext,
+} from '../output-processor';
 
 // ---------------------------------------------------------------------------
 // Test runner
@@ -2248,7 +2254,32 @@ describe('ChatChannelOutputProcessor', () => {
           await drive(channels, approvalChunks, chatThread, undefined, new Map(), 'U1');
 
           expect(calls.filter(c => c.kind === 'post').map(c => (c as any).arg)).toEqual(['PRIVATE approval']);
-          expect((channels as any).pendingApprovalCards.get('t1')?.private).toBeUndefined();
+          expect((channels as any).pendingApprovalCards.get('t1')?.private).toBe(false);
+        },
+      );
+
+      it.each([true, false])(
+        'never posts to the channel when a card of unknown audience fails to edit (streaming: %s)',
+        async streaming => {
+          // Another instance posted the card and this one handles the click, so it has no record of
+          // whether everyone sees the card.
+          const toolDisplay = (event: any) =>
+            event.kind === 'result' ? { kind: 'post', message: 'RESULT' } : undefined;
+          const { channels, calls, chatThread, adapter } = makeChannels({ streaming, toolDisplay });
+          adapter.editMessage.mockRejectedValueOnce(new Error('expired'));
+          await drive(
+            channels,
+            [resultChunks[1]],
+            chatThread,
+            { toolCallId: 't1', messageId: 'card-1' },
+            new Map(),
+            'U1',
+          );
+
+          expect(calls.filter(c => c.kind === 'post')).toEqual([]);
+          expect(calls.filter(c => c.kind === 'postEphemeral').map(c => [(c as any).user, c.arg])).toEqual([
+            ['U1', 'RESULT'],
+          ]);
         },
       );
 
@@ -3142,6 +3173,30 @@ describe('ChatChannelOutputProcessor fallback render context', () => {
     expect(rebuild).toHaveBeenCalledWith(FALLBACK_THREAD_ID, { requesterId: undefined });
     const posts = calls.filter(c => c.kind === 'post');
     expect(posts).toEqual([{ kind: 'post', arg: { markdown: 'resumed on replica' } }]);
+  });
+
+  it('keeps requester-only cards private on a replica that restored a durable snapshot', async () => {
+    const { channels, calls, chatThread } = await makeFallbackChannels();
+    (channels as any).adapterConfigs.test.toolDisplay = (event: any) =>
+      event.kind === 'approval' ? { kind: 'post', message: 'PRIVATE approval', visibility: 'requester' } : undefined;
+    const live = new RequestContext();
+    setChannelRenderContext(live, (channels as any)._buildRenderContext(chatThread, 'test', { requesterId: 'U1' }));
+    // What a durable step persists and another worker restores: the render context itself is dropped.
+    const snapshot = JSON.parse(JSON.stringify(snapshotRequestContextEntries(live)));
+    expect(snapshot[CHAT_CHANNEL_RENDER_CONTEXT_KEY]).toBeUndefined();
+    const restored = restoreRequestContext(snapshot);
+    const requestContext = new Map<string, unknown>(restored.entries() as Iterable<[string, unknown]>);
+
+    await driveFallback(
+      channels,
+      [{ type: 'tool-call-approval', payload: { toolCallId: 't1', toolName: 'refund', args: {} } }],
+      { threadId: FALLBACK_THREAD_ID, requestContext },
+    );
+
+    expect(calls.filter(c => c.kind === 'post')).toEqual([]);
+    expect(calls.filter(c => c.kind === 'postEphemeral').map(c => [(c as any).user, c.arg])).toEqual([
+      ['U1', 'PRIVATE approval'],
+    ]);
   });
 
   it('keeps requester-only cards private on a replica that restored a serialized husk', async () => {

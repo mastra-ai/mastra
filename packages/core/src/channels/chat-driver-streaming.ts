@@ -410,13 +410,18 @@ export async function runStreamingDriver({
     messageId: string | undefined,
     message: PostableMessage,
     privateTo?: string,
-    knownPrivate = false,
+    /** The card's approval record, which says whether everyone or only the requester sees it. */
+    card?: PendingApprovalRecord,
   ) => {
     await closeSession();
-    if (knownPrivate && messageId) privateIds.add(messageId);
-    // Whatever replaces a private card stays private, so a failed edit never posts it to the channel.
-    const to = privateTo ?? (messageId && privateIds.has(messageId) ? requesterId : undefined);
-    const target = privateEditTarget(messageId, to, privateIds);
+    if (card?.private && messageId) privateIds.add(messageId);
+    // A record without an audience came from another instance's click, so whether everyone sees the
+    // card is unknown. Whatever replaces a private or unknown card falls back to the requester alone,
+    // so a failed edit never posts it to the channel.
+    const unknownAudience = card !== undefined && card.private === undefined;
+    const fallbackPrivately = !!messageId && (privateIds.has(messageId) || unknownAudience);
+    const to = privateTo ?? (fallbackPrivately ? requesterId : undefined);
+    const target = privateEditTarget(messageId, privateTo, privateIds);
     await editOrPostMessage({ adapter, chatThread, messageId: target, message, privateTo: to, privateIds, logger });
   };
 
@@ -656,7 +661,7 @@ export async function runStreamingDriver({
               messageId,
               result.message,
               privateRecipient(result, chatThread, requesterId),
-              approvalStash?.private,
+              approvalStash,
             );
           continue;
         }
@@ -737,7 +742,7 @@ export async function runStreamingDriver({
               messageId,
               result.message,
               privateRecipient(result, chatThread, requesterId),
-              approvalStash?.private,
+              approvalStash,
             );
           continue;
         }
@@ -846,7 +851,7 @@ export async function runStreamingDriver({
         runId: (chunk as { runId?: string }).runId,
         toolName: enr.toolName,
         args: (enr.args ?? {}) as Record<string, unknown>,
-        ...(messageId && privateIds.has(messageId) && { private: true }),
+        private: !!messageId && privateIds.has(messageId),
       });
       continue;
     }
