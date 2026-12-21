@@ -2961,4 +2961,18 @@ describe('tool-call-schema-key-order (#33168)', () => {
     const call = (result?.prompt ?? prompt)[1]!.content[0] as any;
     expect(Object.keys(call.input)).toEqual(['extra', 'limit', 'query']);
   });
+
+  it('does not add an own property for an omitted argument', () => {
+    const withOptional = {
+      search: { parameters: { jsonSchema: { type: 'object', properties: { toString: {}, query: {}, limit: {} } } } },
+    };
+    const result = new ProviderHistoryCompat().processLLMRequest({
+      prompt,
+      tools: withOptional,
+      model: { provider: 'openai.responses', modelId: 'gpt-5' },
+    } as any);
+    const call = (result?.prompt ?? prompt)[1]!.content[0] as any;
+    expect(Object.keys(call.input)).toEqual(['query', 'limit', 'extra']);
+    expect(Object.hasOwn(call.input, 'toString')).toBe(false);
+  });
 });

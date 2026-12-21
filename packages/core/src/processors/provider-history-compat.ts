@@ -1267,7 +1267,10 @@ export const toolCallSchemaKeyOrder: CompatRule = {
         if (!order) return part;
         const input = part.input as Record<string, unknown>;
         const keys = Object.keys(input);
-        const ordered = [...order.filter(key => key in input), ...keys.filter(key => !order.includes(key))];
+        const ordered = [
+          ...order.filter(key => Object.hasOwn(input, key)),
+          ...keys.filter(key => !order.includes(key)),
+        ];
         if (ordered.every((key, i) => key === keys[i])) return part;
         messageChanged = true;
         return { ...part, input: Object.fromEntries(ordered.map(key => [key, input[key]])) };
