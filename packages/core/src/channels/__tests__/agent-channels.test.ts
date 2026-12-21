@@ -1366,6 +1366,19 @@ describe('AgentChannels', () => {
         expect(requestContext.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY).requesterId).toBe('alice');
       });
 
+      it.each([
+        ['tool_approve:tool-call-1', 'dispatchApproval'],
+        ['tool_deny:tool-call-1', 'dispatchDecline'],
+      ] as const)('lets only the requester %s a requester-only card everyone can see', async (action, dispatch) => {
+        const ctx = await setup({ requesterId: 'alice', requesterOnly: true, private: false }, makeMastra(), 'default');
+
+        await ctx.click(action, 'bob');
+        expect(ctx[dispatch]).not.toHaveBeenCalled();
+
+        await ctx.click(action, 'alice');
+        expect(ctx[dispatch]).toHaveBeenCalledTimes(1);
+      });
+
       it('lets anyone answer by default', async () => {
         const { dispatchApproval, click } = await setup({ requesterId: 'alice' }, makeMastra(), 'default');
 

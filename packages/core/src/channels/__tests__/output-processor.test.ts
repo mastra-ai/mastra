@@ -2254,7 +2254,10 @@ describe('ChatChannelOutputProcessor', () => {
           await drive(channels, approvalChunks, chatThread, undefined, new Map(), 'U1');
 
           expect(calls.filter(c => c.kind === 'post').map(c => (c as any).arg)).toEqual(['PRIVATE approval']);
-          expect((channels as any).pendingApprovalCards.get('t1')?.private).toBe(false);
+          const card = (channels as any).pendingApprovalCards.get('t1');
+          expect(card?.private).toBe(false);
+          // Everyone can see it, but it still answers only to the requester.
+          expect(card?.requesterOnly).toBe(true);
         },
       );
 

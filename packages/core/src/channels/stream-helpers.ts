@@ -36,6 +36,11 @@ export interface PendingApprovalRecord {
    * never posted the card, as on a click handled by another instance: the audience is unknown.
    */
   private?: boolean;
+  /**
+   * The card asked for `visibility: 'requester'`, so only the requester may answer it, even where
+   * the platform had to post it to everyone.
+   */
+  requesterOnly?: boolean;
 }
 
 /**

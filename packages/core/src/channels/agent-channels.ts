@@ -1031,6 +1031,16 @@ export class AgentChannels {
 
               // Skip the check when either identity is unknown.
               const actorId = event.user?.userId;
+              // A card asked for `visibility: 'requester'`: only that person answers it, whoever else
+              // can see it because the platform posted it to everyone.
+              const cardAnswerer = stashed?.requesterOnly ? stashed.requesterId : undefined;
+              if (cardAnswerer && actorId && cardAnswerer !== actorId) {
+                this.log('info', `Ignoring tool approval action from ${actorId}: only ${cardAnswerer} may answer`, {
+                  ...actionEventContext,
+                  requesterId: cardAnswerer,
+                });
+                return;
+              }
               if (requesterOnly && requesterId && actorId && requesterId !== actorId) {
                 this.log('info', `Ignoring tool approval action from ${actorId}: only ${requesterId} may answer`, {
                   ...actionEventContext,
@@ -2051,13 +2061,15 @@ export class AgentChannels {
     // Otherwise pass the parts array directly — both shapes match AgentSignalContents.
     const signalContents: AgentSignalContents = parts.length === 1 && parts[0]?.type === 'text' ? parts[0].text : parts;
 
-    if (adapterConfig?.approvalHold) {
+    // Without `approvalHold` this still lets the requester move on from a private card they may
+    // have lost (Slack drops ephemeral messages on reload), so a thread is never stuck on it.
+    if (adapterConfig?.approvalHold || this.hasPrivateApprovalCards()) {
       await this.answerHeldApproval({
         mastra,
         chatThread,
         platform,
         sender: message.author?.userId,
-        holdMs: adapterConfig.approvalHold.ms,
+        holdMs: adapterConfig?.approvalHold?.ms,
         requestContext,
         memory: threadMemory,
       });
@@ -2096,7 +2108,8 @@ export class AgentChannels {
     chatThread: Thread;
     platform: string;
     sender: string | undefined;
-    holdMs: number;
+    /** `approvalHold.ms`; unset, only the requester moving on from a private card declines it. */
+    holdMs: number | undefined;
     requestContext: RequestContext;
     memory: { thread: string; resource: string };
   }): Promise<void> {
@@ -2104,7 +2117,10 @@ export class AgentChannels {
       const held = await this.heldApprovals({ mastra, threadId: memory.thread, platform });
       if (!held) return;
       const movedOn = !!sender && sender === held.requesterId;
-      if (!movedOn && Date.now() - held.since < holdMs) {
+      if (holdMs === undefined) {
+        const privateCard = held.approvals.some(a => this.pendingApprovalCards.get(a.toolCallId)?.private);
+        if (!movedOn || !privateCard) return;
+      } else if (!movedOn && Date.now() - held.since < holdMs) {
         if (!sender) return;
         const who = held.requesterId ? chatThread.mentionUser(held.requesterId) : 'the person who asked';
         const tools = held.approvals.map(a => stripToolPrefix(a.toolName)).join(', ');
@@ -2129,6 +2145,12 @@ export class AgentChannels {
         error: err,
       });
     }
+  }
+
+  /** Whether this instance holds any approval card shown only to its requester. */
+  private hasPrivateApprovalCards(): boolean {
+    for (const card of this.pendingApprovalCards.values()) if (card.private) return true;
+    return false;
   }
 
   /**

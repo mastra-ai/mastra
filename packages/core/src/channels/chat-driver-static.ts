@@ -393,6 +393,7 @@ export async function runStaticDriver({
         toolName: enr.toolName,
         args: (enr.args ?? {}) as Record<string, unknown>,
         private: !!finalMessageId && privateIds.has(finalMessageId),
+        requesterOnly: !!approvalMessage?.privateTo,
       });
       continue;
     }

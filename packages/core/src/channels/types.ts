@@ -178,6 +178,10 @@ export interface ChannelAdapterBaseConfig {
    * that the run waits on the person who asked, until `ms` has passed since the
    * card was posted; after that, their message declines the approval too.
    * Checked when a message arrives, so nothing happens in a thread nobody writes in.
+   *
+   * Even unset, the person who asked moves on from a `visibility: 'requester'`
+   * card by writing again, since Slack drops ephemeral messages when they reload
+   * and they may no longer see it.
    */
   approvalHold?: { ms: number };
 
@@ -348,10 +352,12 @@ export type ToolDisplayResult =
       message: PostableMessage;
       /**
        * Who sees the message. `'requester'` shows it only to the person whose
-       * message started the run, as an ephemeral message, so only they can press
-       * its buttons. It posts to everyone in a DM, when the run has no requester
-       * (schedules, Studio), and on platforms without ephemeral messages, where a
-       * card sent anywhere else could never resume the run.
+       * message started the run, as an ephemeral message. It posts to everyone in
+       * a DM, when the run has no requester (schedules, Studio), and on platforms
+       * without ephemeral messages, where a card sent anywhere else could never
+       * resume the run. Wherever it posts, only the requester's Approve or Deny
+       * counts on the instance that posted it; set `toolApprovers: 'requester'`
+       * to hold that on every instance.
        * Ephemeral messages are new posts: they can't replace a card posted to
        * everyone, and only a button click can edit them afterwards.
        *

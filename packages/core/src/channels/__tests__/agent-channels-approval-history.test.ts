@@ -1326,14 +1326,14 @@ describe('approvalHold: a message while a run waits on an approval', () => {
         return { id: 'notice', threadId: EXTERNAL_THREAD_ID, usedFallback: false, raw: {} };
       },
     };
-    const write = (sender: string, at: number) => {
+    const write = (sender: string, at: number, { hold = true }: { hold?: boolean } = {}) => {
       vi.setSystemTime(at);
       return (channels as any).answerHeldApproval({
         mastra,
         chatThread,
         platform: 'mock',
         sender,
-        holdMs: HOLD_MS,
+        holdMs: hold ? HOLD_MS : undefined,
         requestContext: new Map(),
         memory: { thread: THREAD_ID, resource: RESOURCE_ID },
       });
@@ -1398,6 +1398,27 @@ describe('approvalHold: a message while a run waits on an approval', () => {
     expect(channels.decisions).toEqual([]);
     expect(notices.map(n => n.user)).toEqual(['bob']);
   });
+
+  it.each([
+    ['the person who asked, on a private card', 'alice', true, true],
+    ['the person who asked, on a card everyone sees', 'alice', false, false],
+    ['anyone else, on a private card', 'bob', true, false],
+  ])(
+    'without approvalHold, a message from %s declines it only when the requester may have lost it',
+    async (_label, sender, isPrivate, declines) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const { channels, notices, write } = await waiting([
+        user('ask', 0, 'alice'),
+        pendingToolCall('approval', 1, 'call-1', 'run-1'),
+      ]);
+      (channels as any).pendingApprovalCards.set('call-1', { private: isPrivate, startedAt: asked });
+
+      await write(sender, asked + 1_000, { hold: false });
+
+      expect(channels.decisions).toEqual(declines ? [{ kind: 'deny', toolCallId: 'call-1', runId: 'run-1' }] : []);
+      expect(notices).toEqual([]);
+    },
+  );
 
   it('does nothing once the approval has been answered', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });

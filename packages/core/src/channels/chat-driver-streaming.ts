@@ -863,6 +863,7 @@ export async function runStreamingDriver({
         toolName: enr.toolName,
         args: (enr.args ?? {}) as Record<string, unknown>,
         private: !!messageId && privateIds.has(messageId),
+        requesterOnly: !!privateTo,
       });
       continue;
     }
