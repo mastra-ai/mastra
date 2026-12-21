@@ -70,8 +70,8 @@ export const browserModelPickerScenario = {
     await runtime.waitForScreenText(/Select Browser Model/i, terminal, 8_000);
 
     // groq is a provider Stagehand resolves, but has no key in this run.
-    terminal.write('groq/llama-3.3-70b-versatile');
-    await runtime.waitForScreenText(/groq\/llama-3\.3-70b-versatile\s+✗ GROQ_API_KEY/i, terminal, 8_000);
+    terminal.write('groq/openai/gpt-oss-120b');
+    await runtime.waitForScreenText(/groq\/openai\/gpt-oss-120b\s+✗ GROQ_API_KEY/i, terminal, 8_000);
     terminal.write('\r');
 
     await runtime.waitForScreenText(/API Key Required/i, terminal, 8_000);
@@ -82,12 +82,12 @@ export const browserModelPickerScenario = {
     }
     terminal.write('\r');
 
-    await runtime.waitForScreenText(/Set model = groq\/llama-3\.3-70b-versatile/i, terminal, 8_000);
+    await runtime.waitForScreenText(/Set model = groq\/openai\/gpt-oss-120b/i, terminal, 8_000);
 
     terminal.submit(
       `!node -e 'const fs=require("fs"); const s=JSON.parse(fs.readFileSync(process.env.MASTRA_APP_DATA_DIR+"/settings.json","utf8")); const auth=JSON.parse(fs.readFileSync(process.env.MASTRA_APP_DATA_DIR+"/auth.json","utf8")); const b=s.browser.stagehand||{}; console.log("PICKED_MODEL="+(b.model||"missing")); console.log("PICKED_ENV="+(b.env||"missing")); console.log("PICKED_KEY="+((auth["apikey:groq"]||{}).key||"missing"));'`,
     );
-    await runtime.waitForScreenText(/PICKED_MODEL=groq\/llama-3\.3-70b-versatile/i, terminal, 8_000);
+    await runtime.waitForScreenText(/PICKED_MODEL=groq\/openai\/gpt-oss-120b/i, terminal, 8_000);
     await runtime.waitForScreenText(/PICKED_ENV=LOCAL/i, terminal, 8_000);
     await runtime.waitForScreenText(/PICKED_KEY=sk-browser-model-picker-e2e/i, terminal, 8_000);
 
@@ -100,7 +100,7 @@ export const browserModelPickerScenario = {
     terminal.submit(
       `!node -e 'const fs=require("fs"); const s=JSON.parse(fs.readFileSync(process.env.MASTRA_APP_DATA_DIR+"/settings.json","utf8")); console.log("AFTER_CANCEL_MODEL="+((s.browser.stagehand||{}).model||"missing"));'`,
     );
-    await runtime.waitForScreenText(/AFTER_CANCEL_MODEL=groq\/llama-3\.3-70b-versatile/i, terminal, 8_000);
+    await runtime.waitForScreenText(/AFTER_CANCEL_MODEL=groq\/openai\/gpt-oss-120b/i, terminal, 8_000);
 
     terminal.keyCtrlC();
   },
