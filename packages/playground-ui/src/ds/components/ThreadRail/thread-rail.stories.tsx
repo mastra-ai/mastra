@@ -1,5 +1,4 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { fn } from 'storybook/test';
 
 import { ThreadRail } from './thread-rail';
 import type { ThreadRailTurn } from './thread-rail-turns';
@@ -45,9 +44,6 @@ const meta: Meta<typeof ThreadRail> = {
   parameters: { layout: 'centered' },
   args: {
     turns,
-    currentAnchorId: 'message-2',
-    visibleMessageIds: ['message-2', 'message-3'],
-    onSelect: fn(),
   },
 };
 
@@ -56,9 +52,9 @@ type Story = StoryObj<typeof ThreadRail>;
 
 export const ConversationTimeline: Story = {
   render: args => (
-    <div className="flex h-80 w-112 items-center rounded-xl border border-border bg-background px-10">
-      <ThreadRail {...args} maxHeight="16rem" />
-      <p className="ml-10 text-caption text-muted-foreground">Hover or focus a rail stop to preview that turn.</p>
+    <div className="flex h-80 w-112 items-center rounded-xl border border-border bg-background px-8">
+      <ThreadRail {...args} />
+      <p className="ml-8 text-caption text-muted-foreground">Hover or focus a rail stop to preview that turn.</p>
     </div>
   ),
 };

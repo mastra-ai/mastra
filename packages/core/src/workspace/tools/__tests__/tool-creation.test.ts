@@ -7,6 +7,9 @@ import { WORKSPACE_TOOLS } from '../../constants';
 import { LocalFilesystem } from '../../filesystem';
 import { LocalSandbox } from '../../sandbox';
 import { Workspace } from '../../workspace';
+import { executeCommandTool, executeCommandWithBackgroundTool } from '../execute-command';
+import { listFilesTool } from '../list-files';
+import { readFileTool } from '../read-file';
 import { createWorkspaceTools } from '../tools';
 
 describe('createWorkspaceTools', () => {
@@ -144,6 +147,66 @@ describe('createWorkspaceTools', () => {
     expect(present.value).toMatchObject({ description: 'Saying hi', command: 'echo hi' });
   });
 
+  it('should keep the built-in description when no description override is set', async () => {
+    const tools = await createWorkspaceTools(new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir }) }));
+    expect(tools[WORKSPACE_TOOLS.FILESYSTEM.LIST_FILES].description).toBe(listFilesTool.description);
+  });
+
+  it('should replace a tool description with a static override, alongside a custom name', async () => {
+    const workspace = new Workspace({
+      filesystem: new LocalFilesystem({ basePath: tempDir }),
+      tools: { [WORKSPACE_TOOLS.FILESYSTEM.READ_FILE]: { name: 'view', description: 'Read a document.' } },
+    });
+    const tools = await createWorkspaceTools(workspace);
+    expect(tools[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE]).toBeUndefined();
+    expect(tools.view.description).toBe('Read a document.');
+    expect(tools.view.id).toBe('view');
+    expect(typeof tools.view.execute).toBe('function');
+    expect(readFileTool.description).not.toBe('Read a document.');
+  });
+
+  it('should pass the selected variant description and listing context to a description function', async () => {
+    const calls: Array<{ defaultDescription: string; requestContext: Record<string, unknown>; workspace: object }> = [];
+    const description = vi.fn(async ctx => {
+      calls.push(ctx);
+      return `${ctx.defaultDescription}\nNo network.`;
+    });
+    const make = (sandbox: LocalSandbox) =>
+      new Workspace({ sandbox, tools: { [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: { description } } });
+
+    const fgSandbox = new LocalSandbox({ workingDirectory: tempDir });
+    Object.defineProperty(fgSandbox, 'processes', { value: undefined });
+    const foreground = await createWorkspaceTools(make(fgSandbox));
+    const bgWorkspace = make(new LocalSandbox({ workingDirectory: tempDir }));
+    const background = await createWorkspaceTools(bgWorkspace, {
+      workspace: bgWorkspace,
+      requestContext: { tier: 'pro' },
+    });
+
+    expect(calls[0]!.defaultDescription).toBe(executeCommandTool.description);
+    expect(calls[1]!.defaultDescription).toBe(executeCommandWithBackgroundTool.description);
+    expect(calls[1]!.requestContext).toEqual({ tier: 'pro' });
+    expect(calls[1]!.workspace).toBe(bgWorkspace);
+    expect(foreground[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND].description).toBe(
+      `${executeCommandTool.description}\nNo network.`,
+    );
+    expect(background[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND].description).toBe(
+      `${executeCommandWithBackgroundTool.description}\nNo network.`,
+    );
+  });
+
+  it('should not evaluate a description function for a disabled tool', async () => {
+    const description = vi.fn(() => 'unused');
+    const tools = await createWorkspaceTools(
+      new Workspace({
+        filesystem: new LocalFilesystem({ basePath: tempDir }),
+        tools: { [WORKSPACE_TOOLS.FILESYSTEM.GREP]: { enabled: false, description } },
+      }),
+    );
+    expect(tools[WORKSPACE_TOOLS.FILESYSTEM.GREP]).toBeUndefined();
+    expect(description).not.toHaveBeenCalled();
+  });
+
   it('should apply background eligibility without mutating the shared tool', async () => {
     const workspace = new Workspace({
       filesystem: new LocalFilesystem({ basePath: tempDir }),
@@ -172,6 +235,7 @@ describe('createWorkspaceTools', () => {
     expect(WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND).toBe('mastra_workspace_execute_command');
     expect(WORKSPACE_TOOLS.SANDBOX.GET_PROCESS_OUTPUT).toBe('mastra_workspace_get_process_output');
     expect(WORKSPACE_TOOLS.SANDBOX.KILL_PROCESS).toBe('mastra_workspace_kill_process');
+    expect(WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX).toBe('mastra_workspace_restart_sandbox');
   });
 
   describe('tool name remapping', () => {
@@ -327,6 +391,48 @@ describe('createWorkspaceTools', () => {
       const result = await tools[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE].execute({ path: 'missing.txt' }, { workspace });
 
       expect(result).toBe('blocked');
+    });
+  });
+
+  describe('restart sandbox tool', () => {
+    const commandOnlySandbox = () => ({
+      id: 'test',
+      name: 'test',
+      provider: 'test',
+      status: 'running' as const,
+      executeCommand: async () => ({ success: true, exitCode: 0, stdout: '', stderr: '', executionTimeMs: 0 }),
+    });
+
+    it('is offered only when the sandbox can restart, and reboots it when called', async () => {
+      const restart = vi.fn(async () => {});
+      const withRestart = await createWorkspaceTools(new Workspace({ sandbox: { ...commandOnlySandbox(), restart } }));
+      const without = await createWorkspaceTools(new Workspace({ sandbox: commandOnlySandbox() }));
+
+      expect(without).not.toHaveProperty(WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX);
+      const tool = withRestart[WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX];
+      const result = await tool.execute({ reason: 'echo ok timed out' }, {});
+      expect(result).toMatchObject({ restarted: true });
+      expect(restart).toHaveBeenCalledTimes(1);
+    });
+
+    it('can be turned off or put behind approval for recreates through the tools config', async () => {
+      const sandbox = { ...commandOnlySandbox(), restart: async () => {} };
+      const off = await createWorkspaceTools(
+        new Workspace({ sandbox, tools: { [WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX]: { enabled: false } } }),
+      );
+      const gated = await createWorkspaceTools(
+        new Workspace({
+          sandbox,
+          tools: {
+            [WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX]: { requireApproval: ({ args }) => args.recreate === true },
+          },
+        }),
+      );
+
+      expect(off).not.toHaveProperty(WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX);
+      const tool = gated[WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX];
+      expect(await tool.needsApprovalFn({ reason: 'stuck' })).toBe(false);
+      expect(await tool.needsApprovalFn({ reason: 'stuck', recreate: true })).toBe(true);
     });
   });
 

@@ -1,4 +1,4 @@
-import type { PanelAgent, PanelModelPacks } from '..';
+import type { PanelAgent, PanelModelPacks } from '../index';
 import type { AvailableModelOption } from '../models/model-packs';
 
 /**

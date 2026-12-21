@@ -1,4 +1,5 @@
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
+import { ArrivalScope } from '@mastra/playground-ui/components/Arrival';
 import { PendingIndicator } from '@mastra/playground-ui/components/PendingIndicator';
 import type { MessageFactoryPart } from '@mastra/react/ui';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -165,15 +166,18 @@ export const MessageList = ({
       ) : showEmpty ? (
         emptyState
       ) : (
-        <div className="flex flex-col gap-4">
-          {isLoadingPrevious && <PendingIndicator testId="agent-builder-chat-loading-previous" />}
-          {messages.map(message => (
-            <div key={message.id} data-message-id={message.id} className="contents">
-              <MessageRow message={message} />
-            </div>
-          ))}
-          {showPending && <PendingIndicator testId="agent-builder-chat-pending" />}
-        </div>
+        // The history on screen when the list mounts sits still; a card that lands during the run fades in.
+        <ArrivalScope>
+          <div className="flex flex-col gap-4">
+            {isLoadingPrevious && <PendingIndicator testId="agent-builder-chat-loading-previous" />}
+            {messages.map(message => (
+              <div key={message.id} data-message-id={message.id} className="contents">
+                <MessageRow message={message} />
+              </div>
+            ))}
+            {showPending && <PendingIndicator testId="agent-builder-chat-pending" />}
+          </div>
+        </ArrivalScope>
       )}
     </div>
   );

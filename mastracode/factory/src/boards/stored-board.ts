@@ -1,8 +1,15 @@
 import { storedBoardFields, storedPhaseInputSchema, storedBoardDefinitionSchema } from '@internal/factory-contract';
 
+import type { StoredIcon } from '@internal/icons';
 import { z } from 'zod';
 import type { StoredBoardInput, StoredPhaseInput } from '../storage/domains/boards/base.js';
-import { BoardDefinitionError, compileBoardDefinition, declarationOf, FACTORY_AGENT_ID } from './define-board.js';
+import {
+  BoardDefinitionError,
+  compileBoardDefinition,
+  declarationOf,
+  FACTORY_AGENT_ID,
+  RETIRED_PHASE_TOOLS,
+} from './define-board.js';
 import type { AnyBoardConfig, BoardPhase, BoardPhaseDefinition } from './define-board.js';
 import type { InstalledBoard } from './registry.js';
 
@@ -27,7 +34,7 @@ export const storedBoardInputSchema = z
   });
 
 /** Phases a stored phase may move to: unset on a resting or working phase means every other phase. */
-function storedNextPhases(phase: StoredPhaseInput, phases: readonly StoredPhaseInput[]): string[] {
+export function storedNextPhases(phase: StoredPhaseInput, phases: readonly StoredPhaseInput[]): string[] {
   if (phase.nextPhases != null) return phase.nextPhases;
   if (phase.kind === 'terminal') return [];
   return phases.filter(other => other.key !== phase.key).map(other => other.key);
@@ -39,7 +46,7 @@ function storedNextPhases(phase: StoredPhaseInput, phases: readonly StoredPhaseI
  *
  * With `code`, the board is a project's edit of that code board: its phases come from the stored
  * definition and the board-level behaviour from the code declaration (`tools`, `events`,
- * `sourceClosed`, `transitionPolicy`). An edit that behaviour can't honour
+ * `transitionPolicy`). An edit that behaviour can't honour
  * ({@link codeBehaviourConflicts}) is refused.
  */
 export function compileStoredBoard(board: StoredBoardInput, code?: InstalledBoard): InstalledBoard {
@@ -52,7 +59,6 @@ export function compileStoredBoard(board: StoredBoardInput, code?: InstalledBoar
       tools: declaration.tools,
       events: declaration.events,
       transitionPolicy: declaration.transitionPolicy,
-      sourceClosed: declaration.sourceClosed,
     }),
     code,
   );
@@ -75,8 +81,7 @@ interface MergedStoredBoard {
  *   person from moving a card past an unapproved exit tool. If the row lacks a code phase, the
  *   moves they make to it are refused, and that is reported.
  * - The board's `events` and `transitionPolicy` attach only when the row has every code phase,
- *   since their handlers may move cards to any of them; `sourceClosed` when both of its phases are
- *   stored and terminal.
+ *   since their handlers may move cards to any of them.
  * - A move code makes that the row's `nextPhases` don't allow is reported; code making it is refused.
  * - If the board still fails to compile with that behaviour, it runs without any.
  *
@@ -122,23 +127,6 @@ export function mergeCodeBehaviour(row: StoredBoardInput, code: InstalledBoard):
     if (unfit) problems.push(`Board "${row.key}" runs without its code transition policy: ${unfit}`);
     else board.transitionPolicy = declaration.transitionPolicy;
   }
-  const sourceClosed = declaration.sourceClosed;
-  if (sourceClosed) {
-    const closed = [sourceClosed.completed, sourceClosed.canceled];
-    const closedMissing = closed.filter(key => !stored.has(key));
-    const closedOpen = closed.filter(key => stored.has(key) && stored.get(key)!.kind !== 'terminal');
-    if (closedMissing.length > 0) {
-      problems.push(`Board "${row.key}" doesn't move cards when their source closes: ${missingPhases(closedMissing)}`);
-    } else if (closedOpen.length > 0) {
-      problems.push(
-        `Board "${row.key}" doesn't move cards when their source closes: ${
-          closedOpen.length === 1
-            ? `phase "${closedOpen[0]}" isn't terminal.`
-            : `phases ${closedOpen.map(key => `"${key}"`).join(', ')} aren't terminal.`
-        }`,
-      );
-    } else board.sourceClosed = sourceClosed;
-  }
 
   try {
     return { board: compileBoardDefinition(storedBoardConfig(row, board), code), problems };
@@ -162,7 +150,6 @@ interface BoardBehaviour {
   tools?: AnyBoardConfig['tools'];
   events?: AnyBoardConfig['events'];
   transitionPolicy?: AnyBoardConfig['transitionPolicy'];
-  sourceClosed?: AnyBoardConfig['sourceClosed'];
 }
 
 function codeDeclaration(code: InstalledBoard): AnyBoardConfig {
@@ -173,7 +160,7 @@ function codeDeclaration(code: InstalledBoard): AnyBoardConfig {
 function storedBoardConfig(board: StoredBoardInput, behaviour?: BoardBehaviour): AnyBoardConfig {
   const [initial] = board.phases;
   if (!initial) throw new BoardDefinitionError('A board must define at least one phase.');
-  const phases: Record<string, BoardPhaseDefinition<string>> = {};
+  const phases: Record<string, BoardPhaseDefinition<string, StoredIcon>> = {};
   for (const phase of board.phases) {
     if (Object.hasOwn(phases, phase.key)) {
       throw new BoardDefinitionError(`Board "${board.key}" declares phase "${phase.key}" more than once.`);
@@ -183,26 +170,27 @@ function storedBoardConfig(board: StoredBoardInput, behaviour?: BoardBehaviour):
     phases[phase.key] = withoutUndefined({
       name: phase.name,
       description: phase.description ?? undefined,
+      icon: phase.icon ?? undefined,
       kind: phase.kind,
       nextPhases: storedNextPhases(phase, board.phases),
       runner,
       autoStart: phase.autoStart ? true : undefined,
       autoStartWhen: phase.autoStartWhen ?? undefined,
       exitTool,
-      tools: phase.tools?.length ? phase.tools : undefined,
+      tools: grantedTools(phase.tools),
       outcomes: phase.outcomes?.length ? phase.outcomes : undefined,
-    }) as BoardPhaseDefinition<string>;
+    }) as BoardPhaseDefinition<string, StoredIcon>;
   }
   return {
     id: board.key,
     name: board.name,
     ...(board.description != null ? { description: board.description } : {}),
+    ...(board.icon ? { icon: board.icon } : {}),
     initialPhase: initial.key,
     phases,
     ...(behaviour?.tools ? { tools: behaviour.tools } : {}),
     ...(behaviour?.events ? { events: behaviour.events } : {}),
     ...(behaviour?.transitionPolicy ? { transitionPolicy: behaviour.transitionPolicy } : {}),
-    ...(behaviour?.sourceClosed ? { sourceClosed: behaviour.sourceClosed } : {}),
   };
 }
 
@@ -224,7 +212,7 @@ export function codeBehaviourOf(code: InstalledBoard): Record<string, CodePhaseB
 
 /**
  * Why a stored definition of a code board's key can't run with that board's code behaviour, one
- * reason per locked change; empty when it can. Code (tool and event rules, `sourceClosed`,
+ * reason per locked change; empty when it can. Code (tool and event rules,
  * integrations) names the board's phases, its first phase, each phase's kind and the moves it
  * makes between phases, so those stay as code declares them. Names, descriptions, runners, exit
  * tools, phase tools, added moves, start and approval conditions and new phases are free.
@@ -283,7 +271,32 @@ export function boardDefinitionOf(board: InstalledBoard): StoredBoardInput {
     key: board.id,
     name: board.name,
     ...(board.description !== undefined ? { description: board.description } : {}),
+    ...(board.icon ? { icon: { ...board.icon } } : {}),
     phases: order.map(key => storedPhase(key, board.phases[key]!)),
+  };
+}
+
+/** The icon fields of a board, stored or sent: the board's own, and each phase's. */
+interface IconFields<Phase extends { key: string; icon?: StoredIcon | null }> {
+  icon?: StoredIcon | null;
+  phases: Phase[];
+}
+
+/**
+ * A replace's definition with every icon it leaves out taken from the stored board, matching phases by key:
+ * only `null` clears an icon. A client from before icons leaves them all out, and its edit must not erase them.
+ */
+export function withStoredIcons<
+  Phase extends { key: string; icon?: StoredIcon | null },
+  Board extends IconFields<Phase>,
+>(definition: Board, stored: IconFields<{ key: string; icon?: StoredIcon | null }>): Board {
+  const storedIcons = new Map(stored.phases.map(phase => [phase.key, phase.icon ?? null]));
+  return {
+    ...definition,
+    icon: definition.icon === undefined ? (stored.icon ?? null) : definition.icon,
+    phases: definition.phases.map(phase =>
+      phase.icon === undefined ? { ...phase, icon: storedIcons.get(phase.key) ?? null } : phase,
+    ),
   };
 }
 
@@ -309,6 +322,7 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
     key,
     name: phase.name,
     description: phase.description,
+    icon: phase.icon ? { ...phase.icon } : undefined,
     kind: phase.kind,
     nextPhases: [...phase.nextPhases],
     ...(phase.kind === 'working'
@@ -328,6 +342,8 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
                 id: phase.exitTool.id,
                 autoApprove: phase.exitTool.autoApprove,
                 autoApproveWhen: phase.exitTool.autoApproveWhen,
+                approved: phase.exitTool.approved,
+                refused: phase.exitTool.refused,
               })
             : undefined,
           tools: phase.tools ? [...phase.tools] : undefined,
@@ -335,6 +351,15 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
         }
       : {}),
   });
+}
+
+/**
+ * A stored phase's tools without the retired review tools, once each, or undefined when none remain,
+ * so a row that still names them compiles before the migrations rewrite it.
+ */
+export function grantedTools(tools: readonly string[] | null | undefined): string[] | undefined {
+  const granted = tools ? [...new Set(tools.filter(tool => !RETIRED_PHASE_TOOLS.has(tool)))] : undefined;
+  return granted?.length ? granted : undefined;
 }
 
 function withoutUndefined<T extends object>(value: T): T {

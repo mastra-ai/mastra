@@ -82,196 +82,196 @@ const schedule = await mastra.schedules.create({
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description:
-      'Optional stable schedule ID. The value is normalized to `agent_<slug>`. When omitted, Mastra generates an `agent_<uuid>` ID.',
-    isOptional: true,
-  },
-  {
-    name: 'agentId',
-    type: 'string',
-    description: 'ID of the agent to run on each schedule fire.',
-  },
-  {
-    name: 'cron',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Cron expression for a recurring schedule. Accepts 5-, 6-, or 7-part cron expressions and Croner nicknames. Provide exactly one of `cron` or `runAt`.',
-  },
-  {
-    name: 'runAt',
-    type: 'number | Date',
-    isOptional: true,
-    description:
-      'Fire the schedule once at this time (epoch milliseconds or `Date`). After it fires, the schedule moves to `completed`. Must be in the future.',
-  },
-  {
-    name: 'endAt',
-    type: 'number | Date',
-    isOptional: true,
-    description:
-      'Only with `cron`. Stop firing after this time; the schedule moves to `completed` once its next occurrence would fall after `endAt`. Must be in the future.',
-  },
-  {
-    name: 'prompt',
-    type: 'string',
-    description: 'Prompt sent to the agent on each schedule fire.',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Free-form label for distinguishing multiple schedules on the same agent or thread.',
-    isOptional: true,
-  },
-  {
-    name: 'timezone',
-    type: 'string',
-    description: 'IANA timezone used to resolve cron fire times, for example `America/New_York`.',
-    isOptional: true,
-  },
-  {
-    name: 'threadId',
-    type: 'string',
-    description:
-      'Thread that receives the scheduled signal. When omitted, each fire runs threadless with `agent.generate()`.',
-    isOptional: true,
-  },
-  {
-    name: 'resourceId',
-    type: 'string',
-    description: 'Resource ID for threaded schedules. Required when `threadId` is set.',
-    isOptional: true,
-  },
-  {
-    name: 'signalType',
-    type: 'AgentSignalType',
-    description: 'Signal type for threaded schedule fires. Defaults to `notification`.',
-    isOptional: true,
-  },
-  {
-    name: 'tagName',
-    type: 'string',
-    description: 'XML tag name used to render the scheduled signal. Defaults to `schedule`.',
-    isOptional: true,
-  },
-  {
-    name: 'attributes',
-    type: 'AgentSignalAttributes',
-    description: 'Attributes rendered on the scheduled signal XML tag.',
-    isOptional: true,
-  },
-  {
-    name: 'providerOptions',
-    type: 'Record<string, unknown>',
-    description: 'JSON-safe provider options merged into the schedule signal payload on every fire.',
-    isOptional: true,
-  },
-  {
-    name: 'ifActive',
-    type: 'ScheduleIfActive',
-    description: 'Behavior when the target thread is actively streaming. Requires `threadId`.',
-    isOptional: true,
-  },
-  {
-    name: 'ifIdle',
-    type: 'ScheduleIfIdle',
-    description: 'Behavior when the target thread is idle. Requires `threadId`.',
-    isOptional: true,
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, unknown>',
-    description: 'Arbitrary metadata stored with the schedule row.',
-    isOptional: true,
-  },
-  {
-    name: 'status',
-    type: "'active' | 'paused'",
-    description: 'Initial lifecycle status. Defaults to `active`.',
-    isOptional: true,
-    defaultValue: "'active'",
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description:
+        'Optional stable schedule ID. The value is normalized to `agent_<slug>`. When omitted, Mastra generates an `agent_<uuid>` ID.',
+      isOptional: true,
+    },
+    {
+      name: 'agentId',
+      type: 'string',
+      description: 'ID of the agent to run on each schedule fire.',
+    },
+    {
+      name: 'cron',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Cron expression for a recurring schedule. Accepts 5-, 6-, or 7-part cron expressions and Croner nicknames. Provide exactly one of `cron` or `runAt`.',
+    },
+    {
+      name: 'runAt',
+      type: 'number | Date',
+      isOptional: true,
+      description:
+        'Fire the schedule once at this time (epoch milliseconds or `Date`). After it fires, the schedule moves to `completed`. Must be in the future.',
+    },
+    {
+      name: 'endAt',
+      type: 'number | Date',
+      isOptional: true,
+      description:
+        'Only with `cron`. Stop firing after this time; the schedule moves to `completed` once its next occurrence would fall after `endAt`. Must be in the future.',
+    },
+    {
+      name: 'prompt',
+      type: 'string',
+      description: 'Prompt sent to the agent on each schedule fire.',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Free-form label for distinguishing multiple schedules on the same agent or thread.',
+      isOptional: true,
+    },
+    {
+      name: 'timezone',
+      type: 'string',
+      description: 'IANA timezone used to resolve cron fire times, for example `America/New_York`.',
+      isOptional: true,
+    },
+    {
+      name: 'threadId',
+      type: 'string',
+      description:
+        'Thread that receives the scheduled signal. When omitted, each fire runs threadless with `agent.generate()`.',
+      isOptional: true,
+    },
+    {
+      name: 'resourceId',
+      type: 'string',
+      description: 'Resource ID for threaded schedules. Required when `threadId` is set.',
+      isOptional: true,
+    },
+    {
+      name: 'signalType',
+      type: 'AgentSignalType',
+      description: 'Signal type for threaded schedule fires. Defaults to `notification`.',
+      isOptional: true,
+    },
+    {
+      name: 'tagName',
+      type: 'string',
+      description: 'XML tag name used to render the scheduled signal. Defaults to `schedule`.',
+      isOptional: true,
+    },
+    {
+      name: 'attributes',
+      type: 'AgentSignalAttributes',
+      description: 'Attributes rendered on the scheduled signal XML tag.',
+      isOptional: true,
+    },
+    {
+      name: 'providerOptions',
+      type: 'Record<string, unknown>',
+      description: 'JSON-safe provider options merged into the schedule signal payload on every fire.',
+      isOptional: true,
+    },
+    {
+      name: 'ifActive',
+      type: 'ScheduleIfActive',
+      description: 'Behavior when the target thread is actively streaming. Requires `threadId`.',
+      isOptional: true,
+    },
+    {
+      name: 'ifIdle',
+      type: 'ScheduleIfIdle',
+      description: 'Behavior when the target thread is idle. Requires `threadId`.',
+      isOptional: true,
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, unknown>',
+      description: 'Arbitrary metadata stored with the schedule row.',
+      isOptional: true,
+    },
+    {
+      name: 'status',
+      type: "'active' | 'paused'",
+      description: 'Initial lifecycle status. Defaults to `active`.',
+      isOptional: true,
+      defaultValue: "'active'",
+    },
+  ]}
 />
 
 ##### Workflow schedule input
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description:
-      'Optional stable schedule ID. The value is normalized to `schedule_<slug>`. When omitted, Mastra generates a `schedule_<uuid>` ID.',
-    isOptional: true,
-  },
-  {
-    name: 'workflowId',
-    type: 'string',
-    description: 'ID of the workflow to start on each schedule fire.',
-  },
-  {
-    name: 'cron',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Cron expression for a recurring schedule. Accepts 5-, 6-, or 7-part cron expressions and Croner nicknames. Provide exactly one of `cron` or `runAt`.',
-  },
-  {
-    name: 'runAt',
-    type: 'number | Date',
-    isOptional: true,
-    description:
-      'Fire the schedule once at this time (epoch milliseconds or `Date`). After it fires, the schedule moves to `completed`. Must be in the future.',
-  },
-  {
-    name: 'endAt',
-    type: 'number | Date',
-    isOptional: true,
-    description:
-      'Only with `cron`. Stop firing after this time; the schedule moves to `completed` once its next occurrence would fall after `endAt`. Must be in the future.',
-  },
-  {
-    name: 'timezone',
-    type: 'string',
-    description: 'IANA timezone used to resolve cron fire times.',
-    isOptional: true,
-  },
-  {
-    name: 'inputData',
-    type: 'unknown',
-    description: 'Input data passed to the workflow run.',
-    isOptional: true,
-  },
-  {
-    name: 'initialState',
-    type: 'unknown',
-    description: 'Initial workflow state for the scheduled run.',
-    isOptional: true,
-  },
-  {
-    name: 'requestContext',
-    type: 'Record<string, unknown>',
-    description: 'Request context passed to the workflow run.',
-    isOptional: true,
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, unknown>',
-    description: 'Arbitrary metadata stored with the schedule row.',
-    isOptional: true,
-  },
-  {
-    name: 'status',
-    type: "'active' | 'paused'",
-    description: 'Initial lifecycle status. Defaults to `active`.',
-    isOptional: true,
-    defaultValue: "'active'",
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description:
+        'Optional stable schedule ID. The value is normalized to `schedule_<slug>`. When omitted, Mastra generates a `schedule_<uuid>` ID.',
+      isOptional: true,
+    },
+    {
+      name: 'workflowId',
+      type: 'string',
+      description: 'ID of the workflow to start on each schedule fire.',
+    },
+    {
+      name: 'cron',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Cron expression for a recurring schedule. Accepts 5-, 6-, or 7-part cron expressions and Croner nicknames. Provide exactly one of `cron` or `runAt`.',
+    },
+    {
+      name: 'runAt',
+      type: 'number | Date',
+      isOptional: true,
+      description:
+        'Fire the schedule once at this time (epoch milliseconds or `Date`). After it fires, the schedule moves to `completed`. Must be in the future.',
+    },
+    {
+      name: 'endAt',
+      type: 'number | Date',
+      isOptional: true,
+      description:
+        'Only with `cron`. Stop firing after this time; the schedule moves to `completed` once its next occurrence would fall after `endAt`. Must be in the future.',
+    },
+    {
+      name: 'timezone',
+      type: 'string',
+      description: 'IANA timezone used to resolve cron fire times.',
+      isOptional: true,
+    },
+    {
+      name: 'inputData',
+      type: 'unknown',
+      description: 'Input data passed to the workflow run.',
+      isOptional: true,
+    },
+    {
+      name: 'initialState',
+      type: 'unknown',
+      description: 'Initial workflow state for the scheduled run.',
+      isOptional: true,
+    },
+    {
+      name: 'requestContext',
+      type: 'Record<string, unknown>',
+      description: 'Request context passed to the workflow run.',
+      isOptional: true,
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, unknown>',
+      description: 'Arbitrary metadata stored with the schedule row.',
+      isOptional: true,
+    },
+    {
+      name: 'status',
+      type: "'active' | 'paused'",
+      description: 'Initial lifecycle status. Defaults to `active`.',
+      isOptional: true,
+      defaultValue: "'active'",
+    },
+  ]}
 />
 
 ### Read schedules
@@ -297,56 +297,56 @@ const schedules = await mastra.schedules.list({
 
 <PropertiesTable
   content={[
-  {
-    name: 'filter',
-    type: 'ListSchedulesFilter',
-    description: 'Optional filters for the list operation.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'ListSchedulesFilter',
-        parameters: [
-          {
-            name: 'agentId',
-            type: 'string',
-            description: 'Return only agent schedules for this agent.',
-            isOptional: true,
-          },
-          {
-            name: 'workflowId',
-            type: 'string',
-            description: 'Return only workflow schedules for this workflow.',
-            isOptional: true,
-          },
-          {
-            name: 'threadId',
-            type: 'string',
-            description: 'Return only agent schedules for this thread.',
-            isOptional: true,
-          },
-          {
-            name: 'resourceId',
-            type: 'string',
-            description: 'Return only agent and workflow schedules for this resource.',
-            isOptional: true,
-          },
-          {
-            name: 'name',
-            type: 'string',
-            description: 'Return only agent schedules with this label.',
-            isOptional: true,
-          },
-          {
-            name: 'status',
-            type: "'active' | 'paused' | 'completed'",
-            description: 'Return only schedules with this status. The default listing omits completed schedules.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'filter',
+      type: 'ListSchedulesFilter',
+      description: 'Optional filters for the list operation.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'ListSchedulesFilter',
+          parameters: [
+            {
+              name: 'agentId',
+              type: 'string',
+              description: 'Return only agent schedules for this agent.',
+              isOptional: true,
+            },
+            {
+              name: 'workflowId',
+              type: 'string',
+              description: 'Return only workflow schedules for this workflow.',
+              isOptional: true,
+            },
+            {
+              name: 'threadId',
+              type: 'string',
+              description: 'Return only agent schedules for this thread.',
+              isOptional: true,
+            },
+            {
+              name: 'resourceId',
+              type: 'string',
+              description: 'Return only agent and workflow schedules for this resource.',
+              isOptional: true,
+            },
+            {
+              name: 'name',
+              type: 'string',
+              description: 'Return only agent schedules with this label.',
+              isOptional: true,
+            },
+            {
+              name: 'status',
+              type: "'active' | 'paused' | 'completed'",
+              description: 'Return only schedules with this status. The default listing omits completed schedules.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ### Update schedules
@@ -401,6 +401,71 @@ Deletes a schedule. Deleting a missing schedule is a no-op.
 ```typescript
 await mastra.schedules.delete('pinger')
 ```
+
+## Schedule object
+
+`create()`, `get()`, `list()`, `update()`, `pause()`, and `resume()` return schedule objects. An agent schedule has `agentId` and a workflow schedule has `workflowId`, so check either field to tell them apart. Besides the input fields you passed to `create()` or `update()`, each schedule has these fields:
+
+<PropertiesTable
+  content={[
+    {
+      name: 'id',
+      type: 'string',
+      description: 'The schedule ID.',
+    },
+    {
+      name: 'status',
+      type: "'active' | 'paused' | 'completed'",
+      description:
+        'The lifecycle status. See [Schedule behavior](#schedule-behavior) for when a schedule becomes `completed`.',
+    },
+    {
+      name: 'nextFireAt',
+      type: 'number',
+      description:
+        "The stored time of the next occurrence, in milliseconds since the Unix epoch. When a claim completes a schedule, the field keeps a timestamp but the schedule doesn't fire again; check `status`. The in-process scheduler advances it when it claims an occurrence, before publishing the start event. For tenant schedules driven by `runScheduleTick()`, the host dispatches the occurrence first and the row advances after.",
+    },
+    {
+      name: 'lastFireAt',
+      type: 'number',
+      description:
+        'When the scheduler last claimed an occurrence, in milliseconds since the Unix epoch. Absent until the first fire.',
+      isOptional: true,
+    },
+    {
+      name: 'lastRunId',
+      type: 'string',
+      description:
+        "The run ID of the last automatically claimed occurrence, such as `sched_<scheduleId>_<fireAt>`. For workflow schedules, the workflow run uses this ID. For agent schedules, it's the scheduler's claim ID, not the agent run ID, so you can't use it to look up the agent run. Manual fires from `run()` don't update it. Absent until the first automatic fire.",
+      isOptional: true,
+    },
+    {
+      name: 'createdAt',
+      type: 'number',
+      description: 'When the schedule was created, in milliseconds since the Unix epoch.',
+    },
+    {
+      name: 'updatedAt',
+      type: 'number',
+      description: 'When the schedule was last updated, in milliseconds since the Unix epoch.',
+    },
+  ]}
+/>
+
+The schedule doesn't store the outcome of its runs. To check the last automatic run of a workflow schedule, look it up by `lastRunId`. For a manual fire, use the `claimId` that `run()` returns instead. Workflow runs use it as their run ID. The run's `status` is one of the [`WorkflowRunStatus`](/docs/workflows/error-handling#result-object-structure) values, such as `running`, `success`, `failed`, or `suspended`:
+
+```typescript
+const schedule = await mastra.schedules.get('daily-report-schedule')
+
+if (schedule?.workflowId && schedule.lastRunId) {
+  const run = await mastra
+    .getWorkflowById(schedule.workflowId)
+    .getWorkflowRunById(schedule.lastRunId)
+  console.log(run?.status)
+}
+```
+
+`getWorkflowRunById()` can return no run even when `lastRunId` is set. The in-process scheduler records the ID when it claims the occurrence, before it publishes the start event, so a failed publication, a publisher crash, or a run that hasn't written its first snapshot yet leaves no run to find. For tenant schedules driven by `runScheduleTick()`, the host dispatches first and the ID is recorded after, but a run that hasn't written its first snapshot still returns nothing. Check the schedule's trigger history, shown on its detail page in Studio, for the recorded publication outcome. See [Delivery guarantees](#delivery-guarantees).
 
 ## Schedule behavior
 

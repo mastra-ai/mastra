@@ -9,6 +9,8 @@ export interface ChatModelsApi {
   modelPacks: readonly ModelPack[];
   defaultModelPack: ModelPack | undefined;
   selectedPack: ModelPack | undefined;
+  /** Set where a send carries one model, so a pack runs only its first model; the picker says so. */
+  packsRunFirstModelOnly?: boolean;
   selection: ModelSelectionRequest;
   selectedThinkingLevel: ThinkingLevelSetting | undefined;
   switching: boolean;

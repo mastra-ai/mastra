@@ -220,6 +220,7 @@ describe('parseHeadlessArgs', () => {
       maxTurns: 8,
       permissionMode: 'deny',
       continue_: false,
+      trustWorkspace: false,
       thread: 't-9',
       title: 'Full run',
       cloneThread: true,
@@ -309,6 +310,7 @@ describe('runMCCli process memory diagnostics lifecycle', () => {
 
     expect(lifecycleMocks.createMastraCode).toHaveBeenCalledWith({
       settingsPath: undefined,
+      trustWorkspace: false,
       coAuthor: { name: 'mastracode' },
       subagents: [],
       planApprovalStartsGoal: false,
@@ -337,6 +339,13 @@ describe('runMCCli process memory diagnostics lifecycle', () => {
     expect(at('claims-release')).toBeGreaterThan(-1);
     expect(at('claims-release')).toBeLessThan(at('providers-stop'));
     expect(at('claims-release')).toBeLessThan(at('dispatch-stop'));
+  });
+
+  it.each([false, true])('passes explicit workspace trust to SDK boot: %s', async trusted => {
+    if (trusted) process.argv.push('--trust-workspace');
+    lifecycleMocks.createMastraCode.mockRejectedValue(new Error('stop after boot options'));
+    await expect(runMCCli('do it')).rejects.toThrow('EXIT:1');
+    expect(lifecycleMocks.createMastraCode).toHaveBeenCalledWith(expect.objectContaining({ trustWorkspace: trusted }));
   });
 
   it('registers the built-in subagents when the subagentsEnabled setting is on', async () => {

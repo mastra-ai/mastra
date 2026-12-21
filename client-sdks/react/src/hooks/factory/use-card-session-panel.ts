@@ -22,6 +22,12 @@ export interface CardSessionPanelOptions {
   /** The open session and thread; undefined on a draft. */
   sessionId: string | undefined;
   threadId: string | undefined;
+  /**
+   * The card whose draft started the open session, once its thread owns the route: playground-ui's
+   * `useContinuedCardDraftId`. Until the session's own card is read, the page shows this card as its
+   * draft, so the header and panel stay through the first message.
+   */
+  draftedWorkItemId?: string;
   /** Who moves the card. */
   viewerId: string | undefined;
   /** The open session's own record. Hosts without a route for it omit the value. */
@@ -58,7 +64,7 @@ export interface CardSessionPanelOverview {
 
 /** The values of a card's session page: playground-ui's `CardSessionFrame` takes them as `panel`. */
 export interface CardSessionPanel {
-  /** Set on a card's draft. */
+  /** Set on a card's draft, and on the thread it started until the session's own card is read. */
   draft: CardSessionDraft | undefined;
   /** The card holding the open thread. */
   sessionCard: SessionCard;
@@ -82,23 +88,25 @@ const NO_SUBSCRIPTIONS: readonly PullRequestSubscription[] = [];
  * Reads a card's session page: the card a draft starts a session for, or the card holding the open
  * thread, its moves, and the parts' read state. Pass the result as `panel` to playground-ui's
  * `CardSessionFrame`, which picks each part's skeleton, error or data. A route loader can prefetch
- * it with `workItemQueryOptions`, `sessionWorkItemsQueryOptions` and `boardCatalogQueryOptions`.
+ * it, with the card's `useCardControls`, through `prefetchCardSessionPanel`.
  */
 export function useCardSessionPanel(
   factoryProjectId: string | undefined,
-  { workItemId, sessionId, threadId, viewerId, session, subscriptions }: CardSessionPanelOptions,
+  { workItemId, sessionId, threadId, draftedWorkItemId, viewerId, session, subscriptions }: CardSessionPanelOptions,
 ): CardSessionPanel {
-  const draftCard = useDraftCard(factoryProjectId, workItemId);
   const sessionCard = useSessionCard(factoryProjectId, sessionId, threadId);
+  // The session is bound to the card it was drafted for, so that card stands in until the session's is read.
+  const draftId = workItemId ?? (sessionCard.loading ? draftedWorkItemId : undefined);
+  const draftCard = useDraftCard(factoryProjectId, draftId);
   // Only a card's stage bar reads who holds the cards and moves them.
-  const shownCard = workItemId ? draftCard.item : sessionCard.item;
+  const shownCard = draftId ? draftCard.item : sessionCard.item;
   const controls = useCardControls(shownCard ? factoryProjectId : undefined, viewerId);
   const { item: draftItem, board: draftBoard, catalog } = draftCard;
   const draftBoardsFailed = catalog.data === undefined && catalog.error !== null;
 
   const draft = useMemo<CardSessionDraft | undefined>(
     () =>
-      workItemId
+      draftId
         ? {
             item: draftItem,
             board: draftBoard,
@@ -106,7 +114,7 @@ export function useCardSessionPanel(
             boardsFailed: draftBoardsFailed,
           }
         : undefined,
-    [workItemId, draftItem, draftBoard, catalog.data, draftBoardsFailed],
+    [draftId, draftItem, draftBoard, catalog.data, draftBoardsFailed],
   );
 
   const repository = subscriptions?.session.repository;

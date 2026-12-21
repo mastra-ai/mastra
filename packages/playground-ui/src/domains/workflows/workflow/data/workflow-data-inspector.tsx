@@ -41,12 +41,12 @@ export function WorkflowDataInspector({ selection }: { selection: WorkflowDataSe
         }
       }}
     >
-      <header className="flex shrink-0 items-start gap-3 border-b border-border bg-background px-5 py-4">
+      <header className="flex shrink-0 items-start gap-3 border-b border-border bg-background p-4">
         <div className="min-w-0 flex-1 space-y-2">
           <Badge variant="neutral" emphasis="subtle" icon={<DirectionIcon />}>
             {DIRECTION_LABELS[direction]}
           </Badge>
-          <Txt as="h2" variant="column" tone="ink" className="break-words">
+          <Txt as="h2" variant="column" tone="ink" wrap="anywhere">
             {name}
           </Txt>
         </div>
@@ -56,7 +56,7 @@ export function WorkflowDataInspector({ selection }: { selection: WorkflowDataSe
       </header>
       <div className="min-h-0 overflow-auto overscroll-contain p-3">
         {value === undefined ? (
-          <Txt as="p" variant="caption" tone="muted" className="p-2">
+          <Txt as="p" variant="caption" tone="muted">
             No {direction} recorded for this selection.
           </Txt>
         ) : (
@@ -65,7 +65,8 @@ export function WorkflowDataInspector({ selection }: { selection: WorkflowDataSe
             value={safeStringify(value, 2)}
             editable={false}
             lineNumbers={false}
-            className="min-w-0 rounded-lg bg-nested p-3"
+            variant="inset"
+            className="min-w-0"
           />
         )}
       </div>
@@ -73,12 +74,13 @@ export function WorkflowDataInspector({ selection }: { selection: WorkflowDataSe
         <div className="shrink-0 border-t border-border p-2">
           <Button
             iconEnd={<IconChevronRightMedium />}
-            icon={<IconPause />}
+            icon={<IconPause tone="warning" />}
             variant="ghost"
-            className="w-full justify-start text-warning-foreground"
+            align="start"
+            className="w-full"
             onClick={closeStepDetail}
           >
-            <span className="flex-1 text-left">Return to suspended step</span>
+            Return to suspended step
           </Button>
         </div>
       )}

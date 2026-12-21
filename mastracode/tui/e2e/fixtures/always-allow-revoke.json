@@ -1,0 +1,74 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "userMessage": "Run the always allow e2e commands.",
+        "sequenceIndex": 0
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "id": "call_always_allow_e2e_one",
+            "name": "execute_command",
+            "arguments": {
+              "description": "Running the first always allow command",
+              "command": "printf 'ALWAYS_ALLOW_ONE_RAN\\n'",
+              "timeout": 5,
+              "cwd": null,
+              "tail": 20,
+              "background": false
+            }
+          },
+          {
+            "id": "call_always_allow_e2e_two",
+            "name": "execute_command",
+            "arguments": {
+              "description": "Running the second always allow command",
+              "command": "printf 'ALWAYS_ALLOW_TWO_RAN\\n'",
+              "timeout": 5,
+              "cwd": null,
+              "tail": 20,
+              "background": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "userMessage": "Run the always allow e2e command after revoking.",
+        "sequenceIndex": 0
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "id": "call_always_allow_e2e_three",
+            "name": "execute_command",
+            "arguments": {
+              "description": "Running the command after revoking",
+              "command": "printf 'ALWAYS_ALLOW_THREE_RAN\\n'",
+              "timeout": 5,
+              "cwd": null,
+              "tail": 20,
+              "background": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "hasToolResult": true
+      },
+      "response": {
+        "content": "Always allow e2e turn complete."
+      }
+    }
+  ]
+}

@@ -25,39 +25,27 @@ function processorOf(provider: TimeSignalProvider): TimeLane {
 type Emitted = { metadata: { state: { mode: 'snapshot' | 'delta'; cacheKey: string }; value: unknown } };
 
 /** Minimal hook args: only the fields the time lane reads, shaped like the runner's. */
-function args(
-  history: Emitted[],
-  overrides: { hasSnapshot: boolean; cacheKey?: string; updatedAt?: string },
-  messages: MastraDBMessage[] = [],
-): ComputeStateSignalArgs {
+function args(history: Emitted[], overrides: { hasSnapshot: boolean }, messages: MastraDBMessage[] = []) {
   const snapshotAt = history.findLastIndex(signal => signal.metadata.state.mode === 'snapshot');
   return {
     threadId: 'thread-1',
     resourceId: 'resource-1',
     messages,
     contextWindow: { hasSnapshot: overrides.hasSnapshot },
-    tracking:
-      overrides.cacheKey || overrides.updatedAt
-        ? { currentCacheKey: overrides.cacheKey, updatedAt: overrides.updatedAt }
-        : undefined,
     activeStateSignals: overrides.hasSnapshot ? history : [],
     lastSnapshot: snapshotAt >= 0 ? history[snapshotAt] : undefined,
     deltasSinceSnapshot: overrides.hasSnapshot && snapshotAt >= 0 ? history.slice(snapshotAt + 1) : [],
   } as unknown as ComputeStateSignalArgs;
 }
 
-/** Run the hook the way the runner does: feed what it emitted back as history and tracking. */
+/** Run the hook the way the runner does: feed the rows it emitted back as history. */
 function lane(provider: TimeSignalProvider, processor = processorOf(provider)) {
   const history: Emitted[] = [];
-  let cacheKey: string | undefined;
-  let updatedAt: string | undefined;
   const record = (result: ComputeStateSignalResult) => {
     if (result) {
       history.push({
         metadata: { state: { mode: result.mode ?? 'snapshot', cacheKey: result.cacheKey }, value: result.value },
       });
-      cacheKey = result.cacheKey;
-      updatedAt = new Date().toISOString();
     }
     return result;
   };
@@ -67,16 +55,12 @@ function lane(provider: TimeSignalProvider, processor = processorOf(provider)) {
     async step(other?: TimeSignalProvider) {
       const current = other ? processorOf(other) : processor;
       return record(
-        await current.computeStateSignal(
-          args(history, { hasSnapshot: history.length > 0, cacheKey, updatedAt }, this.messages),
-        ),
+        await current.computeStateSignal(args(history, { hasSnapshot: history.length > 0 }, this.messages)),
       );
     },
     async dropWindow() {
-      // The lane's rows left the context window; tracking and the stored snapshot remain.
-      return record(
-        await processor.computeStateSignal(args(history, { hasSnapshot: false, cacheKey, updatedAt }, this.messages)),
-      );
+      // The lane's rows left the context window.
+      return record(await processor.computeStateSignal(args(history, { hasSnapshot: false }, this.messages)));
     },
   };
 }
@@ -714,6 +698,65 @@ describe('TimeSignalProvider on an agent', () => {
       .filter(signal => signal.tagName === 'current-time' || signal.tagName === 'current-time-update')
       .map(signal => signal.contents);
   }
+
+  it('stores each step and its time signal in order', async () => {
+    const memory = new MockMemory();
+    const { agent } = setup(memory);
+    await agent.generate('what time is it?', {
+      memory: { resource: 'resource-1', thread: { id: 'thread-1' } },
+      maxSteps: 5,
+    });
+
+    const { messages } = await memory.recall({ threadId: 'thread-1', resourceId: 'resource-1' });
+    expect(messages.map(message => message.role)).toEqual([
+      'user',
+      'signal',
+      'assistant',
+      'signal',
+      'assistant',
+      'signal',
+      'assistant',
+      'signal',
+      'assistant',
+    ]);
+  });
+
+  it('keeps a title someone sets while the time signal is being written', async () => {
+    const memory = new MockMemory();
+    await memory.createThread({ threadId: 'thread-1', resourceId: 'resource-1', title: 'Original' });
+    // Spy on the store, not the memory: replacing the memory's own thread methods would switch its
+    // updateThreadMetadata to the non-atomic read-and-save fallback.
+    const store = (await memory.storage.getStore('memory'))!;
+    const getThreadById = store.getThreadById.bind(store);
+    // A concurrent writer (title generation, a user rename) renames the thread right after each read.
+    let renames = 0;
+    vi.spyOn(store, 'getThreadById').mockImplementation(async args => {
+      const stored = await getThreadById(args);
+      const thread = stored ? structuredClone(stored) : stored;
+      if (thread) {
+        await store.updateThread({ id: thread.id, title: `Renamed ${++renames}`, metadata: thread.metadata ?? {} });
+      }
+      return thread;
+    });
+    // Any thread save that sends an older title than the stored one undoes a rename.
+    const saveThread = store.saveThread.bind(store);
+    const undone: string[] = [];
+    vi.spyOn(store, 'saveThread').mockImplementation(async args => {
+      const current = await getThreadById({ threadId: args.thread.id });
+      if (current && current.title !== args.thread.title) undone.push(`${current.title} -> ${args.thread.title}`);
+      return saveThread(args);
+    });
+    const { agent } = setup(memory);
+    await agent.generate('what time is it?', {
+      memory: { resource: 'resource-1', thread: { id: 'thread-1' } },
+      maxSteps: 5,
+    });
+
+    expect(await timeRows(memory)).toHaveLength(4);
+    expect(renames).toBeGreaterThan(0);
+    expect(undone).toEqual([]);
+    expect((await getThreadById({ threadId: 'thread-1' }))?.title).toBe(`Renamed ${renames}`);
+  });
 
   it('adds one snapshot then one delta per minute crossed, all in the prompt, newest last', async () => {
     const memory = new MockMemory();

@@ -10,48 +10,126 @@ packages:
 
 The `NovaSonicVoice` class provides real-time speech-to-speech capabilities backed by [AWS Bedrock Nova 2 Sonic](https://docs.aws.amazon.com/nova/latest/userguide/speech.html). It opens a bidirectional stream to the model and emits events for assistant audio, transcribed text, tool calls, turn boundaries, and interruptions.
 
-## Usage example
+## Installation
 
-```typescript title="src/mastra/voice.ts"
+```bash npm2yarn
+npm install @mastra/voice-aws-nova-sonic@latest @mastra/node-audio@latest
+```
+
+`@mastra/node-audio` plays audio and reads the microphone in Node.js. The examples on this page use it.
+
+## Usage
+
+### Configure AWS credentials
+
+Use an AWS account with access to Nova 2 Sonic in Amazon Bedrock. `NovaSonicVoice` resolves credentials through the AWS SDK credential provider chain, so environment variables, a shared credentials profile, or an IAM role all work. See [Authentication](#authentication) for passing credentials explicitly. For local development, add access keys to `.env`:
+
+```bash title=".env"
+AWS_ACCESS_KEY_ID=your-access-key-id
+AWS_SECRET_ACCESS_KEY=your-secret-access-key
+```
+
+### Add the voice to an agent
+
+Pass the provider as `voice` when you create the agent:
+
+```typescript title="src/mastra/agents/realtime-agent.ts"
+import { Agent } from '@mastra/core/agent'
 import { NovaSonicVoice } from '@mastra/voice-aws-nova-sonic'
-import { playAudio, getMicrophoneStream } from '@mastra/node-audio'
 
-// Initialize using the default AWS credential provider chain
-const voice = new NovaSonicVoice({
-  region: 'us-east-1',
-  speaker: 'matthew',
+export const realtimeAgent = new Agent({
+  id: 'realtime-agent',
+  name: 'Realtime Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  voice: new NovaSonicVoice({
+    region: 'us-east-1',
+    speaker: 'matthew',
+  }),
 })
+```
 
-// Or pass explicit credentials
-const voiceWithCredentials = new NovaSonicVoice({
-  region: 'us-east-1',
-  speaker: 'tiffany',
-  credentials: {
-    accessKeyId: process.env.AWS_ACCESS_KEY_ID!,
-    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY!,
-  },
+`region` defaults to `us-east-1`. Nova 2 Sonic is available in `us-east-1`, `us-west-2`, and `ap-northeast-1`, and the constructor throws for other regions.
+
+Register the agent on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { realtimeAgent } from './agents/realtime-agent'
+
+export const mastra = new Mastra({
+  agents: { realtimeAgent },
 })
+```
 
-// Establish the bidirectional stream
+### Have a conversation
+
+Get the agent's voice with `getVoice()`, which also hands the agent's instructions and tools to the session. Call `connect()` before anything else, listen for events, and stream microphone audio with `send()`:
+
+```typescript
+import { getMicrophone, playAudio } from '@mastra/node-audio'
+import { mastra } from './mastra'
+
+const voice = await mastra.getAgent('realtimeAgent').getVoice()
 await voice.connect()
 
-// Listen for assistant audio (Int16Array PCM)
-voice.on('speaking', ({ audioData }) => {
-  if (audioData) playAudio(audioData)
+// Each response arrives as a readable stream of PCM audio
+voice.on('speaker', stream => {
+  playAudio(stream)
 })
 
-// Listen for transcribed text from the user and assistant
-voice.on('writing', ({ text, role, generationStage }) => {
-  console.log(`${role} (${generationStage ?? 'FINAL'}): ${text}`)
+// Transcripts of what the user and the agent say
+voice.on('writing', ({ text, role }) => {
+  console.log(`${role}: ${text}`)
 })
 
-// Stream microphone audio in real time
-const microphoneStream = getMicrophoneStream()
+await voice.speak('Hello, how can I help you today?')
+
+// send() starts relaying microphone audio and returns immediately
+const { mic, stream: microphoneStream } = getMicrophone()
 await voice.send(microphoneStream)
 
-// Disconnect when done
-voice.close()
+// Call this from your own conversation logic, for example when the user hangs up
+function endConversation() {
+  mic.stop()
+  microphoneStream.destroy()
+  voice.close()
+}
 ```
+
+## Verify the setup
+
+Run a short script that connects, asks the agent to speak, and counts the audio chunks that arrive in the next 10 seconds:
+
+```typescript title="src/verify-realtime.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('realtimeAgent').getVoice()
+
+  let chunks = 0
+  voice.on('speaking', () => {
+    chunks++
+  })
+
+  await voice.connect()
+  await voice.speak('Hello from Mastra')
+  await new Promise(resolve => setTimeout(resolve, 10_000))
+  voice.close()
+
+  console.log(
+    chunks > 0 ? `Realtime voice works: received ${chunks} audio chunks` : 'No audio received',
+  )
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-realtime.ts
+```
+
+The script prints `Realtime voice works: received <n> audio chunks`. If it throws or prints `No audio received`, check the AWS credentials, the region, and that your account can use Nova 2 Sonic in Bedrock.
 
 ## Authentication
 
@@ -74,71 +152,71 @@ The voice provider never logs your secret access key or session token. When `deb
 
 ## Configuration
 
-### Constructor options
+### Constructor parameters
 
 <PropertiesTable
   content={[
-  {
-    name: 'region',
-    type: "'us-east-1' | 'us-west-2' | 'ap-northeast-1'",
-    description: 'AWS region that hosts the Nova Sonic model.',
-    isOptional: true,
-    defaultValue: "'us-east-1'",
-  },
-  {
-    name: 'model',
-    type: 'string',
-    description: 'Bedrock model ID for the bidirectional stream.',
-    isOptional: true,
-    defaultValue: "'amazon.nova-2-sonic-v1:0'",
-  },
-  {
-    name: 'credentials',
-    type: 'AwsCredentialIdentity',
-    description: 'Static AWS credentials. When omitted the default AWS credential provider chain is used.',
-    isOptional: true,
-  },
-  {
-    name: 'speaker',
-    type: 'string | NovaSonicVoiceConfigDetails',
-    description:
-      "Default voice for the assistant. Pass a voice ID string such as 'matthew' or an object that includes a language code and gender.",
-    isOptional: true,
-    defaultValue: "'matthew'",
-  },
-  {
-    name: 'languageCode',
-    type: 'NovaSonicLanguageCode',
-    description: 'Language code used for the session. Polyglot voices support all listed languages.',
-    isOptional: true,
-  },
-  {
-    name: 'instructions',
-    type: 'string',
-    description: 'System prompt sent at session start. Equivalent to calling addInstructions() before connect().',
-    isOptional: true,
-  },
-  {
-    name: 'tools',
-    type: 'NovaSonicToolConfig[]',
-    description:
-      "Tools exposed to the model. When the voice instance is attached to an Agent, the Agent's tools are added automatically.",
-    isOptional: true,
-  },
-  {
-    name: 'sessionConfig',
-    type: 'NovaSonicSessionConfig',
-    description: 'Inference, turn-detection, and tool-choice configuration. See Session configuration below.',
-    isOptional: true,
-  },
-  {
-    name: 'debug',
-    type: 'boolean',
-    description: 'Enable verbose logging for stream events. Sensitive fields are masked.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-]}
+    {
+      name: 'region',
+      type: "'us-east-1' | 'us-west-2' | 'ap-northeast-1'",
+      description: 'AWS region that hosts the Nova Sonic model.',
+      isOptional: true,
+      defaultValue: "'us-east-1'",
+    },
+    {
+      name: 'model',
+      type: 'string',
+      description: 'Bedrock model ID for the bidirectional stream.',
+      isOptional: true,
+      defaultValue: "'amazon.nova-2-sonic-v1:0'",
+    },
+    {
+      name: 'credentials',
+      type: 'AwsCredentialIdentity',
+      description: 'Static AWS credentials. When omitted the default AWS credential provider chain is used.',
+      isOptional: true,
+    },
+    {
+      name: 'speaker',
+      type: 'string | NovaSonicVoiceConfigDetails',
+      description:
+        "Default voice for the assistant. Pass a voice ID string such as 'matthew' or an object that includes a language code and gender.",
+      isOptional: true,
+      defaultValue: "'matthew'",
+    },
+    {
+      name: 'languageCode',
+      type: 'NovaSonicLanguageCode',
+      description: 'Language code used for the session. Polyglot voices support all listed languages.',
+      isOptional: true,
+    },
+    {
+      name: 'instructions',
+      type: 'string',
+      description: 'System prompt sent at session start. Equivalent to calling addInstructions() before connect().',
+      isOptional: true,
+    },
+    {
+      name: 'tools',
+      type: 'NovaSonicToolConfig[]',
+      description:
+        "Tools exposed to the model. When the voice instance is attached to an Agent, the Agent's tools are added automatically.",
+      isOptional: true,
+    },
+    {
+      name: 'sessionConfig',
+      type: 'NovaSonicSessionConfig',
+      description: 'Inference, turn-detection, and tool-choice configuration. See Session configuration below.',
+      isOptional: true,
+    },
+    {
+      name: 'debug',
+      type: 'boolean',
+      description: 'Enable verbose logging for stream events. Sensitive fields are masked.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+  ]}
 />
 
 ### Session configuration
@@ -147,63 +225,64 @@ The voice provider never logs your secret access key or session token. When `deb
 
 <PropertiesTable
   content={[
-  {
-    name: 'inferenceConfiguration',
-    type: 'object',
-    description: 'Sampling and decoding parameters.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          { name: 'maxTokens', type: 'number', description: 'Maximum tokens generated per turn.', isOptional: true },
-          { name: 'temperature', type: 'number', description: 'Sampling temperature.', isOptional: true },
-          { name: 'topP', type: 'number', description: 'Nucleus sampling probability.', isOptional: true },
-          { name: 'topK', type: 'number', description: 'Top-k sampling.', isOptional: true },
-          { name: 'stopSequences', type: 'string[]', description: 'Sequences that end generation.', isOptional: true },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'turnDetectionConfiguration',
-    type: 'object',
-    description: 'Endpointing sensitivity for turn detection.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'endpointingSensitivity',
-            type: "'HIGH' | 'MEDIUM' | 'LOW'",
-            description:
-              'Pause duration before the model considers a turn complete. HIGH ends turns fastest (about 1.5s pause), MEDIUM is balanced (about 1.75s), LOW waits longest (about 2s).',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'toolChoice',
-    type: "'auto' | 'any' | { tool: { name: string } }",
-    description: 'How the model decides whether to call a tool.',
-    isOptional: true,
-  },
-  {
-    name: 'enableKnowledgeGrounding',
-    type: 'boolean',
-    description: 'Enable retrieval-augmented grounding against a Bedrock knowledge base.',
-    isOptional: true,
-  },
-  {
-    name: 'knowledgeBaseConfig',
-    type: '{ knowledgeBaseId?: string; dataSourceId?: string }',
-    description: 'Knowledge base used when knowledge grounding is enabled.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'inferenceConfiguration',
+      type: 'object',
+      description: 'Sampling and decoding parameters.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            { name: 'maxTokens', type: 'number', description: 'Maximum tokens generated per turn.', isOptional: true },
+            { name: 'temperature', type: 'number', description: 'Sampling temperature.', isOptional: true },
+            { name: 'topP', type: 'number', description: 'Nucleus sampling probability.', isOptional: true },
+            { name: 'topK', type: 'number', description: 'Top-k sampling.', isOptional: true },
+            { name: 'stopSequences', type: 'string[]', description: 'Sequences that end generation.', isOptional: true },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'turnDetectionConfiguration',
+      type: 'object',
+      description: 'Endpointing sensitivity for turn detection.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'endpointingSensitivity',
+              type: "'HIGH' | 'MEDIUM' | 'LOW'",
+              description:
+                'Pause duration before the model considers a turn complete. HIGH ends turns fastest (about 1.5s pause), MEDIUM is balanced (about 1.75s), LOW waits longest (about 2s).',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'toolChoice',
+      type: "'auto' | 'any' | { tool: { name: string } }",
+      description: 'How the model decides whether to call a tool.',
+      isOptional: true,
+    },
+    {
+      name: 'enableKnowledgeGrounding',
+      type: 'boolean',
+      description: 'Enable retrieval-augmented grounding against a Bedrock knowledge base.',
+      isOptional: true,
+    },
+    {
+      name: 'knowledgeBaseConfig',
+      type: '{ knowledgeBaseId?: string; dataSourceId?: string }',
+      description:
+        'Accepted for compatibility but not currently sent to Nova 2 Sonic, which does not support knowledge base grounding in its bidirectional API.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Methods
@@ -214,13 +293,13 @@ Opens the bidirectional stream to AWS Bedrock and sends the initial session, pro
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: '{ requestContext?: RequestContext }',
-    description: 'Optional request context propagated to tool calls made during the session.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'options',
+      type: '{ requestContext?: RequestContext }',
+      description: 'Optional request context propagated to tool calls made during the session.',
+      isOptional: true,
+    },
+  ]}
 />
 
 Returns: `Promise<void>`
@@ -231,19 +310,19 @@ Synthesizes speech for a text prompt and emits `speaking` events as audio is pro
 
 <PropertiesTable
   content={[
-  {
-    name: 'input',
-    type: 'string | NodeJS.ReadableStream',
-    description: 'Text or text stream to synthesize.',
-    isOptional: false,
-  },
-  {
-    name: 'options',
-    type: 'NovaSonicVoiceOptions',
-    description: 'Per-call overrides such as the speaker or language code.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'input',
+      type: 'string | NodeJS.ReadableStream',
+      description: 'Text or text stream to synthesize.',
+      isOptional: false,
+    },
+    {
+      name: 'options',
+      type: 'NovaSonicVoiceOptions',
+      description: 'Per-call overrides such as the speaker or language code.',
+      isOptional: true,
+    },
+  ]}
 />
 
 Returns: `Promise<void>`
@@ -254,13 +333,13 @@ Streams microphone audio (or any PCM source) to the model. Use this for live, co
 
 <PropertiesTable
   content={[
-  {
-    name: 'audioData',
-    type: 'NodeJS.ReadableStream | Int16Array',
-    description: '16-bit PCM audio to forward to the model.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'audioData',
+      type: 'NodeJS.ReadableStream | Int16Array',
+      description: '16-bit PCM audio to forward to the model.',
+      isOptional: false,
+    },
+  ]}
 />
 
 Returns: `Promise<void>`
@@ -271,13 +350,13 @@ Convenience wrapper that delegates to `send()`. Use it when you want a single tr
 
 <PropertiesTable
   content={[
-  {
-    name: 'audioData',
-    type: 'NodeJS.ReadableStream',
-    description: 'Audio stream to transcribe.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'audioData',
+      type: 'NodeJS.ReadableStream',
+      description: 'Audio stream to transcribe.',
+      isOptional: false,
+    },
+  ]}
 />
 
 Returns: `Promise<void>`
@@ -294,13 +373,13 @@ Updates the system prompt for the active session.
 
 <PropertiesTable
   content={[
-  {
-    name: 'instructions',
-    type: 'string',
-    description: 'System prompt to apply to the session.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'instructions',
+      type: 'string',
+      description: 'System prompt to apply to the session.',
+      isOptional: true,
+    },
+  ]}
 />
 
 Returns: `void`
@@ -311,13 +390,13 @@ Registers tools with the voice instance. When `NovaSonicVoice` is attached to an
 
 <PropertiesTable
   content={[
-  {
-    name: 'tools',
-    type: 'ToolsInput',
-    description: 'Tools exposed to the model.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'tools',
+      type: 'ToolsInput',
+      description: 'Tools exposed to the model.',
+      isOptional: true,
+    },
+  ]}
 />
 
 Returns: `void`
@@ -350,52 +429,52 @@ Registers and removes event listeners. See [Voice events](/reference/voice/voice
 
 <PropertiesTable
   content={[
-  {
-    name: 'speaking',
-    type: 'event',
-    description: 'Assistant audio chunk. Callback receives { audioData: Int16Array, sampleRate?: number }.',
-  },
-  {
-    name: 'writing',
-    type: 'event',
-    description:
-      "Transcribed text from the user or assistant. Callback receives { text: string, role: 'assistant' | 'user', generationStage?: 'SPECULATIVE' | 'FINAL' }.",
-  },
-  {
-    name: 'toolCall',
-    type: 'event',
-    description:
-      'Model requested a tool call. Callback receives { name: string, args: Record<string, any>, id: string }.',
-  },
-  {
-    name: 'interrupt',
-    type: 'event',
-    description:
-      "User or model interrupted the current turn. Callback receives { type: 'user' | 'model', timestamp: number }.",
-  },
-  {
-    name: 'turnComplete',
-    type: 'event',
-    description: 'Model finished its turn. Callback receives { timestamp: number }.',
-  },
-  {
-    name: 'session',
-    type: 'event',
-    description:
-      "Session state transition. Callback receives { state: 'connecting' | 'connected' | 'disconnected' | 'disconnecting' | 'error' }.",
-  },
-  {
-    name: 'usage',
-    type: 'event',
-    description:
-      'Token usage for the turn. Callback receives { inputTokens: number, outputTokens: number, totalTokens: number }.',
-  },
-  {
-    name: 'error',
-    type: 'event',
-    description: 'Stream or provider error. Callback receives { message: string, code?: string, details?: unknown }.',
-  },
-]}
+    {
+      name: 'speaking',
+      type: 'event',
+      description: 'Assistant audio chunk. Callback receives { audioData: Int16Array, sampleRate?: number }.',
+    },
+    {
+      name: 'writing',
+      type: 'event',
+      description:
+        "Transcribed text from the user or assistant. Callback receives { text: string, role: 'assistant' | 'user', generationStage?: 'SPECULATIVE' | 'FINAL' }.",
+    },
+    {
+      name: 'toolCall',
+      type: 'event',
+      description:
+        'Model requested a tool call. Callback receives { name: string, args: Record<string, any>, id: string }.',
+    },
+    {
+      name: 'interrupt',
+      type: 'event',
+      description:
+        "User or model interrupted the current turn. Callback receives { type: 'user' | 'model', timestamp: number }.",
+    },
+    {
+      name: 'turnComplete',
+      type: 'event',
+      description: 'Model finished its turn. Callback receives { timestamp: number }.',
+    },
+    {
+      name: 'session',
+      type: 'event',
+      description:
+        "Session state transition. Callback receives { state: 'connecting' | 'connected' | 'disconnected' | 'disconnecting' | 'error' }.",
+    },
+    {
+      name: 'usage',
+      type: 'event',
+      description:
+        'Token usage for the turn. Callback receives { inputTokens: number, outputTokens: number, totalTokens: number }.',
+    },
+    {
+      name: 'error',
+      type: 'event',
+      description: 'Stream or provider error. Callback receives { message: string, code?: string, details?: unknown }.',
+    },
+  ]}
 />
 
 `generationStage` distinguishes provisional transcripts (`'SPECULATIVE'`) from finalized ones (`'FINAL'`). Use `'FINAL'` text for persistent storage and `'SPECULATIVE'` text for live captions.

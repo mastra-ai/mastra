@@ -79,6 +79,73 @@ describe('Memory', () => {
       expect(om?.config.observation).toMatchObject({ maxRetries: 1, failurePolicy: 'continue' });
       expect(om?.config.reflection).toMatchObject({ maxRetries: 0, failurePolicy: 'continue' });
     });
+
+    it('passes observer and reflector input processors to the observational-memory engine', async () => {
+      const observerProcessors = [{ id: 'observer-cache' }];
+      const reflectorProcessors = [{ id: 'reflector-cache' }];
+      const memory = new Memory({
+        storage: new InMemoryStore(),
+        options: {
+          observationalMemory: {
+            model: 'test-model',
+            observation: { inputProcessors: observerProcessors },
+            reflection: { inputProcessors: reflectorProcessors },
+          },
+        },
+      });
+
+      const om = (await memory.omEngine) as any;
+
+      expect(om.observationConfig.inputProcessors).toBe(observerProcessors);
+      expect(om.reflectionConfig.inputProcessors).toBe(reflectorProcessors);
+    });
+  });
+
+  describe('deleteThread thread state (#32866)', () => {
+    it("removes the thread's task list and goal, and leaves other threads' state", async () => {
+      const storage = new InMemoryStore();
+      const memory = new Memory({ storage });
+      const threadState = (await storage.getStore('threadState'))!;
+      for (const threadId of ['gone', 'kept']) {
+        await memory.createThread({ threadId, resourceId: 'r' });
+        await threadState.setState({ threadId, type: 'task', value: [{ id: 't' }] });
+        await threadState.setState({ threadId, type: 'goal', value: { objective: 'o' } });
+        await threadState.setState({ threadId, type: 'workspace-reads', value: ['a.ts'] });
+      }
+
+      await memory.deleteThread('gone');
+
+      expect(await threadState.getState({ threadId: 'gone', type: 'task' })).toBeUndefined();
+      expect(await threadState.getState({ threadId: 'gone', type: 'goal' })).toBeUndefined();
+      expect(await threadState.getState({ threadId: 'kept', type: 'task' })).toEqual([{ id: 't' }]);
+      expect(await threadState.getState({ threadId: 'gone', type: 'workspace-reads' })).toBeUndefined();
+      expect(await threadState.getState({ threadId: 'kept', type: 'goal' })).toEqual({ objective: 'o' });
+      expect(await threadState.getState({ threadId: 'kept', type: 'workspace-reads' })).toEqual(['a.ts']);
+    });
+
+    it('clears state the agent wrote to a separate Mastra store', async () => {
+      const mastraStorage = new InMemoryStore();
+      const memory = new Memory({ storage: new InMemoryStore() });
+      memory.__registerMastra({ getStorage: () => mastraStorage } as any);
+      const threadState = (await mastraStorage.getStore('threadState'))!;
+      await memory.createThread({ threadId: 'gone', resourceId: 'r' });
+      await threadState.setState({ threadId: 'gone', type: 'goal', value: { objective: 'o' } });
+
+      await memory.deleteThread('gone');
+
+      expect(await threadState.getState({ threadId: 'gone', type: 'goal' })).toBeUndefined();
+    });
+
+    it('still schedules vector cleanup when clearing state fails, and reports the error', async () => {
+      const storage = new InMemoryStore();
+      const memory = new Memory({ storage, vector: {} as any });
+      const deleteVectors = vi.spyOn(memory as any, 'deleteThreadVectors').mockResolvedValue(undefined);
+      vi.spyOn((await storage.getStore('threadState'))!, 'deleteAllStates').mockRejectedValue(new Error('state down'));
+      await memory.createThread({ threadId: 'gone', resourceId: 'r' });
+
+      await expect(memory.deleteThread('gone')).rejects.toThrow('state down');
+      expect(deleteVectors).toHaveBeenCalledWith('gone');
+    });
   });
 
   describe('settled', () => {
@@ -2634,9 +2701,104 @@ describe('Memory', () => {
 
       const result = await memory.recall({ threadId, resourceId, vectorSearchString: 'remember this' });
 
-      expect(mockVector.query).toHaveBeenCalledTimes(1);
+      // Widening may re-query (scores are not guaranteed nested across sizes); filtering still applies to every page.
+      expect(mockVector.query).toHaveBeenCalled();
       expect(result.messages.some(m => m.id === messages[0]!.id)).toBe(false);
       expect(result.messages.some(m => m.id === messages[1]!.id)).toBe(true);
+    });
+  });
+
+  describe('semantic recall topK counts distinct messages (#33621)', () => {
+    const resourceId = 'distinct-topk-resource';
+    const threadId = 'distinct-topk-thread';
+    const chunk = (id: string, score: number, message: string, thread = threadId) => ({
+      id,
+      score,
+      metadata: { message_id: `distinct-${message}`, thread_id: thread },
+    });
+
+    async function recallIds(query: (args: { topK: number }) => Promise<unknown[]>, topK = 2, threshold?: number) {
+      const messages: MastraDBMessage[] = ['a', 'b', 'c'].map((name, i) => ({
+        id: `distinct-${name}`,
+        role: 'user',
+        createdAt: new Date(`2024-01-01T00:0${i}:00Z`),
+        threadId,
+        resourceId,
+        content: { format: 2, parts: [{ type: 'text', text: `message ${name}` }] },
+      }));
+      const memory = new Memory({
+        storage: new InMemoryStore(),
+        vector: {
+          createIndex: vi.fn().mockResolvedValue(undefined),
+          upsert: vi.fn().mockResolvedValue(undefined),
+          query,
+          listIndexes: vi.fn().mockResolvedValue([]),
+          deleteVectors: vi.fn().mockResolvedValue(undefined),
+          describeIndex: vi.fn().mockResolvedValue({ dimension: 3 }),
+          id: 'distinct-topk-vector',
+        } as any,
+        embedder: {
+          doEmbed: vi.fn().mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]], usage: { tokens: 3 } }),
+          modelId: 'distinct-topk-embedder',
+          specificationVersion: 'v1',
+          provider: 'mock',
+        } as any,
+        options: {
+          lastMessages: false,
+          semanticRecall: { scope: 'thread', topK, messageRange: 0, threshold },
+          generateTitle: false,
+        },
+      });
+      await memory.createThread({ threadId, resourceId });
+      await memory.saveMessages({ messages });
+      const result = await memory.recall({ threadId, resourceId, vectorSearchString: 'find it' });
+      return result.messages.map(m => m.id);
+    }
+
+    it('returns topK distinct messages when several chunks of one message rank first', async () => {
+      const ranked = [chunk('a-0', 0.95, 'a'), chunk('a-1', 0.9, 'a'), chunk('b-0', 0.8, 'b'), chunk('c-0', 0.7, 'c')];
+      expect(await recallIds(async ({ topK }) => ranked.slice(0, topK))).toEqual(['distinct-a', 'distinct-b']);
+    });
+
+    it('keeps what it found when the store rejects a wider request', async () => {
+      // A store capped at 3 results, like Vectorize's 50 with metadata.
+      const ranked = [chunk('a-0', 0.95, 'a'), chunk('a-1', 0.9, 'a'), chunk('b-0', 0.8, 'b'), chunk('c-0', 0.7, 'c')];
+      const query = async ({ topK }: { topK: number }) => {
+        if (topK > 3) throw new Error('topK exceeds limit');
+        return ranked.slice(0, topK);
+      };
+      expect(await recallIds(query, 3)).toEqual(['distinct-a', 'distinct-b']);
+    });
+
+    it('retries below a rejected size so a capped store can still fill topK', async () => {
+      // Doubling 3 -> 6 overshoots a cap of 5, but 4 results already hold three distinct messages.
+      const ranked = [chunk('a-0', 0.95, 'a'), chunk('a-1', 0.9, 'a'), chunk('b-0', 0.8, 'b'), chunk('c-0', 0.7, 'c')];
+      const query = async ({ topK }: { topK: number }) => {
+        if (topK > 5) throw new Error('topK exceeds limit');
+        return ranked.slice(0, topK);
+      };
+      expect(await recallIds(query, 3)).toEqual(['distinct-a', 'distinct-b', 'distinct-c']);
+    });
+
+    it('keeps the strongest earlier hit when a wider approximate result set omits it', async () => {
+      const query = async ({ topK }: { topK: number }) =>
+        topK <= 2
+          ? [chunk('a-0', 0.95, 'a'), chunk('a-1', 0.9, 'a')]
+          : [chunk('b-0', 0.8, 'b'), chunk('c-0', 0.7, 'c'), chunk('a-1', 0.6, 'a'), chunk('c-1', 0.5, 'c')];
+      expect(await recallIds(query)).toEqual(['distinct-a', 'distinct-b']);
+    });
+
+    it('widens past a below-threshold hit, since a wider search can surface a better one', async () => {
+      const query = async ({ topK }: { topK: number }) =>
+        topK <= 2
+          ? [chunk('a-0', 0.95, 'a'), chunk('c-0', 0.3, 'c')]
+          : [chunk('a-0', 0.95, 'a'), chunk('b-0', 0.8, 'b'), chunk('c-0', 0.3, 'c')];
+      expect(await recallIds(query, 2, 0.5)).toEqual(['distinct-a', 'distinct-b']);
+    });
+
+    it('does not let an out-of-scope hit from a filter-ignoring store take a slot', async () => {
+      const ranked = [chunk('a-0', 0.95, 'a'), chunk('x-0', 0.9, 'c', 'other-thread'), chunk('b-0', 0.8, 'b')];
+      expect(await recallIds(async ({ topK }) => ranked.slice(0, topK))).toEqual(['distinct-a', 'distinct-b']);
     });
   });
 
@@ -3304,7 +3466,14 @@ describe('Memory', () => {
       const memory = memoryWithOMAndWMState();
       const rc = new RequestContext();
       const processors = await memory.getInputProcessors([], rc);
-      expect(processors.find(p => p.id === 'observational-memory')).toBeDefined();
+      const processor = processors.find(p => p.id === 'observational-memory');
+      expect(processor).toEqual(
+        expect.objectContaining({
+          getHistory: expect.any(Function),
+          getRecord: expect.any(Function),
+          waitForBuffering: expect.any(Function),
+        }),
+      );
     });
 
     it('attaches observational-memory output processor when requestContext has no MastraMemory', async () => {
@@ -3522,6 +3691,7 @@ describe('Memory', () => {
             observation: {
               observeAttachments: 'auto',
               bufferOnIdle: true,
+              observeReasoning: false,
             },
           },
         },
@@ -3531,6 +3701,44 @@ describe('Memory', () => {
 
       expect(engine?.getObservationConfig().observeAttachments).toBe('auto');
       expect(engine?.getObservationConfig().bufferOnIdle).toBe(true);
+      expect(engine?.getObservationConfig().observeReasoning).toBe(false);
+    });
+
+    it('counts attachment tokens with observation.tokenCounting.apiKeys', async () => {
+      vi.stubEnv('OPENAI_API_KEY', '');
+      const originalFetch = globalThis.fetch;
+      const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ input_tokens: 4321 }) });
+      globalThis.fetch = fetchMock as typeof fetch;
+      try {
+        const memory = new Memory({
+          storage: new InMemoryStore(),
+          options: {
+            observationalMemory: {
+              observation: { tokenCounting: { apiKeys: { openai: 'configured-openai' } } },
+            },
+          },
+        });
+        const engine = await (memory as any)._initOMEngine();
+        const counter = engine!.getTokenCounter();
+        const message = {
+          id: 'pdf-msg',
+          role: 'user',
+          createdAt: new Date(),
+          content: {
+            format: 2,
+            parts: [{ type: 'file', data: 'https://example.com/plan.pdf', mimeType: 'application/pdf' }],
+          },
+        };
+
+        const tokens = await counter.runWithModelContext('openai/gpt-5', () => counter.countMessageAsync(message));
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(fetchMock.mock.calls[0]![1].headers.Authorization).toBe('Bearer configured-openai');
+        expect(tokens).toBeGreaterThan(4321);
+      } finally {
+        globalThis.fetch = originalFetch;
+        vi.unstubAllEnvs();
+      }
     });
 
     it('passes continuationHints to the ObservationalMemory engine on both pipelines', async () => {

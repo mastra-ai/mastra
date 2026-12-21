@@ -4,6 +4,26 @@ import { useQueries } from '@tanstack/react-query';
 import { useFactory } from './context';
 import { workItemRunStateQueryOptions } from './use-work-items';
 
+export function useInterruptedPhases(
+  factoryProjectId: string,
+  itemIds: readonly string[],
+): ReadonlyMap<string, string> {
+  const factory = useFactory(factoryProjectId);
+  return useQueries({
+    queries: itemIds.map(id => workItemRunStateQueryOptions(factory, id)),
+    combine: results => {
+      const phases = new Map<string, string>();
+      itemIds.forEach((id, index) => {
+        const state = results[index]?.data;
+        if (state?.state === 'needs_attention' && state.phase !== undefined) {
+          phases.set(id, state.phase);
+        }
+      });
+      return phases;
+    },
+  });
+}
+
 const NO_REASONS: ReadonlyMap<string, string> = new Map();
 
 /** The cards whose phase run failed: only a failed phase run is the card's run's to explain (a failed move or sync is not). */

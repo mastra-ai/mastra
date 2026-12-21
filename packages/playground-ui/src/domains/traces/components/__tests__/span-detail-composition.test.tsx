@@ -217,7 +217,7 @@ describe('A span panel composed from its parts', () => {
         expect(screen.getByRole('img', { name: 'openai logo' })).toBeTruthy();
         expect(valueOf('Provider')).toBe('openai');
         expect(valueOf('Finish reason')).toBe('stop');
-        expect(valueOf('First token')).toBe('1.45s');
+        expect(valueOf('First chunk')).toBe('1.45s');
         expect(valueOf('Speed')).toBe('88 tok/s');
       });
 

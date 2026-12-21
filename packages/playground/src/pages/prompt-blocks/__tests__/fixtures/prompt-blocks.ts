@@ -8,6 +8,7 @@ export const systemPackages: GetSystemPackagesResponse = {
   packages: [],
   isDev: false,
   cmsEnabled: false,
+  liveKitConnectionRouteEnabled: false,
   observabilityEnabled: false,
 };
 

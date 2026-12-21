@@ -1,4 +1,3 @@
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import {
   DatasetCompareVersionToolbar,
   DatasetCompareVersionToolbarError,
@@ -11,6 +10,7 @@ import {
 import { useAllDatasetVersions, useDataset, useDatasetItems } from '@mastra/react/hooks/datasets';
 import { useParams, useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { datasetCrumb, navCrumb } from '@/domains/navigation/crumbs';
 
 const crumbs = [navCrumb('/datasets'), datasetCrumb, { id: 'dataset-versions', label: 'Versions' }];
@@ -78,7 +78,7 @@ function VersionsList({ datasetId, versionA, versionB }: { datasetId: string; ve
         resource="datasets"
         title="Failed to load items"
         variant="fill"
-        sessionExpired={<SessionExpired variant="fill" />}
+        sessionExpired={<StudioSessionExpired variant="fill" />}
       />
     );
   }

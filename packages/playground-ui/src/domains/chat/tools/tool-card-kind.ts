@@ -1,7 +1,8 @@
 import type { MessageMetadata, SuspendedToolMetadata, ToolApprovalMetadata } from '../messages/message-metadata';
 import type { ToolPartFields } from '../messages/renderers/tool-part';
 import { isRecord } from '../messages/signal-data';
-import { KNOWLEDGE_TOOLS, knowledgeCard } from './badges/knowledge-tool-badge';
+import { knowledgeCard } from './badges/knowledge-card';
+import { KNOWLEDGE_TOOLS } from './badges/knowledge-card-data';
 import { sandboxExit } from './badges/workspace-data-parts';
 import { getCodeModeCall } from './code-mode';
 import { CONNECT_PROMPT_TOOL_NAME } from './connect-prompt-tool-id';

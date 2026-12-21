@@ -232,7 +232,13 @@ export function describeRecoveryReadCases({ getStorage }: { getStorage: () => Ma
           .filter(({ workflowName }) => listed.includes(workflowName!))
           .map(({ workflowName, status }) => `${workflowName}:${status}`)
           .sort(),
-      ).toEqual(listed.flatMap(name => [`${name}:running`, `${name}:waiting`]).sort());
+      ).toEqual(
+        [
+          ...listed.flatMap(name => [`${name}:running`, `${name}:waiting`]),
+          // An evented start stays `pending` until a worker takes it, so an evented pass also lists those.
+          'evented-0:pending',
+        ].sort(),
+      );
       expect(reads.listingsInFlight.max).toBeLessThanOrEqual(5);
       expect(executions.filter(runId => runId.startsWith('run-')).sort()).toEqual(
         names.map((_, i) => `run-${i}`).sort(),

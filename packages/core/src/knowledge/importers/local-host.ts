@@ -1,15 +1,23 @@
 import { randomUUID } from 'node:crypto';
+import { KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge/base';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge/base';
 import { KnowledgeImporterRunStateError } from '../../storage/domains/knowledge/importers';
 import type {
   KnowledgeImportersStorage,
   KnowledgeImporterRunRecord,
+  KnowledgeImporterNodeRecord,
   KnowledgeImporterRunStatus,
 } from '../../storage/domains/knowledge/importers';
+import type { KnowledgePage, KnowledgeReadScope } from '../../storage/domains/knowledge/pages';
+import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
 import { unwrapKnowledgeStorage } from '../changes';
 import type { KnowledgeHostWriter } from '../host-writes';
+import { mergeKnowledgeItemLinkTargets } from '../links';
 import { KnowledgeImporterHostError } from './define';
 import {
+  MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ,
+  MAX_KNOWLEDGE_IMPORT_ITEM_READ,
+  MAX_KNOWLEDGE_IMPORT_KNOWLEDGE_LIST,
   KnowledgeImporterHostConflictError,
   canonicalJson,
   knowledgeImporterFlushDigest,
@@ -17,24 +25,36 @@ import {
   parseKnowledgeImporterFlushBody,
 } from './host';
 import type {
+  KnowledgeImporterCapabilities,
   KnowledgeImporterHost,
+  KnowledgeImporterItemView,
+  KnowledgeImporterPageView,
   KnowledgeImporterRunBinding,
   KnowledgeImporterRunStart,
   KnowledgeImporterStartRunOptions,
   NormalizedKnowledgeImporterFinish,
 } from './host';
+import { applyKnowledgeImportSequenceOps } from './sequence-sink';
+import type { KnowledgeImportItemEmbedJob } from './sequence-sink';
 import {
   applyKnowledgeImportFlush,
+  coalesceKnowledgeImportOps,
+  KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY,
   KNOWLEDGE_IMPORT_SETTLE_RESTART_KEY,
   KNOWLEDGE_IMPORT_SETTLE_SEEN_KEY,
+  knowledgeImportBodyHash,
   parseKnowledgeImportTarget,
 } from './sink';
 import type { KnowledgeImportEmbedJob } from './sink';
+import { isKnowledgeImporterSequenceOp } from './types';
 import type {
   KnowledgeImportCounts,
   KnowledgeImporterFinishRequest,
   KnowledgeImporterFlush,
   KnowledgeImporterFlushReceipt,
+  KnowledgeImporterPageOp,
+  KnowledgeImporterSequenceOp,
+  KnowledgeImportItemCounts,
   KnowledgeImporterRunReceipt,
 } from './types';
 
@@ -45,6 +65,14 @@ export interface LocalKnowledgeImporterHostOptions {
    * host that keeps bindings in its own config picks up changes without a new host.
    */
   bindings: readonly KnowledgeImporterRunBinding[] | (() => Promise<readonly KnowledgeImporterRunBinding[]>);
+  /**
+   * The property schemas a binding's importer declares, by its importer id. Each run start saves them
+   * to the store under `<importer id>/<name>` (`saveImporterSchemas`) before the run starts, so any
+   * Knowledge on the store resolves them; a change stored items may no longer meet refuses the start.
+   * Each flush asks it again: only a schema the importer declares now wins over a config schema of the
+   * same short name, so a rollback stops shadowing config.
+   */
+  propertySchemas?: (importer: string) => Readonly<Record<string, KnowledgePropertySchema>> | undefined;
   /** Recorded as the writer of imported pages. Default `importer:<bindingId>`. */
   author?: (binding: KnowledgeImporterRunBinding) => string;
   /**
@@ -217,6 +245,12 @@ class AdmitRefusal extends Error {
   }
 }
 
+/** What this host takes: sequence ops only over a store that has sequence storage. */
+const localCapabilities = (storage: KnowledgeStorage): KnowledgeImporterCapabilities => ({
+  contract: 2,
+  sequences: !!storage.sequences,
+});
+
 const conflict = (code: KnowledgeImporterHostConflictError['code'], message: string) =>
   new KnowledgeImporterHostConflictError(code, message);
 
@@ -243,6 +277,19 @@ function transient(error: unknown): boolean {
   );
 }
 
+/** How often a read of items tries again while a flush keeps changing them under it. */
+const MAX_KNOWLEDGE_IMPORT_READ_ATTEMPTS = 5;
+
+const sameNodes = (a: KnowledgeImporterNodeRecord[], b: KnowledgeImporterNodeRecord[]) => {
+  const key = (nodes: KnowledgeImporterNodeRecord[]) =>
+    JSON.stringify(
+      nodes
+        .map(({ updatedAt: _updatedAt, ...node }) => node)
+        .sort((x, y) => (x.sourceId < y.sourceId ? -1 : x.sourceId > y.sourceId ? 1 : 0)),
+    );
+  return key(a) === key(b);
+};
+
 function hostError(error: unknown): unknown {
   if (error instanceof KnowledgeImporterHostConflictError || error instanceof KnowledgeImporterHostError) return error;
   if (error instanceof KnowledgeImporterRunStateError) return runStateConflict(error);
@@ -254,11 +301,50 @@ function hostError(error: unknown): unknown {
   return failure;
 }
 
+/**
+ * The body as the item sent it. The page is edited once its body no longer hashes to what the sink
+ * last wrote. Unedited, a body with link markers is its template, and any other body is the page body
+ * without the links section the sink appended after a blank line. A node saved before body hashes
+ * falls back to that section alone: such a page counts as edited only once the section changed.
+ */
+function sentBody(
+  node: Pick<KnowledgeImporterNodeRecord, 'template' | 'linkSection' | 'bodyHash'>,
+  body: string,
+): { body: string; edited: boolean } {
+  if (node.bodyHash && knowledgeImportBodyHash(body) !== node.bodyHash) return { body, edited: true };
+  if (node.template !== null) {
+    return body === node.linkSection ? { body: node.template, edited: false } : { body, edited: true };
+  }
+  const section = node.linkSection;
+  if (section === null) return { body, edited: false };
+  if (body === section) return { body: '', edited: false };
+  return body.endsWith(`\n\n${section}`)
+    ? { body: body.slice(0, body.length - section.length - 2), edited: false }
+    : { body, edited: true };
+}
+
+const pageView = (page: KnowledgePage): KnowledgeImporterPageView => ({
+  id: page.id,
+  parentId: page.parentId,
+  key: page.key ?? null,
+  name: page.name,
+  description: page.description ?? null,
+  body: page.body ?? '',
+  version: page.version,
+  updatedAt: page.updatedAt.toISOString(),
+  updatedBy: page.updatedBy.author,
+});
+
 /** A committed receipt as replayed; receipts written before the `merged` count existed read it as 0. */
 const storedReceipt = (receipt: unknown): KnowledgeImporterFlushReceipt => {
   const stored = receipt as KnowledgeImporterFlushReceipt;
   return { ...stored, merged: stored.merged ?? 0 };
 };
+
+/** Sequence item counts are stored flat beside the page counts, as `items.<count>`. */
+const ITEM_COUNTS = ['created', 'updated', 'unchanged', 'removed', 'refused'] as const;
+const flatItemCounts = (items: KnowledgeImportItemCounts) =>
+  Object.fromEntries(ITEM_COUNTS.map(key => [`items.${key}`, items[key]]));
 
 const receiptCounts = (counts: Record<string, number>): KnowledgeImportCounts => ({
   created: counts.created ?? 0,
@@ -269,6 +355,17 @@ const receiptCounts = (counts: Record<string, number>): KnowledgeImportCounts =>
   stubbed: counts.stubbed ?? 0,
   merged: counts.merged ?? 0,
   refused: counts.refused ?? 0,
+  ...(ITEM_COUNTS.some(key => `items.${key}` in counts)
+    ? {
+        items: {
+          created: counts['items.created'] ?? 0,
+          updated: counts['items.updated'] ?? 0,
+          unchanged: counts['items.unchanged'] ?? 0,
+          removed: counts['items.removed'] ?? 0,
+          refused: counts['items.refused'] ?? 0,
+        },
+      }
+    : {}),
 });
 
 /**
@@ -369,6 +466,34 @@ export function createLocalKnowledgeImporterHost(
     return binding;
   };
 
+  /**
+   * A running run's binding target, for a read-only call: refused like `heartbeat` for a run that
+   * isn't running or is an older generation. `scope` is null while the target scope doesn't exist.
+   */
+  const readableTarget = async (runId: string, generation: number) => {
+    const { storage, importers } = await storageAndImporters();
+    const run = await importers.getRun(runId);
+    if (!run || run.status !== 'running') throw conflict('run_not_active', 'The run is not running.');
+    const guard = await importers.readWriterGuard();
+    if (run.generation !== generation || guard.generation !== generation) {
+      throw conflict('stale_generation', 'The run belongs to an older writer generation.');
+    }
+    if (run.cancelRequestedAt) throw conflict('run_not_active', 'The run was canceled.');
+    if (lapsed(run, await clock(importers))) throw conflict('run_not_active', 'The run is past its lease or deadline.');
+    const binding = await importers.getBinding(run.bindingId);
+    if (!binding) throw conflict('run_not_active', 'The run has no binding.');
+    const target = parseKnowledgeImportTarget(binding.target);
+    const [scope] = await storage.getScopesByAddress([target.scope]);
+    return {
+      storage,
+      importers,
+      bindingId: run.bindingId,
+      anchorPageId: binding.anchorPageId,
+      target,
+      scope: scope ?? null,
+    };
+  };
+
   const runEmbeds = async (storage: KnowledgeStorage, jobs: KnowledgeImportEmbedJob[]) => {
     const semantic = writer.semantic;
     if (!semantic) return;
@@ -389,6 +514,67 @@ export function createLocalKnowledgeImporterHost(
         }
       } catch (error) {
         writer.warn(`Knowledge importer: indexing page ${job.pageId} failed after commit: ${String(error)}`);
+      }
+    }
+  };
+
+  // Batch each sequence's items, then recheck after publishing. Repairs stay bounded and best effort.
+  const runItemEmbeds = async (storage: KnowledgeStorage, jobs: KnowledgeImportItemEmbedJob[]) => {
+    const semantic = writer.semantic;
+    const sequences = storage.sequences;
+    if (!semantic || !sequences) return;
+    for (const job of jobs) {
+      try {
+        let items = await sequences.getItemsByExternalId({
+          sequenceId: job.sequenceId,
+          externalIds: job.externalIds,
+        });
+        for (let repairs = 0; items.size; repairs++) {
+          const batch = [...items.values()];
+          await semantic.indexItems(job.sequenceId, batch).catch(error => {
+            const stored = (error as { knowledgeStoredItems?: number }).knowledgeStoredItems;
+            if (stored === undefined) throw error;
+            writer.warn(
+              `Knowledge importer: indexing items of sequence ${job.sequenceId} failed after commit: ${String(error)}`,
+            );
+            // A later batch can fail after earlier vectors publish; reconcile that prefix anyway.
+            items = new Map([...items].slice(0, stored));
+          });
+          const latest = await sequences.getItemsByExternalId({
+            sequenceId: job.sequenceId,
+            externalIds: [...items.keys()],
+          });
+          const removed = [...items].filter(([id]) => !latest.get(id) || latest.get(id)?.deletedAt);
+          // A store that can't delete vectors (Astra) must not stop the repair of live items below.
+          await semantic
+            .removeItems(
+              job.sequenceId,
+              removed.map(([, item]) => item.id),
+            )
+            .catch(error =>
+              writer.warn(
+                `Knowledge importer: removing vectors of ${removed.length} removed items of sequence ${job.sequenceId} failed after commit: ${String(error)}`,
+              ),
+            );
+          const changed = new Map(
+            [...items].flatMap(([id, indexed]) => {
+              const item = latest.get(id);
+              return item && !item.deletedAt && item.version > indexed.version ? [[id, item] as const] : [];
+            }),
+          );
+          if (!changed.size) break;
+          if (repairs === MAX_REINDEX_ROUNDS) {
+            writer.warn(
+              `Knowledge importer: sequence ${job.sequenceId} items ${[...changed.keys()].join(', ')} changed during indexing; stopped after ${MAX_REINDEX_ROUNDS} repairs.`,
+            );
+            break;
+          }
+          items = changed;
+        }
+      } catch (error) {
+        writer.warn(
+          `Knowledge importer: indexing ${job.externalIds.length} items of sequence ${job.sequenceId} failed after commit: ${String(error)}`,
+        );
       }
     }
   };
@@ -482,6 +668,18 @@ export function createLocalKnowledgeImporterHost(
       try {
         const { scope } = parseKnowledgeImportTarget(binding.target);
         const { storage, importers: rootImporters } = await storageAndImporters();
+        // Saved before, not inside, the start transaction: a refused change starts nothing.
+        const declared = options.propertySchemas?.(binding.importer);
+        if (declared && Object.keys(declared).length > 0) {
+          try {
+            await storage.saveImporterSchemas({ importer: binding.importer, propertySchemas: { ...declared } });
+          } catch (error) {
+            if (error instanceof KnowledgeUnsupportedCapabilityError)
+              throw conflict('unsupported', 'The host does not support importer schema persistence.');
+            throw error;
+          }
+          writer.invalidateSchemas();
+        }
         // O2 preselection: exclusive only until the first write is marked, chosen before locking.
         let exclusive = !(await rootImporters.readWriterGuard()).firstWriteAt;
         // Declarations are read now: inside the transaction the scope is materialized through it alone.
@@ -545,6 +743,7 @@ export function createLocalKnowledgeImporterHost(
           state: result.state,
           lastSeq: result.run.run.lastSeq,
           binding,
+          capabilities: localCapabilities(storage),
         };
       } catch (error) {
         if (error instanceof SkippedClaim) return { status: 'skipped', runId: error.runId };
@@ -590,6 +789,18 @@ export function createLocalKnowledgeImporterHost(
         if (replayed.digest !== digest) throw conflict('digest_mismatch', 'This seq was committed with other content.');
         return storedReceipt(replayed.receipt);
       }
+      const pageOps: KnowledgeImporterPageOp[] = [];
+      const sequenceOps: KnowledgeImporterSequenceOp[] = [];
+      for (const op of body.ops) {
+        if (isKnowledgeImporterSequenceOp(op)) sequenceOps.push(op);
+        else pageOps.push(op);
+      }
+      // A store without sequence storage takes no sequence items or declarations: the whole flush is
+      // refused before anything applies.
+      const declaresSequence = pageOps.some(op => op.op !== 'remove' && op.item.sequence);
+      if ((sequenceOps.length > 0 || declaresSequence) && !localCapabilities(storage).sequences) {
+        throw conflict('unsupported', 'This host takes no sequences; nothing in the flush was applied.');
+      }
       const [peek, peekRun] = await Promise.all([
         rootImporters.readWriterGuard(),
         rootImporters.getRun(flush.runId),
@@ -621,6 +832,7 @@ export function createLocalKnowledgeImporterHost(
         if (cutoff > Date.now()) deadlineAt = Math.min(deadlineAt, cutoff);
       }
       let embeds: KnowledgeImportEmbedJob[] = [];
+      let itemEmbeds: KnowledgeImportItemEmbedJob[] = [];
       // Only a timeout after the settle slice started counts against settling (O3 §C″).
       let settling = false;
       // Logged once the flush commits: a rollback after the op-by-op save applies nothing.
@@ -630,6 +842,7 @@ export function createLocalKnowledgeImporterHost(
         const write = (deadlineAt: number) =>
           storage.transaction(
             async tx => {
+              await tx.lockStructure();
               fallbackWarning = undefined;
               pathsUnsupported = false;
               const importers = tx.importers!;
@@ -660,7 +873,7 @@ export function createLocalKnowledgeImporterHost(
                 throw conflict('seq_mismatch', 'The flush seq is not the committed seq + 1.');
 
               if ('error' in resolvedAuthor) throw resolvedAuthor.error;
-              const binding = await importers.getBinding(run.bindingId);
+              const binding = await importers.getBinding(run.bindingId, { checkRefusals: true });
               if (!binding) throw conflict('run_not_active', 'The run has no binding.');
               const [scope] = await tx.getScopesByAddress([parseKnowledgeImportTarget(binding.target).scope]);
               if (!scope) throw new KnowledgeImporterHostError('The binding target scope does not exist.', 503);
@@ -668,13 +881,22 @@ export function createLocalKnowledgeImporterHost(
               const timeouts = settleTimeouts(hostState, run.id);
               const restart = hostState[KNOWLEDGE_IMPORT_SETTLE_RESTART_KEY] ?? '';
               const restarting = restart !== (hostState[KNOWLEDGE_IMPORT_SETTLE_SEEN_KEY] ?? '');
+              const declared = options.propertySchemas?.(binding.importer);
               const applied = await applyKnowledgeImportFlush({
+                schemas: writer.schemas,
                 storage: tx,
                 importers,
                 binding,
                 scope,
                 runId: run.id,
-                ops: body.ops,
+                ops: pageOps.map(op => {
+                  if (op.op === 'remove' || !declared || !op.item.schema || !Object.hasOwn(declared, op.item.schema))
+                    return op;
+                  const schema = `${binding.importer}/${op.item.schema}`;
+                  return op.op === 'upsert'
+                    ? { op: 'upsert' as const, item: { ...op.item, schema } }
+                    : { op: 'declare' as const, item: { ...op.item, schema } };
+                }),
                 provenance: { author: resolvedAuthor.author },
                 // After a settle slice timed out, the next uses half as many nodes; after three in a
                 // row the run stops settling (O3 §C″).
@@ -698,6 +920,28 @@ export function createLocalKnowledgeImporterHost(
                 fallbackWarning = `Knowledge importer: flush ${flush.seq} of run ${run.id} saved op by op instead of batched (${applied.fallback})`;
               }
               pathsUnsupported = !!applied.pathsUnsupported;
+              // Sequence declarations and items land after the pages they name, in the same transaction.
+              const refusedPages = new Set(applied.refused.map(refusal => refusal.sourceId));
+              // A sequence write that runs out of time is not the settle pass's timeout; a deadline at
+              // commit still is, as the settle work it rolls back may be what ran long.
+              const wasSettling = settling;
+              settling = false;
+              const sequenced = await applyKnowledgeImportSequenceOps({
+                storage: tx,
+                importers,
+                bindingId: binding.id,
+                importer: binding.importer,
+                declared,
+                // From the op that wins for each page, as the page sink applies them.
+                declarations: coalesceKnowledgeImportOps(pageOps).flatMap(op =>
+                  op.op !== 'remove' && op.item.sequence && !refusedPages.has(op.item.sourceId) ? [op.item] : [],
+                ),
+                ops: sequenceOps,
+                writtenBy: resolvedAuthor.author,
+                schema: name => writer.schema(name),
+              });
+              settling = wasSettling;
+              const refused = [...applied.refused, ...sequenced.refused];
               const settled = applied.settle;
               const hostUpdates: Record<string, string> = {};
               if (settled && (settled.cursor ?? '') !== (hostState[SETTLE_CURSOR_KEY] ?? '')) {
@@ -707,15 +951,51 @@ export function createLocalKnowledgeImporterHost(
               // Only a slice that ran from the start has seen the repairs queued before this flush read
               // the state; a restart requested since then still differs and starts the next one over.
               if (restarting && settled?.fromStart) hostUpdates[KNOWLEDGE_IMPORT_SETTLE_SEEN_KEY] = restart;
+              if (applied.itemLinksPending !== undefined) {
+                hostUpdates[KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY] = applied.itemLinksPending;
+              } else if (applied.itemLinksAdded) {
+                const saved = hostState[KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY];
+                hostUpdates[KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY] = JSON.stringify(
+                  saved
+                    ? mergeKnowledgeItemLinkTargets(JSON.parse(saved), applied.itemLinksAdded)
+                    : applied.itemLinksAdded,
+                );
+              }
               const state = { ...body.state, ...hostUpdates };
               if (Object.keys(state).length) await importers.setState(binding.id, state);
+              if (importers.recordRefusals && (refused.length > 0 || binding.hasRefusals !== false)) {
+                await importers.recordRefusals({
+                  bindingId: binding.id,
+                  importer: binding.importer,
+                  runId: run.id,
+                  refused: refused.map(r => ({
+                    sourceId: r.sourceId,
+                    externalId: r.externalId ?? null,
+                    reason: r.reason,
+                    field: r.field ?? null,
+                  })),
+                  accepted: [
+                    ...applied.accepted.map(page => ({
+                      ...page,
+                      externalId: null,
+                      declared: sequenced.declared.has(page.sourceId),
+                    })),
+                    ...sequenced.accepted,
+                  ],
+                });
+              }
               const changes = applied.changes.map(change => ({ runId: run.id, ...change }));
               if (importers.recordRunChanges) await importers.recordRunChanges(changes);
               else for (const change of changes) await importers.recordRunChange(change);
               const receipt: KnowledgeImporterFlushReceipt = {
                 seq: flush.seq,
                 ...applied.counts,
-                refused: applied.refused,
+                ...(sequenceOps.length > 0 ? { items: sequenced.items } : {}),
+                refused: refused.map(({ sourceId, externalId, reason }) => ({
+                  sourceId,
+                  ...(externalId !== undefined ? { externalId } : {}),
+                  reason,
+                })),
                 pending: settled?.pending ?? false,
                 ...(settled?.linksPending ? { linksPending: settled.linksPending } : {}),
                 ...(applied.fallback ? { fallback: applied.fallback } : {}),
@@ -728,14 +1008,17 @@ export function createLocalKnowledgeImporterHost(
                 receipt,
                 counts: {
                   ...applied.counts,
-                  refused: applied.refused.length,
+                  ...(sequenceOps.length > 0 ? flatItemCounts(sequenced.items) : {}),
+                  refused: refused.length,
                   settled: settled?.settled ?? 0,
                   ...(applied.linksRepaired ? { linksRepaired: applied.linksRepaired } : {}),
+                  ...(applied.itemsRepaired ? { itemsRepaired: applied.itemsRepaired } : {}),
                   ...(applied.fallback ? { fallbacks: 1 } : {}),
                 },
               });
-              if (applied.applied && !guard.firstWriteAt) await importers.markFirstWrite();
+              if ((applied.applied || sequenced.applied) && !guard.firstWriteAt) await importers.markFirstWrite();
               embeds = applied.embeds;
+              itemEmbeds = sequenced.embeds;
               return receipt;
             },
             { deadlineAt },
@@ -756,10 +1039,11 @@ export function createLocalKnowledgeImporterHost(
         if (pathsUnsupported && !pathWarned.has(flush.runId)) {
           pathWarned.add(flush.runId);
           writer.warn(
-            `Knowledge importer: run ${flush.runId} refused items placed by path: path placement needs a store that supports page re-key; ${Object.getPrototypeOf(storage).constructor.name} does not`,
+            `Knowledge importer: run ${flush.runId} refused items placed by path or key: placing them needs a store that supports page re-key; ${Object.getPrototypeOf(storage).constructor.name} does not`,
           );
         }
         await runEmbeds(storage, embeds);
+        await runItemEmbeds(storage, itemEmbeds);
         return receipt;
       } catch (error) {
         if (settling && timedOut(error)) await countSettleTimeout(flush.runId, flush.generation);
@@ -790,6 +1074,203 @@ export function createLocalKnowledgeImporterHost(
           await locked.heartbeat(runId);
           return { cancel: false };
         });
+      } catch (error) {
+        throw hostError(error);
+      }
+    },
+
+    async readFingerprints({ runId, generation, sourceIds }) {
+      if (sourceIds.length > MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ) {
+        throw new KnowledgeImporterHostError(
+          `Read at most ${MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ} fingerprints at a time.`,
+          400,
+        );
+      }
+      try {
+        const { storage, importers } = await storageAndImporters();
+        const run = await importers.getRun(runId);
+        if (!run || run.status !== 'running') throw conflict('run_not_active', 'The run is not running.');
+        if (run.generation !== generation) {
+          throw conflict('stale_generation', 'The run belongs to an older writer generation.');
+        }
+        const unique = [...new Set(sourceIds)];
+        const nodes = (
+          importers.getNodes
+            ? await importers.getNodes(run.bindingId, unique)
+            : (await Promise.all(unique.map(id => importers.getNode(run.bindingId, id)))).filter(n => !!n)
+        ).filter(node => typeof node.fingerprint === 'string' && !node.stub);
+        if (!nodes.length) return {};
+        // Only items whose page is still live in the target scope (as the sink's stateOf): a page a
+        // person deleted, merged away or moved out reads as no fingerprint, so the importer sends the
+        // item again and the sink recreates it.
+        const binding = await importers.getBinding(run.bindingId);
+        if (!binding) throw conflict('run_not_active', 'The run has no binding.');
+        const [scope] = await storage.getScopesByAddress([parseKnowledgeImportTarget(binding.target).scope]);
+        if (!scope) return {};
+        const pageIds = nodes.map(node => node.pageId);
+        const pages = await storage.getPages({ ids: pageIds, read: 'all' });
+        const live = new Set(
+          pages.filter(page => !page.deletedAt && !page.mergedInto && page.scopeId === scope.id).map(page => page.id),
+        );
+        // No prototype, so a sourceId such as `__proto__` is a key like any other.
+        const out: Record<string, string> = Object.create(null);
+        for (const node of nodes) if (live.has(node.pageId)) out[node.sourceId] = node.fingerprint!;
+        return out;
+      } catch (error) {
+        throw hostError(error);
+      }
+    },
+
+    async readItems({ runId, generation, sourceIds }) {
+      const unique = [...new Set(sourceIds)];
+      if (unique.length > MAX_KNOWLEDGE_IMPORT_ITEM_READ) {
+        throw new KnowledgeImporterHostError(`Read at most ${MAX_KNOWLEDGE_IMPORT_ITEM_READ} items at a time.`, 400);
+      }
+      try {
+        const { storage, importers, scope, bindingId } = await readableTarget(runId, generation);
+        // No prototype, so a sourceId such as `__proto__` is a key like any other.
+        const out: Record<string, KnowledgeImporterItemView> = Object.create(null);
+        if (!scope || !unique.length) return out;
+        const readNodes = async () =>
+          importers.getNodes
+            ? await importers.getNodes(bindingId, unique)
+            : (await Promise.all(unique.map(id => importers.getNode(bindingId, id)))).filter(n => !!n);
+        const readPages = async (of: KnowledgeImporterNodeRecord[]) =>
+          new Map(
+            (await Promise.all(of.map(node => storage.getPage({ id: node.pageId, read: 'all' })))).flatMap(page =>
+              page ? [[page.id, page] as const] : [],
+            ),
+          );
+        // Nodes and pages are separate reads, and a flush can commit between them. Every flush that
+        // writes a body saves its node too, so the pages match the nodes once the nodes read the same
+        // after the pages as before them.
+        let nodes = await readNodes();
+        let pages = await readPages(nodes);
+        for (let attempt = 1; ; attempt++) {
+          const again = await readNodes();
+          if (sameNodes(nodes, again)) break;
+          if (attempt >= MAX_KNOWLEDGE_IMPORT_READ_ATTEMPTS) {
+            throw new KnowledgeImporterHostError('The items changed while they were read; read them again.', 503);
+          }
+          nodes = again;
+          pages = await readPages(nodes);
+        }
+        if (!nodes.length) return out;
+        for (const node of nodes) {
+          const page = pages.get(node.pageId);
+          // Inside the target scope only, so the read never shows a page the scope's viewer can't see.
+          // As the sink's stateOf: merged first (a merged page is also deleted), else deleted is gone.
+          if (!page || page.scopeId !== scope.id) continue;
+          const merged = !!page.mergedInto;
+          if (!merged && page.deletedAt) continue;
+          const state = merged ? 'merged' : node.stub ? 'stub' : 'live';
+          const sent = state === 'live' ? sentBody(node, page.body ?? '') : null;
+          out[node.sourceId] = {
+            pageId: node.pageId,
+            kind: node.kind,
+            state,
+            name: merged ? null : page.name,
+            parent: node.parentSourceId,
+            links: node.links.map(link => ({
+              sourceId: link.sourceId,
+              ...(link.rel !== null ? { rel: link.rel } : {}),
+            })),
+            fingerprint: node.fingerprint ?? null,
+            body: sent ? (sent.edited ? (page.body ?? '') : sent.body) : null,
+            edited: sent?.edited ?? false,
+          };
+        }
+        return out;
+      } catch (error) {
+        throw hostError(error);
+      }
+    },
+
+    async readKnowledge({ runId, generation, read: request }) {
+      const limitOf = (limit: number | undefined) => {
+        if (limit === undefined) return MAX_KNOWLEDGE_IMPORT_KNOWLEDGE_LIST;
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_KNOWLEDGE_IMPORT_KNOWLEDGE_LIST) {
+          throw new KnowledgeImporterHostError(
+            `limit must be a whole number from 1 to ${MAX_KNOWLEDGE_IMPORT_KNOWLEDGE_LIST}.`,
+            400,
+          );
+        }
+        return limit;
+      };
+      const limit = request.op === 'getPage' ? undefined : limitOf(request.limit);
+      try {
+        const { storage, scope, target, anchorPageId } = await readableTarget(runId, generation);
+        // `importer:<bindingId>` holds viewer on the target scope and nothing else: reads go through
+        // the store's own read check with just that scope. Within it, only the target page and the
+        // pages under it are the binding's to read; any other page reads as missing.
+        if (!scope) {
+          if (request.op === 'getPage') return { op: 'getPage', page: null };
+          if (request.op === 'listPages') return { op: 'listPages', pages: [] };
+          return { op: 'pageActivity', events: [] };
+        }
+        const read: KnowledgeReadScope = { addresses: [target.scope], prefixes: [], children: [] };
+        const live = (page: KnowledgePage | null) =>
+          page && page.scopeId === scope.id && !page.deletedAt && !page.mergedInto ? page : null;
+        // The sink writes under the pinned anchor wherever a person moved it, so reads follow it too.
+        // A pinned anchor that is gone reads as nothing until a flush makes it again: whatever page now
+        // sits at the configured path isn't the binding's yet.
+        const anchor = anchorPageId
+          ? live(await storage.getPage({ id: anchorPageId, read }))
+          : await storage.getPageByPath({ scopeId: scope.id, path: target.path, read });
+        const inTarget = async (page: KnowledgePage | null) => {
+          const at = live(page);
+          if (!at || !live(anchor)) return null;
+          if (at.id === anchor!.id) return at;
+          const parents = at.parentId ? await storage.getPageParents({ parentId: at.parentId, read }) : [];
+          return parents.some(parent => parent.id === anchor!.id) ? at : null;
+        };
+        if (request.op === 'getPage') {
+          const page =
+            'id' in request
+              ? await storage.getPage({ id: request.id, read })
+              : request.path.length
+                ? await storage.getPageByPath({ scopeId: scope.id, path: request.path, read })
+                : null;
+          const visible = await inTarget(page);
+          return { op: 'getPage', page: visible ? pageView(visible) : null };
+        }
+        if (request.op === 'listPages') {
+          const under = request.under
+            ? await inTarget(await storage.getPage({ id: request.under, read }))
+            : live(anchor);
+          if (!under) return { op: 'listPages', pages: [] };
+          const out = await storage.listChildPages({
+            parentId: under.id,
+            read,
+            limit,
+            ...(request.cursor ? { cursor: request.cursor } : {}),
+          });
+          return {
+            op: 'listPages',
+            pages: out.pages.flatMap(page => (live(page) ? [pageView(page)] : [])),
+            ...(out.nextCursor ? { nextCursor: out.nextCursor } : {}),
+          };
+        }
+        if (!(await inTarget(await storage.getPage({ id: request.pageId, read }))))
+          return { op: 'pageActivity', events: [] };
+        const out = await storage.listPageActivity({
+          read,
+          pageId: request.pageId,
+          limit,
+          ...(request.cursor ? { cursor: request.cursor } : {}),
+        });
+        return {
+          op: 'pageActivity',
+          events: out.events.map(event => ({
+            id: event.id,
+            action: event.action,
+            pageId: event.pageId,
+            noteId: event.noteId ?? null,
+            author: event.provenance.author,
+            at: event.createdAt.toISOString(),
+          })),
+          ...(out.nextCursor ? { nextCursor: out.nextCursor } : {}),
+        };
       } catch (error) {
         throw hostError(error);
       }
@@ -921,11 +1402,14 @@ export function createLocalKnowledgeImporterHost(
             !!binding && settleTimeouts(await importers.getState(binding.id), run.id) >= SETTLE_MAX_TIMEOUTS;
           const linksRepaired = (run.counts.linksRepaired ?? 0) > 0;
           const chain =
-            normalized.backlog ||
-            (normalized.outcome === 'succeeded' &&
-              pending &&
-              !gaveUp &&
-              ((run.counts.settled ?? 0) > 0 || (linksPending && linksRepaired && settleBudgetMs > 0)));
+            request.replay !== true &&
+            (normalized.backlog ||
+              (normalized.outcome === 'succeeded' &&
+                pending &&
+                !gaveUp &&
+                ((run.counts.settled ?? 0) > 0 ||
+                  (linksPending && linksRepaired && settleBudgetMs > 0) ||
+                  ((run.counts.itemsRepaired ?? 0) > 0 && settleBudgetMs > 0))));
           const finished = await importers.finishRun({
             runId: run.id,
             generation: request.generation,

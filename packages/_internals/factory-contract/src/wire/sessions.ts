@@ -35,6 +35,8 @@ export interface FactoryUserSession {
   /** What the viewer may do with this session, computed by the server. */
   capabilities?: {
     recreateSandbox: boolean;
+    /** The sandbox can reboot in place, keeping its files. */
+    restartSandbox?: boolean;
     takeOwnership: boolean;
     switchModel?: boolean;
     ownershipLock?: SessionOwnershipLock;

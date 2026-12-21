@@ -41,47 +41,51 @@ export function OperationalMemoryStatus() {
 
   return (
     <Popover>
-      <PopoverTrigger variant="ghost" size="sm" aria-label={`Memory budgets: ${spoken.join('. ')}`} className="gap-3">
-        {showMsg && (
-          <TokenBudget
-            label={messageLabel[work.messages]}
-            threshold={om.threshold}
-            tokens={om.pendingTokens}
-            tone={messageTone}
-            working={work.messages !== 'idle'}
-          />
-        )}
-        {showMem && (
-          <TokenBudget
-            label={observationLabel[work.observations]}
-            threshold={om.reflectionThreshold}
-            tokens={om.observationTokens}
-            tone={observationTone}
-            working={work.observations !== 'idle'}
-          />
-        )}
+      <PopoverTrigger variant="ghost" size="sm" aria-label={`Memory budgets: ${spoken.join('. ')}`}>
+        <span className="flex items-center gap-3">
+          {showMsg && (
+            <TokenBudget
+              label={messageLabel[work.messages]}
+              threshold={om.threshold}
+              tokens={om.pendingTokens}
+              tone={messageTone}
+              working={work.messages !== 'idle'}
+            />
+          )}
+          {showMem && (
+            <TokenBudget
+              label={observationLabel[work.observations]}
+              threshold={om.reflectionThreshold}
+              tokens={om.observationTokens}
+              tone={observationTone}
+              working={work.observations !== 'idle'}
+            />
+          )}
+        </span>
       </PopoverTrigger>
-      <PopoverContent align="start" className="flex flex-col gap-3.5" side="top">
-        {showMsg && (
-          <TokenBudgetDetail
-            description="Read into memory once full"
-            icon={<IconChatBubble7 />}
-            label="Messages"
-            threshold={om.threshold}
-            tokens={om.pendingTokens}
-            tone={messageTone}
-          />
-        )}
-        {showMem && (
-          <TokenBudgetDetail
-            description="Consolidated into a reflection once full"
-            icon={<IconBrain />}
-            label="Observations"
-            threshold={om.reflectionThreshold}
-            tokens={om.observationTokens}
-            tone={observationTone}
-          />
-        )}
+      <PopoverContent align="start" side="top">
+        <div className="flex flex-col gap-3">
+          {showMsg && (
+            <TokenBudgetDetail
+              description="Read into memory once full"
+              icon={<IconChatBubble7 />}
+              label="Messages"
+              threshold={om.threshold}
+              tokens={om.pendingTokens}
+              tone={messageTone}
+            />
+          )}
+          {showMem && (
+            <TokenBudgetDetail
+              description="Consolidated into a reflection once full"
+              icon={<IconBrain />}
+              label="Observations"
+              threshold={om.reflectionThreshold}
+              tokens={om.observationTokens}
+              tone={observationTone}
+            />
+          )}
+        </div>
       </PopoverContent>
     </Popover>
   );

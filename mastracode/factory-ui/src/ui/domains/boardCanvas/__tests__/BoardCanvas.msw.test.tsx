@@ -136,7 +136,7 @@ describe('Leaving board settings with unsaved changes', () => {
     const { router } = renderAt(`${CONFIG}/planning`);
     const user = userEvent.setup();
 
-    await user.click(await screen.findByRole('button', { name: 'Instructions, goal, session, tools' }));
+    await user.click(await screen.findByRole('button', { name: 'Instructions, goal, session' }));
     await user.type(await screen.findByRole('textbox', { name: 'Planning instructions' }), 'Keep plans short.');
     await user.click(boardViews().getByRole('link', { name: 'Cards' }));
 
@@ -277,7 +277,7 @@ describe('Who may change a board', () => {
     );
 
     const drafting = await openPhase('Drafting', user);
-    await user.click(drafting.getByRole('button', { name: 'Instructions, goal, session, tools' }));
+    await user.click(drafting.getByRole('button', { name: 'Instructions, goal, session' }));
     await user.type(await screen.findByRole('textbox', { name: 'Drafting instructions' }), 'Keep it short.');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitForMutationsIdle(client);
@@ -303,7 +303,7 @@ describe('Who may change a board', () => {
 
     const drafting = await openPhase('Drafting', user);
     expect(drafting.queryByRole('textbox', { name: 'Phase name' })).not.toBeInTheDocument();
-    await user.click(drafting.getByRole('button', { name: 'Instructions, goal, session, tools' }));
+    await user.click(drafting.getByRole('button', { name: 'Instructions, goal, session' }));
     expect(await screen.findByRole('textbox', { name: 'Drafting instructions' })).toHaveAttribute(
       'aria-readonly',
       'true',
@@ -320,25 +320,25 @@ const workWithParked = () => storedWorkBoard({ phases: [...storedWorkBoard().boa
 const bugs = rule({
   name: 'Labelled bugs go to Triage',
   when: { operator: 'AND', conditions: [{ field: 'item.labels', operator: 'contains', value: 'bug' }] },
-  target: { boardKey: 'work', phaseKey: 'triage', joinClosedIssue: false, moveToBoardKey: null },
+  target: { boardKey: 'work', phaseKey: 'triage', moveToBoardKey: null },
 });
 const everything = rule({ name: 'Everything else' });
 const toRelease = rule({
   name: 'Labelled releases go to Release Preview',
   on: ['work_item.updated'],
   when: { operator: 'AND', conditions: [{ field: 'item.labels', operator: 'contains', value: 'release' }] },
-  target: { boardKey: 'work', phaseKey: 'queued', joinClosedIssue: false, moveToBoardKey: 'release' },
+  target: { boardKey: 'work', phaseKey: 'queued', moveToBoardKey: 'release' },
 });
 const fromRelease = rule({
   name: 'Shipped releases land in Done',
   on: ['pull_request.merged'],
-  target: { boardKey: 'release', phaseKey: 'done', joinClosedIssue: false, moveToBoardKey: 'work' },
+  target: { boardKey: 'release', phaseKey: 'done', moveToBoardKey: 'work' },
 });
 const parking = rule({
   name: 'Stale cards are parked',
   on: ['work_item.updated'],
   when: { operator: 'AND', conditions: [{ field: 'item.labels', operator: 'contains', value: 'stale' }] },
-  target: { boardKey: 'work', phaseKey: 'parked', joinClosedIssue: false, moveToBoardKey: null },
+  target: { boardKey: 'work', phaseKey: 'parked', moveToBoardKey: null },
 });
 
 describe('The board canvas', () => {
@@ -405,12 +405,12 @@ describe('The board canvas', () => {
       name: 'Paused releases land in Done',
       enabled: false,
       on: ['pull_request.merged'],
-      target: { boardKey: 'release', phaseKey: 'done', joinClosedIssue: false, moveToBoardKey: 'work' },
+      target: { boardKey: 'release', phaseKey: 'done', moveToBoardKey: 'work' },
     });
     const intoGone = rule({
       name: 'Releases go back to review',
       on: ['pull_request.closed'],
-      target: { boardKey: 'release', phaseKey: 'review', joinClosedIssue: false, moveToBoardKey: 'work' },
+      target: { boardKey: 'release', phaseKey: 'review', moveToBoardKey: 'work' },
     });
     stubFactory();
     serveBoard(storedWorkBoard());
