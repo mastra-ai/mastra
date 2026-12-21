@@ -7,14 +7,14 @@ Vault bindings can now borrow an agent's project-level grant, not only a user's.
 ```ts
 const grant = await vault.grants.create({ orgId, projectId, agentId, label: 'platform', credential });
 
-const server = await vault.getBinding({
+const server = await vault.bind({
   orgId,
   projectId,
   environmentId,
   agentId,
   target: { type: 'server', serverId: environmentId },
-  bindingId: environmentId,
   proxyUrl,
 });
+// Save server.id with the environment so you can recover or shut it down later.
 await server.grants.add({ label: 'platform', credential: { type: 'parent', grantId: grant.id } });
 ```

@@ -143,7 +143,6 @@ it("lets an agent's project-level grant back a server it binds in any environmen
       proxyUrl: 'https://vault.example.com',
       delivery: { type: 'remote' },
       target: { type: 'server', serverId },
-      bindingId: serverId,
     });
 
   const server = await bindServer({ agentId: 'deployer' }, 'agent-env', 'agent-env');
