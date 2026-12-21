@@ -11,7 +11,7 @@ await vault.grants.revoke({ orgId, projectId, agentId, grantId });
 
 for (const link of await vault.grants.links({ orgId, grantId })) {
   if (link.target !== 'server') continue;
-  // You chose this ID when binding the server, e.g. vault.getBinding({ bindingId: environmentId, ... })
+  // Look up the server by the binding.id you saved when you called vault.bind() for it.
   const server = await servers.findByBindingId(link.bindingId);
   if (server) await servers.stop(server.id);
 }

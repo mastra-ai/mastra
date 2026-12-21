@@ -4,7 +4,7 @@ import { InMemoryStore } from '../../storage/mock';
 import { LocalEncryption } from './encryption';
 import { CredentialSource } from './source';
 import { Vault, HmacGrantSigner } from './index';
-import type { CredentialSourceRequest } from './index';
+import type { CredentialSourceRequest, VaultPrincipal } from './index';
 
 const scope = { orgId: 'org', projectId: 'project', environmentId: 'prod' };
 const url = (host = 'api.example.com') => new URL(`https://${host}/user`);
@@ -34,7 +34,7 @@ async function setup() {
       }),
     ],
   });
-  const bind = (owner: { userId?: string; agentId?: string }, sandboxId = 'sb') =>
+  const bind = (owner: VaultPrincipal, sandboxId = 'sb') =>
     vault.bind({
       ...scope,
       ...owner,
