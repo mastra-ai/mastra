@@ -693,6 +693,82 @@ describe('PlatformSandbox', () => {
     }
   });
 
+  it('starts no provisioning request once the template wait deadline is reached', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi.fn().mockImplementation(async () => building());
+      const sandbox = new PlatformSandbox({
+        accessToken: 'sk_test',
+        projectId: 'proj_123',
+        environmentId: 'env_123',
+        fetch: fetchMock,
+        templateBuildTimeoutMs: 25_000,
+      });
+      const assertion = expect(sandbox._start()).rejects.toThrow('sandbox_template_building');
+      // 0s: first 503 (Retry-After 20s). 20s: second 503, only 5s left, so the wait is capped at 5s.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await assertion;
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps a poll that hangs past the template wait deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(building())
+        .mockImplementation(
+          (_url: string, init: RequestInit) =>
+            new Promise((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason))),
+        );
+      const sandbox = new PlatformSandbox({
+        accessToken: 'sk_test',
+        projectId: 'proj_123',
+        environmentId: 'env_123',
+        fetch: fetchMock,
+        templateBuildTimeoutMs: 30_000,
+      });
+      const assertion = expect(sandbox._start()).rejects.toThrow('sandbox_template_building');
+      await vi.advanceTimersByTimeAsync(31_000);
+      await assertion;
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['abc', '1.5', '-3', '1e3', 'Wed, 21 Oct 2026 07:28:00 GMT', ''])(
+    'ignores malformed Retry-After %j and polls on the default interval',
+    async value => {
+      vi.useFakeTimers();
+      try {
+        vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+        const fetchMock = vi
+          .fn()
+          .mockResolvedValueOnce(
+            json(
+              { error: { message: 'still building', type: 'sandbox_template_building' } },
+              { status: 503, headers: { 'retry-after': value } },
+            ),
+          )
+          .mockResolvedValueOnce(json({ id: 'sbx_built', createdAt: '2026-06-26T00:00:00.000Z' }));
+        const started = newSandbox(fetchMock)._start();
+        await vi.advanceTimersByTimeAsync(4_900);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(200);
+        await started;
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('honours a custom templateBuildTimeoutMs', async () => {
     vi.useFakeTimers();
     try {
@@ -708,7 +784,8 @@ describe('PlatformSandbox', () => {
       const assertion = expect(sandbox._start()).rejects.toThrow('sandbox_template_building');
       await vi.advanceTimersByTimeAsync(31_000);
       await assertion;
-      expect(fetchMock).toHaveBeenCalledTimes(3);
+      // 0s and 20s; the deadline at 30s ends the wait without another request.
+      expect(fetchMock).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }

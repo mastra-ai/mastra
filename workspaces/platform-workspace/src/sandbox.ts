@@ -30,7 +30,7 @@ import type {
 import { MastraSandbox, SandboxError, SandboxNotReadyError } from '@mastra/core/workspace';
 import { AuthenticationError, SandboxNotRunningError, SandboxUnreachableError, TimeoutError } from 'e2b';
 import type { PlatformClientOptions, PlatformRequestOptions } from './client.js';
-import { PlatformApiError, PlatformClient } from './client.js';
+import { DEFAULT_REQUEST_TIMEOUT_MS, PlatformApiError, PlatformClient } from './client.js';
 import { COMPUTER_VIEWER_PORT, createLazyPlatformComputer } from './computer-loader.js';
 import type { PlatformComputer } from './computer.js';
 import type { E2BCommandsFactory, E2BFiles, E2BFilesFactory, ExecLease } from './e2b-exec.js';
@@ -852,7 +852,7 @@ export class PlatformSandbox extends MastraSandbox {
       ...(seedCheckpointName !== undefined && { seedCheckpointName }),
       ...(this._template !== undefined && { template: this._template }),
       idleTimeoutMinutes: options.idleTimeoutMinutes ?? this._idleTimeoutMinutes,
-      templateBuildTimeoutMs: options.templateBuildTimeoutMs ?? this._templateBuildTimeoutMs,
+      templateBuildTimeoutMs: this._templateBuildTimeoutMs,
       ...(this._networkIsolation !== undefined && { networkIsolation: this._networkIsolation }),
       ...(this._publicPorts !== undefined && { publicPorts: this._publicPorts }),
       env: options.env ?? this._env,
@@ -952,18 +952,29 @@ export class PlatformSandbox extends MastraSandbox {
     // `templateBuildTimeoutMs`. `sandbox_template_failed` is final.
     let response: Response | undefined;
     const requestStartedAt = Date.now();
+    const buildDeadline = requestStartedAt + this._templateBuildTimeoutMs;
+    // Set once the proxy reports a building template; later polls must finish before the deadline.
+    let building: PlatformApiError | undefined;
     for (let attempt = 1; ;) {
+      const remaining = buildDeadline - Date.now();
+      if (building && remaining <= 0) throw building;
+      const capped = building ? new AbortController() : undefined;
+      const capTimer =
+        capped && setTimeout(() => capped.abort(building), Math.min(remaining, DEFAULT_REQUEST_TIMEOUT_MS));
       try {
         response = await this._request('/sandbox', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: createBody(),
+          ...(capped && { signal: capped.signal }),
         });
         break;
       } catch (error) {
+        if (building && error === building) throw error;
         if (!(error instanceof PlatformApiError)) throw error;
         if (error.code === 'sandbox_template_building') {
-          const remaining = requestStartedAt + this._templateBuildTimeoutMs - Date.now();
+          building = error;
+          const remaining = buildDeadline - Date.now();
           if (remaining <= 0) throw error;
           const delay = Math.min(
             Math.max(error.retryAfterMs ?? TEMPLATE_BUILD_POLL_MS, 1_000),
@@ -977,6 +988,8 @@ export class PlatformSandbox extends MastraSandbox {
         if (!transient || attempt >= CREATE_MAX_ATTEMPTS) throw error;
         await new Promise(resolve => setTimeout(resolve, CREATE_RETRY_BASE_DELAY_MS * attempt));
         attempt++;
+      } finally {
+        clearTimeout(capTimer);
       }
     }
     const requestMs = Date.now() - requestStartedAt;

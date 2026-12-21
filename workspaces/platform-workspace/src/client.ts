@@ -56,7 +56,7 @@ function resolveProxyUrl(): string {
  * when the caller doesn't already pass an `AbortSignal`. Long-running routes
  * (e.g. `POST /sandbox/:id/exec`) pass their own longer signal.
  */
-const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 
 export function requireOption<T>(value: T | undefined, name: string): T {
   if (!value) throw new Error(`${name} is required`);
@@ -126,8 +126,10 @@ export class PlatformApiError extends Error {
     this.body = body;
     this.code = parsed?.type;
     this.proxyMessage = parsed?.message;
-    const retryAfter = Number(headers?.get('retry-after') ?? NaN);
-    this.retryAfterMs = Number.isFinite(retryAfter) && retryAfter >= 0 ? retryAfter * 1000 : undefined;
+    // Only delta-seconds (RFC 9110); HTTP-dates and malformed values fall back to the caller's default.
+    const retryAfter = headers?.get('retry-after')?.trim();
+    const retryAfterMs = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : NaN;
+    this.retryAfterMs = Number.isSafeInteger(retryAfterMs) ? retryAfterMs : undefined;
   }
 }
 
