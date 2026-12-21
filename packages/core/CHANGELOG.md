@@ -1,5 +1,53 @@
 # @mastra/core
 
+## 1.92.0-alpha.5
+
+### Minor Changes
+
+- Vault bindings can now borrow an agent's project-level grant, not only a user's. An agent can bind a server in any environment of the same project to the grant it was given, and revoking that grant cuts the server off on its next request. Agent grants never reach across projects: an agent's org-level grant does not back bindings inside a project, while user grants keep inheriting from the project and org as before. ([#33997](https://github.com/mastra-ai/mastra/pull/33997))
+
+  ```ts
+  const grant = await vault.grants.create({ orgId, projectId, agentId, label: 'platform', credential });
+
+  const server = await vault.bind({
+    orgId,
+    projectId,
+    environmentId,
+    agentId,
+    target: { type: 'server', serverId: environmentId },
+    proxyUrl,
+  });
+  // Save server.id with the environment so you can recover or shut it down later.
+  await server.grants.add({ label: 'platform', credential: { type: 'parent', grantId: grant.id } });
+  ```
+
+- Added `vault.grants.links()` to list the active bindings that borrow a grant, oldest first. Use it to find and shut down workloads, such as servers an agent deployed, when you revoke the grant behind them. Links stay listed after the parent is revoked, until the borrowing grant itself is revoked. ([#33998](https://github.com/mastra-ai/mastra/pull/33998))
+
+  ```ts
+  await vault.grants.revoke({ orgId, projectId, agentId, grantId });
+
+  for (const link of await vault.grants.links({ orgId, grantId })) {
+    if (link.target !== 'server') continue;
+    // Look up the server by the binding.id you saved when you called vault.bind() for it.
+    const server = await servers.findByBindingId(link.bindingId);
+    if (server) await servers.stop(server.id);
+  }
+  ```
+
+### Patch Changes
+
+- Fixed durable agents skipping tool payload transforms on streamed tool input. `tool-call-delta` chunks now carry the `input-delta` transform result, as on regular agents, so display redaction covers tool arguments while they stream. ([#34019](https://github.com/mastra-ai/mastra/pull/34019))
+
+- Fixed durable agents dropping `status`, `code` and `expose` from errors that fail a run. An error thrown from memory or storage (for example a 403 refusal) now reaches `generate()` and the stream's error chunk with those fields, so a server can tell a refusal from an internal crash, as it can with a regular agent. ([#34021](https://github.com/mastra-ai/mastra/pull/34021))
+
+- Fixed semantic recall skipping messages that contain only a tool result. A message with no text is now embedded from its tool results (tool name plus result), so it can be recalled. Messages with text are embedded exactly as before. ([#34010](https://github.com/mastra-ai/mastra/pull/34010))
+
+- Fixed OpenAI reasoning models sometimes writing broken tool calls after seeing earlier calls in history. Earlier tool-call inputs are now sent with their keys in the order of the tool's input schema (keys the schema doesn't declare come last) instead of alphabetical order. ([#34007](https://github.com/mastra-ai/mastra/pull/34007))
+
+- Fixed Gemini 3 tool calls failing on the second step when served through an OpenAI-compatible provider such as Cloudflare AI Gateway. The thought signature from the first step is now sent back with the replayed tool call, so Gemini no longer rejects the request with "missing a thought_signature". ([#34023](https://github.com/mastra-ai/mastra/pull/34023))
+
+- Fixed `agent.stream()` failing silently when saving the reply to memory throws. A failed `saveMessages` (for example a lock timeout or dropped connection) now calls your `onError` callback once, and `result.error` holds the store error. Before, the run ended with empty text and neither `onFinish` nor `onError` was called. ([#34016](https://github.com/mastra-ai/mastra/pull/34016))
+
 ## 1.92.0-alpha.4
 
 ### Patch Changes

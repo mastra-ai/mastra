@@ -1,5 +1,9 @@
 # create-mastra
 
+## 1.44.2-alpha.5
+
+No changes in this release.
+
 ## 1.44.2-alpha.4
 
 No changes in this release.
