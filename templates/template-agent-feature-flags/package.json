@@ -45,7 +45,7 @@
     "@hono/node-server": "2.1.13",
     "undici@6": "7.30.5",
     "readdir-glob": {
-      "minimatch": "11.0.12"
+      "minimatch": "11.0.14"
     }
   }
 }

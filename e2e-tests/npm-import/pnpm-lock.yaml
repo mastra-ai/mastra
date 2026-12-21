@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  minimatch@>=7.0.0 <11.0.12: 11.0.12
+  minimatch@>=7.0.0 <11.0.14: 11.0.14
   glob@>=9.0.0 <14.0.2: 14.0.4
   body-parser@<1.20.9: 1.20.9
   vite@>=8.0.0 <8.3.3: 8.3.8
@@ -92,8 +92,8 @@ packages:
   '@emnapi/wasi-threads@2.2.0':
     resolution: {integrity: sha512-JP7OYH38Q7+pyTAe14raZHLQIK7BDKbdwji+Xi3pcd/6QkJYQH3SX4wu6EplGrGJWRepoNzedfm0G3B9Z4e9Rw==}
 
-  '@isaacs/nonrecursive-glob-match@1.1.0':
-    resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==}
+  '@isaacs/nonrecursive-glob-match@1.1.9':
+    resolution: {integrity: sha512-uXuV6TxU6czn7KUFnzIMwFCv4WJjOQWFViuBHIagewb5IVG4wvziEE6PIecZ68onEFrvfIRFoI1CqsQrKnC3tA==}
 
   '@jridgewell/sourcemap-codec@1.6.0':
     resolution: {integrity: sha512-T7jf+5zgsZHwNJ4lvQ7/aezbyk0nNX+zJVWpmHA7VYsEx7a7qr5Rg5IbtJFqkgze5Y2sruq1RUY8Q837Od7iFw==}
@@ -1153,8 +1153,8 @@ packages:
     resolution: {integrity: sha512-e5ISH9xMYU0DzrT+jl8q2ze9D6eWBto+I8CNpe+VI+K2J/F/k3PdkdTdz4wvGVH4NTpo+NRYTVIuMQEMMcsLqg==}
     engines: {node: ^12.20.0 || ^14.13.1 || >=16.0.0}
 
-  minimatch@11.0.12:
-    resolution: {integrity: sha512-dGyog28vhmnAFXZovYZ1g2HRZoWBXiVSkNSttBGkPU/1u33JN7ZX/iY+xsXbrDcTkkFfeG9kLrJ89IuHZvoxRg==}
+  minimatch@11.0.14:
+    resolution: {integrity: sha512-NCL5o9Okf0qNE8Wiz3YL3DRyaJtDJ0HL3kqT0aKHKqGeQvy+kGDy0tzv9VutOvKqUQ+Rs1rcamvdHwc094yYqQ==}
     engines: {node: 20 || >=22}
 
   minimist@1.2.8:
@@ -1792,7 +1792,7 @@ snapshots:
       tslib: 2.9.1
     optional: true
 
-  '@isaacs/nonrecursive-glob-match@1.1.0': {}
+  '@isaacs/nonrecursive-glob-match@1.1.9': {}
 
   '@jridgewell/sourcemap-codec@1.6.0': {}
 
@@ -1926,7 +1926,7 @@ snapshots:
       http-errors: 2.0.1
       http-status-codes: 2.3.0
       lodash: 4.18.1
-      minimatch: 11.0.12
+      minimatch: 11.0.14
       process-warning: 1.0.0
       semver: 7.8.6
 
@@ -1936,7 +1936,7 @@ snapshots:
       http-errors: 2.0.1
       http-status-codes: 2.3.0
       lodash: 4.18.1
-      minimatch: 11.0.12
+      minimatch: 11.0.14
       process-warning: 1.0.0
       semver: 7.8.6
 
@@ -2018,7 +2018,7 @@ snapshots:
     dependencies:
       '@verdaccio/core': 8.4.1
       debug: 4.4.3
-      minimatch: 11.0.12
+      minimatch: 11.0.14
       semver: 7.8.6
     transitivePeerDependencies:
       - supports-color
@@ -2877,9 +2877,9 @@ snapshots:
 
   mimic-response@4.0.0: {}
 
-  minimatch@11.0.12:
+  minimatch@11.0.14:
     dependencies:
-      '@isaacs/nonrecursive-glob-match': 1.1.0
+      '@isaacs/nonrecursive-glob-match': 1.1.9
       brace-expansion: 5.0.13
 
   minimist@1.2.8: {}

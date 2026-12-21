@@ -49,10 +49,10 @@
   "overrides": {
     "@hono/node-server": "2.1.13",
     "readdir-glob": {
-      "minimatch": "11.0.12"
+      "minimatch": "11.0.14"
     },
     "serve-handler": {
-      "minimatch": "11.0.12"
+      "minimatch": "11.0.14"
     },
     "undici@<7.30.5": "7.30.5"
   }

@@ -48,15 +48,17 @@
     "rimraf": {
       "glob": "14.0.9"
     },
+    "minimatch": "11.0.14",
     "readdir-glob": {
-      "minimatch": "11.0.12"
+      "minimatch": "11.0.14"
     },
     "serve-handler": {
-      "minimatch": "11.0.12"
+      "minimatch": "11.0.14"
     },
     "undici": "7.30.5",
     "@grpc/proto-loader": {
       "yargs": "18.2.0"
-    }
+    },
+    "@opentelemetry/core@>=3.0.0 <3.2.0": "3.2.0"
   }
 }

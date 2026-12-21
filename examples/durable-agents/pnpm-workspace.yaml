@@ -3,7 +3,7 @@ packages:
 
 overrides:
   # Vanta 2026-11-10: CVE-2026-118764 (minimatch >=7 <11.0.1, fixed in 11.0.1; target 11.0.9 since 2026-11-18) / CVE-2026-118773 (glob >=9 <=14.0.1; CVE-2026-137196 glob >=13.0.5 <=14.0.5, target 14.0.7 since 2026-12-01, 14.0.9 since 2026-12-11 for GHSA-c2rc-mfgr-7g6v); minimatch target 11.0.12 since 2026-12-11 (GHSA-49wm-jrhm-7jr8); cross-major, approved
-  'minimatch@>=7.0.0 <11.0.12': 11.0.12
+  'minimatch@>=7.0.0 <11.0.14': 11.0.14
   'glob@>=9.0.0 <14.0.9': 14.0.9
   proxy-addr: 2.0.8
   compression@<=1.8.1: 1.8.2
@@ -31,6 +31,10 @@ overrides:
   # Vanta 2026-11-16: AIKIDO-2026-461086 / GHSA-qrww-3xmv-qhgm (in-major floors)
   '@opentelemetry/resources@>=1.10.0 <2.12.1': 2.12.1
   '@opentelemetry/resources@>=3.0.0 <3.1.1': 3.1.1
+  # Vanta 2026-12-21: GHSA-773w-m6cf-ww8g. 2.x fixed in 2.12.2; parents pin 2.11.0 / 2.12.0 / 2.12.1.
+  '@opentelemetry/core@>=2.0.0 <2.12.2': 2.12.2
+  # Vanta 2026-12-21: systeminformation >=5.33.35. Pin 5.33.35; 5.33.38 is inside the 1-day release-age window.
+  systeminformation: 5.33.35
   # Vanta 2026-10-02: force fixed majors for findings whose parents have no release on them yet.
   'yargs@<18.1.0': 18.2.0
   'protobufjs@<8.8.0': 8.8.0

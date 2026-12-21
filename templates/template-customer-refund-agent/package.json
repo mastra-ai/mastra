@@ -87,13 +87,15 @@
     "vite": "8.3.8",
     "wsl-utils": "1.0.1",
     "@ts-morph/common": {
-      "minimatch": "11.0.12"
+      "minimatch": "11.0.14"
     },
     "readdir-glob": {
-      "minimatch": "11.0.12"
+      "minimatch": "11.0.14"
     },
     "serve-handler": {
-      "minimatch": "11.0.12"
-    }
+      "minimatch": "11.0.14"
+    },
+    "minimatch": "11.0.14",
+    "systeminformation": "5.33.35"
   }
 }
