@@ -276,6 +276,17 @@ describe('reaching the run Postgres names as the thread holder (Postgres)', () =
     expect(world.prompts.at(-1)!.split('also add a note')).toHaveLength(2);
   }, 60_000);
 
+  it('an abort from a server this one shares no bus with stops nothing and says so', async () => {
+    const world = newWorld();
+    const first = await startServer(world, { pay: 0 });
+    const second = await startServer(world, { pay: 0 });
+    const turn = await liveTurn(world, first);
+
+    expect(await second.agent.__abortThreadStreamAcrossProcesses(turn.target)).toBe(false);
+    turn.release();
+    expect((await turn.done).text).toBe('ok');
+  }, 60_000);
+
   it('a message whose event to the run fails to publish still reaches the run once', async () => {
     const world = newWorld();
     const bus = { pubsub: new EventEmitterPubSub(), cache: new InMemoryServerCache() };
