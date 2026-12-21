@@ -329,6 +329,25 @@ describe('Gemini schema rules: keyword matrix', () => {
 });
 
 describe('Gemini schema rules: schema shape', () => {
+  it.each([false, true])('points nested references at root definitions (recursive: %s)', recursive => {
+    const ref = '#/properties/a~1b';
+    const result = sent({
+      type: 'object',
+      properties: {
+        'a/b': {
+          type: 'object',
+          properties: { id: { type: 'string' }, ...(recursive ? { child: { $ref: ref } } : {}) },
+        },
+        copy: { $ref: ref },
+      },
+    });
+    const pointer = result.properties.copy.$ref;
+    expect(pointer).toMatch(/^#\/definitions\/[^/]+$/);
+    const target = result.definitions[pointer.split('/')[2]];
+    expect(target.properties.id).toEqual({ type: 'string' });
+    if (recursive) expect(target.properties.child.$ref).toBe(pointer);
+  });
+
   it('normalizes generated array branches', () => {
     const value = sent(root({ type: ['string', 'array'], minItems: 1 })).properties.v;
     expect(value.anyOf[1]).toMatchObject({ type: 'array', items: {}, description: 'At least 1 items.' });
