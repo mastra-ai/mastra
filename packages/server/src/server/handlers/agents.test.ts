@@ -5889,6 +5889,27 @@ describe('Agent Routes Authorization', () => {
       });
     });
 
+    it('closes the thread stream if the client disconnects while the subscription is opening', async () => {
+      const abort = new AbortController();
+      const opening = SUBSCRIBE_AGENT_THREAD_ROUTE.handler({
+        mastra,
+        agentId: 'test-agent',
+        requestContext: createContextWithReservedKeys({ resourceId: 'user-a' }),
+        abortSignal: abort.signal,
+        threadId: 'opening-thread',
+        withInitialHistory: true,
+      });
+      abort.abort();
+
+      const stream = (await opening) as ReadableStream;
+      const reader = stream.getReader();
+      try {
+        await expect(reader.read()).resolves.toEqual({ done: true, value: undefined });
+      } finally {
+        await reader.cancel();
+      }
+    });
+
     it('should clear heartbeat timers when an idle subscription stream is aborted', async () => {
       vi.useFakeTimers();
       try {
