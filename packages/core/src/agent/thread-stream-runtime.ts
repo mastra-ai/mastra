@@ -11351,6 +11351,8 @@ export class AgentThreadStreamRuntime {
     // (the signal was queued onto the winning run, not run locally).
     const localClaimedOwner = state.claimedThreadOwners.get(reservedKey);
     const sharePendingAdmission = !localClaimedOwner && !target.ifIdle?.requireClaimedOwner;
+    // The run that won the lease when this pinned signal was discarded; signals that joined this reservation still go there.
+    let pinnedDiscardWinner: string | undefined;
     const accepted: Promise<SendAgentSignalAccepted<OUTPUT>> = (async () => {
       if (localClaimedOwner) {
         if (state.activeThreadRunIds.get(reservedKey) === reservedRunId) {
@@ -11497,7 +11499,14 @@ export class AgentThreadStreamRuntime {
         }
 
         // A signal pinned to a run is never delivered into a different run.
-        if (winnerRunId && target.runId && winnerRunId !== target.runId) {
+        // A legacy retake token still names the run it hands over to.
+        if (
+          winnerRunId &&
+          target.runId &&
+          winnerRunId !== target.runId &&
+          forwardedSignalRunId(lease.owner) !== target.runId
+        ) {
+          pinnedDiscardWinner = winnerRunId;
           return { action: 'discard' as const };
         }
         // The winner's scopes are unknown here, so a signal naming scopes waits for it.
@@ -11566,6 +11575,9 @@ export class AgentThreadStreamRuntime {
             return { action: 'remote' as const, runId: admission.runId };
           }
           if (admission.action === 'blocked') return { action: 'blocked' as const, runId: admission.runId };
+          if (admission.action === 'discard' && pinnedDiscardWinner) {
+            return { action: 'remote' as const, runId: pinnedDiscardWinner };
+          }
           throw new Error(`Unexpected ${admission.action} result while reserving ${describeThreadKey(reservedKey)}`);
         }),
       );
