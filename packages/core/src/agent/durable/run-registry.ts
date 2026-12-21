@@ -1,5 +1,6 @@
 import { TTLCache } from '@isaacs/ttlcache';
 import type { MastraScorer } from '../../evals/base';
+import type { PubSub } from '../../events/pubsub';
 import { reachesOtherProcesses } from '../../events/reach';
 import type { MastraLanguageModel } from '../../llm/model/shared.types';
 import { executionFailureTermination } from '../../loop/shared/execution-outcome';
@@ -152,6 +153,12 @@ export const globalRunRegistry = {
 /** Read the entry `mastra` holds for a run, as seen from a workflow step running under it. */
 export function getRunRegistryEntry(runId: string, mastra: Mastra | undefined): RunRegistryEntry | undefined {
   return globalRunRegistry.get(runId, mastra);
+}
+
+/** Whether a Mastra instance in this process on the same raw bus as `pubsub` holds an entry for the run. */
+export function isRunRegisteredOnBus(runId: string, pubsub: PubSub): boolean {
+  const bus = pubsub.__rawBus();
+  return [...(entriesOf(runId, false)?.values() ?? [])].some(entry => entry.mastra?.pubsub.__rawBus() === bus);
 }
 
 /**
