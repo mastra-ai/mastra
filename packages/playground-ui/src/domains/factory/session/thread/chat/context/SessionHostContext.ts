@@ -52,7 +52,12 @@ export interface SessionHost {
    * Absent on hosts without workspaces.
    */
   workspacePath?: string;
-  /** What the empty composer asks for; defaults to "Ask Mastra Code". */
+  /**
+   * The agent the open session talks to, e.g. the project's managed agent: the header names it, and the empty
+   * composer asks it. Absent where every session talks to the same agent.
+   */
+  agentName?: string;
+  /** What the empty composer asks for; defaults to "Ask <agentName>", else "Ask Mastra Code". */
   composerPlaceholder?: string;
   /** The product name the tab title ends with; defaults to "Mastra Factory". */
   appTitle?: string;

@@ -10,10 +10,12 @@ import type { CardWorkspaceSlot } from '../card-panel/card-panel-host';
 import { CardPanelStageBar } from '../card-panel/card-panel-stage-bar';
 import { NO_SESSION_CARD } from '../card-panel/session-card-context';
 import type { SessionCardState } from '../card-panel/session-card-context';
+import { phaseAgentName } from '../rules/phase-summary';
 import { CardStageSummary } from '../session/card-stage-bar';
 import { useSessionHost } from '../session/thread/chat/context/SessionHostContext';
 import type { SessionFrameSlots } from './session-frame';
 import { Button } from '@/ds/components/Button';
+import { Txt } from '@/ds/components/Txt';
 import { IconArrowRight } from '@/ds/icons/central/IconArrowRight';
 
 /** One of the sessions a card holds, one per context it ran in. */
@@ -33,7 +35,10 @@ export interface CardSessionFrameOptions {
   controls?: CardControls;
   /** The open session's repository slug and the pull requests its thread follows, for the stage bar's descriptions. */
   pullRequests?: { repository: string | undefined; subscriptions: readonly PullRequestSubscription[] };
-  /** The open session's own title, shown in the header while its thread has no card. Leave it out while the host reads the card. */
+  /**
+   * The open session's own title, shown in the header while its thread has no card, in place of the session's agent
+   * (`SessionHost.agentName`). Leave it out while the host reads the card.
+   */
   sessionTitle?: string;
   /** The side panel's heading: `SessionPanelSubject`, or its `Skeleton` while the host reads. */
   panelSubject?: (lead: ReactNode) => ReactNode;
@@ -76,7 +81,11 @@ function openSessionContext(
   return { ...open, workingSession: sessions.find(candidate => candidate.current) };
 }
 
-/** The header and panel of an open thread: its card's stage bar and the card, else the session's own. */
+/**
+ * The header and panel of an open thread: its card's stage bar and the card, else the session's own. The title
+ * names the session's agent when the host does (`SessionHost.agentName`): after the card's "<context> session",
+ * or on its own where the thread has no other title.
+ */
 export function useCardSessionFrame({
   sessionCard = NO_SESSION_CARD,
   workspacePath,
@@ -89,14 +98,16 @@ export function useCardSessionFrame({
   contextMenu,
   sessionMenu,
 }: CardSessionFrameOptions = {}): SessionFrameSlots {
-  const { sessionId, threadId, links, LinkComponent } = useSessionHost();
-  const { item, sessionItems, board, boards } = sessionCard;
+  const { sessionId, threadId, links, LinkComponent, agentName } = useSessionHost();
+  const { item, sessionItems, board, boards, agents } = sessionCard;
 
   const openContext = item && sessionId && threadId ? openSessionContext(item, board, sessionId, threadId) : undefined;
   const switchable = openContext && openContext.sessions.length > 1 ? openContext : undefined;
-  const title = item ? switchable && `${switchable.label} session` : sessionTitle;
+  const contextTitle = switchable && `${switchable.label} session`;
+  const title = item ? withAgent(contextTitle, agentName) : sessionTitle || agentName;
   const note = (boards !== undefined && board === undefined ? 'Board not installed' : undefined) ?? stageNote;
   const stage = item && currentItemStage(item, board);
+  const stagePhase = stage === undefined ? undefined : board?.phases.find(phase => phase.id === stage);
 
   return {
     panel:
@@ -128,6 +139,7 @@ export function useCardSessionFrame({
           item={item}
           sessionItems={sessionItems}
           board={board}
+          agents={agents}
           controls={controls}
           repository={pullRequests?.repository}
           subscriptions={pullRequests?.subscriptions}
@@ -135,9 +147,28 @@ export function useCardSessionFrame({
         />
       ) : stage !== undefined && note ? (
         <CardStageSummary
-          phase={{ id: stage, name: phaseLabel(board, stage), ...phaseLookOf(board, stage) }}
+          phase={{
+            id: stage,
+            name: phaseLabel(board, stage),
+            agent: stagePhase && phaseAgentName(stagePhase, agents),
+            ...phaseLookOf(board, stage),
+          }}
           note={note}
         />
       ) : undefined,
   };
+}
+
+/** The card's session title ("Build session"), then the session's agent, muted. Either alone when the other is missing. */
+function withAgent(title: string | undefined, agentName: string | undefined): ReactNode {
+  if (!title || !agentName) return title || agentName;
+  return (
+    <span className="flex min-w-0 gap-1.5">
+      <span className="truncate">{title}</span>
+      {/* The gap lays the two out; the space keeps them two words for a screen reader. */}{' '}
+      <Txt as="span" variant="label" tone="muted" truncate>
+        {agentName}
+      </Txt>
+    </span>
+  );
 }

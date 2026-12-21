@@ -16,6 +16,8 @@ import { useClock } from '@/hooks/use-clock';
 export interface CardStagePhase extends PhaseLook {
   id: string;
   name: string;
+  /** The agent that runs the phase, when it isn't the default one; shown after the phase's name. */
+  agent?: string;
   /** What moving there does; shown under the option. */
   description?: string;
   /** Why the card can't move there right now. Disables the option. */
@@ -37,6 +39,21 @@ export interface CardStageBarProps {
   /** How the time in phase reads; defaults to `<1m`, `20m`, `2h 5m`. */
   elapsed?: (from: number, to: number) => string;
   onMove: (phaseId: string) => void;
+}
+
+/** The phase's name with the agent that runs it, for an accessible label: "Planning, run by Gavin". */
+function phaseLabel(phase: CardStagePhase): string {
+  return phase.agent ? `${phase.name}, run by ${phase.agent}` : phase.name;
+}
+
+/** The agent that runs the phase, muted after its name, when it isn't the default one. */
+function PhaseAgent({ agent }: { agent: string | undefined }) {
+  if (!agent) return null;
+  return (
+    <Txt as="span" variant="label" tone="muted" truncate>
+      {agent}
+    </Txt>
+  );
 }
 
 /**
@@ -72,13 +89,16 @@ export function CardStageBar({
         key={phase.id}
         value={phase.id}
         closeOnClick
-        aria-label={own ? `${phase.name}, current stage` : `Move to ${phase.name}`}
+        aria-label={own ? `${phaseLabel(phase)}, current stage` : `Move to ${phaseLabel(phase)}`}
         multiline
         disabled={!own && phase.blockedReason !== undefined}
       >
         {icon(phase)}
         <div className="flex min-w-0 flex-col">
-          <span className="truncate">{phase.name}</span>
+          <span className="flex min-w-0 gap-1.5">
+            <span className="truncate">{phase.name}</span>
+            <PhaseAgent agent={phase.agent} />
+          </span>
           {own ? null : (
             <Txt as="span" variant="meta" tone="muted">
               {phase.blockedReason ?? phase.description}
@@ -98,12 +118,13 @@ export function CardStageBar({
         <DropdownMenu.Trigger
           variant="subtle"
           size="sm"
-          aria-label={`Change stage from ${current.name}`}
+          aria-label={`Change stage from ${phaseLabel(current)}`}
           disabled={moving}
           className="min-w-0"
         >
           {icon(current)}
           <span className="truncate">{current.name}</span>
+          <PhaseAgent agent={current.agent} />
           {elapsed ? (
             <Txt as="span" variant="meta" tone="muted" font="mono">
               {elapsed}
@@ -198,6 +219,7 @@ export function CardStageSummary({ phase, note }: { phase: CardStagePhase; note?
         <Txt as="span" variant="label" truncate>
           {phase.name}
         </Txt>
+        <PhaseAgent agent={phase.agent} />
         {note ? (
           <Txt as="span" variant="meta" tone="muted" truncate>
             {note}
