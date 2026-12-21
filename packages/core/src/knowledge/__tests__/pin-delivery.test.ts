@@ -208,3 +208,67 @@ describe('Knowledge pin delivery cost', () => {
     }
   });
 });
+
+describe('Knowledge pin text under pressure', () => {
+  it.each([
+    { scenario: 'long then short', sizes: [700, 1] },
+    { scenario: 'two long', sizes: [700, 700] },
+    { scenario: 'short then long with overflow', sizes: [1, 700, 700], maxPins: 2 },
+    { scenario: 'many long', sizes: Array<number>(30).fill(700) },
+    { scenario: 'configured page and listing before stored pins', sizes: [700, 1], config: true },
+  ])('keeps body text in priority order: $scenario', async ({ sizes, maxPins, config }) => {
+    const storage = new InMemoryStore();
+    const knowledge = new Knowledge({
+      storage,
+      scopes: {
+        ...scopes,
+        'org:$orgId': {
+          ...knowledgeMemoryScopes()['org:$orgId'],
+          pinnedContext: config ? ['org:$orgId#guide', { list: 'org:$orgId' }] : [],
+        },
+      },
+      pinnedContext: { maxPins, maxTokens: 500 },
+    });
+    const pages = (await storage.getStore('knowledge'))!;
+    const { scope } = await pages.materializeScope({
+      address: 'org:acme',
+      declaration: 'org:$orgId',
+      name: 'Org',
+      provenance: host,
+    });
+    if (config)
+      await pages.createPage({
+        parentId: scope.id,
+        key: 'guide',
+        name: 'Guide',
+        body: 'Important guidance. '.repeat(700),
+        provenance: host,
+      });
+    for (const [i, size] of sizes.entries()) {
+      const page = await pages.createPage({
+        parentId: scope.id,
+        key: `page${i}`,
+        name: `Page ${i}`,
+        body: `Instruction ${i}. ` + 'word '.repeat(size),
+        provenance: host,
+      });
+      await pages.addPinAudience({
+        pageId: page.id,
+        audience: [i === 0 ? 'role:acme:vip' : 'org:acme'],
+        createdBy: 'host',
+      });
+    }
+    const pins = await knowledge.getPinnedContext({ principals: ['org:acme', 'role:acme:vip'], read: true });
+    expect(pins.reduce((sum, pin) => sum + estimateTokenCount(pin.text), 0)).toBeLessThanOrEqual(500);
+    if (config) {
+      expect(pins[0]?.text).toContain('Important guidance');
+      expect(pins[1]?.text).toContain('Pages under Org');
+    }
+    const stored = pins.slice(config ? 2 : 0).filter(pin => pin.id !== PIN_OVERFLOW_ID);
+    expect(stored[0]?.text ?? pins.at(-1)?.text).toContain('Instruction 0.');
+    expect(stored.length).toBeGreaterThanOrEqual(2);
+    for (const pin of stored) expect(pin.text).toContain('Instruction');
+    if (sizes.length === 2) expect(stored[1]?.text).toContain('Instruction 1.');
+    if (sizes.length > 2) expect(pins.at(-1)?.id).toBe(PIN_OVERFLOW_ID);
+  });
+});
