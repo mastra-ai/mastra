@@ -1286,7 +1286,8 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
   ): Promise<void> {
     const member: FanoutMember = { joining: [] };
     sub.members.set(cb, member);
-    const active = () => sub.members.get(cb) === member && !sub.stopped;
+    // A caller that unsubscribed mid-join gets nothing more, including replayed entries.
+    const active = () => sub.members.get(cb) === member && !sub.stopped && !attempt.cancelled;
 
     try {
       if (anchor === '$') {

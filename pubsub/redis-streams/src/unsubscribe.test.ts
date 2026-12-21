@@ -317,6 +317,26 @@ describe('unsubscribe acquired batches', () => {
     expect(replacement.quit).not.toHaveBeenCalled();
   });
 
+  it('delivers no replayed entry to a fan-out member that unsubscribes mid-join (#33468)', async () => {
+    const page = deferred<typeof entries>();
+    const opener = vi.fn();
+    await ps.subscribe('topic', opener);
+    // The shared fan-out group has delivered all ten entries, so the joiner replays them.
+    const group = writer.xGroupCreate.mock.calls[0]![1] as string;
+    Object.assign(writer, {
+      xInfoGroups: vi.fn(async () => [{ name: group, 'last-delivered-id': '10-0' }]),
+      xRange: vi.fn(() => page.promise),
+    });
+    const joiner = vi.fn();
+    const joining = ps.subscribe('topic', joiner);
+    await vi.advanceTimersByTimeAsync(0);
+    await ps.unsubscribe('topic', joiner);
+    page.resolve(entries);
+    await joining;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(joiner).not.toHaveBeenCalled();
+  });
+
   it('close() tears down a subscription registered by an in-flight subscribe', async () => {
     const connectGate = deferred<void>();
     reader.connect = vi.fn(() => connectGate.promise);
