@@ -659,6 +659,31 @@ describe('CachingPubSub', () => {
       });
     });
 
+    describe('subscription lifetime (#33467)', () => {
+      it('keeps one topic live when the same callback unsubscribes from another', async () => {
+        const received: string[] = [];
+        const cb = (e: Event) => void received.push(e.data.t);
+        await cachingPubsub.subscribeFromOffset('iso-a', 0, cb);
+        await cachingPubsub.subscribeFromOffset('iso-b', 0, cb);
+        await cachingPubsub.unsubscribe('iso-a', cb);
+        await cachingPubsub.publish('iso-a', { type: 'chunk', runId: 'r', data: { t: 'a' } });
+        await cachingPubsub.publish('iso-b', { type: 'chunk', runId: 'r', data: { t: 'b' } });
+        await vi.waitFor(() => expect(received).toEqual(['b']));
+        await new Promise(r => setTimeout(r, 20));
+        expect(received).toEqual(['b']);
+      });
+
+      it('stops deliveries after unsubscribe once setup has finished', async () => {
+        const received: number[] = [];
+        const cb = (e: Event) => void received.push(e.data.i);
+        await cachingPubsub.subscribeFromOffset('life', 0, cb);
+        await cachingPubsub.unsubscribe('life', cb);
+        await cachingPubsub.publish('life', { type: 'chunk', runId: 'r', data: { i: 1 } });
+        await new Promise(r => setTimeout(r, 20));
+        expect(received).toEqual([]);
+      });
+    });
+
     it('should not duplicate an event published while the subscription is being established', async () => {
       const topic = 'offset-race-topic';
       const received: string[] = [];
@@ -1253,9 +1278,8 @@ describe('CachingPubSub', () => {
       }
       await vi.waitFor(() => expect(callback).toHaveBeenCalledTimes(51)); // 1 cached + 50 live
 
-      // Get the wrappedCb from the callbackMap
-      const callbackMap = (cachingPubsub as any).callbackMap as Map<any, any>;
-      const wrappedCb = callbackMap.get(callback);
+      const subscriptions = (cachingPubsub as any).subscriptions as Map<string, Map<any, any>>;
+      const wrappedCb = subscriptions.get(topic)?.get(callback)?.wrapped;
       expect(wrappedCb).toBeDefined();
 
       // An index above the cursor is delivered (the log cannot supply the gap,

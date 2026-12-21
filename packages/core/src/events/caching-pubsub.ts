@@ -138,10 +138,11 @@ export class CachingPubSub extends PubSub {
   private readonly shouldCache?: (topic: string) => boolean;
   private readonly extendExistingLogsOnly: boolean;
   private readonly logTtls: CachedLogTtls;
-  /** Maps original callbacks to their wrapped versions for proper unsubscribe */
-  private callbackMap = new Map<EventCallback, EventCallback>();
-  // Stops a subscribeFromOffset() setup that is still running when its caller unsubscribes.
-  private setupClosers = new Map<EventCallback, () => void>();
+  /**
+   * Live subscriptions per topic: the wrapped callback registered on the inner transport and a
+   * closer that stops setup, history replay and queued deliveries once the caller unsubscribes.
+   */
+  private subscriptions = new Map<string, Map<EventCallback, { wrapped?: EventCallback; close: () => void }>>();
 
   /**
    * Log indices per topic that were appended to the cache but whose live
@@ -422,9 +423,16 @@ export class CachingPubSub extends PubSub {
     const close = () => {
       closed = true;
     };
-    this.setupClosers.set(cb, close);
-    const endSetup = () => {
-      if (this.setupClosers.get(cb) === close) this.setupClosers.delete(cb);
+    const entry: { wrapped?: EventCallback; close: () => void } = { close };
+    let topicSubs = this.subscriptions.get(topic);
+    if (!topicSubs) this.subscriptions.set(topic, (topicSubs = new Map()));
+    topicSubs.set(cb, entry);
+    // Removes only this subscription's entry; a newer subscribe with the same callback keeps its own.
+    const forget = () => {
+      const subs = this.subscriptions.get(topic);
+      if (subs?.get(cb) !== entry) return;
+      subs.delete(cb);
+      if (subs.size === 0) this.subscriptions.delete(topic);
     };
 
     let next = offset;
@@ -638,8 +646,8 @@ export class CachingPubSub extends PubSub {
       return track(result as Promise<void>, nack);
     };
 
-    if (closed) return endSetup();
-    this.callbackMap.set(cb, wrappedCb);
+    if (closed) return;
+    entry.wrapped = wrappedCb;
     try {
       // Subscribe before reading history so no frame is missed. Live frames
       // arriving during the read queue behind it.
@@ -679,11 +687,9 @@ export class CachingPubSub extends PubSub {
     } catch (error) {
       // Rollback so the callback isn't stranded on the inner transport.
       closed = true;
-      this.callbackMap.delete(cb);
+      forget();
       await this.inner.unsubscribe(topic, wrappedCb).catch(() => {});
       throw error;
-    } finally {
-      endSetup();
     }
   }
 
@@ -691,11 +697,14 @@ export class CachingPubSub extends PubSub {
    * Unsubscribe from a topic.
    */
   async unsubscribe(topic: string, cb: EventCallback): Promise<void> {
-    this.setupClosers.get(cb)?.();
-    this.setupClosers.delete(cb);
-    const wrappedCb = this.callbackMap.get(cb) ?? cb;
-    this.callbackMap.delete(cb);
-    await this.inner.unsubscribe(topic, wrappedCb);
+    const subs = this.subscriptions.get(topic);
+    const entry = subs?.get(cb);
+    if (entry) {
+      entry.close();
+      subs!.delete(cb);
+      if (subs!.size === 0) this.subscriptions.delete(topic);
+    }
+    await this.inner.unsubscribe(topic, entry?.wrapped ?? cb);
   }
 
   /**
