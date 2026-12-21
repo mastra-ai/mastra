@@ -188,6 +188,7 @@ const durableAgenticInputSchema = z.object({
   agentId: z.string(),
   agentName: z.string().optional(),
   signalsStored: z.boolean().optional(),
+  threadAdmitted: z.boolean().optional(),
   // Exact stored version id the run resolved to at start time; resume()/recover()
   // read it from the persisted workflow input to pin the run to that version
   // (#22128). Absent for purely code-defined agents.
@@ -596,6 +597,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
           ...(await storeAccumulatedSteps(params, accumulatedSteps)),
           agentVersionId: initData.agentVersionId,
           ...(initData.signalsStored ? { signalsStored: true } : {}),
+          ...(initData.threadAdmitted ? { threadAdmitted: true } : {}),
           modelList: initData.modelList,
         });
       }
@@ -670,6 +672,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
               agentVersionId: state.agentVersionId,
               agentName: state.agentName,
               ...(state.signalsStored ? { signalsStored: true } : {}),
+              ...(state.threadAdmitted ? { threadAdmitted: true } : {}),
               messageListState: state.messageListState,
               initialUntaggedSystemMessages: state.initialUntaggedSystemMessages,
               modelConfig: state.modelConfig,
@@ -792,6 +795,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
               ...(await storeAccumulatedSteps(params, accumulatedSteps)),
               agentVersionId: initData.agentVersionId,
               ...(initData.signalsStored ? { signalsStored: true } : {}),
+              ...(initData.threadAdmitted ? { threadAdmitted: true } : {}),
               modelList: initData.modelList,
             };
 
