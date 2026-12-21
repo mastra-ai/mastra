@@ -598,6 +598,28 @@ describe('a thread runs one turn at a time across servers', () => {
       expect(stored.filter(text => text.includes('queued answered'))).toHaveLength(1);
       expect(await d.pendingSignals()).toEqual([]);
     }, 180_000);
+
+    it('a message the server that started a turn sends to it reaches that turn once, wherever its steps run', async () => {
+      const d = await start(engine);
+      const starter = await d.server('starter', engine === 'evented' ? { NO_WORKERS: '1' } : {});
+      if (engine === 'evented') await d.server('worker');
+      d.hold('first');
+      starter.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      const { runId } = await starter.next('started');
+      await d.opened('first');
+      starter.send({ cmd: 'signal', text: 'SIGNAL_T: also add a note' });
+      expect(await starter.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
+
+      const done = starter.next('done');
+      d.release('first');
+      const ended = await done;
+      expect(ended.runId).toBe(runId);
+      expect(ended.error).toBeUndefined();
+      expect(d.events('model-open', 'first').some(call => call.signal)).toBe(true);
+      expect(d.events('model-open').filter(call => call.who !== 'first')).toEqual([]);
+      expect((await d.storedTexts()).filter(text => text.includes('SIGNAL_T'))).toHaveLength(1);
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
   });
 
   describe.each(ENGINES)('%s', engine => {
