@@ -1122,6 +1122,78 @@ describe('SemanticRecall', () => {
       });
     });
 
+    it('embeds a tool-result-only assistant response without the working-memory invocation', async () => {
+      const doEmbed = vi.fn(async ({ values }: { values: string[] }) => ({
+        embeddings: values.map(() => [0.1, 0.2, 0.3]),
+      }));
+      const upsert = vi.fn().mockResolvedValue(undefined);
+      const processor = new SemanticRecall({
+        storage: { listMessages: vi.fn(), getThreadById: vi.fn().mockResolvedValue(null) } as any,
+        embedder: { modelId: 'test-model', doEmbed } as any,
+        vector: { upsert, query: vi.fn(), createIndex: vi.fn(), listIndexes: vi.fn().mockResolvedValue([]) } as any,
+      });
+
+      const userMessage = createTestMessage('msg-user-1', 'user', 'What is the weather?');
+      const assistantMessage: MastraDBMessage = {
+        id: 'msg-assistant-1',
+        role: 'assistant',
+        content: {
+          format: 2,
+          parts: [
+            {
+              type: 'tool-invocation',
+              toolInvocation: {
+                state: 'result',
+                toolCallId: 'call-wm',
+                toolName: 'updateWorkingMemory',
+                args: { memory: 'SECRET-PAYLOAD' },
+                result: { ok: true },
+              },
+            },
+            {
+              type: 'tool-invocation',
+              toolInvocation: {
+                state: 'result',
+                toolCallId: 'call-weather',
+                toolName: 'getWeather',
+                args: { city: 'ZEBRA-7731' },
+                result: { tempC: 18 },
+              },
+            },
+          ],
+        } as any,
+        createdAt: new Date('2024-01-01T10:00:01Z'),
+      };
+
+      const requestContext = new RequestContext();
+      requestContext.set('MastraMemory', { thread: { id: 'thread-123' }, resourceId: 'user-456' });
+      const messageList = new MessageList();
+      messageList.add([userMessage, assistantMessage], 'input');
+
+      await processor.processOutputResult({
+        messages: [userMessage, assistantMessage],
+        messageList,
+        abort: vi.fn() as any,
+        requestContext,
+      });
+
+      const embeddedText = doEmbed.mock.calls
+        .flatMap(([args]) => args.values)
+        .filter((value: string) => value.includes('getWeather'))
+        .join('\n');
+      expect(embeddedText).toContain('getWeather');
+      expect(embeddedText).toContain('ZEBRA-7731');
+      expect(embeddedText).toContain('tempC');
+      expect(embeddedText).not.toContain('updateWorkingMemory');
+      expect(embeddedText).not.toContain('SECRET-PAYLOAD');
+
+      const assistantRow = upsert.mock.calls[0]![0].metadata.find((row: any) => row.message_id === 'msg-assistant-1');
+      expect(assistantRow.content).toContain('getWeather');
+      expect(assistantRow.content).toContain('ZEBRA-7731');
+      expect(assistantRow.content).not.toContain('updateWorkingMemory');
+      expect(assistantRow.content).not.toContain('SECRET-PAYLOAD');
+    });
+
     it('embeds the chunks of a long message in one request, and still writes other messages when one fails', async () => {
       const doEmbed = vi.fn(async ({ values }: { values: string[] }) => {
         if (values.includes('broken')) throw new Error('rate limited');
