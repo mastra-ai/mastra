@@ -8,7 +8,6 @@
 [data-slot='composer']:not(
   [data-open],
   :has(
-    [data-slot='composer-input'][data-variant='textarea'],
     [data-slot='composer-attachments'],
     [data-slot='composer-annotations'],
     [data-slot='composer-actions'] > :not([data-slot^='composer-actions-'])
