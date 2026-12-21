@@ -83,33 +83,35 @@ export function ModelPackTimeline({
                       />
                     </div>
                     {entries.length > 1 && (
-                      <DropdownMenu>
-                        <DropdownMenu.Trigger
-                          size="icon-sm"
-                          variant="ghost"
-                          aria-label={`${label} actions`}
-                          className="pointer-fine:opacity-0 pointer-fine:group-focus-within/model:opacity-100 pointer-fine:group-hover/model:opacity-100 pointer-fine:aria-expanded:opacity-100"
-                          tooltip={`${label} actions`}
-                          disabled={disabled}
-                        >
-                          <IconDotGrid1x3Horizontal />
-                        </DropdownMenu.Trigger>
-                        <DropdownMenu.Content align="end">
-                          <DropdownMenu.Item disabled={index === 0} onClick={() => move(index - 1)}>
-                            <IconArrowUp /> Move up
-                          </DropdownMenu.Item>
-                          <DropdownMenu.Item disabled={index === entries.length - 1} onClick={() => move(index + 1)}>
-                            <IconArrowDown /> Move down
-                          </DropdownMenu.Item>
-                          <DropdownMenu.Separator />
-                          <DropdownMenu.Item
-                            variant="destructive"
-                            onClick={() => onChange(entries.filter((_, at) => at !== index))}
+                      // The row's actions show while it is hovered or focused, or while their menu is open.
+                      <span className="flex shrink-0 pointer-fine:opacity-0 pointer-fine:group-focus-within/model:opacity-100 pointer-fine:group-hover/model:opacity-100 pointer-fine:has-[[aria-expanded=true]]:opacity-100">
+                        <DropdownMenu>
+                          <DropdownMenu.Trigger
+                            size="icon-sm"
+                            variant="ghost"
+                            aria-label={`${label} actions`}
+                            tooltip={`${label} actions`}
+                            disabled={disabled}
                           >
-                            <TrashIcon /> Remove model
-                          </DropdownMenu.Item>
-                        </DropdownMenu.Content>
-                      </DropdownMenu>
+                            <IconDotGrid1x3Horizontal />
+                          </DropdownMenu.Trigger>
+                          <DropdownMenu.Content align="end">
+                            <DropdownMenu.Item disabled={index === 0} onClick={() => move(index - 1)}>
+                              <IconArrowUp /> Move up
+                            </DropdownMenu.Item>
+                            <DropdownMenu.Item disabled={index === entries.length - 1} onClick={() => move(index + 1)}>
+                              <IconArrowDown /> Move down
+                            </DropdownMenu.Item>
+                            <DropdownMenu.Separator />
+                            <DropdownMenu.Item
+                              variant="destructive"
+                              onClick={() => onChange(entries.filter((_, at) => at !== index))}
+                            >
+                              <TrashIcon /> Remove model
+                            </DropdownMenu.Item>
+                          </DropdownMenu.Content>
+                        </DropdownMenu>
+                      </span>
                     )}
                   </div>
                 ) : (

@@ -43,7 +43,7 @@ export type WorkflowRunStartOptions = {
   perStep?: boolean;
 } & Partial<ObservabilityContext>;
 
-export type { ChunkType, WorkflowStreamEvent } from '../stream/types';
+export type { ChunkType, WorkflowStreamEvent, WorkflowRunOutputChunk } from '../stream/types';
 export type { MastraWorkflowStream } from '../stream/MastraWorkflowStream';
 
 export type WorkflowEngineType = string;
@@ -432,6 +432,12 @@ export interface WorkflowRunState {
    */
   prunedAtSeq?: number;
   /**
+   * Set to `'output'` by the evented engine when a run ends: `result` then holds the workflow
+   * output. Evented runs ended before #29759 lack it and hold the last step's result record.
+   * @internal
+   */
+  resultFormat?: 'output';
+  /**
    * Epoch ms when an agent resume claimed this suspended run (status `pending`). Lets a later
    * resume recognize a claim abandoned by a process that died before starting the run.
    * @internal
@@ -719,6 +725,37 @@ export interface WorkflowOptions<TStorageVersion extends 1 | 2 = 1> {
    * @internal Set by durable agent workflows.
    */
   watchExecutionLoss?: (requestContext: RequestContext, runId: string, onLost: (error: Error) => void) => () => void;
+
+  /**
+   * Whether a run of this workflow that is nested in another run publishes its
+   * end, suspend and failure to the `workflows-finish` topic. Defaults to `true`:
+   * a caller can resume a nested run by its own run id and wait for its result
+   * there. Set to `false` when nothing ever waits on the nested run itself. The
+   * parent still receives the outcome, which travels on the `workflows` topic.
+   * Evented engine only.
+   *
+   * @internal Set by durable agent workflows, whose finish events carry the
+   * whole conversation once per model step.
+   */
+  publishNestedFinish?: boolean;
+
+  /**
+   * Called once a top-level run of this workflow has saved its suspension, so a caller can resume
+   * it, and before the suspension is announced on `workflows-finish`. (When `shouldPersistSnapshot`
+   * skips the save, at the point it would have been saved.) It runs in the worker that saved it;
+   * `pubsub` is the one steps receive and `result` the run's suspended result. A throw is logged
+   * and does not fail the suspension, which is already saved. Evented engine only.
+   *
+   * @internal Set by durable agent workflows, which publish the prompts their worker steps captured
+   * only once the suspension can be answered.
+   */
+  onSuspendPersisted?: (args: {
+    runId: string;
+    pubsub: PubSub;
+    requestContext: RequestContext;
+    result: unknown;
+    mastra?: Mastra;
+  }) => Promise<void>;
 
   /**
    * Transforms the run snapshot immediately before it is persisted.

@@ -78,86 +78,86 @@ The second parameter is an options object:
 
 <PropertiesTable
   content={[
-  {
-    name: 'version',
-    type: "'v5' | 'v6' | 'v7'",
-    description:
-      "Selects the AI SDK stream contract to emit. Omit it or pass `'v5'` for the existing default behavior. Pass `'v6'` when your app is typed against AI SDK v6 response helpers. Pass `'v7'` when your app is typed against AI SDK v7.",
-    isOptional: true,
-    defaultValue: "'v5'",
-  },
-  {
-    name: 'from',
-    type: "'agent' | 'network' | 'workflow'",
-    description: 'The type of Mastra stream being converted.',
-    isOptional: false,
-    defaultValue: "'agent'",
-  },
-  {
-    name: 'lastMessageId',
-    type: 'string',
-    description: '(Agent only) The ID of the last message in the conversation.',
-    isOptional: true,
-  },
-  {
-    name: 'sendStart',
-    type: 'boolean',
-    description: '(Agent only) Whether to send start events in the stream.',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'sendFinish',
-    type: 'boolean',
-    description: '(Agent only) Whether to send finish events in the stream.',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'sendReasoning',
-    type: 'boolean',
-    description:
-      '(Agent only) Whether to include reasoning-delta chunks in the stream. Set to true to stream reasoning content from models that support extended thinking.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-  {
-    name: 'sendSources',
-    type: 'boolean',
-    description: '(Agent only) Whether to include source citations in the output.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-  {
-    name: 'includeSubAgentMetadata',
-    type: 'boolean',
-    description:
-      '(Agent only) Whether to stream sub-agent progress as `data-tool-agent` and `data-tool-agent-step` parts when the agent delegates to sub-agents. `handleChatStream()` and `chatRoute()` enable this by default.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-  {
-    name: 'includeTextStreamParts',
-    type: 'boolean',
-    description: '(Workflow only) Whether to include text stream parts in the output.',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'messageMetadata',
-    type: '(options: { part: UIMessageStreamPart; traceId?: string }) => Record<string, unknown> | undefined',
-    description:
-      "(Agent only) A function that receives the current stream part and returns metadata to attach to start and finish chunks. Also receives the run's `traceId` (undefined when tracing is disabled), so you can return it as metadata, for example `({ part, traceId }) => (part.type === 'start' ? { traceId } : undefined)`.",
-    isOptional: true,
-  },
-  {
-    name: 'onError',
-    type: '(error: unknown) => string',
-    description:
-      '(Agent only) A function to handle errors during stream conversion. Receives the error and should return a string representation.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'version',
+      type: "'v5' | 'v6' | 'v7'",
+      description:
+        "Selects the AI SDK stream contract to emit. Omit it or pass `'v5'` for the existing default behavior. Pass `'v6'` when your app is typed against AI SDK v6 response helpers. Pass `'v7'` when your app is typed against AI SDK v7.",
+      isOptional: true,
+      defaultValue: "'v5'",
+    },
+    {
+      name: 'from',
+      type: "'agent' | 'network' | 'workflow'",
+      description: 'The type of Mastra stream being converted.',
+      isOptional: false,
+      defaultValue: "'agent'",
+    },
+    {
+      name: 'lastMessageId',
+      type: 'string',
+      description: '(Agent only) The ID of the last message in the conversation.',
+      isOptional: true,
+    },
+    {
+      name: 'sendStart',
+      type: 'boolean',
+      description: '(Agent only) Whether to send start events in the stream.',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'sendFinish',
+      type: 'boolean',
+      description: '(Agent only) Whether to send finish events in the stream.',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'sendReasoning',
+      type: 'boolean',
+      description:
+        '(Agent only) Whether to include reasoning-delta chunks in the stream. Set to true to stream reasoning content from models that support extended thinking.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'sendSources',
+      type: 'boolean',
+      description: '(Agent only) Whether to include source citations in the output.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'includeSubAgentMetadata',
+      type: 'boolean',
+      description:
+        '(Agent only) Whether to stream sub-agent progress as `data-tool-agent` and `data-tool-agent-step` parts when the agent delegates to sub-agents. `handleChatStream()` and `chatRoute()` enable this by default.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'includeTextStreamParts',
+      type: 'boolean',
+      description: '(Workflow only) Whether to include text stream parts in the output.',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'messageMetadata',
+      type: '(options: { part: UIMessageStreamPart; traceId?: string }) => Record<string, unknown> | undefined',
+      description:
+        "(Agent only) A function that receives the current stream part and returns metadata to attach to start and finish chunks. Also receives the run's `traceId` (undefined when tracing is disabled), so you can return it as metadata, for example `({ part, traceId }) => (part.type === 'start' ? { traceId } : undefined)`.",
+      isOptional: true,
+    },
+    {
+      name: 'onError',
+      type: '(error: unknown) => string',
+      description:
+        '(Agent only) A function to handle errors during stream conversion. Receives the error and should return a string representation.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Examples
@@ -316,7 +316,7 @@ export async function POST(req: Request) {
 
 If you're using the Mastra client SDK (`@mastra/client-js`) on the client side and want to convert streams to AI SDK format:
 
-```typescript title="client-stream-to-ai-sdk.ts" {14-23,25-35}
+```typescript title="client-stream-to-ai-sdk.ts" {14-23,25-34}
 import { MastraClient } from '@mastra/client-js'
 import { createUIMessageStream } from 'ai'
 import { toAISdkStream } from '@mastra/ai-sdk'

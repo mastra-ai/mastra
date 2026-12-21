@@ -4,7 +4,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 
 import type { PgVectorConfig } from '../shared/config';
 import { buildDeleteFilterQuery } from './sql-builder';
-import { PgVector } from '.';
+import { PgVector } from './index';
 
 describe('PgVector', () => {
   let vectorDB: PgVector;
@@ -1280,6 +1280,124 @@ describe('PgVector', () => {
           } finally {
             client.release();
             await vectorDB.deleteIndex({ indexName: metadataIdxTestIndex });
+          }
+        });
+
+        it('serves a repeat createIndex with metadataIndexes from the cache (#33453)', async () => {
+          const indexName = 'test_metadata_idx_cache';
+          try {
+            await vectorDB.deleteIndex({ indexName });
+          } catch {}
+
+          const options = { indexName, dimension: 3, metadataIndexes: ['thread_id'] };
+          await vectorDB.createIndex(options);
+
+          // A new instance (like after a restart) finds the index already built.
+          const restarted = new PgVector({ connectionString, id: 'pg-metadata-idx-cache' });
+          try {
+            await (restarted as any).cacheWarmupPromise;
+            await restarted.createIndex(options);
+            const connect = vi.spyOn(restarted.pool, 'connect');
+            await restarted.createIndex(options);
+            expect(connect).not.toHaveBeenCalled();
+          } finally {
+            await restarted.disconnect();
+            await vectorDB.deleteIndex({ indexName });
+          }
+        });
+
+        it('keeps a finished createIndex cache entry when warmup lands afterwards', async () => {
+          const indexName = 'test_warmup_after_create';
+          try {
+            await vectorDB.deleteIndex({ indexName });
+          } catch {}
+
+          const options = { indexName, dimension: 3, metadataIndexes: ['thread_id'] };
+          await vectorDB.createIndex(options);
+
+          const restarted = new PgVector({ connectionString, id: 'pg-warmup-after-create' });
+          // Hold warmup's metadata read until the request below has cached its key.
+          let releaseWarmup!: () => void;
+          const warmupGate = new Promise<void>(resolve => (releaseWarmup = resolve));
+          const getIndexMetadata = restarted.getIndexMetadata.bind(restarted);
+          vi.spyOn(restarted, 'getIndexMetadata').mockImplementation(async args => {
+            // Hold only the target index's warmup read.
+            if (args.indexName === indexName) await warmupGate;
+            return getIndexMetadata(args);
+          });
+          try {
+            await restarted.createIndex(options);
+            releaseWarmup();
+            await (restarted as any).cacheWarmupPromise;
+            const connect = vi.spyOn(restarted.pool, 'connect');
+            await restarted.createIndex(options);
+            expect(connect).not.toHaveBeenCalled();
+          } finally {
+            releaseWarmup();
+            await restarted.disconnect();
+            await vectorDB.deleteIndex({ indexName });
+          }
+        });
+
+        it('rebuilds for an explicit IVFFlat after an omitted-type call kept HNSW', async () => {
+          const indexName = 'test_omitted_then_ivfflat';
+          try {
+            await vectorDB.deleteIndex({ indexName });
+          } catch {}
+          try {
+            await vectorDB.createIndex({ indexName, dimension: 3, indexConfig: { type: 'hnsw' } });
+            await vectorDB.createIndex({ indexName, dimension: 3 });
+            expect((await vectorDB.describeIndex({ indexName })).type).toBe('hnsw');
+
+            await vectorDB.createIndex({ indexName, dimension: 3, indexConfig: { type: 'ivfflat' } });
+            expect((await vectorDB.describeIndex({ indexName })).type).toBe('ivfflat');
+          } finally {
+            await vectorDB.deleteIndex({ indexName });
+          }
+        });
+
+        it('applies changed HNSW params on a repeat createIndex', async () => {
+          const indexName = 'test_hnsw_params_change';
+          try {
+            await vectorDB.deleteIndex({ indexName });
+          } catch {}
+          try {
+            await vectorDB.createIndex({ indexName, dimension: 3, indexConfig: { type: 'hnsw', hnsw: { m: 16 } } });
+            await vectorDB.createIndex({
+              indexName,
+              dimension: 3,
+              indexConfig: { type: 'hnsw', hnsw: { m: 32, efConstruction: 64 } },
+            });
+            expect((await vectorDB.describeIndex({ indexName })).config.m).toBe(32);
+          } finally {
+            await vectorDB.deleteIndex({ indexName });
+          }
+        });
+
+        it('reapplies a cached createIndex config after a standalone buildIndex changed it', async () => {
+          const indexName = 'test_build_after_create';
+          try {
+            await vectorDB.deleteIndex({ indexName });
+          } catch {}
+          const options = {
+            indexName,
+            dimension: 3,
+            metadataIndexes: ['thread_id'],
+            indexConfig: { type: 'hnsw' as const, hnsw: { m: 16, efConstruction: 64 } },
+          };
+          try {
+            await vectorDB.createIndex(options);
+            await vectorDB.createIndex(options);
+            await vectorDB.buildIndex({
+              indexName,
+              indexConfig: { type: 'hnsw', hnsw: { m: 32, efConstruction: 64 } },
+            });
+            expect((await vectorDB.describeIndex({ indexName })).config.m).toBe(32);
+
+            await vectorDB.createIndex(options);
+            expect((await vectorDB.describeIndex({ indexName })).config.m).toBe(16);
+          } finally {
+            await vectorDB.deleteIndex({ indexName });
           }
         });
       });

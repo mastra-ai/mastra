@@ -7,6 +7,7 @@ import {
   computeModelOutputProviderMetadata,
 } from '../../../../loop/shared/steps/tool-result-commit-core';
 import { TOOL_CALL_TERMINAL_FINISH_REASONS } from '../../../../loop/shared/terminal-finish-reasons';
+import { takeEndRunAfterStep } from '../../../../loop/shared/tool-ended-run';
 import { getAbortReason, isMastraTimeoutError } from '../../../../loop/timeout';
 import type { Mastra } from '../../../../mastra';
 import type { SpanType, ExportedSpan, SpanTermination } from '../../../../observability';
@@ -20,7 +21,7 @@ import { DurableStepIds } from '../../constants';
 import { assertExecutionOwned, isExecutionFenceError } from '../../execution-fence';
 import { authorizeDurableMemory, getDurableMemoryAuthorizationChecks } from '../../memory-fga';
 import { getRunRegistryEntry } from '../../run-registry';
-import { liveSegmentSpan, segmentOwnsStep, segmentSpanData } from '../../segment-spans';
+import { liveSegmentSpan, segmentAgentSpan, segmentOwnsStep, segmentSpanData } from '../../segment-spans';
 import type {
   DurableLLMStepOutput,
   DurableToolCallOutput,
@@ -30,6 +31,7 @@ import type {
 } from '../../types';
 import { rebuildRunToolsFromMastra } from '../../utils/resolve-runtime';
 import { readMessageListState, storeMessageListState } from '../shared/message-list-state';
+import { loadRunConstants } from '../shared/run-constants';
 import { responseRecordSchema } from '../shared/schemas';
 import { toolCallsRunSideBySide } from '../shared/tool-call-concurrency';
 
@@ -242,7 +244,7 @@ export function createDurableLLMMappingStep() {
             // A suspension ended the step. It reported no usage when the tool calls ran side by side.
             suspensionReportedUsage = !toolCallsRunSideBySide({
               options: initData.options,
-              toolsMetadata: initData.toolsMetadata,
+              toolsMetadata: (await loadRunConstants(params, initData)).toolsMetadata,
               toolCalls: llmOutput.toolCalls,
             });
           }
@@ -442,7 +444,13 @@ export function createDurableLLMMappingStep() {
       // loop re-invoked the model on a result nobody produced.
       const hasPendingHITL = toolResults.some(isPendingClientCall);
       const tripwire = toolResults.find(r => r.tripwire)?.tripwire;
-      const isContinued = hasPendingHITL ? false : recoverFromToolErrors ? true : llmOutput.stepResult.isContinued;
+      // A tool finished the run's work (a channel reply marked final). Like a bail, it arrives on the
+      // tool-call output, or on this step's own context in-process. Its post is out, so a failed
+      // call beside it isn't worth another model call.
+      const endedHere = takeEndRunAfterStep(requestContext);
+      const toolEndedRun = endedHere || toolResults.some(r => r?.endsRun === true);
+      const isContinued =
+        hasPendingHITL || toolEndedRun ? false : recoverFromToolErrors ? true : llmOutput.stepResult.isContinued;
 
       // Check if any delegation hook called ctx.bail(). The primary channel
       // is the tool-call step's serializable output: the hook writes the flag
@@ -621,6 +629,22 @@ export function createDurableLLMMappingStep() {
               state,
               options: (getInitData?.() as DurableAgenticWorkflowInput | undefined)?.options,
               requestContext,
+              restoreTrace: {
+                caller: 'mapping',
+                reason: 'save-queue-missing',
+                parent: async () => {
+                  if (!mastra?.observability?.getSelectedInstance({ requestContext })) return undefined;
+                  const initData = getInitData<DurableAgenticWorkflowInput>();
+                  const { agentSpanData } = await loadRunConstants(params, initData);
+                  return segmentAgentSpan(
+                    mastra as Mastra | undefined,
+                    requestContext,
+                    _runId,
+                    { ...initData, agentSpanData },
+                    getRunRegistryEntry(_runId, mastra as Mastra | undefined),
+                  );
+                },
+              },
             });
             saveQueueManager = rebuilt?.saveQueueManager;
             memory = rebuilt?.memory;

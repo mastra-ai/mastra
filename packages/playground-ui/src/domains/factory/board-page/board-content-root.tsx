@@ -1,7 +1,6 @@
-import { BUSY_CARD_MOVE_REFUSAL, DEFAULT_BOARD_ID } from '@internal/factory-contract';
+import { BUSY_CARD_MOVE_REFUSAL } from '@internal/factory-contract';
 import type { WorkItem } from '@mastra/client-js';
 import { useMemo, useState } from 'react';
-import { BoardEmptyStateActions, boardLoop, canMoveTo, relatedWorkItemIndex, WorkItemCard } from '..';
 import type { DragPayload } from '../board';
 import {
   BoardItemsSkeleton,
@@ -12,6 +11,7 @@ import {
 } from '../board';
 import { SKELETON_STAGE_COUNTS, stageCounts } from '../board/board-stage-counts';
 import { BoardStagesFrame } from '../board/board-stages-frame';
+import { BoardEmptyStateActions, boardLoop, canMoveTo, relatedWorkItemIndex, WorkItemCard } from '../index';
 
 import { BoardContentToolbar } from './board-content-toolbar';
 import type { BoardContentActions, BoardContentProps, BoardContentSkeletonProps } from './board-content-types';
@@ -153,7 +153,7 @@ export function BoardContentRoot(props: BoardContentProps | BoardContentSkeleton
   const stageViews = stages.map(stage => {
     const shared = {
       stage,
-      phaseKind: definition.id === DEFAULT_BOARD_ID ? undefined : stage.kind,
+      phase: { kind: stage.kind, icon: stage.icon },
       setup: setupFor(stage),
       groupOpen: collapsedStages.isStageOpen(stage.id),
       onGroupOpenChange: (open: boolean) => collapsedStages.setStageOpen(stage.id, open),
@@ -228,6 +228,7 @@ export function BoardContentRoot(props: BoardContentProps | BoardContentSkeleton
             pinnedKey={targetItemId && workItemCardKey(stage.id, targetItemId)}
             renderItem={(item: WorkItem) => (
               <WorkItemCard
+                interrupted={content.interruptedPhases?.get(item.id) === stage.id}
                 layout={layout}
                 repository={repository}
                 item={item}
@@ -251,7 +252,7 @@ export function BoardContentRoot(props: BoardContentProps | BoardContentSkeleton
                 onApproveProposal={approve}
                 onDismissProposal={dismiss}
                 onRetryDecision={retry}
-                onMove={toStage => items.move(item.id, toStage)}
+                onMove={(toStage, options) => items.move(item.id, toStage, options)}
                 onMoveToBoard={(toBoard, toStage) => items.moveToBoard(item.id, toBoard, toStage)}
                 onRemove={() => void tracked(actions.removeItem)(item.id).catch(() => {})}
               />

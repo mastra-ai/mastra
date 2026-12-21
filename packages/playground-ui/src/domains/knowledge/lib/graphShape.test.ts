@@ -349,6 +349,17 @@ describe('lazyGraph', () => {
     expect(graph.wanted).toEqual(['draft', 'post-1']);
   });
 
+  it('does not draw placeholder dots for children already present on the opening graph', () => {
+    const input = {
+      ...base,
+      loadedParents: new Set(['']),
+      focusId: 'site',
+      pages: [page('site', null, { childCount: 2 }), page('one', 'site'), page('two', 'site')],
+    };
+    expect(lazyGraph(input).pages.filter(isChildPlaceholder)).toHaveLength(0);
+    expect(lazyGraph({ ...input, pages: input.pages.slice(0, 2) }).pages.filter(isChildPlaceholder)).toHaveLength(1);
+  });
+
   it('stands in dots for the children of a page whose level has not loaded, from its count', () => {
     const graph = lazyGraph({
       ...base,

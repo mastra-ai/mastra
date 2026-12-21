@@ -39,7 +39,6 @@ const routed: IntakeTestResponse = {
     },
   ],
   note: null,
-  evaluator: 'intake-order',
   current: null,
   moves: [],
 };

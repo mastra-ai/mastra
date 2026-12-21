@@ -40,11 +40,11 @@
     "@mastra/core": "workspace:*",
     "@mastra/gcs": "workspace:*",
     "@mastra/s3": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
-    "dotenv": "^18.0.9",
-    "tsdown": "0.23.1",
+    "dotenv": "^18.0.10",
+    "tsdown": "0.23.10",
     "typescript": "catalog:",
     "vitest": "catalog:"
   },
@@ -65,6 +65,6 @@
     "url": "https://github.com/mastra-ai/mastra/issues"
   },
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=22.15.0"
   }
 }

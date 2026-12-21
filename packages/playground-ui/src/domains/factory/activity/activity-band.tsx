@@ -44,7 +44,7 @@ function LiveSessions({ parts }: { parts: readonly LiveCount[] }) {
   const shown = parts.filter(({ count }) => count > 0);
   if (shown.length === 0) return null;
   return (
-    <Txt as="p" variant="caption" tone="muted" className="m-0 tabular-nums">
+    <Txt as="p" variant="caption" tone="muted" numeric className="m-0">
       <Metadata>
         {shown.map(({ count, label }) => (
           <Metadata.Item key={label}>
@@ -78,7 +78,7 @@ export function ActivityBand({ period, onPeriodChange, activity, runs, live, rec
         {ACTIVITY_PERIOD_LABELS[period]}
       </h2>
       <div className={cn(traySurface, 'px-1.5 pt-1.5')}>
-        <div className="group/band relative flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3.5 pt-2 pb-3.5 sm:px-4">
+        <div className="group/disclosure relative flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 pt-1.5 pb-3">
           <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
             <button
               type="button"
@@ -94,16 +94,16 @@ export function ActivityBand({ period, onPeriodChange, activity, runs, live, rec
           </div>
           <div className="flex items-center gap-4">
             {activity.totals.shipped > 0 && recap && <div className="relative z-10">{recap}</div>}
-            <DisclosureChevron
-              open={open}
-              className="size-icon-sm text-muted-foreground group-has-[[aria-controls]:hover]/band:text-foreground"
-            />
+            <DisclosureChevron open={open} tone="muted" className="size-icon-sm" />
           </div>
         </div>
         <ActivityChart id={chartId} open={open} period={period} activity={activity} runs={runs} />
       </div>
-      <ActivityReveal id={periodId} open={open} className="flex justify-end px-5 pt-2.5 pb-1 sm:px-5.5">
-        <ActivityPeriodMenu period={period} onPeriodChange={onPeriodChange} />
+      {/* The tray's inset plus the row's padding, so the menu ends under the chevron. */}
+      <ActivityReveal id={periodId} open={open} className="flex justify-end px-1.5 pt-2 pb-1">
+        <div className="px-4">
+          <ActivityPeriodMenu period={period} onPeriodChange={onPeriodChange} />
+        </div>
       </ActivityReveal>
     </section>
   );

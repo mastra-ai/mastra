@@ -13,7 +13,7 @@ export function ModelRoutingViewSkeleton({ providers }: { providers?: ReactNode 
       scope="factory"
       title={TITLE}
       description={DESCRIPTION}
-      action={<Skeleton className="h-control-md w-72 rounded-full motion-reduce:before:animate-none" />}
+      action={<Skeleton shape="pill" className="h-control-md w-72" />}
     >
       <ModelRoutingSkeleton providers={providers} />
     </SettingsSubsection>

@@ -473,7 +473,7 @@ export async function executeConditional(
                 getInitData: () => stepResults?.input as any,
                 ...buildStepResultAccessors(engine, runId, stepResults),
                 bail: (() => {}) as () => InnerOutput,
-                abort: () => {
+                abort: (): InnerOutput => {
                   abortController?.abort(WORKFLOW_CANCELLED_SYMBOL);
                 },
                 [PUBSUB_SYMBOL]: pubsub,
@@ -922,7 +922,7 @@ export async function executeLoop(
                 getInitData: () => stepResults?.input as any,
                 ...buildStepResultAccessors(engine, runId, stepResults),
                 bail: (() => {}) as () => InnerOutput,
-                abort: () => {
+                abort: (): InnerOutput => {
                   abortController?.abort(WORKFLOW_CANCELLED_SYMBOL);
                 },
                 [PUBSUB_SYMBOL]: pubsub,

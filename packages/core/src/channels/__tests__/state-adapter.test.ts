@@ -1,5 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
+import { InMemoryServerCache } from '../../cache/inmemory';
+import { EventEmitterPubSub } from '../../events/event-emitter';
+import type { LeaseProvider } from '../../events/pubsub';
 import { InMemoryDB } from '../../storage/domains/inmemory-db';
 import { InMemoryMemory } from '../../storage/domains/memory/inmemory';
 import { MastraStateAdapter } from '../state-adapter';
@@ -74,6 +77,35 @@ describe('MastraStateAdapter', () => {
       await adapter.unsubscribe(externalThreadId);
       expect(await adapter.isSubscribed(externalThreadId)).toBe(false);
     });
+
+    it.each(['subscribe', 'unsubscribe'] as const)(
+      '%s keeps metadata another writer added after the thread was looked up',
+      async method => {
+        // The reply tool records its calls on the same thread metadata. A write that
+        // lands between the lookup and the subscription update must survive it.
+        await memoryStore.updateThreadMetadata({
+          id: 'mastra-thread-1',
+          update: () => ({ mastra__channelReplies: ['run-0:call-0'] }),
+        });
+        const listThreads = memoryStore.listThreads.bind(memoryStore);
+        vi.spyOn(memoryStore, 'listThreads').mockImplementationOnce(async args => {
+          const stale = await listThreads(args);
+          await memoryStore.updateThreadMetadata({
+            id: 'mastra-thread-1',
+            update: () => ({ mastra__channelReplies: ['run-0:call-0', 'run-1:call-1'] }),
+          });
+          return stale;
+        });
+
+        await adapter[method](externalThreadId);
+
+        const thread = await memoryStore.getThreadById({ threadId: 'mastra-thread-1' });
+        expect(thread?.metadata).toMatchObject({
+          mastra__channelReplies: ['run-0:call-0', 'run-1:call-1'],
+          channel_subscribed: method === 'subscribe' ? 'true' : 'false',
+        });
+      },
+    );
 
     it('returns false for unknown thread IDs', async () => {
       expect(await adapter.isSubscribed('unknown:thread')).toBe(false);
@@ -374,6 +406,186 @@ describe('MastraStateAdapter', () => {
       await unboundAdapter.connect();
 
       expect(await unboundAdapter.isSubscribed(externalThreadId)).toBe(true);
+    });
+  });
+
+  describe('shared leases across workers', () => {
+    function workers(leases: LeaseProvider = new EventEmitterPubSub()) {
+      return [
+        new MastraStateAdapter(memoryStore, () => 'bot', undefined, leases),
+        new MastraStateAdapter(memoryStore, () => 'bot', undefined, leases),
+      ] as const;
+    }
+
+    it('grants a one-shot claim to exactly one worker until it expires', async () => {
+      const [a, b] = workers();
+      const claims = await Promise.all([
+        a.setIfNotExists('dedupe:slack:1', true, 50),
+        b.setIfNotExists('dedupe:slack:1', true, 50),
+      ]);
+      expect(claims.filter(Boolean)).toHaveLength(1);
+      // The winner retrying is still a duplicate.
+      expect(await a.setIfNotExists('dedupe:slack:1', true, 50)).toBe(false);
+      expect(await b.setIfNotExists('dedupe:slack:1', true, 50)).toBe(false);
+
+      await new Promise(resolve => setTimeout(resolve, 80));
+      expect(await b.setIfNotExists('dedupe:slack:1', true, 50)).toBe(true);
+    });
+
+    it('holds a button callback lock across workers until it is released', async () => {
+      const [a, b] = workers();
+      const lock = await a.acquireLock('chat:callback:tok', 5000);
+      expect(lock).not.toBeNull();
+      expect(await b.acquireLock('chat:callback:tok', 5000)).toBeNull();
+      expect(await a.extendLock(lock!, 5000)).toBe(true);
+
+      await a.releaseLock(lock!);
+      const next = await b.acquireLock('chat:callback:tok', 5000);
+      expect(next).not.toBeNull();
+
+      // Force-released and taken by another worker: the old holder cannot extend.
+      await a.forceReleaseLock('chat:callback:tok');
+      const stolen = await a.acquireLock('chat:callback:tok', 5000);
+      expect(stolen).not.toBeNull();
+      expect(await b.extendLock(next!, 5000)).toBe(false);
+    });
+
+    it('keeps thread locks per process, since only the local holder drains queued messages', async () => {
+      const [a, b] = workers();
+      const lock = await a.acquireLock('slack:C1:1', 5000);
+      expect(lock).not.toBeNull();
+      await a.enqueue('slack:C1:1', { message: 'queued on a' } as any, 10);
+
+      // b can't drain a's queue, so it must not be locked out of its own messages.
+      expect(await b.acquireLock('slack:C1:1', 5000)).not.toBeNull();
+      expect(await a.acquireLock('slack:C1:1', 5000)).toBeNull();
+    });
+
+    it('falls back to per-process state when the lease backend errors', async () => {
+      const failing = new EventEmitterPubSub();
+      vi.spyOn(failing, 'acquireLease').mockRejectedValue(new Error('redis down'));
+      const warn = vi.fn();
+      const worker = new MastraStateAdapter(memoryStore, () => 'bot', { warn } as any, failing);
+
+      expect(await worker.setIfNotExists('dedupe:slack:1', true, 5000)).toBe(true);
+      expect(await worker.setIfNotExists('dedupe:slack:1', true, 5000)).toBe(false);
+      expect(warn).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('shared values across workers', () => {
+    function workers(cache = new InMemoryServerCache({ maxSize: 10_000, ttlMs: 0 }), logger?: any) {
+      return [
+        new MastraStateAdapter(memoryStore, () => 'bot', logger, undefined, cache),
+        new MastraStateAdapter(memoryStore, () => 'bot', logger, undefined, cache),
+      ] as const;
+    }
+
+    it('reads modal context another worker wrote, and forgets it once deleted there', async () => {
+      const [a, b] = workers();
+      await a.set('modal-context:slack:ctx', { callbackUrl: 'https://cb' }, 60_000);
+      expect(await b.get('modal-context:slack:ctx')).toEqual({ callbackUrl: 'https://cb' });
+
+      await b.delete('modal-context:slack:ctx');
+      expect(await a.get('modal-context:slack:ctx')).toBeNull();
+    });
+
+    it('keeps turn tracking per process, since it is polled while a run streams', async () => {
+      const cache = new InMemoryServerCache({ maxSize: 10_000, ttlMs: 0 });
+      const get = vi.spyOn(cache, 'get');
+      const [a, b] = workers(cache);
+      await a.set('active-turn:slack:C1:1', 'turn-1', 60_000);
+
+      expect(await a.get('active-turn:slack:C1:1')).toBe('turn-1');
+      expect(await b.get('active-turn:slack:C1:1')).toBeNull();
+      expect(get).not.toHaveBeenCalled();
+    });
+
+    it('falls back to per-process values and warns when the cache fails', async () => {
+      const cache = new InMemoryServerCache();
+      vi.spyOn(cache, 'set').mockRejectedValue(new Error('cache down'));
+      vi.spyOn(cache, 'get').mockRejectedValue(new Error('cache down'));
+      const warn = vi.fn();
+      const [a] = workers(cache, { warn });
+
+      await a.set('thread-state:slack:C1:1', { step: 2 }, 60_000);
+
+      expect(await a.get('thread-state:slack:C1:1')).toEqual({ step: 2 });
+      expect(warn).toHaveBeenCalledWith(
+        'Channel state cache failed; falling back to per-process state',
+        expect.objectContaining({ key: 'thread-state:slack:C1:1' }),
+      );
+    });
+
+    it('keeps a fallback write over the stale shared value once the cache recovers', async () => {
+      const cache = new InMemoryServerCache({ maxSize: 10_000, ttlMs: 0 });
+      const [a] = workers(cache, { warn: vi.fn() });
+      await a.set('thread-state:slack:C1:1', { step: 1 }, 60_000);
+
+      vi.spyOn(cache, 'set').mockRejectedValueOnce(new Error('cache down'));
+      await a.set('thread-state:slack:C1:1', { step: 2 }, 60_000);
+
+      expect(await a.get('thread-state:slack:C1:1')).toEqual({ step: 2 });
+    });
+
+    it("answers this worker's reads from its own write when a later cache read fails", async () => {
+      const cache = new InMemoryServerCache({ maxSize: 10_000, ttlMs: 0 });
+      const [a] = workers(cache, { warn: vi.fn() });
+      await a.set('modal-context:slack:ctx', { callbackUrl: 'https://cb' }, 60_000);
+
+      vi.spyOn(cache, 'get').mockRejectedValueOnce(new Error('cache down'));
+      expect(await a.get('modal-context:slack:ctx')).toEqual({ callbackUrl: 'https://cb' });
+    });
+
+    it('fails consuming a button callback token when the shared delete fails', async () => {
+      const cache = new InMemoryServerCache({ maxSize: 10_000, ttlMs: 0 });
+      const [a, b] = workers(cache, { warn: vi.fn() });
+      await a.set('chat:callback:tok', { url: 'https://cb' }, 60_000);
+
+      vi.spyOn(cache, 'delete').mockRejectedValueOnce(new Error('cache down'));
+      await expect(a.delete('chat:callback:tok')).rejects.toThrow('cache down');
+      // Other state still falls back quietly.
+      vi.spyOn(cache, 'delete').mockRejectedValueOnce(new Error('cache down'));
+      await expect(a.delete('modal-context:slack:ctx')).resolves.toBeUndefined();
+      expect(await b.get('chat:callback:tok')).toEqual({ url: 'https://cb' });
+    });
+
+    it("fails reading a button callback token another worker consumed when this worker's cache read fails", async () => {
+      const cache = new InMemoryServerCache({ maxSize: 10_000, ttlMs: 0 });
+      const [a, b] = workers(cache, { warn: vi.fn() });
+      await a.set('chat:callback:tok', { url: 'https://cb' }, 60_000);
+      await b.delete('chat:callback:tok');
+
+      vi.spyOn(cache, 'get').mockRejectedValueOnce(new Error('cache down'));
+      await expect(a.get('chat:callback:tok')).rejects.toThrow('cache down');
+      expect(await a.get('chat:callback:tok')).toBeNull();
+    });
+
+    it('reads back a conditional write to a shared key, which only this worker holds', async () => {
+      const cache = new InMemoryServerCache({ maxSize: 10_000, ttlMs: 0 });
+      const [a] = workers(cache);
+      expect(await a.setIfNotExists('thread-state:slack:C1:1', { step: 1 }, 60_000)).toBe(true);
+      expect(await a.get('thread-state:slack:C1:1')).toEqual({ step: 1 });
+      expect(await a.setIfNotExists('thread-state:slack:C1:1', { step: 2 }, 60_000)).toBe(false);
+      expect(await a.get('thread-state:slack:C1:1')).toEqual({ step: 1 });
+    });
+  });
+
+  describe('per-process claims and locks without a lease backend', () => {
+    it('grants concurrent claims for one key to exactly one caller', async () => {
+      const claims = await Promise.all([
+        adapter.setIfNotExists('dedupe:slack:1', true, 5000),
+        adapter.setIfNotExists('dedupe:slack:1', true, 5000),
+      ]);
+      expect(claims.filter(Boolean)).toHaveLength(1);
+    });
+
+    it('grants concurrent locks for one thread to exactly one caller', async () => {
+      const locks = await Promise.all([
+        adapter.acquireLock('slack:C1:1', 5000),
+        adapter.acquireLock('slack:C1:1', 5000),
+      ]);
+      expect(locks.filter(Boolean)).toHaveLength(1);
     });
   });
 });

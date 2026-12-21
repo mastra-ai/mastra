@@ -59,12 +59,12 @@ export function ModelPackEditor({ packSet, models, onSave, onCancel }: ModelPack
       </SettingsRow>
       <ModelPackTimeline entries={entries} models={models} disabled={saving} onChange={setEntries} />
       {submitted && entries.length === 0 && (
-        <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
+        <Txt as="p" variant="caption" tone="destructive" role="alert">
           Choose a model before saving.
         </Txt>
       )}
       {error && (
-        <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
+        <Txt as="p" variant="caption" tone="destructive" role="alert">
           {error}
         </Txt>
       )}

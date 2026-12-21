@@ -5,7 +5,7 @@ import { Memory } from '@mastra/memory';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
 import { MongoDBStore } from '../storage';
-import { MongoDBVector } from './';
+import { MongoDBVector } from './index';
 
 /**
  * Semantic recall driven entirely by MongoDB: `Memory` is constructed with no embedder, so

@@ -15,7 +15,7 @@ import { MockStore } from '../../storage/mock';
 import { createWorkflow as createDefaultWorkflow } from '../create';
 import { createRunStorage } from '../run-storage';
 import { createStep as createDefaultStep } from '../workflow';
-import { createStep as createEventedStep, createWorkflow as createEventedWorkflow } from '.';
+import { createStep as createEventedStep, createWorkflow as createEventedWorkflow } from './index';
 
 const engines = [
   { engine: 'default', createWorkflow: createDefaultWorkflow, createStep: createDefaultStep, evented: false },
@@ -91,6 +91,49 @@ describe.each(engines)('$engine engine: suspended run eviction', ({ createWorkfl
       resumeData: { by: 'ana' },
     });
     expect(resumed.status).toBe('success');
+  });
+
+  it('checks the stored status without reading the whole v1 snapshot when evicting (#33317)', async () => {
+    const { workflow } = await setup();
+    const store = (await storage!.getStore('workflows'))!;
+    const evictionReads: string[] = [];
+    for (const name of ['loadWorkflowSnapshot', 'loadWorkflowRunStatus'] as const) {
+      const read = (store[name] as (...args: any[]) => Promise<unknown>).bind(store);
+      (store as any)[name] = async (...args: any[]) => {
+        if (new Error().stack?.includes('releaseIfSuspended')) evictionReads.push(name);
+        return read(...args);
+      };
+    }
+    const run = await workflow.createRun();
+    expect((await run.start({ inputData: {} })).status).toBe('suspended');
+
+    await expect.poll(() => workflow.runs.has(run.runId)).toBe(false);
+    expect(evictionReads).toEqual(['loadWorkflowRunStatus']);
+  });
+
+  describe('v1 status read with a v2 run sharing the id (#33317)', () => {
+    // A v1 run is suspended; a v2 run with the same id is pending. Only a version-pinned read is right.
+    const fakeStore = (versioned: boolean | undefined) => ({
+      ...(versioned === undefined ? {} : { supportsVersionedRunStatus: () => versioned }),
+      loadWorkflowSnapshot: async ({ storageVersion }: { storageVersion?: 1 | 2 }) =>
+        storageVersion === 1 ? { status: 'suspended' } : { status: 'pending' },
+      loadWorkflowRunStatus: async ({ storageVersion }: { storageVersion?: 1 | 2 }) =>
+        versioned && storageVersion === 1 ? 'suspended' : 'pending',
+    });
+
+    it.each([
+      ['an adapter that honors storageVersion', true],
+      ['an older adapter without the capability', undefined],
+      ['an adapter that opts out', false],
+    ])('returns the v1 status from %s', async (_label, versioned) => {
+      const runStorage = createRunStorage({
+        storageVersion: 1,
+        workflowName: 'versions',
+        runId: 'shared',
+        getStore: async () => fakeStore(versioned) as any,
+      });
+      expect(await runStorage.loadStatus()).toBe('suspended');
+    });
   });
 
   it('keeps a suspended run cached on a runtime without WeakRef or FinalizationRegistry', async () => {
@@ -405,15 +448,15 @@ describe.each(engines)('$engine engine: suspended run eviction', ({ createWorkfl
     const { workflow } = await setup();
     const run = await workflow.createRun();
     const runStorage = (run as any).runStorage;
-    const loadHeader = runStorage.loadHeader.bind(runStorage);
+    const loadStatus = runStorage.loadStatus.bind(runStorage);
     let failures = 0;
     let armed = false;
-    runStorage.loadHeader = async () => {
+    runStorage.loadStatus = async () => {
       if (armed && failures === 0) {
         failures++;
         throw new Error('storage unavailable');
       }
-      return loadHeader();
+      return loadStatus();
     };
     const unwatch = run.watch(() => {});
     expect((await run.start({ inputData: {} })).status).toBe('suspended');

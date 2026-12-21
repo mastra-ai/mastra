@@ -130,6 +130,34 @@ async function measuredFlush(knowledge: Knowledge, pathClient: Client, bindingId
 }
 
 describe('importer flush statements (LibSQL)', () => {
+  it('refuses a NUL item while importing valid siblings without truncation', async () => {
+    const nulClient = createClient({ url: `file:${join(dir, 'nul.db')}` });
+    try {
+      const flush = await measuredRun(nulClient, 'nul-items');
+      const ops: KnowledgeImporterOp[] = [
+        { op: 'upsert', item: { sourceId: 'general', title: 'General', body: '', sequence: {} } },
+        ...['before', 'bad\u0000suffix', 'after'].map(
+          (body, i): KnowledgeImporterOp => ({
+            op: 'sequenceItem',
+            sequence: 'general',
+            sequenceItem: { externalId: `m${i}`, body, occurredAt: '2026-11-23T12:00:00Z' },
+          }),
+        ),
+      ];
+      const { receipt } = await flush(ops);
+      expect(receipt.items).toMatchObject({ created: 2, refused: 1 });
+      const rows = await nulClient.execute(
+        'SELECT externalId, body FROM mastra_knowledge_sequence_items ORDER BY externalId',
+      );
+      expect(rows.rows.map(row => [row.externalId, row.body])).toEqual([
+        ['m0', 'before'],
+        ['m2', 'after'],
+      ]);
+    } finally {
+      nulClient.close();
+    }
+  });
+
   it('saves 5, 20 or 40 pages in at most 60 statements, settle slice included', async () => {
     const knowledge = new Knowledge({
       scopes: { 'docs:$orgId': {} },
@@ -186,6 +214,86 @@ describe('importer flush statements (LibSQL)', () => {
       const edited = await flush(pages(n, `c${n}`, 'edited'));
       expect(edited.receipt).toMatchObject({ updated: n, refused: [], pending: false });
       expect(edited.statements).toBeLessThanOrEqual(60);
+    }
+  });
+
+  it('writes 200 or 500 sequence items with two sink reads beside the bulk statements', async () => {
+    const seqClient = createClient({ url: `file:${join(dir, 'sequence.db')}` });
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new LibSQLStore({ id: 'sequence-statements', client: seqClient }),
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('run did not start');
+    let seq = 0;
+    const flush = async (ops: KnowledgeImporterOp[]) => {
+      let statements = 0;
+      const open = seqClient.transaction.bind(seqClient);
+      const run = seqClient.execute.bind(seqClient);
+      const runBatch = seqClient.batch.bind(seqClient);
+      const execute = vi.spyOn(seqClient, 'execute').mockImplementation(statement => {
+        statements++;
+        return run(statement);
+      });
+      const batch = vi.spyOn(seqClient, 'batch').mockImplementation((list, mode) => {
+        statements += list.length;
+        return runBatch(list, mode);
+      });
+      const transaction = vi.spyOn(seqClient, 'transaction').mockImplementation(async mode => {
+        const tx = await open(mode);
+        const txRun = tx.execute.bind(tx);
+        tx.execute = (statement => {
+          statements++;
+          return txRun(statement);
+        }) as typeof tx.execute;
+        return tx;
+      });
+      try {
+        const receipt = await host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+        return { receipt, statements };
+      } finally {
+        execute.mockRestore();
+        batch.mockRestore();
+        transaction.mockRestore();
+      }
+    };
+    const items = (n: number, tag: string): KnowledgeImporterOp[] =>
+      Array.from({ length: n }, (_, i) => ({
+        op: 'sequenceItem',
+        sequence: 'feed',
+        sequenceItem: {
+          externalId: `${tag}-${i}`,
+          occurredAt: new Date(Date.UTC(2026, 10, 29, 10, 0, 0, i)).toISOString(),
+          body: `message ${i}`,
+        },
+      }));
+    try {
+      await flush([{ op: 'upsert', item: { sourceId: 'feed', title: 'Feed', body: '', sequence: {} } }]);
+      // The same flush with no items is the host's own cost; the items add only the sequence phase.
+      const baseline = (await flush([])).statements;
+      // Per sequence the sink adds one node read and one sequence read to the store's bulk upsert,
+      // which sequence-batch-writes.test.ts pins at 9 statements for 200 items and 21 for 500 (the
+      // stamps column cuts a chunk to 55 items, so 500 items take 10 chunks on each of the two chunked
+      // statements); inside the flush's transaction that upsert is a savepoint, which adds SAVEPOINT
+      // and RELEASE.
+      for (const [n, store] of [
+        [200, 9],
+        [500, 21],
+      ] as const) {
+        const written = await flush(items(n, `m${n}`));
+        expect(written.receipt).toMatchObject({ refused: [], items: { created: n, refused: 0 } });
+        expect(written.statements - baseline).toBe(2 + 2 + store);
+      }
+    } finally {
+      seqClient.close();
     }
   });
 

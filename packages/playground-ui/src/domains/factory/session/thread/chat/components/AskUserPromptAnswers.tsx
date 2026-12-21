@@ -12,7 +12,7 @@ export function AskUserPromptAnswers({
     return (
       <div className="flex items-center gap-2">
         <AskUser.TextAnswer />
-        <AskUser.Submit className="shrink-0 whitespace-nowrap" />
+        <AskUser.Submit className="shrink-0" />
       </div>
     );
   }

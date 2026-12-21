@@ -149,6 +149,11 @@ const PROVIDER_OVERRIDES: Record<string, Partial<ProviderConfig>> = {
   },
 };
 
+function readBaseUrlOverride(providerId: string, envVars?: typeof process.env): string | undefined {
+  const baseUrlEnvVar = `${providerId.toUpperCase().replace(/-/g, '_')}_BASE_URL`;
+  return envVars?.[baseUrlEnvVar] || process.env[baseUrlEnvVar];
+}
+
 export class ModelsDevGateway extends MastraModelGateway {
   readonly id = 'models.dev';
   readonly name = 'models.dev';
@@ -337,6 +342,18 @@ export class ModelsDevGateway extends MastraModelGateway {
     return this.reasoningCapabilities;
   }
 
+  /**
+   * Whether this model's endpoint is moved away from the provider's registry URL, by a
+   * `<PROVIDER>_BASE_URL` env var or a per-model API override.
+   * @internal
+   */
+  _hasEndpointOverride(routerId: string, envVars?: typeof process.env): boolean {
+    const { providerId, modelId } = parseModelRouterId(routerId);
+    return Boolean(
+      this.providerConfigs[providerId]?.modelOverrides?.[modelId]?.api || readBaseUrlOverride(providerId, envVars),
+    );
+  }
+
   buildUrl(routerId: string, envVars?: typeof process.env): string | undefined {
     const { providerId, modelId } = parseModelRouterId(routerId);
 
@@ -348,8 +365,7 @@ export class ModelsDevGateway extends MastraModelGateway {
     const template = perModelApi ?? config?.url;
 
     // Explicit <PROVIDER>_BASE_URL override wins, even for providers without a registry url template
-    const baseUrlEnvVar = `${providerId.toUpperCase().replace(/-/g, '_')}_BASE_URL`;
-    const customBaseUrl = envVars?.[baseUrlEnvVar] || process.env[baseUrlEnvVar];
+    const customBaseUrl = readBaseUrlOverride(providerId, envVars);
     if (customBaseUrl) {
       return customBaseUrl;
     }
@@ -483,18 +499,62 @@ export class ModelsDevGateway extends MastraModelGateway {
         }
 
         if (!baseURL) throw new Error(`No API URL found for ${providerId}/${modelId}`);
-        return createOpenAICompatible({
-          name: providerId,
-          apiKey,
-          baseURL,
-          headers: mastraHeaders,
-          supportsStructuredOutputs: true,
-          // Kimi's coding endpoint only reports usage at the standard top level of a stream chunk when
-          // asked; without stream_options.include_usage it nests usage inside choices[0], which the AI
-          // SDK never reads, so every Kimi step's token counts came back undefined (r325).
-          ...(providerId.startsWith('kimi-code-plan') ? { includeUsage: true } : {}),
-        }).chatModel(modelId);
+        return withGoogleThoughtSignatures(
+          providerId,
+          createOpenAICompatible({
+            name: providerId,
+            apiKey,
+            baseURL,
+            headers: mastraHeaders,
+            supportsStructuredOutputs: true,
+            // Kimi's coding endpoint only reports usage at the standard top level of a stream chunk when
+            // asked; without stream_options.include_usage it nests usage inside choices[0], which the AI
+            // SDK never reads, so every Kimi step's token counts came back undefined (r325).
+            ...(providerId.startsWith('kimi-code-plan') ? { includeUsage: true } : {}),
+          }).chatModel(modelId),
+        );
       }
     }
   }
+}
+
+/**
+ * `@ai-sdk/openai-compatible` 2.0.x stores a Gemini thought signature under the provider's own name
+ * (`providerMetadata[providerId].thoughtSignature`) but only sends back `providerOptions.google`, so
+ * replayed tool calls lose it and Gemini 3 rejects the next step (#33891). Upstream fixed this in 3.x
+ * only; until then, mirror the signature under `google` before each call.
+ */
+function withGoogleThoughtSignatures<T extends { doGenerate: Function; doStream: Function }>(
+  providerId: string,
+  model: T,
+): T {
+  // The response may store it under the provider id or its camelCase form (`cloudflareAiGateway`).
+  const keys = [providerId, providerId.replace(/[-_]([a-z0-9])/g, (_, c: string) => c.toUpperCase())];
+  const mirror = (options: { prompt?: unknown }) => {
+    if (!Array.isArray(options?.prompt)) return options;
+    const prompt = options.prompt.map((message: { content?: unknown }) => {
+      if (!Array.isArray(message.content)) return message;
+      let changed = false;
+      const content = message.content.map((part: { providerOptions?: Record<string, Record<string, unknown>> }) => {
+        const signature = keys.map(key => part.providerOptions?.[key]?.thoughtSignature).find(v => v !== undefined);
+        if (signature === undefined || part.providerOptions?.google?.thoughtSignature !== undefined) return part;
+        changed = true;
+        return {
+          ...part,
+          providerOptions: {
+            ...part.providerOptions,
+            google: { ...part.providerOptions?.google, thoughtSignature: signature },
+          },
+        };
+      });
+      return changed ? { ...message, content } : message;
+    });
+    return { ...options, prompt };
+  };
+  if (typeof model?.doGenerate !== 'function' || typeof model.doStream !== 'function') return model;
+  const doGenerate = model.doGenerate.bind(model);
+  const doStream = model.doStream.bind(model);
+  model.doGenerate = ((options: { prompt?: unknown }) => doGenerate(mirror(options))) as T['doGenerate'];
+  model.doStream = ((options: { prompt?: unknown }) => doStream(mirror(options))) as T['doStream'];
+  return model;
 }

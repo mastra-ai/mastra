@@ -268,8 +268,8 @@ const LockedModelChip = ({ provider, modelId }: LockedModelChipProps) => (
     className={cn(raisedSurfaceStyle, 'flex items-center gap-2 rounded-md px-3 py-2')}
     data-testid="model-detail-locked-chip"
   >
-    <IconLock className="size-icon-md shrink-0 text-muted-foreground" />
-    <Txt variant="column" tone="ink" className="truncate">
+    <IconLock tone="muted" className="size-icon-md shrink-0" />
+    <Txt variant="column" tone="ink" truncate>
       {provider && modelId ? `${provider}/${modelId}` : 'Locked by admin'}
     </Txt>
     <Txt variant="meta" tone="muted" className="ml-auto shrink-0">

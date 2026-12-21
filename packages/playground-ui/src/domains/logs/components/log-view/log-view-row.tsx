@@ -11,6 +11,7 @@ export interface LogViewRowProps<T extends LogViewLine> {
   featured: boolean;
   wrap: boolean;
   timeFractionDigits?: FractionDigits;
+  timeSince?: Date;
   measureRef: (node: Element | null) => void;
   keyboardProps: RowKeyboardProps;
   onLogClick?: (log: T) => void;
@@ -22,6 +23,7 @@ export function LogViewRow<T extends LogViewLine>({
   featured,
   wrap,
   timeFractionDigits,
+  timeSince,
   measureRef,
   keyboardProps,
   onLogClick,
@@ -30,8 +32,10 @@ export function LogViewRow<T extends LogViewLine>({
     <LogStream.Line
       timestamp={log.timestamp}
       fractionDigits={timeFractionDigits}
+      since={timeSince}
       level={log.level}
       icon={log.icon}
+      content={log.content}
       message={log.message}
       fields={log.data ?? undefined}
       wrap={wrap}

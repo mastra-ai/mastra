@@ -17,3 +17,5 @@ minimumReleaseAge: 1440
 overrides:
   '@fastify/busboy@<3.2.2': 3.2.2
   'undici@<6.29.1': 6.29.1
+  # AI SDK 6 still declares Undici 6, which leaves three Aikido findings.
+  '@ai-sdk/provider-utils@4.0.69>undici': 7.30.5
