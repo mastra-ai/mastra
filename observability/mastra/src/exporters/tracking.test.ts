@@ -1158,6 +1158,28 @@ describe('TrackingExporter', () => {
         await instance.shutdown();
       }
     });
+
+    it('sends the spans created under a rebuilt span by the end of flush() when its formatter is slow', async () => {
+      const otherProcess = new DefaultObservabilityInstance({ name: 'other', serviceName: 'test', exporters: [] });
+      const snapshot = otherProcess.startSpan({ name: 'workflow run', type: SpanType.WORKFLOW_RUN }).snapshot()!;
+      const formatted = Promise.withResolvers<void>();
+      exporter = new TestTrackingExporter({
+        traceCleanupDelayMs: 60 * 60 * 1000,
+        customSpanFormatter: async span => (span.id === snapshot.id && (await formatted.promise), span),
+      });
+      const instance = new DefaultObservabilityInstance({ name: 'this', serviceName: 'test', exporters: [exporter] });
+      try {
+        const child = instance.rebuildSpan(snapshot).createChildSpan({ name: 'step', type: SpanType.WORKFLOW_STEP });
+        child.end();
+        const flushed = instance.flush();
+        setTimeout(formatted.resolve, 50);
+        await flushed;
+        expect(exporter.builtSpans.has(child.id)).toBe(true);
+      } finally {
+        formatted.resolve();
+        await instance.shutdown();
+      }
+    });
   });
 
   describe('Skip root task mode (like LangSmith)', () => {
