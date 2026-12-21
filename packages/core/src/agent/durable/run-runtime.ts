@@ -115,6 +115,11 @@ export class DurableRunRuntime {
     return this.#recoveryAttempts.has(runId);
   }
 
+  /** The recovery attempt of `runId` in progress here, if any. */
+  recoveryAttempt(runId: string): Promise<unknown> | undefined {
+    return this.#recoveryAttempts.get(runId);
+  }
+
   startRecoveryAttempt<T>(runId: string, recover: () => Promise<T>): Promise<T> {
     // Defer execution until the map is populated, including synchronous re-entrant callers.
     const attempt = Promise.resolve().then(recover);
@@ -784,6 +789,9 @@ export class DurableRunRuntime {
           runId,
           input: endedInput,
           state: outcome.state,
+          ...(fence?.generation !== undefined
+            ? { fence: { runId, generation: fence.generation, ownerId: fence.executionId } }
+            : {}),
         });
         if (closing) await closing;
       }

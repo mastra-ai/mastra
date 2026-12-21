@@ -269,6 +269,14 @@ export interface PreparationOptions<OUTPUT = undefined> {
    * @internal
    */
   resumedSignalsStored?: boolean;
+  /**
+   * Set when the agent's memory store admits its runs to their threads (see `threadAdmissionStore`). Makes a
+   * writable start the thread's signal run before input processors read history; throws when it may not be. An
+   * admitted run keeps its signals in that store on every engine, so a sender that only knows the store's holder
+   * reaches it with a row.
+   * @internal
+   */
+  admitThread?: (args: { threadId: string; resourceId: string }) => Promise<void>;
 }
 
 /**
@@ -326,6 +334,7 @@ async function prepareInScope<OUTPUT>(
     durableAgentName,
     signalsStored: signalsStoredOption = false,
     resumedSignalsStored,
+    admitThread,
   } = options;
 
   // Public-facing identity: use the durable wrapper's ID/name for all
@@ -480,8 +489,9 @@ async function prepareInScope<OUTPUT>(
   // context. Mirrors the non-durable Agent.stream() prepare-memory-step path.
   addSystemMessage(messageList, execOptions?.system, 'user-provided');
 
-  // Add user messages
-  messageList.add(messages, 'input');
+  // Add user messages. A start that may wait for admission adds them after it (below), so generated timestamps
+  // follow the turn it waited for. Caller-supplied times are left as they are.
+  if (!admitThread) messageList.add(messages, 'input');
 
   // 6. Establish the memory/thread context BEFORE resolving input processors.
   //
@@ -498,6 +508,7 @@ async function prepareInScope<OUTPUT>(
   const memoryConfig = withMemoryReadOnlyDefault(callMemoryConfig, memory);
   let { existingThread } = resolvedMemory;
   let signalsStore: ThreadSignalsStore | undefined;
+  let threadAdmitted = false;
   if (memory && threadId && resourceId) {
     if (!existingThread) {
       // The thread may have been created while the rest of the group resolved, so read it again
@@ -520,15 +531,23 @@ async function prepareInScope<OUTPUT>(
         saveThread: true,
       }));
     threadExists = true;
+    // One run per thread, decided before input processors read history. A read-only run never persists to the
+    // thread, so it runs beside the thread's run as it does under the thread lease, and a resume keeps what its
+    // run decided.
+    if (admitThread && resumedSignalsStored === undefined && !memoryConfig?.readOnly) {
+      await admitThread({ threadId, resourceId });
+      threadAdmitted = true;
+    }
     // A read-only run keeps the in-process queues and leaves the thread's signal run to the run that holds the
-    // thread, even when it was started on a thread held for it. A resume keeps what its run decided.
-    if (resumedSignalsStored ?? (signalsStoredOption && !memoryConfig?.readOnly)) {
+    // thread, even when it was started on a thread held for it. A resume keeps what its run decided. An admitted run
+    // stores its signals whatever its engine.
+    if (resumedSignalsStored ?? ((signalsStoredOption || threadAdmitted) && !memoryConfig?.readOnly)) {
       const store = await pendingSignalsStoreOf(memory);
       if (store) {
         signalsStore = { store, threadId, resourceId };
         // Before the workflow starts, so the run's first claim finds itself named. A resume keeps the run named
-        // as it is: another run may have used the thread since.
-        if (resumedSignalsStored === undefined) await store.setSignalRun({ threadId, runId });
+        // as it is: another run may have used the thread since. An admitted run is already named.
+        if (resumedSignalsStored === undefined && !threadAdmitted) await store.setSignalRun({ threadId, runId });
       }
     }
     requestContext.set('MastraMemory', { thread: threadObject, resourceId, memoryConfig });
@@ -561,6 +580,7 @@ async function prepareInScope<OUTPUT>(
   if (resumedSignalsStored && !signalsStore) {
     logger?.error?.('This run keeps its signals in memory storage that this process cannot resolve', { runId });
   }
+  if (admitThread) messageList.add(messages, 'input');
 
   // Resolve the processors now that the memory context is in place.
   const processorStates = new Map<string, ProcessorState>();
@@ -951,6 +971,7 @@ async function prepareInScope<OUTPUT>(
     agentId: publicAgentId,
     agentName: publicAgentName,
     signalsStored,
+    threadAdmitted,
     // Pin the exact stored version this run resolved to (if any) so a resume
     // after a newer publish still re-resolves to the started version.
     agentVersionId: resolvedVersionId,
@@ -1102,6 +1123,7 @@ async function prepareInScope<OUTPUT>(
             typedAgent.__getEnqueuePendingSignal()({ runId, resourceId, threadId }, signalInput),
         }),
     ...(signalsStore ? { pendingSignalsStore: signalsStore } : {}),
+    ...(threadAdmitted ? { threadAdmitted } : {}),
     // The in-process interrupt for a run executing where its signals are sent.
     subscribePendingSignals: listener => typedAgent.__getSubscribePendingSignals()(runId, listener),
     // Thread title generation — mirrors the non-durable `#executeOnFinish` branch,

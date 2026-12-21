@@ -1,0 +1,403 @@
+/**
+ * Thread admission on the in-memory store (COR-1713). A durable agent whose memory and Mastra's workflows live in
+ * one InMemoryStore, with every bus inside the process, is admitted to its thread by that store
+ * (`tryAdmitSignalRun`). Two Mastra instances on one InMemoryStore each have their own in-process pubsub, so their
+ * thread leases never meet: without admission a turn sent through one runs beside a turn the other is answering, and
+ * its model call misses that turn's answer.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { EventEmitterPubSub } from '../../../events/event-emitter';
+import type { PubSub } from '../../../events/pubsub';
+import { Mastra } from '../../../mastra';
+import { MockMemory } from '../../../memory/mock';
+import { InMemoryStore } from '../../../storage/mock';
+import { MastraLanguageModelV2Mock, simulateReadableStream } from '../../../test-utils/llm-mock';
+import { createTool } from '../../../tools';
+import { Agent } from '../../agent';
+import { DurableStepIds } from '../constants';
+import { globalRunRegistry } from '../run-registry';
+import type { SignalRunAdmissionStore } from '../thread-admission';
+
+const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+type Prompt = Array<{ role: string; content: unknown }>;
+type Engine = 'default' | 'evented';
+
+/** An in-process bus that says it reaches other processes, as a broker does. */
+class BrokerBus extends EventEmitterPubSub {
+  override get deliversAcrossProcesses() {
+    return true;
+  }
+}
+
+const instances: Mastra[] = [];
+afterEach(async () => {
+  for (const mastra of instances.splice(0)) await mastra.shutdown().catch(() => {});
+});
+
+/** Answers each turn with "answer to: <question>"; a question in `holds` waits for its promise first. */
+function makeModel(prompts: Prompt[], holds: Map<string, Promise<void>>) {
+  return new MastraLanguageModelV2Mock({
+    doStream: async ({ prompt }: { prompt: Prompt }) => {
+      prompts.push(prompt);
+      const users = prompt.filter(m => m.role === 'user');
+      const last = JSON.stringify(users[users.length - 1]?.content ?? '');
+      const text = last.match(/[a-z]+ question/)?.[0] ?? 'unknown';
+      await holds.get(text);
+      return {
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+        stream: simulateReadableStream({
+          chunks: [
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 't' },
+            { type: 'text-delta', id: 't', delta: `answer to: ${text}` },
+            { type: 'text-end', id: 't' },
+            { type: 'finish', finishReason: 'stop', usage },
+          ],
+        }),
+      };
+    },
+  } as never);
+}
+
+function startMastra(
+  engine: Engine,
+  storage: InMemoryStore,
+  prompts: Prompt[],
+  holds: Map<string, Promise<void>>,
+  pubsub: PubSub = new EventEmitterPubSub(),
+  /** The agent's run stream bus (`durable.pubsub`), when it has its own. */
+  streamsBus?: PubSub,
+) {
+  const agent = new Agent({
+    id: 'support',
+    name: 'support',
+    instructions: 'Help the customer.',
+    model: makeModel(prompts, holds),
+    memory: new MockMemory({ storage, options: { lastMessages: 20 } }),
+    durable: { executionEngine: engine, ...(streamsBus ? { pubsub: streamsBus } : {}) },
+  });
+  const mastra = new Mastra({ logger: false, agents: { support: agent }, storage, pubsub });
+  instances.push(mastra);
+  return mastra.getAgent('support');
+}
+
+/** A support agent whose refund tool waits for approval, then answers "refunded". Other turns answer "noted". */
+function startRefundMastra(engine: Engine, storage: InMemoryStore, refunds: string[]) {
+  const refund = createTool({
+    id: 'refund',
+    description: 'Refund the order.',
+    inputSchema: z.object({ order: z.string() }),
+    requireApproval: true,
+    execute: async ({ order }) => {
+      refunds.push(order);
+      return { refunded: order };
+    },
+  });
+  const model = new MastraLanguageModelV2Mock({
+    doStream: async ({ prompt }: { prompt: Prompt }) => {
+      const answered = prompt.at(-1)?.role === 'tool';
+      const asksRefund = JSON.stringify(prompt.filter(m => m.role === 'user').at(-1)?.content ?? '').includes('Refund');
+      return {
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+        stream: simulateReadableStream({
+          chunks:
+            answered || !asksRefund
+              ? [
+                  { type: 'stream-start', warnings: [] },
+                  { type: 'text-start', id: 't' },
+                  { type: 'text-delta', id: 't', delta: answered ? 'refunded' : 'noted' },
+                  { type: 'text-end', id: 't' },
+                  { type: 'finish', finishReason: 'stop', usage },
+                ]
+              : [
+                  { type: 'stream-start', warnings: [] },
+                  { type: 'tool-call', toolCallId: 'call-refund', toolName: 'refund', input: '{"order":"A-1"}' },
+                  { type: 'finish', finishReason: 'tool-calls', usage },
+                ],
+        }),
+      };
+    },
+  } as never);
+  const agent = new Agent({
+    id: 'support',
+    name: 'support',
+    instructions: 'Help the customer.',
+    model,
+    tools: { refund },
+    memory: new MockMemory({ storage, options: { lastMessages: 20 } }),
+    durable: { executionEngine: engine },
+  });
+  const mastra = new Mastra({ logger: false, agents: { support: agent }, storage, pubsub: new EventEmitterPubSub() });
+  instances.push(mastra);
+  return mastra.getAgent('support');
+}
+
+/** Starts a refund turn and waits until it is parked on the tool's approval. */
+async function parkOnRefund(agent: ReturnType<typeof startRefundMastra>, storage: InMemoryStore) {
+  const output = await agent.stream('Refund order A-1', { memory });
+  void textOf(output).catch(() => {});
+  const workflows = (await storage.getStore('workflows'))!;
+  await expect
+    .poll(
+      async () =>
+        (await workflows.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId: output.runId! }))
+          ?.status,
+      { timeout: 10_000 },
+    )
+    .toBe('suspended');
+  return output.runId!;
+}
+
+async function textOf(output: { fullStream: AsyncIterable<any> }) {
+  let text = '';
+  for await (const chunk of output.fullStream) if (chunk.type === 'text-delta') text += chunk.payload.text;
+  return text;
+}
+
+/** Observes the store's admissions, changing none. */
+async function watchAdmissions(storage: InMemoryStore) {
+  const store = (await storage.getStore('memory')) as SignalRunAdmissionStore;
+  return { store, admit: vi.spyOn(store, 'tryAdmitSignalRun') };
+}
+
+/** Whether `prompt` shows `question`, then its answer, then `next`. */
+function seesInOrder(prompt: Prompt, question: string, next: string) {
+  const seen = JSON.stringify(prompt);
+  const answer = seen.indexOf(`answer to: ${question}`);
+  return answer > seen.indexOf(question) && seen.indexOf(next) > answer;
+}
+
+const memory = { thread: 'support-thread', resource: 'customer' };
+
+describe.each<Engine>(['default', 'evented'])('thread admission on one InMemoryStore (%s engine)', engine => {
+  it('a message sent through another Mastra on the same store waits for the turn the thread is answering', async () => {
+    const storage = new InMemoryStore();
+    const prompts: Prompt[] = [];
+    let release!: () => void;
+    const holds = new Map([['first question', new Promise<void>(resolve => (release = resolve))]]);
+    const first = startMastra(engine, storage, prompts, holds);
+    const second = startMastra(engine, storage, prompts, holds);
+
+    const firstText = textOf(await first.stream('first question', { memory }));
+    await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(1);
+
+    // Observed only, to know the second message was refused while the first turn ran.
+    const { admit } = await watchAdmissions(storage);
+    const secondTurn = second.stream('second question', { memory });
+    await expect.poll(async () => (await admit.mock.results[0]?.value)?.acquired, { timeout: 10_000 }).toBe(false);
+    expect(prompts).toHaveLength(1);
+
+    release();
+    expect(await firstText).toBe('answer to: first question');
+    expect(await textOf(await secondTurn)).toBe('answer to: second question');
+    expect(prompts).toHaveLength(2);
+    expect(seesInOrder(prompts[1]!, 'first question', 'second question')).toBe(true);
+  }, 30_000);
+
+  // An abort reaches the turn through the bus it runs on: the other Mastra stops it when they share one bus object,
+  // and on its own local bus finds nothing to stop and says so, as with the lease.
+  it.each([
+    ['one shared bus', true],
+    ['separate local buses', false],
+  ] as const)(
+    'an abort from the other Mastra on %s stops the turn: %s',
+    async (buses, stops) => {
+      const storage = new InMemoryStore();
+      const prompts: Prompt[] = [];
+      let release!: () => void;
+      const holds = new Map([['first question', new Promise<void>(resolve => (release = resolve))]]);
+      const shared = new EventEmitterPubSub();
+      const bus = () => (buses === 'one shared bus' ? shared : new EventEmitterPubSub());
+      const first = startMastra(engine, storage, prompts, holds, bus());
+      const second = startMastra(engine, storage, prompts, holds, bus());
+
+      const output = await first.stream('first question', { memory });
+      const types: string[] = [];
+      let text = '';
+      const done = (async () => {
+        for await (const chunk of output.fullStream as AsyncIterable<any>) {
+          types.push(chunk.type);
+          if (chunk.type === 'text-delta') text += chunk.payload.text;
+        }
+      })();
+      await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(1);
+
+      expect(
+        await second.__abortThreadStreamAcrossProcesses({ resourceId: memory.resource, threadId: memory.thread }),
+      ).toBe(stops);
+      release();
+      await done;
+      expect(types.includes('abort')).toBe(stops);
+      expect(text).toBe(stops ? '' : 'answer to: first question');
+      const memoryStore = (await storage.getStore('memory'))!;
+      await expect.poll(() => memoryStore.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+    },
+    30_000,
+  );
+
+  // One Mastra with its default buses: a message to the thread's running turn joins that turn.
+  it.each(['sendSignal', 'sendMessage'] as const)(
+    'one Mastra: %s to a thread whose turn is running joins that turn',
+    async method => {
+      const storage = new InMemoryStore();
+      const prompts: Prompt[] = [];
+      let release!: () => void;
+      const holds = new Map([['first question', new Promise<void>(resolve => (release = resolve))]]);
+      const agent = startMastra(engine, storage, prompts, holds);
+      const { store: memoryStore, admit } = await watchAdmissions(storage);
+
+      const firstTurn = await agent.stream('first question', { memory });
+      const firstText = textOf(firstTurn);
+      await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(1);
+      const target = { resourceId: memory.resource, threadId: memory.thread, ifIdle: { behavior: 'wake' as const } };
+      const sent =
+        method === 'sendSignal'
+          ? agent.sendSignal({ type: 'user-message', contents: 'second question' }, target)
+          : agent.sendMessage('second question', target);
+      expect(await sent.accepted).toMatchObject({ action: 'deliver', runId: firstTurn.runId });
+      release();
+
+      // The running turn answers it: no other run was admitted, and one model request of that turn saw it.
+      expect(await firstText).toContain('answer to: second question');
+      expect(admit).toHaveBeenCalledTimes(1);
+      expect(prompts.filter(prompt => JSON.stringify(prompt).includes('second question'))).toHaveLength(1);
+      expect(await memoryStore.listPendingSignals({ threadId: memory.thread })).toEqual([]);
+      await expect.poll(() => memoryStore.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+    },
+    30_000,
+  );
+
+  // A bus that reaches other processes means a run elsewhere may hold the thread, which a store kept in this process
+  // can't see, so the turns stay on the thread lease. Evented run frames use Mastra's bus, never the agent's own
+  // run stream bus, so only the default engine has one to check.
+  it.each(engine === 'evented' ? (['Mastra'] as const) : (['Mastra', 'agent run streams'] as const))(
+    'Mastra instances with a broker bus on %s are not admitted by the in-memory store',
+    async where => {
+      const storage = new InMemoryStore();
+      const bus = new BrokerBus();
+      const prompts: Prompt[] = [];
+      let release!: () => void;
+      const holds = new Map([['first question', new Promise<void>(resolve => (release = resolve))]]);
+      const start = () =>
+        where === 'Mastra'
+          ? startMastra(engine, storage, prompts, holds, bus)
+          : startMastra(engine, storage, prompts, holds, undefined, bus);
+      const first = start();
+      const second = start();
+      const { admit } = await watchAdmissions(storage);
+
+      const firstText = textOf(await first.stream('first question', { memory }));
+      await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(1);
+      const secondTurn = second.stream('second question', { memory });
+      release();
+      expect(await firstText).toBe('answer to: first question');
+      expect(await textOf(await secondTurn)).toBe('answer to: second question');
+      expect(prompts).toHaveLength(2);
+      expect(admit).not.toHaveBeenCalled();
+    },
+    30_000,
+  );
+
+  // The agent's bus decides eligibility for the turns that start after a change. A turn admitted on a local bus that
+  // ends after the agent was moved to a broker bus still settles with the store that admitted it, so it doesn't stay
+  // the thread's run; the thread answers on both sides of the change.
+  it('the thread keeps answering when the agent moves between a local and a broker bus during a turn', async () => {
+    const storage = new InMemoryStore();
+    const prompts: Prompt[] = [];
+    let release!: () => void;
+    const holds = new Map([['held question', new Promise<void>(resolve => (release = resolve))]]);
+    const agent = startMastra(engine, storage, prompts, holds);
+    const local = agent.getPubSub()!;
+    const { store: memoryStore, admit } = await watchAdmissions(storage);
+
+    const held = textOf(await agent.stream('held question', { memory }));
+    await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(1);
+    expect(admit).toHaveBeenCalledTimes(1);
+    agent.__setPubSub(new BrokerBus());
+    release();
+    expect(await held).toBe('answer to: held question');
+    await expect.poll(() => memoryStore.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+
+    expect(await textOf(await agent.stream('broker question', { memory }))).toBe('answer to: broker question');
+    expect(admit).toHaveBeenCalledTimes(1);
+    agent.__setPubSub(local);
+    expect(await textOf(await agent.stream('local question', { memory }))).toBe('answer to: local question');
+
+    expect(prompts).toHaveLength(3);
+    expect(seesInOrder(prompts[1]!, 'held question', 'broker question')).toBe(true);
+    expect(seesInOrder(prompts[2]!, 'broker question', 'local question')).toBe(true);
+    await expect.poll(() => memoryStore.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+  }, 60_000);
+
+  // The parked turn is the same agent's, so another instance's turn takes the thread over from it, and the approval
+  // still runs afterwards, once.
+  it('an approval answered after another Mastra took a turn on the thread refunds once and frees the thread', async () => {
+    const storage = new InMemoryStore();
+    const refunds: string[] = [];
+    const first = startRefundMastra(engine, storage, refunds);
+    const second = startRefundMastra(engine, storage, refunds);
+    const { store: memoryStore } = await watchAdmissions(storage);
+    const runId = await parkOnRefund(first, storage);
+    expect(await memoryStore.getSignalRun({ threadId: memory.thread })).toBe(runId);
+
+    expect(await textOf(await second.stream('Thanks, anything else?', { memory }))).toBe('noted');
+    expect(refunds).toEqual([]);
+
+    const resumed = await first.approveToolCall({ runId, toolCallId: 'call-refund', memory });
+    expect(await textOf(resumed)).toBe('refunded');
+    expect(refunds).toEqual(['A-1']);
+    await expect.poll(() => memoryStore.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+    expect(await memoryStore.listPendingSignals({ threadId: memory.thread })).toEqual([]);
+  }, 30_000);
+
+  // A turn parked on an approval was admitted on a local bus. Approved after the agent moved to a broker bus, it still
+  // resumes, refunds once, and leaves the thread when it ends.
+  it('an approval answered after the agent moved to a broker bus refunds once and frees the thread', async () => {
+    const storage = new InMemoryStore();
+    const refunds: string[] = [];
+    const agent = startRefundMastra(engine, storage, refunds);
+    const { store: memoryStore } = await watchAdmissions(storage);
+    const runId = await parkOnRefund(agent, storage);
+    expect(await memoryStore.getSignalRun({ threadId: memory.thread })).toBe(runId);
+
+    agent.__setPubSub(new BrokerBus());
+    const resumed = await agent.approveToolCall({ runId, toolCallId: 'call-refund', memory });
+    expect(await textOf(resumed)).toBe('refunded');
+    expect(refunds).toEqual(['A-1']);
+    await expect.poll(() => memoryStore.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+  }, 30_000);
+
+  // A run parked long enough loses its registry entry here, and the approval rebuilds it from the stored run.
+  it('an approval whose run lost its registry entry refunds once and frees the thread', async () => {
+    const storage = new InMemoryStore();
+    const refunds: string[] = [];
+    const agent = startRefundMastra(engine, storage, refunds);
+    const { store: memoryStore } = await watchAdmissions(storage);
+    const runId = await parkOnRefund(agent, storage);
+
+    globalRunRegistry.delete(runId);
+    const resumed = await agent.approveToolCall({ runId, toolCallId: 'call-refund', memory });
+    expect(await textOf(resumed)).toBe('refunded');
+    expect(refunds).toEqual(['A-1']);
+    await expect.poll(() => memoryStore.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+  }, 30_000);
+
+  // Both at once: the resume is no longer admitted, but the run stores its signals, so its ending frees the thread.
+  it('an approval whose run lost its registry entry after the agent moved to a broker bus refunds once and frees the thread', async () => {
+    const storage = new InMemoryStore();
+    const refunds: string[] = [];
+    const agent = startRefundMastra(engine, storage, refunds);
+    const { store: memoryStore } = await watchAdmissions(storage);
+    const runId = await parkOnRefund(agent, storage);
+
+    agent.__setPubSub(new BrokerBus());
+    globalRunRegistry.delete(runId);
+    const resumed = await agent.approveToolCall({ runId, toolCallId: 'call-refund', memory });
+    expect(await textOf(resumed)).toBe('refunded');
+    expect(refunds).toEqual(['A-1']);
+    await expect.poll(() => memoryStore.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+  }, 30_000);
+});

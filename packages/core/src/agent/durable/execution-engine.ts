@@ -825,12 +825,34 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   /**
    * Close the stored signals of a parked run that was aborted. Call it before
    * the snapshot is deleted and before the abort terminal is published.
-   * Returns nothing to wait for when this engine's runs never store signals.
    * Resolves `false` when the run was left open: its committed state could not
    * be determined yet, or the close did not commit.
+   *
+   * The run is closed with what it consumed, read from its latest committed
+   * state. When that state can't be determined the run is left open: closing
+   * it with a guessed set would delete a taken signal it never delivered, or
+   * give one it delivered to the next run again. Its taken rows then go to the
+   * thread's next signal run, with the thread's pending rows.
    */
-  closeParkedRunSignals(_runId: string): Promise<boolean> | undefined {
-    return undefined;
+  async closeParkedRunSignals(runId: string): Promise<boolean> {
+    const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
+    const snapshot = await workflowsStore
+      ?.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId })
+      .catch(() => null);
+    if (!snapshot) return false;
+    const context = snapshot.context as Record<string, any> | undefined;
+    if (!context?.input?.signalsStored) return true;
+    const committed = await this.parkedRunState(workflowsStore!, snapshot);
+    if (!committed) return false;
+    // `undefined`: the run's deadline closes it, or its store can't be named; either way it is still open.
+    return (
+      (await closeStoredSignalRun({
+        mastra: this.mastra,
+        runId,
+        input: context.input,
+        state: committed.state,
+      })) ?? false
+    );
   }
 
   /**
@@ -1909,64 +1931,6 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
   // fell back to the default engine returns only after it is saved.
   override get suspendPersistedOnReturn(): boolean {
     return this.#resolvedWorkflowEngine === 'default';
-  }
-
-  override closeParkedRunSignals(runId: string): Promise<boolean> | undefined {
-    return this.#closeParkedRunSignals(runId);
-  }
-
-  /**
-   * Closes the run with what it consumed, read from its latest committed
-   * state. When that state can't be determined the run is left open: closing
-   * it with a guessed set would delete a taken signal it never delivered, or
-   * give one it delivered to the next run again. Its taken rows then go to the
-   * thread's next signal run, with the thread's pending rows.
-   */
-  async #closeParkedRunSignals(runId: string): Promise<boolean> {
-    const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
-    const snapshot = await workflowsStore
-      ?.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId })
-      .catch(() => null);
-    if (!snapshot) return false;
-    const context = snapshot.context as Record<string, any> | undefined;
-    if (!context?.input?.signalsStored) return true;
-    const committed = await this.#parkedRunState(workflowsStore!, snapshot);
-    if (!committed) return false;
-    // `undefined`: the run's deadline closes it, or its store can't be named; either way it is still open.
-    return (
-      (await closeStoredSignalRun({
-        mastra: this.mastra,
-        runId,
-        input: context.input,
-        state: committed.state,
-      })) ?? false
-    );
-  }
-
-  /**
-   * The latest committed workflow state of a parked run, or `undefined` when
-   * it can't be determined. Until the loop's snapshot is saved as suspended
-   * (or canceled from there), the suspended iteration's state may not have
-   * reached it. While the run parks inside an iteration, the state is that
-   * iteration's own run: the same run a resume continues.
-   */
-  async #parkedRunState(
-    workflowsStore: WorkflowsStorage,
-    snapshot: WorkflowRunState,
-  ): Promise<{ state: unknown } | undefined> {
-    if (snapshot.status !== 'suspended' && snapshot.status !== 'canceled') return undefined;
-    const context = snapshot.context as Record<string, any>;
-    const suspended = Object.entries(context).find(
-      ([, result]) => result?.status === 'suspended' && result.suspendPayload?.__workflow_meta?.runId,
-    );
-    if (!suspended) return { state: context.__state ?? snapshot.value };
-    const [workflowName, result] = suspended;
-    const nested = await workflowsStore
-      .loadWorkflowSnapshot({ workflowName, runId: result.suspendPayload.__workflow_meta.runId })
-      .catch(() => null);
-    if (!nested) return undefined;
-    const nestedContext = nested.context as Record<string, any> | undefined;
-    return { state: nestedContext?.__state ?? nested.value };
   }
 
   // Workers elsewhere run the steps when this instance runs none (e.g. `MASTRA_WORKERS=false`).

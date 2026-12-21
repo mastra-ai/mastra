@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 
 import { Agent } from '../../agent';
+import { DurableStepIds } from '../../agent/durable/constants';
 import { agentThreadStreamRuntime } from '../../agent/thread-stream-runtime';
 import { InMemoryServerCache } from '../../cache';
 import { EventEmitterPubSub } from '../../events';
@@ -661,6 +662,19 @@ describe.each(['plain', 'native evented'] as const)('Auto-approve persistence (%
         await vi.waitFor(async () => expect(await memory.getThreadById({ threadId: id })).toBeTruthy(), {
           timeout: 10_000,
         });
+        if (engine === 'native evented') {
+          // The rebuilt host below is on another bus, so its message waits for a run still executing on this one.
+          // Parked on the tool's approval, the run leaves the next turn to the message.
+          const workflows = (await env.storage.getStore('workflows'))!;
+          await vi.waitFor(
+            async () =>
+              expect(
+                (await workflows.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId: run.runId! }))
+                  ?.status,
+              ).toBe('suspended'),
+            { timeout: 10_000 },
+          );
+        }
       }
 
       const stored = await memory.getThreadById({ threadId });

@@ -99,13 +99,15 @@ const model = {
   },
 };
 
+const memory = new Memory({ storage, options: { generateTitle: false } });
 const baseAgent = new Agent({
   id: 'loading-agent',
   name: 'loading-agent',
   instructions: 'Perform all operations.',
   model,
   tools: { recordedTool: tool },
-  memory: new Memory({ storage, options: { generateTitle: false } }),
+  // Memory from a function keeps the paused case's runs on the thread lease it tests (COR-1655).
+  memory: runs.length > 1 ? () => memory : memory,
   ...(runs.length > 1 ? { durable: { executionEngine: 'evented' } } : {}),
 });
 const agent = runs.length > 1 ? baseAgent : createEventedAgent({ agent: baseAgent });

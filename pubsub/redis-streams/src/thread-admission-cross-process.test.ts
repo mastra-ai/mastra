@@ -1,0 +1,1254 @@
+/**
+ * One conversation, several servers (COR-1713). Each server is its own OS process running
+ * `test-fixtures/thread-admission.entry.ts`; they share Postgres and Redis, as replicas of one deployment do. A thread
+ * runs one turn at a time across all of them: a turn that arrives while another holds the thread waits for it and
+ * then reads its history, an approval and a direct turn never run side by side, a message or an abort sent from a
+ * server that never saw the run reaches it, and a dead server's turn does not keep the thread: once nothing can
+ * resume it, the next turn runs, and where recovery is on, the next turn recovers it first.
+ *
+ * A turn's model call is held open through files in a shared directory (`hold-<who>` / `release-<who>`), so every
+ * ordering below is forced rather than timed. "Waiting" is observed as the store refusing the thread to that turn;
+ * the assertions are on what users see: replies, what each model call was shown, and what was stored.
+ *
+ * Every agent here is a native durable agent on stores that admit runs, so none of its runs may touch the thread lease
+ * in PubSub; each case also checks that no server made a thread lease call. The one case whose agent is not admitted
+ * (NOT_ADMITTED) says so.
+ *
+ * Requires Postgres at POSTGRES_CONNECTION_STRING and Redis at REDIS_URL (`docker compose up`). Servers load
+ * `@mastra/*` from source through the Vitest config's NODE_OPTIONS hook, or from `dist` with MASTRA_TEST_DIST=1. A
+ * server is `node --import tsx <entry>` with no wrapper process, so
+ * `child.kill()` ends it on Linux and Windows alike, and it exits by itself when the test process goes away.
+ */
+import { spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { PostgresStore } from '@mastra/pg';
+import { afterEach, describe, expect, it } from 'vitest';
+import { getFreePort, makeStorageDir, PACKAGE_DIR, REDIS_URL, waitForServerHttp } from '../test-fixtures/harness';
+
+const ENTRY = resolve(PACKAGE_DIR, 'test-fixtures/thread-admission.entry.ts');
+const POSTGRES = process.env.POSTGRES_CONNECTION_STRING ?? 'postgres://postgres:postgres@localhost:5436/postgres';
+const ENGINES = ['default-off', 'default-auto', 'evented'] as const;
+type Engine = (typeof ENGINES)[number];
+type ServerEvent = { type: string; at: number; [key: string]: any };
+
+async function until<T>(
+  read: () => T | undefined | false | Promise<T | undefined | false>,
+  what: string,
+  timeoutMs = 60_000,
+) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const value = await read();
+    if (value) return value;
+    await new Promise(r => setTimeout(r, 50));
+  }
+  throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
+}
+
+class Server {
+  readonly events: ServerEvent[] = [];
+  private buffer = '';
+  stderr = '';
+  constructor(
+    readonly label: string,
+    readonly proc: ChildProcess,
+  ) {
+    proc.stdout!.on('data', data => {
+      this.buffer += data.toString();
+      let newline: number;
+      while ((newline = this.buffer.indexOf('\n')) !== -1) {
+        const line = this.buffer.slice(0, newline);
+        this.buffer = this.buffer.slice(newline + 1);
+        try {
+          this.events.push(JSON.parse(line));
+        } catch {
+          // Not a protocol line.
+        }
+      }
+    });
+    proc.stderr!.on('data', data => (this.stderr += data.toString()));
+    // A command written after the server died fails on the next read, which reports the exit; not here.
+    proc.stdin!.on('error', () => {});
+  }
+
+  get exited() {
+    return this.proc.exitCode !== null || this.proc.signalCode !== null;
+  }
+
+  send(cmd: Record<string, unknown>) {
+    this.proc.stdin!.write(`${JSON.stringify(cmd)}\n`);
+  }
+
+  all(type: string, who?: string) {
+    return this.events.filter(event => event.type === type && (who === undefined || event.who === who));
+  }
+
+  /** The next event of `type` from now on. */
+  next(type: string, timeoutMs = 60_000): Promise<ServerEvent> {
+    const seen = this.all(type).length;
+    return until(
+      () => {
+        if (this.exited) throw new Error(`${this.label} exited before "${type}": ${this.stderr.slice(-2000)}`);
+        return this.all(type)[seen];
+      },
+      `${this.label} "${type}"`,
+      timeoutMs,
+    );
+  }
+
+  /** SIGKILL: the server gets no chance to clean up, as when its host dies. */
+  async kill() {
+    if (this.exited) return;
+    const exited = new Promise<boolean>(r => this.proc.once('exit', () => r(true)));
+    this.proc.kill('SIGKILL');
+    let timer: NodeJS.Timeout | undefined;
+    const gone = await Promise.race([exited, new Promise<false>(r => (timer = setTimeout(() => r(false), 10_000)))]);
+    clearTimeout(timer);
+    if (!gone) throw new Error(`${this.label} (pid ${this.proc.pid}) did not exit 10 s after SIGKILL`);
+  }
+}
+
+/** A thread in a fresh schema and Redis prefix, and the servers that share it. */
+async function deployment(engine: Engine) {
+  const id = randomUUID().replace(/-/g, '').slice(0, 12);
+  const dir = await makeStorageDir('mastra-thread-admission-');
+  const schema = `ta_${id}`;
+  const thread = { resourceId: `customer-${id}`, threadId: `thread-${id}` };
+  const store = new PostgresStore({ id: `ta-${id}`, connectionString: POSTGRES, schemaName: schema });
+  await store.init();
+  const now = new Date();
+  await (await store.getStore('memory'))!.saveThread({
+    thread: {
+      id: thread.threadId,
+      resourceId: thread.resourceId,
+      title: 't',
+      metadata: {},
+      createdAt: now,
+      updatedAt: now,
+    },
+  });
+
+  const servers: Server[] = [];
+  const events = (type: string, who?: string): ServerEvent[] =>
+    servers.flatMap(s => s.all(type, who).map(event => ({ ...event, server: s.label }))).sort((a, b) => a.at - b.at);
+
+  return {
+    thread,
+    store,
+    events,
+    /** Set by a case whose agent is not admitted, so its runs take the thread lease. */
+    takesThreadLease: false,
+    async server(label: string, extra: Record<string, string> = {}) {
+      const proc = spawn(process.execPath, ['--import', 'tsx', ENTRY], {
+        cwd: PACKAGE_DIR,
+        env: {
+          ...process.env,
+          ENGINE: engine,
+          POSTGRES,
+          SCHEMA: schema,
+          REDIS_URL,
+          KEY_PREFIX: schema,
+          RESOURCE: thread.resourceId,
+          THREAD: thread.threadId,
+          DIR: dir.dir,
+          ...extra,
+        },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      const created = new Server(label, proc);
+      servers.push(created);
+      await created.next('ready', 120_000);
+      return created;
+    },
+    hold: (who: string) => writeFileSync(join(dir.dir, `hold-${who}`), ''),
+    release: (who: string) => writeFileSync(join(dir.dir, `release-${who}`), ''),
+    opened: (who: string) => until(() => events('model-open', who)[0], `a "${who}" model call`),
+    closed: (who: string) => until(() => events('model-close', who)[0], `the "${who}" model call to end`),
+    /**
+     * Whichever came first for turn `who`: the store refused the thread, or its model call opened. Refusals are read
+     * from every server because on evented any server's workers may run the turn's steps; only one turn is ever
+     * waiting in these cases.
+     */
+    waitedOrWent: (who: string) =>
+      until(
+        () =>
+          events('admission-refused').length > 0
+            ? 'waited'
+            : events('model-open', who).length > 0
+              ? 'went ahead'
+              : undefined,
+        `"${who}" to wait or go ahead`,
+      ),
+    async storedTexts() {
+      const { messages } = await (await store.getStore('memory'))!.listMessages({
+        threadId: thread.threadId,
+        perPage: false,
+      });
+      return messages.map(message => `${message.role}:${JSON.stringify(message.content)}`);
+    },
+    /** Signals stored for the thread that no run has taken yet. */
+    async pendingSignals() {
+      return (await store.getStore('memory'))!.listPendingSignals({ threadId: thread.threadId });
+    },
+    /** What every server reported, in order, with its exit and the end of its stderr: printed when a case fails. */
+    diagnostics() {
+      const start = Math.min(...servers.flatMap(s => s.events.map(event => event.at)));
+      const quiet = new Set(['thread-lease', 'admission-refused']);
+      return [
+        `thread ${thread.threadId} in schema ${schema}`,
+        ...servers.map(
+          s =>
+            `${s.label} (pid ${s.proc.pid}, exit ${s.proc.exitCode ?? s.proc.signalCode ?? 'none'}): ` +
+            `${s.all('admission-refused').length} admission refusals, ${s.all('thread-lease').length} thread lease calls`,
+        ),
+        ...servers
+          .flatMap(s => s.events.filter(event => !quiet.has(event.type)).map(event => ({ ...event, server: s.label })))
+          .sort((a, b) => a.at - b.at)
+          .map(({ type, at, server, ...rest }) =>
+            `+${at - start}ms ${server} ${type} ${JSON.stringify(rest)}`.slice(0, 400),
+          ),
+        ...servers.filter(s => s.stderr.trim()).map(s => `${s.label} stderr, last lines:\n${s.stderr.slice(-1500)}`),
+      ].join('\n');
+    },
+    async cleanup() {
+      const killed = await Promise.allSettled(servers.map(s => s.kill()));
+      await store.db.none(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => {});
+      await store.close();
+      await dir.cleanup();
+      const stuck = killed.find(result => result.status === 'rejected');
+      if (stuck) throw stuck.reason;
+    },
+  };
+}
+
+/** Two turns' model calls overlap when either opened before the other closed. */
+function overlap(a: { open: ServerEvent[]; close: ServerEvent[] }, b: { open: ServerEvent[]; close: ServerEvent[] }) {
+  return a.open.some((open, i) =>
+    b.open.some((other, j) => open.at < (b.close[j]?.at ?? Infinity) && other.at < (a.close[i]?.at ?? Infinity)),
+  );
+}
+
+describe('a thread runs one turn at a time across servers', () => {
+  let current: Awaited<ReturnType<typeof deployment>> | undefined;
+  const start = async (engine: Engine) => (current = await deployment(engine));
+  afterEach(async ({ task }) => {
+    const d = current;
+    current = undefined;
+    if (!d) return;
+    if (task.result?.state === 'fail') console.error(`${task.name}\n${d.diagnostics()}`);
+    const threadLeaseCalls = d.events('thread-lease');
+    await d.cleanup();
+    if (!d.takesThreadLease) expect(threadLeaseCalls).toEqual([]);
+  });
+
+  describe.each(ENGINES)('%s', engine => {
+    // #30069: two servers start a turn on one thread at once; the second must answer from the first's history.
+    it('a turn started while another server runs one waits for it and reads its history', async () => {
+      const d = await start(engine);
+      const [a, b] = await Promise.all([d.server('a'), d.server('b')]);
+      d.hold('first');
+      a.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      await d.opened('first');
+      b.send({ cmd: 'stream', text: 'ask: what is my name?' });
+
+      expect(await d.waitedOrWent('second')).toBe('waited');
+      d.release('first');
+      const [first, second] = await Promise.all([a.next('done'), b.next('done')]);
+
+      expect(first).toMatchObject({ reply: 'noted' });
+      expect(second).toMatchObject({ reply: 'name-known:true' });
+      expect(second.error).toBeUndefined();
+      const firstClose = (await d.closed('first')).at;
+      expect(d.events('model-open', 'second').map(call => call.at > firstClose)).toEqual([true]);
+    }, 180_000);
+
+    // Two turns on other servers wait for the first; when it ends one of them takes the thread, and the other waits
+    // for that one in turn instead of failing.
+    it('three turns started on three servers run one after another, each reading the one before it', async () => {
+      const d = await start(engine);
+      const [a, b, c] = await Promise.all([d.server('a'), d.server('b'), d.server('c')]);
+      d.hold('first');
+      d.hold('second');
+      d.hold('Q');
+      a.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      await d.opened('first');
+      b.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      c.send({ cmd: 'stream', text: 'queued: and now?' });
+      const refusedRuns = () => new Set(d.events('admission-refused').map(event => event.runId)).size;
+      await until(() => refusedRuns() >= 2, 'both later turns to wait for the first');
+
+      const refusedBeforeEnd = d.events('admission-refused').length;
+      d.release('first');
+      // The turn that lost to the other one is refused again, this time by the winner, which is still running.
+      await until(() => d.events('model-open', 'second')[0] ?? d.events('model-open', 'Q')[0], 'a later turn to run');
+      await until(() => d.events('admission-refused').length > refusedBeforeEnd, 'the other turn to find the winner');
+      d.release('second');
+      d.release('Q');
+      // A turn refused at once reports its end before this reads it.
+      const doneOf = (server: Server) => until(() => server.all('done')[0], `${server.label} "done"`, 120_000);
+      const [first, second, third] = await Promise.all([doneOf(a), doneOf(b), doneOf(c)]);
+
+      expect([first.error, second.error, third.error]).toEqual([undefined, undefined, undefined]);
+      expect(first).toMatchObject({ reply: 'noted' });
+      expect(second).toMatchObject({ reply: 'name-known:true' });
+      expect(third).toMatchObject({ reply: 'queued answered' });
+      // One model call per turn, never two at once, each shown every reply saved before it.
+      const calls = d.events('model-open');
+      expect(calls.map(call => call.who).sort()).toEqual(['Q', 'first', 'second']);
+      const closes = d.events('model-close');
+      for (let i = 1; i < calls.length; i++) {
+        expect(calls[i]!.at).toBeGreaterThan(closes.find(close => close.who === calls[i - 1]!.who)!.at);
+      }
+      const replyOf = { first: 'noted', second: 'name-known:true', Q: 'queued answered' } as Record<string, string>;
+      expect(calls[1]!.replies).toEqual([replyOf[calls[0]!.who]]);
+      expect(calls[2]!.replies).toEqual([replyOf[calls[0]!.who], replyOf[calls[1]!.who]]);
+      // Each message was stored once.
+      const users = (await d.storedTexts()).filter(text => text.startsWith('user:'));
+      for (const text of ['name: my name is Arthur', 'ask: what is my name?', 'queued: and now?']) {
+        expect(users.filter(stored => stored.includes(text))).toHaveLength(1);
+      }
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 240_000);
+
+    // A direct turn started from a server that never saw the parked run runs; the approval stays answerable behind it.
+    it.each([['a direct turn', { cmd: 'stream', text: 'direct: hello' }]])(
+      'an approval given while %s runs waits for it, then runs once',
+      async (_, startTurn) => {
+        const d = await start(engine);
+        const owner = await d.server('owner');
+        owner.send({ cmd: 'park', text: 'pay: the invoice' });
+        const { runId } = await owner.next('parked');
+        // Started after the run parked, so it never saw the run.
+        const other = await d.server('other');
+        d.hold('B');
+        other.send(startTurn);
+        await d.opened('B');
+        owner.send({ cmd: 'approve', runId });
+
+        expect(await d.waitedOrWent('A-resumed')).toBe('waited');
+        d.release('B');
+        const [direct, approved] = await Promise.all([other.next('done'), owner.next('approved')]);
+
+        expect(direct).toMatchObject({ reply: 'B aPaid=false' });
+        expect(direct.runId).not.toBe(runId);
+        expect(await d.pendingSignals()).toEqual([]);
+        expect(approved).toMatchObject({ reply: 'A paid' });
+        expect(d.events('pay-executed')).toHaveLength(1);
+        expect(
+          overlap(
+            { open: d.events('model-open', 'A-resumed'), close: d.events('model-close', 'A-resumed') },
+            { open: d.events('model-open', 'B'), close: d.events('model-close', 'B') },
+          ),
+        ).toBe(false);
+      },
+      180_000,
+    );
+
+    it('a message queued behind an approval on its server runs once after a direct turn from another server ends, and the approval still runs', async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner');
+      owner.send({ cmd: 'park', text: 'pay: the invoice' });
+      const { runId } = await owner.next('parked');
+      owner.send({ cmd: 'queue', text: 'queued: and then?' });
+      expect((await owner.next('queued')).error).toBeUndefined();
+      const other = await d.server('other');
+      other.send({ cmd: 'stream', text: 'direct: hello' });
+      expect(await other.next('done')).toMatchObject({ reply: 'B aPaid=false' });
+
+      await until(
+        async () => (await d.storedTexts()).some(text => text.includes('queued answered')),
+        'the queued reply',
+      );
+      const queued = d.events('model-open', 'Q');
+      expect(queued).toHaveLength(1);
+      expect(queued[0]!.replies).toContain('B aPaid=false');
+      owner.send({ cmd: 'approve', runId });
+      expect(await owner.next('approved')).toMatchObject({ reply: 'A paid' });
+      expect(d.events('pay-executed')).toHaveLength(1);
+      expect((await d.storedTexts()).filter(text => text.includes('queued: and then?'))).toHaveLength(1);
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
+
+    // A message woken from a server that never saw the parked run is stored for that run, as on the thread lease, and
+    // starts no turn; the approval given from another server takes it.
+    it('a message woken from a server that never saw a parked approval is delivered to it, and the approval takes it once and runs once', async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner');
+      owner.send({ cmd: 'park', text: 'pay: the invoice' });
+      const { runId } = await owner.next('parked');
+      // Started after the run parked, so it never saw the run.
+      const other = await d.server('other');
+      other.send({ cmd: 'signal', wake: true, text: 'direct: SIGNAL_T hello' });
+      expect(await other.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
+      const approvedAt = Date.now();
+      owner.send({ cmd: 'approve', runId });
+      expect((await owner.next('approved')).error).toBeUndefined();
+
+      expect(d.events('pay-executed')).toHaveLength(1);
+      // No turn ran for the message: the only model call before the approval is the parked turn's own.
+      const calls = d.events('model-open');
+      expect(calls.filter(call => call.at < approvedAt).map(call => call.who)).toEqual(['A-ask']);
+      const signalled = calls.filter(call => call.signal);
+      expect(signalled.length).toBeGreaterThan(0);
+      expect(signalled.every(call => call.at > approvedAt)).toBe(true);
+      expect(other.all('done')).toEqual([]);
+      expect((await d.storedTexts()).filter(text => text.includes('SIGNAL_T'))).toHaveLength(1);
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
+
+    it('a direct turn started while an approved call runs waits for it and sees its result', async () => {
+      const d = await start(engine);
+      const [owner, other] = await Promise.all([d.server('owner'), d.server('other')]);
+      owner.send({ cmd: 'park', text: 'pay: the invoice' });
+      const { runId } = await owner.next('parked');
+      d.hold('A-resumed');
+      owner.send({ cmd: 'approve', runId });
+      await d.opened('A-resumed');
+      other.send({ cmd: 'stream', text: 'direct: hello' });
+
+      expect(await d.waitedOrWent('B')).toBe('waited');
+      d.release('A-resumed');
+      const [approved, direct] = await Promise.all([owner.next('approved'), other.next('done')]);
+
+      expect(approved).toMatchObject({ reply: 'A paid' });
+      expect(direct).toMatchObject({ reply: 'B aPaid=true' });
+      expect(d.events('pay-executed')).toHaveLength(1);
+    }, 180_000);
+  });
+
+  describe.each(['default-off', 'evented'] as const)('%s', engine => {
+    // A user stops a reply from a replica that never ran or watched the thread, through the abort route.
+    it('a server that never saw the turn stops it for its own resource only, and the next turn runs', async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner');
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      const ownerDone = owner.next('done');
+      await d.opened('first');
+      // Started only now, so no step of the turn can have run in it.
+      const port = await getFreePort();
+      const cold = await d.server('cold', { PORT: String(port) });
+      await waitForServerHttp(`http://localhost:${port}`);
+      const abortRoute = async (body: { resourceId: string; threadId: string }) => {
+        const response = await fetch(`http://localhost:${port}/api/agents/support/threads/abort`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(30_000),
+        });
+        return { status: response.status, body: await response.json() };
+      };
+      const wrong = { resourceId: `not-${d.thread.resourceId}`, threadId: d.thread.threadId };
+
+      // The route refuses another resource's thread before the agent runs; the agent method it calls, given the
+      // same target, finds no run of that resource.
+      expect((await abortRoute(wrong)).status).toBe(403);
+      cold.send({ cmd: 'abort', ...wrong });
+      expect(await cold.next('abort')).toMatchObject({ aborted: false });
+      expect(d.events('model-close', 'first')).toEqual([]);
+
+      expect(await abortRoute(d.thread)).toEqual({ status: 200, body: { aborted: true } });
+      expect(await d.closed('first')).toMatchObject({ aborted: true });
+      expect((await ownerDone).reply).toBe('');
+
+      cold.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      const next = await cold.next('done');
+      expect(next.error).toBeUndefined();
+      expect(next.reply).toMatch(/^name-known:/);
+    }, 180_000);
+  });
+
+  describe.each(['default-off', 'default-auto'] as const)('%s', engine => {
+    // A signal sent from a server that never saw the run is stored for the run the store names, which takes it while
+    // it runs, so nothing is left stored once the turn ends.
+    const signalReachesRunningTurn = async (coldEnv: Record<string, string> = {}) => {
+      const d = await start(engine);
+      const owner = await d.server('owner');
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      const { runId } = await owner.next('started');
+      await d.opened('first');
+      const cold = await d.server('cold', coldEnv);
+      cold.send({ cmd: 'signal', text: 'SIGNAL_T: also add a note' });
+      expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
+      d.release('first');
+
+      const done = await owner.next('done');
+      expect(done.error).toBeUndefined();
+      expect(done.runId).toBe(runId);
+      expect(d.events('model-open', 'first').some(call => call.signal)).toBe(true);
+      // The cold server started no turn of its own, so none of its turns was refused the thread.
+      expect(cold.all('model-open')).toEqual([]);
+      expect(cold.all('admission-refused')).toEqual([]);
+      expect(await d.pendingSignals()).toEqual([]);
+    };
+
+    it(
+      'a signal from a server that never saw the run reaches the running turn, and is not left stored',
+      () => signalReachesRunningTurn(),
+      180_000,
+    );
+
+    // Which run holds the thread decides whether the signal joins that run or starts one. A store that answers after
+    // a lease renewal (a third of the lease TTL) still has the last word: read as an idle thread, the signal would
+    // start a turn that waits for the running one instead of joining it.
+    it(
+      'a signal from a server that reads the thread holder slowly still reaches the running turn',
+      () => signalReachesRunningTurn({ MASTRA_AGENT_THREAD_LEASE_TTL_MS: '3000', HOLDER_READ_DELAY_MS: '1500' }),
+      180_000,
+    );
+  });
+
+  describe('evented', () => {
+    // The turn's steps run on a server that did not start it, so its tool starts the inner turn there. (A tool that
+    // starts a turn on its own thread in the process that started the holder waits in that process's thread runtime
+    // before admission, as it does without admission.)
+    it.each(['awaited', 'timer', 'detached'])(
+      'a turn a tool of the holder starts on its thread (%s) is refused at once as nested',
+      async how => {
+        const d = await start('evented');
+        const reader = await d.server('reader', { NO_WORKERS: '1' });
+        const worker = await d.server('worker', { NEST_START: how });
+        reader.send({ cmd: 'stream', text: 'nest: start a turn from the tool' });
+        const nested = await worker.next('nested', 60_000);
+        expect(nested).toMatchObject({ name: 'AgentThreadLeaseConflictError' });
+        expect(nested.ms).toBeLessThan(2_000);
+        expect(await reader.next('done', 60_000)).toMatchObject({ reply: 'nest done' });
+        expect(d.events('model-open', 'inner')).toEqual([]);
+      },
+      180_000,
+    );
+  });
+
+  describe('evented', () => {
+    // A message sent from a server that never saw the run reaches it. A transient signal the parked run took does
+    // not reach the direct turn that ran meanwhile.
+    it('a signal from a server that never saw the run reaches the resumed approval, and nothing else', async () => {
+      const d = await start('evented');
+      const [owner, other] = await Promise.all([d.server('owner'), d.server('other')]);
+      // The transient signal arrives while the run's first model call is open, so the run takes it before it parks.
+      d.hold('A-first');
+      owner.send({ cmd: 'park', text: 'pay:signal the invoice' });
+      await d.opened('A-first');
+      owner.send({ cmd: 'transient', text: 'TRANSIENT_S' });
+      expect(await owner.next('transient')).toMatchObject({ accepted: { action: 'deliver' } });
+      d.release('A-first');
+      const { runId } = await owner.next('parked');
+      other.send({ cmd: 'stream', text: 'direct: hello' });
+      expect(await other.next('done')).toMatchObject({ reply: 'B aPaid=false' });
+
+      d.hold('A-resumed');
+      owner.send({ cmd: 'approve', runId });
+      await d.opened('A-resumed');
+      const cold = await d.server('cold');
+      cold.send({ cmd: 'signal', text: 'SIGNAL_T: also add a note' });
+      expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'deliver' } });
+      // The sender is answered once the signal is published, before the run's server stores it and cuts the held call
+      // short to take it. Released earlier, the call would finish and the signal would take a step of its own.
+      await until(
+        () =>
+          d.events('model-close', 'A-resumed').some(call => call.aborted) ||
+          d.events('model-open', 'A-resumed').some(call => call.signal),
+        'the resumed run to take the signal',
+      );
+      d.release('A-resumed');
+      expect(await owner.next('approved')).toMatchObject({ reply: 'A paid' });
+
+      expect(d.events('model-open', 'B').map(call => call.transient)).toEqual([false]);
+      expect(d.events('model-open', 'A-resumed').some(call => call.signal)).toBe(true);
+      expect(d.events('model-open').filter(call => call.signal && call.who !== 'A-resumed')).toEqual([]);
+    }, 180_000);
+  });
+
+  describe.each(ENGINES)('%s', engine => {
+    // A follow-up queued from another server is taken by the next turn. Cancelling it once that turn took it cancels
+    // nothing, and it is answered exactly once.
+    it('cancelling a queued follow-up after its turn took it cancels nothing, and it is answered once', async () => {
+      const d = await start(engine);
+      const [owner, cold] = await Promise.all([d.server('owner'), d.server('cold')]);
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      await d.opened('first');
+      cold.send({ cmd: 'queue', text: 'queued: and then?' });
+      const queued = await cold.next('queued');
+      expect(queued.error).toBeUndefined();
+
+      d.hold('Q');
+      d.release('first');
+      await d.opened('Q');
+      cold.send({ cmd: 'cancel', ids: [queued.id] });
+      expect(await cold.next('cancelled')).toMatchObject({ ids: [] });
+      d.release('Q');
+
+      // A later turn on the thread runs after the follow-up's turn, so by then a second answer would be stored too.
+      await until(
+        async () => (await d.storedTexts()).some(text => text.includes('queued answered')),
+        'the follow-up reply',
+      );
+      cold.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      expect((await cold.next('done')).error).toBeUndefined();
+      const stored = await d.storedTexts();
+      // A queued message is stored as a `signal` message, not a `user` one.
+      expect(stored.filter(text => text.includes('queued: and then?'))).toHaveLength(1);
+      expect(stored.filter(text => text.includes('queued answered'))).toHaveLength(1);
+      expect(d.events('model-open', 'Q')).toHaveLength(1);
+    }, 180_000);
+
+    // The follow-up is queued on the server that started the turn, which keeps it there for after the turn. On evented
+    // that server runs no steps: another server's workers run the turn.
+    it('a message queued for after a turn on the server that started it runs once after it, reading its reply', async () => {
+      const d = await start(engine);
+      const starter = await d.server('starter', engine === 'evented' ? { NO_WORKERS: '1' } : {});
+      if (engine === 'evented') await d.server('worker');
+      d.hold('first');
+      starter.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      await d.opened('first');
+      starter.send({ cmd: 'queue', text: 'queued: and then?' });
+      expect((await starter.next('queued')).error).toBeUndefined();
+
+      const done = starter.next('done');
+      d.release('first');
+      expect(await done).toMatchObject({ reply: 'noted' });
+      await d.closed('Q');
+      await until(
+        async () => (await d.storedTexts()).some(text => text.includes('queued answered')),
+        'the follow-up reply',
+      );
+      expect(d.events('model-open', 'Q').map(call => call.replies)).toEqual([['noted']]);
+      const stored = await d.storedTexts();
+      expect(stored.filter(text => text.includes('queued: and then?'))).toHaveLength(1);
+      expect(stored.filter(text => text.includes('queued answered'))).toHaveLength(1);
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
+
+    it('a message the server that started a turn sends to it reaches that turn once, wherever its steps run', async () => {
+      const d = await start(engine);
+      const starter = await d.server('starter', engine === 'evented' ? { NO_WORKERS: '1' } : {});
+      if (engine === 'evented') await d.server('worker');
+      d.hold('first');
+      starter.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      const { runId } = await starter.next('started');
+      await d.opened('first');
+      starter.send({ cmd: 'signal', text: 'SIGNAL_T: also add a note' });
+      expect(await starter.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
+
+      const done = starter.next('done');
+      d.release('first');
+      const ended = await done;
+      expect(ended.runId).toBe(runId);
+      expect(ended.error).toBeUndefined();
+      expect(d.events('model-open', 'first').some(call => call.signal)).toBe(true);
+      expect(d.events('model-open').filter(call => call.who !== 'first')).toEqual([]);
+      expect((await d.storedTexts()).filter(text => text.includes('SIGNAL_T'))).toHaveLength(1);
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
+  });
+
+  describe.each(ENGINES)('%s', engine => {
+    // A turn takes a message and then fails, and the broker refuses its outcome. On evented that leaves its run named as
+    // the thread's run with nothing left to clear it: the processor gives up on the run's terminal delivery after the
+    // failure was saved, before its close, and the next turn settles that run from what it committed. The default
+    // engines close the run in the process that ran it, so their next turn finds the thread free. On every engine the
+    // next turn runs and is not handed the message the failed turn took. On the default engines a boot's recovery
+    // afterwards does not run the failed turn again behind it.
+    it('a turn that took a message and failed does not keep the thread or replay the message (evented: with its outcome abandoned)', async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner', { FAIL_REPLY_SAVE: '1', FAIL_ROOT_FINISH: '1' });
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      const { runId } = await owner.next('started');
+      await d.opened('first');
+      owner.send({ cmd: 'signal', text: 'SIGNAL_T: also add a note' });
+      expect(await owner.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
+      d.release('first');
+      await until(() => d.events('model-open', 'first').some(call => call.signal), 'the turn to take the message');
+      if (engine === 'evented') {
+        await until(
+          () => d.events('finish-refused').some(refused => refused.event === 'workflow.fail'),
+          "the broker to refuse the failed turn's outcome",
+        );
+      }
+      const memory = (await d.store.getStore('memory'))!;
+      const workflows = (await d.store.getStore('workflows'))!;
+      await until(
+        async () => !(await workflows.getRunOwnership({ runId }))?.live,
+        'the failed turn to give up its claim',
+      );
+      if (engine === 'evented') {
+        // Nothing is left to clear it: the thread still names the failed turn's run, whose saved loop shows the
+        // failed step but never its end.
+        expect(await memory.getSignalRun({ threadId: d.thread.threadId })).toBe(runId);
+        const snapshot = await workflows.loadWorkflowSnapshot({ workflowName: 'durable-agentic-loop', runId });
+        expect(snapshot?.status).toBe('running');
+        expect((snapshot?.context as Record<string, { status?: string }>)['map-final-output']?.status).toBe('failed');
+      }
+
+      const next = await d.server('next');
+      next.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      const done = await next.next('done', 90_000);
+      expect(done.error).toBeUndefined();
+      expect(done.reply).toMatch(/^name-known:/);
+      // The failed turn took the message and dropped it with its reply; handed back, the next turn would take it as new
+      // input and show it to the model.
+      expect(d.events('model-open', 'second').map(call => call.signal)).toEqual([false]);
+      expect(done.types).not.toContain('data-user-message');
+      expect(await d.pendingSignals()).toEqual([]);
+      if (engine === 'evented') return;
+
+      // A boot with automatic recovery, after the next turn ended: the failed turn's run must stay ended.
+      const calls = d.events('model-open').length;
+      const storedBefore = await d.storedTexts();
+      const boot = await d.server('boot');
+      boot.send({ cmd: 'recover-active' });
+      const recovered = await boot.next('recovered-active', 90_000);
+      await until(
+        async () => !(await workflows.getRunOwnership({ runId }))?.live,
+        'any recovery of the failed turn to end',
+      );
+      // Restarted, the failed turn would save its reply after the next turn's.
+      expect(await d.storedTexts()).toEqual(storedBefore);
+      expect(recovered.runs).toEqual([]);
+      expect(d.events('model-open').slice(calls)).toEqual([]);
+      expect(await memory.getSignalRun({ threadId: d.thread.threadId })).not.toBe(runId);
+
+      // Recovering the failed turn by its id ends with an error and runs nothing: nothing of the run is left to
+      // recover.
+      boot.send({ cmd: 'recover', runId });
+      const again = await boot.next('recovered', 90_000);
+      expect(again.error).toBeDefined();
+      expect(d.events('model-open').slice(calls)).toEqual([]);
+      expect(await d.storedTexts()).toEqual(storedBefore);
+      expect(await memory.getSignalRun({ threadId: d.thread.threadId })).toBeNull();
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
+
+    // As above, but the turn fails inside the iteration that took the message, after that iteration's model call
+    // committed it. The broker refuses only evented outcomes; the default engines end such a turn in its own process.
+    it('a turn that fails inside the iteration that took a message does not replay that message (evented: with its outcome abandoned)', async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner', { FAIL_LOOKUP_RESULT: '1', FAIL_ROOT_FINISH: '1' });
+      d.hold('L');
+      owner.send({ cmd: 'stream', text: 'look: the invoice' });
+      const { runId } = await owner.next('started');
+      await d.opened('L');
+      owner.send({ cmd: 'signal', text: 'SIGNAL_T: also add a note' });
+      expect(await owner.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
+      d.release('L');
+      const failed = await owner.next('done', 90_000);
+      // On evented the refused outcome never reaches the caller's stream, which gives up on the run instead.
+      expect(failed.error?.message).toMatch(engine === 'evented' ? /could not verify/ : /lookup result/);
+      // The message's hint cut the held request short, and the request that took the message is the one that asked
+      // for `lookup`: the iteration's own model step took it, not a drain after a finished first answer.
+      expect(d.events('model-open', 'L').map(call => call.signal)).toEqual([false, true]);
+      expect(d.events('model-close', 'L').map(call => call.aborted)).toEqual([true, false]);
+      expect(failed.reply).not.toContain('looked');
+      expect((await d.storedTexts()).some(text => text.includes('looked'))).toBe(false);
+      const memory = (await d.store.getStore('memory'))!;
+      const workflows = (await d.store.getStore('workflows'))!;
+      await until(
+        async () => !(await workflows.getRunOwnership({ runId }))?.live,
+        'the failed turn to give up its claim',
+      );
+      if (engine === 'evented') {
+        expect(await memory.getSignalRun({ threadId: d.thread.threadId })).toBe(runId);
+        const loop = await workflows.loadWorkflowSnapshot({ workflowName: 'durable-agentic-loop', runId });
+        const iteration = (loop?.context as Record<string, any>)['durable-agentic-execution'];
+        expect(loop?.status).toBe('running');
+        expect(iteration?.status).toBe('failed');
+        // The iteration ran under its own run id. Its failure carried its state to the loop, whose saved state lists
+        // the message as taken; the iteration's own snapshot is gone.
+        const nestedRunId = iteration?.metadata?.nestedRunId;
+        expect(nestedRunId).toEqual(expect.any(String));
+        expect(nestedRunId).not.toBe(runId);
+        expect(
+          await workflows.loadWorkflowSnapshot({ workflowName: 'durable-agentic-execution', runId: nestedRunId }),
+        ).toBeNull();
+        expect((loop?.value as { consumedSignalIds?: string[] })?.consumedSignalIds).toHaveLength(1);
+      }
+
+      const next = await d.server('next');
+      next.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      const done = await next.next('done', 90_000);
+      expect(done.error).toBeUndefined();
+      expect(d.events('model-open', 'second').map(call => call.signal)).toEqual([false]);
+      expect(done.types).not.toContain('data-user-message');
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
+  });
+
+  describe('evented', () => {
+    /** A turn that took a message and failed, with its outcome refused, so the thread still names its run. */
+    const failedTurnLeftOnThread = async (d: Awaited<ReturnType<typeof deployment>>) => {
+      const owner = await d.server('owner', { FAIL_REPLY_SAVE: '1', FAIL_ROOT_FINISH: '1' });
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      const { runId } = await owner.next('started');
+      await d.opened('first');
+      owner.send({ cmd: 'signal', text: 'SIGNAL_T: also add a note' });
+      expect((await owner.next('signal')).accepted?.action).toBe('deliver');
+      d.release('first');
+      await until(
+        () => d.events('finish-refused').some(refused => refused.event === 'workflow.fail'),
+        "the broker to refuse the failed turn's outcome",
+      );
+      const workflows = (await d.store.getStore('workflows'))!;
+      await until(
+        async () => !(await workflows.getRunOwnership({ runId }))?.live,
+        'the failed turn to give up its claim',
+      );
+      return { owner, runId, workflows, memory: (await d.store.getStore('memory'))! };
+    };
+
+    // The turn retiring the failed one dies after it took over that run's claim and before the thread moved on. The
+    // thread still names the failed run, whose saved state still lists the message it took, so the next turn retires
+    // it as an ended run and is not handed that message.
+    it('a turn that dies while it retires a failed turn leaves it for the next turn, which does not replay its message', async () => {
+      const d = await start('evented');
+      const { owner, runId, memory } = await failedTurnLeftOnThread(d);
+      // Its workers would refuse the outcomes of the turns below too.
+      await owner.kill();
+      const dying = await d.server('dying', { EXIT_BEFORE_ADMIT_PAST: '1' });
+      dying.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      await until(() => dying.exited, 'the retiring turn to die', 90_000);
+      expect(dying.all('exiting-before-admit-past').map(event => event.holder)).toEqual([runId]);
+      expect(await memory.getSignalRun({ threadId: d.thread.threadId })).toBe(runId);
+
+      // The dead turn's claim on the failed run is never released, so this waits for it to lapse.
+      const next = await d.server('next');
+      next.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      const done = await next.next('done', 150_000);
+      expect(done.error).toBeUndefined();
+      expect(done.reply).toMatch(/^name-known:/);
+      expect(d.events('model-open', 'second').map(call => call.signal)).toEqual([false]);
+      expect(done.types).not.toContain('data-user-message');
+      expect(await d.pendingSignals()).toEqual([]);
+      expect(await memory.getSignalRun({ threadId: d.thread.threadId })).toBeNull();
+    }, 240_000);
+
+    // An agent whose store does not admit runs takes the thread lease and is not retired by anyone, so its turn with
+    // an abandoned outcome stays the deployment's to recover, as it was before admission.
+    it('a failed turn of an agent that is not admitted, with its outcome abandoned, is still recovered', async () => {
+      const d = await start('evented');
+      d.takesThreadLease = true;
+      const owner = await d.server('owner', { NOT_ADMITTED: '1', FAIL_REPLY_SAVE: '1', FAIL_ROOT_FINISH: '1' });
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      const { runId } = await owner.next('started');
+      await until(
+        () => d.events('finish-refused').some(refused => refused.event === 'workflow.fail'),
+        "the broker to refuse the failed turn's outcome",
+      );
+      await owner.kill();
+      const workflows = (await d.store.getStore('workflows'))!;
+      await until(
+        async () => !(await workflows.getRunOwnership({ runId }))?.live,
+        'the failed turn to give up its claim',
+      );
+      const snapshot = await workflows.loadWorkflowSnapshot({ workflowName: 'durable-agentic-loop', runId });
+      expect(snapshot?.status).toBe('running');
+      expect((snapshot?.context as Record<string, { status?: string }>)['map-final-output']?.status).toBe('failed');
+
+      const boot = await d.server('boot', { NOT_ADMITTED: '1' });
+      boot.send({ cmd: 'recover-active' });
+      const recovered = await boot.next('recovered-active', 90_000);
+      expect(recovered.runs.map((run: { runId: string }) => run.runId)).toEqual([runId]);
+      // The recovery saves the reply the failed turn could not, without calling the model again.
+      await until(
+        async () => (await d.storedTexts()).some(text => text.startsWith('assistant:') && text.includes('noted')),
+        'the recovered reply to be saved',
+      );
+      expect(d.events('model-open', 'first')).toHaveLength(1);
+    }, 180_000);
+  });
+
+  describe.each(ENGINES)('%s', engine => {
+    // #30797: a message sent to a turn parked on an approval waits for that turn. Approved from another server after
+    // the server it was sent to is gone, the turn continues there, and the message must go with it rather than die
+    // with that server.
+    it('a message sent while a turn waits for approval reaches that turn when another server approves it after the first one died', async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner');
+      owner.send({ cmd: 'park', text: 'pay: the invoice' });
+      const { runId } = await owner.next('parked');
+      owner.send({ cmd: 'signal', text: 'SIGNAL_T: also add a note' });
+      expect(await owner.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
+      await owner.kill();
+      // The message is kept in storage for the parked turn, not only in the dead server or on the bus.
+      expect(await d.pendingSignals()).toHaveLength(1);
+
+      // Started only now, so it never saw the message go out.
+      const other = await d.server('other');
+      other.send({ cmd: 'approve', runId });
+      expect(await other.next('approved')).toMatchObject({ reply: 'A paid' });
+
+      expect(d.events('pay-executed')).toHaveLength(1);
+      const resumed = d.events('model-open', 'A-resumed');
+      expect(resumed.length).toBeGreaterThan(0);
+      expect(resumed.every(call => call.server === 'other')).toBe(true);
+      expect(resumed.some(call => call.signal)).toBe(true);
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
+
+    // #30797 from a server that started after the turn parked, so it never saw the run: the message is stored for the
+    // parked turn, as on the thread lease, and starts no turn of its own. Approved from another server after the
+    // server that parked it died, the turn takes the message once.
+    it('a message from a server that never saw a turn waiting for approval is stored for that turn, which takes it once when approved', async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner');
+      owner.send({ cmd: 'park', text: 'pay: the invoice' });
+      const { runId } = await owner.next('parked');
+      const cold = await d.server('cold');
+      cold.send({ cmd: 'signal', text: 'direct: SIGNAL_T also add a note' });
+      expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
+      await owner.kill();
+
+      const other = await d.server('other');
+      const approvedAt = Date.now();
+      other.send({ cmd: 'approve', runId });
+      expect((await other.next('approved')).error).toBeUndefined();
+
+      expect(d.events('pay-executed')).toHaveLength(1);
+      // No turn ran for the message: the only model call before the approval is the parked turn's own.
+      const calls = d.events('model-open');
+      expect(calls.filter(call => call.at < approvedAt).map(call => call.who)).toEqual(['A-ask']);
+      const signalled = calls.filter(call => call.signal);
+      expect(signalled.length).toBeGreaterThan(0);
+      expect(signalled.every(call => call.at > approvedAt)).toBe(true);
+      expect((await d.storedTexts()).filter(text => text.includes('SIGNAL_T'))).toHaveLength(1);
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
+  });
+
+  describe('default-off', () => {
+    // Recovery is off, so nothing resumes a turn whose server died. A resumed approval stores its run as running
+    // (#27619); that must not keep the thread once the dead server's claim on the run has lapsed.
+    it('after a server dies during an approved call, the next turn runs and the approved tool does not run again', async () => {
+      const d = await start('default-off');
+      const owner = await d.server('owner');
+      owner.send({ cmd: 'park', text: 'pay: the invoice' });
+      const { runId } = await owner.next('parked');
+      d.hold('A-resumed');
+      owner.send({ cmd: 'approve', runId });
+      await d.opened('A-resumed');
+      await owner.kill();
+
+      // The dead server's claim is never renewed, so the turn waits for it to lapse (about 15 s) and then runs.
+      const next = await d.server('next');
+      next.send({ cmd: 'stream', text: 'direct: hello' });
+      const done = await next.next('done', 90_000);
+
+      expect(done.error).toBeUndefined();
+      expect(done.reply).toMatch(/^B aPaid=/);
+      expect(next.all('model-open').map(call => call.who)).toEqual(['B']);
+      expect(d.events('pay-executed')).toHaveLength(1);
+      expect(await (await d.store.getStore('memory'))!.getSignalRun({ threadId: d.thread.threadId })).toBeNull();
+    }, 180_000);
+  });
+
+  describe('default-auto', () => {
+    // Recovery is on, so a turn whose server died is the deployment's to recover, not to retire. Recovery runs at a
+    // server's boot, and these servers neither run it nor reboot: the survivor was up before the turn started, so no
+    // boot of its saw the turn. A new turn on the survivor must recover the dead turn itself, without forcing it,
+    // once its claim lapses, wait for it, and answer from its reply, instead of being refused until some server boots.
+    it('after a server dies mid-reply, a replica that was already up finishes that reply once, then answers the next turn from it', async () => {
+      const d = await start('default-auto');
+      const [owner, survivor] = await Promise.all([d.server('owner'), d.server('survivor')]);
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      const { runId } = await owner.next('started');
+      await d.opened('first');
+      await owner.kill();
+      // The owner's call took the hold when it opened. The release keeps the recovered call from waiting on a hold.
+      d.release('first');
+
+      // The dead server's claim is never renewed, so the turn waits for it to lapse (about 15 s), for the recovered
+      // turn to finish, and then runs.
+      survivor.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      const done = await survivor.next('done', 120_000);
+
+      expect(done.error).toBeUndefined();
+      expect(done.runId).not.toBe(runId);
+      expect(done.reply).toBe('name-known:true');
+      // The dead turn's model call ran once more, on the survivor, to the end; the owner's never ended.
+      expect(d.events('model-open', 'first').map(call => call.server)).toEqual(['owner', 'survivor']);
+      const recovered = d.events('model-close', 'first');
+      expect(recovered.map(call => [call.server, call.aborted])).toEqual([['survivor', false]]);
+      // The next turn opened after the recovered reply and was shown it.
+      const asked = d.events('model-open', 'second');
+      expect(asked.map(call => call.noted)).toEqual([true]);
+      expect(asked[0]!.at).toBeGreaterThan(recovered[0]!.at);
+
+      const stored = await d.storedTexts();
+      const names = stored.filter(text => text.startsWith('user:') && text.includes('name: my name is Arthur'));
+      expect(names).toHaveLength(1);
+      const replies = stored.filter(text => text.startsWith('assistant:') && text.includes('noted'));
+      expect(replies).toHaveLength(1);
+      const asks = stored.filter(text => text.startsWith('user:') && text.includes('ask: what is my name?'));
+      expect(asks).toHaveLength(1);
+      expect(stored.indexOf(replies[0]!)).toBeLessThan(stored.indexOf(asks[0]!));
+    }, 180_000);
+
+    // A default-engine run started before admission never named itself the thread's signal run, so the thread names
+    // none when a deploy or crash stops it. Recovery still continues it on that free thread.
+    it('a turn whose run never named itself on the thread, as before admission, is still recovered after its server died', async () => {
+      const d = await start('default-auto');
+      const owner = await d.server('owner');
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      const { runId } = await owner.next('started');
+      await d.opened('first');
+      await owner.kill();
+      d.release('first');
+      const memory = (await d.store.getStore('memory'))!;
+      const workflows = (await d.store.getStore('workflows'))!;
+      await memory.closeSignalRun({ threadId: d.thread.threadId, runId, consumedIds: [] });
+      expect(await memory.getSignalRun({ threadId: d.thread.threadId })).toBeNull();
+      await until(async () => !(await workflows.getRunOwnership({ runId }))?.live, "the dead turn's claim to lapse");
+
+      const boot = await d.server('boot');
+      boot.send({ cmd: 'recover-active' });
+      const recovered = await boot.next('recovered-active', 90_000);
+      expect(recovered.runs.map((run: { runId: string }) => run.runId)).toEqual([runId]);
+      await until(
+        async () => (await d.storedTexts()).some(text => text.startsWith('assistant:') && text.includes('noted')),
+        'the recovered reply to be saved',
+      );
+      expect(d.events('model-open', 'first').map(call => call.server)).toEqual(['owner', 'boot']);
+      const stored = await d.storedTexts();
+      expect(stored.filter(text => text.startsWith('assistant:') && text.includes('noted'))).toHaveLength(1);
+    }, 180_000);
+  });
+
+  describe('evented', () => {
+    /** `owner` runs a turn and is killed while its model call is open, after the turn's loop saved its checkpoint. */
+    const killedMidReply = async (d: Awaited<ReturnType<typeof deployment>>, owner: Server) => {
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      const { runId } = await owner.next('started');
+      await d.opened('first');
+      const workflows = (await d.store.getStore('workflows'))!;
+      const loop = await workflows.loadWorkflowSnapshot({ workflowName: 'durable-agentic-loop', runId });
+      expect(loop?.status).toBe('running');
+      const claim = await workflows.getRunOwnership({ runId });
+      expect(claim?.live).toBe(true);
+      await owner.kill();
+      // The owner's call took the hold when it opened. The release keeps any later call of that turn from waiting.
+      d.release('first');
+      return { runId, generation: claim!.generation, workflows, memory: (await d.store.getStore('memory'))! };
+    };
+    const countIn = (stored: string[], role: string, text: string) =>
+      stored.filter(entry => entry.startsWith(`${role}:`) && entry.includes(text)).length;
+
+    // Recovery is off, so the stopped turn is continued only if the broker hands its step to another worker. The next
+    // turn does not wait for that: once the dead server's claim lapses it takes the thread over.
+    it('after a server dies mid-reply, a turn from another server runs once the dead claim has lapsed', async () => {
+      const d = await start('evented');
+      const { runId, generation, workflows, memory } = await killedMidReply(d, await d.server('owner'));
+
+      const next = await d.server('next');
+      next.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      const done = await next.next('done', 120_000);
+
+      expect(done.error).toBeUndefined();
+      expect(done.runId).not.toBe(runId);
+      expect(done.reply).toBe('name-known:true');
+      expect(d.events('model-open', 'first').map(call => call.server)).toEqual(['owner']);
+      expect(d.events('model-open', 'second').map(call => call.server)).toEqual(['next']);
+      // Taken over through the stopped run's claim, at the next generation, which the new turn gave back.
+      expect(d.events('admitted-past').map(event => event.holder)).toEqual([runId]);
+      expect(await workflows.getRunOwnership({ runId })).toMatchObject({ generation: generation + 1, live: false });
+      const stored = await d.storedTexts();
+      expect(countIn(stored, 'user', 'name: my name is Arthur')).toBe(1);
+      expect(countIn(stored, 'user', 'ask: what is my name?')).toBe(1);
+      expect(countIn(stored, 'assistant', 'name-known:true')).toBe(1);
+      expect(countIn(stored, 'assistant', 'noted')).toBe(0);
+      expect(await memory.getSignalRun({ threadId: d.thread.threadId })).toBeNull();
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
+
+    // With automatic recovery, the turn from another server recovers the stopped turn itself once its claim lapses,
+    // waits for it, and answers from its reply. That server starts after the kill, so no worker of its ran the stopped
+    // turn's step and no boot of its saw the turn.
+    it("with recovery on, after a server dies mid-reply, another server's turn recovers that reply first and reads it", async () => {
+      const d = await start('evented');
+      const auto = { RECOVERY_AUTO: '1' };
+      const { runId } = await killedMidReply(d, await d.server('owner', auto));
+      const survivor = await d.server('survivor', auto);
+
+      survivor.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      const done = await survivor.next('done', 120_000);
+
+      expect(done.error).toBeUndefined();
+      expect(done.runId).not.toBe(runId);
+      expect(done.reply).toBe('name-known:true');
+      // The stopped turn's model call ran once more, on the survivor, to the end; the owner's never ended.
+      expect(d.events('model-open', 'first').map(call => call.server)).toEqual(['owner', 'survivor']);
+      const recovered = d.events('model-close', 'first');
+      expect(recovered.map(call => [call.server, call.aborted])).toEqual([['survivor', false]]);
+      const asked = d.events('model-open', 'second');
+      expect(asked.map(call => call.noted)).toEqual([true]);
+      expect(asked[0]!.at).toBeGreaterThan(recovered[0]!.at);
+      expect(d.events('admitted-past')).toEqual([]);
+
+      const stored = await d.storedTexts();
+      expect(countIn(stored, 'user', 'name: my name is Arthur')).toBe(1);
+      expect(countIn(stored, 'assistant', 'noted')).toBe(1);
+      expect(countIn(stored, 'user', 'ask: what is my name?')).toBe(1);
+      const reply = stored.findIndex(text => text.startsWith('assistant:') && text.includes('noted'));
+      const ask = stored.findIndex(text => text.startsWith('user:') && text.includes('ask: what is my name?'));
+      expect(reply).toBeLessThan(ask);
+    }, 180_000);
+
+    // The thread names a run whose server is gone. Turns started together on two servers both find it: one takes the
+    // thread over, the other waits for that one and answers after it.
+    it('two turns started together on two servers on a thread whose holder died: one takes it, the other waits and reads its reply', async () => {
+      const d = await start('evented');
+      const { runId, workflows, memory } = await killedMidReply(d, await d.server('owner'));
+      await until(async () => !(await workflows.getRunOwnership({ runId }))?.live, "the dead turn's claim to lapse");
+      const [b, c] = await Promise.all([d.server('b'), d.server('c')]);
+
+      b.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      c.send({ cmd: 'stream', text: 'queued: and now?' });
+      const [second, third] = await Promise.all([b.next('done', 150_000), c.next('done', 150_000)]);
+
+      expect([second.error, third.error]).toEqual([undefined, undefined]);
+      expect(second.reply).toBe('name-known:true');
+      expect(third.reply).toBe('queued answered');
+      expect(d.events('admitted-past').map(event => event.holder)).toEqual([runId]);
+      // One model call per turn, never two at once, the later one shown the earlier one's reply.
+      const calls = d.events('model-open').filter(call => call.who !== 'first');
+      expect(calls.map(call => call.who).sort()).toEqual(['Q', 'second']);
+      const firstClose = d.events('model-close', calls[0]!.who)[0]!;
+      expect(calls[1]!.at).toBeGreaterThan(firstClose.at);
+      const replyOf = { second: 'name-known:true', Q: 'queued answered' } as Record<string, string>;
+      expect(calls[1]!.replies).toEqual([replyOf[calls[0]!.who]]);
+      const stored = await d.storedTexts();
+      for (const text of ['name: my name is Arthur', 'ask: what is my name?', 'queued: and now?']) {
+        expect(countIn(stored, 'user', text)).toBe(1);
+      }
+      expect(countIn(stored, 'assistant', 'name-known:true')).toBe(1);
+      expect(countIn(stored, 'assistant', 'queued answered')).toBe(1);
+      expect(await memory.getSignalRun({ threadId: d.thread.threadId })).toBeNull();
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 240_000);
+
+    // The broker hands the dead server's unfinished step to a worker only after the next turn took the stopped run
+    // over, so the step reaches a run whose claim moved to a later generation.
+    it('a step the broker hands on after the next turn took over the stopped run is dropped and writes nothing', async () => {
+      const d = await start('evented');
+      const { runId, workflows, memory } = await killedMidReply(d, await d.server('owner'));
+      const next = await d.server('next');
+      next.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      expect((await next.next('done', 120_000)).error).toBeUndefined();
+      const storedBefore = await d.storedTexts();
+      const claimBefore = await workflows.getRunOwnership({ runId });
+      const calls = d.events('model-open').length;
+
+      const late = await d.server('late', { RECLAIM_IDLE_MS: '200' });
+      await until(() => late.all('redelivered').length > 0, "the dead server's step to be handed on");
+      await until(
+        () => late.all('redelivery-settled').length >= late.all('redelivered').length,
+        'every handed-on event to be settled',
+      );
+
+      expect(late.all('redelivered').map(event => event.event)).toContain('workflow.step.run');
+      expect(late.all('redelivery-settled').map(event => event.how)).not.toContain('nack');
+      expect(d.events('model-open').slice(calls)).toEqual([]);
+      expect(await d.storedTexts()).toEqual(storedBefore);
+      expect(countIn(storedBefore, 'assistant', 'noted')).toBe(0);
+      expect(countIn(storedBefore, 'assistant', 'name-known:true')).toBe(1);
+      expect(await workflows.getRunOwnership({ runId })).toEqual(claimBefore);
+      expect(await memory.getSignalRun({ threadId: d.thread.threadId })).toBeNull();
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
+  });
+
+  describe.each(ENGINES)('%s', engine => {
+    const ends = new Set(['finish', 'error', 'abort', 'thread-run-status']);
+    const endsOf = (server: Server, runId: string) =>
+      server.all('sub').filter(event => event.runId === runId && ends.has(event.part));
+
+    // A client watching the thread from a replica that never ran or saw the turn. Who runs the thread is read from the
+    // thread's signal run, not the thread lease.
+    it('a client subscribed on a server that never saw the turn follows it to its end, and its history names the run only while it runs', async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner');
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      const { runId } = await owner.next('started');
+      await d.opened('first');
+      // Started only now, so it never saw the run.
+      const watcher = await d.server('watcher');
+      watcher.send({ cmd: 'subscribe' });
+      expect(await watcher.next('sub')).toMatchObject({ part: 'thread-history', activeRunId: runId });
+      d.release('first');
+
+      expect(await owner.next('done')).toMatchObject({ runId, reply: 'noted' });
+      await until(
+        () => endsOf(watcher, runId).some(event => event.part === 'thread-run-status'),
+        'the watcher to see the end',
+      );
+      const seen = watcher.all('sub').filter(event => event.runId === runId);
+      expect(seen.filter(event => event.part === 'text-delta').map(event => event.text)).toEqual(['noted']);
+      expect(endsOf(watcher, runId).map(event => [event.part, event.status])).toEqual([
+        ['finish', undefined],
+        ['thread-run-status', 'success'],
+      ]);
+      watcher.send({ cmd: 'history' });
+      expect(await watcher.next('history')).toMatchObject({ activeRunId: null });
+    }, 180_000);
+
+    // The turn's server dies mid-reply. While the run's claim is live something may still continue it, so the client
+    // is told nothing about its end; it is told after the claim lapsed. The next turn runs, and where recovery is on
+    // (default-auto) the dead turn's reply is recovered once and reaches the client. Whether the client is also told of
+    // an error at the lapse is not specified here: main's lease path tells it so on every engine.
+    it("a client on another server is told nothing of a dead server's turn ending while its claim is live, and the thread moves on after", async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner');
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      const { runId } = await owner.next('started');
+      await d.opened('first');
+      // Started once the turn's model call is open on the owner, so no step of the turn runs on it.
+      const watcher = await d.server('watcher');
+      watcher.send({ cmd: 'subscribe' });
+      expect(await watcher.next('sub')).toMatchObject({ part: 'thread-history', activeRunId: runId });
+      await owner.kill();
+      // The owner's call took the hold when it opened. The release keeps a recovered call from waiting on a hold.
+      d.release('first');
+
+      const workflows = (await d.store.getStore('workflows'))!;
+      let lastLiveAt = 0;
+      await until(async () => {
+        const readAt = Date.now();
+        if (!(await workflows.getRunOwnership({ runId }))?.live) return true;
+        lastLiveAt = readAt;
+        return false;
+      }, "the dead server's claim to lapse");
+      expect(lastLiveAt).toBeGreaterThan(0);
+
+      watcher.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      const done = await watcher.next('done', 120_000);
+      expect(done.error).toBeUndefined();
+      expect(done.reply).toMatch(/^name-known:/);
+      await until(() => endsOf(watcher, runId).length > 0, 'the dead turn to end for the client');
+      expect(endsOf(watcher, runId)[0]!.at).toBeGreaterThan(lastLiveAt);
+      const stored = await d.storedTexts();
+      const count = (role: string, text: string) =>
+        stored.filter(entry => entry.startsWith(`${role}:`) && entry.includes(text)).length;
+      expect(count('user', 'ask: what is my name?')).toBe(1);
+      expect(count('assistant', done.reply)).toBe(1);
+      if (engine !== 'default-auto') return;
+
+      expect(count('assistant', 'noted')).toBe(1);
+      await until(
+        () => endsOf(watcher, runId).some(event => event.status === 'success'),
+        'the recovered turn to end for the client',
+      );
+      const recovered = watcher.all('sub').filter(event => event.runId === runId && event.part === 'text-delta');
+      expect(recovered.map(event => event.text)).toEqual(['noted']);
+    }, 240_000);
+  });
+});

@@ -3,14 +3,12 @@ import { resolve } from 'node:path';
 import { PostgresStore } from '@mastra/pg';
 import { createClient } from 'redis';
 import { describe, expect, it } from 'vitest';
-import { agentThreadStreamRuntime } from '../../../packages/core/src/agent/thread-stream-runtime';
 import { killProcess, spawnFixture, waitFor, waitForLine } from '../test-fixtures/harness';
 import type { ManagedProcess } from '../test-fixtures/harness';
 import { RedisStreamsPubSub } from './index';
 
 const TOOL_MS = 6_000;
 const TOOL_CALLS = 3;
-const RESOURCE_ID = 'full-restart-resource';
 
 /**
  * COR-1497: on a split deploy (API with MASTRA_WORKERS=false plus a dedicated
@@ -138,21 +136,29 @@ describe('durable agent run recovered after the API and worker die together (COR
           Array.from({ length: TOOL_CALLS }, (_, i) => `sleep-${i}`),
         );
 
-        // The settled run releases its thread, not just its run-owner lease.
-        await waitFor(
-          async () => !(await agentThreadStreamRuntime.isRunHoldingThreadLease(observer, runId, threadId, RESOURCE_ID)),
-          30_000,
+        // The settled run frees its thread: a second run on it (Doctor re-diagnosing a deploy) runs.
+        const { last } = await storage.db.one(
+          `SELECT coalesce(max(id), 0) AS last FROM "${schemaName}".tool_executions`,
         );
-        // A second run on the same thread (Doctor re-diagnosing a deploy) is admitted.
-        const countCompleted = async () =>
-          Number((await storage.db.one(`SELECT count(*) FROM "${schemaName}".tool_executions WHERE completed`)).count);
-        const completedBefore = await countCompleted();
         const followup = launch('followup', { RESTART_FOLLOWUP_RUN_ID: randomUUID() });
         await waitFor(async () => /followup-(completed|rejected):/.test(followup.stdout), 60_000);
-        expect(followup.stdout).not.toContain('AgentThreadLeaseConflictError');
         expect(followup.stdout).toContain('followup-completed:All sleeps completed.');
-        // It does its own work rather than answering from the first run's history.
-        expect(await countCompleted()).toBeGreaterThan(completedBefore);
+        // It does its own work once, rather than answering from the first run's history.
+        const followupTools = await storage.db.manyOrNone(
+          `SELECT tool_call_id FROM "${schemaName}".tool_executions WHERE id > $1 AND completed`,
+          [last],
+        );
+        expect(followupTools.map(row => row.tool_call_id).sort()).toEqual(
+          Array.from({ length: TOOL_CALLS }, (_, i) => `sleep-${i}`),
+        );
+        // It follows the recovered run on the thread, whose answer is saved once before it.
+        const memoryStore = (await storage.getStore('memory'))!;
+        const { messages } = await memoryStore.listMessages({ threadId });
+        const texts = messages.map(message => JSON.stringify(message.content));
+        const recoveredAnswer = texts.findIndex(text => text.includes('All sleeps completed.'));
+        expect(recoveredAnswer).toBeGreaterThan(-1);
+        expect(texts.findIndex(text => text.includes('Diagnose again.'))).toBeGreaterThan(recoveredAnswer);
+        expect(texts.filter(text => text.includes('Sleep repeatedly.'))).toHaveLength(1);
       } catch (error) {
         throw new Error(processes.map(child => `[${child.label}]\n${child.stdout}\n${child.stderr}`).join('\n'), {
           cause: error,
