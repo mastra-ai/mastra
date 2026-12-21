@@ -1047,7 +1047,7 @@
     "@openrouter/ai-sdk-provider-v6": "npm:@openrouter/ai-sdk-provider@2.10.0",
     "@sindresorhus/slugify": "^2.2.1",
     "@types/node": "22.20.8",
-    "@types/picomatch": "4.0.2",
+    "@types/picomatch": "4.0.3",
     "@types/ws": "^8.18.2",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
