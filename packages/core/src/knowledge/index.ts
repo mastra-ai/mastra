@@ -388,7 +388,9 @@ export class Knowledge extends MastraBase {
       !input.query.trim()
         ? Promise.resolve([])
         : this.#semantic
-            .search(input.query, max, candidate => readSemanticPageHit(store, candidate, input.read, input.scopeIds))
+            .search(input.query, max, candidate =>
+              readSemanticPageHit(store, candidate, input.read, input.scopeIds, input.properties),
+            )
             .catch(error => {
               this.logger.warn(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
               return [];

@@ -6,6 +6,7 @@ import {
   KNOWLEDGE_SEARCH_WEIGHTS,
   knowledgeSearchTermWeights,
   knowledgeSearchWords,
+  matchesKnowledgeProperties,
   KNOWLEDGE_PAGES_SCHEMA_VERSION,
   KNOWLEDGE_RESETTABLE_TABLE_NAMES,
   knowledgePageKeyProblem,
@@ -144,6 +145,28 @@ function recomputeActiveKey(parentId: string): Document {
       },
     },
   };
+}
+
+// pageRecord is serialized JSON, not a BSON document. Stream visible rows until the filtered limit.
+async function matchingRows(
+  rows: AsyncIterable<Row>,
+  properties: SearchKnowledgePagesInput['properties'],
+  limit: number,
+) {
+  const found: Row[] = [];
+  for await (const row of rows) {
+    if (
+      properties &&
+      !matchesKnowledgeProperties(
+        row.pageRecord == null ? undefined : JSON.parse(String(row.pageRecord)).properties,
+        properties,
+      )
+    )
+      continue;
+    found.push(row);
+    if (found.length === limit) break;
+  }
+  return found;
 }
 
 function toPage(row: Row): KnowledgePage {
@@ -916,9 +939,12 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     read: KnowledgeReadScope;
     scopeId?: string;
     namePrefix?: string;
+    properties?: SearchKnowledgePagesInput['properties'];
     cursor?: string;
     limit?: number;
   }): Promise<KnowledgePageListOutput> {
+    if (input.properties !== undefined)
+      (await import('@mastra/core/storage')).checkKnowledgeSearchProperties(input.properties);
     const core = await loadPagesCore();
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
     const filter: Filter<Document> = { ...notScope, ...live };
@@ -930,13 +956,14 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       const [name, id] = decodeCursor(input.cursor);
       filter.$or = [{ name: { $gt: name } }, { name, id: { $gt: id } }];
     }
-    const rows = await (
-      await this.#c('pages')
-    )
-      .find(filter, noProjection)
-      .sort({ name: 1, id: 1 })
-      .limit(limit + 1)
-      .toArray();
+    const rows = await matchingRows(
+      (await this.#c('pages'))
+        .find(filter, noProjection)
+        .sort({ name: 1, id: 1 })
+        .limit(input.properties ? 0 : limit + 1),
+      input.properties,
+      limit + 1,
+    );
     return this.#pageOutput(rows, limit, page => [page.name, page.id]);
   }
 
@@ -1805,8 +1832,11 @@ export class MongoKnowledgePages implements KnowledgePageStore {
   async searchPages(input: SearchKnowledgePagesInput): Promise<KnowledgePageSearchHit[]> {
     const core = await loadPagesCore();
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+    if (input.properties !== undefined)
+      (await import('@mastra/core/storage')).checkKnowledgeSearchProperties(input.properties);
+    if (input.scopeIds?.length === 0) return [];
     const words = knowledgeSearchWords(input.query);
-    if (!words.length) return [];
+    if (!words.length && !input.properties) return [];
     const phrase = input.query.trim().toLowerCase().replace(/\s+/g, ' ');
     const ids = await this.#readable(input.read);
     const scopes = input.scopeIds?.length ? input.scopeIds : undefined;
@@ -1823,6 +1853,14 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const pages = await this.#c('pages');
     const notes = await this.#c('notes');
     const searchablePages = { ...live, ...notScope, ...inScope('scopeId') };
+    if (!words.length) {
+      const rows = await matchingRows(
+        pages.find(searchablePages, noProjection).sort({ name: 1, id: 1 }),
+        input.properties,
+        limit,
+      );
+      return rows.map(row => ({ type: 'page', page: toPage(row) }));
+    }
     const searchableNotes = {
       ...live,
       ...this.#visibleNotes(ids),
@@ -1835,11 +1873,12 @@ export class MongoKnowledgePages implements KnowledgePageStore {
           from: MONGO_KNOWLEDGE_PAGES_COLLECTIONS.pages,
           localField: 'pageId',
           foreignField: 'id',
-          pipeline: [{ $match: live }, { $project: { _id: 1 } }],
+          pipeline: [{ $match: { ...live, ...inScope('scopeId') } }, { $project: { _id: 1, pageRecord: 1 } }],
           as: 'livePage',
         },
       },
       { $match: { livePage: { $ne: [] } } },
+      ...(input.properties ? [{ $set: { pageRecord: { $first: '$livePage.pageRecord' } } }] : []),
       { $project: { livePage: 0 } },
     ];
 
@@ -1861,8 +1900,8 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       stat(pageStats, 'total') + stat(noteStats, 'total'),
     );
 
-    const rows = await pages
-      .aggregate([
+    const rows = await matchingRows(
+      pages.aggregate([
         {
           $match: {
             ...searchablePages,
@@ -1893,12 +1932,14 @@ export class MongoKnowledgePages implements KnowledgePageStore {
           },
         },
         { $sort: { searchTier: 1, searchScore: -1, searchMatched: -1, searchPoints: -1, updatedAt: -1, id: 1 } },
-        { $limit: limit },
+        ...(input.properties ? [] : [{ $limit: limit }]),
         { $project: { _id: 0 } },
-      ])
-      .toArray();
-    const noteRows = await notes
-      .aggregate([
+      ]),
+      input.properties,
+      limit,
+    );
+    const noteRows = await matchingRows(
+      notes.aggregate([
         { $match: { ...searchableNotes, $or: words.map(word => ({ text: matcher(word) })) } },
         ...liveParent,
         {
@@ -1908,10 +1949,12 @@ export class MongoKnowledgePages implements KnowledgePageStore {
           },
         },
         { $sort: { searchScore: -1, searchMatched: -1, updatedAt: -1, id: 1 } },
-        { $limit: limit },
+        ...(input.properties ? [] : [{ $limit: limit }]),
         { $project: { _id: 0 } },
-      ])
-      .toArray();
+      ]),
+      input.properties,
+      limit,
+    );
     const notePages = new Map(
       (
         await pages
@@ -1943,7 +1986,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     for (const row of noteRows) {
       const { searchScore, searchMatched, ...noteRow } = row;
       const page = notePages.get(String(noteRow.pageId));
-      if (!page) continue;
+      if (!page || !matchesKnowledgeProperties(page.properties, input.properties)) continue;
       const note = toNote(noteRow);
       ranked.push({
         tier: 1,

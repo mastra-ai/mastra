@@ -846,7 +846,16 @@ function searchTool(host: KnowledgePageToolHost) {
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', minLength: 1, description: 'What to look for.' },
+        query: {
+          type: 'string',
+          description: 'What to look for. Use an empty string with pageProperties to filter without text.',
+        },
+        pageProperties: {
+          type: 'object',
+          additionalProperties: { type: ['string', 'number', 'boolean', 'null'] },
+          description:
+            'Only pages and their notes matching all top-level page properties exactly. Do not combine with item filters.',
+        },
         scope: { ...scopeListSchema, description: 'Only search pages in these scopes (addresses).' },
         limit: { ...limitSchema, description: 'Maximum results. Defaults to 10.' },
         in: { type: 'string', minLength: 1, description: 'Only items of this sequence page (a page ref).' },
@@ -888,6 +897,7 @@ function searchTool(host: KnowledgePageToolHost) {
         since: sinceInput,
         until: untilInput,
         properties,
+        pageProperties,
         cursor,
         types,
         untyped,
@@ -898,6 +908,7 @@ function searchTool(host: KnowledgePageToolHost) {
         in?: string;
         since?: string;
         until?: string;
+        pageProperties?: SearchKnowledgeSequenceItemsInput['properties'];
         properties?: SearchKnowledgeSequenceItemsInput['properties'];
         cursor?: string;
         types?: string[];
@@ -914,6 +925,9 @@ function searchTool(host: KnowledgePageToolHost) {
         throw new KnowledgeUnsupportedCapabilityError('item search property filters and cursors');
       }
       const itemsOnly = paged || !!(inRef || since || until || types || untyped);
+      if (pageProperties !== undefined && itemsOnly)
+        throw new Error('knowledge_search: pageProperties cannot be combined with item filters.');
+      if (!query && pageProperties === undefined) throw new Error('knowledge_search: provide query or pageProperties.');
       let sequenceIds: string[] | undefined;
       if (inRef) {
         const page = await run.pageOrCloseMatches(inRef);
@@ -927,7 +941,7 @@ function searchTool(host: KnowledgePageToolHost) {
       const none = scopeIds?.length === 0;
       const sequences = run.storage.sequences;
       const candidates =
-        words && sequences && !none
+        words && pageProperties === undefined && sequences && !none
           ? await sequences.searchItems({
               query: words,
               read: run.read,
@@ -954,14 +968,20 @@ function searchTool(host: KnowledgePageToolHost) {
         return page ? [{ type: 'item' as const, item, page }] : [];
       });
       const lexical: SearchHit[] =
-        words && !itemsOnly && !none
-          ? await run.storage.searchPages({ query: words, read: run.read, scopeIds, limit: max })
+        (words || pageProperties !== undefined) && !itemsOnly && !none
+          ? await run.storage.searchPages({
+              query: words,
+              read: run.read,
+              scopeIds,
+              limit: max,
+              ...(pageProperties !== undefined && { properties: pageProperties }),
+            })
           : [];
       let semanticTruncated = false;
       let semanticWarning: string | undefined;
       let hits = lexical;
       let itemList = itemHits;
-      if (host.semantic && !none && !paged) {
+      if (host.semantic && words && !none && !paged) {
         const inScope = (page: KnowledgePage) => !scopeIds || scopeIds.includes(page.scopeId);
         // Built here, outside the vector callback, so a malformed type key throws to the caller.
         const typeFilter = knowledgeSequenceTypeFilter({ types, untyped });
@@ -979,7 +999,7 @@ function searchTool(host: KnowledgePageToolHost) {
             max,
             async candidate => {
               if (candidate.kind === 'item') {
-                if (!sequences) return null;
+                if (!sequences || pageProperties !== undefined) return null;
                 const item = await sequences.getItem({
                   sequenceId: candidate.sequenceId,
                   id: candidate.id,
@@ -990,7 +1010,7 @@ function searchTool(host: KnowledgePageToolHost) {
                 return page && !page.deletedAt && inScope(page) ? { type: 'item', item, page } : null;
               }
               if (itemsOnly) return null;
-              return readSemanticPageHit(run.storage, candidate, run.read, scopeIds);
+              return readSemanticPageHit(run.storage, candidate, run.read, scopeIds, pageProperties);
             },
             () => {
               semanticTruncated = true;
