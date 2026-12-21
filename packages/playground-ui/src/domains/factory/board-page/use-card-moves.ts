@@ -1,10 +1,10 @@
 import type { TransitionOutcome, WorkItem } from '@mastra/client-js';
 
 import { useRef, useState } from 'react';
-import type { BoardKind, BoardStageId } from '..';
 import type { DragPayload } from '../board';
 import { boardLoop, boardOf, itemBoard, pullRequestMayEnter } from '../card';
 import type { BoardInfo } from '../card';
+import type { BoardKind, BoardStageId } from '../index';
 
 /** A card's move as the host sends it: to `stage` of `board`, for `cause`. */
 export interface CardTransition {
@@ -17,6 +17,7 @@ export interface CardTransition {
 }
 
 interface MoveOptions {
+  reenter?: true;
   /** What the server records as the reason for the move; a drag says so, a card button does not. */
   cause?: string;
 }
@@ -67,7 +68,7 @@ export function useCardMoves({
       board: toBoard,
       stage: toStage,
       cause: options.cause ?? 'card_action',
-      ...(item.stages.length === 1 && item.stages[0] === toStage ? { reenter: true } : {}),
+      ...(options.reenter || (item.stages.length === 1 && item.stages[0] === toStage) ? { reenter: true } : {}),
     })
       .then(result => {
         if (result.status === 'rejected') refused(result.reason);
@@ -83,7 +84,8 @@ export function useCardMoves({
     const definition = boardOf(boards, item);
     if (!pullRequestMayEnter(definition, item, toStage)) return;
     // Only a board without a pull request loop is held to its declared moves here; the server judges the rest.
-    if (boardLoop(definition) === undefined) {
+    const reentersHeldPhase = options.reenter === true && item.stages.includes(toStage);
+    if (!reentersHeldPhase && boardLoop(definition) === undefined) {
       const phase = definition?.phases.find(candidate => item.stages.includes(candidate.id));
       if (!phase || (phase.id !== toStage && !phase.transitions.some(target => target.to === toStage))) return;
     }

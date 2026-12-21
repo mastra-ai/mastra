@@ -261,18 +261,26 @@ export function FactoryHalftoneField({ variant = 'panel' }: { variant?: 'panel' 
   return (
     <div ref={containerRef} className="factory-halftone-field relative min-h-96 min-w-0 overflow-hidden lg:min-h-150">
       <div className="pointer-events-none absolute inset-x-0 top-6 z-2 grid grid-cols-4 lg:top-11" aria-hidden="true">
-        <Txt as="span" variant="body-sm" tone="muted" className="factory-stage-label">
-          Intake
-        </Txt>
-        <Txt as="span" variant="body-sm" tone="muted" className="factory-stage-label">
-          Build
-        </Txt>
-        <Txt as="span" variant="body-sm" tone="muted" className="factory-stage-label">
-          Review
-        </Txt>
-        <Txt as="span" variant="body-sm" tone="muted" className="factory-stage-label">
-          Ship
-        </Txt>
+        <span className="factory-stage-label">
+          <Txt as="span" variant="body-sm" tone="muted" className="max-[31.25rem]:sr-only">
+            Intake
+          </Txt>
+        </span>
+        <span className="factory-stage-label">
+          <Txt as="span" variant="body-sm" tone="muted" className="max-[31.25rem]:sr-only">
+            Build
+          </Txt>
+        </span>
+        <span className="factory-stage-label">
+          <Txt as="span" variant="body-sm" tone="muted" className="max-[31.25rem]:sr-only">
+            Review
+          </Txt>
+        </span>
+        <span className="factory-stage-label">
+          <Txt as="span" variant="body-sm" tone="muted" className="max-[31.25rem]:sr-only">
+            Ship
+          </Txt>
+        </span>
       </div>
       <canvas ref={canvasRef} className="absolute inset-0 size-full cursor-crosshair" aria-hidden="true" />
     </div>

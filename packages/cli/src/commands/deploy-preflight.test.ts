@@ -852,4 +852,29 @@ describe('printPreflightIssues', () => {
     const arrowLines = rendered.split('\n').filter(l => l.includes('→'));
     expect(arrowLines).toHaveLength(2);
   });
+
+  it('sanitizes terminal escapes in preflight messages and fixes', async () => {
+    const clack = await import('@clack/prompts');
+    const errorSpy = clack.log.error as unknown as ReturnType<typeof vi.fn>;
+    errorSpy.mockClear();
+
+    await printPreflightIssues(
+      [
+        {
+          code: 'LOCAL_STORAGE_PATH',
+          severity: 'error',
+          message: 'bad\x1b]0;title\x07 message',
+          fix: 'run \x1b[2Jclean',
+        },
+      ],
+      { autoAccept: true },
+    );
+
+    const rendered = (errorSpy.mock.calls[0][0] as string).replace(/\x1b\[[0-9;]*m/g, '');
+    expect(rendered).not.toContain('\x1b]');
+    expect(rendered).not.toContain('\x07');
+    expect(rendered).not.toContain('\x1b[2J');
+    expect(rendered).toContain('bad message');
+    expect(rendered).toContain('run clean');
+  });
 });

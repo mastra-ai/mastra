@@ -10,7 +10,7 @@ import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { MockStore } from '../../storage/mock';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 const looseObject = z.looseObject({});
 const stateSchema = z.object({ first: z.number(), second: z.number() });

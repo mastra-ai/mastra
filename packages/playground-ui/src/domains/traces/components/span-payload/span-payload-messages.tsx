@@ -177,7 +177,7 @@ export function SpanSignal({ signal }: { signal: SignalData }) {
 function SpanMessage({ message, footer }: { message: unknown; footer?: ReactNode }) {
   if (typeof message === 'string') {
     return (
-      <Message from="user" data-role="user" footer={footer}>
+      <Message from="user" data-role="user" footer={footer} flush>
         <div className="flex flex-col gap-2">
           <SpanPayloadLabel>user</SpanPayloadLabel>
           <MessageText text={message} />
@@ -205,7 +205,7 @@ function SpanMessage({ message, footer }: { message: unknown; footer?: ReactNode
 
   if (role === 'user' || role === 'assistant') {
     return (
-      <Message from={role} data-role={role} footer={footer}>
+      <Message from={role} data-role={role} footer={footer} flush>
         <div className="flex flex-col gap-2">
           <SpanPayloadLabel>{role}</SpanPayloadLabel>
           {body}

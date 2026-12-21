@@ -5,7 +5,7 @@
     position: absolute;
     inset-inline: 0;
     top: 0;
-    height: calc(var(--spacing) * 10);
+    height: var(--spacing-header-default);
   }
 
   [data-slot='page-header-title'] > svg {

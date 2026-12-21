@@ -13,8 +13,8 @@ import { useExperimentMetrics } from '../use-experiment-metrics';
 
 const BASE_URL = TEST_BASE_URL;
 
-type GetMetricAggregateArgs = Parameters<MastraClient['getMetricAggregate']>[0];
-type GetMetricAggregateResponse = Awaited<ReturnType<MastraClient['getMetricAggregate']>>;
+type GetMetricBreakdownArgs = Parameters<MastraClient['getMetricBreakdown']>[0];
+type GetMetricBreakdownResponse = Awaited<ReturnType<MastraClient['getMetricBreakdown']>>;
 const EXPERIMENT_ID = 'exp-123';
 
 const makeWrapper = () => {
@@ -26,27 +26,42 @@ const makeWrapper = () => {
   );
 };
 
-const tokensAggregate: GetMetricAggregateResponse = { value: 12400, estimatedCost: 0.0123, costUnit: 'USD' };
-const avgDurationAggregate: GetMetricAggregateResponse = { value: 1850 };
-const countAggregate: GetMetricAggregateResponse = { value: 42 };
-const nullAggregate: GetMetricAggregateResponse = { value: null, estimatedCost: null, costUnit: null };
+// The target's agent runs and its scorers' LLM judge runs (rooted at the scorer).
+const tokensBreakdown: GetMetricBreakdownResponse = {
+  groups: [
+    { dimensions: { rootEntityType: 'agent' }, value: 12400, estimatedCost: 0.0123, costUnit: 'USD' },
+    { dimensions: { rootEntityType: 'scorer' }, value: 9000, estimatedCost: 0.09, costUnit: 'USD' },
+  ],
+};
+const durationSumBreakdown: GetMetricBreakdownResponse = {
+  groups: [
+    { dimensions: { rootEntityType: 'agent' }, value: 1850 * 42 },
+    { dimensions: { rootEntityType: 'scorer' }, value: 30000 },
+  ],
+};
+const countBreakdown: GetMetricBreakdownResponse = {
+  groups: [
+    { dimensions: { rootEntityType: 'agent' }, value: 42 },
+    { dimensions: { rootEntityType: 'scorer' }, value: 3 },
+  ],
+};
+const emptyBreakdown: GetMetricBreakdownResponse = { groups: [] };
 
-let requests: GetMetricAggregateArgs[] = [];
+let requests: GetMetricBreakdownArgs[] = [];
 
-const useAggregateHandler = (respond: (body: GetMetricAggregateArgs) => GetMetricAggregateResponse) => {
+const useBreakdownHandler = (respond: (body: GetMetricBreakdownArgs) => GetMetricBreakdownResponse) => {
   server.use(
-    http.post(`${BASE_URL}/api/observability/metrics/aggregate`, async ({ request }) => {
-      const body = (await request.json()) as GetMetricAggregateArgs;
+    http.post(`${BASE_URL}/api/observability/metrics/breakdown`, async ({ request }) => {
+      const body = (await request.json()) as GetMetricBreakdownArgs;
       requests.push(body);
       return HttpResponse.json(respond(body));
     }),
   );
 };
 
-const respondByAggregation = (body: GetMetricAggregateArgs): GetMetricAggregateResponse => {
-  if (body.aggregation === 'sum') return tokensAggregate;
-  if (body.aggregation === 'avg') return avgDurationAggregate;
-  return countAggregate;
+const respondByAggregation = (body: GetMetricBreakdownArgs): GetMetricBreakdownResponse => {
+  if (body.aggregation === 'count') return countBreakdown;
+  return body.name.includes('mastra_agent_duration_ms') ? durationSumBreakdown : tokensBreakdown;
 };
 
 beforeEach(() => {
@@ -60,8 +75,8 @@ afterEach(() => {
 
 describe('useExperimentMetrics', () => {
   describe('when the observability store supports metrics', () => {
-    it('when called with an experimentId, then it requests aggregates filtered by that experimentId and no time window', async () => {
-      useAggregateHandler(respondByAggregation);
+    it('when called with an experimentId, then it requests breakdowns filtered by that experimentId and no time window', async () => {
+      useBreakdownHandler(respondByAggregation);
 
       const { result } = renderHook(
         () =>
@@ -74,13 +89,13 @@ describe('useExperimentMetrics', () => {
       expect(requests).toHaveLength(3);
       for (const body of requests) {
         expect(body.filters).toEqual({ experimentId: EXPERIMENT_ID });
-        expect(body).not.toHaveProperty('comparePeriod');
+        expect(body.groupBy).toEqual(['rootEntityType']);
       }
-      expect(requests.map(r => r.aggregation).sort()).toEqual(['avg', 'count', 'sum']);
+      expect(requests.map(r => r.aggregation).sort()).toEqual(['count', 'sum', 'sum']);
     });
 
-    it('when aggregates resolve, then it exposes totalTokens, estimatedCost, costUnit, avgAgentDurationMs and agentRuns', async () => {
-      useAggregateHandler(respondByAggregation);
+    it("when breakdowns resolve, then it exposes the target's metrics without its LLM judges' calls", async () => {
+      useBreakdownHandler(respondByAggregation);
 
       const { result } = renderHook(
         () =>
@@ -101,7 +116,7 @@ describe('useExperimentMetrics', () => {
     });
 
     it('when the store returns null values, then metrics fields are null (not 0)', async () => {
-      useAggregateHandler(() => nullAggregate);
+      useBreakdownHandler(() => emptyBreakdown);
 
       const { result } = renderHook(
         () =>
@@ -121,7 +136,7 @@ describe('useExperimentMetrics', () => {
     });
 
     it('when experimentStatus is running, then it refetches on an interval', async () => {
-      useAggregateHandler(respondByAggregation);
+      useBreakdownHandler(respondByAggregation);
 
       const { result } = renderHook(
         () => useExperimentMetrics({ experimentId: EXPERIMENT_ID, experimentStatus: 'running', supportsMetrics: true }),
@@ -135,7 +150,7 @@ describe('useExperimentMetrics', () => {
     });
 
     it('when experimentStatus is completed, then it does not refetch', async () => {
-      useAggregateHandler(respondByAggregation);
+      useBreakdownHandler(respondByAggregation);
 
       const { result } = renderHook(
         () =>
@@ -151,7 +166,7 @@ describe('useExperimentMetrics', () => {
     });
 
     it('when experimentId is undefined, then no request is made and isEnabled is false', async () => {
-      useAggregateHandler(respondByAggregation);
+      useBreakdownHandler(respondByAggregation);
 
       const { result } = renderHook(
         () => useExperimentMetrics({ experimentId: undefined, experimentStatus: 'completed', supportsMetrics: true }),
@@ -167,8 +182,8 @@ describe('useExperimentMetrics', () => {
   });
 
   describe('when the observability store does not support metrics', () => {
-    it('makes no aggregate request and reports isEnabled false', async () => {
-      useAggregateHandler(respondByAggregation);
+    it('makes no metric request and reports isEnabled false', async () => {
+      useBreakdownHandler(respondByAggregation);
 
       const { result } = renderHook(
         () =>

@@ -1305,7 +1305,7 @@ describe('runSetupCommand', () => {
     expect(err.message).toContain('ERR_PNPM_NO_LOCKFILE');
   });
 
-  it('fails with a phase-tagged timeout instead of hanging on a wedged sandbox', async () => {
+  it('fails as a setup failure with a phase-tagged timeout instead of hanging on a wedged sandbox', async () => {
     vi.useFakeTimers();
     try {
       const sandbox = new FakeSandbox();
@@ -1315,9 +1315,10 @@ describe('runSetupCommand', () => {
       const outcome = pending.catch(e => e);
       await vi.advanceTimersByTimeAsync(15 * 60_000 + 1_000);
       const err = await outcome;
-      expect(err).toBeInstanceOf(Error);
-      expect(err.message).toContain('timed out');
-      expect(err.message).toContain('setup command');
+      // The boot records only a SetupCommandError as failed, so the next start skips the command.
+      expect(err).toBeInstanceOf(SetupCommandError);
+      expect(err.code).toBe('setup-failed');
+      expect(err.message).toBe('Setup command timed out after 900s');
     } finally {
       vi.useRealTimers();
     }
@@ -1367,7 +1368,9 @@ describe('runTeardownCommand', () => {
       await vi.advanceTimersByTimeAsync(21);
 
       const err = await outcome;
-      expect(err.message).toContain('teardown command');
+      expect(err).toBeInstanceOf(SetupCommandError);
+      expect(err.code).toBe('teardown-failed');
+      expect(err.message).toContain('Teardown command timed out');
       expect(execute).toHaveBeenCalledWith('sh', ['-c', expect.any(String)], { timeout: 20 });
     } finally {
       vi.useRealTimers();
@@ -1393,6 +1396,32 @@ describe('sh transport retry', () => {
       await pending;
 
       expect(sandbox.calls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('names the full budget when a setup command times out after a retried transport error', async () => {
+    vi.useFakeTimers();
+    try {
+      const sandbox = new FakeSandbox();
+      let attempts = 0;
+      // The proxy fails once while the VM comes up, then the command hangs.
+      sandbox.executeCommand = () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.reject(Object.assign(new Error('Platform proxy request failed with 503'), { status: 503 }));
+        }
+        return new Promise<never>(() => {});
+      };
+
+      const outcome = runSetupCommand(sandbox, '/workspace/worktrees/feat-x', 'pnpm i').catch(e => e);
+      await vi.advanceTimersByTimeAsync(15 * 60_000 + 1_000);
+      const err = await outcome;
+
+      expect(attempts).toBe(2);
+      expect(err).toBeInstanceOf(SetupCommandError);
+      expect(err.message).toBe('Setup command timed out after 900s');
     } finally {
       vi.useRealTimers();
     }

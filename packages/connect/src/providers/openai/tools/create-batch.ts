@@ -52,11 +52,11 @@ const BatchSchema = z.object({
               param: z.string().nullable().optional(),
               line: z.number().nullable().optional(),
             })
-            .loose(),
+            .passthrough(),
         )
         .optional(),
     })
-    .loose()
+    .passthrough()
     .nullable()
     .optional(),
   input_file_id: z.string(),

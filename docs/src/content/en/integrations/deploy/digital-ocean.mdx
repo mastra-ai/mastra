@@ -40,15 +40,21 @@ After setting up your project, push it to your remote Git provider of choice (e.
   </StepItem>
 
   <StepItem>
+    Set the run command to start the built server directly:
+
+    ```bash
+    node .mastra/output/index.mjs
+    ```
+
+    This command doesn't need the `mastra` CLI, which is a dev dependency that the build may prune. App Platform sets the `PORT` environment variable, and the Mastra server listens on it.
+  </StepItem>
+
+  <StepItem>
     Add any required environment variables for your Mastra application. This includes API keys, database URLs, and other configuration values.
   </StepItem>
 
   <StepItem>
-    Your app will be built and deployed automatically. Digital Ocean will provide you with a URL to access your deployed application.
-  </StepItem>
-
-  <StepItem>
-    You can now call your Mastra endpoints over HTTP.
+    Your app will be built and deployed automatically. Digital Ocean will provide you with a URL to access your deployed application, for example `https://<your-app>.ondigitalocean.app`.
 
     :::warning
     Set up [authentication](/docs/auth/overview) before exposing your endpoints publicly.
@@ -128,25 +134,36 @@ After setting up your project, push it to your remote Git provider of choice (e.
   </StepItem>
 
   <StepItem>
-    You can run the [Mastra Server](/docs/deployment/mastra-server) by running the `mastra start` command:
+    Start the [Mastra server](/docs/deployment/mastra-server). Projects created with `create mastra` define `"start": "mastra start"` in `package.json`, and `mastra start` loads variables from `.env`. The `mastra` CLI is a dev dependency, so install dev dependencies on the Droplet:
 
-    ```bash
-    mastra start
+    ```bash npm2yarn
+    npm run start
     ```
+
+    In production, use a process manager like [PM2](https://pm2.keymetrics.io/) or [systemd](https://systemd.io/) to keep the server running and restart it after failures.
 
     :::note
     Your Mastra application will run on port 4111 by default. Ensure your reverse proxy is configured to forward requests to this port.
     :::
   </StepItem>
-
-  <StepItem>
-    You can now call your Mastra endpoints over HTTP.
-
-    :::warning
-    Set up [authentication](/docs/auth/overview) before exposing your endpoints publicly.
-    :::
-  </StepItem>
 </Steps>
+
+:::warning
+Set up [authentication](/docs/auth/overview) before exposing your endpoints publicly.
+:::
+
+## Verify the deployment
+
+Call the health check and the agents endpoint on your app URL (App Platform) or domain (Droplet):
+
+```bash
+curl https://<your-domain>/health
+curl https://<your-domain>/api/agents
+```
+
+The health check returns `{"success":true}`. The agents endpoint returns a JSON object keyed by agent ID with one entry for each agent registered on your `Mastra` instance. If you configured authentication, add your credentials to the second request, for example an `Authorization: Bearer <token>` header.
+
+On a Droplet, if the public request fails, run `curl http://localhost:4111/health` on the Droplet to tell a server problem apart from a reverse proxy problem.
 
 ## Related
 

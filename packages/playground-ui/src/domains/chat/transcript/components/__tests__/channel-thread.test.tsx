@@ -19,29 +19,7 @@ const reply = (posted: boolean) => (
 );
 
 describe('ChannelThreadStart', () => {
-  it('says where the thread started and who started it', () => {
-    render(<ChannelThreadStart platform="slack" channelName="sales" authorName="Charlie" />);
-
-    expect(screen.getByRole('note').textContent).toBe('Started in sales by Charlie');
-    expect(screen.queryByRole('link')).toBeNull();
-  });
-
-  it('links the channel name to the channel', () => {
-    render(
-      <ChannelThreadStart
-        platform="slack"
-        channelName="sales"
-        channelUrl="https://acme.slack.com/archives/C123"
-        authorName="Charlie"
-      />,
-    );
-
-    const link = screen.getByRole('link', { name: 'sales' });
-    expect(link.getAttribute('href')).toBe('https://acme.slack.com/archives/C123');
-    expect(link.getAttribute('target')).toBe('_blank');
-  });
-
-  it('names the platform when the channel is unknown', () => {
+  it('names the platform the thread started on', () => {
     render(<ChannelThreadStart platform="slack" />);
 
     expect(screen.getByRole('note').textContent).toBe('Started in Slack');

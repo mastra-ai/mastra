@@ -7,43 +7,193 @@ packages:
 
 # OpenSearch vector store
 
-The OpenSearchVector class provides vector search using [OpenSearch](https://opensearch.org/), an open-source search and analytics engine. It uses OpenSearch's k-NN capabilities to perform vector similarity search.
+`OpenSearchVector` stores embeddings in [OpenSearch](https://opensearch.org/), an open-source search and analytics engine, and searches them with its k-NN plugin. Register it with Mastra to search your own documents, or pass it to `Memory` to give an agent semantic recall. It's part of the `@mastra/opensearch` package and supports metadata filtering.
 
-## Constructor options
+## Installation
+
+```bash npm2yarn
+npm install @mastra/opensearch@latest
+```
+
+## Usage
+
+### Configure the connection
+
+You need an OpenSearch cluster with the k-NN plugin, which the default OpenSearch distribution includes. `OpenSearchVector` takes connection settings as constructor options and doesn't read environment variables itself. This guide reads them from `.env`:
+
+```bash title=".env"
+OPENSEARCH_URL=https://localhost:9200
+OPENSEARCH_USERNAME=admin
+OPENSEARCH_PASSWORD=your-password
+```
+
+The constructor accepts every [OpenSearch client option](https://opensearch.org/docs/latest/clients/javascript/index/), so you can also pass `ssl` settings or AWS SigV4 `auth` for Amazon OpenSearch Service. Leave out `auth` for a cluster with security turned off.
+
+### Register the vector store
+
+Create the store and register it under `vectors` on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { OpenSearchVector } from '@mastra/opensearch'
+
+export const mastra = new Mastra({
+  vectors: {
+    opensearchVector: new OpenSearchVector({
+      id: 'opensearch-vector',
+      node: process.env.OPENSEARCH_URL!,
+      auth: {
+        username: process.env.OPENSEARCH_USERNAME!,
+        password: process.env.OPENSEARCH_PASSWORD!,
+      },
+    }),
+  },
+})
+```
+
+Get the store anywhere you have the `Mastra` instance with `mastra.getVector('opensearchVector')`.
+
+### Store and query vectors
+
+Create an index whose dimension matches your embedding model, upsert vectors with metadata, and query by similarity:
+
+```typescript
+const store = mastra.getVector('opensearchVector')
+
+await store.createIndex({
+  indexName: 'my-collection',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my-collection',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my-collection',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+OpenSearch index names must be lowercase.
+
+### Use it for semantic recall
+
+To let an agent recall earlier messages by meaning, pass the store to `Memory` together with an embedder. Memory also needs a storage adapter. Without a `storage` option, it uses the `Mastra` instance's storage once you register the agent under `agents` on that instance. If the instance has no `storage`, register one such as [libSQL](/integrations/databases/libsql) there, or pass `storage` to `Memory`.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/opensearch-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { OpenSearchVector } from '@mastra/opensearch'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new OpenSearchVector({
+      id: 'opensearch-vector',
+      node: process.env.OPENSEARCH_URL!,
+      auth: {
+        username: process.env.OPENSEARCH_USERNAME!,
+        password: process.env.OPENSEARCH_PASSWORD!,
+      },
+    }),
+    embedder: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## Verify the setup
+
+Run a short script that creates a small index, upserts one vector, queries it back, and deletes the index. It uses a three-dimensional vector, so it doesn't need an embedding model:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('opensearchVector')
+  const indexName = 'verify-setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+The script prints `Vector store works` followed by the matching result. If it throws, check `OPENSEARCH_URL`, `OPENSEARCH_USERNAME`, and `OPENSEARCH_PASSWORD`, and that the k-NN plugin is installed on the cluster.
+
+## Constructor parameters
 
 The constructor accepts all [OpenSearch ClientOptions](https://opensearch.org/docs/latest/clients/javascript/index/) plus a required `id` field.
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this vector store instance',
-  },
-  {
-    name: 'node',
-    type: 'string | string[] | NodeOptions | NodeOptions[]',
-    description: "OpenSearch node URL(s) (e.g., 'http://localhost:9200')",
-  },
-  {
-    name: 'auth',
-    type: 'BasicAuth | BearerAuth | AwsSigv4Auth',
-    description: 'Authentication configuration',
-    isOptional: true,
-  },
-  {
-    name: 'ssl',
-    type: 'ConnectionOptions',
-    description: 'SSL/TLS configuration',
-    isOptional: true,
-  },
-  {
-    name: 'compression',
-    type: "'gzip'",
-    description: 'Enable gzip compression',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this vector store instance',
+    },
+    {
+      name: 'node',
+      type: 'string | string[] | NodeOptions | NodeOptions[]',
+      description: "OpenSearch node URL(s) (e.g., 'http://localhost:9200')",
+    },
+    {
+      name: 'auth',
+      type: 'BasicAuth | BearerAuth | AwsSigv4Auth',
+      description: 'Authentication configuration',
+      isOptional: true,
+    },
+    {
+      name: 'ssl',
+      type: 'ConnectionOptions',
+      description: 'SSL/TLS configuration',
+      isOptional: true,
+    },
+    {
+      name: 'compression',
+      type: "'gzip'",
+      description: 'Enable gzip compression',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Methods
@@ -54,24 +204,24 @@ Creates a new index with the specified configuration.
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'The name of the index to create',
-  },
-  {
-    name: 'dimension',
-    type: 'number',
-    description: 'The dimension of the vectors to be stored in the index',
-  },
-  {
-    name: 'metric',
-    type: "'cosine' | 'euclidean' | 'dotproduct'",
-    description: 'The distance metric to use for vector similarity',
-    defaultValue: "'cosine'",
-    isOptional: true,
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'The name of the index to create',
+    },
+    {
+      name: 'dimension',
+      type: 'number',
+      description: 'The dimension of the vectors to be stored in the index',
+    },
+    {
+      name: 'metric',
+      type: "'cosine' | 'euclidean' | 'dotproduct'",
+      description: 'The distance metric to use for vector similarity',
+      defaultValue: "'cosine'",
+      isOptional: true,
+    },
+  ]}
 />
 
 ### `listIndexes()`
@@ -86,114 +236,114 @@ Gets information about an index.
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'The name of the index to describe',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'The name of the index to describe',
+    },
+  ]}
 />
 
 ### `deleteIndex()`
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'The name of the index to delete',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'The name of the index to delete',
+    },
+  ]}
 />
 
 ### `upsert()`
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'The name of the index to upsert vectors into',
-  },
-  {
-    name: 'vectors',
-    type: 'number[][]',
-    description: 'Array of vector embeddings to insert',
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, any>[]',
-    description: 'Array of metadata objects corresponding to each vector',
-    isOptional: true,
-  },
-  {
-    name: 'ids',
-    type: 'string[]',
-    description: 'Optional array of IDs for the vectors. If not provided, random IDs will be generated',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'The name of the index to upsert vectors into',
+    },
+    {
+      name: 'vectors',
+      type: 'number[][]',
+      description: 'Array of vector embeddings to insert',
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, any>[]',
+      description: 'Array of metadata objects corresponding to each vector',
+      isOptional: true,
+    },
+    {
+      name: 'ids',
+      type: 'string[]',
+      description: 'Optional array of IDs for the vectors. If not provided, random IDs will be generated',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### `query()`
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'The name of the index to query',
-  },
-  {
-    name: 'queryVector',
-    type: 'number[]',
-    description: 'The query vector to find similar vectors for',
-  },
-  {
-    name: 'topK',
-    type: 'number',
-    description: 'The number of results to return',
-    defaultValue: '10',
-    isOptional: true,
-  },
-  {
-    name: 'filter',
-    type: 'VectorFilter',
-    description: 'Optional filter to apply to the query (MongoDB-style query syntax)',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'The name of the index to query',
+    },
+    {
+      name: 'queryVector',
+      type: 'number[]',
+      description: 'The query vector to find similar vectors for',
+    },
+    {
+      name: 'topK',
+      type: 'number',
+      description: 'The number of results to return',
+      defaultValue: '10',
+      isOptional: true,
+    },
+    {
+      name: 'filter',
+      type: 'VectorFilter',
+      description: 'Optional filter to apply to the query (MongoDB-style query syntax)',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### `updateVector()`
 
-Update a single vector by ID or by metadata filter. Either `id` or `filter` must be provided, but not both.
+Update a single vector by ID, or every vector matching a metadata filter. Either `id` or `filter` must be provided, but not both.
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'The name of the index to update vectors in',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    isOptional: true,
-    description: 'The ID of the vector to update (mutually exclusive with filter)',
-  },
-  {
-    name: 'filter',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description: 'Metadata filter to identify vector(s) to update (mutually exclusive with id)',
-  },
-  {
-    name: 'update',
-    type: '{ vector?: number[]; metadata?: Record<string, any>; }',
-    description: 'Object containing the vector and/or metadata to update',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'The name of the index to update vectors in',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      isOptional: true,
+      description: 'The ID of the vector to update (mutually exclusive with filter)',
+    },
+    {
+      name: 'filter',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description: 'Metadata filter to identify vector(s) to update (mutually exclusive with id)',
+    },
+    {
+      name: 'update',
+      type: '{ vector?: number[]; metadata?: Record<string, any>; }',
+      description: 'Object containing the vector and/or metadata to update',
+    },
+  ]}
 />
 
 ### `deleteVector()`
@@ -202,17 +352,17 @@ Deletes a single vector by its ID from the index.
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'The name of the index to delete the vector from',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    description: 'The ID of the vector to delete',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'The name of the index to delete the vector from',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      description: 'The ID of the vector to delete',
+    },
+  ]}
 />
 
 ### `deleteVectors()`
@@ -221,24 +371,24 @@ Delete multiple vectors by IDs or by metadata filter. Either `ids` or `filter` m
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index containing the vectors to delete',
-  },
-  {
-    name: 'ids',
-    type: 'string[]',
-    isOptional: true,
-    description: 'Array of vector IDs to delete (mutually exclusive with filter)',
-  },
-  {
-    name: 'filter',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description: 'Metadata filter to identify vectors to delete (mutually exclusive with ids)',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index containing the vectors to delete',
+    },
+    {
+      name: 'ids',
+      type: 'string[]',
+      isOptional: true,
+      description: 'Array of vector IDs to delete (mutually exclusive with filter)',
+    },
+    {
+      name: 'filter',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description: 'Metadata filter to identify vectors to delete (mutually exclusive with ids)',
+    },
+  ]}
 />
 
 ## Related

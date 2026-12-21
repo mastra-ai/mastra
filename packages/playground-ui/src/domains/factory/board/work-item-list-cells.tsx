@@ -5,7 +5,7 @@ import { Txt } from '@/ds/components/Txt';
 /** The list row's title cell. */
 export function ListRowTitle({ children }: { children: ReactNode }) {
   return (
-    <Txt as="span" variant="label" tone="ink" className="truncate font-[550] tracking-tight">
+    <Txt as="span" variant="card-title-tight" tone="ink" truncate>
       {children}
     </Txt>
   );
@@ -16,7 +16,7 @@ export function ListRowLinks({ nativeKey, children }: { nativeKey?: string; chil
   return (
     <>
       {nativeKey !== undefined && (
-        <Txt as="span" variant="meta" tone="faint" className="truncate">
+        <Txt as="span" variant="meta" tone="faint" truncate>
           {nativeKey}
         </Txt>
       )}

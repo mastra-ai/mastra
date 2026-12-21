@@ -42,55 +42,55 @@ export const mastra = new Mastra({
 
 <PropertiesTable
   content={[
-  {
-    name: 'auth',
-    type: 'Auth',
-    description:
-      "Your Better Auth instance created via betterAuth({ ... }), configured with a supported database provider. Optional when `secret` is provided, in which case the provider builds its own instance in `init()` on the host's auth database and owns its schema migrations.",
-    isOptional: true,
-  },
-  {
-    name: 'secret',
-    type: 'string',
-    description:
-      'Secret used to sign sessions for the instance the provider builds itself. Required when `auth` is omitted. Ignored when `auth` is provided.',
-    isOptional: true,
-  },
-  {
-    name: 'signUpEnabled',
-    type: 'boolean',
-    description:
-      'Whether new users can register via sign-up. Set to `false` to disable public registration. Only applies to the instance the provider builds itself. When you pass `auth`, disable sign-up in your Better Auth configuration instead.',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Custom name for the auth provider instance.',
-    isOptional: true,
-    defaultValue: "'better-auth'",
-  },
-  {
-    name: 'authorizeUser',
-    type: '(user: BetterAuthUser, request: MastraAuthRequest) => Promise<boolean> | boolean',
-    description:
-      'Custom authorization function to determine if a user should be granted access. Called after session verification. By default, allows all authenticated users with valid sessions.',
-    isOptional: true,
-  },
-  {
-    name: 'public',
-    type: 'Array<string | RegExp | [string, Methods | Methods[]]>',
-    description: 'Public routes that do not require authentication. Supports exact paths, wildcards, and path params.',
-    isOptional: true,
-  },
-  {
-    name: 'protected',
-    type: 'Array<string | RegExp | [string, Methods | Methods[]]>',
-    description: 'Protected routes that require authentication. Supports exact paths, wildcards, and path params.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'auth',
+      type: 'Auth',
+      description:
+        "Your Better Auth instance created via betterAuth({ ... }), configured with a supported database provider. Optional when `secret` is provided, in which case the provider builds its own instance in `init()` on the host's auth database and owns its schema migrations.",
+      isOptional: true,
+    },
+    {
+      name: 'secret',
+      type: 'string',
+      description:
+        'Secret used to sign sessions for the instance the provider builds itself. Required when `auth` is omitted. Ignored when `auth` is provided.',
+      isOptional: true,
+    },
+    {
+      name: 'signUpEnabled',
+      type: 'boolean',
+      description:
+        'Whether new users can register via sign-up. Set to `false` to disable public registration. Only applies to the instance the provider builds itself. When you pass `auth`, disable sign-up in your Better Auth configuration instead.',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Custom name for the auth provider instance.',
+      isOptional: true,
+      defaultValue: "'better-auth'",
+    },
+    {
+      name: 'authorizeUser',
+      type: '(user: BetterAuthUser, request: MastraAuthRequest) => Promise<boolean> | boolean',
+      description:
+        'Custom authorization function to determine if a user should be granted access. Called after session verification. By default, allows all authenticated users with valid sessions.',
+      isOptional: true,
+    },
+    {
+      name: 'public',
+      type: 'Array<string | RegExp | [string, Methods | Methods[]]>',
+      description: 'Public routes that do not require authentication. Supports exact paths, wildcards, and path params.',
+      isOptional: true,
+    },
+    {
+      name: 'protected',
+      type: 'Array<string | RegExp | [string, Methods | Methods[]]>',
+      description: 'Protected routes that require authentication. Supports exact paths, wildcards, and path params.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## `BetterAuthUser` type

@@ -1,5 +1,1800 @@
 # @mastra/factory
 
+## 0.36.0-alpha.7
+
+### Minor Changes
+
+- Added `sessionStatuses` to `GET /web/factory/projects/:id/session-activity`. It maps each session the reader can see to its own status (`waiting`, `working` or `initializing`), by the id its row goes by, and leaves out idle and finished sessions. A host whose sidebar lists its own sessions can read statuses there, so its rows and the board's cards come from the same answer. ([#33877](https://github.com/mastra-ai/mastra/pull/33877))
+
+  ```ts
+  const response = await fetch(`/web/factory/projects/${factoryProjectId}/session-activity`);
+  const { sessionStatuses } = await response.json();
+  // { "session-1": "waiting", "session-2": "working" }
+  ```
+
+  `sessionActivity()` from `@mastra/factory/session/session-row-view` takes an optional `sessionStatuses` fact. A caller that passes none gets an empty map. A host that mounts the session row routes doesn't call it.
+
+### Patch Changes
+
+- Fixed a session going silent while its side session kept working. Progress reports never woke an idle follower, so a Slack thread waiting on a side session posted nothing until someone nudged it, even after the side session had reported "Draft PR is open". Now: ([#33926](https://github.com/mastra-ai/mastra/pull/33926))
+
+  - A side session's progress report sent while its origin waits on an answer (the origin messaged it and hasn't heard back since) wakes the origin. It is sent as high-priority progress, so the message can still be answered with `inReplyTo` and the report stays outside the signal rate cap.
+  - A progress report wakes a person's session (not a side session, not a work-item run) when no session has woken it for 15 minutes, so these check-ins wake it at most four times an hour. Progress that answers a waiting origin (above) isn't held to that interval. Updates in between still replace each other quietly.
+
+- Updated dependencies [[`7c6156e`](https://github.com/mastra-ai/mastra/commit/7c6156e34b097c1bcfc70e801663b1f5feba9a8f), [`ce654f1`](https://github.com/mastra-ai/mastra/commit/ce654f18ebd5668d0e288d72629905898d3ffb86), [`35d3300`](https://github.com/mastra-ai/mastra/commit/35d3300934aa922020472d971d916aa99cd863f8), [`7e8f030`](https://github.com/mastra-ai/mastra/commit/7e8f03099fb2df723f43233fe7e44009d188115c)]:
+  - @mastra/core@1.92.0-alpha.7
+  - @mastra/code-sdk@1.25.0-alpha.7
+  - @mastra/mcp@2.13.3-alpha.2
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/server@1.92.0-alpha.7
+
+## 0.36.0-alpha.6
+
+### Patch Changes
+
+- Updated dependencies [[`ce324e9`](https://github.com/mastra-ai/mastra/commit/ce324e933194467bb703b6dc26c7de09962cccaf), [`be820d4`](https://github.com/mastra-ai/mastra/commit/be820d4b0979aa3ec1da78f06148b702f16fdf51), [`ce2e3bc`](https://github.com/mastra-ai/mastra/commit/ce2e3bc1b45ebcf4b001e3c389df1fd6d7519cfe), [`d6c64de`](https://github.com/mastra-ai/mastra/commit/d6c64de6ca1d540daa03ff5272733c93cd600e23), [`e88824d`](https://github.com/mastra-ai/mastra/commit/e88824d2abe86cb6d28138ad90b1c5d862331d0b), [`45ebb38`](https://github.com/mastra-ai/mastra/commit/45ebb38a9d48ce747f661ed35532e1f26510d98b), [`f3cc1e5`](https://github.com/mastra-ai/mastra/commit/f3cc1e582848a1251a5f6a4f3ccbc447e17df839), [`22c0056`](https://github.com/mastra-ai/mastra/commit/22c00563ae5289e788f27e323b8ad622e5e292c0)]:
+  - @mastra/core@1.92.0-alpha.6
+  - @mastra/server@1.92.0-alpha.6
+  - @mastra/code-sdk@1.25.0-alpha.6
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/mcp@2.13.3-alpha.2
+
+## 0.36.0-alpha.5
+
+### Patch Changes
+
+- Updated dependencies [[`2471ff7`](https://github.com/mastra-ai/mastra/commit/2471ff73f040f53c0fc7ebcfaf8f8a3d34f7647d), [`32a8dd9`](https://github.com/mastra-ai/mastra/commit/32a8dd91cca18d23599df3ca19c4faab128301b0), [`54b4cd4`](https://github.com/mastra-ai/mastra/commit/54b4cd4a74fab55d495ab9aab039b486197c170d), [`8e2b4e7`](https://github.com/mastra-ai/mastra/commit/8e2b4e7e13b242c457314d31706d159d95a4beff), [`6b459e8`](https://github.com/mastra-ai/mastra/commit/6b459e8b5f8cf6c85a99a66f4ee972847dc33279), [`5859db7`](https://github.com/mastra-ai/mastra/commit/5859db7ac00644491721074566deb2d6bb3fbef6), [`bb6140c`](https://github.com/mastra-ai/mastra/commit/bb6140c7d8314b2ceb1895860465c1089333ea31), [`4c3aabe`](https://github.com/mastra-ai/mastra/commit/4c3aabecd8d80f6402909619c186f808a6d5e55f), [`229f47c`](https://github.com/mastra-ai/mastra/commit/229f47c308b4567edf6fa053c97ccc9eee8ea1c1)]:
+  - @mastra/core@1.92.0-alpha.5
+  - @mastra/platform-workspace@2.2.1-alpha.0
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/code-sdk@1.25.0-alpha.5
+  - @mastra/mcp@2.13.3-alpha.2
+  - @mastra/server@1.92.0-alpha.5
+
+## 0.36.0-alpha.4
+
+### Patch Changes
+
+- Updated dependencies [[`e3642b1`](https://github.com/mastra-ai/mastra/commit/e3642b1784d48bac1fd2aae46c77fd3a534e0ed8), [`7bd94e0`](https://github.com/mastra-ai/mastra/commit/7bd94e0e5733ec8fbc8043832043c8a280afc30e), [`f7871aa`](https://github.com/mastra-ai/mastra/commit/f7871aa6a0088cc19e241176b8f6c2a778e92de8), [`eaee8e6`](https://github.com/mastra-ai/mastra/commit/eaee8e608c29dd334dd828ed70097d77b31d8b6c), [`747e23d`](https://github.com/mastra-ai/mastra/commit/747e23de6cc6afb6365f32c3b2e520b072cfc72e), [`446c2c5`](https://github.com/mastra-ai/mastra/commit/446c2c5f563f762732b5d530f0b21b96a1c1d641), [`a1ead48`](https://github.com/mastra-ai/mastra/commit/a1ead487f053cd59b82f494082b21b2e25179d6c), [`066faef`](https://github.com/mastra-ai/mastra/commit/066faef86099106c8d3637e22b8a473f46c79351), [`13b529c`](https://github.com/mastra-ai/mastra/commit/13b529c8e3d53546a483927831f6a20f71c1d161), [`bff3caf`](https://github.com/mastra-ai/mastra/commit/bff3cafb9fd454c9492e4b79e480bda84afb6036), [`3406d56`](https://github.com/mastra-ai/mastra/commit/3406d5652f8cbfbdd0cceeca6c5edcecc7ce442a), [`1920a8c`](https://github.com/mastra-ai/mastra/commit/1920a8cd5c38d1d293c3f84d452901dad43b86fb), [`6745d20`](https://github.com/mastra-ai/mastra/commit/6745d20b23b363cba6a690d94abe25523cb1057b), [`440c5be`](https://github.com/mastra-ai/mastra/commit/440c5be411bd813cc24918cda448a1df51d39132), [`b28c443`](https://github.com/mastra-ai/mastra/commit/b28c443d3ee9b34e2e3a6e18ce2a40b261e6bdd9), [`7bd94e0`](https://github.com/mastra-ai/mastra/commit/7bd94e0e5733ec8fbc8043832043c8a280afc30e)]:
+  - @mastra/server@1.92.0-alpha.4
+  - @mastra/code-sdk@1.25.0-alpha.4
+  - @mastra/core@1.92.0-alpha.4
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/mcp@2.13.3-alpha.2
+
+## 0.36.0-alpha.3
+
+### Patch Changes
+
+- Updated dependencies [[`a903b9d`](https://github.com/mastra-ai/mastra/commit/a903b9d94623587c5d0c89a49ba930f1d441e032), [`e6a46fa`](https://github.com/mastra-ai/mastra/commit/e6a46fabee375fe45e24d8db276f2a6463fe41a5), [`54666df`](https://github.com/mastra-ai/mastra/commit/54666df01889252ba76a47c6e2581a10161df290), [`631294a`](https://github.com/mastra-ai/mastra/commit/631294afe782fd8a04022cd6ad7fc61507bee676), [`58b26b1`](https://github.com/mastra-ai/mastra/commit/58b26b1e4272943233759c4fd8d7be6b0df94505), [`e5f9341`](https://github.com/mastra-ai/mastra/commit/e5f93418a0e437b6e59b88ae496730bd1db197d3), [`2dae48d`](https://github.com/mastra-ai/mastra/commit/2dae48d477cebed4ceffa26ba0032b957b4035b4), [`7e29d72`](https://github.com/mastra-ai/mastra/commit/7e29d72cbe009cbda52de55fc366327cf90f2963), [`26ed42e`](https://github.com/mastra-ai/mastra/commit/26ed42e552dc33ebb371ead6a36f74d1b50bdb3c), [`0d28026`](https://github.com/mastra-ai/mastra/commit/0d28026c0795defac952c983a47733c5b06e8580), [`85d90a9`](https://github.com/mastra-ai/mastra/commit/85d90a9151a447ff6d382fbf5f707adb41be65af), [`7ba23ac`](https://github.com/mastra-ai/mastra/commit/7ba23acfa729dd8b50be832cff50a3ad807b5de5), [`4615e9b`](https://github.com/mastra-ai/mastra/commit/4615e9b0847f74c75996ae7300608d6d2eb96f21), [`65f2498`](https://github.com/mastra-ai/mastra/commit/65f249844594b40d7ca7935fbe63430935bd83a3), [`0acaef9`](https://github.com/mastra-ai/mastra/commit/0acaef95b6bc87404a68100831a3e2e8dd55b8b1), [`4a200f6`](https://github.com/mastra-ai/mastra/commit/4a200f6341c1f88ffd110cc164d94b29ea60c0db), [`0370bdb`](https://github.com/mastra-ai/mastra/commit/0370bdbeaee9109e37c0aa41d3609caf669430de)]:
+  - @mastra/core@1.92.0-alpha.3
+  - @mastra/mcp@2.13.3-alpha.2
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/code-sdk@1.25.0-alpha.3
+  - @mastra/server@1.92.0-alpha.3
+
+## 0.36.0-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [[`d388b35`](https://github.com/mastra-ai/mastra/commit/d388b359e9960fc0b1db41be0d65cba3b6fb0fce), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`89148aa`](https://github.com/mastra-ai/mastra/commit/89148aae999bcfa2d479ba62ae53e5ec0737690e), [`54c80a6`](https://github.com/mastra-ai/mastra/commit/54c80a6c2df7ea01c6bc9383baa86bffd6683260), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`a7e6614`](https://github.com/mastra-ai/mastra/commit/a7e6614cbc58bd2a8167dab2bd3caff41fd7c249), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8)]:
+  - @mastra/core@1.92.0-alpha.2
+  - @mastra/mcp@2.13.3-alpha.1
+  - @mastra/server@1.92.0-alpha.2
+  - @mastra/code-sdk@1.25.0-alpha.2
+  - @mastra/auth-workos@1.9.0-alpha.0
+
+## 0.36.0-alpha.1
+
+### Minor Changes
+
+- The workflow board engine now decides whether a failed phase run runs again: up to 5 attempts, waiting 1, 2, 4, then 8 seconds (doubling up to a minute) between them. The dispatcher starts each attempt when the card says so. The dispatcher board engine keeps its own retries. When a run Factory started on a session ended in error after its kickoff landed, the next attempt continues that session's work instead of sending the phase's skill again. A run that ends without reporting its phase's outcome runs once more as a ping that asks the agent for that outcome, rather than starting the phase over; the second such end leaves the card needing attention. ([#33780](https://github.com/mastra-ai/mastra/pull/33780))
+
+  **Breaking for hosts that run phase agents themselves (`executePhaseKickoff`)**
+
+  - Removed `FactoryDecisionDispatcher.hostedRunEnded`, `handOffPendingStart` and `endHostedPendingStart` from work-items storage, and the `hostedRunStates` option of `BoardLiveStateRoutes`.
+  - A kickoff is settled once `executePhaseKickoff` returns. Report the run's end to the board engine instead: `runEnded` with `startAgain: { attempt }` when it ended (with an outcome or without one), `runStopped` when a person stopped it, and `runFailed` with `startAgain` when it failed. When the run ended without an outcome and its phase's runner names a goal or an exit tool, the engine pings the agent once for that outcome: the next attempt arrives with `ping`, the message to send instead of the kickoff. On any other phase the card waits for its next start. The engine opens the kickoff again when the phase runs again, and each attempt after the first arrives with `resume: true`.
+  - A dispatcher with `executePhaseKickoff` now needs a board engine that implements `runFailed`, such as the workflow board engine.
+  - The run queue counts a host's runs from their cards' board runs: pass `boardEngine` to `BoardLiveStateRoutes`.
+
+  Before:
+
+  ```ts
+  await dispatcher.hostedRunEnded({ orgId, factoryProjectId, bindingId, attempt, result: 'failed' });
+  ```
+
+  After:
+
+  ```ts
+  await boardEngine.runFailed(seat, {
+    code: 'run_failed',
+    attempt,
+    terminal: false,
+    decisionId: runKey,
+    runKey,
+    startAgain: { bindingId },
+  });
+  ```
+
+- Organizations using Platform GitHub can now move onto the GitHub app on Mastra Connect. ([#30569](https://github.com/mastra-ai/mastra/pull/30569))
+
+  **Switching to the GitHub app.** In **Settings → Source control**, an organization admin installs the GitHub app on each GitHub account Factory uses, then chooses **Switch**. The page lists any account or linked repository the app can't reach yet, and the switch waits until there are none. If the organization already connected the GitHub app through Mastra Connect, Factory offers that connection, so the app doesn't have to be installed again. A connection belongs to the organization that connected or used it, so another organization on the same Factory never sees its repositories. Project links, cards and sessions carry over. After the switch:
+
+  - Factory calls GitHub directly with the app's token, and receives its webhooks from the Mastra events service (`MASTRA_PROJECT_ID` must be set). Factory's writes come from Mastra Factory, except a review session's verdict, which posts with the organization's reviewer token, or its worker token, when one is set.
+  - A person can connect their own GitHub account in **Settings → Connected accounts**, through the GitHub app or with a personal access token. Other Factory writes still come from the app and name the person, as with the Mastra GitHub App; their own account is used only to change their own pending review.
+  - Accounts the app is installed on later are picked up when Source control loads.
+  - **Manage** opens the app's connection in the Factory's Mastra project, or the project's Connect page when the app is on more than one account.
+  - Agent sandboxes get a token scoped to their session's repositories, never one for the whole installation.
+
+  **Factory sets GitHub up only on the GitHub app.** The Mastra GitHub App is no longer shown, installed or managed from Factory, in onboarding or in Settings, and `/auth/github/connect` answers `410` once the GitHub app is on offer. An organization admin installs the GitHub app, or uses a connection the organization already has. With nothing on the Mastra GitHub App to move, Factory switches the organization on its own once the app is in; otherwise the admin confirms the switch, in onboarding or Settings. Members who can't switch the organization are told an admin connects GitHub.
+
+  **A reminder to switch.** Organization admins still on the Mastra GitHub App see a banner explaining why to switch, with a link to Source control. **Not now** hides it until their next visit.
+
+  **Reviews in the Checks tab.** While Factory reviews a pull request, the review now also shows in the pull request's Checks tab, as `Factory review` (named after `FACTORY_REVIEW_STATUS_NAME` when set). The check is in progress while the review is queued or running, and ends as a success when the review moves the card on and neutral otherwise (a review that sends it back, a failed run, a cancelled run), so a Factory review never fails a required check. A check left open on an older commit, because the pull request moved on or a newer review replaced the run, is closed as skipped. This works on both GitHub apps and on a self-managed GitHub App with the `checks: write` permission.
+
+  Until they switch, organizations keep working on the Mastra GitHub App. There is no switch back.
+
+  **Migrating.** Before, an admin installed the Mastra GitHub App from Factory. Now:
+
+  1. Set `MASTRA_PROJECT_ID` on the server to the Mastra project whose Connect holds the GitHub app.
+  2. In **Settings → Source control**, install the GitHub app on each GitHub account Factory uses, then choose **Switch** if Factory asks.
+
+- Factory now always runs sessions and phase runs on the evented workflow engine. With a pubsub that redelivers unacknowledged messages, such as `RedisStreamsPubSub` from `@mastra/redis-streams`, a run whose process stops continues in another process instead of failing. On any other pubsub, including the in-process default, Factory logs a warning at startup. ([#33770](https://github.com/mastra-ai/mastra/pull/33770))
+
+  A session whose run was waiting for a tool approval when you upgrade is continued at boot: Factory ends the run, which the evented agent can't resume, and wakes the session, which makes the tool call again for you to approve.
+
+  ```typescript
+  new MastraFactory({ storage, pubsub: new RedisStreamsPubSub({ url: process.env.REDIS_URL }) });
+  ```
+
+- Factory now runs boards on the workflow board engine by default. Each card gets a durable board run that records its run state, gives a running card a deadline, and flags a card that needs attention. The dispatcher board engine is deprecated and logs a warning once per process when a Factory picks it. ([#33770](https://github.com/mastra-ai/mastra/pull/33770))
+
+  **What changes when you upgrade**
+
+  - On first boot, Factory takes every open card on in the state it's in: queued and retrying runs, kickoffs waiting to start again, and plans waiting for approval keep going.
+  - A person's move within the card's board that passes the revision and edge checks answers `202` with an `inputId`, and its verdict follows on the project's feed events. Other moves are answered at once, as before. A move into a phase that starts a run stops the card's running phase first (waiting up to two minutes). It's still refused with `card_busy` when another process holds the run, the person may not drive its session, or the run doesn't end in time.
+  - A `running` card gets a 6-hour deadline (30 minutes for a probe, which gets one more 6-hour window). Past it, the sweep asks what happened: a run whose end was lost moves the card by its outcome or flags it. A run the dispatcher is still starting, watching or retrying is left to it, and so is a run another process holds. Change these limits with `createWorkflowBoardEngine({ deadlines: { runningMs, probingMs } })`. A flagged card records the audit action `factory.work_item.needs_attention`.
+
+  **Keep the dispatcher engine for now**
+
+  ```ts
+  import { MastraFactory, createDispatcherBoardEngine } from '@mastra/factory';
+
+  new MastraFactory({
+    storage,
+    boardEngine: createDispatcherBoardEngine, // deprecated
+  });
+  ```
+
+  Switching either way keeps every card's stage, queued runs and approvals.
+
+### Patch Changes
+
+- A person's Retry on a Factory phase run that a host runs now continues the session's work. `executePhaseKickoff` gets `resume: true` on the first attempt of a run that re-entered its phase, such as a run started by Retry after the board stopped retrying, so the host continues the work instead of starting the phase over. Before, `resume` was set only from the second attempt. ([#33780](https://github.com/mastra-ai/mastra/pull/33780))
+
+- Fixed a board tool rule firing twice for one tool call when two roles' sessions share a thread. A card's binding for a role whose phase it had left could read another role's tool result from the shared thread and move the card a second time under the wrong role. A tool result made while a working phase held the card now goes to the binding of that phase's role, even after the card moves on; one made in a resting or terminal phase is acted on once, by whichever binding reads it first. Two bindings reading the same tool call at once record its decisions once: the first to commit claims the call. On Postgres, evaluating a tool rule now also locks the card row from its revision check to commit, so a card write in between makes the evaluation stale instead of slipping past it. ([#33770](https://github.com/mastra-ai/mastra/pull/33770))
+- Updated dependencies [[`bca77ab`](https://github.com/mastra-ai/mastra/commit/bca77ab46572fc6975918d9dca9de0efc2ca73c5), [`c47905c`](https://github.com/mastra-ai/mastra/commit/c47905c0007e14307e316c16bf1df127b862f688), [`e8f0c92`](https://github.com/mastra-ai/mastra/commit/e8f0c9246c2ab16e0effe993bf2895d289073253), [`6f696ff`](https://github.com/mastra-ai/mastra/commit/6f696ff6211b67611066f6a6d4bf6514ccb43430), [`ceea065`](https://github.com/mastra-ai/mastra/commit/ceea0659e0629f18160787dc4f9b6d971b2d355c), [`174f0b8`](https://github.com/mastra-ai/mastra/commit/174f0b83fd6fe02931ee2749ea656f73d8aa430d), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`b3e96d3`](https://github.com/mastra-ai/mastra/commit/b3e96d3c718da282c91923592943b3946e7b1a15), [`e792451`](https://github.com/mastra-ai/mastra/commit/e7924517826b0a45a60505e86e7f4051e505728e), [`1cd63bc`](https://github.com/mastra-ai/mastra/commit/1cd63bccbbc5c51e55ac733629b3003ce9fbd4e4), [`1977d8b`](https://github.com/mastra-ai/mastra/commit/1977d8bf8c02dc21bcc8934f3d080c6ff2343e0f), [`9e7b5bd`](https://github.com/mastra-ai/mastra/commit/9e7b5bdb6844228889313871bbe9e5a59b145bc9), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`4dd5b80`](https://github.com/mastra-ai/mastra/commit/4dd5b80059adee97912cb1bf8f85a0e9cdf7d537), [`6f696ff`](https://github.com/mastra-ai/mastra/commit/6f696ff6211b67611066f6a6d4bf6514ccb43430), [`1977d8b`](https://github.com/mastra-ai/mastra/commit/1977d8bf8c02dc21bcc8934f3d080c6ff2343e0f)]:
+  - @mastra/code-sdk@1.25.0-alpha.1
+  - @mastra/core@1.92.0-alpha.1
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/slack@1.14.0-alpha.0
+  - @mastra/mcp@2.13.3-alpha.0
+  - @mastra/server@1.92.0-alpha.1
+  - @mastra/connect@1.7.2-alpha.0
+
+## 0.36.0-alpha.0
+
+### Minor Changes
+
+- Removed the unit from the `factory migrate --dry-run` estimate. The estimate is now just a count, and the dry-run line reads `about N left to change` instead of naming rows or projects. ([#33773](https://github.com/mastra-ai/mastra/pull/33773))
+
+  - **Removed:** the `MigrationEstimateUnit` type export and the `estimate.unit` field on `MigrationEntryReport`. `estimate.rows` and `estimate.byScope` are unchanged. For the built-in board migrations, `estimate.rows` counts projects still due.
+  - **Removed:** the `rollout` and `estimates` fields from migration definitions. Factory no longer reads them.
+
+  If you read the unit from a dry-run report, use the count on its own:
+
+  ```ts
+  // Before
+  if (entry.estimate) {
+    const { rows, unit } = entry.estimate;
+    console.log(`about ${rows} ${unit} left to change`);
+  }
+
+  // After
+  if (entry.estimate) console.log(`about ${entry.estimate.rows} left to change`);
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`dc5aa11`](https://github.com/mastra-ai/mastra/commit/dc5aa115ffb7ae2e3e8fe32ce600bf0da4db627a), [`626caaa`](https://github.com/mastra-ai/mastra/commit/626caaaa16e4b50d731a8f3b3b00e15306292e33), [`626caaa`](https://github.com/mastra-ai/mastra/commit/626caaaa16e4b50d731a8f3b3b00e15306292e33), [`2e1c7ac`](https://github.com/mastra-ai/mastra/commit/2e1c7accf47f9559aadec46bf11fbe4a24c1ca15), [`2e1c7ac`](https://github.com/mastra-ai/mastra/commit/2e1c7accf47f9559aadec46bf11fbe4a24c1ca15), [`fde1399`](https://github.com/mastra-ai/mastra/commit/fde13992e3124342e90e2658b05f8508999d6cd4), [`e032722`](https://github.com/mastra-ai/mastra/commit/e032722c8ef0838d27ffe8d7486bd2ac03cf4753), [`76d964a`](https://github.com/mastra-ai/mastra/commit/76d964a2f81a272a91fd511d619847f166428d39), [`cc96d62`](https://github.com/mastra-ai/mastra/commit/cc96d623e91996af4b8cdb756d3a7ebccfd097c1), [`01428fd`](https://github.com/mastra-ai/mastra/commit/01428fd0e1ebc075f1f66dd4442fd12d64cd9f0c)]:
+  - @mastra/core@1.92.0-alpha.0
+  - @mastra/server@1.92.0-alpha.0
+  - @mastra/code-sdk@1.24.2-alpha.0
+  - @mastra/mcp@2.13.2
+  - @mastra/auth-workos@1.8.0
+
+## 0.35.1
+
+### Patch Changes
+
+- Fixed Work's Review sending maintainers' pull requests to Factory's builder: Review now ends with the review it publishes. `source_control_review_change_request` reports the phase outcome itself: an approval, requested changes that send the card back to Building when Factory's own app opened the pull request, or a new "Changes requested from the author" outcome that keeps the card in Review when someone else opened it. Existing projects' Work boards are migrated when their Review still has the default setup. A verdict may only land on the change request the Review is bound to, and when GitHub refuses a review from the pull request's own author (no separate reviewer token), the verdict is posted as a comment that says it can't count toward branch protection, and the outcome is still reported. ([#33268](https://github.com/mastra-ai/mastra/pull/33268))
+
+- Fixed Factory sessions on Mastra Platform failing to start a sandbox with "Project tokens and organization API keys may request at most…". Factory no longer requests the `workflows` permission for repository tokens, which Mastra Platform doesn't grant to project tokens. Until Platform allows it, sessions can't push changes to files under `.github/workflows/`. ([#33793](https://github.com/mastra-ai/mastra/pull/33793))
+
+- Updated dependencies [[`3f4944c`](https://github.com/mastra-ai/mastra/commit/3f4944c1d1bca7e0ab2d423a314cadc55727132e), [`3f4944c`](https://github.com/mastra-ai/mastra/commit/3f4944c1d1bca7e0ab2d423a314cadc55727132e), [`f63bad7`](https://github.com/mastra-ai/mastra/commit/f63bad79a5772d96604619c6aa208d42b098f9da), [`b29f5e4`](https://github.com/mastra-ai/mastra/commit/b29f5e4236f5cb6d31bb0206513df42d6dba1507), [`01eddb4`](https://github.com/mastra-ai/mastra/commit/01eddb4fe5018acd059f685fe05e1c1f679b3569), [`da701af`](https://github.com/mastra-ai/mastra/commit/da701afe4150ecbbc440aea4f20712ab70a183d8), [`7bbf6be`](https://github.com/mastra-ai/mastra/commit/7bbf6befed8747e160814fed1706a318177c9955), [`f92de77`](https://github.com/mastra-ai/mastra/commit/f92de778d9ca44a50136af4242ec7ae671677a2f), [`9023e55`](https://github.com/mastra-ai/mastra/commit/9023e55e7426d959b0e77d26159e2a6b7bcf127e), [`cae062f`](https://github.com/mastra-ai/mastra/commit/cae062f5e49831b431e583d942eca50bab7d2292), [`34c54f3`](https://github.com/mastra-ai/mastra/commit/34c54f3453f45f70ce1561d08c0af98f32040647), [`785e369`](https://github.com/mastra-ai/mastra/commit/785e3696b48ebb3d42bb92aff20941ba4061ce94), [`77f2b31`](https://github.com/mastra-ai/mastra/commit/77f2b31f09d62ad6444a097681c9285dba8502fc), [`1b4025c`](https://github.com/mastra-ai/mastra/commit/1b4025c99b9c199eb36a437c0eec0f7296c29687), [`758cf61`](https://github.com/mastra-ai/mastra/commit/758cf61beb2bdaa7f4b67d7f0fe770562e15f3f0), [`7434df9`](https://github.com/mastra-ai/mastra/commit/7434df9bc09f84002c88f5ff05e23275d3c3815b)]:
+  - @mastra/code-sdk@1.24.1
+  - @mastra/core@1.91.0
+  - @mastra/mcp@2.13.2
+  - @mastra/platform-workspace@2.2.0
+  - @mastra/auth-workos@1.8.0
+  - @mastra/server@1.91.0
+  - @mastra/connect@1.7.1
+
+## 0.35.1-alpha.1
+
+### Patch Changes
+
+- Updated dependencies [[`f92de77`](https://github.com/mastra-ai/mastra/commit/f92de778d9ca44a50136af4242ec7ae671677a2f), [`785e369`](https://github.com/mastra-ai/mastra/commit/785e3696b48ebb3d42bb92aff20941ba4061ce94), [`1b4025c`](https://github.com/mastra-ai/mastra/commit/1b4025c99b9c199eb36a437c0eec0f7296c29687), [`758cf61`](https://github.com/mastra-ai/mastra/commit/758cf61beb2bdaa7f4b67d7f0fe770562e15f3f0), [`7434df9`](https://github.com/mastra-ai/mastra/commit/7434df9bc09f84002c88f5ff05e23275d3c3815b)]:
+  - @mastra/core@1.91.0-alpha.1
+  - @mastra/auth-workos@1.8.0
+  - @mastra/code-sdk@1.24.1-alpha.1
+  - @mastra/mcp@2.13.2-alpha.0
+  - @mastra/server@1.91.0-alpha.1
+
+## 0.35.1-alpha.0
+
+### Patch Changes
+
+- Fixed Work's Review sending maintainers' pull requests to Factory's builder: Review now ends with the review it publishes. `source_control_review_change_request` reports the phase outcome itself: an approval, requested changes that send the card back to Building when Factory's own app opened the pull request, or a new "Changes requested from the author" outcome that keeps the card in Review when someone else opened it. Existing projects' Work boards are migrated when their Review still has the default setup. A verdict may only land on the change request the Review is bound to, and when GitHub refuses a review from the pull request's own author (no separate reviewer token), the verdict is posted as a comment that says it can't count toward branch protection, and the outcome is still reported. ([#33268](https://github.com/mastra-ai/mastra/pull/33268))
+
+- Fixed Factory sessions on Mastra Platform failing to start a sandbox with "Project tokens and organization API keys may request at most…". Factory no longer requests the `workflows` permission for repository tokens, which Mastra Platform doesn't grant to project tokens. Until Platform allows it, sessions can't push changes to files under `.github/workflows/`. ([#33793](https://github.com/mastra-ai/mastra/pull/33793))
+
+- Updated dependencies [[`3f4944c`](https://github.com/mastra-ai/mastra/commit/3f4944c1d1bca7e0ab2d423a314cadc55727132e), [`3f4944c`](https://github.com/mastra-ai/mastra/commit/3f4944c1d1bca7e0ab2d423a314cadc55727132e), [`f63bad7`](https://github.com/mastra-ai/mastra/commit/f63bad79a5772d96604619c6aa208d42b098f9da), [`b29f5e4`](https://github.com/mastra-ai/mastra/commit/b29f5e4236f5cb6d31bb0206513df42d6dba1507), [`01eddb4`](https://github.com/mastra-ai/mastra/commit/01eddb4fe5018acd059f685fe05e1c1f679b3569), [`da701af`](https://github.com/mastra-ai/mastra/commit/da701afe4150ecbbc440aea4f20712ab70a183d8), [`7bbf6be`](https://github.com/mastra-ai/mastra/commit/7bbf6befed8747e160814fed1706a318177c9955), [`6671dad`](https://github.com/mastra-ai/mastra/commit/6671dad3b3aafaf397278aafa19192c5f0907778), [`9023e55`](https://github.com/mastra-ai/mastra/commit/9023e55e7426d959b0e77d26159e2a6b7bcf127e), [`cae062f`](https://github.com/mastra-ai/mastra/commit/cae062f5e49831b431e583d942eca50bab7d2292), [`34c54f3`](https://github.com/mastra-ai/mastra/commit/34c54f3453f45f70ce1561d08c0af98f32040647), [`77f2b31`](https://github.com/mastra-ai/mastra/commit/77f2b31f09d62ad6444a097681c9285dba8502fc)]:
+  - @mastra/code-sdk@1.24.1-alpha.0
+  - @mastra/core@1.91.0-alpha.0
+  - @mastra/mcp@2.13.2-alpha.0
+  - @mastra/platform-workspace@2.2.0-alpha.0
+  - @mastra/auth-workos@1.8.0
+  - @mastra/connect@1.7.1-alpha.0
+  - @mastra/server@1.91.0-alpha.0
+
+## 0.35.0
+
+### Minor Changes
+
+- Added `factory_tool_catalog` to the Factory MCP server. It lists every tool Factory sessions get, with the ids board phases use to grant them, and says why any are missing. MCP clients can now look up valid tool ids before editing a board with `factory_board_create` or `factory_board_replace`. ([#33327](https://github.com/mastra-ai/mastra/pull/33327))
+
+- Added your own default model and model packs to the Factory MCP server, as `factory_default_model_get`, `factory_default_model_update` and `factory_model_packs_update`. An MCP client can now read and change the model your new Factory sessions start on, the same way the Settings page does. Viewers can read their defaults; changing them needs write access, and only ever changes the caller's own. ([#33332](https://github.com/mastra-ai/mastra/pull/33332))
+
+- Added intake settings to the Factory MCP server, so an MCP client can set up where work comes from: ([#33691](https://github.com/mastra-ai/mastra/pull/33691))
+
+  - `factory_intake_source_list` lists the sources each connected service offers, such as Linear teams or GitHub repositories.
+  - `factory_intake_config_get` and `factory_intake_config_update` read and choose which sources each service syncs.
+  - `factory_intake_binding_list`, `factory_intake_binding_set` and `factory_intake_binding_delete` read and change which Factory project each source feeds.
+  - `factory_intake_item_list` lists the issues in the synced sources, a page at a time.
+
+  Anyone in the organization can use the read tools. The tools that change intake are offered only to organization admins, as in the UI. They answer the same as the `/web/intake` routes, which are unchanged. A binding takes the Factory's project id as `factoryProjectId`, which an agent reads from `factory_project_get`.
+
+  ```json
+  {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/call",
+    "params": {
+      "name": "factory_intake_binding_set",
+      "arguments": {
+        "body": { "integrationId": "linear", "sourceId": "<team-id>", "factoryProjectId": "<project-id>" }
+      }
+    }
+  }
+  ```
+
+- Added memory settings to the Factory MCP server: `factory_memory_settings_get`, `factory_memory_model_update`, `factory_memory_thresholds_update` and `factory_memory_attachments_update`. They answer the same as the `/web/config/om` routes. Leave out `factoryId` to read or change your own settings; pass the project id from `factory_project_get` for the Factory's shared settings, which only organization admins can change. ([#33564](https://github.com/mastra-ai/mastra/pull/33564))
+
+  ```json
+  {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/call",
+    "params": { "name": "factory_memory_thresholds_update", "arguments": { "body": { "observationThreshold": 30000 } } }
+  }
+  ```
+
+- Added model discovery to the Factory MCP server. `factory_model_list` lists the models you can run, by the id a default model or model pack takes, and `factory_provider_list` lists model providers and which credential each runs on for you. Name a Factory project with `factoryId` to list what its sessions can run. Both are read-only and answer the same as `GET /web/config/models` and `GET /web/config/providers`, so an MCP client can now pick a valid model before calling `factory_default_model_update` or `factory_model_packs_update`. ([#33515](https://github.com/mastra-ai/mastra/pull/33515))
+
+  Call it from an MCP client connected to `https://<your-factory>/api/mcp`:
+
+  ```json
+  {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/call",
+    "params": {
+      "name": "factory_model_list",
+      "arguments": { "query": { "factoryId": "<project-id>" } }
+    }
+  }
+  ```
+
+- Platform API keys scoped `factory:manage` can now change Factory settings (project, environment, sandbox variables, source control, intake routes). Only an organization admin can make such a key. `factory:write` keys still work in the Factory but get `403 { "error": "organization_admin_required" }` on settings, and `*` or `factory:*` keys now count as `factory:manage`. ([#32863](https://github.com/mastra-ai/mastra/pull/32863))
+
+- Added the board-format migrations to the migrate command. `factory.migrate()` and `npm run migrate` now update the stored boards of every project, including projects no Factory Server has loaded since they were last changed: ([#33007](https://github.com/mastra-ai/mastra/pull/33007))
+
+  - `0001_work_phase_runners`: runner skills, exit tool, tools and automatic start of the current Work board
+  - `0002_self_review_switch`: the retired self-review project switch, carried into each board
+  - `0003_auto_run_switch`: the retired auto-run project switch, carried into each board
+  - `0004_work_phase_outcomes`: outcomes on Work's Planning and Building phases
+  - `0005_review_outcomes`: review phases that end with outcomes instead of review tools
+  - `0006_work_review_tools`: the tools a new Work board grants its PR review phase
+  - `0007_work_build_hand_off`: the hand-off tool beside the create tool in Work's Building phase
+
+  ```ts
+  const report = await factory.migrate();
+  if (!report.complete) console.warn(report.entries.filter(entry => entry.status !== 'done'));
+  ```
+
+  These are the same changes a project's first load applies. Both record the change on the project's boards, so whichever runs first updates the boards and the other leaves them as they are. Projects that a load already updated are recorded as done without being rewritten.
+
+  Until you run the command once, `prepare()` logs these seven migrations as pending.
+
+  While Factory is still copying cards from before the work-item split, `0002_self_review_switch` is `blocked` for the projects it can't check yet, and the command exits with `2`. Run it again once the copy finishes. `migrateFactoryStorage()` doesn't know the boards your app declares in code, so it also leaves `0002` blocked where it would change a board that isn't one of Factory's own; `factory.migrate()` finishes it.
+
+- Boards and phases can now carry an icon and a hue. Set `icon` on a board or a phase in `defineBoard`; names autocomplete and a misspelled one is a type error. `hue` is a whole number of degrees from 0 to 359, and `ICON_HUES` from `@mastra/factory/boards` names the picker's presets. Leave it out for neutral: ([#32583](https://github.com/mastra-ai/mastra/pull/32583))
+
+  ```ts
+  defineBoard({
+    id: 'bugs',
+    name: 'Bugs',
+    icon: { name: 'bug', hue: 24 },
+    initialPhase: 'reported',
+    phases: {
+      reported: { name: 'Reported', kind: 'resting', icon: { name: 'flag', hue: 44 }, nextPhases: ['fixing'] },
+      // ...
+    },
+  });
+  ```
+
+  The server stores each board's and phase's icon in two columns, `icon_name` and `icon_hue`, and the board, catalog and save routes carry it as `icon: { name, hue } | null`. A saved icon name is checked for shape only (a lowercase slug up to 64 characters), so a server accepts icon names added by a newer UI. A malformed icon answers `422 invalid_board` naming the field. A replace keeps every icon its body leaves out, so an edit from a client that predates icons keeps them; send `null` to clear one. `upsertBoard()` writes the app's definition as given, so an icon it leaves out is dropped.
+
+  The Work board now declares its lane icons in code. Existing projects get them once through migration `0009_work_phase_icons`, which the migrate command and a project's first load both run. It only fills phases with no icon, so an icon someone picked is kept. Boards you declared yourself get newly added code icons when you reset them.
+
+- Work's builder now hands its change request to Review with the new `source_control_hand_off_change_request` session tool. With no change request open, it opens one from the pushed head. When Review sent the card back and the change request is still open, it comments on it instead, saying what changed, which review points were addressed and which checks ran, so reviewers see what the new push fixes. ([#33024](https://github.com/mastra-ai/mastra/pull/33024))
+
+  Building on new Work boards grants the tool beside `source_control_create_change_request`. Stored Work boards whose Building granted `source_control_create_change_request` get the grant once (`work-build-hand-off-v1`).
+
+- A board phase can now grant any session tool, not just `source_control_create_change_request`. This covers Factory's source control and Factory tools, the custom tools you pass in the `tools` option, and Mastra Connect tools. Once a phase of a board grants a tool, sessions can call it only for cards in a phase that grants it, and Factory refuses the call elsewhere, naming the phases that do. A tool no phase grants stays open to every phase. ([#33010](https://github.com/mastra-ai/mastra/pull/33010))
+
+  ```ts
+  defineBoard({
+    phases: {
+      qa: {
+        kind: 'working',
+        // Before: only 'source_control_create_change_request' was accepted.
+        tools: ['source_control_review_change_request', 'deploy_preview'],
+        // ...
+      },
+    },
+  });
+  ```
+
+  Work's Review phase now grants `source_control_review_change_request` and `source_control_request_reviewers`, so the builder can no longer approve its own change request. Existing projects get the same grant on their stored Work board the first time they load, unless an admin already gave Review its own tools.
+
+  `GET /web/factory/tools` lists every tool Factory's sessions get, grouped as `source_control`, `factory`, `integration`, `custom` or `connect`, so the phase editor and **Settings → Tools** can offer them.
+
+  **Breaking:** `FACTORY_PHASE_TOOLS` and the `FactoryPhaseTool` type are removed. A phase's `tools` is now a list of tool ids. A board defined in code that lists the same id twice, or grants `factory_transition_work_item`, `factory_report_outcome` or `factory_self_review`, no longer loads, nor does one with a tool id longer than 64 characters (model providers refuse such tool names). A stored board that lists an id twice still loads, granting it once. Granting a tool to one phase takes it from every other phase of that board, so grant a tool only where you mean to restrict it.
+
+  When several review phases grant `source_control_create_change_request`, the one ending with `factory_self_review` stays the board's self-review, so granting the tool to an earlier review phase no longer moves the self-review there.
+
+- Added `0008_intake_routes` to the migrate command. `factory.migrate()` and `npm run migrate` now bring every project's intake rules up to date, including projects whose rules no one has opened since they were last changed. The migration writes the checks rules used to keep out of sight into their conditions, switches off rules that joined a pull request to its issue's card, and adds the default rules a project doesn't have yet. An enabled rule whose conditions are too long to take the checks is switched off and named in the project's intake decisions; shorten its conditions and switch it back on. A board already at its rule limit skips such a rule but records it as added, so a later run won't add it; add it by hand if the board needs it. ([#33028](https://github.com/mastra-ai/mastra/pull/33028))
+
+  These are the same changes a project's first rule read makes. Both record them on the project, so whichever runs first updates the rules and the other leaves them as they are. A default rule an admin deleted is never added back. Projects whose rules were never read get the current default rules.
+
+  ```ts
+  const report = await factory.migrate();
+  if (!report.complete) console.log(report.entries.filter(entry => entry.status !== 'done'));
+  ```
+
+- Hosts that start phase runs through `executePhaseKickoff` now keep the kickoff open as `running` until they report the run's end with `dispatcher.hostedRunEnded`. A failed run is started again with the dispatcher's usual backoff and attempt count, and `executePhaseKickoff` receives `resume: true` so the host can continue the earlier attempt's work instead of starting over. ([#33196](https://github.com/mastra-ai/mastra/pull/33196))
+
+  ```ts
+  const dispatcher = new FactoryDecisionDispatcher({
+    // ...
+    executePhaseKickoff: async ({ record, resume }) => {
+      // Keep record.attempts with the run; it is the attempt to report.
+      return startRun({ bindingId: record.bindingId, attempt: record.attempts, resume });
+    },
+  });
+
+  // When the run ends, whichever process sees it:
+  const ended = await dispatcher.hostedRunEnded({ orgId, factoryProjectId, bindingId, attempt, result });
+  // result 'completed' or 'stopped': settles the kickoff; do not call runFailed.
+  // result 'failed': ended is { attempt, terminal }; pass it to boardEngine.runFailed.
+  //   terminal false means the dispatcher will resume the run.
+  // ended is null when there is nothing to report (already reported, older attempt, or the card moved on).
+  ```
+
+  The report may arrive before `executePhaseKickoff` returns. The deadline sweep leaves a card to the dispatcher while its hosted run is waiting to retry, or running for less than the running deadline; a run whose end is never reported is flagged once that deadline passes.
+
+- The Factory's MCP endpoint now offers its HTTP API as tools: one per route of the API contract, covering boards, intake routes and order, the project and its environment, sandbox variables, decisions, the run queue, attention items and skills. For example, `factory_board_catalog` lists the installed boards and `factory_intake_route_create` adds an intake route: ([#33059](https://github.com/mastra-ai/mastra/pull/33059))
+
+  ```json
+  { "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "factory_board_catalog", "arguments": {} } }
+  ```
+
+  Listing, creating and deleting projects aren't offered, nor routes an existing Factory tool already covers, such as listing and moving work items.
+
+  Each tool runs the same handler as its API route, as the signed-in caller, with the access they have in the Factory UI: viewers are offered lookups, and tools for settings only admins may change are offered to admins only. Every route declares the access it needs and whether it changes or removes anything, and the tools' `readOnlyHint` and `destructiveHint` come from that. Routes added to the API contract later become tools without further changes.
+
+- Session agents on Platform sandboxes now restart a sandbox that stopped answering instead of replacing it, so they keep their files, including uncommitted work. The `factory_recreate_sandbox` tool is now the shared `restart_sandbox` tool; agents pass `recreate: true` to get a fresh sandbox when a restart doesn't help. ([#32914](https://github.com/mastra-ai/mastra/pull/32914))
+
+  The workspace panel's sandbox button now restarts too. Its dialog has a "Destroy and recreate it instead" checkbox for when a fresh sandbox is needed, backed by a new `POST /web/user-sessions/:sessionId/sandbox/restart` route.
+
+- Added storage migrations that you run from a script, separately from starting the server. Factory records each migration's progress in a `factory_migrations` table, so a deploy applies a migration once, an interrupted run resumes where it stopped, and only one run works on a database at a time. ([#32872](https://github.com/mastra-ai/mastra/pull/32872))
+
+  Add a migrate script to your Factory Server project:
+
+  ```typescript
+  // src/migrate.ts
+  import { MastraFactory, runFactoryMigrateCommand } from '@mastra/factory';
+  import { storage } from './mastra/storage';
+
+  const factory = new MastraFactory({ storage });
+  const exitCode = await runFactoryMigrateCommand({ factory, argv: process.argv.slice(2) });
+  await storage.close();
+  process.exit(exitCode);
+  ```
+
+  Run it with no arguments to apply pending migrations, `--status` to see where each migration stands, or `--dry-run` to also estimate what each would change. `--status` and `--dry-run` never change the database, and exit `0` whenever the inspection succeeds, even with migrations pending. An apply run exits `0` when the database is up to date, `1` on a failure, `2` when work remains, and `3` when another run is already migrating.
+
+  `factory.migrate()` and `migrateFactoryStorage()` give the same control from code, and `prepare()` now logs a line when a migration hasn't finished. The first run creates the `factory_migrations` table. See the Storage migrations page in the Factory docs.
+
+- Added session tools to the Factory MCP server. An MCP client can now list a project's sessions and open one (`factory_session_list`, `factory_session_get`), rename it or have a model name it, share it or make it private, delete it, start, restart or recreate its sandbox, and answer the tool call it waits on. Each tool allows what the Factory UI allows the caller: only a session's owner renames, shares or deletes it, and the owner or an org admin manages its sandbox. Deleting a session removes it and its sandbox, and keeps its stored conversation. An approval answered over MCP is recorded in the audit log as an MCP answer, not as a click in the UI. Taking over a teammate's session stays in the UI. ([#33488](https://github.com/mastra-ai/mastra/pull/33488))
+
+- Only organization admins can now change a Factory's intake settings: which sources each service syncs (`PUT /web/intake/config`) and which project each source feeds (`PUT` and `DELETE /web/intake/bindings`). Members who could change these before now get `403 { "error": "organization_admin_required" }`, and Settings › Work Intake tells them only admins can change it. Members can still read the intake config, bindings and sources, as before. Intake routes already needed an admin; this brings the rest of intake in line with them. ([#33685](https://github.com/mastra-ai/mastra/pull/33685))
+
+- Only organization admins can now change a Factory's shared memory settings (observer and reflector models, thresholds, and attachment observation). These settings apply to every session the Factory pays for, so they now follow the same rule as the Factory's other settings. Members who could change them before get `403 { "error": "organization_admin_required" }`, and the Factory UI shows them the settings read-only. Everyone can still change their own personal memory settings. ([#33511](https://github.com/mastra-ai/mastra/pull/33511))
+
+### Patch Changes
+
+- Factories connected to OpenAI now recommend GPT-6.3 Astra during onboarding when the provider catalog offers it, and fall back to it when the current model has no credential. Saved choices are unchanged. ([#33320](https://github.com/mastra-ai/mastra/pull/33320))
+
+- Fixed hosted Factory cards getting stuck in Planning after a plan was approved. The card now moves to Building when the planning run finishes. ([#33679](https://github.com/mastra-ai/mastra/pull/33679))
+
+- Factory agents can now move a card to another board. The move-card tool takes an optional `board` (id or displayed name), and the card moves there the same way dragging it across boards does, keeping its number and history. Before, agents could only re-file a copy on the other board and cancel the original. Only a person's turn can move a card across boards, and finished cards stay where they are. ([#33040](https://github.com/mastra-ai/mastra/pull/33040))
+
+- `AuditDomain` now takes a project lookup with just `ensureReady` and `get`, like the route classes, so a host can serve the audit trail for one project only. Mastra Platform uses this to serve a Factory's run starts, which the new session page's activity band counts, without exposing other projects in the same database. ([#33547](https://github.com/mastra-ai/mastra/pull/33547))
+
+  ```ts
+  const audit = new AuditDomain({
+    auth,
+    audit: environment.audit,
+    projects: {
+      ensureReady: () => environment.projects.ensureReady(),
+      get: async args => (args.id === factoryProjectId ? environment.projects.get(args) : null),
+    },
+  });
+  ```
+
+- Integrations that can't extend `PlatformConnectIntegration` (for example because they already extend another base class) can now get the same Connect event routing, reconcile worker and connection helpers by composing them around a `PlatformConnectBinding`. Existing Platform integrations behave exactly as before. ([#33655](https://github.com/mastra-ai/mastra/pull/33655))
+
+  ```ts
+  import { connectEventRoute, connectReconcileWorkers } from '@mastra/factory/integrations/platform/foundation';
+
+  class MyIntegration extends SomeOtherBase {
+    // Starts boot linking and returns the reconcile worker, which Factory runs with the integration's workers.
+    workers(ctx: IntegrationContext) {
+      return connectReconcileWorkers({
+        binding: this.binding,
+        ctx,
+        integrationId: this.id,
+        reconcile: this.reconcile(ctx),
+        intervalMs: 60 * 60_000,
+      });
+    }
+
+    // The route the shared Connect event poller hands this integration's connection events to.
+    connectEventRoute(ctx: IntegrationContext) {
+      return connectEventRoute({
+        binding: this.binding,
+        handle: event => this.handleEvent(event, ctx),
+        reconcile: () => this.requestReconcile(),
+      });
+    }
+  }
+  ```
+
+- Factory sessions on Mastra Platform can now push commits that change files under `.github/workflows/`. GitHub rejected these pushes with "refusing to allow a GitHub App to create or update workflow … without `workflows` permission", even when the GitHub App had that permission, because Factory didn't include it when requesting repository tokens. Factory now requests `workflows: write` along with its other repository permissions. If an installation hasn't accepted the `workflows` permission yet, Factory requests the token again without it, so repository access keeps working there. ([#33461](https://github.com/mastra-ai/mastra/pull/33461))
+
+- Fixed the Factory MCP server refusing every Claude or Cursor connection on Factories that use Mastra Platform sign-in and are pinned to an organization. The sign-in token doesn't say what role the person has, so the Factory now looks it up in the organization's member list. ([#32985](https://github.com/mastra-ai/mastra/pull/32985))
+
+  - MCP callers get the same access they have in the Factory UI: viewers can read, members can make changes, admins can change settings.
+  - A role change or removal takes effect within a minute.
+  - If the member list can't be fetched, the call fails with a server error instead of sending the person back to sign in.
+  - Without `MASTRA_PLATFORM_ACCESS_TOKEN` or `MASTRA_PLATFORM_SECRET_KEY`, MCP callers get `403 forbidden` and the Factory warns at startup.
+  - A token for another organization now gets `organization_forbidden` instead of `forbidden`.
+
+- A merged pull request no longer marks its Slack thread done (✅ on the first message) while another pull request the thread opened is still open. Merging a side pull request, such as a flaky-test fix the main pull request waits on, still posts the merge message but leaves the thread open until the last one merges. ([#33105](https://github.com/mastra-ai/mastra/pull/33105))
+
+- Pull requests a Factory card's run opens on Platform now link back to that card. Platform's GitHub pull request lookup returned only the base repository and head branch, so the check that the pull request matches the one the run created always failed and the link was never saved. It now returns the pull request's number and URL too. ([#33343](https://github.com/mastra-ai/mastra/pull/33343))
+
+- `createFactoryPhaseStateProcessor` now takes any GitHub access that can read back a pull request (`getInstallationOctokit`), not only the full GitHub integration class, so Platform's GitHub adapter can link pull requests to the cards that opened them. ([#33382](https://github.com/mastra-ai/mastra/pull/33382))
+
+- Factory now asks before reviewing a pull request opened by its GitHub app, unless the review phase starts on its own (`autoStart`). Before, any pull request authored by Factory's bot started a review without approval. A second Factory sharing the same GitHub app, such as a local `factory:dev` setup, treated every pull request the other one opened as its own and started reviewing all of them. Pull requests on cards a person started still continue without asking. ([#32888](https://github.com/mastra-ai/mastra/pull/32888))
+
+- The Factory board's run queue now counts runs a host such as Mastra Platform runs on its own runtime. Before, such a project read `running: 0` and listed no runs while its phase agents worked, so the board showed nothing. `running`, `claimed`, `queuedCount` and `queued` now include these runs, counted from storage, so every server answers the same. A run whose card moved on stops counting. The board refreshes as such a run starts and ends. `claimed` now lists at most 50 runs, like `queued`; `running` still counts them all. ([#33498](https://github.com/mastra-ai/mastra/pull/33498))
+
+- Show who each session belongs to. The Factory now remembers the name and avatar of everyone who signs in, so session rows, the owner filter and audit events name their people even when the auth provider can't look them up (for example Platform auth without a credential that may list the organization's members, or people who left). Sessions people start in the sidebar now lead with their owner's avatar instead of a generic person icon. ([#32933](https://github.com/mastra-ai/mastra/pull/32933))
+
+- Factory now passes the session's thread ID, the ID in the session's URL, to the sandbox provider when it creates or reconnects a session sandbox, so providers can tag the sandbox with it. ([#33129](https://github.com/mastra-ai/mastra/pull/33129))
+
+- Added `createFactoryPhaseStateProcessor` (`@mastra/factory/rules/phase-processor`), which builds the phase processor for any Factory host. Pass `github` (or `undefined`) and it wires pull request provenance, so a pull request a card's run opens links back to that card on every host that uses it. ([#33351](https://github.com/mastra-ai/mastra/pull/33351))
+
+- Slack mentions from people who have not connected their account are no longer lost. The Connect card the agent replies with now says it will pick the message up, and connecting from its button runs that message automatically. Previously people had to mention the agent again after connecting, and a plain reply like "I'm in" was silently ignored. The message only runs when it was written by the account that just connected and is less than a day old. ([#33135](https://github.com/mastra-ai/mastra/pull/33135))
+
+- Platform API keys without a scope work in the Factory again. Factory 0.33.0 refused any key that wasn't scoped to the Factory, but Platform users can't create scoped keys yet, so every org key got a 403 on `/api/mcp`. An unscoped key now gets member access: it can read and work in the Factory, but can't change the Factory's settings. ([#33036](https://github.com/mastra-ai/mastra/pull/33036))
+
+- A Factory viewer can no longer move a shared session onto another thread or start one by opening it. A viewer can still open a running session on the thread it's on, or a stopped one on its own stored thread (the one sharing its id), to watch it. Anything else answers `403 { "error": "read_only" }`. Members open sessions as before. ([#32794](https://github.com/mastra-ai/mastra/pull/32794))
+
+- With WorkOS, people can now change their own personal Factory's settings. When someone signs in without an organization, WorkOS makes them a personal one, but only as a plain member, so the Factory refused them its settings. The Factory now treats a member of their own personal organization as its owner. It recognises that organization by the user id and marker WorkOS gives it when making it. A viewer there still only reads, and anyone else's organization is unaffected. ([#32796](https://github.com/mastra-ai/mastra/pull/32796))
+
+- Fixed slow Factory audit history reads filtered by action or actor on PostgreSQL. Project activity, the audit events tool and action-filtered event polling now read matching events from an index instead of scanning the whole project or organization history. Existing databases get the new indexes the next time Factory starts. Fixes #32278. ([#33361](https://github.com/mastra-ai/mastra/pull/33361))
+
+- Fixed Factory MCP tool calls not seeing a client disconnect that happens before the response starts. The disconnect now aborts the tool call's abort signal, so tools that honor the signal stop early instead of running to completion. Tools that ignore the signal still finish. ([#33225](https://github.com/mastra-ai/mastra/pull/33225))
+
+- Fixed Factory rewriting an app's own Work board. When an app stores its Work board for every project with `upsertBoard(board, { projects: 'all' })`, a new project gets the app's board. Another server starting up before that project's first load could apply Factory's Work board updates to it. Factory now marks a board as the app's while it holds the app's definition, whether seeding, `upsertBoard()` or Reset stored it, and its Work updates skip it. Resetting the board to Factory's Work takes the mark off, so later Work updates reach it again. ([#33101](https://github.com/mastra-ai/mastra/pull/33101))
+
+- Fixed duplicate "finished" reports when a Factory session is loaded in more than one process. When a run ended without a report from its agent, every process holding the session sent the followers its own report, and each one woke the follower. Now a follower gets one "finished" report per run, as long as the run end has a run id and the storage adapter stores a keyed notification once. If the process that stores the report stops before delivering it, the other process's send is a duplicate and the follower isn't woken for that run. Reports for failed runs and for runs waiting on a tool or an approval are unchanged, so more than one process can still send them. ([#33112](https://github.com/mastra-ai/mastra/pull/33112))
+
+- Hosts that mount only the board routes now serve a new session's starters and activity band. `BoardLiveStateRoutes` answers `GET /web/factory/projects/:id/work-items/starters` and `GET /web/factory/projects/:id/work-items/activity`, which before only `WorkItemRoutes` served. On Mastra Platform, which mounts the board routes alone, both reads answered 404, so a new session showed no starters and no activity. ([#33518](https://github.com/mastra-ai/mastra/pull/33518))
+
+- Stopped the Alerts connection poll from logging an error every 20 seconds when the Factory is not connected to Platform Alerts. A 404 "not connected" answer from `GET /v1/server/alerts/connection` is now treated as expected and stays silent; 500s and other failures still log and throw. ([#33337](https://github.com/mastra-ai/mastra/pull/33337))
+
+- The Factory tool picker now groups custom tools under the Mastra Connect connection they belong to, such as **Jira**, in both the phase editor and Settings › Tools. Tools without a matching connection stay under **Custom tools**. ([#33237](https://github.com/mastra-ai/mastra/pull/33237))
+
+- A channel's `formatError` can now return `null` to post nothing. Factory uses this on every channel (Slack, Discord, Teams and others): when a session keeps failing the same way (for example, a provider out of credits while side-session reports keep waking it), the error is posted once instead of on every retry. A different error is still posted, and the next run that gets an answer from its model clears the record. ([#33261](https://github.com/mastra-ai/mastra/pull/33261))
+
+- Fixed the Factory run queue counting paused phases as running when a host reports which phases are active. ([#33656](https://github.com/mastra-ai/mastra/pull/33656))
+
+- Factory sessions with a GitHub repository no longer rewrite unchanged GitHub token refresh details, or an unchanged memory settings row, into the request context on every lookup, so agents can reuse their workspace and memory lookups within a run instead of repeating them. ([#32931](https://github.com/mastra-ai/mastra/pull/32931))
+
+  Preparing the same request context again within 15 seconds of its last model credential policy lookup now reuses that policy instead of looking it up again, as long as the signed-in user and organization, and the session, resource and thread are unchanged. A change to a session, its project or its run binding is not seen by a reuse: it is seen by the next preparation of that request context that starts 15 seconds or more after its last lookup. Each model call still looks the policy up on its own copy of the context.
+
+- Updated dependencies [[`267507d`](https://github.com/mastra-ai/mastra/commit/267507d50e6195aa8f2d0a9b0e412ccddb91d3a4), [`8995f47`](https://github.com/mastra-ai/mastra/commit/8995f4738eb62f5162e4ae5d3fe60c1aa44a8667), [`3e8793c`](https://github.com/mastra-ai/mastra/commit/3e8793c95ea4c9a4938732bde9247ff98cf5fddd), [`7e2ff1e`](https://github.com/mastra-ai/mastra/commit/7e2ff1e17b83d7cd5370c82db711d6a82dc13fb3), [`7790e0d`](https://github.com/mastra-ai/mastra/commit/7790e0dc9d5d7cf5a01f7274a8bfb199e1242487), [`e42ab85`](https://github.com/mastra-ai/mastra/commit/e42ab856680c48065b0780ed3ea33b07e529aefc), [`7f57c26`](https://github.com/mastra-ai/mastra/commit/7f57c2671c02f5055f562cea8d332bd88d01ef3d), [`7e2ff1e`](https://github.com/mastra-ai/mastra/commit/7e2ff1e17b83d7cd5370c82db711d6a82dc13fb3), [`b22ab94`](https://github.com/mastra-ai/mastra/commit/b22ab94e7e7648673389e2efcf343cc073334513), [`8a15eff`](https://github.com/mastra-ai/mastra/commit/8a15eff06ecd35c2887fe70db427f5cc13d6d647), [`284926d`](https://github.com/mastra-ai/mastra/commit/284926d9dc600f0fffbf0f2f419fa9f6822c1911), [`cd2103f`](https://github.com/mastra-ai/mastra/commit/cd2103ffa901daaff27a278872a17e694f82ceae), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`73f7a65`](https://github.com/mastra-ai/mastra/commit/73f7a65043848a50298f55a0405648cc8985ac84), [`863d020`](https://github.com/mastra-ai/mastra/commit/863d020ab23456d692bb27f219b390a3df05105a), [`78e6ad5`](https://github.com/mastra-ai/mastra/commit/78e6ad57ad9baebb571a4c12467b4e19e79e0364), [`8e97bc9`](https://github.com/mastra-ai/mastra/commit/8e97bc9e21658c9cbb997aeb147585786156debb), [`2167f81`](https://github.com/mastra-ai/mastra/commit/2167f813bb648336efb57ebc4ddffa81df061631), [`8383fd6`](https://github.com/mastra-ai/mastra/commit/8383fd648df0dfa9c7eca139dd62e205d0264afd), [`3e275c2`](https://github.com/mastra-ai/mastra/commit/3e275c22ef94c6fc5e2ec13c6bc6310dea7c98c9), [`5a0a37e`](https://github.com/mastra-ai/mastra/commit/5a0a37e92473ebfe2b1b8cd3cf3947f17a21b4fd), [`5af1621`](https://github.com/mastra-ai/mastra/commit/5af1621eb0d99f8f026e6a0c197206feff9425c9), [`5f72847`](https://github.com/mastra-ai/mastra/commit/5f72847d779f9cf1a0ea7d59c050e82be0d1c6fd), [`7da21fc`](https://github.com/mastra-ai/mastra/commit/7da21fc083f8be6472816e3caab3c73a9f192bd2), [`64845ee`](https://github.com/mastra-ai/mastra/commit/64845eec2c7030f555f538a255acdf33d1249351), [`460082d`](https://github.com/mastra-ai/mastra/commit/460082dfc918ab9c1070e92e51c8e7e6e5b42c92), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`68b1895`](https://github.com/mastra-ai/mastra/commit/68b1895dced54146194e29ff1ea7b88f916eebc0), [`da96085`](https://github.com/mastra-ai/mastra/commit/da9608579e537bf6f72d33d159d8ba03e0a50159), [`d6483bc`](https://github.com/mastra-ai/mastra/commit/d6483bc2c32112007fb3e6f5a84ac82fdee57220), [`f4d8afc`](https://github.com/mastra-ai/mastra/commit/f4d8afc5dd9693dd0bd220fc7b660693187fced3), [`7e2ff1e`](https://github.com/mastra-ai/mastra/commit/7e2ff1e17b83d7cd5370c82db711d6a82dc13fb3), [`2d7c1b5`](https://github.com/mastra-ai/mastra/commit/2d7c1b5fb61e6c5813ff8603157f740be6a08229), [`56509c2`](https://github.com/mastra-ai/mastra/commit/56509c2a844125ecc37a9c581bcedc1cde40ff1d), [`f09c626`](https://github.com/mastra-ai/mastra/commit/f09c626c5bf7c3441c799ff80cb0822de2da70b4), [`ea1d441`](https://github.com/mastra-ai/mastra/commit/ea1d441622cdb25234e842c49c2a658c9f8a5d99), [`ed82ff6`](https://github.com/mastra-ai/mastra/commit/ed82ff6b703fca0e1c043c9afdfe96b2cde9ee9d), [`bb64b73`](https://github.com/mastra-ai/mastra/commit/bb64b730a846e9dca806db5dd68b678f6be33855), [`8f200bc`](https://github.com/mastra-ai/mastra/commit/8f200bc7fdd3eac3f3097f496654b52fac2c6536), [`cebd085`](https://github.com/mastra-ai/mastra/commit/cebd0853c05b7c2d450f72660336795d700d3682), [`bd4396f`](https://github.com/mastra-ai/mastra/commit/bd4396f60bf3d7f7cbef7756ad0df406f762cc8f), [`03ce4e0`](https://github.com/mastra-ai/mastra/commit/03ce4e0d9799dbac6780067312cefdb615556bea), [`17e4a4a`](https://github.com/mastra-ai/mastra/commit/17e4a4a5aaef5eb19d28e376693baf9cfd2d7f59), [`57dd621`](https://github.com/mastra-ai/mastra/commit/57dd621ec829848148b1d405535a115f757b4332), [`b2f4b89`](https://github.com/mastra-ai/mastra/commit/b2f4b89f356cc08b43293a7f3a7d81e75356b4b2), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`3d60a7c`](https://github.com/mastra-ai/mastra/commit/3d60a7ceac928e9f871b52e7380cb38d6c887404), [`07f43bd`](https://github.com/mastra-ai/mastra/commit/07f43bd7e84e57101d84143b5cdbefef8a87dedf), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`754a8b2`](https://github.com/mastra-ai/mastra/commit/754a8b209369805b488373fac5124fad7a4e1d2c), [`622792b`](https://github.com/mastra-ai/mastra/commit/622792bb815cd5a1cae17e5138f6713f3e61802d), [`e55902d`](https://github.com/mastra-ai/mastra/commit/e55902d4f350d289430176940ba767f488c796d7), [`3d60a7c`](https://github.com/mastra-ai/mastra/commit/3d60a7ceac928e9f871b52e7380cb38d6c887404), [`aa5aa68`](https://github.com/mastra-ai/mastra/commit/aa5aa68c48f75f9dfef983bc0f731168511548be), [`bb7db14`](https://github.com/mastra-ai/mastra/commit/bb7db1443e884479d2a500770f33817216338715), [`867df8d`](https://github.com/mastra-ai/mastra/commit/867df8d5994db1d10e65acfcc848d5de0ac9f448), [`118f940`](https://github.com/mastra-ai/mastra/commit/118f940963a8d17439fe9cdd40b801f27f36eb1e), [`863d020`](https://github.com/mastra-ai/mastra/commit/863d020ab23456d692bb27f219b390a3df05105a), [`48ca098`](https://github.com/mastra-ai/mastra/commit/48ca098b1ffb9e630a99d17217e9e97704417b7f), [`2b42f55`](https://github.com/mastra-ai/mastra/commit/2b42f5526da1c7baf8a3f788347d796cee58cc26), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`03feec1`](https://github.com/mastra-ai/mastra/commit/03feec19ddfabcbcf44a5863b3b24440dfa9f3d4), [`0258a84`](https://github.com/mastra-ai/mastra/commit/0258a84c9caf11eb5ec484ab66eff546439b3799), [`a4f1cce`](https://github.com/mastra-ai/mastra/commit/a4f1cce6b28af7e524e5c5c7ea244e27ce26d875), [`a50a56d`](https://github.com/mastra-ai/mastra/commit/a50a56d44e8fff48b2f7feb5b1867956f7aee56e), [`1c071cc`](https://github.com/mastra-ai/mastra/commit/1c071ccc8febdcea6437670bb2c840b357ad14a4), [`3d60a7c`](https://github.com/mastra-ai/mastra/commit/3d60a7ceac928e9f871b52e7380cb38d6c887404), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b), [`9ab762d`](https://github.com/mastra-ai/mastra/commit/9ab762da1b497085b17f5b382bc77d114efaf4ac), [`e68f1e4`](https://github.com/mastra-ai/mastra/commit/e68f1e4fded15b0f66038a38e75f2ce81d31993b), [`08ec05d`](https://github.com/mastra-ai/mastra/commit/08ec05d69615a3bc504a67adcdef2c5a7ccc6b70), [`21bf680`](https://github.com/mastra-ai/mastra/commit/21bf68014b233372a04e8e809edd86762e0067ac), [`6badebe`](https://github.com/mastra-ai/mastra/commit/6badebe2089870d28421878680ef5dab34e47b14), [`0f39af2`](https://github.com/mastra-ai/mastra/commit/0f39af2e4640fb86a03e05b9eae733a85d79e127), [`d4fcb2a`](https://github.com/mastra-ai/mastra/commit/d4fcb2a05ed8ee1e186a1ba73c970d58f3a8fbeb), [`181631c`](https://github.com/mastra-ai/mastra/commit/181631cc843c9ce8d6a4d2166bd30fe9fb26f975), [`eb84c03`](https://github.com/mastra-ai/mastra/commit/eb84c033fe240967e4747baa0a3749476b8a154e), [`c5b8f4d`](https://github.com/mastra-ai/mastra/commit/c5b8f4d960ff8e9eb03cfbac57353b0fc75ba065), [`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7), [`0fe13cb`](https://github.com/mastra-ai/mastra/commit/0fe13cb47c615878923a0473bfdbb13a93912f43), [`05df5aa`](https://github.com/mastra-ai/mastra/commit/05df5aaa60a6e0cf342df4e33e93825dd9a8cc5f), [`ce056b1`](https://github.com/mastra-ai/mastra/commit/ce056b15dedff15be6e738b739b4f27634e0e02c), [`f211f27`](https://github.com/mastra-ai/mastra/commit/f211f27d4086ee1f13d3c48ab16534fbff33c872), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`4d7adbb`](https://github.com/mastra-ai/mastra/commit/4d7adbbddb62efd64ac6101a9006cd6b4b11b735), [`134c9e8`](https://github.com/mastra-ai/mastra/commit/134c9e89c81ead194be5ed0e81c4f8c488dc3ce5), [`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7), [`79b4bc3`](https://github.com/mastra-ai/mastra/commit/79b4bc3619950443573652ecff8fdbaf8bcd3544), [`9eae6ba`](https://github.com/mastra-ai/mastra/commit/9eae6ba4ab313969aa4e04cafb135e39364c1488), [`1a4b219`](https://github.com/mastra-ai/mastra/commit/1a4b21978086d7f23d445b0826cfe2e53e09ef3d), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`a5dbc7d`](https://github.com/mastra-ai/mastra/commit/a5dbc7d1068583370aa36dfabdbddf7ef93426de), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`601701e`](https://github.com/mastra-ai/mastra/commit/601701eacc0971fb51cd6ca5b3b1852c0e32d06e), [`dba543b`](https://github.com/mastra-ai/mastra/commit/dba543b20a9bf8cab4595d7b3a1edbc35d7cdb00), [`59a0546`](https://github.com/mastra-ai/mastra/commit/59a0546f9f0208780808f9af8382623fe4744fc5), [`daa53f8`](https://github.com/mastra-ai/mastra/commit/daa53f83f48a2e6a76961502422bc79c1be63bc5), [`0ab4f50`](https://github.com/mastra-ai/mastra/commit/0ab4f5096a8220158beaf2949786fbece2ea7616), [`ce0c31d`](https://github.com/mastra-ai/mastra/commit/ce0c31df709cf786f5889bd22a5d5863240858c9), [`8790526`](https://github.com/mastra-ai/mastra/commit/8790526bbe5abb86215f3b10a78072859919ea6b), [`be033b1`](https://github.com/mastra-ai/mastra/commit/be033b155fdd73daef0a7d7745a77443744af699), [`50da844`](https://github.com/mastra-ai/mastra/commit/50da84491b8be7d3d5cb7d0cae88f933155fdd91), [`9df643a`](https://github.com/mastra-ai/mastra/commit/9df643a476c08ce4e635a24570a0d9da164d8824), [`4e42437`](https://github.com/mastra-ai/mastra/commit/4e42437c8975d72603f8e25969232f8a189d3d8e), [`5527b00`](https://github.com/mastra-ai/mastra/commit/5527b005884b20768d8d3e0f9312100dd1cbe807), [`70dd38b`](https://github.com/mastra-ai/mastra/commit/70dd38bdb75a819155a1b4c49ba99612a1a56113), [`56a67b0`](https://github.com/mastra-ai/mastra/commit/56a67b0871e1d5d6af4eb122476343120d22bd48), [`14cb4dd`](https://github.com/mastra-ai/mastra/commit/14cb4dd0e446866501ba0956a4b6b294cf944801), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`8102b70`](https://github.com/mastra-ai/mastra/commit/8102b70ea624ec9bb4abd1263c3b599da6298662), [`fc9658b`](https://github.com/mastra-ai/mastra/commit/fc9658ba2ff9e8199edb503ffc42cb95d44ab4a8), [`558f920`](https://github.com/mastra-ai/mastra/commit/558f9202ec78fa472e40fe59ff18baaa5b3ad05d), [`30f7747`](https://github.com/mastra-ai/mastra/commit/30f774728632ff87f1f8dd68e1a3b5f6171afe1f), [`ca8ed55`](https://github.com/mastra-ai/mastra/commit/ca8ed55d505e93ca6196a149b6073c7836672d17), [`c300b24`](https://github.com/mastra-ai/mastra/commit/c300b249f71c169246f8aca4df09eb347df6a296), [`5eb5334`](https://github.com/mastra-ai/mastra/commit/5eb5334bfc17f95cb18e99221009595042182aab), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`ea1d441`](https://github.com/mastra-ai/mastra/commit/ea1d441622cdb25234e842c49c2a658c9f8a5d99), [`118f940`](https://github.com/mastra-ai/mastra/commit/118f940963a8d17439fe9cdd40b801f27f36eb1e), [`ff66176`](https://github.com/mastra-ai/mastra/commit/ff6617605a69816287e399c09a1c5595f7aa7ca9), [`cebd085`](https://github.com/mastra-ai/mastra/commit/cebd0853c05b7c2d450f72660336795d700d3682), [`3779acf`](https://github.com/mastra-ai/mastra/commit/3779acfe44f93696e7365c0951911fd8e7d98ff4), [`73f7a65`](https://github.com/mastra-ai/mastra/commit/73f7a65043848a50298f55a0405648cc8985ac84), [`23d7c9b`](https://github.com/mastra-ai/mastra/commit/23d7c9bea3d38fb48aa1a2046fd241c8031ae94f), [`59e0e72`](https://github.com/mastra-ai/mastra/commit/59e0e72455153fd0ba4665819af37c4453fda81d), [`9c6d7f3`](https://github.com/mastra-ai/mastra/commit/9c6d7f33312ffe8b69a2bd42133a5b23bcb066fa), [`863d020`](https://github.com/mastra-ai/mastra/commit/863d020ab23456d692bb27f219b390a3df05105a), [`9fd6cb2`](https://github.com/mastra-ai/mastra/commit/9fd6cb280edbac7804e203b0bc41c11918e598cd), [`0c8d472`](https://github.com/mastra-ai/mastra/commit/0c8d4725cbf57ee239fa157e448170ad8b470d64), [`04caf76`](https://github.com/mastra-ai/mastra/commit/04caf7609e236e9b893ca7e37b6f61efa47b98bc), [`b1c9192`](https://github.com/mastra-ai/mastra/commit/b1c9192a46e60607dfdebe3673ef8683ece1a4e7), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`5f72847`](https://github.com/mastra-ai/mastra/commit/5f72847d779f9cf1a0ea7d59c050e82be0d1c6fd), [`1975c0d`](https://github.com/mastra-ai/mastra/commit/1975c0d721512432a111f285ebbac853ba6faab6), [`b72f7f2`](https://github.com/mastra-ai/mastra/commit/b72f7f2921547ca9f1ba66cb02836c18d7db123e), [`ad04404`](https://github.com/mastra-ai/mastra/commit/ad04404ffd0ba9db63c76177d3ec53fc7d9ab422), [`c23eaca`](https://github.com/mastra-ai/mastra/commit/c23eacacf81370bab96cdc1942a04bdfb54919f2), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`9664d5a`](https://github.com/mastra-ai/mastra/commit/9664d5ae20a0866be381b2fa8577b108ecefc187), [`934f53a`](https://github.com/mastra-ai/mastra/commit/934f53a34b4b1a47ea501381b66862eb1e643b5a), [`6dac62a`](https://github.com/mastra-ai/mastra/commit/6dac62a9c74245674ae3f3e83e879ea802fb69ad), [`fe42ae2`](https://github.com/mastra-ai/mastra/commit/fe42ae285d037a9e41e5744a78fc823121ba1e7e), [`326e7f2`](https://github.com/mastra-ai/mastra/commit/326e7f2a251be730e1de67def2ee07519b8cd6c4), [`d2266ce`](https://github.com/mastra-ai/mastra/commit/d2266ce004101f748e439123a963d18eaa762000), [`adf34eb`](https://github.com/mastra-ai/mastra/commit/adf34eb2a1eb13eace24db7ebcd70e1dc820c978), [`1675a24`](https://github.com/mastra-ai/mastra/commit/1675a240d52f3e522d10fef40cb4d65f88fc6a30), [`d26d0ef`](https://github.com/mastra-ai/mastra/commit/d26d0efa440007b89516fe17d716cd2ddeb654b8), [`753fa72`](https://github.com/mastra-ai/mastra/commit/753fa728a7ae8fe2f066d87bd57eb37a6e942862), [`3e3ea86`](https://github.com/mastra-ai/mastra/commit/3e3ea86f2da9e962fcd3f667d74d74b6043514ad), [`d2266ce`](https://github.com/mastra-ai/mastra/commit/d2266ce004101f748e439123a963d18eaa762000), [`6badebe`](https://github.com/mastra-ai/mastra/commit/6badebe2089870d28421878680ef5dab34e47b14), [`84002dc`](https://github.com/mastra-ai/mastra/commit/84002dc33039206e128123570cfe4d059634af60), [`3401756`](https://github.com/mastra-ai/mastra/commit/34017564f9336c89c490d764220686a407c90c98), [`fd783fc`](https://github.com/mastra-ai/mastra/commit/fd783fc11c7efed8cf41432d6394bb65cb7bf443), [`7d7be12`](https://github.com/mastra-ai/mastra/commit/7d7be12c9566cecf6ff197137a145da7c25c7bc3), [`6a1c4ac`](https://github.com/mastra-ai/mastra/commit/6a1c4ac9fdd99f4c1254613ebf9a9bbd1822393a), [`c1e3d38`](https://github.com/mastra-ai/mastra/commit/c1e3d3865d59b8204998e94cc0e01c6280320c2c), [`c403457`](https://github.com/mastra-ai/mastra/commit/c403457f6bc2011145da4b6b5f7f3a58aea5094d), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c326605`](https://github.com/mastra-ai/mastra/commit/c326605e05b85b6a258b35fe70d34439b8fe885a), [`24f761d`](https://github.com/mastra-ai/mastra/commit/24f761d318be3bf4667a5d28361aa3a38a60ae90), [`c7ed506`](https://github.com/mastra-ai/mastra/commit/c7ed50626e261d542fb0b75a3d4cce03c46f5fbf), [`b5f7067`](https://github.com/mastra-ai/mastra/commit/b5f7067cba0e200366ed2b7cfaf6e85c65ac9d85), [`258b605`](https://github.com/mastra-ai/mastra/commit/258b60500f72e7b2b85ccf075627ae61d04185ff), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b), [`2bd4222`](https://github.com/mastra-ai/mastra/commit/2bd4222279081408137efb219c5495934ab1aad6), [`802da3f`](https://github.com/mastra-ai/mastra/commit/802da3f09cb874bd80a139b92de2092977f6cf05), [`d26d0ef`](https://github.com/mastra-ai/mastra/commit/d26d0efa440007b89516fe17d716cd2ddeb654b8), [`ac20ee0`](https://github.com/mastra-ai/mastra/commit/ac20ee0829ec76c193d2d1964a543f29f26ca5b4), [`26295ef`](https://github.com/mastra-ai/mastra/commit/26295ef1bcf50053c99e6d99bae27aadbc099d62), [`436ce1f`](https://github.com/mastra-ai/mastra/commit/436ce1fab4f03bdec6884ac8b46d3219ac84a1f0), [`720f226`](https://github.com/mastra-ai/mastra/commit/720f2266a6a15a18896bd17d44e4591cb4e334f8), [`ba78ea8`](https://github.com/mastra-ai/mastra/commit/ba78ea82c16cd055c29e11098db9edef2d0fe43b), [`802da3f`](https://github.com/mastra-ai/mastra/commit/802da3f09cb874bd80a139b92de2092977f6cf05), [`522f735`](https://github.com/mastra-ai/mastra/commit/522f735b22c22fea91f7ad69810e5ced4c84d6be), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`195eb99`](https://github.com/mastra-ai/mastra/commit/195eb99712c03b57a315024dc7fc9f3f993e7273), [`010b8c3`](https://github.com/mastra-ai/mastra/commit/010b8c33b30b1f47821a3d5a9255b0cf2a097110), [`863d020`](https://github.com/mastra-ai/mastra/commit/863d020ab23456d692bb27f219b390a3df05105a), [`95deece`](https://github.com/mastra-ai/mastra/commit/95deece3b282a96184786bf29f89129b0fc146a2), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`c326605`](https://github.com/mastra-ai/mastra/commit/c326605e05b85b6a258b35fe70d34439b8fe885a), [`3c71fbe`](https://github.com/mastra-ai/mastra/commit/3c71fbeaab11f1575e6ff67f00ec4a7db31bcc2a), [`5414420`](https://github.com/mastra-ai/mastra/commit/5414420b0c735fd82f419feb084e5a5a07356612), [`8e5d9b8`](https://github.com/mastra-ai/mastra/commit/8e5d9b89d55b2b90d6e4d1a402b5c2ef0b64d34f), [`8e5d9b8`](https://github.com/mastra-ai/mastra/commit/8e5d9b89d55b2b90d6e4d1a402b5c2ef0b64d34f), [`c5b8f4d`](https://github.com/mastra-ai/mastra/commit/c5b8f4d960ff8e9eb03cfbac57353b0fc75ba065), [`c840241`](https://github.com/mastra-ai/mastra/commit/c840241cfe79218a2b05e3c709e1694907b3124d)]:
+  - @mastra/code-sdk@1.24.0
+  - @mastra/core@1.90.0
+  - @mastra/auth-studio@1.6.0
+  - @mastra/connect@1.7.0
+  - @mastra/server@1.90.0
+  - @mastra/slack@1.13.0
+  - @mastra/mcp@2.13.1
+  - @mastra/platform-workspace@2.1.0
+  - @mastra/auth-workos@1.8.0
+
+## 0.35.0-alpha.17
+
+### Patch Changes
+
+- Updated dependencies [[`267507d`](https://github.com/mastra-ai/mastra/commit/267507d50e6195aa8f2d0a9b0e412ccddb91d3a4), [`e42ab85`](https://github.com/mastra-ai/mastra/commit/e42ab856680c48065b0780ed3ea33b07e529aefc), [`59a0546`](https://github.com/mastra-ai/mastra/commit/59a0546f9f0208780808f9af8382623fe4744fc5), [`ce0c31d`](https://github.com/mastra-ai/mastra/commit/ce0c31df709cf786f5889bd22a5d5863240858c9), [`934f53a`](https://github.com/mastra-ai/mastra/commit/934f53a34b4b1a47ea501381b66862eb1e643b5a)]:
+  - @mastra/code-sdk@1.24.0-alpha.17
+  - @mastra/core@1.90.0-alpha.16
+  - @mastra/auth-workos@1.8.0-alpha.0
+  - @mastra/mcp@2.13.1-alpha.3
+  - @mastra/server@1.90.0-alpha.16
+
+## 0.35.0-alpha.16
+
+### Patch Changes
+
+- Updated dependencies [[`68b1895`](https://github.com/mastra-ai/mastra/commit/68b1895dced54146194e29ff1ea7b88f916eebc0), [`a4f1cce`](https://github.com/mastra-ai/mastra/commit/a4f1cce6b28af7e524e5c5c7ea244e27ce26d875), [`9df643a`](https://github.com/mastra-ai/mastra/commit/9df643a476c08ce4e635a24570a0d9da164d8824), [`5527b00`](https://github.com/mastra-ai/mastra/commit/5527b005884b20768d8d3e0f9312100dd1cbe807)]:
+  - @mastra/core@1.90.0-alpha.15
+  - @mastra/code-sdk@1.24.0-alpha.16
+  - @mastra/auth-workos@1.8.0-alpha.0
+  - @mastra/server@1.90.0-alpha.15
+
+## 0.35.0-alpha.15
+
+### Minor Changes
+
+- Added intake settings to the Factory MCP server, so an MCP client can set up where work comes from: ([#33691](https://github.com/mastra-ai/mastra/pull/33691))
+
+  - `factory_intake_source_list` lists the sources each connected service offers, such as Linear teams or GitHub repositories.
+  - `factory_intake_config_get` and `factory_intake_config_update` read and choose which sources each service syncs.
+  - `factory_intake_binding_list`, `factory_intake_binding_set` and `factory_intake_binding_delete` read and change which Factory project each source feeds.
+  - `factory_intake_item_list` lists the issues in the synced sources, a page at a time.
+
+  Anyone in the organization can use the read tools. The tools that change intake are offered only to organization admins, as in the UI. They answer the same as the `/web/intake` routes, which are unchanged. A binding takes the Factory's project id as `factoryProjectId`, which an agent reads from `factory_project_get`.
+
+  ```json
+  {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/call",
+    "params": {
+      "name": "factory_intake_binding_set",
+      "arguments": {
+        "body": { "integrationId": "linear", "sourceId": "<team-id>", "factoryProjectId": "<project-id>" }
+      }
+    }
+  }
+  ```
+
+- Only organization admins can now change a Factory's intake settings: which sources each service syncs (`PUT /web/intake/config`) and which project each source feeds (`PUT` and `DELETE /web/intake/bindings`). Members who could change these before now get `403 { "error": "organization_admin_required" }`, and Settings › Work Intake tells them only admins can change it. Members can still read the intake config, bindings and sources, as before. Intake routes already needed an admin; this brings the rest of intake in line with them. ([#33685](https://github.com/mastra-ai/mastra/pull/33685))
+
+### Patch Changes
+
+- Fixed hosted Factory cards getting stuck in Planning after a plan was approved. The card now moves to Building when the planning run finishes. ([#33679](https://github.com/mastra-ai/mastra/pull/33679))
+
+- Integrations that can't extend `PlatformConnectIntegration` (for example because they already extend another base class) can now get the same Connect event routing, reconcile worker and connection helpers by composing them around a `PlatformConnectBinding`. Existing Platform integrations behave exactly as before. ([#33655](https://github.com/mastra-ai/mastra/pull/33655))
+
+  ```ts
+  import { connectEventRoute, connectReconcileWorkers } from '@mastra/factory/integrations/platform/foundation';
+
+  class MyIntegration extends SomeOtherBase {
+    // Starts boot linking and returns the reconcile worker, which Factory runs with the integration's workers.
+    workers(ctx: IntegrationContext) {
+      return connectReconcileWorkers({
+        binding: this.binding,
+        ctx,
+        integrationId: this.id,
+        reconcile: this.reconcile(ctx),
+        intervalMs: 60 * 60_000,
+      });
+    }
+
+    // The route the shared Connect event poller hands this integration's connection events to.
+    connectEventRoute(ctx: IntegrationContext) {
+      return connectEventRoute({
+        binding: this.binding,
+        handle: event => this.handleEvent(event, ctx),
+        reconcile: () => this.requestReconcile(),
+      });
+    }
+  }
+  ```
+
+- Fixed the Factory run queue counting paused phases as running when a host reports which phases are active. ([#33656](https://github.com/mastra-ai/mastra/pull/33656))
+
+- Updated dependencies [[`cd2103f`](https://github.com/mastra-ai/mastra/commit/cd2103ffa901daaff27a278872a17e694f82ceae), [`5f72847`](https://github.com/mastra-ai/mastra/commit/5f72847d779f9cf1a0ea7d59c050e82be0d1c6fd), [`64845ee`](https://github.com/mastra-ai/mastra/commit/64845eec2c7030f555f538a255acdf33d1249351), [`622792b`](https://github.com/mastra-ai/mastra/commit/622792bb815cd5a1cae17e5138f6713f3e61802d), [`867df8d`](https://github.com/mastra-ai/mastra/commit/867df8d5994db1d10e65acfcc848d5de0ac9f448), [`0fe13cb`](https://github.com/mastra-ai/mastra/commit/0fe13cb47c615878923a0473bfdbb13a93912f43), [`ce056b1`](https://github.com/mastra-ai/mastra/commit/ce056b15dedff15be6e738b739b4f27634e0e02c), [`4d7adbb`](https://github.com/mastra-ai/mastra/commit/4d7adbbddb62efd64ac6101a9006cd6b4b11b735), [`dba543b`](https://github.com/mastra-ai/mastra/commit/dba543b20a9bf8cab4595d7b3a1edbc35d7cdb00), [`5f72847`](https://github.com/mastra-ai/mastra/commit/5f72847d779f9cf1a0ea7d59c050e82be0d1c6fd), [`1975c0d`](https://github.com/mastra-ai/mastra/commit/1975c0d721512432a111f285ebbac853ba6faab6), [`d2266ce`](https://github.com/mastra-ai/mastra/commit/d2266ce004101f748e439123a963d18eaa762000), [`d2266ce`](https://github.com/mastra-ai/mastra/commit/d2266ce004101f748e439123a963d18eaa762000), [`258b605`](https://github.com/mastra-ai/mastra/commit/258b60500f72e7b2b85ccf075627ae61d04185ff), [`010b8c3`](https://github.com/mastra-ai/mastra/commit/010b8c33b30b1f47821a3d5a9255b0cf2a097110)]:
+  - @mastra/core@1.90.0-alpha.14
+  - @mastra/connect@1.7.0-alpha.5
+  - @mastra/slack@1.13.0-alpha.4
+  - @mastra/server@1.90.0-alpha.14
+  - @mastra/auth-workos@1.8.0-alpha.0
+  - @mastra/code-sdk@1.24.0-alpha.15
+  - @mastra/mcp@2.13.1-alpha.3
+
+## 0.35.0-alpha.14
+
+### Minor Changes
+
+- Added memory settings to the Factory MCP server: `factory_memory_settings_get`, `factory_memory_model_update`, `factory_memory_thresholds_update` and `factory_memory_attachments_update`. They answer the same as the `/web/config/om` routes. Leave out `factoryId` to read or change your own settings; pass the project id from `factory_project_get` for the Factory's shared settings, which only organization admins can change. ([#33564](https://github.com/mastra-ai/mastra/pull/33564))
+
+  ```json
+  {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/call",
+    "params": { "name": "factory_memory_thresholds_update", "arguments": { "body": { "observationThreshold": 30000 } } }
+  }
+  ```
+
+- Added model discovery to the Factory MCP server. `factory_model_list` lists the models you can run, by the id a default model or model pack takes, and `factory_provider_list` lists model providers and which credential each runs on for you. Name a Factory project with `factoryId` to list what its sessions can run. Both are read-only and answer the same as `GET /web/config/models` and `GET /web/config/providers`, so an MCP client can now pick a valid model before calling `factory_default_model_update` or `factory_model_packs_update`. ([#33515](https://github.com/mastra-ai/mastra/pull/33515))
+
+  Call it from an MCP client connected to `https://<your-factory>/api/mcp`:
+
+  ```json
+  {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/call",
+    "params": {
+      "name": "factory_model_list",
+      "arguments": { "query": { "factoryId": "<project-id>" } }
+    }
+  }
+  ```
+
+### Patch Changes
+
+- `AuditDomain` now takes a project lookup with just `ensureReady` and `get`, like the route classes, so a host can serve the audit trail for one project only. Mastra Platform uses this to serve a Factory's run starts, which the new session page's activity band counts, without exposing other projects in the same database. ([#33547](https://github.com/mastra-ai/mastra/pull/33547))
+
+  ```ts
+  const audit = new AuditDomain({
+    auth,
+    audit: environment.audit,
+    projects: {
+      ensureReady: () => environment.projects.ensureReady(),
+      get: async args => (args.id === factoryProjectId ? environment.projects.get(args) : null),
+    },
+  });
+  ```
+
+- Factory sessions on Mastra Platform can now push commits that change files under `.github/workflows/`. GitHub rejected these pushes with "refusing to allow a GitHub App to create or update workflow … without `workflows` permission", even when the GitHub App had that permission, because Factory didn't include it when requesting repository tokens. Factory now requests `workflows: write` along with its other repository permissions. If an installation hasn't accepted the `workflows` permission yet, Factory requests the token again without it, so repository access keeps working there. ([#33461](https://github.com/mastra-ai/mastra/pull/33461))
+
+- Hosts that mount only the board routes now serve a new session's starters and activity band. `BoardLiveStateRoutes` answers `GET /web/factory/projects/:id/work-items/starters` and `GET /web/factory/projects/:id/work-items/activity`, which before only `WorkItemRoutes` served. On Mastra Platform, which mounts the board routes alone, both reads answered 404, so a new session showed no starters and no activity. ([#33518](https://github.com/mastra-ai/mastra/pull/33518))
+
+- Updated dependencies [[`78e6ad5`](https://github.com/mastra-ai/mastra/commit/78e6ad57ad9baebb571a4c12467b4e19e79e0364), [`f4d8afc`](https://github.com/mastra-ai/mastra/commit/f4d8afc5dd9693dd0bd220fc7b660693187fced3), [`ea1d441`](https://github.com/mastra-ai/mastra/commit/ea1d441622cdb25234e842c49c2a658c9f8a5d99), [`bd4396f`](https://github.com/mastra-ai/mastra/commit/bd4396f60bf3d7f7cbef7756ad0df406f762cc8f), [`79b4bc3`](https://github.com/mastra-ai/mastra/commit/79b4bc3619950443573652ecff8fdbaf8bcd3544), [`9eae6ba`](https://github.com/mastra-ai/mastra/commit/9eae6ba4ab313969aa4e04cafb135e39364c1488), [`daa53f8`](https://github.com/mastra-ai/mastra/commit/daa53f83f48a2e6a76961502422bc79c1be63bc5), [`ea1d441`](https://github.com/mastra-ai/mastra/commit/ea1d441622cdb25234e842c49c2a658c9f8a5d99), [`c403457`](https://github.com/mastra-ai/mastra/commit/c403457f6bc2011145da4b6b5f7f3a58aea5094d), [`3c71fbe`](https://github.com/mastra-ai/mastra/commit/3c71fbeaab11f1575e6ff67f00ec4a7db31bcc2a)]:
+  - @mastra/core@1.90.0-alpha.13
+  - @mastra/platform-workspace@2.1.0-alpha.4
+  - @mastra/mcp@2.13.1-alpha.3
+  - @mastra/auth-workos@1.8.0-alpha.0
+  - @mastra/code-sdk@1.24.0-alpha.14
+  - @mastra/server@1.90.0-alpha.13
+
+## 0.35.0-alpha.13
+
+### Minor Changes
+
+- Added `factory_tool_catalog` to the Factory MCP server. It lists every tool Factory sessions get, with the ids board phases use to grant them, and says why any are missing. MCP clients can now look up valid tool ids before editing a board with `factory_board_create` or `factory_board_replace`. ([#33327](https://github.com/mastra-ai/mastra/pull/33327))
+
+- Added your own default model and model packs to the Factory MCP server, as `factory_default_model_get`, `factory_default_model_update` and `factory_model_packs_update`. An MCP client can now read and change the model your new Factory sessions start on, the same way the Settings page does. Viewers can read their defaults; changing them needs write access, and only ever changes the caller's own. ([#33332](https://github.com/mastra-ai/mastra/pull/33332))
+
+- Added session tools to the Factory MCP server. An MCP client can now list a project's sessions and open one (`factory_session_list`, `factory_session_get`), rename it or have a model name it, share it or make it private, delete it, start, restart or recreate its sandbox, and answer the tool call it waits on. Each tool allows what the Factory UI allows the caller: only a session's owner renames, shares or deletes it, and the owner or an org admin manages its sandbox. Deleting a session removes it and its sandbox, and keeps its stored conversation. An approval answered over MCP is recorded in the audit log as an MCP answer, not as a click in the UI. Taking over a teammate's session stays in the UI. ([#33488](https://github.com/mastra-ai/mastra/pull/33488))
+
+- Only organization admins can now change a Factory's shared memory settings (observer and reflector models, thresholds, and attachment observation). These settings apply to every session the Factory pays for, so they now follow the same rule as the Factory's other settings. Members who could change them before get `403 { "error": "organization_admin_required" }`, and the Factory UI shows them the settings read-only. Everyone can still change their own personal memory settings. ([#33511](https://github.com/mastra-ai/mastra/pull/33511))
+
+### Patch Changes
+
+- The Factory board's run queue now counts runs a host such as Mastra Platform runs on its own runtime. Before, such a project read `running: 0` and listed no runs while its phase agents worked, so the board showed nothing. `running`, `claimed`, `queuedCount` and `queued` now include these runs, counted from storage, so every server answers the same. A run whose card moved on stops counting. The board refreshes as such a run starts and ends. `claimed` now lists at most 50 runs, like `queued`; `running` still counts them all. ([#33498](https://github.com/mastra-ai/mastra/pull/33498))
+
+- Updated dependencies [[`3e275c2`](https://github.com/mastra-ai/mastra/commit/3e275c22ef94c6fc5e2ec13c6bc6310dea7c98c9), [`5af1621`](https://github.com/mastra-ai/mastra/commit/5af1621eb0d99f8f026e6a0c197206feff9425c9), [`2d7c1b5`](https://github.com/mastra-ai/mastra/commit/2d7c1b5fb61e6c5813ff8603157f740be6a08229), [`f09c626`](https://github.com/mastra-ai/mastra/commit/f09c626c5bf7c3441c799ff80cb0822de2da70b4), [`0f39af2`](https://github.com/mastra-ai/mastra/commit/0f39af2e4640fb86a03e05b9eae733a85d79e127), [`56a67b0`](https://github.com/mastra-ai/mastra/commit/56a67b0871e1d5d6af4eb122476343120d22bd48), [`8102b70`](https://github.com/mastra-ai/mastra/commit/8102b70ea624ec9bb4abd1263c3b599da6298662), [`30f7747`](https://github.com/mastra-ai/mastra/commit/30f774728632ff87f1f8dd68e1a3b5f6171afe1f), [`0c8d472`](https://github.com/mastra-ai/mastra/commit/0c8d4725cbf57ee239fa157e448170ad8b470d64), [`fd783fc`](https://github.com/mastra-ai/mastra/commit/fd783fc11c7efed8cf41432d6394bb65cb7bf443), [`c326605`](https://github.com/mastra-ai/mastra/commit/c326605e05b85b6a258b35fe70d34439b8fe885a), [`802da3f`](https://github.com/mastra-ai/mastra/commit/802da3f09cb874bd80a139b92de2092977f6cf05), [`802da3f`](https://github.com/mastra-ai/mastra/commit/802da3f09cb874bd80a139b92de2092977f6cf05), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`95deece`](https://github.com/mastra-ai/mastra/commit/95deece3b282a96184786bf29f89129b0fc146a2), [`c326605`](https://github.com/mastra-ai/mastra/commit/c326605e05b85b6a258b35fe70d34439b8fe885a)]:
+  - @mastra/core@1.90.0-alpha.12
+  - @mastra/code-sdk@1.24.0-alpha.13
+  - @mastra/slack@1.13.0-alpha.3
+  - @mastra/server@1.90.0-alpha.12
+  - @mastra/connect@1.7.0-alpha.4
+  - @mastra/auth-workos@1.8.0-alpha.0
+  - @mastra/mcp@2.13.1-alpha.2
+
+## 0.35.0-alpha.12
+
+### Patch Changes
+
+- `createFactoryPhaseStateProcessor` now takes any GitHub access that can read back a pull request (`getInstallationOctokit`), not only the full GitHub integration class, so Platform's GitHub adapter can link pull requests to the cards that opened them. ([#33382](https://github.com/mastra-ai/mastra/pull/33382))
+
+- Updated dependencies [[`21bf680`](https://github.com/mastra-ai/mastra/commit/21bf68014b233372a04e8e809edd86762e0067ac), [`26295ef`](https://github.com/mastra-ai/mastra/commit/26295ef1bcf50053c99e6d99bae27aadbc099d62)]:
+  - @mastra/core@1.90.0-alpha.11
+  - @mastra/auth-workos@1.8.0-alpha.0
+  - @mastra/code-sdk@1.24.0-alpha.12
+  - @mastra/server@1.90.0-alpha.11
+
+## 0.35.0-alpha.11
+
+### Patch Changes
+
+- Fixed slow Factory audit history reads filtered by action or actor on PostgreSQL. Project activity, the audit events tool and action-filtered event polling now read matching events from an index instead of scanning the whole project or organization history. Existing databases get the new indexes the next time Factory starts. Fixes #32278. ([#33361](https://github.com/mastra-ai/mastra/pull/33361))
+
+- Updated dependencies [[`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7), [`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7)]:
+  - @mastra/core@1.90.0-alpha.10
+  - @mastra/auth-workos@1.8.0-alpha.0
+  - @mastra/code-sdk@1.24.0-alpha.11
+  - @mastra/server@1.90.0-alpha.10
+
+## 0.35.0-alpha.10
+
+### Patch Changes
+
+- Factories connected to OpenAI now recommend GPT-6.3 Astra during onboarding when the provider catalog offers it, and fall back to it when the current model has no credential. Saved choices are unchanged. ([#33320](https://github.com/mastra-ai/mastra/pull/33320))
+
+- Pull requests a Factory card's run opens on Platform now link back to that card. Platform's GitHub pull request lookup returned only the base repository and head branch, so the check that the pull request matches the one the run created always failed and the link was never saved. It now returns the pull request's number and URL too. ([#33343](https://github.com/mastra-ai/mastra/pull/33343))
+
+- Added `createFactoryPhaseStateProcessor` (`@mastra/factory/rules/phase-processor`), which builds the phase processor for any Factory host. Pass `github` (or `undefined`) and it wires pull request provenance, so a pull request a card's run opens links back to that card on every host that uses it. ([#33351](https://github.com/mastra-ai/mastra/pull/33351))
+
+- Stopped the Alerts connection poll from logging an error every 20 seconds when the Factory is not connected to Platform Alerts. A 404 "not connected" answer from `GET /v1/server/alerts/connection` is now treated as expected and stays silent; 500s and other failures still log and throw. ([#33337](https://github.com/mastra-ai/mastra/pull/33337))
+
+- Updated dependencies [[`8995f47`](https://github.com/mastra-ai/mastra/commit/8995f4738eb62f5162e4ae5d3fe60c1aa44a8667), [`7790e0d`](https://github.com/mastra-ai/mastra/commit/7790e0dc9d5d7cf5a01f7274a8bfb199e1242487), [`b22ab94`](https://github.com/mastra-ai/mastra/commit/b22ab94e7e7648673389e2efcf343cc073334513), [`8e97bc9`](https://github.com/mastra-ai/mastra/commit/8e97bc9e21658c9cbb997aeb147585786156debb), [`460082d`](https://github.com/mastra-ai/mastra/commit/460082dfc918ab9c1070e92e51c8e7e6e5b42c92), [`03ce4e0`](https://github.com/mastra-ai/mastra/commit/03ce4e0d9799dbac6780067312cefdb615556bea), [`57dd621`](https://github.com/mastra-ai/mastra/commit/57dd621ec829848148b1d405535a115f757b4332), [`e55902d`](https://github.com/mastra-ai/mastra/commit/e55902d4f350d289430176940ba767f488c796d7), [`2b42f55`](https://github.com/mastra-ai/mastra/commit/2b42f5526da1c7baf8a3f788347d796cee58cc26), [`1c071cc`](https://github.com/mastra-ai/mastra/commit/1c071ccc8febdcea6437670bb2c840b357ad14a4), [`c5b8f4d`](https://github.com/mastra-ai/mastra/commit/c5b8f4d960ff8e9eb03cfbac57353b0fc75ba065), [`4e42437`](https://github.com/mastra-ai/mastra/commit/4e42437c8975d72603f8e25969232f8a189d3d8e), [`b72f7f2`](https://github.com/mastra-ai/mastra/commit/b72f7f2921547ca9f1ba66cb02836c18d7db123e), [`c23eaca`](https://github.com/mastra-ai/mastra/commit/c23eacacf81370bab96cdc1942a04bdfb54919f2), [`3e3ea86`](https://github.com/mastra-ai/mastra/commit/3e3ea86f2da9e962fcd3f667d74d74b6043514ad), [`84002dc`](https://github.com/mastra-ai/mastra/commit/84002dc33039206e128123570cfe4d059634af60), [`c5b8f4d`](https://github.com/mastra-ai/mastra/commit/c5b8f4d960ff8e9eb03cfbac57353b0fc75ba065)]:
+  - @mastra/core@1.90.0-alpha.9
+  - @mastra/code-sdk@1.24.0-alpha.10
+  - @mastra/server@1.90.0-alpha.9
+  - @mastra/auth-workos@1.8.0-alpha.0
+  - @mastra/mcp@2.13.1-alpha.2
+
+## 0.35.0-alpha.9
+
+### Patch Changes
+
+- Updated dependencies [[`3e8793c`](https://github.com/mastra-ai/mastra/commit/3e8793c95ea4c9a4938732bde9247ff98cf5fddd), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`754a8b2`](https://github.com/mastra-ai/mastra/commit/754a8b209369805b488373fac5124fad7a4e1d2c), [`134c9e8`](https://github.com/mastra-ai/mastra/commit/134c9e89c81ead194be5ed0e81c4f8c488dc3ce5), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`a5dbc7d`](https://github.com/mastra-ai/mastra/commit/a5dbc7d1068583370aa36dfabdbddf7ef93426de), [`be033b1`](https://github.com/mastra-ai/mastra/commit/be033b155fdd73daef0a7d7745a77443744af699), [`ff66176`](https://github.com/mastra-ai/mastra/commit/ff6617605a69816287e399c09a1c5595f7aa7ca9), [`9c6d7f3`](https://github.com/mastra-ai/mastra/commit/9c6d7f33312ffe8b69a2bd42133a5b23bcb066fa), [`fe42ae2`](https://github.com/mastra-ai/mastra/commit/fe42ae285d037a9e41e5744a78fc823121ba1e7e), [`7d7be12`](https://github.com/mastra-ai/mastra/commit/7d7be12c9566cecf6ff197137a145da7c25c7bc3), [`522f735`](https://github.com/mastra-ai/mastra/commit/522f735b22c22fea91f7ad69810e5ced4c84d6be)]:
+  - @mastra/core@1.90.0-alpha.8
+  - @mastra/mcp@2.13.1-alpha.1
+  - @mastra/platform-workspace@2.1.0-alpha.3
+  - @mastra/slack@1.13.0-alpha.2
+  - @mastra/server@1.90.0-alpha.8
+  - @mastra/code-sdk@1.24.0-alpha.9
+
+## 0.35.0-alpha.8
+
+### Minor Changes
+
+- Boards and phases can now carry an icon and a hue. Set `icon` on a board or a phase in `defineBoard`; names autocomplete and a misspelled one is a type error. `hue` is a whole number of degrees from 0 to 359, and `ICON_HUES` from `@mastra/factory/boards` names the picker's presets. Leave it out for neutral: ([#32583](https://github.com/mastra-ai/mastra/pull/32583))
+
+  ```ts
+  defineBoard({
+    id: 'bugs',
+    name: 'Bugs',
+    icon: { name: 'bug', hue: 24 },
+    initialPhase: 'reported',
+    phases: {
+      reported: { name: 'Reported', kind: 'resting', icon: { name: 'flag', hue: 44 }, nextPhases: ['fixing'] },
+      // ...
+    },
+  });
+  ```
+
+  The server stores each board's and phase's icon in two columns, `icon_name` and `icon_hue`, and the board, catalog and save routes carry it as `icon: { name, hue } | null`. A saved icon name is checked for shape only (a lowercase slug up to 64 characters), so a server accepts icon names added by a newer UI. A malformed icon answers `422 invalid_board` naming the field. A replace keeps every icon its body leaves out, so an edit from a client that predates icons keeps them; send `null` to clear one. `upsertBoard()` writes the app's definition as given, so an icon it leaves out is dropped.
+
+  The Work board now declares its lane icons in code. Existing projects get them once through migration `0009_work_phase_icons`, which the migrate command and a project's first load both run. It only fills phases with no icon, so an icon someone picked is kept. Boards you declared yourself get newly added code icons when you reset them.
+
+### Patch Changes
+
+- Fixed Factory MCP tool calls not seeing a client disconnect that happens before the response starts. The disconnect now aborts the tool call's abort signal, so tools that honor the signal stop early instead of running to completion. Tools that ignore the signal still finish. ([#33225](https://github.com/mastra-ai/mastra/pull/33225))
+
+- The Factory tool picker now groups custom tools under the Mastra Connect connection they belong to, such as **Jira**, in both the phase editor and Settings › Tools. Tools without a matching connection stay under **Custom tools**. ([#33237](https://github.com/mastra-ai/mastra/pull/33237))
+
+- A channel's `formatError` can now return `null` to post nothing. Factory uses this on every channel (Slack, Discord, Teams and others): when a session keeps failing the same way (for example, a provider out of credits while side-session reports keep waking it), the error is posted once instead of on every retry. A different error is still posted, and the next run that gets an answer from its model clears the record. ([#33261](https://github.com/mastra-ai/mastra/pull/33261))
+
+- Updated dependencies [[`7f57c26`](https://github.com/mastra-ai/mastra/commit/7f57c2671c02f5055f562cea8d332bd88d01ef3d), [`2167f81`](https://github.com/mastra-ai/mastra/commit/2167f813bb648336efb57ebc4ddffa81df061631), [`7da21fc`](https://github.com/mastra-ai/mastra/commit/7da21fc083f8be6472816e3caab3c73a9f192bd2), [`d6483bc`](https://github.com/mastra-ai/mastra/commit/d6483bc2c32112007fb3e6f5a84ac82fdee57220), [`b2f4b89`](https://github.com/mastra-ai/mastra/commit/b2f4b89f356cc08b43293a7f3a7d81e75356b4b2), [`48ca098`](https://github.com/mastra-ai/mastra/commit/48ca098b1ffb9e630a99d17217e9e97704417b7f), [`08ec05d`](https://github.com/mastra-ai/mastra/commit/08ec05d69615a3bc504a67adcdef2c5a7ccc6b70), [`d4fcb2a`](https://github.com/mastra-ai/mastra/commit/d4fcb2a05ed8ee1e186a1ba73c970d58f3a8fbeb), [`eb84c03`](https://github.com/mastra-ai/mastra/commit/eb84c033fe240967e4747baa0a3749476b8a154e), [`5eb5334`](https://github.com/mastra-ai/mastra/commit/5eb5334bfc17f95cb18e99221009595042182aab), [`23d7c9b`](https://github.com/mastra-ai/mastra/commit/23d7c9bea3d38fb48aa1a2046fd241c8031ae94f), [`b1c9192`](https://github.com/mastra-ai/mastra/commit/b1c9192a46e60607dfdebe3673ef8683ece1a4e7), [`6dac62a`](https://github.com/mastra-ai/mastra/commit/6dac62a9c74245674ae3f3e83e879ea802fb69ad), [`1675a24`](https://github.com/mastra-ai/mastra/commit/1675a240d52f3e522d10fef40cb4d65f88fc6a30), [`6a1c4ac`](https://github.com/mastra-ai/mastra/commit/6a1c4ac9fdd99f4c1254613ebf9a9bbd1822393a), [`5414420`](https://github.com/mastra-ai/mastra/commit/5414420b0c735fd82f419feb084e5a5a07356612)]:
+  - @mastra/core@1.90.0-alpha.7
+  - @mastra/server@1.90.0-alpha.7
+  - @mastra/slack@1.13.0-alpha.1
+  - @mastra/code-sdk@1.24.0-alpha.8
+  - @mastra/connect@1.7.0-alpha.3
+
+## 0.35.0-alpha.7
+
+### Patch Changes
+
+- Updated dependencies [[`07f43bd`](https://github.com/mastra-ai/mastra/commit/07f43bd7e84e57101d84143b5cdbefef8a87dedf), [`70dd38b`](https://github.com/mastra-ai/mastra/commit/70dd38bdb75a819155a1b4c49ba99612a1a56113), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`c1e3d38`](https://github.com/mastra-ai/mastra/commit/c1e3d3865d59b8204998e94cc0e01c6280320c2c)]:
+  - @mastra/core@1.90.0-alpha.6
+  - @mastra/code-sdk@1.24.0-alpha.7
+  - @mastra/mcp@2.13.1-alpha.0
+  - @mastra/connect@1.7.0-alpha.2
+
+## 0.35.0-alpha.6
+
+### Minor Changes
+
+- Hosts that start phase runs through `executePhaseKickoff` now keep the kickoff open as `running` until they report the run's end with `dispatcher.hostedRunEnded`. A failed run is started again with the dispatcher's usual backoff and attempt count, and `executePhaseKickoff` receives `resume: true` so the host can continue the earlier attempt's work instead of starting over. ([#33196](https://github.com/mastra-ai/mastra/pull/33196))
+
+  ```ts
+  const dispatcher = new FactoryDecisionDispatcher({
+    // ...
+    executePhaseKickoff: async ({ record, resume }) => {
+      // Keep record.attempts with the run; it is the attempt to report.
+      return startRun({ bindingId: record.bindingId, attempt: record.attempts, resume });
+    },
+  });
+
+  // When the run ends, whichever process sees it:
+  const ended = await dispatcher.hostedRunEnded({ orgId, factoryProjectId, bindingId, attempt, result });
+  // result 'completed' or 'stopped': settles the kickoff; do not call runFailed.
+  // result 'failed': ended is { attempt, terminal }; pass it to boardEngine.runFailed.
+  //   terminal false means the dispatcher will resume the run.
+  // ended is null when there is nothing to report (already reported, older attempt, or the card moved on).
+  ```
+
+  The report may arrive before `executePhaseKickoff` returns. The deadline sweep leaves a card to the dispatcher while its hosted run is waiting to retry, or running for less than the running deadline; a run whose end is never reported is flagged once that deadline passes.
+
+### Patch Changes
+
+- Updated dependencies:
+  - @mastra/code-sdk@1.24.0-alpha.6
+
+## 0.35.0-alpha.5
+
+### Patch Changes
+
+- Fixed duplicate "finished" reports when a Factory session is loaded in more than one process. When a run ended without a report from its agent, every process holding the session sent the followers its own report, and each one woke the follower. Now a follower gets one "finished" report per run, as long as the run end has a run id and the storage adapter stores a keyed notification once. If the process that stores the report stops before delivering it, the other process's send is a duplicate and the follower isn't woken for that run. Reports for failed runs and for runs waiting on a tool or an approval are unchanged, so more than one process can still send them. ([#33112](https://github.com/mastra-ai/mastra/pull/33112))
+
+- Updated dependencies [[`5a0a37e`](https://github.com/mastra-ai/mastra/commit/5a0a37e92473ebfe2b1b8cd3cf3947f17a21b4fd), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`59e0e72`](https://github.com/mastra-ai/mastra/commit/59e0e72455153fd0ba4665819af37c4453fda81d), [`04caf76`](https://github.com/mastra-ai/mastra/commit/04caf7609e236e9b893ca7e37b6f61efa47b98bc), [`ad04404`](https://github.com/mastra-ai/mastra/commit/ad04404ffd0ba9db63c76177d3ec53fc7d9ab422), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b)]:
+  - @mastra/core@1.90.0-alpha.5
+  - @mastra/slack@1.12.1-alpha.0
+  - @mastra/connect@1.7.0-alpha.1
+  - @mastra/code-sdk@1.24.0-alpha.5
+  - @mastra/mcp@2.13.0
+
+## 0.35.0-alpha.4
+
+### Minor Changes
+
+- Added the board-format migrations to the migrate command. `factory.migrate()` and `npm run migrate` now update the stored boards of every project, including projects no Factory Server has loaded since they were last changed: ([#33007](https://github.com/mastra-ai/mastra/pull/33007))
+
+  - `0001_work_phase_runners`: runner skills, exit tool, tools and automatic start of the current Work board
+  - `0002_self_review_switch`: the retired self-review project switch, carried into each board
+  - `0003_auto_run_switch`: the retired auto-run project switch, carried into each board
+  - `0004_work_phase_outcomes`: outcomes on Work's Planning and Building phases
+  - `0005_review_outcomes`: review phases that end with outcomes instead of review tools
+  - `0006_work_review_tools`: the tools a new Work board grants its PR review phase
+  - `0007_work_build_hand_off`: the hand-off tool beside the create tool in Work's Building phase
+
+  ```ts
+  const report = await factory.migrate();
+  if (!report.complete) console.warn(report.entries.filter(entry => entry.status !== 'done'));
+  ```
+
+  These are the same changes a project's first load applies. Both record the change on the project's boards, so whichever runs first updates the boards and the other leaves them as they are. Projects that a load already updated are recorded as done without being rewritten.
+
+  Until you run the command once, `prepare()` logs these seven migrations as pending.
+
+  While Factory is still copying cards from before the work-item split, `0002_self_review_switch` is `blocked` for the projects it can't check yet, and the command exits with `2`. Run it again once the copy finishes. `migrateFactoryStorage()` doesn't know the boards your app declares in code, so it also leaves `0002` blocked where it would change a board that isn't one of Factory's own; `factory.migrate()` finishes it.
+
+- Added `0008_intake_routes` to the migrate command. `factory.migrate()` and `npm run migrate` now bring every project's intake rules up to date, including projects whose rules no one has opened since they were last changed. The migration writes the checks rules used to keep out of sight into their conditions, switches off rules that joined a pull request to its issue's card, and adds the default rules a project doesn't have yet. An enabled rule whose conditions are too long to take the checks is switched off and named in the project's intake decisions; shorten its conditions and switch it back on. A board already at its rule limit skips such a rule but records it as added, so a later run won't add it; add it by hand if the board needs it. ([#33028](https://github.com/mastra-ai/mastra/pull/33028))
+
+  These are the same changes a project's first rule read makes. Both record them on the project, so whichever runs first updates the rules and the other leaves them as they are. A default rule an admin deleted is never added back. Projects whose rules were never read get the current default rules.
+
+  ```ts
+  const report = await factory.migrate();
+  if (!report.complete) console.log(report.entries.filter(entry => entry.status !== 'done'));
+  ```
+
+- Added storage migrations that you run from a script, separately from starting the server. Factory records each migration's progress in a `factory_migrations` table, so a deploy applies a migration once, an interrupted run resumes where it stopped, and only one run works on a database at a time. ([#32872](https://github.com/mastra-ai/mastra/pull/32872))
+
+  Add a migrate script to your Factory Server project:
+
+  ```typescript
+  // src/migrate.ts
+  import { MastraFactory, runFactoryMigrateCommand } from '@mastra/factory';
+  import { storage } from './mastra/storage';
+
+  const factory = new MastraFactory({ storage });
+  const exitCode = await runFactoryMigrateCommand({ factory, argv: process.argv.slice(2) });
+  await storage.close();
+  process.exit(exitCode);
+  ```
+
+  Run it with no arguments to apply pending migrations, `--status` to see where each migration stands, or `--dry-run` to also estimate what each would change. `--status` and `--dry-run` never change the database, and exit `0` whenever the inspection succeeds, even with migrations pending. An apply run exits `0` when the database is up to date, `1` on a failure, `2` when work remains, and `3` when another run is already migrating.
+
+  `factory.migrate()` and `migrateFactoryStorage()` give the same control from code, and `prepare()` now logs a line when a migration hasn't finished. The first run creates the `factory_migrations` table. See the Storage migrations page in the Factory docs.
+
+### Patch Changes
+
+- A merged pull request no longer marks its Slack thread done (✅ on the first message) while another pull request the thread opened is still open. Merging a side pull request, such as a flaky-test fix the main pull request waits on, still posts the merge message but leaves the thread open until the last one merges. ([#33105](https://github.com/mastra-ai/mastra/pull/33105))
+
+- Factory now passes the session's thread ID, the ID in the session's URL, to the sandbox provider when it creates or reconnects a session sandbox, so providers can tag the sandbox with it. ([#33129](https://github.com/mastra-ai/mastra/pull/33129))
+
+- Slack mentions from people who have not connected their account are no longer lost. The Connect card the agent replies with now says it will pick the message up, and connecting from its button runs that message automatically. Previously people had to mention the agent again after connecting, and a plain reply like "I'm in" was silently ignored. The message only runs when it was written by the account that just connected and is less than a day old. ([#33135](https://github.com/mastra-ai/mastra/pull/33135))
+
+- Fixed Factory rewriting an app's own Work board. When an app stores its Work board for every project with `upsertBoard(board, { projects: 'all' })`, a new project gets the app's board. Another server starting up before that project's first load could apply Factory's Work board updates to it. Factory now marks a board as the app's while it holds the app's definition, whether seeding, `upsertBoard()` or Reset stored it, and its Work updates skip it. Resetting the board to Factory's Work takes the mark off, so later Work updates reach it again. ([#33101](https://github.com/mastra-ai/mastra/pull/33101))
+
+- Updated dependencies [[`ed82ff6`](https://github.com/mastra-ai/mastra/commit/ed82ff6b703fca0e1c043c9afdfe96b2cde9ee9d), [`bb64b73`](https://github.com/mastra-ai/mastra/commit/bb64b730a846e9dca806db5dd68b678f6be33855), [`8f200bc`](https://github.com/mastra-ai/mastra/commit/8f200bc7fdd3eac3f3097f496654b52fac2c6536), [`118f940`](https://github.com/mastra-ai/mastra/commit/118f940963a8d17439fe9cdd40b801f27f36eb1e), [`03feec1`](https://github.com/mastra-ai/mastra/commit/03feec19ddfabcbcf44a5863b3b24440dfa9f3d4), [`9ab762d`](https://github.com/mastra-ai/mastra/commit/9ab762da1b497085b17f5b382bc77d114efaf4ac), [`f211f27`](https://github.com/mastra-ai/mastra/commit/f211f27d4086ee1f13d3c48ab16534fbff33c872), [`558f920`](https://github.com/mastra-ai/mastra/commit/558f9202ec78fa472e40fe59ff18baaa5b3ad05d), [`118f940`](https://github.com/mastra-ai/mastra/commit/118f940963a8d17439fe9cdd40b801f27f36eb1e), [`3401756`](https://github.com/mastra-ai/mastra/commit/34017564f9336c89c490d764220686a407c90c98)]:
+  - @mastra/connect@1.7.0-alpha.0
+  - @mastra/core@1.90.0-alpha.4
+  - @mastra/platform-workspace@2.1.0-alpha.2
+  - @mastra/code-sdk@1.24.0-alpha.4
+  - @mastra/mcp@2.13.0
+
+## 0.35.0-alpha.3
+
+### Minor Changes
+
+- The Factory's MCP endpoint now offers its HTTP API as tools: one per route of the API contract, covering boards, intake routes and order, the project and its environment, sandbox variables, decisions, the run queue, attention items and skills. For example, `factory_board_catalog` lists the installed boards and `factory_intake_route_create` adds an intake route: ([#33059](https://github.com/mastra-ai/mastra/pull/33059))
+
+  ```json
+  { "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "factory_board_catalog", "arguments": {} } }
+  ```
+
+  Listing, creating and deleting projects aren't offered, nor routes an existing Factory tool already covers, such as listing and moving work items.
+
+  Each tool runs the same handler as its API route, as the signed-in caller, with the access they have in the Factory UI: viewers are offered lookups, and tools for settings only admins may change are offered to admins only. Every route declares the access it needs and whether it changes or removes anything, and the tools' `readOnlyHint` and `destructiveHint` come from that. Routes added to the API contract later become tools without further changes.
+
+### Patch Changes
+
+- Factory sessions with a GitHub repository no longer rewrite unchanged GitHub token refresh details, or an unchanged memory settings row, into the request context on every lookup, so agents can reuse their workspace and memory lookups within a run instead of repeating them. ([#32931](https://github.com/mastra-ai/mastra/pull/32931))
+
+  Preparing the same request context again within 15 seconds of its last model credential policy lookup now reuses that policy instead of looking it up again, as long as the signed-in user and organization, and the session, resource and thread are unchanged. A change to a session, its project or its run binding is not seen by a reuse: it is seen by the next preparation of that request context that starts 15 seconds or more after its last lookup. Each model call still looks the policy up on its own copy of the context.
+
+- Updated dependencies [[`8383fd6`](https://github.com/mastra-ai/mastra/commit/8383fd648df0dfa9c7eca139dd62e205d0264afd), [`da96085`](https://github.com/mastra-ai/mastra/commit/da9608579e537bf6f72d33d159d8ba03e0a50159), [`3d60a7c`](https://github.com/mastra-ai/mastra/commit/3d60a7ceac928e9f871b52e7380cb38d6c887404), [`3d60a7c`](https://github.com/mastra-ai/mastra/commit/3d60a7ceac928e9f871b52e7380cb38d6c887404), [`3d60a7c`](https://github.com/mastra-ai/mastra/commit/3d60a7ceac928e9f871b52e7380cb38d6c887404), [`6badebe`](https://github.com/mastra-ai/mastra/commit/6badebe2089870d28421878680ef5dab34e47b14), [`05df5aa`](https://github.com/mastra-ai/mastra/commit/05df5aaa60a6e0cf342df4e33e93825dd9a8cc5f), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`1a4b219`](https://github.com/mastra-ai/mastra/commit/1a4b21978086d7f23d445b0826cfe2e53e09ef3d), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`601701e`](https://github.com/mastra-ai/mastra/commit/601701eacc0971fb51cd6ca5b3b1852c0e32d06e), [`50da844`](https://github.com/mastra-ai/mastra/commit/50da84491b8be7d3d5cb7d0cae88f933155fdd91), [`14cb4dd`](https://github.com/mastra-ai/mastra/commit/14cb4dd0e446866501ba0956a4b6b294cf944801), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`9664d5a`](https://github.com/mastra-ai/mastra/commit/9664d5ae20a0866be381b2fa8577b108ecefc187), [`ac20ee0`](https://github.com/mastra-ai/mastra/commit/ac20ee0829ec76c193d2d1964a543f29f26ca5b4), [`8e5d9b8`](https://github.com/mastra-ai/mastra/commit/8e5d9b89d55b2b90d6e4d1a402b5c2ef0b64d34f), [`c840241`](https://github.com/mastra-ai/mastra/commit/c840241cfe79218a2b05e3c709e1694907b3124d)]:
+  - @mastra/core@1.90.0-alpha.3
+  - @mastra/code-sdk@1.24.0-alpha.3
+  - @mastra/mcp@2.13.0
+
+## 0.35.0-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [[`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`181631c`](https://github.com/mastra-ai/mastra/commit/181631cc843c9ce8d6a4d2166bd30fe9fb26f975), [`0ab4f50`](https://github.com/mastra-ai/mastra/commit/0ab4f5096a8220158beaf2949786fbece2ea7616), [`3779acf`](https://github.com/mastra-ai/mastra/commit/3779acfe44f93696e7365c0951911fd8e7d98ff4), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`adf34eb`](https://github.com/mastra-ai/mastra/commit/adf34eb2a1eb13eace24db7ebcd70e1dc820c978), [`24f761d`](https://github.com/mastra-ai/mastra/commit/24f761d318be3bf4667a5d28361aa3a38a60ae90), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69)]:
+  - @mastra/core@1.90.0-alpha.2
+  - @mastra/platform-workspace@2.1.0-alpha.1
+  - @mastra/code-sdk@1.23.2-alpha.2
+  - @mastra/mcp@2.13.0
+
+## 0.35.0-alpha.1
+
+### Patch Changes
+
+- Factory agents can now move a card to another board. The move-card tool takes an optional `board` (id or displayed name), and the card moves there the same way dragging it across boards does, keeping its number and history. Before, agents could only re-file a copy on the other board and cancel the original. Only a person's turn can move a card across boards, and finished cards stay where they are. ([#33040](https://github.com/mastra-ai/mastra/pull/33040))
+
+- Updated dependencies [[`a50a56d`](https://github.com/mastra-ai/mastra/commit/a50a56d44e8fff48b2f7feb5b1867956f7aee56e), [`c300b24`](https://github.com/mastra-ai/mastra/commit/c300b249f71c169246f8aca4df09eb347df6a296), [`ba78ea8`](https://github.com/mastra-ai/mastra/commit/ba78ea82c16cd055c29e11098db9edef2d0fe43b)]:
+  - @mastra/core@1.90.0-alpha.1
+  - @mastra/code-sdk@1.23.2-alpha.1
+
+## 0.35.0-alpha.0
+
+### Minor Changes
+
+- Platform API keys scoped `factory:manage` can now change Factory settings (project, environment, sandbox variables, source control, intake routes). Only an organization admin can make such a key. `factory:write` keys still work in the Factory but get `403 { "error": "organization_admin_required" }` on settings, and `*` or `factory:*` keys now count as `factory:manage`. ([#32863](https://github.com/mastra-ai/mastra/pull/32863))
+
+- Work's builder now hands its change request to Review with the new `source_control_hand_off_change_request` session tool. With no change request open, it opens one from the pushed head. When Review sent the card back and the change request is still open, it comments on it instead, saying what changed, which review points were addressed and which checks ran, so reviewers see what the new push fixes. ([#33024](https://github.com/mastra-ai/mastra/pull/33024))
+
+  Building on new Work boards grants the tool beside `source_control_create_change_request`. Stored Work boards whose Building granted `source_control_create_change_request` get the grant once (`work-build-hand-off-v1`).
+
+- A board phase can now grant any session tool, not just `source_control_create_change_request`. This covers Factory's source control and Factory tools, the custom tools you pass in the `tools` option, and Mastra Connect tools. Once a phase of a board grants a tool, sessions can call it only for cards in a phase that grants it, and Factory refuses the call elsewhere, naming the phases that do. A tool no phase grants stays open to every phase. ([#33010](https://github.com/mastra-ai/mastra/pull/33010))
+
+  ```ts
+  defineBoard({
+    phases: {
+      qa: {
+        kind: 'working',
+        // Before: only 'source_control_create_change_request' was accepted.
+        tools: ['source_control_review_change_request', 'deploy_preview'],
+        // ...
+      },
+    },
+  });
+  ```
+
+  Work's Review phase now grants `source_control_review_change_request` and `source_control_request_reviewers`, so the builder can no longer approve its own change request. Existing projects get the same grant on their stored Work board the first time they load, unless an admin already gave Review its own tools.
+
+  `GET /web/factory/tools` lists every tool Factory's sessions get, grouped as `source_control`, `factory`, `integration`, `custom` or `connect`, so the phase editor and **Settings → Tools** can offer them.
+
+  **Breaking:** `FACTORY_PHASE_TOOLS` and the `FactoryPhaseTool` type are removed. A phase's `tools` is now a list of tool ids. A board defined in code that lists the same id twice, or grants `factory_transition_work_item`, `factory_report_outcome` or `factory_self_review`, no longer loads, nor does one with a tool id longer than 64 characters (model providers refuse such tool names). A stored board that lists an id twice still loads, granting it once. Granting a tool to one phase takes it from every other phase of that board, so grant a tool only where you mean to restrict it.
+
+  When several review phases grant `source_control_create_change_request`, the one ending with `factory_self_review` stays the board's self-review, so granting the tool to an earlier review phase no longer moves the self-review there.
+
+- Session agents on Platform sandboxes now restart a sandbox that stopped answering instead of replacing it, so they keep their files, including uncommitted work. The `factory_recreate_sandbox` tool is now the shared `restart_sandbox` tool; agents pass `recreate: true` to get a fresh sandbox when a restart doesn't help. ([#32914](https://github.com/mastra-ai/mastra/pull/32914))
+
+  The workspace panel's sandbox button now restarts too. Its dialog has a "Destroy and recreate it instead" checkbox for when a fresh sandbox is needed, backed by a new `POST /web/user-sessions/:sessionId/sandbox/restart` route.
+
+### Patch Changes
+
+- Fixed the Factory MCP server refusing every Claude or Cursor connection on Factories that use Mastra Platform sign-in and are pinned to an organization. The sign-in token doesn't say what role the person has, so the Factory now looks it up in the organization's member list. ([#32985](https://github.com/mastra-ai/mastra/pull/32985))
+
+  - MCP callers get the same access they have in the Factory UI: viewers can read, members can make changes, admins can change settings.
+  - A role change or removal takes effect within a minute.
+  - If the member list can't be fetched, the call fails with a server error instead of sending the person back to sign in.
+  - Without `MASTRA_PLATFORM_ACCESS_TOKEN` or `MASTRA_PLATFORM_SECRET_KEY`, MCP callers get `403 forbidden` and the Factory warns at startup.
+  - A token for another organization now gets `organization_forbidden` instead of `forbidden`.
+
+- Factory now asks before reviewing a pull request opened by its GitHub app, unless the review phase starts on its own (`autoStart`). Before, any pull request authored by Factory's bot started a review without approval. A second Factory sharing the same GitHub app, such as a local `factory:dev` setup, treated every pull request the other one opened as its own and started reviewing all of them. Pull requests on cards a person started still continue without asking. ([#32888](https://github.com/mastra-ai/mastra/pull/32888))
+
+- Show who each session belongs to. The Factory now remembers the name and avatar of everyone who signs in, so session rows, the owner filter and audit events name their people even when the auth provider can't look them up (for example Platform auth without a credential that may list the organization's members, or people who left). Sessions people start in the sidebar now lead with their owner's avatar instead of a generic person icon. ([#32933](https://github.com/mastra-ai/mastra/pull/32933))
+
+- Platform API keys without a scope work in the Factory again. Factory 0.33.0 refused any key that wasn't scoped to the Factory, but Platform users can't create scoped keys yet, so every org key got a 403 on `/api/mcp`. An unscoped key now gets member access: it can read and work in the Factory, but can't change the Factory's settings. ([#33036](https://github.com/mastra-ai/mastra/pull/33036))
+
+- A Factory viewer can no longer move a shared session onto another thread or start one by opening it. A viewer can still open a running session on the thread it's on, or a stopped one on its own stored thread (the one sharing its id), to watch it. Anything else answers `403 { "error": "read_only" }`. Members open sessions as before. ([#32794](https://github.com/mastra-ai/mastra/pull/32794))
+
+- With WorkOS, people can now change their own personal Factory's settings. When someone signs in without an organization, WorkOS makes them a personal one, but only as a plain member, so the Factory refused them its settings. The Factory now treats a member of their own personal organization as its owner. It recognises that organization by the user id and marker WorkOS gives it when making it. A viewer there still only reads, and anyone else's organization is unaffected. ([#32796](https://github.com/mastra-ai/mastra/pull/32796))
+
+- Updated dependencies [[`7e2ff1e`](https://github.com/mastra-ai/mastra/commit/7e2ff1e17b83d7cd5370c82db711d6a82dc13fb3), [`7e2ff1e`](https://github.com/mastra-ai/mastra/commit/7e2ff1e17b83d7cd5370c82db711d6a82dc13fb3), [`8a15eff`](https://github.com/mastra-ai/mastra/commit/8a15eff06ecd35c2887fe70db427f5cc13d6d647), [`284926d`](https://github.com/mastra-ai/mastra/commit/284926d9dc600f0fffbf0f2f419fa9f6822c1911), [`73f7a65`](https://github.com/mastra-ai/mastra/commit/73f7a65043848a50298f55a0405648cc8985ac84), [`863d020`](https://github.com/mastra-ai/mastra/commit/863d020ab23456d692bb27f219b390a3df05105a), [`7e2ff1e`](https://github.com/mastra-ai/mastra/commit/7e2ff1e17b83d7cd5370c82db711d6a82dc13fb3), [`56509c2`](https://github.com/mastra-ai/mastra/commit/56509c2a844125ecc37a9c581bcedc1cde40ff1d), [`cebd085`](https://github.com/mastra-ai/mastra/commit/cebd0853c05b7c2d450f72660336795d700d3682), [`17e4a4a`](https://github.com/mastra-ai/mastra/commit/17e4a4a5aaef5eb19d28e376693baf9cfd2d7f59), [`aa5aa68`](https://github.com/mastra-ai/mastra/commit/aa5aa68c48f75f9dfef983bc0f731168511548be), [`bb7db14`](https://github.com/mastra-ai/mastra/commit/bb7db1443e884479d2a500770f33817216338715), [`863d020`](https://github.com/mastra-ai/mastra/commit/863d020ab23456d692bb27f219b390a3df05105a), [`0258a84`](https://github.com/mastra-ai/mastra/commit/0258a84c9caf11eb5ec484ab66eff546439b3799), [`e68f1e4`](https://github.com/mastra-ai/mastra/commit/e68f1e4fded15b0f66038a38e75f2ce81d31993b), [`8790526`](https://github.com/mastra-ai/mastra/commit/8790526bbe5abb86215f3b10a78072859919ea6b), [`ca8ed55`](https://github.com/mastra-ai/mastra/commit/ca8ed55d505e93ca6196a149b6073c7836672d17), [`cebd085`](https://github.com/mastra-ai/mastra/commit/cebd0853c05b7c2d450f72660336795d700d3682), [`73f7a65`](https://github.com/mastra-ai/mastra/commit/73f7a65043848a50298f55a0405648cc8985ac84), [`9fd6cb2`](https://github.com/mastra-ai/mastra/commit/9fd6cb280edbac7804e203b0bc41c11918e598cd), [`326e7f2`](https://github.com/mastra-ai/mastra/commit/326e7f2a251be730e1de67def2ee07519b8cd6c4), [`d26d0ef`](https://github.com/mastra-ai/mastra/commit/d26d0efa440007b89516fe17d716cd2ddeb654b8), [`753fa72`](https://github.com/mastra-ai/mastra/commit/753fa728a7ae8fe2f066d87bd57eb37a6e942862), [`c7ed506`](https://github.com/mastra-ai/mastra/commit/c7ed50626e261d542fb0b75a3d4cce03c46f5fbf), [`2bd4222`](https://github.com/mastra-ai/mastra/commit/2bd4222279081408137efb219c5495934ab1aad6), [`d26d0ef`](https://github.com/mastra-ai/mastra/commit/d26d0efa440007b89516fe17d716cd2ddeb654b8), [`436ce1f`](https://github.com/mastra-ai/mastra/commit/436ce1fab4f03bdec6884ac8b46d3219ac84a1f0), [`720f226`](https://github.com/mastra-ai/mastra/commit/720f2266a6a15a18896bd17d44e4591cb4e334f8), [`195eb99`](https://github.com/mastra-ai/mastra/commit/195eb99712c03b57a315024dc7fc9f3f993e7273)]:
+  - @mastra/core@1.90.0-alpha.0
+  - @mastra/auth-studio@1.6.0-alpha.0
+  - @mastra/code-sdk@1.23.2-alpha.0
+  - @mastra/platform-workspace@2.1.0-alpha.0
+  - @mastra/mcp@2.13.0
+
+## 0.34.0
+
+### Minor Changes
+
+- A card now moves when its source closes, or its pull request merges or closes, only where the project's intake routes send it. Integrations no longer move cards on their own, and a card no route takes stays where it is. ([#32816](https://github.com/mastra-ai/mastra/pull/32816))
+
+  **What changed**
+
+  - GitHub, GitLab, Linear, Jira, incident.io, Vanta and Dependabot close handlers no longer move the card. The close reaches the routes as a `work_item.closed` event with its reason, and merges and closes as `pull_request.merged` and `pull_request.closed`.
+  - Work's default routes keep the same moves: completed closes and merges go to Done, and canceled closes go to Canceled. A pull request card whose pull request closes unmerged goes to Canceled, and an issue card whose working pull request closes unmerged goes back to Intake.
+  - The board option `sourceClosed` is removed. A board that still declares it fails to load, with a message to add a route instead.
+  - Event rule contexts no longer carry `boardClosure`, and `pullRequestLoop` no longer carries `completed` and `canceled`.
+
+  **Migrating a board that declared `sourceClosed`**
+
+  Before:
+
+  ```ts
+  defineBoard({
+    id: 'release',
+    sourceClosed: { completed: 'shipped', canceled: 'dropped' },
+    // ...
+  });
+  ```
+
+  After, remove `sourceClosed` from the board declaration, then add these intake routes on the board's **Routing** page, or send each one in its own `POST /web/factory/projects/:id/intake-routes` request:
+
+  ```ts
+  [
+    {
+      name: 'Closed issues ship',
+      on: ['work_item.closed'],
+      when: { operator: 'AND', conditions: [{ field: 'event.reason', operator: 'equals', value: 'completed' }] },
+      target: { boardKey: 'release', phaseKey: 'shipped' },
+    },
+    {
+      name: 'Canceled issues drop',
+      on: ['work_item.closed'],
+      when: { operator: 'AND', conditions: [{ field: 'event.reason', operator: 'equals', value: 'canceled' }] },
+      target: { boardKey: 'release', phaseKey: 'dropped' },
+    },
+    {
+      name: 'Merged pull requests ship',
+      on: ['pull_request.merged'],
+      target: { boardKey: 'release', phaseKey: 'shipped' },
+    },
+    {
+      name: 'Closed pull requests drop',
+      on: ['pull_request.closed'],
+      when: { operator: 'AND', conditions: [{ field: 'source.kind', operator: 'equals', value: 'pull_request' }] },
+      target: { boardKey: 'release', phaseKey: 'dropped' },
+    },
+    {
+      name: 'Issues whose pull request closed go back to the first phase',
+      on: ['pull_request.closed'],
+      when: {
+        operator: 'AND',
+        conditions: [
+          { field: 'source.kind', operator: 'not_equals', value: 'pull_request' },
+          { field: 'pullRequest.working', operator: 'equals', value: true },
+        ],
+      },
+      target: { boardKey: 'release', phaseKey: 'backlog' },
+    },
+  ];
+  ```
+
+  Replace `backlog` with your board's first phase.
+
+- Factory reviews now end with a board outcome, so any board can have review, self-review and pull request review phases with its own keys. ([#32693](https://github.com/mastra-ai/mastra/pull/32693))
+
+  **What changed**
+
+  - `factory_record_review_verdict` and `factory_review_source` are removed. A review run ends with `factory_report_outcome` and an outcome its phase declares. Work's Review declares `approve` (the card stays) and `request-changes` (an issue card goes back to Building).
+  - A phase's `tools` now grants `source_control_create_change_request`, the only restricted tool. Once a phase of a board grants it, sessions open change requests only from cards in a granting phase; a board that grants it nowhere leaves it to every phase. A card that already has a change request, a pull request's own card and a change request on another repository aren't restricted. Boards stored in a project are migrated when they load: review phases get the outcomes their old tools gave them, a self-review phase grants the change request tool and ends with `factory_self_review`, an exit tool with no `approved` gets the outcome it used to default to written down, and the retired tool names are dropped. A board defined in code that still grants a retired tool fails to load; update it as below.
+  - Every reported outcome is recorded on the card with the commit it was reported at and a count per phase and outcome. A person moving the card resets the counts.
+  - `factory_report_outcome` takes a full `headSha` and optional Markdown `details`, which the next phase's session reads. A review-context phase must name the head it reviewed when the card has a change request, so a push during a review is never counted as reviewed; an exit tool's review result that names no head records none, so the review runs again. Other phases fall back to the change request's synced head.
+  - An outcome may keep the card in its own phase.
+  - An exit tool now ends its phase with a result: a call that **names an outcome** (`exitOutcome`) reports it when the phase declares it, an **approved** call (the tool succeeded) reports the outcome `exitTool.approved` names (left unset, the session reports the outcome itself once the call was approved), a **refused** one (a person declined it, or the tool refused, such as a rejected plan) reports `exitTool.refused`, or keeps the card in the phase when it's unset, and a call that throws, or returns `isError` or an `error`, reports nothing. Only a call made on the card's current visit to the phase ends it, so a session's earlier rounds never end a later one. `factory_report_outcome` refuses both outcomes, and a run that ends before the exit tool ended the phase gets one more run naming it before the card needs attention.
+  - `source_control_create_change_request` takes an optional full `headSha`: when the pushed branch is at another commit, the change request it opened is closed and the call fails. `factory_self_review` passes the head it approved.
+  - Hosts that run phases themselves can wire `factory_self_review`'s approval with `openChangeRequestWith(tools.source_control_create_change_request)` (passed to `createFactoryOutcomeTools` as `openChangeRequest`) and read exit tool calls with `readExitResult`; `exitOutcome`, `exitApproved` and `exitRefused` build the results a custom exit tool returns.
+  - New `factory_self_review` exit tool for self-review phases: it reports the outcome it names, with the findings. Given a change request, it first asks for approval (unless the phase approves on its own) and opens it; this is the only way such a phase opens one, and a declined approval is an error that reports nothing.
+  - The `factory-phase` signal names the change request a card is linked to, its author, its repository and the Factory session link.
+  - The self-review skill now parks the card on its third round of requested changes, counting rounds from the signal.
+
+  **Before**
+
+  ```typescript
+  check: {
+    kind: 'working',
+    runner: { skill: 'factory-self-review', context: 'review' },
+    tools: ['factory_record_review_verdict'],
+    nextPhases: ['build', 'inbox', 'pr'],
+  },
+  ```
+
+  **After**
+
+  ```typescript
+  check: {
+    kind: 'working',
+    runner: { skill: 'factory-self-review', context: 'review' },
+    tools: ['source_control_create_change_request'],
+    exitTool: { id: 'factory_self_review', autoApprove: true },
+    outcomes: [
+      { key: 'approve', label: 'Approved', to: 'check' },
+      { key: 'request-changes', label: 'Changes requested', to: 'build' },
+      { key: 'park', label: 'Needs a person', to: 'inbox' },
+    ],
+    nextPhases: ['build', 'inbox', 'pr'],
+  },
+  ```
+
+  A board defined in code no longer gets an `approved` outcome picked for its exit tool. Name it, or the session reports the outcome with `factory_report_outcome` once the call is approved (stored boards get the old pick written down when they load):
+
+  ```typescript
+  // Before: an approved plan moved the card to Build without saying so
+  exitTool: { id: 'submit_plan', autoApprove: true },
+  // After
+  exitTool: { id: 'submit_plan', approved: 'build', autoApprove: true },
+  ```
+
+- Factory boards no longer infer roles (triage, build, self-review, pull request review). Every board behaviour now comes from the phases themselves: their runner context, outcomes, granted `tools`, next phases and terminal order. Custom boards get triage, work acceptance, Work-page starters and the pull request loop without matching Work's phase keys. ([#32711](https://github.com/mastra-ai/mastra/pull/32711))
+
+  **Breaking:** the board catalog (`GET /web/factory/projects/:projectId/boards`) no longer sends `flow`. Read each phase's `kind`, `context`, `outcomes` and `tools` instead.
+
+  Pull request feedback and merge notices go to the session that pushed to or opened the change request. Factory records its runner context on the card; review sessions never count.
+
+  The `factory-phase` signal drops `Board phases by part:`. Each `Outcomes:` arrow now names the target phase's key and kind, and a new `Opening change requests:` line says which phases open change requests:
+
+  ```text
+  Outcomes: approve: Approve → PR review (pr-review, working, review context); request-changes: Request changes → Building (execute, working, work context)
+  Opening change requests: this phase opens them with source_control_create_change_request.
+  ```
+
+### Patch Changes
+
+- The `factory_switch_session_model` tool description now says that a model switch applies from the session's next run. A run in progress finishes on the model it started with. ([#32814](https://github.com/mastra-ai/mastra/pull/32814))
+
+- The environment build detail route, `GET …/environment/builds/:buildId`, takes `?logsOffset=N` and returns one page of the build's log from that line, so a client can page through or tail the log. Without it, the route returns only the status, error and `failedStep`, so polling a running build no longer reads its log. ([#32033](https://github.com/mastra-ai/mastra/pull/32033))
+
+  ```ts
+  // Before: GET …/environment/builds/:buildId returned the whole log.
+  // After: ask for a page and keep reading from the lines you got.
+  let offset = 0;
+  const { build } = await fetch(`${base}/environment/builds/${buildId}?logsOffset=${offset}`).then(r => r.json());
+  offset += build.logs?.length ?? 0;
+  ```
+
+- Fixed sessions following a Factory card not being told when a later stage ended. Once one stage had reported that it was done, the stages after it ended without a notice. Also fixed a "finished" notice sent when a person moved a card into a stage, before that stage had started. ([#32812](https://github.com/mastra-ai/mastra/pull/32812))
+
+- Repository build badges now come from the environment build's log when the build finishes, instead of from whichever session booted next. A repository whose steps were all cached keeps its earlier badge. A failed setup command's badge now says how it exited and shows its last lines of output, for example `Setup command exited with code 1: cat: site.config.json: No such file or directory`, with a link that opens the build log at that repository's step. ([#32752](https://github.com/mastra-ai/mastra/pull/32752))
+
+- Factory reads its Mastra Gateway credits (balance, whether the key is out of credits, and where to add more) from the gateway for the member's or organization's key its runs use (never the deployment's server key; runs on it show no credits state), falling back to Mastra billing only for v1 keys, which the gateway can't answer for (a v2 key the gateway doesn't answer for shows no credits state), so keys that route through the organization's own provider keys no longer show the out-of-credits notice. A Factory's session reads the credits of the key its runs use: the organization's for a Factory that runs on organization keys, the caller's own otherwise. ([#32688](https://github.com/mastra-ai/mastra/pull/32688))
+
+- Fixed `submit_plan` failing with "this session has no workspace root" in Factory sessions on remote sandboxes. A dynamic workspace that records the session's root after the session is created (for example, a remote sandbox that only learns its checkout directory on its first file operation) now writes to the live session state instead of a discarded pre-session copy, so later turns such as planning after triage see the root. ([#32892](https://github.com/mastra-ai/mastra/pull/32892))
+
+- Updated dependencies [[`5b66c54`](https://github.com/mastra-ai/mastra/commit/5b66c5477d8d7a5a3cca279fbc74f02fef26a9ef), [`03fead4`](https://github.com/mastra-ai/mastra/commit/03fead486e9802aaed5ff038358fcddc2bd3e922), [`92fa261`](https://github.com/mastra-ai/mastra/commit/92fa261798c93cefd48ca42c4883c7f8babd82b4), [`5ffb62f`](https://github.com/mastra-ai/mastra/commit/5ffb62fa6f6f2122499c8fc7396b6b9bfb475f7d), [`7b0c0ec`](https://github.com/mastra-ai/mastra/commit/7b0c0ecfb235f059113349a3de2503bb5d2a662e), [`7679b75`](https://github.com/mastra-ai/mastra/commit/7679b75d00396875e2ace96d520b8ef293d6b77e), [`ef4fcbe`](https://github.com/mastra-ai/mastra/commit/ef4fcbe86982da021710dc28976eb50059413ef3), [`92fa261`](https://github.com/mastra-ai/mastra/commit/92fa261798c93cefd48ca42c4883c7f8babd82b4), [`c0a0df9`](https://github.com/mastra-ai/mastra/commit/c0a0df9a1a2f1febc55b48e203eb97967c752149), [`bc8c7c3`](https://github.com/mastra-ai/mastra/commit/bc8c7c3adacbaa9525d1b0e9e4ee3af241a26190), [`fc7f124`](https://github.com/mastra-ai/mastra/commit/fc7f1243d234399bbca39bf65ee56c21b7cdeae0), [`47875d6`](https://github.com/mastra-ai/mastra/commit/47875d6562b3e18cf258965f163ab9789e80727a), [`978a71e`](https://github.com/mastra-ai/mastra/commit/978a71e47c9a0960c836dd129c4af4b52da97fbc), [`674b7a9`](https://github.com/mastra-ai/mastra/commit/674b7a93b840e640f0351a3edb5ebd2179f85ff7), [`d51fe2b`](https://github.com/mastra-ai/mastra/commit/d51fe2b40998e06c00606d2df6910c0764e0185b), [`14a6df2`](https://github.com/mastra-ai/mastra/commit/14a6df23e134c0de7f3d2eee54551c676e7d6ceb), [`932c523`](https://github.com/mastra-ai/mastra/commit/932c5230018b39469600d7579472f325f122af52), [`03fead4`](https://github.com/mastra-ai/mastra/commit/03fead486e9802aaed5ff038358fcddc2bd3e922), [`e62016a`](https://github.com/mastra-ai/mastra/commit/e62016af1f52f82a511247f0694f77fc15182833)]:
+  - @mastra/core@1.89.0
+  - @mastra/code-sdk@1.23.1
+  - @mastra/platform-workspace@2.0.1
+  - @mastra/mcp@2.13.0
+
+## 0.34.0-alpha.1
+
+### Patch Changes
+
+- Updated dependencies [[`978a71e`](https://github.com/mastra-ai/mastra/commit/978a71e47c9a0960c836dd129c4af4b52da97fbc)]:
+  - @mastra/platform-workspace@2.0.1-alpha.1
+
+## 0.34.0-alpha.0
+
+### Minor Changes
+
+- A card now moves when its source closes, or its pull request merges or closes, only where the project's intake routes send it. Integrations no longer move cards on their own, and a card no route takes stays where it is. ([#32816](https://github.com/mastra-ai/mastra/pull/32816))
+
+  **What changed**
+
+  - GitHub, GitLab, Linear, Jira, incident.io, Vanta and Dependabot close handlers no longer move the card. The close reaches the routes as a `work_item.closed` event with its reason, and merges and closes as `pull_request.merged` and `pull_request.closed`.
+  - Work's default routes keep the same moves: completed closes and merges go to Done, and canceled closes go to Canceled. A pull request card whose pull request closes unmerged goes to Canceled, and an issue card whose working pull request closes unmerged goes back to Intake.
+  - The board option `sourceClosed` is removed. A board that still declares it fails to load, with a message to add a route instead.
+  - Event rule contexts no longer carry `boardClosure`, and `pullRequestLoop` no longer carries `completed` and `canceled`.
+
+  **Migrating a board that declared `sourceClosed`**
+
+  Before:
+
+  ```ts
+  defineBoard({
+    id: 'release',
+    sourceClosed: { completed: 'shipped', canceled: 'dropped' },
+    // ...
+  });
+  ```
+
+  After, remove `sourceClosed` from the board declaration, then add these intake routes on the board's **Routing** page, or send each one in its own `POST /web/factory/projects/:id/intake-routes` request:
+
+  ```ts
+  [
+    {
+      name: 'Closed issues ship',
+      on: ['work_item.closed'],
+      when: { operator: 'AND', conditions: [{ field: 'event.reason', operator: 'equals', value: 'completed' }] },
+      target: { boardKey: 'release', phaseKey: 'shipped' },
+    },
+    {
+      name: 'Canceled issues drop',
+      on: ['work_item.closed'],
+      when: { operator: 'AND', conditions: [{ field: 'event.reason', operator: 'equals', value: 'canceled' }] },
+      target: { boardKey: 'release', phaseKey: 'dropped' },
+    },
+    {
+      name: 'Merged pull requests ship',
+      on: ['pull_request.merged'],
+      target: { boardKey: 'release', phaseKey: 'shipped' },
+    },
+    {
+      name: 'Closed pull requests drop',
+      on: ['pull_request.closed'],
+      when: { operator: 'AND', conditions: [{ field: 'source.kind', operator: 'equals', value: 'pull_request' }] },
+      target: { boardKey: 'release', phaseKey: 'dropped' },
+    },
+    {
+      name: 'Issues whose pull request closed go back to the first phase',
+      on: ['pull_request.closed'],
+      when: {
+        operator: 'AND',
+        conditions: [
+          { field: 'source.kind', operator: 'not_equals', value: 'pull_request' },
+          { field: 'pullRequest.working', operator: 'equals', value: true },
+        ],
+      },
+      target: { boardKey: 'release', phaseKey: 'backlog' },
+    },
+  ];
+  ```
+
+  Replace `backlog` with your board's first phase.
+
+- Factory reviews now end with a board outcome, so any board can have review, self-review and pull request review phases with its own keys. ([#32693](https://github.com/mastra-ai/mastra/pull/32693))
+
+  **What changed**
+
+  - `factory_record_review_verdict` and `factory_review_source` are removed. A review run ends with `factory_report_outcome` and an outcome its phase declares. Work's Review declares `approve` (the card stays) and `request-changes` (an issue card goes back to Building).
+  - A phase's `tools` now grants `source_control_create_change_request`, the only restricted tool. Once a phase of a board grants it, sessions open change requests only from cards in a granting phase; a board that grants it nowhere leaves it to every phase. A card that already has a change request, a pull request's own card and a change request on another repository aren't restricted. Boards stored in a project are migrated when they load: review phases get the outcomes their old tools gave them, a self-review phase grants the change request tool and ends with `factory_self_review`, an exit tool with no `approved` gets the outcome it used to default to written down, and the retired tool names are dropped. A board defined in code that still grants a retired tool fails to load; update it as below.
+  - Every reported outcome is recorded on the card with the commit it was reported at and a count per phase and outcome. A person moving the card resets the counts.
+  - `factory_report_outcome` takes a full `headSha` and optional Markdown `details`, which the next phase's session reads. A review-context phase must name the head it reviewed when the card has a change request, so a push during a review is never counted as reviewed; an exit tool's review result that names no head records none, so the review runs again. Other phases fall back to the change request's synced head.
+  - An outcome may keep the card in its own phase.
+  - An exit tool now ends its phase with a result: a call that **names an outcome** (`exitOutcome`) reports it when the phase declares it, an **approved** call (the tool succeeded) reports the outcome `exitTool.approved` names (left unset, the session reports the outcome itself once the call was approved), a **refused** one (a person declined it, or the tool refused, such as a rejected plan) reports `exitTool.refused`, or keeps the card in the phase when it's unset, and a call that throws, or returns `isError` or an `error`, reports nothing. Only a call made on the card's current visit to the phase ends it, so a session's earlier rounds never end a later one. `factory_report_outcome` refuses both outcomes, and a run that ends before the exit tool ended the phase gets one more run naming it before the card needs attention.
+  - `source_control_create_change_request` takes an optional full `headSha`: when the pushed branch is at another commit, the change request it opened is closed and the call fails. `factory_self_review` passes the head it approved.
+  - Hosts that run phases themselves can wire `factory_self_review`'s approval with `openChangeRequestWith(tools.source_control_create_change_request)` (passed to `createFactoryOutcomeTools` as `openChangeRequest`) and read exit tool calls with `readExitResult`; `exitOutcome`, `exitApproved` and `exitRefused` build the results a custom exit tool returns.
+  - New `factory_self_review` exit tool for self-review phases: it reports the outcome it names, with the findings. Given a change request, it first asks for approval (unless the phase approves on its own) and opens it; this is the only way such a phase opens one, and a declined approval is an error that reports nothing.
+  - The `factory-phase` signal names the change request a card is linked to, its author, its repository and the Factory session link.
+  - The self-review skill now parks the card on its third round of requested changes, counting rounds from the signal.
+
+  **Before**
+
+  ```typescript
+  check: {
+    kind: 'working',
+    runner: { skill: 'factory-self-review', context: 'review' },
+    tools: ['factory_record_review_verdict'],
+    nextPhases: ['build', 'inbox', 'pr'],
+  },
+  ```
+
+  **After**
+
+  ```typescript
+  check: {
+    kind: 'working',
+    runner: { skill: 'factory-self-review', context: 'review' },
+    tools: ['source_control_create_change_request'],
+    exitTool: { id: 'factory_self_review', autoApprove: true },
+    outcomes: [
+      { key: 'approve', label: 'Approved', to: 'check' },
+      { key: 'request-changes', label: 'Changes requested', to: 'build' },
+      { key: 'park', label: 'Needs a person', to: 'inbox' },
+    ],
+    nextPhases: ['build', 'inbox', 'pr'],
+  },
+  ```
+
+  A board defined in code no longer gets an `approved` outcome picked for its exit tool. Name it, or the session reports the outcome with `factory_report_outcome` once the call is approved (stored boards get the old pick written down when they load):
+
+  ```typescript
+  // Before: an approved plan moved the card to Build without saying so
+  exitTool: { id: 'submit_plan', autoApprove: true },
+  // After
+  exitTool: { id: 'submit_plan', approved: 'build', autoApprove: true },
+  ```
+
+- Factory boards no longer infer roles (triage, build, self-review, pull request review). Every board behaviour now comes from the phases themselves: their runner context, outcomes, granted `tools`, next phases and terminal order. Custom boards get triage, work acceptance, Work-page starters and the pull request loop without matching Work's phase keys. ([#32711](https://github.com/mastra-ai/mastra/pull/32711))
+
+  **Breaking:** the board catalog (`GET /web/factory/projects/:projectId/boards`) no longer sends `flow`. Read each phase's `kind`, `context`, `outcomes` and `tools` instead.
+
+  Pull request feedback and merge notices go to the session that pushed to or opened the change request. Factory records its runner context on the card; review sessions never count.
+
+  The `factory-phase` signal drops `Board phases by part:`. Each `Outcomes:` arrow now names the target phase's key and kind, and a new `Opening change requests:` line says which phases open change requests:
+
+  ```text
+  Outcomes: approve: Approve → PR review (pr-review, working, review context); request-changes: Request changes → Building (execute, working, work context)
+  Opening change requests: this phase opens them with source_control_create_change_request.
+  ```
+
+### Patch Changes
+
+- The `factory_switch_session_model` tool description now says that a model switch applies from the session's next run. A run in progress finishes on the model it started with. ([#32814](https://github.com/mastra-ai/mastra/pull/32814))
+
+- The environment build detail route, `GET …/environment/builds/:buildId`, takes `?logsOffset=N` and returns one page of the build's log from that line, so a client can page through or tail the log. Without it, the route returns only the status, error and `failedStep`, so polling a running build no longer reads its log. ([#32033](https://github.com/mastra-ai/mastra/pull/32033))
+
+  ```ts
+  // Before: GET …/environment/builds/:buildId returned the whole log.
+  // After: ask for a page and keep reading from the lines you got.
+  let offset = 0;
+  const { build } = await fetch(`${base}/environment/builds/${buildId}?logsOffset=${offset}`).then(r => r.json());
+  offset += build.logs?.length ?? 0;
+  ```
+
+- Fixed sessions following a Factory card not being told when a later stage ended. Once one stage had reported that it was done, the stages after it ended without a notice. Also fixed a "finished" notice sent when a person moved a card into a stage, before that stage had started. ([#32812](https://github.com/mastra-ai/mastra/pull/32812))
+
+- Repository build badges now come from the environment build's log when the build finishes, instead of from whichever session booted next. A repository whose steps were all cached keeps its earlier badge. A failed setup command's badge now says how it exited and shows its last lines of output, for example `Setup command exited with code 1: cat: site.config.json: No such file or directory`, with a link that opens the build log at that repository's step. ([#32752](https://github.com/mastra-ai/mastra/pull/32752))
+
+- Factory reads its Mastra Gateway credits (balance, whether the key is out of credits, and where to add more) from the gateway for the member's or organization's key its runs use (never the deployment's server key; runs on it show no credits state), falling back to Mastra billing only for v1 keys, which the gateway can't answer for (a v2 key the gateway doesn't answer for shows no credits state), so keys that route through the organization's own provider keys no longer show the out-of-credits notice. A Factory's session reads the credits of the key its runs use: the organization's for a Factory that runs on organization keys, the caller's own otherwise. ([#32688](https://github.com/mastra-ai/mastra/pull/32688))
+
+- Fixed `submit_plan` failing with "this session has no workspace root" in Factory sessions on remote sandboxes. A dynamic workspace that records the session's root after the session is created (for example, a remote sandbox that only learns its checkout directory on its first file operation) now writes to the live session state instead of a discarded pre-session copy, so later turns such as planning after triage see the root. ([#32892](https://github.com/mastra-ai/mastra/pull/32892))
+
+- Updated dependencies [[`5b66c54`](https://github.com/mastra-ai/mastra/commit/5b66c5477d8d7a5a3cca279fbc74f02fef26a9ef), [`03fead4`](https://github.com/mastra-ai/mastra/commit/03fead486e9802aaed5ff038358fcddc2bd3e922), [`92fa261`](https://github.com/mastra-ai/mastra/commit/92fa261798c93cefd48ca42c4883c7f8babd82b4), [`5ffb62f`](https://github.com/mastra-ai/mastra/commit/5ffb62fa6f6f2122499c8fc7396b6b9bfb475f7d), [`7b0c0ec`](https://github.com/mastra-ai/mastra/commit/7b0c0ecfb235f059113349a3de2503bb5d2a662e), [`7679b75`](https://github.com/mastra-ai/mastra/commit/7679b75d00396875e2ace96d520b8ef293d6b77e), [`ef4fcbe`](https://github.com/mastra-ai/mastra/commit/ef4fcbe86982da021710dc28976eb50059413ef3), [`92fa261`](https://github.com/mastra-ai/mastra/commit/92fa261798c93cefd48ca42c4883c7f8babd82b4), [`c0a0df9`](https://github.com/mastra-ai/mastra/commit/c0a0df9a1a2f1febc55b48e203eb97967c752149), [`bc8c7c3`](https://github.com/mastra-ai/mastra/commit/bc8c7c3adacbaa9525d1b0e9e4ee3af241a26190), [`fc7f124`](https://github.com/mastra-ai/mastra/commit/fc7f1243d234399bbca39bf65ee56c21b7cdeae0), [`47875d6`](https://github.com/mastra-ai/mastra/commit/47875d6562b3e18cf258965f163ab9789e80727a), [`674b7a9`](https://github.com/mastra-ai/mastra/commit/674b7a93b840e640f0351a3edb5ebd2179f85ff7), [`d51fe2b`](https://github.com/mastra-ai/mastra/commit/d51fe2b40998e06c00606d2df6910c0764e0185b), [`14a6df2`](https://github.com/mastra-ai/mastra/commit/14a6df23e134c0de7f3d2eee54551c676e7d6ceb), [`932c523`](https://github.com/mastra-ai/mastra/commit/932c5230018b39469600d7579472f325f122af52), [`03fead4`](https://github.com/mastra-ai/mastra/commit/03fead486e9802aaed5ff038358fcddc2bd3e922), [`e62016a`](https://github.com/mastra-ai/mastra/commit/e62016af1f52f82a511247f0694f77fc15182833)]:
+  - @mastra/core@1.89.0-alpha.0
+  - @mastra/code-sdk@1.23.1-alpha.0
+  - @mastra/platform-workspace@2.0.1-alpha.0
+  - @mastra/mcp@2.13.0
+
+## 0.33.0
+
+### Minor Changes
+
+- The Factory MCP server now lives at `https://<your-factory>/api/mcp`, the URL MCP clients expect from a Mastra app, in place of Mastra's built-in MCP server. A Factory no longer serves the built-in server while its own is on. ([#32682](https://github.com/mastra-ai/mastra/pull/32682))
+
+  The old `https://<your-factory>/mcp` URL redirects to the new one, and tokens issued for it are still accepted, so connected clients keep working. Register `https://<your-factory>/api/mcp` as a Resource Indicator on your authorization server so new clients can sign in.
+
+  Clients that can't sign in with OAuth can also send a Platform API key in a static header, as they could with the built-in server:
+
+  ```sh
+  claude mcp add --transport http factory https://<your-factory>/api/mcp --header "Authorization: Bearer <api-key>"
+  ```
+
+- The Factory now gives every caller one of three access levels, and refuses what their level doesn't allow: ([#32695](https://github.com/mastra-ai/mastra/pull/32695))
+
+  - **Read:** look at the Factory. Readers can make `GET` requests, mark their own attention items read, archived or restored, dry-run intake, and open a session to watch it (a `factory:read` key watches through the session's `GET` routes instead, since opening can start a session or a thread). Over MCP they get only the lookup tools. Anything else answers `403 { "error": "read_only" }`.
+  - **Write:** also start sessions, move cards, answer approvals, and change their own settings.
+  - **Admin:** also change the Factory's settings: the project, its environment, sandbox variables and source control. Others get `403 { "error": "organization_admin_required" }`.
+
+  **People** get the level of their organization role: `viewer` reads, `admin` and `owner` administer, other roles write. When a Platform or WorkOS sign-in can't say the caller's role in the organization they act in, they're refused with `403 { "error": "forbidden" }` instead of being guessed at. MCP over OAuth acts as the signed-in person.
+
+  **Platform API keys** need a Factory scope: `factory:read` reads, `factory:write` writes. A key can't do more than its owner, and Platform reports a key's owner as a member, so no key changes the Factory's settings. Keys without a scope, or scoped to anything else (`org:read` and `org:write` included), are refused with `403 { "error": "forbidden" }`.
+
+  `GET /auth/me` now reports `user.access` (`read`, `write` or `admin`) so the UI can hide changes it would refuse.
+
+  **Migrating:** recreate Platform API keys used with the Factory with a `factory:read` or `factory:write` scope; unscoped and `org:*` keys stop working. Viewers can no longer change things, and members can no longer change the Factory's project, environment, sandbox variables or source control. Give people who need those an `admin` role.
+
+- Added an experimental `experimentalCodeMode` option to `MastraFactory`, off by default. When set, Factory sessions get an `execute` tool that runs a JavaScript program calling the session tools, with each call following the session approval rules. The host's Mastra Code setting does not turn it on. ([#32534](https://github.com/mastra-ai/mastra/pull/32534))
+
+  ```ts
+  new MastraFactory({ storage, experimentalCodeMode: true });
+  ```
+
+- Removed the retired `joinClosedIssue` field from intake rules. The intake rules API no longer returns it and refuses it on create and update (`422 invalid_intake_route`). Rules that joined a pull request to the card of the issue it closes are switched off once and lose the join, so they read as the plain pull request rule they otherwise are; pull requests already link to that card on their own. Each one an admin had changed and still had switched on is named in the project's intake decision log. ([#32687](https://github.com/mastra-ai/mastra/pull/32687))
+
+  Drop the field from intake rule requests. To move the issue's card when its pull request opens, add a card-move rule on `pull_request.opened` instead:
+
+  ```diff
+   POST /web/factory/projects/:id/intake-routes
+   {
+     "name": "Pull requests take their issue to Review",
+  -  "target": { "boardKey": "work", "phaseKey": null, "joinClosedIssue": true }
+  +  "target": { "boardKey": "work", "phaseKey": "pr-review" },
+  +  "on": ["pull_request.opened"],
+  +  "pullRequestOpenedMovesOnly": true
+   }
+  ```
+
+- Every project now files new items by its intake order. The older `route-list` evaluator, which filed an item no intake rule took on the default board's first phase, is removed, and `FACTORY_INTAKE_EVALUATOR` is no longer read (Factory logs a warning when it is set). ([#32697](https://github.com/mastra-ai/mastra/pull/32697))
+
+  **What changes on upgrade:** a project that was still on `route-list` now leaves an item no rule takes Not routed instead of filing it on the default board. Before upgrading, check each such project with `GET /web/factory/projects/:id/intake-order` and its rules, and keep a catch-all rule (such as `Everything else goes to Work › Intake`) where unmatched items should still get a card. Not routed items show in the decision log, where Route again files them once a rule takes them.
+
+  **API:** `GET .../intake-order` no longer returns `evaluator`, `evaluatorSource`, `projectEvaluator` or `comparison`, and `PUT .../intake-order` requires `boardKeys` and refuses the `evaluator` field with `invalid_intake_route` (422). Dry-run and test responses no longer carry `evaluator`. Recorded intake decisions keep their `evaluator` so older `route-list` decisions still read.
+
+  **Studio:** the routing page drops the route-list notices, comparison line and the `routeList` prop.
+
+- Added support for several subscriptions of one provider per member. A member can connect up to 10 Claude Pro/Max, ChatGPT, GitHub Copilot or SuperGrok accounts per provider, and an organization 10 shared ones. Over the cap, sign-in returns 409 `account_limit_reached`. ([#32257](https://github.com/mastra-ai/mastra/pull/32257))
+
+  Each account is listed on its provider in `GET /web/config/providers` under `accounts`, with its id, its name (the email for Claude, ChatGPT and SuperGrok) and `owner`. Members see `owner` on a shared account only when they are org admins.
+
+  New routes act on one account: `PATCH /web/config/providers/:provider/oauth/accounts/:accountId` renames it, `DELETE` on the same path signs it out and keeps the others. Starting a sign-in with `addAccount: true` adds a subscription, and with `accountId` signs in again to one.
+
+  Signing in with an account that is already connected updates it instead of adding it twice, keeps a name set with rename, and the completion returns `alreadySignedIn: { label? }`. GitHub Copilot shares no account identity, so the same subscription signed in twice there counts as two accounts.
+
+  When one subscription hits its rate limit or quota, the next request moves to the member's next subscription of that provider before falling back to another model, and the transcript records which account it switched to. Members with one subscription see no change.
+
+- Removed the `rules` option from Factory's integrations. `GithubIntegration`, `PlatformGithubIntegration`, `GitLabIntegration`, `PlatformGitLabIntegration`, the Linear, Jira and incident.io integrations, and `platform.github` on `MastraFactory` no longer take per-event handler overrides; they always run Factory's built-in handlers. `GithubRuleOverrides` and the other `*RuleOverrides` types and `resolve*Rules` helpers are gone. ([#32522](https://github.com/mastra-ai/mastra/pull/32522))
+
+  Passing `rules` now throws at construction, so a deployment that filtered intake in code doesn't silently start filing every item. Use intake rules instead: to file only issues labelled `factory`, add a rule to the board with the condition `item.labels contains factory`. On projects still using the older `route-list` evaluator, items no rule takes are filed on the default board's first phase: check the project with `GET .../intake-order`, switch it to `intake-order` and confirm the switch before dropping the old filter. The default `Everything else goes to Work › Intake` rule also takes every item, so narrow or disable it too. Under `intake-order`, items no rule takes get no card.
+
+  ```ts
+  // Before
+  new MastraFactory({ storage, platform: { github: { rules: { issueOpened: onlyLabelled } } } });
+
+  // After: drop `rules` and add an intake rule on the board: item.labels contains factory
+  new MastraFactory({ storage });
+  ```
+
+- **Update Linear issues from Factory sessions** ([#32314](https://github.com/mastra-ai/mastra/pull/32314))
+
+  Factory workers can list a Linear issue’s workflow states and change its state, title, or description. For example, use `linear_edit_issue` with `{"issue":"ENG-42","state":"In Progress"}`. Reconnect Linear if the previous grant does not allow issue updates.
+
+  **Why:** Keep a linked Linear issue current as work progresses in Factory.
+
+### Patch Changes
+
+- Fixed Factory pushes to existing GitHub pull requests for followed Work cards. Pass the card UUID in `source_control_push_branch({ workItem: "<card UUID>" })` to fast-forward its PR branch without changing your session branch. The PR branch must be in the selected repository; pushes to fork branches are not supported. ([#32478](https://github.com/mastra-ai/mastra/pull/32478))
+
+- Fixed a card's kickoff reaching the agent two or three times when its run was started while the session was still busy. The agent now gets the kickoff once. ([#32740](https://github.com/mastra-ai/mastra/pull/32740))
+
+- Update Factory onboarding recommendations and tenant fallbacks for connected providers to GPT-6.1 Sol, Claude Fable 5.2, Grok 4.7, Gemini 4 Neon, and DeepSeek V4 Pro. Saved choices are unchanged. ([#32328](https://github.com/mastra-ai/mastra/pull/32328))
+
+- Fixed Factory sessions on the evented engine never hearing about reviews on the pull requests they opened. The session was not subscribed to its pull request or merge request, and audit events for `git commit`, `git push` and `gh pr create` were dropped, because the step that ran the tool had lost the session's organization and project. Both are now restored from the stored session row. ([#32748](https://github.com/mastra-ai/mastra/pull/32748))
+
+  Agent audit events are filed under the project of the stored session row, even when session state names a different one. An event for a session whose row has no project is not recorded.
+
+  A session now has at most one subscription per pull request or merge request, enforced by a unique index on `integration_subscriptions`. A database that already holds duplicate subscriptions from an earlier version keeps them: the index is then not created, Factory logs a warning at startup, and the index is added once the duplicates are removed.
+
+- Board rules now make every call about where pull request events move a card. Factory no longer runs hidden checks of its own on top of them. ([#32142](https://github.com/mastra-ai/mastra/pull/32142))
+
+  **What changed**
+
+  - Rules can test two new facts on pull request events: whether the person behind the event has write access to the repository (or is Factory), and whether the pull request is the one the card works on.
+  - The built-in Work rules for opened pull requests, pushes and review requests check write access in their conditions, so the board shows the protection. Someone without write access still can't start a review run on their code.
+  - Existing projects keep their protection. The next time Factory reads an older project's rules, it adds the hidden outside-author check to the conditions of the rules that relied on it.
+  - The "Let outside authors match" option is gone. You can now see and edit the protection in each rule's conditions.
+
+  **Custom boards**
+
+  A custom board with its own pull request review phase only moves cards when a pull request opens, gets new commits or gets a review request if you add rules for those events. Merges and closes still work without extra rules.
+
+- Fixed pull requests Factory opened from a card landing on a new card in Intake instead of on the card that wrote them. This happened for cards created by hand or from a Slack thread, and for cards filed from a Dependabot alert. The pull request now joins its card, which moves on to pull request review and keeps its own title and source. Pull requests from anyone else are filed as before. ([#32377](https://github.com/mastra-ai/mastra/pull/32377))
+
+- Fixed repositories with no setup command keeping an old "Last build failed" badge in Factory settings. Once the environment build clones such a repository, it now shows as set up, which clears the old error. ([#32728](https://github.com/mastra-ai/mastra/pull/32728))
+
+- Fixed Factory sandbox checkouts failing when the repository already had more than one `credential.helper` value. The GitHub credential helper is now installed with `git config --replace-all`, leaving a single helper in place. ([#32472](https://github.com/mastra-ai/mastra/pull/32472))
+
+- Hosts can now mount the feed-events routes with a projects source that only has `ensureReady` and `get`, like the other Factory route groups. ([#32567](https://github.com/mastra-ai/mastra/pull/32567))
+
+- Allow explicit reentry into a working phase already held by a multi-stage Factory card. Retrying keeps only the retried phase. ([#32691](https://github.com/mastra-ai/mastra/pull/32691))
+
+  ```ts
+  import { MastraClient } from '@mastra/client-js';
+
+  const client = new MastraClient({ baseUrl });
+  const factory = client.getFactory(factoryProjectId);
+  await factory.transitionWorkItem(item.id, {
+    board,
+    stage: 'execute',
+    expectedRevision: item.revision,
+    requestId: crypto.randomUUID(),
+    cause: 'card_action',
+    reenter: true,
+  });
+  ```
+
+- Pull requests opened by a Factory card run now credit and assign the person who started the work. Before, a Factory-scoped stage session opened them as the Factory itself, so they showed `Opened by @factory-project:<id>` and had no assignee. The PR now names the last person who moved the card, or the person who created it, and assigns them; the `gh pr create --assignee` hint names the same person. ([#32702](https://github.com/mastra-ai/mastra/pull/32702))
+
+- When changes are requested on a card's pull request, by Factory's reviewer or by a person, the card now goes back from Review to Building instead of staying in Review while the builder is woken in place. The build pass addresses the review, pushes to the same branch and hands the card back to Review, which reviews the new head again on its own. The move waits until no run is in flight on the card, so a review underway still records its verdict first, and the build pass then gets both its findings and the person's. A reviewer that approves after first requesting changes in the same pass keeps the card in Review. ([#32234](https://github.com/mastra-ai/mastra/pull/32234))
+
+- Fixed brokered Factory pull request creation to add the linked card creator alongside the requester without replacing existing assignees. Verified linked GitHub accounts are included in creation-tool guidance for best-effort CLI assignment. PR observers remain subscription-only; no assignee state is persisted. ([#32396](https://github.com/mastra-ai/mastra/pull/32396))
+
+- Fixed Factory pull requests from Slack requests to assign the linked requester without changing repository credentials. ([#32382](https://github.com/mastra-ai/mastra/pull/32382))
+
+- Fixed the Files and Changes panels of a session saying the sandbox isn't running after a server restart, on another replica, or after an idle session was unloaded. On Platform and E2B sandboxes they now show the session's files and changes without waking the workspace first. ([#32749](https://github.com/mastra-ai/mastra/pull/32749))
+
+- Expose hosted Factory phase kickoff, outcome, adoption, and board run-state contracts. Writes against a revoked run binding now throw `FactoryRunBindingRevokedError`, exported so hosts can check for it with `instanceof`. ([#32594](https://github.com/mastra-ai/mastra/pull/32594))
+
+- Fixed Factory sessions forgetting session state after a server restart or an idle unload. The agent still knows the pull request it opened. A setup command that already failed is not run again on every start. The agent is now told when its sandbox runs on a new VM, so it can check for lost work. A setup command that runs past the 15 minute limit now counts as failed instead of delaying every later start. ([#32746](https://github.com/mastra-ai/mastra/pull/32746))
+
+- Fixed Slack replies failing with "Tool not found" when a session's tool call ran on a different server than its model step. Slack sessions in reply mode with hidden reply text, including alert threads, now register `reply_in_thread` so every server can run it. ([#32729](https://github.com/mastra-ai/mastra/pull/32729))
+
+- MastraFactory now refuses to start when `experimentalWorkflowStorageV2` is on but the storage adapter doesn't support workflow storage v2. Before, the error only appeared on the first board or environment build run. ([#32133](https://github.com/mastra-ai/mastra/pull/32133))
+
+- Board rules now decide every pull request close on an issue's card. The default "Issues whose pull request closed unmerged go back to Intake" rule only acts on the pull request the card works on, so an outside author closing a linked pull request nobody picked leaves the card where it is. Existing projects get the same condition added to their close rules once, where admins can see and edit it. Pull request openings no longer carry a separate check for someone else's pull request on the card: the "Pull requests a card's session opens go to Review" rule decides it. Cards no longer get the unused `autoStartCandidate` stamp. ([#32687](https://github.com/mastra-ai/mastra/pull/32687))
+
+  Runs and wakes that older releases queued with the old outside-author marker are no longer held for a person: the project's intake rules (`actor.trusted`) decide outside authors' pull request events.
+
+- Restored a user session's Factory project after a Factory restart. A rebuilt session recovered only its organization, so its Knowledge scopes silently dropped `project:<id>` and the agent filed project pages into the user's private scope instead. A rebuilt session now reads its project back from its source-control row, and new and rebuilt sessions in a project still start on their owner's default model. ([#32200](https://github.com/mastra-ai/mastra/pull/32200))
+
+- Added `connectionConfig` to `createConnectSession`, for providers that need connection settings before a session can start, such as a self-hosted GitLab instance's hostname. ([#32505](https://github.com/mastra-ai/mastra/pull/32505))
+
+  ```ts
+  await connect.createConnectSession('gitlab-self-hosted', {
+    connectionConfig: { hostname: 'gitlab.example.com' },
+  });
+  ```
+
+- Fixed session messages past the rate cap being lost on a restart or deploy. They now wait in the notification store instead of server memory and are delivered after the restart, usually within about a minute of the time the sender was given, as long as the storage has the schedules domain, which every bundled storage has. A session still gets 10 delivery slots per 10 minutes on one session thread, but after a dispatcher outage overdue messages can arrive together. With auth disabled, a held message for a session that isn't loaded waits until something else loads that session. ([#32747](https://github.com/mastra-ai/mastra/pull/32747))
+
+  The agent controller notifications route (`POST /api/agent-controller/:controllerId/sessions/:sessionId/notifications`) now answers 403 to a notification with source `factory-session`. Only Factory's messaging tools can send those, so a caller can no longer forge messages that count against another session's rate cap.
+
+- Fixed connecting a self-hosted GitLab instance from Factory failing with "A GitLab instance hostname is required" even when the hostname was filled in. ([#32505](https://github.com/mastra-ai/mastra/pull/32505))
+
+- Picking a model or pack for a session now starts its next run on the first model of that route, even right after a fallback. A pick that storage fails to save now returns an error instead of reporting success. ([#32178](https://github.com/mastra-ai/mastra/pull/32178))
+
+- Factory no longer replays a whole run when the model provider rate-limits the request or the account is out of quota. The run now stops after the first attempt with a "Provider rate limit or quota reached" failure you can retry by hand once the limit resets, instead of repeating the same request until the attempts run out. Recovery guidance for a rate-limited run also suggests reducing the context or starting a new session when the provider says the request itself exceeds the allowance, alongside continuing, switching credential or switching model. ([#32181](https://github.com/mastra-ai/mastra/pull/32181))
+
+  Model-layer retries, fallback and routing are unchanged.
+
+  Fixes #28696.
+
+- Updated dependencies [[`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`d4097b0`](https://github.com/mastra-ai/mastra/commit/d4097b040d8bb78f5b3603d20197c81446b0f431), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`6933bea`](https://github.com/mastra-ai/mastra/commit/6933beac61e8fcdee63ac951a351cdd2efa06eb1), [`f713d34`](https://github.com/mastra-ai/mastra/commit/f713d34d466545f48a02ccd58a06f1b72370cefc), [`b15906f`](https://github.com/mastra-ai/mastra/commit/b15906f76933bc095c4de110b17084fa775f2efd), [`74b4613`](https://github.com/mastra-ai/mastra/commit/74b461344300f563c5b0201047a958d76afd4d1d), [`a11a1f2`](https://github.com/mastra-ai/mastra/commit/a11a1f24fbf3b1ec61f776490c4d0024d795481e), [`96ea99e`](https://github.com/mastra-ai/mastra/commit/96ea99eb9004c61f2d4e594bc63c63c80fa3d33a), [`0bb5a7b`](https://github.com/mastra-ai/mastra/commit/0bb5a7bec594f5061c6b94889641145a70da6283), [`5f831b4`](https://github.com/mastra-ai/mastra/commit/5f831b4b1aebe87d27ac0d50ff64ede41bbde523), [`5cbf370`](https://github.com/mastra-ai/mastra/commit/5cbf3700480bd1198880f6fbccf34338c0a40dfd), [`6cef271`](https://github.com/mastra-ai/mastra/commit/6cef271a1a68ac1ebfdf8174fdaf5140231d07dc), [`171274b`](https://github.com/mastra-ai/mastra/commit/171274b4e2386f7d867c2da0a92b96d8097eb2e9), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`0fff81a`](https://github.com/mastra-ai/mastra/commit/0fff81aed7e3f1cd0e3f47f15ceadb96228e73c6), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`467987f`](https://github.com/mastra-ai/mastra/commit/467987fdbbbe0fcba2c11c2621986e488b2b0686), [`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`32b283c`](https://github.com/mastra-ai/mastra/commit/32b283c1dc73bd8381381ffeecde82a2d2a28b17), [`6040967`](https://github.com/mastra-ai/mastra/commit/6040967f04e77ad9614b2dc23c736b70d1751eee), [`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154), [`6942535`](https://github.com/mastra-ai/mastra/commit/694253537f56f74d7868aa922e35f14400f2fb32), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`fe3c5e5`](https://github.com/mastra-ai/mastra/commit/fe3c5e5706454d9e0dc168f9a2d160f4d7add13a), [`d31b8a4`](https://github.com/mastra-ai/mastra/commit/d31b8a4737b06d5cfd94afb865e2d3e0c1e07c24), [`775b68c`](https://github.com/mastra-ai/mastra/commit/775b68ced9b9ff7faae9a0699fedb4b629cbe827), [`9d7b811`](https://github.com/mastra-ai/mastra/commit/9d7b81121c50f1e31598bb1087ba5d0e93d07939), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`603a3b0`](https://github.com/mastra-ai/mastra/commit/603a3b00d8caa41608af68e49c29a7d4d875a6cf), [`eb84cbd`](https://github.com/mastra-ai/mastra/commit/eb84cbd79af80c0748498131a848f4b269cf59e6), [`a620062`](https://github.com/mastra-ai/mastra/commit/a6200624911d83e0e22ead2bfadc2626aed98db3), [`0258b67`](https://github.com/mastra-ai/mastra/commit/0258b6754b4dceece5d28f90ba1724f75abefdee), [`bc8d1a8`](https://github.com/mastra-ai/mastra/commit/bc8d1a810d6054eb719b38ef4d349be3173b9c63), [`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`a8a7605`](https://github.com/mastra-ai/mastra/commit/a8a7605629639140b39a41dfe0d18ff1b78565fc), [`a8a7605`](https://github.com/mastra-ai/mastra/commit/a8a7605629639140b39a41dfe0d18ff1b78565fc), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`2b18d8c`](https://github.com/mastra-ai/mastra/commit/2b18d8c0de765d17daf07dd5094cd3e0936d47e7), [`b591ba5`](https://github.com/mastra-ai/mastra/commit/b591ba5849d950f917fa2bcb8e262b698bc4d86a), [`79e3ba4`](https://github.com/mastra-ai/mastra/commit/79e3ba4e563ae28bade0f2a02d88c4d74660146d), [`cdf256f`](https://github.com/mastra-ai/mastra/commit/cdf256f1aa326f354dfe8f958cc191d262bc62f1), [`b92c7ed`](https://github.com/mastra-ai/mastra/commit/b92c7ed7633d3ddaa5828063d6fdec97f5796b3e), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e), [`3dcea24`](https://github.com/mastra-ai/mastra/commit/3dcea24ddcef46d029a162cff56e1240034ddd3a), [`7697d7a`](https://github.com/mastra-ai/mastra/commit/7697d7a3fe8c59ca1b4f9bcb3b6ea17dc705af04), [`36c23b4`](https://github.com/mastra-ai/mastra/commit/36c23b49132903f9f0f3f2086070313c56805ebf), [`007a1b0`](https://github.com/mastra-ai/mastra/commit/007a1b0b07adb339fd56432792bd9d666541ea0f), [`467987f`](https://github.com/mastra-ai/mastra/commit/467987fdbbbe0fcba2c11c2621986e488b2b0686), [`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`166a7ce`](https://github.com/mastra-ai/mastra/commit/166a7ce3e9e16e8291ea90cd99631809ab6f5dd2), [`5cc43b1`](https://github.com/mastra-ai/mastra/commit/5cc43b155f9f11ed0f6d7b0fcd8a1e026407e9f1), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`6ac6d1d`](https://github.com/mastra-ai/mastra/commit/6ac6d1d258a0d9a9b21716469b97d4e303e53aa6), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`b2bb835`](https://github.com/mastra-ai/mastra/commit/b2bb8356fef9f2cd053e86e82e5109d0c7e5fcbe), [`16ca0e9`](https://github.com/mastra-ai/mastra/commit/16ca0e97c216b06ba62da5eea8efa03c1773abd1), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`24b3f40`](https://github.com/mastra-ai/mastra/commit/24b3f40a8d4bf6faedcdf76871aa8c3b58055099), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`0fc8f8c`](https://github.com/mastra-ai/mastra/commit/0fc8f8c5effecf351a20b227e5edfcc02c6e492a), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`3e79b09`](https://github.com/mastra-ai/mastra/commit/3e79b09d6cc30b117386c34480386e04bd23993b), [`c5cc8eb`](https://github.com/mastra-ai/mastra/commit/c5cc8ebe039506a64e9068976c5f66f73fc1e238), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`5d154bc`](https://github.com/mastra-ai/mastra/commit/5d154bc6b3b9cc323b2890bcd7bbf76e5de1f145), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`002f7c2`](https://github.com/mastra-ai/mastra/commit/002f7c27297b57b3f7e6391c82e0c29767f95a5c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`c5cc8eb`](https://github.com/mastra-ai/mastra/commit/c5cc8ebe039506a64e9068976c5f66f73fc1e238), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`002f7c2`](https://github.com/mastra-ai/mastra/commit/002f7c27297b57b3f7e6391c82e0c29767f95a5c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`23b38f5`](https://github.com/mastra-ai/mastra/commit/23b38f561f69b6c97c58d72a5eb9df0d52e19408), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`a96a4a2`](https://github.com/mastra-ai/mastra/commit/a96a4a228d2bc7b3c5d793f3807dd7e3d56d9138), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`80d49e3`](https://github.com/mastra-ai/mastra/commit/80d49e35ba424e0fcda8b2299c93f1e271422b4d), [`ea6960b`](https://github.com/mastra-ai/mastra/commit/ea6960b02b524ea181d7426e3f2e8d72b69277ff), [`a331882`](https://github.com/mastra-ai/mastra/commit/a331882d0e9d61666c0606100c0c6ba750bd99c8), [`b41952c`](https://github.com/mastra-ai/mastra/commit/b41952c79f119b62af1f3ac7d8d9d8915675b4b1), [`b41952c`](https://github.com/mastra-ai/mastra/commit/b41952c79f119b62af1f3ac7d8d9d8915675b4b1), [`edd08ee`](https://github.com/mastra-ai/mastra/commit/edd08eec34f54ab1f886f18512828251963ddc27), [`2d2cbac`](https://github.com/mastra-ai/mastra/commit/2d2cbac5f13742ca2df891bfa85742dad2511579), [`28664c2`](https://github.com/mastra-ai/mastra/commit/28664c2afb7258994a7019a1932abf3c687d708b), [`b685438`](https://github.com/mastra-ai/mastra/commit/b68543805ca431c9d0b1e060f8b020ad70c94fe3), [`a298c10`](https://github.com/mastra-ai/mastra/commit/a298c10755a6ca64f916464e4eee0fcb4b5dd604), [`a331882`](https://github.com/mastra-ai/mastra/commit/a331882d0e9d61666c0606100c0c6ba750bd99c8), [`b2e953f`](https://github.com/mastra-ai/mastra/commit/b2e953fd8be265797eea665a0fd3b247f9a84b15), [`3355457`](https://github.com/mastra-ai/mastra/commit/335545787a5047201ed1875328b6e7319f78a0e0), [`a52054c`](https://github.com/mastra-ai/mastra/commit/a52054c9fd512e592d1394419475c9790ef22eab), [`004a05b`](https://github.com/mastra-ai/mastra/commit/004a05bd90e2db62b760cafd0f87a43648537478), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`8ce9eb2`](https://github.com/mastra-ai/mastra/commit/8ce9eb2426c3e784f58be0d4c6f4cd7add6bc2bc), [`dc37a6b`](https://github.com/mastra-ai/mastra/commit/dc37a6b10471b28f28bdc054c76d9d752d672d67), [`3922edf`](https://github.com/mastra-ai/mastra/commit/3922edf1c4ae0747b260180f41fc55af8182fcb4), [`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`0692d63`](https://github.com/mastra-ai/mastra/commit/0692d63d818effaa08df8e81d29e1b7541f75e40), [`cfc94ad`](https://github.com/mastra-ai/mastra/commit/cfc94ad261e873e244e950d06590ef8fc4e6bc6c), [`91aac8f`](https://github.com/mastra-ai/mastra/commit/91aac8f1818496b193e2fe295646e0f8596f6e6a), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`bc3b457`](https://github.com/mastra-ai/mastra/commit/bc3b457cdffe078952c45e144fa1e39ecd15677f), [`9b115fe`](https://github.com/mastra-ai/mastra/commit/9b115feb9d0d0f375d82f9bb075ca574ec90651b), [`0d798da`](https://github.com/mastra-ai/mastra/commit/0d798dab62607d73b05819b637d4e8ee01542c94), [`930183c`](https://github.com/mastra-ai/mastra/commit/930183c8e1e5a35b1441753bde18297ebda24b3a), [`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`d31b8a4`](https://github.com/mastra-ai/mastra/commit/d31b8a4737b06d5cfd94afb865e2d3e0c1e07c24), [`5dea390`](https://github.com/mastra-ai/mastra/commit/5dea39087e5355437e2eee965b23ba2c66463004), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`7094b86`](https://github.com/mastra-ai/mastra/commit/7094b86b968072c946e2477f55926f648e364cbc), [`28f90fb`](https://github.com/mastra-ai/mastra/commit/28f90fb52911722620359550e8774fa60b6a6d41), [`54fbace`](https://github.com/mastra-ai/mastra/commit/54fbacebe4cd140ca248eb30822ad21d5da6c832), [`3b13e72`](https://github.com/mastra-ai/mastra/commit/3b13e7299040aba7052d53deb97d9945417db942), [`946fc32`](https://github.com/mastra-ai/mastra/commit/946fc32862fa4fbab435085185fe0edd4e8ce733), [`0295dbf`](https://github.com/mastra-ai/mastra/commit/0295dbf00411623317a20eebdac3299d00238846), [`3eaae72`](https://github.com/mastra-ai/mastra/commit/3eaae72c333d65346aa2d4ab309cff12414e0b1c), [`a34f901`](https://github.com/mastra-ai/mastra/commit/a34f901eb55e73325d9b5baef3293e779ecb3434), [`513ab0a`](https://github.com/mastra-ai/mastra/commit/513ab0a3f51984c463adb9178c270f16e209e41b), [`79e3ba4`](https://github.com/mastra-ai/mastra/commit/79e3ba4e563ae28bade0f2a02d88c4d74660146d), [`5d27003`](https://github.com/mastra-ai/mastra/commit/5d27003b443b90cc65aae20aa0421fb22575a26e), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`cb07f65`](https://github.com/mastra-ai/mastra/commit/cb07f65ae58695d3328d7b601a642a871e305223), [`7b6a965`](https://github.com/mastra-ai/mastra/commit/7b6a965d7cb31084f60284df30f331f671a73358), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`361c853`](https://github.com/mastra-ai/mastra/commit/361c853070915977d69afd4d82c4728184328b65), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01), [`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`30121c0`](https://github.com/mastra-ai/mastra/commit/30121c09186530b8def105a90d97fa3db5acd2e5), [`74ed8ec`](https://github.com/mastra-ai/mastra/commit/74ed8ecec16a589d2adcee19ca7f886e97fc0b8e), [`9b230de`](https://github.com/mastra-ai/mastra/commit/9b230de5b75d8b3d4bb86c51be8e0f4f4a391d22), [`8ad4f8d`](https://github.com/mastra-ai/mastra/commit/8ad4f8d7d486eb89e70c1abbde95e2ef323e243b), [`96ea99e`](https://github.com/mastra-ai/mastra/commit/96ea99eb9004c61f2d4e594bc63c63c80fa3d33a), [`d333ff8`](https://github.com/mastra-ai/mastra/commit/d333ff8cf2a0eeb4338dfbc3c4587148db56420c), [`d1c69df`](https://github.com/mastra-ai/mastra/commit/d1c69df1d4227783c13b23dd5cf6ec9980ba9998), [`1759b69`](https://github.com/mastra-ai/mastra/commit/1759b6942b9733736018a655703ae2d504f5cc46), [`515b2e4`](https://github.com/mastra-ai/mastra/commit/515b2e421ccdd28605834a252c3349ed4ffbc2d9), [`6f9e7e8`](https://github.com/mastra-ai/mastra/commit/6f9e7e82408e6c466cae9cc2727f7d7b8a6a3ee8), [`7b6a965`](https://github.com/mastra-ai/mastra/commit/7b6a965d7cb31084f60284df30f331f671a73358), [`4d167db`](https://github.com/mastra-ai/mastra/commit/4d167db092d3e6af82991da99f31475202631290), [`42c184e`](https://github.com/mastra-ai/mastra/commit/42c184eed72e6f5f5528c0ca4614ec84e368de03), [`bd11476`](https://github.com/mastra-ai/mastra/commit/bd11476b59b460559b3f200ff65c4a6b22c366ad), [`ed03b62`](https://github.com/mastra-ai/mastra/commit/ed03b622c9ab2056a80f54c175732c576b8f964c)]:
+  - @mastra/code-sdk@1.23.0
+  - @mastra/core@1.88.0
+  - @mastra/mcp@2.13.0
+  - @mastra/platform-workspace@2.0.0
+  - @mastra/slack@1.12.0
+  - @mastra/connect@1.6.1
+  - @mastra/auth-workos@1.7.2
+
+## 0.33.0-alpha.10
+
+### Patch Changes
+
+- Fixed the Files and Changes panels of a session saying the sandbox isn't running after a server restart, on another replica, or after an idle session was unloaded. On Platform and E2B sandboxes they now show the session's files and changes without waking the workspace first. ([#32749](https://github.com/mastra-ai/mastra/pull/32749))
+
+- Fixed Factory sessions forgetting session state after a server restart or an idle unload. The agent still knows the pull request it opened. A setup command that already failed is not run again on every start. The agent is now told when its sandbox runs on a new VM, so it can check for lost work. A setup command that runs past the 15 minute limit now counts as failed instead of delaying every later start. ([#32746](https://github.com/mastra-ai/mastra/pull/32746))
+
+- Fixed session messages past the rate cap being lost on a restart or deploy. They now wait in the notification store instead of server memory and are delivered after the restart, usually within about a minute of the time the sender was given, as long as the storage has the schedules domain, which every bundled storage has. A session still gets 10 delivery slots per 10 minutes on one session thread, but after a dispatcher outage overdue messages can arrive together. With auth disabled, a held message for a session that isn't loaded waits until something else loads that session. ([#32747](https://github.com/mastra-ai/mastra/pull/32747))
+
+  The agent controller notifications route (`POST /api/agent-controller/:controllerId/sessions/:sessionId/notifications`) now answers 403 to a notification with source `factory-session`. Only Factory's messaging tools can send those, so a caller can no longer forge messages that count against another session's rate cap.
+
+- Updated dependencies [[`d31b8a4`](https://github.com/mastra-ai/mastra/commit/d31b8a4737b06d5cfd94afb865e2d3e0c1e07c24), [`eb84cbd`](https://github.com/mastra-ai/mastra/commit/eb84cbd79af80c0748498131a848f4b269cf59e6), [`0258b67`](https://github.com/mastra-ai/mastra/commit/0258b6754b4dceece5d28f90ba1724f75abefdee), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`ea6960b`](https://github.com/mastra-ai/mastra/commit/ea6960b02b524ea181d7426e3f2e8d72b69277ff), [`cfc94ad`](https://github.com/mastra-ai/mastra/commit/cfc94ad261e873e244e950d06590ef8fc4e6bc6c), [`9b115fe`](https://github.com/mastra-ai/mastra/commit/9b115feb9d0d0f375d82f9bb075ca574ec90651b), [`d31b8a4`](https://github.com/mastra-ai/mastra/commit/d31b8a4737b06d5cfd94afb865e2d3e0c1e07c24), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e)]:
+  - @mastra/code-sdk@1.23.0-alpha.10
+  - @mastra/core@1.88.0-alpha.10
+  - @mastra/platform-workspace@2.0.0-alpha.2
+  - @mastra/mcp@2.13.0-alpha.1
+
+## 0.33.0-alpha.9
+
+### Minor Changes
+
+- The Factory now gives every caller one of three access levels, and refuses what their level doesn't allow: ([#32695](https://github.com/mastra-ai/mastra/pull/32695))
+
+  - **Read:** look at the Factory. Readers can make `GET` requests, mark their own attention items read, archived or restored, dry-run intake, and open a session to watch it (a `factory:read` key watches through the session's `GET` routes instead, since opening can start a session or a thread). Over MCP they get only the lookup tools. Anything else answers `403 { "error": "read_only" }`.
+  - **Write:** also start sessions, move cards, answer approvals, and change their own settings.
+  - **Admin:** also change the Factory's settings: the project, its environment, sandbox variables and source control. Others get `403 { "error": "organization_admin_required" }`.
+
+  **People** get the level of their organization role: `viewer` reads, `admin` and `owner` administer, other roles write. When a Platform or WorkOS sign-in can't say the caller's role in the organization they act in, they're refused with `403 { "error": "forbidden" }` instead of being guessed at. MCP over OAuth acts as the signed-in person.
+
+  **Platform API keys** need a Factory scope: `factory:read` reads, `factory:write` writes. A key can't do more than its owner, and Platform reports a key's owner as a member, so no key changes the Factory's settings. Keys without a scope, or scoped to anything else (`org:read` and `org:write` included), are refused with `403 { "error": "forbidden" }`.
+
+  `GET /auth/me` now reports `user.access` (`read`, `write` or `admin`) so the UI can hide changes it would refuse.
+
+  **Migrating:** recreate Platform API keys used with the Factory with a `factory:read` or `factory:write` scope; unscoped and `org:*` keys stop working. Viewers can no longer change things, and members can no longer change the Factory's project, environment, sandbox variables or source control. Give people who need those an `admin` role.
+
+- Removed the retired `joinClosedIssue` field from intake rules. The intake rules API no longer returns it and refuses it on create and update (`422 invalid_intake_route`). Rules that joined a pull request to the card of the issue it closes are switched off once and lose the join, so they read as the plain pull request rule they otherwise are; pull requests already link to that card on their own. Each one an admin had changed and still had switched on is named in the project's intake decision log. ([#32687](https://github.com/mastra-ai/mastra/pull/32687))
+
+  Drop the field from intake rule requests. To move the issue's card when its pull request opens, add a card-move rule on `pull_request.opened` instead:
+
+  ```diff
+   POST /web/factory/projects/:id/intake-routes
+   {
+     "name": "Pull requests take their issue to Review",
+  -  "target": { "boardKey": "work", "phaseKey": null, "joinClosedIssue": true }
+  +  "target": { "boardKey": "work", "phaseKey": "pr-review" },
+  +  "on": ["pull_request.opened"],
+  +  "pullRequestOpenedMovesOnly": true
+   }
+  ```
+
+- Every project now files new items by its intake order. The older `route-list` evaluator, which filed an item no intake rule took on the default board's first phase, is removed, and `FACTORY_INTAKE_EVALUATOR` is no longer read (Factory logs a warning when it is set). ([#32697](https://github.com/mastra-ai/mastra/pull/32697))
+
+  **What changes on upgrade:** a project that was still on `route-list` now leaves an item no rule takes Not routed instead of filing it on the default board. Before upgrading, check each such project with `GET /web/factory/projects/:id/intake-order` and its rules, and keep a catch-all rule (such as `Everything else goes to Work › Intake`) where unmatched items should still get a card. Not routed items show in the decision log, where Route again files them once a rule takes them.
+
+  **API:** `GET .../intake-order` no longer returns `evaluator`, `evaluatorSource`, `projectEvaluator` or `comparison`, and `PUT .../intake-order` requires `boardKeys` and refuses the `evaluator` field with `invalid_intake_route` (422). Dry-run and test responses no longer carry `evaluator`. Recorded intake decisions keep their `evaluator` so older `route-list` decisions still read.
+
+  **Studio:** the routing page drops the route-list notices, comparison line and the `routeList` prop.
+
+### Patch Changes
+
+- Fixed a card's kickoff reaching the agent two or three times when its run was started while the session was still busy. The agent now gets the kickoff once. ([#32740](https://github.com/mastra-ai/mastra/pull/32740))
+
+- Fixed Factory sessions on the evented engine never hearing about reviews on the pull requests they opened. The session was not subscribed to its pull request or merge request, and audit events for `git commit`, `git push` and `gh pr create` were dropped, because the step that ran the tool had lost the session's organization and project. Both are now restored from the stored session row. ([#32748](https://github.com/mastra-ai/mastra/pull/32748))
+
+  Agent audit events are filed under the project of the stored session row, even when session state names a different one. An event for a session whose row has no project is not recorded.
+
+  A session now has at most one subscription per pull request or merge request, enforced by a unique index on `integration_subscriptions`. A database that already holds duplicate subscriptions from an earlier version keeps them: the index is then not created, Factory logs a warning at startup, and the index is added once the duplicates are removed.
+
+- Fixed repositories with no setup command keeping an old "Last build failed" badge in Factory settings. Once the environment build clones such a repository, it now shows as set up, which clears the old error. ([#32728](https://github.com/mastra-ai/mastra/pull/32728))
+
+- Pull requests opened by a Factory card run now credit and assign the person who started the work. Before, a Factory-scoped stage session opened them as the Factory itself, so they showed `Opened by @factory-project:<id>` and had no assignee. The PR now names the last person who moved the card, or the person who created it, and assigns them; the `gh pr create --assignee` hint names the same person. ([#32702](https://github.com/mastra-ai/mastra/pull/32702))
+
+- Fixed Slack replies failing with "Tool not found" when a session's tool call ran on a different server than its model step. Slack sessions in reply mode with hidden reply text, including alert threads, now register `reply_in_thread` so every server can run it. ([#32729](https://github.com/mastra-ai/mastra/pull/32729))
+
+- Board rules now decide every pull request close on an issue's card. The default "Issues whose pull request closed unmerged go back to Intake" rule only acts on the pull request the card works on, so an outside author closing a linked pull request nobody picked leaves the card where it is. Existing projects get the same condition added to their close rules once, where admins can see and edit it. Pull request openings no longer carry a separate check for someone else's pull request on the card: the "Pull requests a card's session opens go to Review" rule decides it. Cards no longer get the unused `autoStartCandidate` stamp. ([#32687](https://github.com/mastra-ai/mastra/pull/32687))
+
+  Runs and wakes that older releases queued with the old outside-author marker are no longer held for a person: the project's intake rules (`actor.trusted`) decide outside authors' pull request events.
+
+- Updated dependencies [[`0bb5a7b`](https://github.com/mastra-ai/mastra/commit/0bb5a7bec594f5061c6b94889641145a70da6283), [`fe3c5e5`](https://github.com/mastra-ai/mastra/commit/fe3c5e5706454d9e0dc168f9a2d160f4d7add13a), [`775b68c`](https://github.com/mastra-ai/mastra/commit/775b68ced9b9ff7faae9a0699fedb4b629cbe827), [`b591ba5`](https://github.com/mastra-ai/mastra/commit/b591ba5849d950f917fa2bcb8e262b698bc4d86a), [`79e3ba4`](https://github.com/mastra-ai/mastra/commit/79e3ba4e563ae28bade0f2a02d88c4d74660146d), [`007a1b0`](https://github.com/mastra-ai/mastra/commit/007a1b0b07adb339fd56432792bd9d666541ea0f), [`24b3f40`](https://github.com/mastra-ai/mastra/commit/24b3f40a8d4bf6faedcdf76871aa8c3b58055099), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`5d154bc`](https://github.com/mastra-ai/mastra/commit/5d154bc6b3b9cc323b2890bcd7bbf76e5de1f145), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`b41952c`](https://github.com/mastra-ai/mastra/commit/b41952c79f119b62af1f3ac7d8d9d8915675b4b1), [`b41952c`](https://github.com/mastra-ai/mastra/commit/b41952c79f119b62af1f3ac7d8d9d8915675b4b1), [`3922edf`](https://github.com/mastra-ai/mastra/commit/3922edf1c4ae0747b260180f41fc55af8182fcb4), [`5dea390`](https://github.com/mastra-ai/mastra/commit/5dea39087e5355437e2eee965b23ba2c66463004), [`79e3ba4`](https://github.com/mastra-ai/mastra/commit/79e3ba4e563ae28bade0f2a02d88c4d74660146d), [`74ed8ec`](https://github.com/mastra-ai/mastra/commit/74ed8ecec16a589d2adcee19ca7f886e97fc0b8e)]:
+  - @mastra/core@1.88.0-alpha.9
+  - @mastra/code-sdk@1.23.0-alpha.9
+  - @mastra/mcp@2.13.0-alpha.1
+  - @mastra/slack@1.12.0-alpha.2
+
+## 0.33.0-alpha.8
+
+### Patch Changes
+
+- Allow explicit reentry into a working phase already held by a multi-stage Factory card. Retrying keeps only the retried phase. ([#32691](https://github.com/mastra-ai/mastra/pull/32691))
+
+  ```ts
+  import { MastraClient } from '@mastra/client-js';
+
+  const client = new MastraClient({ baseUrl });
+  const factory = client.getFactory(factoryProjectId);
+  await factory.transitionWorkItem(item.id, {
+    board,
+    stage: 'execute',
+    expectedRevision: item.revision,
+    requestId: crypto.randomUUID(),
+    cause: 'card_action',
+    reenter: true,
+  });
+  ```
+
+- Expose hosted Factory phase kickoff, outcome, adoption, and board run-state contracts. Writes against a revoked run binding now throw `FactoryRunBindingRevokedError`, exported so hosts can check for it with `instanceof`. ([#32594](https://github.com/mastra-ai/mastra/pull/32594))
+
+- Added `connectionConfig` to `createConnectSession`, for providers that need connection settings before a session can start, such as a self-hosted GitLab instance's hostname. ([#32505](https://github.com/mastra-ai/mastra/pull/32505))
+
+  ```ts
+  await connect.createConnectSession('gitlab-self-hosted', {
+    connectionConfig: { hostname: 'gitlab.example.com' },
+  });
+  ```
+
+- Fixed connecting a self-hosted GitLab instance from Factory failing with "A GitLab instance hostname is required" even when the hostname was filled in. ([#32505](https://github.com/mastra-ai/mastra/pull/32505))
+
+- Updated dependencies [[`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`edd08ee`](https://github.com/mastra-ai/mastra/commit/edd08eec34f54ab1f886f18512828251963ddc27), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`0d798da`](https://github.com/mastra-ai/mastra/commit/0d798dab62607d73b05819b637d4e8ee01542c94), [`7094b86`](https://github.com/mastra-ai/mastra/commit/7094b86b968072c946e2477f55926f648e364cbc), [`7b6a965`](https://github.com/mastra-ai/mastra/commit/7b6a965d7cb31084f60284df30f331f671a73358), [`7b6a965`](https://github.com/mastra-ai/mastra/commit/7b6a965d7cb31084f60284df30f331f671a73358)]:
+  - @mastra/core@1.88.0-alpha.8
+  - @mastra/connect@1.6.1-alpha.3
+  - @mastra/code-sdk@1.23.0-alpha.8
+  - @mastra/mcp@2.13.0-alpha.0
+
+## 0.33.0-alpha.7
+
+### Patch Changes
+
+- Updated dependencies [[`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`2b18d8c`](https://github.com/mastra-ai/mastra/commit/2b18d8c0de765d17daf07dd5094cd3e0936d47e7), [`36c23b4`](https://github.com/mastra-ai/mastra/commit/36c23b49132903f9f0f3f2086070313c56805ebf), [`004a05b`](https://github.com/mastra-ai/mastra/commit/004a05bd90e2db62b760cafd0f87a43648537478), [`ed03b62`](https://github.com/mastra-ai/mastra/commit/ed03b622c9ab2056a80f54c175732c576b8f964c)]:
+  - @mastra/core@1.88.0-alpha.7
+  - @mastra/platform-workspace@2.0.0-alpha.1
+  - @mastra/code-sdk@1.23.0-alpha.7
+
+## 0.33.0-alpha.6
+
+### Minor Changes
+
+- The Factory MCP server now lives at `https://<your-factory>/api/mcp`, the URL MCP clients expect from a Mastra app, in place of Mastra's built-in MCP server. A Factory no longer serves the built-in server while its own is on. ([#32682](https://github.com/mastra-ai/mastra/pull/32682))
+
+  The old `https://<your-factory>/mcp` URL redirects to the new one, and tokens issued for it are still accepted, so connected clients keep working. Register `https://<your-factory>/api/mcp` as a Resource Indicator on your authorization server so new clients can sign in.
+
+  Clients that can't sign in with OAuth can also send a Platform API key in a static header, as they could with the built-in server:
+
+  ```sh
+  claude mcp add --transport http factory https://<your-factory>/api/mcp --header "Authorization: Bearer <api-key>"
+  ```
+
+- Added an experimental `experimentalCodeMode` option to `MastraFactory`, off by default. When set, Factory sessions get an `execute` tool that runs a JavaScript program calling the session tools, with each call following the session approval rules. The host's Mastra Code setting does not turn it on. ([#32534](https://github.com/mastra-ai/mastra/pull/32534))
+
+  ```ts
+  new MastraFactory({ storage, experimentalCodeMode: true });
+  ```
+
+- Removed the `rules` option from Factory's integrations. `GithubIntegration`, `PlatformGithubIntegration`, `GitLabIntegration`, `PlatformGitLabIntegration`, the Linear, Jira and incident.io integrations, and `platform.github` on `MastraFactory` no longer take per-event handler overrides; they always run Factory's built-in handlers. `GithubRuleOverrides` and the other `*RuleOverrides` types and `resolve*Rules` helpers are gone. ([#32522](https://github.com/mastra-ai/mastra/pull/32522))
+
+  Passing `rules` now throws at construction, so a deployment that filtered intake in code doesn't silently start filing every item. Use intake rules instead: to file only issues labelled `factory`, add a rule to the board with the condition `item.labels contains factory`. On projects still using the older `route-list` evaluator, items no rule takes are filed on the default board's first phase: check the project with `GET .../intake-order`, switch it to `intake-order` and confirm the switch before dropping the old filter. The default `Everything else goes to Work › Intake` rule also takes every item, so narrow or disable it too. Under `intake-order`, items no rule takes get no card.
+
+  ```ts
+  // Before
+  new MastraFactory({ storage, platform: { github: { rules: { issueOpened: onlyLabelled } } } });
+
+  // After: drop `rules` and add an intake rule on the board: item.labels contains factory
+  new MastraFactory({ storage });
+  ```
+
+### Patch Changes
+
+- Fixed Factory pushes to existing GitHub pull requests for followed Work cards. Pass the card UUID in `source_control_push_branch({ workItem: "<card UUID>" })` to fast-forward its PR branch without changing your session branch. The PR branch must be in the selected repository; pushes to fork branches are not supported. ([#32478](https://github.com/mastra-ai/mastra/pull/32478))
+
+- Hosts can now mount the feed-events routes with a projects source that only has `ensureReady` and `get`, like the other Factory route groups. ([#32567](https://github.com/mastra-ai/mastra/pull/32567))
+
+- Restored a user session's Factory project after a Factory restart. A rebuilt session recovered only its organization, so its Knowledge scopes silently dropped `project:<id>` and the agent filed project pages into the user's private scope instead. A rebuilt session now reads its project back from its source-control row, and new and rebuilt sessions in a project still start on their owner's default model. ([#32200](https://github.com/mastra-ai/mastra/pull/32200))
+
+- Updated dependencies [[`d4097b0`](https://github.com/mastra-ai/mastra/commit/d4097b040d8bb78f5b3603d20197c81446b0f431), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`6933bea`](https://github.com/mastra-ai/mastra/commit/6933beac61e8fcdee63ac951a351cdd2efa06eb1), [`b15906f`](https://github.com/mastra-ai/mastra/commit/b15906f76933bc095c4de110b17084fa775f2efd), [`74b4613`](https://github.com/mastra-ai/mastra/commit/74b461344300f563c5b0201047a958d76afd4d1d), [`467987f`](https://github.com/mastra-ai/mastra/commit/467987fdbbbe0fcba2c11c2621986e488b2b0686), [`6942535`](https://github.com/mastra-ai/mastra/commit/694253537f56f74d7868aa922e35f14400f2fb32), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`9d7b811`](https://github.com/mastra-ai/mastra/commit/9d7b81121c50f1e31598bb1087ba5d0e93d07939), [`a8a7605`](https://github.com/mastra-ai/mastra/commit/a8a7605629639140b39a41dfe0d18ff1b78565fc), [`a8a7605`](https://github.com/mastra-ai/mastra/commit/a8a7605629639140b39a41dfe0d18ff1b78565fc), [`b92c7ed`](https://github.com/mastra-ai/mastra/commit/b92c7ed7633d3ddaa5828063d6fdec97f5796b3e), [`7697d7a`](https://github.com/mastra-ai/mastra/commit/7697d7a3fe8c59ca1b4f9bcb3b6ea17dc705af04), [`467987f`](https://github.com/mastra-ai/mastra/commit/467987fdbbbe0fcba2c11c2621986e488b2b0686), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`6ac6d1d`](https://github.com/mastra-ai/mastra/commit/6ac6d1d258a0d9a9b21716469b97d4e303e53aa6), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`b2bb835`](https://github.com/mastra-ai/mastra/commit/b2bb8356fef9f2cd053e86e82e5109d0c7e5fcbe), [`16ca0e9`](https://github.com/mastra-ai/mastra/commit/16ca0e97c216b06ba62da5eea8efa03c1773abd1), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`0fc8f8c`](https://github.com/mastra-ai/mastra/commit/0fc8f8c5effecf351a20b227e5edfcc02c6e492a), [`3e79b09`](https://github.com/mastra-ai/mastra/commit/3e79b09d6cc30b117386c34480386e04bd23993b), [`c5cc8eb`](https://github.com/mastra-ai/mastra/commit/c5cc8ebe039506a64e9068976c5f66f73fc1e238), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`002f7c2`](https://github.com/mastra-ai/mastra/commit/002f7c27297b57b3f7e6391c82e0c29767f95a5c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`c5cc8eb`](https://github.com/mastra-ai/mastra/commit/c5cc8ebe039506a64e9068976c5f66f73fc1e238), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`002f7c2`](https://github.com/mastra-ai/mastra/commit/002f7c27297b57b3f7e6391c82e0c29767f95a5c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`23b38f5`](https://github.com/mastra-ai/mastra/commit/23b38f561f69b6c97c58d72a5eb9df0d52e19408), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`a96a4a2`](https://github.com/mastra-ai/mastra/commit/a96a4a228d2bc7b3c5d793f3807dd7e3d56d9138), [`a331882`](https://github.com/mastra-ai/mastra/commit/a331882d0e9d61666c0606100c0c6ba750bd99c8), [`2d2cbac`](https://github.com/mastra-ai/mastra/commit/2d2cbac5f13742ca2df891bfa85742dad2511579), [`b685438`](https://github.com/mastra-ai/mastra/commit/b68543805ca431c9d0b1e060f8b020ad70c94fe3), [`a331882`](https://github.com/mastra-ai/mastra/commit/a331882d0e9d61666c0606100c0c6ba750bd99c8), [`a52054c`](https://github.com/mastra-ai/mastra/commit/a52054c9fd512e592d1394419475c9790ef22eab), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`dc37a6b`](https://github.com/mastra-ai/mastra/commit/dc37a6b10471b28f28bdc054c76d9d752d672d67), [`91aac8f`](https://github.com/mastra-ai/mastra/commit/91aac8f1818496b193e2fe295646e0f8596f6e6a), [`930183c`](https://github.com/mastra-ai/mastra/commit/930183c8e1e5a35b1441753bde18297ebda24b3a), [`54fbace`](https://github.com/mastra-ai/mastra/commit/54fbacebe4cd140ca248eb30822ad21d5da6c832), [`946fc32`](https://github.com/mastra-ai/mastra/commit/946fc32862fa4fbab435085185fe0edd4e8ce733), [`3eaae72`](https://github.com/mastra-ai/mastra/commit/3eaae72c333d65346aa2d4ab309cff12414e0b1c), [`513ab0a`](https://github.com/mastra-ai/mastra/commit/513ab0a3f51984c463adb9178c270f16e209e41b), [`361c853`](https://github.com/mastra-ai/mastra/commit/361c853070915977d69afd4d82c4728184328b65), [`9b230de`](https://github.com/mastra-ai/mastra/commit/9b230de5b75d8b3d4bb86c51be8e0f4f4a391d22), [`8ad4f8d`](https://github.com/mastra-ai/mastra/commit/8ad4f8d7d486eb89e70c1abbde95e2ef323e243b), [`d333ff8`](https://github.com/mastra-ai/mastra/commit/d333ff8cf2a0eeb4338dfbc3c4587148db56420c), [`d1c69df`](https://github.com/mastra-ai/mastra/commit/d1c69df1d4227783c13b23dd5cf6ec9980ba9998), [`515b2e4`](https://github.com/mastra-ai/mastra/commit/515b2e421ccdd28605834a252c3349ed4ffbc2d9), [`4d167db`](https://github.com/mastra-ai/mastra/commit/4d167db092d3e6af82991da99f31475202631290), [`42c184e`](https://github.com/mastra-ai/mastra/commit/42c184eed72e6f5f5528c0ca4614ec84e368de03)]:
+  - @mastra/core@1.88.0-alpha.6
+  - @mastra/code-sdk@1.23.0-alpha.6
+  - @mastra/slack@1.12.0-alpha.1
+  - @mastra/mcp@2.13.0-alpha.0
+  - @mastra/connect@1.6.1-alpha.2
+
+## 0.33.0-alpha.5
+
+### Patch Changes
+
+- Updated dependencies [[`6040967`](https://github.com/mastra-ai/mastra/commit/6040967f04e77ad9614b2dc23c736b70d1751eee), [`5cc43b1`](https://github.com/mastra-ai/mastra/commit/5cc43b155f9f11ed0f6d7b0fcd8a1e026407e9f1), [`a298c10`](https://github.com/mastra-ai/mastra/commit/a298c10755a6ca64f916464e4eee0fcb4b5dd604), [`b2e953f`](https://github.com/mastra-ai/mastra/commit/b2e953fd8be265797eea665a0fd3b247f9a84b15)]:
+  - @mastra/core@1.88.0-alpha.5
+  - @mastra/code-sdk@1.23.0-alpha.5
+
+## 0.33.0-alpha.4
+
+### Patch Changes
+
+- Fixed Factory sandbox checkouts failing when the repository already had more than one `credential.helper` value. The GitHub credential helper is now installed with `git config --replace-all`, leaving a single helper in place. ([#32472](https://github.com/mastra-ai/mastra/pull/32472))
+
+- Updated dependencies [[`5f831b4`](https://github.com/mastra-ai/mastra/commit/5f831b4b1aebe87d27ac0d50ff64ede41bbde523), [`cdf256f`](https://github.com/mastra-ai/mastra/commit/cdf256f1aa326f354dfe8f958cc191d262bc62f1), [`80d49e3`](https://github.com/mastra-ai/mastra/commit/80d49e35ba424e0fcda8b2299c93f1e271422b4d), [`5d27003`](https://github.com/mastra-ai/mastra/commit/5d27003b443b90cc65aae20aa0421fb22575a26e), [`30121c0`](https://github.com/mastra-ai/mastra/commit/30121c09186530b8def105a90d97fa3db5acd2e5), [`6f9e7e8`](https://github.com/mastra-ai/mastra/commit/6f9e7e82408e6c466cae9cc2727f7d7b8a6a3ee8), [`bd11476`](https://github.com/mastra-ai/mastra/commit/bd11476b59b460559b3f200ff65c4a6b22c366ad)]:
+  - @mastra/core@1.88.0-alpha.4
+  - @mastra/code-sdk@1.23.0-alpha.4
+  - @mastra/mcp@2.13.0-alpha.0
+
 ## 0.33.0-alpha.3
 
 ### Patch Changes

@@ -68,7 +68,7 @@ class TransformerTestBuilder {
     spanId: string;
     parentSpanId: string;
     name?: string;
-    messages?: Array<{ role: string; content: string }>;
+    messages?: Array<{ role: string; content: string | Array<{ type: string; text?: string }> }>;
     output?: any;
     startedAt?: string;
   }) {
@@ -370,6 +370,81 @@ describe('Transformer Functions', () => {
       const result = transformTraceToScorerInputAndOutput(trace);
       expect(result.input.inputMessages).toHaveLength(1);
       expect(getTextContent(result.input.inputMessages[0]!)).toBe('Simple string input');
+    });
+
+    it('should read the question of a Studio chat message, which the run records as a signal', () => {
+      const trace = testBuilder
+        .addAgentSpan({
+          spanId: 'agent-1',
+          input: {
+            __isCreatedSignal: true,
+            id: 'signal-1',
+            type: 'user',
+            tagName: 'user',
+            contents: 'How much do 2 coconuts cost?',
+            attributes: { timeZone: 'Asia/Calcutta' },
+            createdAt: '2026-12-11T08:05:59.053Z',
+            toDBMessage: '[Function]',
+          },
+        })
+        .addLLMSpan({
+          spanId: 'llm-1',
+          parentSpanId: 'agent-1',
+          messages: [
+            { role: 'system', content: 'You help in a fruit shop.' },
+            // The user asked the same question before, in the same chat.
+            { role: 'user', content: '<user timeZone="Asia/Calcutta">How much do 2 coconuts cost?</user>' },
+            { role: 'assistant', content: 'Two coconuts cost 6 dollars.' },
+            { role: 'user', content: '<user timeZone="Asia/Calcutta">How much do 2 coconuts cost?</user>' },
+          ],
+        })
+        .buildTrace();
+
+      const { input } = transformTraceToScorerInputAndOutput(trace);
+      expect(input.inputMessages.map(getTextContent)).toEqual(['How much do 2 coconuts cost?']);
+      expect(input.rememberedMessages.map(getTextContent)).toEqual([
+        '<user timeZone="Asia/Calcutta">How much do 2 coconuts cost?</user>',
+        'Two coconuts cost 6 dollars.',
+      ]);
+    });
+
+    it('should read the question of a chat message whose file link the trace could not record', () => {
+      const trace = testBuilder
+        .addAgentSpan({
+          spanId: 'agent-1',
+          input: {
+            __isCreatedSignal: true,
+            id: 'signal-1',
+            type: 'user',
+            tagName: 'user',
+            // A file sent as a URL is recorded as {}.
+            contents: [
+              { type: 'text', text: 'What is in this picture?' },
+              { type: 'file', data: {}, mediaType: 'image/png' },
+            ],
+            createdAt: '2026-12-11T08:05:59.053Z',
+          },
+        })
+        .addLLMSpan({
+          spanId: 'llm-1',
+          parentSpanId: 'agent-1',
+          messages: [
+            { role: 'user', content: 'Hello' },
+            { role: 'assistant', content: 'Hi! How can I help?' },
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: '<user timeZone="Asia/Calcutta">What is in this picture?</user>' },
+                { type: 'file' },
+              ],
+            },
+          ],
+        })
+        .buildTrace();
+
+      const { input } = transformTraceToScorerInputAndOutput(trace);
+      expect(input.inputMessages.map(getTextContent)).toEqual(['What is in this picture?']);
+      expect(input.rememberedMessages.map(getTextContent)).toEqual(['Hello', 'Hi! How can I help?']);
     });
 
     it('should throw for trace without agent span', () => {

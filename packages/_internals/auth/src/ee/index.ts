@@ -22,6 +22,7 @@ export {
   isFeatureEnabled,
   isDevEnvironment,
   isEEEnabled,
+  assertAgentIdentityLicensed,
   startLicenseValidation,
   getSafeLicenseSummary,
   warnIfDevEENeedsLicense,

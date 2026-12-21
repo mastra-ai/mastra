@@ -27,7 +27,7 @@ export const supportAgent = new Agent({
   id: 'support-agent',
   name: 'Support Agent',
   instructions: 'Help the user triage updates.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: {
     notificationInbox: createNotificationInboxTool({ storage: notificationsStorage }),
   },
@@ -38,24 +38,24 @@ export const supportAgent = new Agent({
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: 'object',
-    description: 'Tool configuration.',
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'storage',
-            type: 'NotificationsStorage',
-            description: "Notification storage domain returned by `storage.getStore('notifications')`.",
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'options',
+      type: 'object',
+      description: 'Tool configuration.',
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'storage',
+              type: 'NotificationsStorage',
+              description: "Notification storage domain returned by `storage.getStore('notifications')`.",
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Tool input
@@ -64,56 +64,68 @@ The generated tool has the id `notification-inbox` and accepts these input field
 
 <PropertiesTable
   content={[
-  {
-    name: 'action',
-    type: "'list' | 'read' | 'markSeen' | 'dismiss' | 'archive' | 'search'",
-    description: 'Inbox action to perform.',
-  },
-  {
-    name: 'threadId',
-    type: 'string',
-    isOptional: true,
-    description: 'Thread ID to inspect. Defaults to the current agent thread when available.',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    isOptional: true,
-    description: 'Notification ID. Required for `markSeen`, `dismiss`, and `archive`. Optional for `read`.',
-  },
-  {
-    name: 'status',
-    type: "'pending' | 'delivered' | 'seen' | 'dismissed' | 'archived' | 'discarded' | 'failed'",
-    isOptional: true,
-    description:
-      'Status filter for list, read, or search actions. See [NotificationStatus](/reference/signals/notifications#priorities-and-statuses).',
-  },
-  {
-    name: 'priority',
-    type: "'low' | 'medium' | 'high' | 'urgent'",
-    isOptional: true,
-    description:
-      'Priority filter for list, read, or search actions. See [NotificationPriority](/reference/signals/notifications#priorities-and-statuses).',
-  },
-  {
-    name: 'source',
-    type: 'string',
-    isOptional: true,
-    description: 'Source filter for list, read, or search actions.',
-  },
-  {
-    name: 'query',
-    type: 'string',
-    isOptional: true,
-    description: 'Search query. Required when `action` is `search`.',
-  },
-  {
-    name: 'limit',
-    type: 'number',
-    isOptional: true,
-    description: 'Maximum number of notifications to return. Must be a positive integer.',
-  },
-]}
+    {
+      name: 'action',
+      type: "'list' | 'read' | 'markSeen' | 'dismiss' | 'archive' | 'search'",
+      description: 'Inbox action to perform.',
+    },
+    {
+      name: 'threadId',
+      type: 'string',
+      isOptional: true,
+      description: 'Thread ID to inspect. Defaults to the current agent thread when available.',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      isOptional: true,
+      description: 'Notification ID. Required for `markSeen`, `dismiss`, and `archive`. Optional for `read`.',
+    },
+    {
+      name: 'status',
+      type: "'pending' | 'delivered' | 'seen' | 'dismissed' | 'archived' | 'discarded' | 'failed'",
+      isOptional: true,
+      description:
+        'Status filter for list, read, or search actions. See [NotificationStatus](/reference/signals/notifications#priorities-and-statuses).',
+    },
+    {
+      name: 'priority',
+      type: "'low' | 'medium' | 'high' | 'urgent'",
+      isOptional: true,
+      description:
+        'Priority filter for list, read, or search actions. See [NotificationPriority](/reference/signals/notifications#priorities-and-statuses).',
+    },
+    {
+      name: 'source',
+      type: 'string',
+      isOptional: true,
+      description: 'Source filter for list, read, or search actions.',
+    },
+    {
+      name: 'query',
+      type: 'string',
+      isOptional: true,
+      description: 'Search query. Required when `action` is `search`.',
+    },
+    {
+      name: 'order',
+      type: "'oldest' | 'newest'",
+      isOptional: true,
+      description: 'Page order. Defaults to oldest by creation time. Newest sorts by last update.',
+    },
+    {
+      name: 'cursor',
+      type: "{ order: 'oldest'; createdAt: string; id: string } | { order: 'newest'; updatedAt: string; id: string }",
+      isOptional: true,
+      description: "Pass the previous page's nextCursor to fetch the next page with the same order and filters.",
+    },
+    {
+      name: 'limit',
+      type: 'number',
+      isOptional: true,
+      description: 'Maximum number of notifications to return. Must be a positive integer.',
+    },
+  ]}
 />
 
 ## Actions
@@ -121,7 +133,7 @@ The generated tool has the id `notification-inbox` and accepts these input field
 | Action | Description |
 | - | - |
 | `list` | Returns matching notifications. Without `status`, returns pending, delivered, and failed notifications and marks them seen. |
-| `read` | Delivers readable notification contents as signals and marks delivered records as seen. |
+| `read` | Without `id`, returns a page like `list`. With `id`, delivers that record's full contents as a signal. |
 | `markSeen` | Marks one notification as seen. |
 | `dismiss` | Marks one notification as dismissed. |
 | `archive` | Marks one notification as archived. |
@@ -129,4 +141,8 @@ The generated tool has the id `notification-inbox` and accepts these input field
 
 A notification is `failed` when Mastra ran out of delivery attempts for it. The default `list` includes failed notifications. Any `list` or `search` that returns a failed notification shows it with `status: 'failed'` and its `lastDeliveryError`, then marks it seen, so later lists don't repeat it. Filtering by `status: 'failed'` finds the notification only until it's first returned; after that it's `seen`, and `deliveryAttempts` and `lastDeliveryError` stay on the record.
 
-When `read` finds pending or delivered notifications, the tool delivers their contents as notification signals instead of returning the full contents as normal tool output. Use this after a `<notification-summary>` signal when the agent needs the full records behind the summary.
+`list`, `search`, and `read` without `id` return oldest-first pages ordered by `createdAt`, then ID. Set `order: 'newest'` to sort by `updatedAt` and ID descending. Each page defaults to 20 records and includes `hasMore`, `nextCursor`, and `markedSeen`. Viewing a page marks its unread records seen, but summary delivery alone leaves them unread. If acknowledgement fails, the page still returns with `markedSeen: 0`.
+
+Pass `nextCursor` as `cursor` with the same order and filters to fetch the next page. Changing order requires starting without a cursor. `nextCursor` is `null` when no more records remain. Cursors include their order, timestamp, and ID. A cursor with a different order is rejected. Oldest-first cursors use immutable creation times. Newest-first cursors use update times from before acknowledgement. Newest-first pages aren't a snapshot: concurrent updates can move unvisited records ahead of the cursor. Start again without a cursor to see those records or new arrivals.
+
+Use `read` with an `id` from a page to deliver that record's full contents as a notification signal. Pending, delivered, and seen records can be expanded. Failed records must first be viewed on a page, which marks them seen. Dismissed, archived, and discarded records aren't expanded. A record with a recorded `deliveredSignalId` isn't delivered again.

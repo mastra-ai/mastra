@@ -111,6 +111,7 @@ function createState(isRunning: boolean) {
       activeInlinePlanApproval: undefined,
       activeInlineQuestion: undefined,
       pendingInlineQuestions: [],
+      inlinePromptChoices: new Map(),
       userInitiatedAbort: false,
       lastCtrlCTime: 0,
       lastClearedText: '',
@@ -725,6 +726,8 @@ describe('setupKeyboardShortcuts', () => {
   it('suspends the process with Ctrl+Z and restarts rendering on SIGCONT', () => {
     setPlatform('darwin');
     const { state, actions } = createState(false);
+    const themeSync = { pause: vi.fn(), resume: vi.fn(async () => {}), dispose: vi.fn() };
+    Object.assign(state, { themeSync });
     const onceSpy = vi
       .spyOn(process, 'once')
       .mockImplementation((_event: string | symbol, _listener: (...args: any[]) => void) => {
@@ -741,21 +744,26 @@ describe('setupKeyboardShortcuts', () => {
     actions.get('suspend')?.();
 
     expect(state.ui.stop).toHaveBeenCalledTimes(1);
+    expect(themeSync.pause.mock.invocationCallOrder[0]).toBeLessThan(state.ui.stop.mock.invocationCallOrder[0]!);
     expect(onceSpy).toHaveBeenCalledWith('SIGCONT', expect.any(Function));
     expect(killSpy).toHaveBeenCalledWith(process.pid, 'SIGTSTP');
     expect(state.ui.start).not.toHaveBeenCalled();
+    expect(themeSync.resume).not.toHaveBeenCalled();
 
     const onContinue = onceSpy.mock.calls[0]?.[1] as (() => void) | undefined;
     onContinue?.();
 
     expect(state.ui.start).toHaveBeenCalledTimes(1);
     expect(state.ui.requestRender).toHaveBeenCalledTimes(1);
+    expect(themeSync.resume).toHaveBeenCalledTimes(1);
   });
 
   it('restores the TUI and shows an error when process suspension fails', () => {
     setPlatform('darwin');
     vi.mocked(showError).mockClear();
     const { state, actions } = createState(false);
+    const themeSync = { pause: vi.fn(), resume: vi.fn(async () => {}), dispose: vi.fn() };
+    Object.assign(state, { themeSync });
     const onceSpy = vi.spyOn(process, 'once').mockImplementation(() => process);
     const offSpy = vi.spyOn(process, 'off').mockImplementation(() => process);
     vi.spyOn(process, 'kill').mockImplementation(() => {
@@ -775,6 +783,7 @@ describe('setupKeyboardShortcuts', () => {
     expect(offSpy).toHaveBeenCalledWith('SIGCONT', onContinue);
     expect(state.ui.start).toHaveBeenCalledTimes(1);
     expect(state.ui.requestRender).toHaveBeenCalledTimes(1);
+    expect(themeSync.resume).toHaveBeenCalledTimes(1);
     expect(showError).toHaveBeenCalledWith(state, 'Unable to suspend in the current terminal');
   });
 

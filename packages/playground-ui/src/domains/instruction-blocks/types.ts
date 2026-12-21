@@ -18,6 +18,12 @@ export type RefInstructionBlock = {
 
 export type InstructionBlock = InlineInstructionBlock | RefInstructionBlock;
 
+/** What the person names a text block when saving it as a prompt block. */
+export type SaveAsPromptBlockFields = {
+  name: string;
+  description?: string;
+};
+
 export const createInstructionBlock = (content = '', rules?: RuleGroup): InlineInstructionBlock => ({
   id: uuid(),
   type: 'prompt_block',

@@ -40,6 +40,8 @@ export interface SuspendedToolMetadata {
 export interface MessageMetadata {
   mode?: MessageMode;
   status?: 'warning' | 'error' | 'tripwire' | 'pending';
+  /** Why a run failed, when the transcript explains it its own way, e.g. `gateway_credits`. */
+  errorKind?: string;
   tripwire?: TripwireMetadata;
   custom?: {
     modelMetadata?: {

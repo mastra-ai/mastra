@@ -11,7 +11,7 @@ const client = new OpenAI({
 })
 
 const response = await client.responses.create({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__GATEWAY_API_OPENAI_MODEL__',
   input: 'Write a haiku about routers.',
 })
 
@@ -24,7 +24,7 @@ Pass `previous_response_id` to continue from a stored response:
 
 ```typescript
 const followUp = await client.responses.create({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__GATEWAY_API_OPENAI_MODEL__',
   previous_response_id: response.id,
   input: 'Now make it rhyme.',
 })

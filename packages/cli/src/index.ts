@@ -7,46 +7,26 @@ import type { PackageJson } from 'type-fest';
 import pkgJson from '../package.json';
 import type { CLI_ORIGIN } from './analytics/index';
 import { PosthogAnalytics, setAnalytics } from './analytics/index';
-import { addScorer } from './commands/actions/add-scorer';
-import { buildProject } from './commands/actions/build-project';
-import { createProject } from './commands/actions/create-project';
-import { initProject } from './commands/actions/init-project';
-import { lintProject } from './commands/actions/lint-project';
-import { listScorers } from './commands/actions/list-scorers';
-import { migrate } from './commands/actions/migrate';
-import { startDevServer } from './commands/actions/start-dev-server';
-import { startProject } from './commands/actions/start-project';
-import { startStudio } from './commands/actions/start-studio';
+import { registerAgentsCommand } from './commands/agents/agents.js';
 import { collect, registerApiCommand } from './commands/api/index';
-import { loginAction, logoutAction } from './commands/auth/login';
-import { listOrgsAction, switchOrgAction } from './commands/auth/orgs';
-import { createTokenAction, listTokensAction, revokeTokenAction } from './commands/auth/tokens';
-import { whoamiAction } from './commands/auth/whoami';
-import { connectProviderAction, listProvidersAction, removeConnectionAction } from './commands/connect/connect.js';
+
+import { registerBrowsersCommand } from './commands/browsers/browsers.js';
+
 import { configureCreateCommand } from './commands/create/create';
+import { registerDatasetsCommand } from './commands/datasets/datasets.js';
 import { registerEnvDbCommands } from './commands/db/index.js';
-import { unifiedDeployAction } from './commands/deploy/index.js';
-import { envSuggestionsAction } from './commands/env/deploy-suggestions.js';
 import { registerEnvCommands } from './commands/env/index.js';
-import { buildExperimentWorker } from './commands/experiment/build';
+import { registerFilesystemsCommand } from './commands/filesystems/filesystems.js';
+import { registerGatewayCommand } from './commands/gateway/gateway.js';
 import { COMPONENTS, LLMProvider } from './commands/init/utils';
-import { defineProjectRenameCommand, projectRenameAction } from './commands/project/rename.js';
-import { serverDeployAction } from './commands/server/deploy';
-import { serverSuggestionsAction } from './commands/server/deploy-suggestions';
-import { envListAction, envSetAction, envUnsetAction, envImportAction, envPullAction } from './commands/server/env';
-import { serverPauseAction, serverRestartAction } from './commands/server/lifecycle';
-import { deployAction } from './commands/studio/deploy';
-import { deploysAction } from './commands/studio/deploy-list';
-import { logsAction } from './commands/studio/deploy-logs';
-import { statusAction } from './commands/studio/deploy-status';
-import { suggestionsAction } from './commands/studio/deploy-suggestions';
-import { listProjectsAction, createProjectAction } from './commands/studio/projects';
-import { traceImportAction } from './commands/traces/import/action.js';
+import { registerKnowledgeCommand } from './commands/knowledge/knowledge.js';
+import { registerMemoryCommand } from './commands/memory/memory.js';
+import { defineProjectRenameCommand } from './commands/project/rename.js';
+import { registerProjectsCommand } from './commands/projects/projects.js';
+import { registerSandboxesCommand } from './commands/sandboxes/sandboxes.js';
+
 import { configureTraceImportCommand } from './commands/traces/import/command.js';
-import { parseComponents, parseLlmProvider, parseMcp, wrapAction } from './commands/utils';
-import { buildWorker } from './commands/worker/build';
-import { devWorker } from './commands/worker/dev';
-import { startWorker } from './commands/worker/start';
+import { lazyAction, parseComponents, parseLlmProvider, parseMcp } from './commands/utils';
 
 const mastraPkg = pkgJson as PackageJson;
 export const version = mastraPkg.version;
@@ -82,14 +62,11 @@ program
   .option('--project <id>', 'Project to show first (defaults to the first listed)')
   .option('--resource-id <id>', 'Signed-in user ID (defaults to the CLI login)')
   .option('--api-url <url>', 'Platform API URL (defaults to MASTRA_PLATFORM_API_URL)')
-  .action(
-    wrapAction(async options => {
-      const { workstationAction } = await import('./commands/studio/workstation.js');
-      await workstationAction(options);
-    }),
-  );
+  .action(lazyAction(() => import('./commands/studio/workstation.js').then(m => m.workstationAction)));
 
-configureCreateCommand(program.command('create')).action(wrapAction(createProject));
+configureCreateCommand(program.command('create')).action(
+  lazyAction(() => import('./commands/actions/create-project').then(m => m.createProject)),
+);
 
 program
   .command('init')
@@ -116,14 +93,26 @@ program
     '--observability-project <name>',
     'Existing platform project name/slug to attach Observability to, or a name to create. Skips the interactive picker.',
   )
-  .action(initProject);
+  .action(lazyAction(() => import('./commands/actions/init-project').then(m => m.initProject)));
 
 registerApiCommand(program);
+
+registerAgentsCommand(program);
+registerProjectsCommand(program);
+registerMemoryCommand(program);
+registerKnowledgeCommand(program);
+registerFilesystemsCommand(program);
+registerSandboxesCommand(program);
+registerBrowsersCommand(program);
+registerGatewayCommand(program);
+registerDatasetsCommand(program);
 
 const tracesCommand = program.command('traces').description('Manage observability traces');
 const traceImportCommand = tracesCommand.command('import');
 configureTraceImportCommand(traceImportCommand);
-traceImportCommand.action(wrapAction(traceImportAction));
+traceImportCommand.action(
+  lazyAction(() => import('./commands/traces/import/action.js').then(m => m.traceImportAction)),
+);
 
 program
   .command('lint')
@@ -137,7 +126,7 @@ program
   .option('--strict', 'Treat warnings as errors')
   .option('--json', 'Emit machine-readable JSON output')
   .option('--debug', 'Enable debug logs', false)
-  .action(lintProject);
+  .action(lazyAction(() => import('./commands/actions/lint-project').then(m => m.lintProject)));
 
 program
   .command('dev')
@@ -161,7 +150,7 @@ program
   .option('-s, --https', 'Enable local HTTPS')
   .option('--request-context-presets <file>', 'Path to request context presets JSON file')
   .option('--debug', 'Enable debug logs', false)
-  .action(startDevServer);
+  .action(lazyAction(() => import('./commands/actions/start-dev-server').then(m => m.startDevServer)));
 
 const factoryCommand = program.command('factory').description('Manage Mastra Factory');
 
@@ -187,7 +176,13 @@ factoryCommand
   .option('-s, --https', 'Enable local HTTPS')
   .option('--request-context-presets <file>', 'Path to request context presets JSON file')
   .option('--debug', 'Enable debug logs', false)
-  .action(args => startDevServer({ ...args, factory: true }));
+  .action(
+    lazyAction(() =>
+      import('./commands/actions/start-dev-server').then(
+        m => (args: Parameters<typeof m.startDevServer>[0]) => m.startDevServer({ ...args, factory: true }),
+      ),
+    ),
+  );
 
 program
   .command('build')
@@ -198,7 +193,7 @@ program
   .option('-s, --studio', 'Bundle the studio UI with the build')
   .option('-f, --force', 'Build even if a `mastra dev` server is running in this directory')
   .option('--debug', 'Enable debug logs', false)
-  .action(buildProject);
+  .action(lazyAction(() => import('./commands/actions/build-project').then(m => m.buildProject)));
 
 const experimentCommand = program.command('experiment').description('Build Mastra experiment artifacts');
 
@@ -209,7 +204,10 @@ experimentCommand
   .option('-r, --root <path>', 'Path to your root folder')
   .option('-o, --output-dir <path>', 'Output directory for the experiment worker (default: .mastra/experiment-worker)')
   .option('--debug', 'Enable debug logs', false)
-  .action((opts: { dir?: string; root?: string; outputDir?: string; debug: boolean }) => buildExperimentWorker(opts));
+  .action(async (opts: { dir?: string; root?: string; outputDir?: string; debug: boolean }) => {
+    const { buildExperimentWorker } = await import('./commands/experiment/build');
+    return buildExperimentWorker(opts);
+  });
 
 const workerCommand = program.command('worker').description('Build and run standalone Mastra worker bundles');
 
@@ -224,7 +222,8 @@ workerCommand
     'Output directory for the worker bundle. Defaults to .mastra/output (overwrites the server bundle if both are built in the same project — fine for split deploys). Pass a different path (relative or absolute) to redirect the worker bundle and leave the server bundle alone.',
   )
   .option('--debug', 'Enable debug logs', false)
-  .action((opts: { dir?: string; root?: string; tools?: string; outputDir?: string; debug: boolean }) => {
+  .action(async (opts: { dir?: string; root?: string; tools?: string; outputDir?: string; debug: boolean }) => {
+    const { buildWorker } = await import('./commands/worker/build');
     return buildWorker(opts);
   });
 
@@ -235,7 +234,8 @@ workerCommand
   )
   .option('-d, --dir <path>', 'Path to your built worker output directory (default: .mastra/output)')
   .option('-e, --env <env>', 'Custom env file to load')
-  .action((name: string | undefined, opts: { dir?: string; env?: string }) => {
+  .action(async (name: string | undefined, opts: { dir?: string; env?: string }) => {
+    const { startWorker } = await import('./commands/worker/start');
     return startWorker({ name, ...opts });
   });
 
@@ -252,10 +252,11 @@ workerCommand
   .option('-e, --env <env>', 'Custom env file to load')
   .option('--debug', 'Enable debug logs', false)
   .action(
-    (
+    async (
       name: string | undefined,
       opts: { dir?: string; root?: string; tools?: string; outputDir?: string; env?: string; debug: boolean },
     ) => {
+      const { devWorker } = await import('./commands/worker/dev');
       return devWorker({ name, ...opts });
     },
   );
@@ -269,7 +270,7 @@ program
     '-c, --custom-args <args>',
     'Comma-separated list of custom arguments to pass to the Node.js process. IE: --require=newrelic',
   )
-  .action(startProject);
+  .action(lazyAction(() => import('./commands/actions/start-project').then(m => m.startProject)));
 
 // ---- Unified deploy command (new entry point) ----
 
@@ -287,10 +288,10 @@ program
   .option('--region <region>', 'Region for new environments (e.g., us, eu)')
   .option(
     '--workers <mode>',
-    'Background worker deployment mode: "dedicated" (dedicated workers service, recommended; requires Redis) or "in-process" (run background tasks inside the API server container; spins down an existing workers service). Prompts on new environments when omitted.',
+    'Where background workers run; only applies when the build enables workers (e.g. backgroundTasks). "dedicated": a separate workers service, requires REDIS_URL (errors without it). "in-process": inside the API server container; spins down an existing workers service. When omitted: in-process if REDIS_URL is missing; otherwise dedicated if the environment already has a workers service or with --yes/headless (MASTRA_API_TOKEN), else prompts.',
   )
   .option('--debug', 'Enable debug logs', false)
-  .action(wrapAction(unifiedDeployAction));
+  .action(lazyAction(() => import('./commands/deploy/index.js').then(m => m.unifiedDeployAction)));
 
 // ---- Studio commands ----
 
@@ -304,7 +305,7 @@ const studioCommand = program
   .option('-x, --server-protocol <serverProtocol>', 'Protocol of the Mastra API server (default: http)')
   .option('--server-api-prefix <serverApiPrefix>', 'API route prefix of the Mastra server (default: /api)')
   .option('--request-context-presets <file>', 'Path to request context presets JSON file')
-  .action(startStudio);
+  .action(lazyAction(() => import('./commands/actions/start-studio').then(m => m.startStudio)));
 
 const deployCommand = studioCommand
   .command('deploy [dir]')
@@ -317,41 +318,49 @@ const deployCommand = studioCommand
   .option('--skip-build', 'Skip the build step and use existing .mastra/output')
   .option('--skip-preflight', 'Skip the pre-deploy build/env validation')
   .option('--debug', 'Enable debug logs', false)
-  .action(wrapAction(deployAction));
+  .action(lazyAction(() => import('./commands/studio/deploy').then(m => m.deployAction)));
 
-deployCommand.command('list').description('List deployed studios').action(wrapAction(deploysAction));
+deployCommand
+  .command('list')
+  .description('List deployed studios')
+  .action(lazyAction(() => import('./commands/studio/deploy-list').then(m => m.deploysAction)));
 
 deployCommand
   .command('status <deploy-id>')
   .description('Show deploy status')
   .option('-w, --watch', 'Watch for status changes')
-  .action(wrapAction(statusAction));
+  .action(lazyAction(() => import('./commands/studio/deploy-status').then(m => m.statusAction)));
 
 deployCommand
   .command('logs <deploy-id>')
   .description('Show deploy logs')
   .option('-f, --follow', 'Stream logs in real time')
   .option('--tail <n>', 'Number of recent log lines')
-  .action(wrapAction(logsAction));
+  .action(lazyAction(() => import('./commands/studio/deploy-logs').then(m => m.logsAction)));
 
 if (coreFeatures.has('deploy-diagnosis')) {
   deployCommand
     .command('diagnosis [deploy-id]')
     .alias('suggestions')
     .description('Diagnose a failed deploy and show fix suggestions')
-    .action(wrapAction(suggestionsAction));
+    .action(lazyAction(() => import('./commands/studio/deploy-suggestions').then(m => m.suggestionsAction)));
 }
 
 const studioProjects = studioCommand
   .command('projects')
   .description('Manage studio projects')
-  .action(wrapAction(listProjectsAction));
+  .action(lazyAction(() => import('./commands/studio/projects').then(m => m.listProjectsAction)));
 
-studioProjects.command('create').description('Create a new project').action(wrapAction(createProjectAction));
+studioProjects
+  .command('create')
+  .description('Create a new project')
+  .action(lazyAction(() => import('./commands/studio/projects').then(m => m.createProjectAction)));
 
 const projectCommand = program.command('project').description('Manage your Mastra platform project');
 
-defineProjectRenameCommand(projectCommand).action(wrapAction(projectRenameAction));
+defineProjectRenameCommand(projectCommand).action(
+  lazyAction(() => import('./commands/project/rename.js').then(m => m.projectRenameAction)),
+);
 
 program
   .command('migrate')
@@ -361,7 +370,7 @@ program
   .option('-e, --env <env>', 'Custom env file to include')
   .option('--debug', 'Enable debug logs', false)
   .option('-y, --yes', 'Skip confirmation prompt (for CI/automation)')
-  .action(migrate);
+  .action(lazyAction(() => import('./commands/actions/migrate').then(m => m.migrate)));
 
 const scorersCommand = program.command('scorers').description('Manage scorers for evaluating AI outputs');
 
@@ -369,9 +378,12 @@ scorersCommand
   .command('add [scorer-name]')
   .description('Add a new scorer to your project')
   .option('-d, --dir <path>', 'Path to your Mastra directory (default: auto-detect)')
-  .action(addScorer);
+  .action(lazyAction(() => import('./commands/actions/add-scorer').then(m => m.addScorer)));
 
-scorersCommand.command('list').description('List available scorer templates').action(listScorers);
+scorersCommand
+  .command('list')
+  .description('List available scorer templates')
+  .action(lazyAction(() => import('./commands/actions/list-scorers').then(m => m.listScorers)));
 
 // ---- Connect commands ----
 
@@ -383,14 +395,14 @@ connectCommand
   .command('list')
   .description('List available providers and their connection status')
   .option(...PROJECT_OPTION_ARGS)
-  .action(wrapAction(listProvidersAction));
+  .action(lazyAction(() => import('./commands/connect/connect.js').then(m => m.listProvidersAction)));
 
 connectCommand
   .command('add <provider>')
   .description('Connect a provider to the project')
   .option(...PROJECT_OPTION_ARGS)
   .option('-y, --yes', 'Skip confirmation prompts')
-  .action(wrapAction(connectProviderAction));
+  .action(lazyAction(() => import('./commands/connect/connect.js').then(m => m.connectProviderAction)));
 
 connectCommand
   .command('remove <provider>')
@@ -399,31 +411,52 @@ connectCommand
   .option('--connection <id>', 'Remove only the connection with this id')
   .option('--all', "Remove all of the provider's connections")
   .option('-y, --yes', 'Skip confirmation prompts')
-  .action(wrapAction(removeConnectionAction));
+  .action(lazyAction(() => import('./commands/connect/connect.js').then(m => m.removeConnectionAction)));
 
 // ---- Auth commands ----
 
 const authCommand = program.command('auth').description('Manage authentication');
 
-authCommand.command('login').description('Log in to Mastra').action(wrapAction(loginAction));
+authCommand
+  .command('login')
+  .description('Log in to Mastra')
+  .action(lazyAction(() => import('./commands/auth/login').then(m => m.loginAction)));
 
-authCommand.command('logout').description('Log out and clear credentials').action(wrapAction(logoutAction));
+authCommand
+  .command('logout')
+  .description('Log out and clear credentials')
+  .action(lazyAction(() => import('./commands/auth/login').then(m => m.logoutAction)));
 
-authCommand.command('whoami').description('Show current user and organization').action(wrapAction(whoamiAction));
+authCommand
+  .command('whoami')
+  .description('Show current user and organization')
+  .action(lazyAction(() => import('./commands/auth/whoami').then(m => m.whoamiAction)));
 
-const authOrgs = authCommand.command('orgs').description('Manage organizations').action(wrapAction(listOrgsAction));
+const authOrgs = authCommand
+  .command('orgs')
+  .description('Manage organizations')
+  .action(lazyAction(() => import('./commands/auth/orgs').then(m => m.listOrgsAction)));
 
-authOrgs.command('switch').description('Switch current organization').action(wrapAction(switchOrgAction));
+authOrgs
+  .command('switch')
+  .description('Switch current organization')
+  .action(lazyAction(() => import('./commands/auth/orgs').then(m => m.switchOrgAction)));
 
-const authTokens = authCommand.command('tokens').description('Manage API tokens').action(wrapAction(listTokensAction));
+const authTokens = authCommand
+  .command('tokens')
+  .description('Manage API tokens')
+  .action(lazyAction(() => import('./commands/auth/tokens').then(m => m.listTokensAction)));
 
 authTokens
   .command('create <name>')
   .description('Create a new API token')
   .option('--permission <permission>', 'grant a permission, e.g. databases:write (repeatable)', collect, [])
-  .action(wrapAction(createTokenAction));
+  .action(lazyAction(() => import('./commands/auth/tokens').then(m => m.createTokenAction)));
 
-authTokens.command('revoke <token-id>').description('Revoke an API token').action(wrapAction(revokeTokenAction));
+authTokens
+  .command('revoke <token-id>')
+  .description('Revoke an API token')
+  .action(lazyAction(() => import('./commands/auth/tokens').then(m => m.revokeTokenAction)));
 
 // ---- Environment commands ----
 
@@ -439,7 +472,7 @@ if (coreFeatures.has('deploy-diagnosis')) {
     .description('Diagnose a failed environment deploy and show fix suggestions')
     .option('--project <project>', 'Project name, slug, or ID (default: linked project)')
     .option('--environment <name>', 'Environment name, slug, or ID (default: only env, or required when >1)')
-    .action(wrapAction(envSuggestionsAction));
+    .action(lazyAction(() => import('./commands/env/deploy-suggestions.js').then(m => m.envSuggestionsAction)));
 }
 
 // ---- Server commands ----
@@ -457,7 +490,7 @@ const serverDeployCommand = serverCommand
   .option('--skip-build', 'Skip the build step and deploy the existing .mastra/output directory')
   .option('--skip-preflight', 'Skip the pre-deploy build/env validation')
   .option('--debug', 'Enable debug logs', false)
-  .action(wrapAction(serverDeployAction));
+  .action(lazyAction(() => import('./commands/server/deploy').then(m => m.serverDeployAction)));
 
 if (coreFeatures.has('deploy-diagnosis')) {
   serverDeployCommand
@@ -465,7 +498,7 @@ if (coreFeatures.has('deploy-diagnosis')) {
     .alias('suggestions')
     .description('Diagnose a failed deploy and show fix suggestions')
     .option('--org <id>', 'Organization ID')
-    .action(wrapAction(serverSuggestionsAction));
+    .action(lazyAction(() => import('./commands/server/deploy-suggestions').then(m => m.serverSuggestionsAction)));
 }
 
 serverCommand
@@ -474,7 +507,7 @@ serverCommand
   .option('--org <id>', 'Organization ID')
   .option('--project <id>', 'Project ID or slug (takes precedence over MASTRA_PROJECT_ID and the linked project)')
   .option('-c, --config <file>', 'Project config file path (default: .mastra-project.json)')
-  .action(wrapAction(serverPauseAction));
+  .action(lazyAction(() => import('./commands/server/lifecycle').then(m => m.serverPauseAction)));
 
 serverCommand
   .command('restart')
@@ -482,7 +515,7 @@ serverCommand
   .option('--org <id>', 'Organization ID')
   .option('--project <id>', 'Project ID or slug (takes precedence over MASTRA_PROJECT_ID and the linked project)')
   .option('-c, --config <file>', 'Project config file path (default: .mastra-project.json)')
-  .action(wrapAction(serverRestartAction));
+  .action(lazyAction(() => import('./commands/server/lifecycle').then(m => m.serverRestartAction)));
 
 const serverEnvCommand = serverCommand.command('env').description('Manage server environment variables');
 
@@ -490,25 +523,25 @@ serverEnvCommand
   .command('list')
   .description('List environment variables for the linked project')
   .option('-c, --config <file>', 'Project config file path (default: .mastra-project.json)')
-  .action(wrapAction(envListAction));
+  .action(lazyAction(() => import('./commands/server/env').then(m => m.envListAction)));
 
 serverEnvCommand
   .command('set <key> <value>')
   .description('Set an environment variable')
   .option('-c, --config <file>', 'Project config file path (default: .mastra-project.json)')
-  .action(wrapAction(envSetAction));
+  .action(lazyAction(() => import('./commands/server/env').then(m => m.envSetAction)));
 
 serverEnvCommand
   .command('unset <key>')
   .description('Remove an environment variable')
   .option('-c, --config <file>', 'Project config file path (default: .mastra-project.json)')
-  .action(wrapAction(envUnsetAction));
+  .action(lazyAction(() => import('./commands/server/env').then(m => m.envUnsetAction)));
 
 serverEnvCommand
   .command('import <file>')
   .description('Import environment variables from a .env file')
   .option('-c, --config <file>', 'Project config file path (default: .mastra-project.json)')
-  .action(wrapAction(envImportAction));
+  .action(lazyAction(() => import('./commands/server/env').then(m => m.envImportAction)));
 
 serverEnvCommand
   .command('pull [file]')
@@ -517,7 +550,7 @@ serverEnvCommand
   )
   .option('-c, --config <file>', 'Project config file path (default: .mastra-project.json)')
   .option('--project <id>', 'Project ID or slug (takes precedence over MASTRA_PROJECT_ID and the linked project)')
-  .action(wrapAction(envPullAction));
+  .action(lazyAction(() => import('./commands/server/env').then(m => m.envPullAction)));
 
 await program.parseAsync(process.argv);
 

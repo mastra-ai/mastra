@@ -1,6 +1,5 @@
 import type { DatasetRecord } from '@mastra/client-js';
 import { Button } from '@mastra/playground-ui/components/Button';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import {
   DatasetHeaderActions,
   DatasetItemPanelProvider,
@@ -19,6 +18,7 @@ import { useDataset, useDatasetItems, useDatasetMutations } from '@mastra/react/
 import { useState } from 'react';
 import { Link, useMatch, useNavigate, useParams, useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { ExperimentTriggerDialog } from '@/domains/datasets';
 import { StudioAddDatasetItemDialog } from '@/domains/datasets/components/add-dataset-item/studio-add-dataset-item-dialog';
 import { DatasetItemsSection } from '@/domains/datasets/components/dataset-page/dataset-items-section';
@@ -144,7 +144,7 @@ function DatasetRoute({ datasetId }: { datasetId: string }) {
           error={error}
           datasetId={datasetId}
           datasetsHref="/datasets"
-          sessionExpired={<SessionExpired />}
+          sessionExpired={<StudioSessionExpired />}
         />
       </DatasetPageLayout>
     );

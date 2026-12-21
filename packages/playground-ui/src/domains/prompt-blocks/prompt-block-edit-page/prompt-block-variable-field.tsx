@@ -11,7 +11,9 @@ export function PromptBlockVariableField({
   depth: number;
 }) {
   return (
-    <div style={{ paddingLeft: depth * 8 }}>
+    // A top-level variable is a row of the settings card, which spaces it; a nested one sits 12px below the row
+    // before it. `NestedFields` does the indenting.
+    <div className={depth > 0 ? 'pt-3' : undefined}>
       <JSONSchemaForm.Field key={field.id} field={field} parentPath={parentPath} depth={depth}>
         <div className="flex flex-col gap-2">
           <div className="flex items-center gap-2">
@@ -25,8 +27,8 @@ export function PromptBlockVariableField({
           </div>
         </div>
 
-        <JSONSchemaForm.NestedFields className="pl-2">
-          <JSONSchemaForm.FieldList className="mt-3 flex flex-col gap-3">
+        <JSONSchemaForm.NestedFields>
+          <JSONSchemaForm.FieldList>
             {(nestedField, _idx, nestedContext) => (
               <PromptBlockVariableField
                 key={nestedField.id}

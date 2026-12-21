@@ -59,9 +59,9 @@ export function BoardAnswers({
               key={board.boardKey}
               aria-label={board.name}
               aria-current={board.boardKey === boardId ? 'true' : undefined}
-              className={cn('flex flex-col gap-2 rounded-2xl px-3 py-2.5', took && 'bg-fill')}
+              className={cn('flex flex-col gap-2 rounded-2xl p-3', took && 'bg-fill')}
             >
-              <div className="flex gap-2.5">
+              <div className="flex gap-2">
                 <Txt as="span" variant="body-sm" tone="muted" className="w-3 shrink-0">
                   {index + 1}
                 </Txt>
@@ -84,7 +84,7 @@ export function BoardAnswers({
                       key={rule.routeId}
                       aria-label={rule.name ?? 'Unnamed rule'}
                       className={cn(
-                        'flex items-start gap-2 rounded-xl px-2.5 py-2',
+                        'flex items-start gap-2 rounded-xl p-2',
                         rule.outcome === 'took' && 'bg-fill-hover',
                       )}
                     >

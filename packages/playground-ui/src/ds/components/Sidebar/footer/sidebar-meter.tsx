@@ -142,7 +142,8 @@ export const SidebarMeter = forwardRef<HTMLDivElement, SidebarMeterProps>(functi
       data-state={state}
       aria-busy={loading || undefined}
       className={cn(
-        'relative isolate flex flex-col overflow-hidden rounded-lg bg-nested px-2.25 py-2.5',
+        // 12px in, like a nav row, so the lines start under the nav icons.
+        'relative isolate flex flex-col overflow-hidden rounded-lg bg-nested p-3',
         href && surfaceStateLayerStyle,
         className,
       )}
@@ -173,7 +174,7 @@ export const SidebarMeter = forwardRef<HTMLDivElement, SidebarMeterProps>(functi
             </div>
           )}
         </div>
-        <div data-meter-value="" className="mt-2.5">
+        <div data-meter-value="" className="mt-2">
           {loading ? (
             <MeterLineSkeleton line="text-heading" bar="h-3 w-12" />
           ) : (
@@ -194,7 +195,7 @@ export const SidebarMeter = forwardRef<HTMLDivElement, SidebarMeterProps>(functi
           )}
         </div>
         {status ? (
-          <div data-meter-fold="" data-meter-status="" className="mt-2.5" inert={isCollapsed}>
+          <div data-meter-fold="" data-meter-status="" className="mt-2" inert={isCollapsed}>
             {loading ? (
               <MeterLineSkeleton line="text-meta" bar="h-2 w-24" />
             ) : (

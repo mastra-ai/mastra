@@ -1,6 +1,6 @@
 import type { InstalledBoardInfo, IntakeRouteListResponse } from '@mastra/client-js';
 
-import { RulePanelMessage, SidePanel } from '..';
+import { RulePanelMessage, SidePanel } from '../index';
 import type { CanvasFocus } from './canvas-focus';
 import { RuleEditor } from './rule-editor';
 import type { RuleSurroundings, RuleTrials } from './rule-editor';

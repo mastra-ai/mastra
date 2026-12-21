@@ -49,9 +49,10 @@ function createTextModel() {
 // (with a fresh context) are not counted.
 const PROBE_KEY = 'preparation-probe';
 
-// Workspace factory calls of two overlapping preparations, measured with `main`'s agent and
-// preparation, before resolutions were shared: 7 per preparation.
-const OVERLAPPING_FACTORY_CALLS_ON_MAIN = 14;
+// Workspace factory calls of two overlapping preparations with the memo off: 6 per preparation.
+// Before preparation scopes it was 7; tool assembly has since resolved the workspace once
+// instead of once per source that uses it.
+const OVERLAPPING_FACTORY_CALLS_ON_MAIN = 12;
 
 function deferred() {
   let resolve!: () => void;
@@ -546,7 +547,7 @@ describe('durable preparation', () => {
   it('resolves at every site, as before, while two preparations overlap on one request context', async () => {
     const overlap = await prepareTwiceOverlapping();
 
-    // Nothing is cached while they overlap: the factory runs as often as on main, and a processor
+    // Nothing is cached while they overlap: the factory runs at every site, and a processor
     // looking itself up after the other preparation finished gets a new instance, as on main.
     expect(overlap.factoryCalls()).toBe(OVERLAPPING_FACTORY_CALLS_ON_MAIN);
     expect(overlap.selfLookups).toEqual([false]);
@@ -820,6 +821,41 @@ describe('durable preparation', () => {
         close();
       }
       expect(calls()).toBe(1);
+    });
+
+    // A resolver that records something in the context, as Factory's workspace resolver records the
+    // GitHub refresh target, makes the memo hit only if it skips the write when the value is there.
+    it.each([
+      { writer: 'writes only when the value changed', writesOnlyOnChange: true, expected: 2 },
+      { writer: 'writes on every resolution', writesOnlyOnChange: false, expected: 3 },
+    ])('reuses a resolution of a resolver that $writer: $expected calls', async ({ writesOnlyOnChange, expected }) => {
+      let calls = 0;
+      const workspace = new Workspace({ id: 'recording-workspace', filesystem: new LocalFilesystem({ basePath }) });
+      const target = { repository: 'repo-1' };
+      const agent = new Agent({
+        id: 'recording-agent',
+        name: 'Recording Agent',
+        instructions: 'You are a helpful assistant.',
+        model: createTextModel() as LanguageModelV2,
+        workspace: ({ requestContext }) => {
+          calls++;
+          if (!writesOnlyOnChange || requestContext.get('refresh-target') !== target) {
+            requestContext.set('refresh-target', target);
+          }
+          return workspace;
+        },
+      });
+      const requestContext = new RequestContext();
+      const close = agent.__openPreparationScope(requestContext);
+      try {
+        // The first resolution writes, so it is not kept; the second finds the value in place.
+        await agent.getWorkspace({ requestContext });
+        await agent.getWorkspace({ requestContext });
+        await agent.getWorkspace({ requestContext });
+      } finally {
+        close();
+      }
+      expect(calls).toBe(expected);
     });
 
     // Known limit, outside input processors (where the memo is paused): entries are compared by
@@ -1767,8 +1803,9 @@ describe('durable preparation', () => {
       memory: { thread: 'thread-1', resource: 'resource-1' },
     });
 
-    // The plain path keeps its own resolution; preparation scopes do not reach it.
-    expect(calls).toEqual({ workspace: 9, memory: 15, inputProcessors: 4 });
+    // The plain path keeps its own resolution; preparation scopes do not reach it. Tool assembly
+    // resolves each once (before: workspace 9, memory 15, from one call per tool source).
+    expect(calls).toEqual({ workspace: 8, memory: 12, inputProcessors: 4 });
   });
 
   it('keeps the resolver calls of a plain stream() call', async () => {
@@ -1785,7 +1822,7 @@ describe('durable preparation', () => {
       const { messages } = await memory.recall({ threadId: 'thread-1' });
       expect(messages.map(message => message.role)).toEqual(['user', 'assistant']);
     });
-    expect(calls).toEqual({ workspace: 9, memory: 15, inputProcessors: 4 });
+    expect(calls).toEqual({ workspace: 8, memory: 12, inputProcessors: 4 });
   });
 
   // Callers outside a preparation may depend on when these getters settle relative to other
