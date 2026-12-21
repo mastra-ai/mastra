@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { SchemaValidationError } from './errors';
 import { SafeRegExp, UnsupportedSchemaPatternError } from './safe-regex';
 import { assertSupportedPatterns, createValidator } from './validator';
@@ -121,5 +121,112 @@ describe('SchemaValidator cache', () => {
     expect(cache.has('dataset:z:input')).toBe(true);
     validator.clearCache('dataset:z:input');
     expect(cache.has('dataset:z:input')).toBe(false);
+  });
+});
+
+describe('SchemaValidator code generation', () => {
+  // Each payload sets `globalThis.__schemaInjection` if it escapes the literal or comment the generator writes it into.
+  const payloads = [
+    '(globalThis.__schemaInjection=1)',
+    '"+(globalThis.__schemaInjection=1)+"',
+    "'+(globalThis.__schemaInjection=1)+'",
+    '`+(globalThis.__schemaInjection=1)+`',
+    '${globalThis.__schemaInjection=1}',
+    '\\"+(globalThis.__schemaInjection=1)+"',
+    '"),(globalThis.__schemaInjection=1),("',
+    '*/[(globalThis.__schemaInjection=1)]:0,/*',
+    '\n*/[(globalThis.__schemaInjection=1)]:0,/**\n',
+    '\n(globalThis.__schemaInjection=1)//',
+    '\u2028(globalThis.__schemaInjection=1)//',
+    '+(globalThis.__schemaInjection=1))}))//',
+  ];
+  // An own `__proto__` key, as JSON.parse creates it from a request body
+  const withProtoKey = (p: string) => Object.assign(JSON.parse('{"__proto__":{"__schemaInjection":1}}'), { [p]: p });
+  const variants = (key: string) =>
+    ['a', 'b'].map(value => ({
+      type: 'object',
+      properties: { [key]: { type: 'string', const: value } },
+      required: [key],
+    }));
+
+  // Every place a caller value reaches the generated source, including Mastra's overrides
+  const positions: Array<[string, (p: string) => object, unknown]> = [
+    ['description', p => ({ type: 'string', description: p }), 'x'],
+    [
+      'object and property description',
+      p => ({ type: 'object', description: p, properties: { a: { type: 'string', description: p } } }),
+      { a: 'x' },
+    ],
+    ['property name', p => ({ type: 'object', properties: { [p]: { type: 'string' } }, required: [p] }), { a: 'x' }],
+    [
+      'patternProperties key',
+      p => ({
+        type: 'object',
+        properties: { [p]: {} },
+        patternProperties: { [p]: { type: 'string' } },
+        additionalProperties: { type: 'string' },
+      }),
+      { a: 'x' },
+    ],
+    ['pattern', p => ({ type: 'string', pattern: p }), 'x'],
+    ['enum', p => ({ enum: [p] }), 'x'],
+    ['enum of strings', p => ({ enum: [p, 'x'] }), 'x'],
+    ['enum of mixed values', p => ({ enum: [p, 1, withProtoKey(p)] }), 'x'],
+    ['const', p => ({ const: withProtoKey(p) }), {}],
+    [
+      'default',
+      p => ({ type: 'object', default: withProtoKey(p), properties: { a: { type: 'string', default: p } } }),
+      {},
+    ],
+    ['errorMessage', p => ({ type: 'string', minLength: 2, errorMessage: { minLength: p } }), 'x'],
+    ['numeric keyword given a string', p => ({ type: 'array', minItems: p, maxItems: p }), []],
+    [
+      'keywords the generator ignores',
+      p => ({ type: 'string', title: p, format: p, $ref: p, $comment: p, examples: [p] }),
+      'x',
+    ],
+    [
+      // Two strings that only break out if the generated source is edited as text afterwards
+      'two descriptions around generated code',
+      p => ({
+        type: 'object',
+        properties: {
+          a: { type: 'string', description: '.reduce<' },
+          b: { not: { type: 'string', description: p } },
+          c: { type: 'array', uniqueItems: true, errorMessage: { uniqueItems: p } },
+        },
+      }),
+      {},
+    ],
+    ['oneOf discriminator', p => ({ oneOf: variants(p), discriminator: { propertyName: p } }), { a: 'a' }],
+    ['anyOf with a const property', p => ({ anyOf: variants(p) }), { a: 'a' }],
+    [
+      'contentSchema',
+      p => ({
+        type: 'string',
+        contentMediaType: 'application/json',
+        contentSchema: { oneOf: variants(p), discriminator: { propertyName: p }, description: p },
+      }),
+      '{"a":"a"}',
+    ],
+  ];
+
+  afterEach(() => {
+    delete (globalThis as any).__schemaInjection;
+  });
+
+  it.each(positions)('never runs caller text from %s', (_, schema, data) => {
+    for (const payload of payloads) {
+      let error: unknown;
+      try {
+        createValidator().validate(data, schema(payload) as any, 'input', 'k');
+      } catch (e) {
+        error = e;
+      }
+      expect((globalThis as any).__schemaInjection, JSON.stringify(payload)).toBeUndefined();
+      expect([undefined, SchemaValidationError, UnsupportedSchemaPatternError]).toContain(
+        error === undefined ? undefined : (error as object).constructor,
+      );
+    }
   });
 });

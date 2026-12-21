@@ -245,6 +245,7 @@ patchedDependencies:
   body-parser@2.4.0: 7d9c103b0e037f8eb979d4cddbfabb13eedde34858ca1168365d426ff8175aa2
   co-body@6.2.0: 1702c49cad650dc4e1f4b928671fb2d06036472e6e5fcd761721b00224ce14c7
   docusaurus-theme-openapi-docs@5.3.0: f3bf1e43ea7c7b2364f3383dfa9e32e02aa5be6a93f0efa3160eeae956022243
+  json-schema-to-zod@2.8.1: c922393dcfdd7aaf6f60e10e61a26a74386712a0f9f5e66e1c7c5dd2c92aa765
   react-docgen-typescript@2.4.0: 72ad9e4cf9a40a5fe81ef734342a161c384244ff341bd04215a405bbea3bbbe6
   zod-to-ts@2.1.0: 4fd3930faeffe118339c6942a03d3eb69e27314979282e96314285c45a89099b
 
@@ -6496,7 +6497,7 @@ importers:
     dependencies:
       json-schema-to-zod:
         specifier: ^2.8.1
-        version: 2.8.1
+        version: 2.8.1(patch_hash=c922393dcfdd7aaf6f60e10e61a26a74386712a0f9f5e66e1c7c5dd2c92aa765)
       zod-from-json-schema:
         specifier: 0.5.2
         version: 0.5.2
@@ -40339,7 +40340,7 @@ snapshots:
 
   '@mastra/schema-compat@1.3.17(zod@4.6.7)':
     dependencies:
-      json-schema-to-zod: 2.8.1
+      json-schema-to-zod: 2.8.1(patch_hash=c922393dcfdd7aaf6f60e10e61a26a74386712a0f9f5e66e1c7c5dd2c92aa765)
       zod: 4.6.7
       zod-from-json-schema: 0.5.2
 
@@ -52394,7 +52395,7 @@ snapshots:
       '@apidevtools/json-schema-ref-parser': 14.2.1(@types/json-schema@7.0.15)
       '@types/json-schema': 7.0.15
 
-  json-schema-to-zod@2.8.1: {}
+  json-schema-to-zod@2.8.1(patch_hash=c922393dcfdd7aaf6f60e10e61a26a74386712a0f9f5e66e1c7c5dd2c92aa765): {}
 
   json-schema-traverse@0.4.1: {}
 

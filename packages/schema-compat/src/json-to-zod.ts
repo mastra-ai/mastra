@@ -212,8 +212,7 @@ function parseObject(objectSchema: JsonSchemaObject & { type: 'object' }, refs: 
 }
 
 const parserOverride = (schema: JsonSchemaObject, refs: Refs): string | undefined => {
-  // Upstream writes `discriminator.propertyName` into the generated code unescaped.
-  // Drop the hint when the name needs escaping so the oneOf is parsed as a plain union.
+  // A oneOf whose discriminator name needs escaping is parsed as a plain union.
   const discriminator = (schema as { discriminator?: { propertyName?: unknown } }).discriminator;
   if (
     schema.oneOf &&
@@ -346,13 +345,10 @@ const addAnnotations = (schema: JsonSchemaObject, parsed: string): string => {
 };
 
 export function jsonSchemaToZod(schema: JsonSchema, options: Options = {}): string {
-  const result = jsonSchemaToZodOriginal(schema, { ...options, parserOverride });
-
-  // Fix: The upstream json-schema-to-zod generates TypeScript syntax `reduce<z.ZodError[]>`
-  // in parseOneOf which fails when evaluated at runtime with Function().
-  // This catches any oneOf usage that bypasses our parserOverride (e.g., non-object contexts).
-  // See: https://github.com/mastra-ai/mastra/issues/11610
-  return result.replace(/\.reduce<[^>]+>/g, '.reduce');
+  // `patches/json-schema-to-zod` makes upstream emit plain JavaScript (no `reduce<…>` type argument)
+  // and escape discriminator names, so the result is evaluated as generated: rewriting it as text
+  // would also rewrite the caller's strings inside it.
+  return jsonSchemaToZodOriginal(schema, { ...options, parserOverride });
 }
 
 // Re-export all named exports from json-schema-to-zod (excluding the default export)
