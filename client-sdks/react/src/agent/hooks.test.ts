@@ -52,10 +52,12 @@ const streamMock = vi.fn(async () => ({
 // producer that simulates the server pushing chunks over the open subscription.
 let nextSubscribeChunks: Array<any> = [];
 let keepSubscriptionOpen = false;
+let emitLateSubscriptionChunk: ((chunk: any) => Promise<void>) | undefined;
 let omitThreadSubscriptionUnsubscribe = false;
 const constructedClientOptions: any[] = [];
 const threadSubscriptionAbortMock = vi.fn(async () => true);
 const threadSubscriptionUnsubscribeMock = vi.fn();
+const abortThreadMock = vi.fn(async (_params: any, _options?: any): Promise<any> => ({ aborted: true }));
 const subscribeToThreadMock = vi.fn(async (_params: any) => {
   const chunks = nextSubscribeChunks;
   const subscription: {
@@ -69,6 +71,9 @@ const subscribeToThreadMock = vi.fn(async (_params: any) => {
         await onChunk(chunk);
       }
       if (keepSubscriptionOpen) {
+        emitLateSubscriptionChunk = async chunk => {
+          await onChunk(chunk);
+        };
         await new Promise(() => {});
       }
     },
@@ -127,6 +132,7 @@ vi.mock('@mastra/client-js', () => ({
         declineToolCall: declineToolCallMock,
         stream: streamMock,
         subscribeToThread: subscribeToThreadMock,
+        abortThread: abortThreadMock,
         generate: generateMock,
         approveToolCallGenerate: approveToolCallGenerateMock,
         declineToolCallGenerate: declineToolCallGenerateMock,
@@ -1711,6 +1717,115 @@ describe('useChat forwards clientTools', () => {
 
     expect(threadSubscriptionAbortMock).toHaveBeenCalledTimes(1);
     expect(threadSubscriptionUnsubscribeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays running until the server acknowledges a cancel (#33192)', async () => {
+    keepSubscriptionOpen = true;
+    nextSubscribeChunks = [{ type: 'start', runId: 'run-1', from: 'AGENT', payload: {} }];
+    let acknowledge!: (value: unknown) => void;
+    abortThreadMock.mockImplementationOnce(() => new Promise(resolve => (acknowledge = resolve)));
+    const { result } = renderHook(
+      () =>
+        useChat({
+          agentId: 'test-agent',
+          resourceId: 'resource-1',
+          threadId: 'thread-1',
+          enableThreadSignals: true,
+        }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.isRunning).toBe(true));
+
+    let cancelled!: Promise<unknown>;
+    act(() => {
+      cancelled = result.current.cancelRun() as Promise<unknown>;
+    });
+    await waitFor(() => expect(abortThreadMock).toHaveBeenCalledTimes(1));
+    expect(abortThreadMock.mock.calls[0]![0]).toMatchObject({ threadId: 'thread-1', expectedRunId: 'run-1' });
+    expect(result.current.isRunning).toBe(true);
+    expect(threadSubscriptionUnsubscribeMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      acknowledge({ aborted: true });
+      await cancelled;
+    });
+    expect(result.current.isRunning).toBe(false);
+    expect(threadSubscriptionUnsubscribeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps observing the run when the abort is never acknowledged (#33192)', async () => {
+    keepSubscriptionOpen = true;
+    nextSubscribeChunks = [{ type: 'start', runId: 'run-1', from: 'AGENT', payload: {} }];
+    abortThreadMock.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('server unavailable'), { status: 500 });
+    });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { result } = renderHook(
+      () =>
+        useChat({
+          agentId: 'test-agent',
+          resourceId: 'resource-1',
+          threadId: 'thread-1',
+          enableThreadSignals: true,
+        }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.isRunning).toBe(true));
+
+    let cancelled!: Promise<unknown>;
+    act(() => {
+      cancelled = result.current.cancelRun() as Promise<unknown>;
+    });
+    await act(async () => {
+      await cancelled.catch(() => {});
+    });
+    expect(consoleError).toHaveBeenCalledTimes(1);
+    expect(result.current.isRunning).toBe(true);
+    expect(threadSubscriptionUnsubscribeMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await emitLateSubscriptionChunk!({ type: 'finish', runId: 'run-1', from: 'AGENT', payload: {} });
+    });
+    await waitFor(() => expect(result.current.isRunning).toBe(false));
+    consoleError.mockRestore();
+  });
+
+  it('leaves a send made while a cancel is pending running when the ack arrives (#33192)', async () => {
+    keepSubscriptionOpen = true;
+    nextSubscribeChunks = [{ type: 'start', runId: 'run-1', from: 'AGENT', payload: {} }];
+    let acknowledge!: (value: unknown) => void;
+    abortThreadMock.mockImplementationOnce(() => new Promise(resolve => (acknowledge = resolve)));
+    const { result } = renderHook(
+      () =>
+        useChat({
+          agentId: 'test-agent',
+          resourceId: 'resource-1',
+          threadId: 'thread-1',
+          enableThreadSignals: true,
+        }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.isRunning).toBe(true));
+
+    let cancelled!: Promise<unknown>;
+    act(() => {
+      cancelled = result.current.cancelRun() as Promise<unknown>;
+    });
+    await waitFor(() => expect(abortThreadMock).toHaveBeenCalledTimes(1));
+    // The new send's acceptance (which carries its run ID) is still in flight, as on a slow network.
+    sendMessageMock.mockImplementationOnce(() => new Promise(() => {}));
+    act(() => {
+      void result.current.sendMessage({ message: 'next', threadId: 'thread-1' });
+    });
+    await waitFor(() => expect(sendMessageMock).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      acknowledge({ aborted: true });
+      await cancelled;
+    });
+    // The ack belongs to the cancelled run: the newer send keeps its live thread subscription.
+    expect(threadSubscriptionAbortMock).not.toHaveBeenCalled();
+    expect(threadSubscriptionUnsubscribeMock).not.toHaveBeenCalled();
   });
 
   // Regression test for https://github.com/mastra-ai/mastra/issues/18768:

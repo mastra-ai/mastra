@@ -441,6 +441,8 @@ export const useChat = ({
 }: MastraChatProps) => {
   const threadSignalsDisabled = enableThreadSignals === false;
   const _currentRunId = useRef<string | undefined>(undefined);
+  // Bumped on every send so a cancel acknowledged after a newer send leaves that send alone.
+  const _sendSeq = useRef(0);
   const _onChunk = useRef<((chunk: ChunkType) => Promise<void>) | undefined>(undefined);
   const _networkRunId = useRef<string | undefined>(undefined);
   const _onNetworkChunk = useRef<((chunk: NetworkChunkType) => Promise<void>) | undefined>(undefined);
@@ -1519,6 +1521,7 @@ export const useChat = ({
 
   const handleCancelRun = () => {
     const runId = _currentRunId.current;
+    const sendSeq = _sendSeq.current;
     const agent = baseClient?.getAgent(agentId);
     const threadSubscription = _threadSubscriptionRef.current;
     const streamAbort = _streamAbortRef.current;
@@ -1543,30 +1546,62 @@ export const useChat = ({
           await new Promise(resolve => setTimeout(resolve, 100));
         }
       }
-      await threadSubscription?.abort?.();
+      // A send made while the abort was pending now streams over this subscription; keep it open.
+      if (_sendSeq.current === sendSeq) await threadSubscription?.abort?.();
     })()
       .catch(error => {
         // Older servers and non-durable agents still stop when their HTTP request is aborted.
         if (isObject(error) && (error.status === 404 || error.status === 501)) return;
         throw error;
       })
-      .finally(() => {
-        clearTimeout(timeout);
-        streamAbort?.abort();
-        if (_streamAbortRef.current === streamAbort) _streamAbortRef.current = null;
-      });
+      .then(
+        () => {
+          clearTimeout(timeout);
+          streamAbort?.abort();
+          if (_streamAbortRef.current === streamAbort) _streamAbortRef.current = null;
+        },
+        error => {
+          clearTimeout(timeout);
+          // Without a subscription to keep watching, the HTTP stream is the only way left to stop the run.
+          if (!(threadSubscription && runId)) {
+            streamAbort?.abort();
+            if (_streamAbortRef.current === streamAbort) _streamAbortRef.current = null;
+          }
+          throw error;
+        },
+      );
     void cancellation.catch(error => console.error('[useChat] Failed to abort agent run', error));
-    closeThreadSubscription();
-    setMessages(prev => finishStreamingAssistantMessage(prev));
-    liveRunFinished.current = true;
-    pendingToolApprovalIdsRef.current.clear();
-    setIsAwaitingToolApproval(false);
-    setIsRunning(false);
-    _currentRunId.current = undefined;
-    _onChunk.current = undefined;
-    _networkRunId.current = undefined;
-    _onNetworkChunk.current = undefined;
-    _activeContinuation.current = {};
+    const resetRun = () => {
+      closeThreadSubscription();
+      setMessages(prev => finishStreamingAssistantMessage(prev));
+      liveRunFinished.current = true;
+      pendingToolApprovalIdsRef.current.clear();
+      setIsAwaitingToolApproval(false);
+      setIsRunning(false);
+      _currentRunId.current = undefined;
+      _onChunk.current = undefined;
+      _networkRunId.current = undefined;
+      _onNetworkChunk.current = undefined;
+      _activeContinuation.current = {};
+    };
+    // With a live thread subscription the run keeps going until the server applies the abort. Stay
+    // running and keep streaming its steps until then, so side effects it still performs are shown.
+    if (!(threadSubscription && runId)) {
+      resetRun();
+      return cancellation;
+    }
+    const resetIfStillOurs = () => {
+      if (
+        _sendSeq.current === sendSeq &&
+        _currentRunId.current === runId &&
+        _threadSubscriptionRef.current === threadSubscription
+      ) {
+        resetRun();
+      }
+    };
+    // An abort the server never confirmed may leave the run executing, so keep observing it over the
+    // subscription until a terminal event arrives. The rejection is reported once, by the catch above.
+    void cancellation.then(resetIfStillOurs, () => {});
     return cancellation;
   };
 
@@ -1894,6 +1929,7 @@ export const useChat = ({
   };
 
   const sendMessage = async ({ mode = 'stream', metadata: userMetadata, attributes, ...args }: SendMessageArgs) => {
+    _sendSeq.current += 1;
     if (!isRunning && !isAwaitingToolApproval) _currentRunId.current = undefined;
     const coreUserMessages = [createUserMessage(args.message, args.coreUserMessages)];
 
