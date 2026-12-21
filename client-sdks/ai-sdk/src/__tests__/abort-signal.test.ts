@@ -140,4 +140,34 @@ describe('abort signal propagation (issue #13038)', () => {
       streamSpy.mockRestore();
     });
   });
+
+  // https://github.com/mastra-ai/mastra/issues/33789
+  it('chatRoute does not forward tools, actor or scopes from the request body', async () => {
+    const agent = createTestAgent();
+    const mastra = createTestMastra(agent);
+    const streamSpy = vi.spyOn(agent, 'stream');
+    const body = {
+      messages: [{ id: 'user-1', role: 'user', parts: [{ type: 'text', text: 'Hello' }] }],
+      tools: { injected: {} },
+      actor: { id: 'admin' },
+      scopes: ['*'],
+    };
+    const route = chatRoute({ path: '/chat/:agentId' });
+    const store = new Map<string, any>([['mastra', mastra]]);
+    const response = await (route as any).handler({
+      req: {
+        raw: new Request('http://localhost/chat/test-agent', { method: 'POST', body: JSON.stringify(body) }),
+        json: () => Promise.resolve(structuredClone(body)),
+        param: (name: string) => (name === 'agentId' ? 'test-agent' : undefined),
+        query: () => undefined,
+      },
+      get: (key: string) => store.get(key),
+    });
+    await response.text();
+
+    const options = streamSpy.mock.calls[0]![1] as Record<string, unknown>;
+    expect(options).not.toHaveProperty('tools');
+    expect(options).not.toHaveProperty('actor');
+    expect(options).not.toHaveProperty('scopes');
+  });
 });
