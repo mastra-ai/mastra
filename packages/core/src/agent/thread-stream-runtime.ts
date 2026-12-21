@@ -7426,10 +7426,6 @@ export class AgentThreadStreamRuntime {
       return;
     }
 
-    // Settled before the run ends, so the thread's later lease steps decide without yielding for an agent whose
-    // store admits nothing. A failure here is asked again by the step that needs the answer.
-    void Promise.resolve(threadAdmissionStore(agent)).catch(() => {});
-
     if (registrationOptions?.strict) {
       return this.#registerRunStrict(agent, output, streamOptions, pubsub, threadId, resourceId, registrationOptions);
     }
@@ -7494,14 +7490,13 @@ export class AgentThreadStreamRuntime {
       // starts: if the acquire landed server-side but the response failed,
       // skipping renewal would let the lease expire mid-run; renewal
       // self-stops when we don't own the key.
-      if (record.admitted) {
-        // Its admission put the run on the thread, so it takes no lease.
-      } else if (takesLeaseFrom) {
+      // A run its admission put on the thread takes no lease.
+      if (takesLeaseFrom && !record.admitted) {
         // Starts the renewal under the owner it took the lease with.
         const taken = await this.#acquireOrTransferThreadLease(resolvedPubSub, key, output.runId, takesLeaseFrom);
         if (taken.acquired) record.leaseOwner = state.leaseOwners.get(output.runId);
         else record.leaseNotAcquired = true;
-      } else {
+      } else if (!record.admitted) {
         const owner = this.#threadLeaseOwner(resolvedPubSub, output.runId, record.generation);
         const lease = await this.#acquireThreadLease(resolvedPubSub, key, output.runId, owner).catch(() => ({
           acquired: true as boolean,
