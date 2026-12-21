@@ -1391,6 +1391,7 @@ export class WorkflowEventProcessor extends EventProcessor {
       resumeData,
       requestContext,
       actor,
+      runSpanId,
     }: Omit<ProcessorArgs, 'workflow'>,
     e: Error,
   ) {
@@ -1409,6 +1410,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         resumeData,
         activeStepsPath: {},
         parentWorkflow: parentWorkflow,
+        runSpanId,
       },
     });
   }
@@ -2736,6 +2738,7 @@ export class WorkflowEventProcessor extends EventProcessor {
       state,
       outputOptions,
       guardedOnlySnapshotId,
+      runSpanId,
       forEachIndex,
     } = args;
     // Get current state from stepResults.__state or from passed state
@@ -2747,6 +2750,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         {
           workflowId,
           runId,
+          runSpanId,
           executionPath,
           stepResults,
           activeStepsPath,
@@ -2778,6 +2782,7 @@ export class WorkflowEventProcessor extends EventProcessor {
           parentWorkflow,
           workflowId,
           runId,
+          runSpanId,
           executionPath,
           resumeSteps,
           stepResults,
@@ -2796,6 +2801,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         {
           workflowId,
           runId,
+          runSpanId,
           executionPath,
           stepResults,
           activeStepsPath,
@@ -3504,6 +3510,7 @@ export class WorkflowEventProcessor extends EventProcessor {
       state,
       outputOptions,
       guardedOnlySnapshotId,
+      runSpanId,
       forEachIndex,
       step,
       actor,
@@ -3522,6 +3529,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         {
           workflowId,
           runId,
+          runSpanId,
           executionPath,
           stepResults,
           activeStepsPath,
@@ -3980,6 +3988,7 @@ export class WorkflowEventProcessor extends EventProcessor {
             {
               workflowId,
               runId,
+              runSpanId,
               executionPath,
               stepResults,
               activeStepsPath,
@@ -4010,6 +4019,7 @@ export class WorkflowEventProcessor extends EventProcessor {
             {
               workflowId,
               runId,
+              runSpanId,
               executionPath,
               stepResults,
               activeStepsPath,
@@ -4081,6 +4091,7 @@ export class WorkflowEventProcessor extends EventProcessor {
             {
               workflowId,
               runId,
+              runSpanId,
               executionPath,
               stepResults,
               activeStepsPath,
@@ -4691,6 +4702,7 @@ export class WorkflowEventProcessor extends EventProcessor {
           parentWorkflow,
           workflowId,
           runId,
+          runSpanId,
           executionPath,
           resumeSteps,
           stepResults: {
@@ -5173,6 +5185,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         {
           workflowId,
           runId,
+          runSpanId,
           executionPath,
           resumeSteps,
           prevResult,
@@ -5203,6 +5216,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         data: {
           workflowId,
           runId,
+          runSpanId,
           executionPath,
           resumeSteps,
           parentWorkflow,
@@ -5291,6 +5305,7 @@ export class WorkflowEventProcessor extends EventProcessor {
             parentWorkflow,
             workflowId,
             runId,
+            runSpanId,
             executionPath: [executionPath[0]!],
             resumeSteps,
             stepResults: { ...stepResults, [getEntryId(step.step)]: bailedResult },
@@ -5483,6 +5498,7 @@ export class WorkflowEventProcessor extends EventProcessor {
             data: {
               workflowId,
               runId,
+              runSpanId,
               executionPath: [executionPath[0]!],
               resumeSteps,
               parentWorkflow,
@@ -5838,6 +5854,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         data: {
           workflowId,
           runId,
+          runSpanId,
           executionPath,
           resumeSteps,
           parentWorkflow,
@@ -6011,6 +6028,7 @@ export class WorkflowEventProcessor extends EventProcessor {
           parentWorkflow,
           workflowId,
           runId,
+          runSpanId,
           executionPath,
           resumeSteps,
           stepResults,
@@ -6026,6 +6044,7 @@ export class WorkflowEventProcessor extends EventProcessor {
           parentWorkflow,
           workflowId,
           runId,
+          runSpanId,
           executionPath,
           resumeSteps,
           stepResults,
@@ -6089,6 +6108,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         parentWorkflow,
         workflowId,
         runId,
+        runSpanId,
         executionPath,
         resumeSteps,
         stepResults,

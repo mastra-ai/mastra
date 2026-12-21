@@ -399,6 +399,43 @@ describe('evented workflow tracing across processes', () => {
       .toEqual(['success', 'suspend']);
   });
 
+  // The first end of a run is held back on `workflows`.
+  let endHeard: PromiseWithResolvers<void>;
+  let endsSeen = 0;
+  class HeldEndPubSub extends UnixSocketPubSub {
+    subscribe(...[topic, cb, options]: Parameters<UnixSocketPubSub['subscribe']>) {
+      const held: EventCallback = async (event, ack) => {
+        if (event.type === 'workflow.end' && endsSeen++ === 0) await endHeard.promise;
+        return cb(event, ack);
+      };
+      return super.subscribe(topic, topic === 'workflows' ? held : cb, options);
+    }
+  }
+
+  it('ends the run span of a run whose end is late when a time travel saves its own span first', async () => {
+    endHeard = Promise.withResolvers();
+    endsSeen = 0;
+    const api = await startProcess(false);
+    // With three workers, the run ends on a worker other than the one that opened its span.
+    for (let i = 0; i < 3; i++) await startProcess(true, new HeldEndPubSub(socket()));
+
+    const workflow = api.getWorkflow('split');
+    const run = await workflow.createRun();
+    await run.startAsync({ inputData: {} });
+    await expect.poll(async () => (await workflow.getWorkflowRunById(run.runId))?.status).toBe('success');
+    const again = await api.getWorkflow('split').createRun({ runId: run.runId });
+    expect((await again.timeTravel({ step: 'second', inputData: {} })).status).toBe('success');
+    endHeard.resolve();
+
+    await expect
+      .poll(() =>
+        ended()
+          .filter(span => span.type === SpanType.WORKFLOW_RUN)
+          .map(span => span.outcome),
+      )
+      .toEqual(['success', 'success']);
+  });
+
   it('ends the run span of a run as suspended when the finish of its resume is too large to publish', async () => {
     // Only a compact `workflow.publish-failed` reaches `workflows-finish` for the resume.
     class TooLargeResumePubSub extends HeldSuspendPubSub {
