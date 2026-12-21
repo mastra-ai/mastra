@@ -4742,7 +4742,10 @@ Notes:
           // A message with no text is indexed by its tool results, as on save (#33674).
           const toolText =
             text === null && patched.includes('parts')
-              ? extractMessageEmbeddingText({ ...effective, content: projected.content } as MastraDBMessage)
+              ? extractMessageEmbeddingText({
+                  ...effective,
+                  content: { format: 2, parts: projected.content.parts },
+                } as MastraDBMessage)
               : null;
           textForEmbeddingById.set(update.id, text ?? toolText);
         }
