@@ -19,7 +19,7 @@ const threadId = 'thread-view-attachment';
 const resourceId = 'resource-view-attachment';
 const recallCallInput = JSON.stringify({ mode: 'messages', cursor: messageId, partIndex: 0, viewAttachment: true });
 
-function createV5RecallThenAnswerModel(supportedUrls: Record<string, RegExp[]> = {}) {
+function createV5RecallThenAnswerModel(supportedUrls: Record<string, RegExp[]> = {}, input = recallCallInput) {
   let streamCall = 0;
   const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 
@@ -40,7 +40,7 @@ function createV5RecallThenAnswerModel(supportedUrls: Record<string, RegExp[]> =
       ];
 
       if (streamCall === 1) {
-        chunks.push({ type: 'tool-call', toolCallId: 'call-recall', toolName: 'recall', input: recallCallInput });
+        chunks.push({ type: 'tool-call', toolCallId: 'call-recall', toolName: 'recall', input });
         chunks.push({ type: 'finish', finishReason: 'tool-calls', usage });
       } else {
         chunks.push({ type: 'text-start', id: 't1' });
@@ -142,5 +142,36 @@ describe('recall viewAttachment through the agent loop', () => {
     expect(JSON.stringify(output)).toContain(
       `[File: original.png] image/png url: ${remoteUrl} — This attachment is stored at a remote URL, so it can't be shown inline.`,
     );
+  });
+
+  it('shows the attachment when a strict-schema provider fills every optional argument (#32710)', async () => {
+    const strictInput = JSON.stringify({
+      mode: 'messages',
+      cursor: messageId,
+      partIndex: 0,
+      viewAttachment: true,
+      limit: 5,
+      page: 1,
+      charOffset: 0,
+      detail: 'low',
+      anchor: 'start',
+      toolName: ' ',
+      threadId: ' ',
+      before: ' ',
+      after: ' ',
+    });
+    const output = await viewStoredAttachment(createV5RecallThenAnswerModel({}, strictInput), {
+      type: 'file',
+      data: `data:image/png;base64,${base64Png}`,
+      filename: 'inline.png',
+    });
+
+    expect(output).toEqual({
+      type: 'content',
+      value: [
+        { type: 'text', text: '[File: inline.png] image/png (inline data omitted)' },
+        { type: 'media', data: base64Png, mediaType: 'image/png' },
+      ],
+    });
   });
 });

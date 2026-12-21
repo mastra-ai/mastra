@@ -1187,8 +1187,6 @@ function renderFormattedParts(
 
 // ── Single-part fetch ────────────────────────────────────────────────
 
-const PLACEHOLDER_ARGS = new Set(['', 'x', 'none', 'null', 'undefined', 'n/a']);
-
 export async function recallPart({
   memory,
   threadId,
@@ -1859,9 +1857,9 @@ export const recallTool = (
     } satisfies JSONSchema7,
     execute: async (inputData, context) => {
       const raw = inputData as Record<string, unknown>;
-      // Strict-schema providers fill every optional argument with filler; treat those as absent (#32710).
-      const filled = (value: unknown) =>
-        typeof value === 'string' && PLACEHOLDER_ARGS.has(value.trim().toLowerCase()) ? undefined : value;
+      // Strict-schema providers fill every optional argument; treat blank strings as absent (#32710).
+      // Nonblank values are kept as sent, since `none` or `null` can be a real ID or query.
+      const filled = (value: unknown) => (typeof value === 'string' && value.trim() === '' ? undefined : value);
       const {
         mode,
         query,
@@ -1908,8 +1906,9 @@ export const recallTool = (
         after?: string;
         viewAttachment?: boolean;
       };
-      // A page request (limit > 1) with a filled-in partIndex is still a page request.
-      const partIndex = limit !== undefined && limit !== null && limit > 1 ? undefined : rawPartIndex;
+      // A page request (limit > 1) with a filled-in partIndex is still a page request,
+      // unless the caller asked to view an attachment, which needs the index.
+      const partIndex = !viewAttachment && typeof limit === 'number' && limit > 1 ? undefined : rawPartIndex;
       const memory = (context as any)?.memory as RecallMemory | undefined;
       const currentThreadId = context?.agent?.threadId;
       const resourceId = context?.agent?.resourceId;

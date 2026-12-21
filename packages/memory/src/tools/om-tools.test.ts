@@ -294,12 +294,37 @@ describe('om-tools', () => {
         expect(result.messages).toContain('Public answer');
       });
 
-      it('ignores placeholder strings for filters', async () => {
-        const filled = await run({ mode: 'messages', cursor: 'visible-anchor', toolName: 'none', limit: 10 });
+      it('treats blank filler strings as absent', async () => {
+        const filled = await run({ mode: 'messages', cursor: 'visible-anchor', toolName: ' ', limit: 10 });
         const plain = await run({ mode: 'messages', cursor: 'visible-anchor', limit: 10 });
         expect(filled.messages).toBe(plain.messages);
-        const fromStart = await run({ mode: 'messages', cursor: 'none', toolName: 'null', limit: 10 });
+        const fromStart = await run({
+          mode: 'messages',
+          cursor: ' ',
+          threadId: ' ',
+          before: ' ',
+          after: ' ',
+          limit: 10,
+        });
         expect(fromStart.messages).toBe((await run({ mode: 'messages', limit: 10 })).messages);
+      });
+
+      it('keeps nonblank values such as "none" as sent', async () => {
+        const plain = await run({ mode: 'messages', cursor: 'visible-anchor', limit: 10 });
+        const named = await run({ mode: 'messages', cursor: 'visible-anchor', toolName: 'none', limit: 10 });
+        expect(named.messages).not.toBe(plain.messages);
+      });
+
+      it('keeps partIndex for an attachment request that also carries a limit', async () => {
+        const result = await run({
+          mode: 'messages',
+          cursor: 'mixed-reply',
+          partIndex: 3,
+          viewAttachment: true,
+          limit: 5,
+        });
+        expect(result.messages).toContain('Part 3 of message mixed-reply');
+        expect(result.messages).not.toContain('needs both cursor and partIndex');
       });
 
       it('still fetches a single part for an explicit cursor and partIndex', async () => {
