@@ -2679,7 +2679,28 @@ async function validateSignalRunOwnership(
  * status). Run/generation errors never reject `accepted`; they surface on the
  * `wake` output stream instead.
  */
+/**
+ * A `blocked` decision means the runtime did not take the signal, so it must not be
+ * reported as accepted (#32665). 409 carries the reason and the blocking run.
+ */
+function rejectBlockedSignal(settled: unknown): void {
+  const decision = settled as { action?: unknown; reason?: unknown; runId?: unknown } | undefined;
+  if (decision?.action !== 'blocked') return;
+  const message = `Signal not accepted: ${String(decision.reason)} (blocking run ${String(decision.runId)})`;
+  throw new HTTPException(409, {
+    message,
+    res: new Response(
+      JSON.stringify({ error: message, accepted: false, reason: decision.reason, runId: decision.runId }),
+      {
+        status: 409,
+        headers: { 'Content-Type': 'application/json' },
+      },
+    ),
+  });
+}
+
 function handleSignalRoutingError(error: unknown, defaultMessage: string): never {
+  if (error instanceof HTTPException) throw error;
   if (
     error instanceof MastraError &&
     error.category === ErrorCategory.USER &&
@@ -2789,6 +2810,7 @@ export const SEND_AGENT_SIGNAL_ROUTE: ServerRoute<
         // never start a run, so we fall back to the caller's `runId` to keep the wire
         // contract (`runId: string`) stable.
         const settled = await result.accepted;
+        rejectBlockedSignal(settled);
         const settledRunId = 'runId' in settled ? settled.runId : runId;
         return result.signal === undefined
           ? { accepted: true as const, runId: settledRunId }
@@ -2809,6 +2831,7 @@ export const SEND_AGENT_SIGNAL_ROUTE: ServerRoute<
       // `persist`/`discard` never start a run; the stored-message id (`result.signal.id`)
       // is the correlatable id for those, keeping the wire contract (`runId: string`) stable.
       const settled = await result.accepted;
+      rejectBlockedSignal(settled);
       const settledRunId = 'runId' in settled ? settled.runId : result.signal?.id;
       return result.signal === undefined
         ? { accepted: true as const, runId: settledRunId }
@@ -2892,6 +2915,7 @@ async function handleAgentMessageRoute({
       ...(ifActive ? { ifActive } : {}),
     } as SendAgentSignalOptions);
     const settled = await result.accepted;
+    rejectBlockedSignal(settled);
     const settledRunId: string = settled && 'runId' in settled ? settled.runId : runId;
     return result.signal === undefined
       ? { accepted: true as const, runId: settledRunId }
@@ -2909,6 +2933,7 @@ async function handleAgentMessageRoute({
     ...ifIdleWithContext,
   } as SendAgentSignalOptions);
   const settled = await result.accepted;
+  rejectBlockedSignal(settled);
   const settledRunId: string = settled && 'runId' in settled ? settled.runId : result.signal?.id;
   return result.signal === undefined
     ? { accepted: true as const, runId: settledRunId }
