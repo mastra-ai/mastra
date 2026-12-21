@@ -1648,11 +1648,12 @@ describe('useChat forwards clientTools', () => {
       cancelled = result.current.cancelRun() as Promise<unknown>;
     });
     await waitFor(() => expect(abortThreadMock).toHaveBeenCalledTimes(1));
-    // The new send has not reported its run yet, as on a slow network.
-    streamMock.mockImplementationOnce(() => new Promise(() => {}));
+    // The new send's acceptance (which carries its run ID) is still in flight, as on a slow network.
+    sendMessageMock.mockImplementationOnce(() => new Promise(() => {}));
     act(() => {
-      void result.current.sendMessage({ message: 'next' });
+      void result.current.sendMessage({ message: 'next', threadId: 'thread-1' });
     });
+    await waitFor(() => expect(sendMessageMock).toHaveBeenCalledTimes(1));
 
     await act(async () => {
       acknowledge({ aborted: true });
