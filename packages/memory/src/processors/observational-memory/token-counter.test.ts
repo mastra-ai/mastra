@@ -1381,139 +1381,139 @@ describe('TokenCounter', () => {
   });
 
   describe('reasoning token accounting', () => {
-  const createBaseline = () =>
-    createMessage({
-      format: 2,
-      parts: [{ type: 'text', text: 'Pip.' }],
+    const createBaseline = () =>
+      createMessage({
+        format: 2,
+        parts: [{ type: 'text', text: 'Pip.' }],
+      });
+
+    const createReasoningMessage = (part: any) =>
+      createMessage({
+        format: 2,
+        parts: [{ type: 'text', text: 'Pip.' }, part],
+      });
+
+    it.each([
+      {
+        name: 'top-level reasoning text',
+        part: { type: 'reasoning', reasoning: 'Weigh the options first.' },
+        expectedPayload: 'Weigh the options first.',
+      },
+      {
+        name: 'legacy text with detail text ignored',
+        part: {
+          type: 'reasoning',
+          reasoning: '',
+          text: 'Legacy reasoning text.',
+          details: [{ type: 'text', text: 'Mirrored detail text.' }],
+        },
+        expectedPayload: 'Legacy reasoning text.',
+      },
+      {
+        name: 'multiple signed reasoning text details',
+        part: {
+          type: 'reasoning',
+          reasoning: '',
+          text: '',
+          details: [
+            { type: 'text', text: 'First detail.', signature: 'sig-1' },
+            { type: 'text', text: 'Second detail.', signature: 'sig-2' },
+          ],
+        },
+        expectedPayload: 'First detail.\nSecond detail.',
+      },
+      {
+        name: 'multiple redacted reasoning details',
+        part: {
+          type: 'reasoning',
+          reasoning: '',
+          details: [
+            { type: 'redacted', data: 'redacted-one' },
+            { type: 'redacted', data: 'redacted-two' },
+          ],
+        },
+        expectedPayload: 'redacted-one\nredacted-two',
+      },
+      {
+        name: 'reasoning text with redacted data',
+        part: {
+          type: 'reasoning',
+          reasoning: 'Visible reasoning text.',
+          details: [{ type: 'redacted', data: 'redacted-reasoning-data' }],
+        },
+        expectedPayload: 'Visible reasoning text.\nredacted-reasoning-data',
+      },
+      {
+        name: 'mirrored reasoning, legacy text, and detail text',
+        part: {
+          type: 'reasoning',
+          reasoning: 'Count this representation once.',
+          text: 'Count this representation once.',
+          details: [{ type: 'text', text: 'Count this representation once.' }],
+        },
+        expectedPayload: 'Count this representation once.',
+      },
+    ])('counts $name once with sync/async parity', async ({ part, expectedPayload }) => {
+      const counter = new TokenCounter({ model: 'openai/gpt-4o-mini' });
+      const message = createReasoningMessage(part);
+      const withoutReasoning = counter.countMessage(createBaseline());
+
+      const withReasoning = counter.countMessage(message);
+      expect(withReasoning).toBe(withoutReasoning + counter.countString(expectedPayload));
+      expect(await counter.countMessageAsync(message)).toBe(withReasoning);
+      expect(getCachedEstimateByKind(part, 'reasoning')?.tokens).toBe(counter.countString(expectedPayload));
     });
 
-  const createReasoningMessage = (part: any) =>
-    createMessage({
-      format: 2,
-      parts: [{ type: 'text', text: 'Pip.' }, part],
+    it.each([
+      {
+        name: 'empty top-level and legacy text',
+        part: { type: 'reasoning', reasoning: '', text: '' },
+      },
+      {
+        name: 'missing text and empty details',
+        part: { type: 'reasoning', details: [] },
+      },
+      {
+        name: 'empty detail text and redacted data',
+        part: {
+          type: 'reasoning',
+          details: [
+            { type: 'text', text: '' },
+            { type: 'redacted', data: '' },
+          ],
+        },
+      },
+    ])('keeps $name zero-cost and uncached', async ({ part }) => {
+      const counter = new TokenCounter({ model: 'openai/gpt-4o-mini' });
+      const message = createReasoningMessage(part);
+      const withoutReasoning = counter.countMessage(createBaseline());
+
+      expect(counter.countMessage(message)).toBe(withoutReasoning);
+      expect(await counter.countMessageAsync(message)).toBe(withoutReasoning);
+      expect(part.providerMetadata?.mastra?.tokenEstimate).toBeUndefined();
     });
 
-  it.each([
-    {
-      name: 'top-level reasoning text',
-      part: { type: 'reasoning', reasoning: 'Weigh the options first.' },
-      expectedPayload: 'Weigh the options first.',
-    },
-    {
-      name: 'legacy text with detail text ignored',
-      part: {
-        type: 'reasoning',
-        reasoning: '',
-        text: 'Legacy reasoning text.',
-        details: [{ type: 'text', text: 'Mirrored detail text.' }],
-      },
-      expectedPayload: 'Legacy reasoning text.',
-    },
-    {
-      name: 'multiple signed reasoning text details',
-      part: {
-        type: 'reasoning',
-        reasoning: '',
-        text: '',
-        details: [
-          { type: 'text', text: 'First detail.', signature: 'sig-1' },
-          { type: 'text', text: 'Second detail.', signature: 'sig-2' },
-        ],
-      },
-      expectedPayload: 'First detail.\nSecond detail.',
-    },
-    {
-      name: 'multiple redacted reasoning details',
-      part: {
-        type: 'reasoning',
-        reasoning: '',
-        details: [
-          { type: 'redacted', data: 'redacted-one' },
-          { type: 'redacted', data: 'redacted-two' },
-        ],
-      },
-      expectedPayload: 'redacted-one\nredacted-two',
-    },
-    {
-      name: 'reasoning text with redacted data',
-      part: {
-        type: 'reasoning',
-        reasoning: 'Visible reasoning text.',
-        details: [{ type: 'redacted', data: 'redacted-reasoning-data' }],
-      },
-      expectedPayload: 'Visible reasoning text.\nredacted-reasoning-data',
-    },
-    {
-      name: 'mirrored reasoning, legacy text, and detail text',
-      part: {
-        type: 'reasoning',
-        reasoning: 'Count this representation once.',
-        text: 'Count this representation once.',
-        details: [{ type: 'text', text: 'Count this representation once.' }],
-      },
-      expectedPayload: 'Count this representation once.',
-    },
-  ])('counts $name once with sync/async parity', async ({ part, expectedPayload }) => {
-    const counter = new TokenCounter({ model: 'openai/gpt-4o-mini' });
-    const message = createReasoningMessage(part);
-    const withoutReasoning = counter.countMessage(createBaseline());
+    it('counts the issue reproduction reasoning payload instead of returning a zero delta', () => {
+      const counter = new TokenCounter({ model: 'openai/gpt-4o-mini' });
+      const reasoning = 'The user wants a short answer; weigh the options first. '.repeat(400);
+      expect(reasoning).toHaveLength(22_400);
 
-    const withReasoning = counter.countMessage(message);
-    expect(withReasoning).toBe(withoutReasoning + counter.countString(expectedPayload));
-    expect(await counter.countMessageAsync(message)).toBe(withReasoning);
-    expect(getCachedEstimateByKind(part, 'reasoning')?.tokens).toBe(counter.countString(expectedPayload));
+      const withoutReasoning = counter.countMessages([createBaseline()]);
+      const withReasoning = counter.countMessages([
+        createReasoningMessage({
+          type: 'reasoning',
+          reasoning,
+          text: reasoning,
+          details: [{ type: 'text', text: reasoning }],
+        }),
+      ]);
+
+      expect(withReasoning).toBeGreaterThan(withoutReasoning);
+      expect(withReasoning).toBe(withoutReasoning + counter.countString(reasoning));
+    });
   });
 
-  it.each([
-    {
-      name: 'empty top-level and legacy text',
-      part: { type: 'reasoning', reasoning: '', text: '' },
-    },
-    {
-      name: 'missing text and empty details',
-      part: { type: 'reasoning', details: [] },
-    },
-    {
-      name: 'empty detail text and redacted data',
-      part: {
-        type: 'reasoning',
-        details: [
-          { type: 'text', text: '' },
-          { type: 'redacted', data: '' },
-        ],
-      },
-    },
-  ])('keeps $name zero-cost and uncached', async ({ part }) => {
-    const counter = new TokenCounter({ model: 'openai/gpt-4o-mini' });
-    const message = createReasoningMessage(part);
-    const withoutReasoning = counter.countMessage(createBaseline());
-
-    expect(counter.countMessage(message)).toBe(withoutReasoning);
-    expect(await counter.countMessageAsync(message)).toBe(withoutReasoning);
-    expect(part.providerMetadata?.mastra?.tokenEstimate).toBeUndefined();
-  });
-
-  it('counts the issue reproduction reasoning payload instead of returning a zero delta', () => {
-    const counter = new TokenCounter({ model: 'openai/gpt-4o-mini' });
-    const reasoning = 'The user wants a short answer; weigh the options first. '.repeat(400);
-    expect(reasoning).toHaveLength(22_400);
-
-    const withoutReasoning = counter.countMessages([createBaseline()]);
-    const withReasoning = counter.countMessages([
-      createReasoningMessage({
-        type: 'reasoning',
-        reasoning,
-        text: reasoning,
-        details: [{ type: 'text', text: reasoning }],
-      }),
-    ]);
-
-    expect(withReasoning).toBeGreaterThan(withoutReasoning);
-    expect(withReasoning).toBe(withoutReasoning + counter.countString(reasoning));
-  });
-});
-
-describe('token estimate cache', () => {
+  describe('token estimate cache', () => {
     it('writes and reuses part-level token estimates on text parts across repeated counts', () => {
       const counter = new TokenCounter();
       const message = createMessage({
