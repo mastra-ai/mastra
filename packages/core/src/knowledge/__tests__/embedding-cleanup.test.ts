@@ -360,8 +360,10 @@ describe('embedding retirement', () => {
     expect(vector.ids()).toHaveLength(1);
     await expect(restart().retireEmbeddings({ isCurrent, cursor })).rejects.toThrow(/deleteVectors/);
     vector.failDeletes = false;
-    expect(await restart().retireEmbeddings({ isCurrent, cursor })).toEqual({ complete: true });
+    // This pass saw the writer before it settled. Require a fresh pass to certify completion.
+    expect(await restart().retireEmbeddings({ isCurrent, cursor })).toEqual({ complete: false, nextCursor: cursor });
     expect(vector.ids()).toEqual([]);
+    expect(await restart().retireEmbeddings({ isCurrent, cursor })).toEqual({ complete: true });
   });
 
   it('does not confirm absence while a reserved upsert can still arrive', async () => {
