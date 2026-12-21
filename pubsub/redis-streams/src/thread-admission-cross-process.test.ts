@@ -1125,5 +1125,56 @@ describe('a thread runs one turn at a time across servers', () => {
       watcher.send({ cmd: 'history' });
       expect(await watcher.next('history')).toMatchObject({ activeRunId: null });
     }, 180_000);
+
+    // The turn's server dies mid-reply. While the run's claim is live something may still continue it, so the client
+    // is told nothing about its end; it is told after the claim lapsed. The next turn runs, and where recovery is on
+    // (default-auto) the dead turn's reply is recovered once and reaches the client. Whether the client is also told of
+    // an error at the lapse is not specified here: main's lease path tells it so on every engine.
+    it("a client on another server is told nothing of a dead server's turn ending while its claim is live, and the thread moves on after", async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner');
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      const { runId } = await owner.next('started');
+      await d.opened('first');
+      // Started once the turn's model call is open on the owner, so no step of the turn runs on it.
+      const watcher = await d.server('watcher');
+      watcher.send({ cmd: 'subscribe' });
+      expect(await watcher.next('sub')).toMatchObject({ part: 'thread-history', activeRunId: runId });
+      await owner.kill();
+      // The owner's call took the hold when it opened. The release keeps a recovered call from waiting on a hold.
+      d.release('first');
+
+      const workflows = (await d.store.getStore('workflows'))!;
+      let lastLiveAt = 0;
+      await until(async () => {
+        const readAt = Date.now();
+        if (!(await workflows.getRunOwnership({ runId }))?.live) return true;
+        lastLiveAt = readAt;
+        return false;
+      }, "the dead server's claim to lapse");
+      expect(lastLiveAt).toBeGreaterThan(0);
+
+      watcher.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      const done = await watcher.next('done', 120_000);
+      expect(done.error).toBeUndefined();
+      expect(done.reply).toMatch(/^name-known:/);
+      await until(() => endsOf(watcher, runId).length > 0, 'the dead turn to end for the client');
+      expect(endsOf(watcher, runId)[0]!.at).toBeGreaterThan(lastLiveAt);
+      const stored = await d.storedTexts();
+      const count = (role: string, text: string) =>
+        stored.filter(entry => entry.startsWith(`${role}:`) && entry.includes(text)).length;
+      expect(count('user', 'ask: what is my name?')).toBe(1);
+      expect(count('assistant', done.reply)).toBe(1);
+      if (engine !== 'default-auto') return;
+
+      expect(count('assistant', 'noted')).toBe(1);
+      await until(
+        () => endsOf(watcher, runId).some(event => event.status === 'success'),
+        'the recovered turn to end for the client',
+      );
+      const recovered = watcher.all('sub').filter(event => event.runId === runId && event.part === 'text-delta');
+      expect(recovered.map(event => event.text)).toEqual(['noted']);
+    }, 240_000);
   });
 });
