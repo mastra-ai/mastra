@@ -1417,6 +1417,18 @@ export type WorkflowConfig<
 export type InferSchemaOutput<T> = T extends PublicSchema<any> ? InferPublicSchema<T> : unknown;
 
 /**
+ * Infers what a caller passes for a workflow's input: the schema's input type, so
+ * fields with defaults are optional (#32854). Falls back to the output type.
+ */
+export type InferWorkflowInput<T extends PublicSchema<any>> = T extends { _input: infer I }
+  ? I
+  : T extends { '~standard': { types?: infer Types } }
+    ? NonNullable<Types> extends { input: infer I }
+      ? I
+      : InferPublicSchema<T>
+    : InferPublicSchema<T>;
+
+/**
  * Infers the request context type for workflows and steps.
  *
  * Workflows validate request context without decoding it, so step code sees the raw input values.

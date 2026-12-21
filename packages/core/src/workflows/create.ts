@@ -17,7 +17,13 @@ import { ConsoleLogger } from '../logger';
 import type { InferPublicSchema, PublicSchema } from '../schema';
 import { createWorkflow as createEventedWorkflowImpl } from './evented/workflow';
 import type { Step } from './step';
-import type { CreateWorkflowParams, DefaultEngineType, InferSchemaOutput, InferWorkflowRequestContext } from './types';
+import type {
+  CreateWorkflowParams,
+  DefaultEngineType,
+  InferSchemaOutput,
+  InferWorkflowInput,
+  InferWorkflowRequestContext,
+} from './types';
 import { Workflow } from './workflow';
 
 /**
@@ -80,7 +86,7 @@ export function createWorkflow<
     TSteps,
     TWorkflowId,
     InferSchemaOutput<TStateSchema>,
-    InferPublicSchema<TInputSchema>,
+    InferWorkflowInput<TInputSchema>,
     InferPublicSchema<TOutputSchema>,
     InferPublicSchema<TInputSchema>,
     InferWorkflowRequestContext<TRequestContextSchema>,
@@ -118,7 +124,7 @@ export function createEventedWorkflow<
     TSteps,
     TWorkflowId,
     InferSchemaOutput<TStateSchema>,
-    InferPublicSchema<TInputSchema>,
+    InferWorkflowInput<TInputSchema>,
     InferPublicSchema<TOutputSchema>,
     InferPublicSchema<TInputSchema>,
     InferWorkflowRequestContext<TRequestContextSchema>,
