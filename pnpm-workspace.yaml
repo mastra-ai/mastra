@@ -586,6 +586,12 @@ overrides:
   '@opentelemetry/configuration>yaml': 2.9.1
   'strnum@<2.4.2': 2.4.2
   'inline-style-parser@<0.2.9': 0.2.9
+  # Remaining transitive dependency security floors (Node 22+/24 supports require(esm)).
+  '@browserbasehq/stagehand>openai': 7.80.0
+  'dom-serializer@<3.2.0': 3.2.0
+  'css-what@<8.1.0': 8.1.0
+  'formidable>@paralleldrive/cuid2': 3.3.0
+  'selfsigned>pkijs': 4.0.1
 allowBuilds:
   '@clerk/shared': false
   '@datadog/native-appsec': false
