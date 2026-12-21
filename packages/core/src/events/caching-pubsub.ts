@@ -140,6 +140,8 @@ export class CachingPubSub extends PubSub {
   private readonly logTtls: CachedLogTtls;
   /** Maps original callbacks to their wrapped versions for proper unsubscribe */
   private callbackMap = new Map<EventCallback, EventCallback>();
+  // Stops a subscribeFromOffset() setup that is still running when its caller unsubscribes.
+  private setupClosers = new Map<EventCallback, () => void>();
 
   /**
    * Log indices per topic that were appended to the cache but whose live
@@ -416,6 +418,14 @@ export class CachingPubSub extends PubSub {
    */
   async subscribeFromOffset(topic: string, offset: number, cb: EventCallback): Promise<void> {
     const cacheKey = this.getCacheKey(topic);
+    let closed = false;
+    const close = () => {
+      closed = true;
+    };
+    this.setupClosers.set(cb, close);
+    const endSetup = () => {
+      if (this.setupClosers.get(cb) === close) this.setupClosers.delete(cb);
+    };
 
     let next = offset;
     // The id the log stored for its frame 0 when this subscriber attached. With
@@ -435,7 +445,6 @@ export class CachingPubSub extends PubSub {
             return undefined;
           })
         : undefined;
-    let closed = false;
     let warnedUnnumbered = false;
     // Set only while a backfill (or the initial history read) is in flight.
     // Frames delivered meanwhile must wait, or the cursor could advance past a
@@ -629,12 +638,18 @@ export class CachingPubSub extends PubSub {
       return track(result as Promise<void>, nack);
     };
 
+    if (closed) return endSetup();
     this.callbackMap.set(cb, wrappedCb);
     try {
       // Subscribe before reading history so no frame is missed. Live frames
       // arriving during the read queue behind it.
       await this.inner.subscribe(topic, wrappedCb);
       attaching = false;
+      if (closed) {
+        // The caller left while the transport was attaching; its unsubscribe may have run first.
+        await this.inner.unsubscribe(topic, wrappedCb).catch(() => {});
+        return;
+      }
 
       // A transport that replays retained frames without awaiting the callback
       // can start a delivery chain (a backfill) before `subscribe()` resolves.
@@ -667,6 +682,8 @@ export class CachingPubSub extends PubSub {
       this.callbackMap.delete(cb);
       await this.inner.unsubscribe(topic, wrappedCb).catch(() => {});
       throw error;
+    } finally {
+      endSetup();
     }
   }
 
@@ -674,6 +691,8 @@ export class CachingPubSub extends PubSub {
    * Unsubscribe from a topic.
    */
   async unsubscribe(topic: string, cb: EventCallback): Promise<void> {
+    this.setupClosers.get(cb)?.();
+    this.setupClosers.delete(cb);
     const wrappedCb = this.callbackMap.get(cb) ?? cb;
     this.callbackMap.delete(cb);
     await this.inner.unsubscribe(topic, wrappedCb);

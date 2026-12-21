@@ -623,6 +623,42 @@ describe('CachingPubSub', () => {
   });
 
   describe('subscribeFromOffset', () => {
+    describe('unsubscribe while setup is running (#33467)', () => {
+      const topic = 'setup-race';
+      const publishThree = async () => {
+        for (let i = 0; i < 3; i++) await cachingPubsub.publish(topic, { type: 'chunk', runId: 'r', data: { i } });
+        await new Promise(r => setTimeout(r, 10));
+      };
+
+      it('stops the history replay when the caller unsubscribes during it', async () => {
+        await publishThree();
+        const range = cache.listFromTo.bind(cache);
+        vi.spyOn(cache, 'listFromTo').mockImplementation(async (...args: Parameters<typeof range>) => {
+          await new Promise(r => setTimeout(r, 50));
+          return range(...args);
+        });
+        const received: number[] = [];
+        const cb = (e: Event) => void received.push(e.data.i);
+        const setup = cachingPubsub.subscribeFromOffset(topic, 0, cb);
+        await new Promise(r => setTimeout(r, 10));
+        await cachingPubsub.unsubscribe(topic, cb);
+        await setup;
+        expect(received).toEqual([]);
+      });
+
+      it('leaves no transport subscription when the caller unsubscribes before attach', async () => {
+        await publishThree();
+        const received: number[] = [];
+        const cb = (e: Event) => void received.push(e.data.i);
+        const setup = cachingPubsub.subscribeFromOffset(topic, 1, cb);
+        await cachingPubsub.unsubscribe(topic, cb);
+        await setup;
+        await cachingPubsub.publish(topic, { type: 'chunk', runId: 'r', data: { i: 99 } });
+        await new Promise(r => setTimeout(r, 20));
+        expect(received).toEqual([]);
+      });
+    });
+
     it('should not duplicate an event published while the subscription is being established', async () => {
       const topic = 'offset-race-topic';
       const received: string[] = [];
