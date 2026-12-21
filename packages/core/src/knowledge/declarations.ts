@@ -7,6 +7,7 @@
  * @experimental Knowledge APIs are experimental and may change without notice.
  */
 
+import { MastraError, ErrorCategory, ErrorDomain } from '@internal/core/error';
 import { knowledgePageKeyProblem } from '@internal/core/knowledge-compat';
 import { MAX_KNOWLEDGE_PIN_LIST_DEPTH, parseKnowledgePageRef } from '../storage/domains/knowledge/pages';
 import { KNOWLEDGE_SEQUENCE_ITEM_TYPE, MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPES } from '../storage/domains/knowledge/schemas';
@@ -173,9 +174,12 @@ export interface KnowledgePageTemplate {
 export type KnowledgeScopeDeclarations = Record<string, KnowledgeScopeDeclaration>;
 
 /** @experimental */
-export class KnowledgeDeclarationError extends Error {
-  constructor(message: string) {
-    super(message);
+export class KnowledgeDeclarationError extends MastraError {
+  constructor(
+    message: string,
+    id: 'KNOWLEDGE_UNDECLARED_SCOPE' | 'KNOWLEDGE_INVALID_DECLARATION' = 'KNOWLEDGE_INVALID_DECLARATION',
+  ) {
+    super({ id, domain: ErrorDomain.TOOL, category: ErrorCategory.USER, text: message });
     this.name = 'KnowledgeDeclarationError';
   }
 }
