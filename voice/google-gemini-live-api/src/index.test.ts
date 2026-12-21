@@ -1623,6 +1623,16 @@ describe('GeminiLiveVoice', () => {
       });
     });
 
+    it('keeps reference-site descriptions in Live setup', async () => {
+      const address = z.object({ street: z.string() }).meta({ id: 'Address' });
+      const params = await setupParameters(z.object({ office: address.describe('Office address'), home: address }));
+      expect(params.properties.office).toMatchObject({
+        description: 'Office address',
+        properties: { street: { type: 'string' } },
+      });
+      expect(params.properties.home.description).toBeUndefined();
+    });
+
     it('describes minimum string lengths in Gemini Live setup without replacing existing descriptions', async () => {
       const v = new GeminiLiveVoice({ apiKey: 'k' });
       v.addTools({
