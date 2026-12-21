@@ -6,7 +6,12 @@ describe('openai-compatible Gemini thought signatures (#33891)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('sends back a thought signature stored under the provider name', async () => {
+  it.each([
+    ['cloudflare-ai-gateway', 'doGenerate'],
+    ['cloudflareAiGateway', 'doGenerate'],
+    ['cloudflare-ai-gateway', 'doStream'],
+    ['cloudflareAiGateway', 'doStream'],
+  ] as const)('sends back a thought signature stored under %s via %s', async (key, method) => {
     const requests: any[] = [];
     vi.stubGlobal(
       'fetch',
@@ -39,7 +44,7 @@ describe('openai-compatible Gemini thought signatures (#33891)', () => {
       modelId: 'google-ai-studio/gemini-3.5-flash',
       apiKey: 'k',
     });
-    await model.doGenerate({
+    await (model as any)[method]({
       prompt: [
         { role: 'user', content: [{ type: 'text', text: 'orders today?' }] },
         {
@@ -50,7 +55,7 @@ describe('openai-compatible Gemini thought signatures (#33891)', () => {
               toolCallId: 'c1',
               toolName: 'lookup',
               input: { day: 'today' },
-              providerOptions: { 'cloudflare-ai-gateway': { thoughtSignature: 'sig-1' } },
+              providerOptions: { [key]: { thoughtSignature: 'sig-1' } },
             },
           ],
         },

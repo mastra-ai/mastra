@@ -528,13 +528,15 @@ function withGoogleThoughtSignatures<T extends { doGenerate: Function; doStream:
   providerId: string,
   model: T,
 ): T {
+  // The response may store it under the provider id or its camelCase form (`cloudflareAiGateway`).
+  const keys = [providerId, providerId.replace(/[-_]([a-z0-9])/g, (_, c: string) => c.toUpperCase())];
   const mirror = (options: { prompt?: unknown }) => {
     if (!Array.isArray(options?.prompt)) return options;
     const prompt = options.prompt.map((message: { content?: unknown }) => {
       if (!Array.isArray(message.content)) return message;
       let changed = false;
       const content = message.content.map((part: { providerOptions?: Record<string, Record<string, unknown>> }) => {
-        const signature = part.providerOptions?.[providerId]?.thoughtSignature;
+        const signature = keys.map(key => part.providerOptions?.[key]?.thoughtSignature).find(v => v !== undefined);
         if (signature === undefined || part.providerOptions?.google?.thoughtSignature !== undefined) return part;
         changed = true;
         return {
