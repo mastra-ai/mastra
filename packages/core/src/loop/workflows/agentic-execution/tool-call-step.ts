@@ -1127,6 +1127,9 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
                   resumeSchema: options?.resumeSchema,
                   runId: options?.runId,
                   requireToolApproval: options?.requireToolApproval,
+                  ...((options as { __toolResumeSchema?: boolean } | undefined)?.__toolResumeSchema
+                    ? { __toolResumeSchema: true }
+                    : {}),
                 },
               };
               if (eagerBailout) {

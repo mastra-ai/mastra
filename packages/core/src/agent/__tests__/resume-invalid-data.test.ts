@@ -105,8 +105,15 @@ describe('resume with data that fails the tool resumeSchema', () => {
     });
     const first = await (await agent.stream('go')).getFullOutput();
     expect(first.finishReason).toBe('suspended');
-    await (await agent.resumeStream({ answer: 'bad' }, { runId: first.runId! })).getFullOutput().catch(() => {});
-    expect(answers).not.toContain('bad');
+    await expect(
+      agent.resumeStream({ answer: 'bad' }, { runId: first.runId! }).then(s => s.getFullOutput()),
+    ).rejects.toMatchObject({ id: 'AGENT_RESUME_INVALID_DATA' });
+    expect((await agent.listSuspendedRuns()).total).toBe(1);
+    expect(answers).toEqual([]);
+    expect((await (await agent.resumeStream({ answer: 'good' }, { runId: first.runId! })).getFullOutput()).text).toBe(
+      'done',
+    );
+    expect(answers).toEqual(['good']);
   });
 
   describe('a hook that suspends with its own resumeSchema (#33166)', () => {
