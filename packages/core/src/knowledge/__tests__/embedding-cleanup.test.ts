@@ -326,6 +326,44 @@ describe('embedding retirement', () => {
     expect(vector.ids()).toEqual([]);
   });
 
+  it.each(['pending', 'watch'])('drains settled vectors while a %s writer can still create debt', async kind => {
+    const { knowledge, restart, vector } = setup();
+    await knowledge.upsertPage(page);
+    expect(vector.ids()).toHaveLength(1);
+    const upsert = vector.upsert.bind(vector);
+    const progress: boolean[] = [];
+    let cursor: string | undefined;
+    let settled: string[] | undefined;
+    vi.spyOn(vector, 'upsert').mockImplementationOnce(async input => {
+      if (kind === 'watch') {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 600000);
+        try {
+          await restart().cleanupEmbeddings();
+        } finally {
+          clock.mockRestore();
+        }
+      }
+      for (let i = 0; i < 5; i++) {
+        const result = await restart().retireEmbeddings({ isCurrent, cursor, limit: 1 });
+        progress.push(result.complete);
+        cursor = result.nextCursor;
+      }
+      settled = vector.ids();
+      // The late upload succeeds but its best-effort deletion does not.
+      vector.failDeletes = true;
+      return upsert(input);
+    });
+    await knowledge.upsertPage({ ...page, path: 'late' });
+    expect(progress).toEqual([false, false, false, false, false]);
+    expect(settled).toEqual([]);
+    expect(cursor).toBeDefined();
+    expect(vector.ids()).toHaveLength(1);
+    await expect(restart().retireEmbeddings({ isCurrent, cursor })).rejects.toThrow(/deleteVectors/);
+    vector.failDeletes = false;
+    expect(await restart().retireEmbeddings({ isCurrent, cursor })).toEqual({ complete: true });
+    expect(vector.ids()).toEqual([]);
+  });
+
   it('does not confirm absence while a reserved upsert can still arrive', async () => {
     const { knowledge, restart, vector } = setup();
     const upsert = vector.upsert.bind(vector);
