@@ -85,14 +85,11 @@ describe('IsolatedVmCodeModeTransport', () => {
 
   it('includes a line logged after an await in the returned logs', async () => {
     for (let i = 0; i < 50; i++) {
-      const result = await run(
-        `const a = await external_echo({ n: 1 }); console.log('got', a.n); return a.n;`,
-        {
-          transport: new IsolatedVmCodeModeTransport(),
-          toolIds: ['echo'],
-          dispatch: async (_tool, args) => args,
-        },
-      );
+      const result = await run(`const a = await external_echo({ n: 1 }); console.log('got', a.n); return a.n;`, {
+        transport: new IsolatedVmCodeModeTransport(),
+        toolIds: ['echo'],
+        dispatch: async (_tool, args) => args,
+      });
       expect(result.success).toBe(true);
       expect(result.logs).toEqual(['got 1']);
     }
