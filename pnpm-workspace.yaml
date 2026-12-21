@@ -278,6 +278,8 @@ minimumReleaseAgeExclude:
   - '@fastify/proxy-addr@5.1.1'
   # Renovate security update: fast-uri@4.2.3
   - 'fast-uri@3.1.8 || 4.2.3'
+  # Dependabot 2026-12-21: first inngest-cli release on tar 8 (clears tar <8.0.2 alerts).
+  - inngest-cli@1.58.1
   - 'fast-uri@4.2.1'
   - 'compression@1.8.2'
   - 'undici@8.11.2'
@@ -416,9 +418,12 @@ overrides:
   # 11.x drops makeRe()/Minimatch#regexp; @verdaccio/core 8.4.0 (e2e registry) is patched to use minimatch().
   # 2026-12-21: target raised to 11.0.10 (Dependabot low, minimatch >=11.0.6 <=11.0.9).
   minimatch@>=7.0.0 <11.0.10: 11.0.10
-  # Dependabot 2026-12-21: tar <8.0.2 (fixed only in 8.x). Cross-major. Parents (node-gyp, pacote, e2b,
-  # @daytona/sdk, cmake-js, inngest-cli) use the create/extract/list/Parser/Unpack API, which 8.x keeps.
-  tar@<8.0.2: 8.0.2
+  # Dependabot 2026-12-21: tar <8.0.2 (fixed only in 8.x). tar 8 changes the stream API, so move parents to
+  # releases built on tar 8 instead of forcing it under tar 7 code. @daytona/sdk 0.234.3 declares ^7 || ^8.
+  # pacote (via @opencode/* devDeps) has no tar 8 release and stays on tar 7.
+  '@npmcli/run-script>node-gyp': ^13.2.0
+  couchbase>cmake-js: ^9.0.0
+  '@daytona/sdk>tar': ^8.1.4
   # Dependabot 2026-12-21: css-what <8.1.0 (fixed only in 8.x). Cross-major. css-select/cheerio-select/svgo use
   # parse/stringify, which 8.x keeps; 8.x is ESM-only and loads through require(esm) on our Node floor.
   css-what@<8.1.0: 8.1.0
