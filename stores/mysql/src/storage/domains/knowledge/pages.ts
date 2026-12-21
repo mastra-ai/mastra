@@ -1,4 +1,9 @@
 import {
+  INDEX_MANIFEST,
+  checkIndexRequest,
+  commitIndexBatch,
+  indexRecords,
+  orderIndexRecords,
   createKnowledgePagesCoreLoader,
   knowledgePageKeyProblem,
   compareKnowledgeSearchHits,
@@ -7,8 +12,15 @@ import {
   knowledgeSearchWords,
   KnowledgeInvalidCursorError,
   knowledgeItemLinkLimit,
+  checkPageRecordPlacement,
+  checkPageRecordMerge,
 } from '@internal/core/knowledge-compat';
-import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
+import type {
+  KnowledgeIndexCommit,
+  KnowledgeIndexList,
+  KnowledgeIndexRead,
+  KnowledgeSearchRank,
+} from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
 import type {
@@ -112,6 +124,16 @@ export const KNOWLEDGE_PAGE_UPGRADES: ReadonlyArray<{ needed: string; args: stri
     apply: ['ALTER TABLE `mastra_knowledge_pages` ADD COLUMN occurredAt VARCHAR(32) NULL'],
   },
   {
+    needed: `SELECT 1 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'mastra_knowledge_pages' AND column_name = 'pageRecord')`,
+    args: [],
+    apply: ['ALTER TABLE `mastra_knowledge_pages` ADD COLUMN pageRecord LONGTEXT NULL'],
+  },
+  {
+    needed: `SELECT 1 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'mastra_knowledge_notes' AND column_name = 'noteRecord')`,
+    args: [],
+    apply: ['ALTER TABLE `mastra_knowledge_notes` ADD COLUMN noteRecord LONGTEXT NULL'],
+  },
+  {
     needed: MISSING_PAGE_INDEX,
     args: ['idx_kpages_path'],
     apply: ['ALTER TABLE `mastra_knowledge_pages` ADD KEY idx_kpages_path (path(255))'],
@@ -137,6 +159,13 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
     id VARCHAR(64) ${BIN} NOT NULL PRIMARY KEY,
     schemaVersion INT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS ${INDEX_MANIFEST} (
+      ns VARCHAR(256) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      record_key VARCHAR(256) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      payload LONGTEXT ${BIN} NOT NULL,
+      revision VARCHAR(256) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      PRIMARY KEY(ns,record_key)
+    ) ENGINE=InnoDB`,
   `CREATE TABLE IF NOT EXISTS ${T.pages} (
     id VARCHAR(255) ${BIN} NOT NULL PRIMARY KEY,
     scopeId VARCHAR(255) ${BIN} NOT NULL,
@@ -160,6 +189,7 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
     updatedAt VARCHAR(32) NOT NULL,
     deletedAt VARCHAR(32) NULL,
     deletedBy VARCHAR(255) NULL,
+    pageRecord LONGTEXT NULL,
     occurredAt VARCHAR(32) NULL,
     liveKey ${LIVE_KEY_COLUMN},
     UNIQUE KEY idx_kpages_address (address),
@@ -181,6 +211,7 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
     updatedAt VARCHAR(32) NOT NULL,
     deletedAt VARCHAR(32) NULL,
     deletedBy VARCHAR(255) NULL,
+    noteRecord LONGTEXT NULL,
     KEY idx_knotes_page (pageId, createdAt, id)
   )`,
   `CREATE TABLE IF NOT EXISTS ${T.stamps} (
@@ -250,6 +281,7 @@ function provenance(raw: unknown): KnowledgeProvenance {
 
 function toPage(row: Row): KnowledgePage {
   return {
+    ...(row.pageRecord == null ? {} : JSON.parse(String(row.pageRecord))),
     id: String(row.id),
     scopeId: String(row.scopeId),
     parentId: str(row.parentId) ?? null,
@@ -471,10 +503,73 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     this.#transaction = config.transaction;
   }
 
+  #manifest(client: PageExecutor) {
+    const table = INDEX_MANIFEST;
+    const run = async (sql: string, args: string[]) => (await client.execute({ sql, args })).rows;
+    const select = `SELECT record_key,payload,revision FROM ${table} WHERE ns=? AND`;
+    const read = async ({ namespace, keys }: KnowledgeIndexRead) => {
+      if (!keys.length) return [];
+      const placeholders = keys.map(() => '?').join(',');
+      const rows = await run(`${select} record_key IN (${placeholders})`, [namespace, ...keys]);
+      return orderIndexRecords(keys, indexRecords(rows));
+    };
+    return {
+      async read(input: KnowledgeIndexRead) {
+        checkIndexRequest(input);
+        return read(input);
+      },
+      async list(input: KnowledgeIndexList) {
+        checkIndexRequest(input);
+        return indexRecords(
+          await run(
+            `${select} record_key >= ? AND record_key < ? AND record_key > ? ORDER BY record_key LIMIT ${input.limit}`,
+            [input.namespace, input.prefix, input.prefix + '~', input.after ?? ''],
+          ),
+        );
+      },
+      commit(input: KnowledgeIndexCommit) {
+        const { namespace } = input;
+        const put = async (key: string, value: string, version: string) => {
+          await run(
+            `INSERT INTO ${table} (ns,record_key,payload,revision) VALUES (?,?,?,?)
+            ON DUPLICATE KEY UPDATE payload=VALUES(payload), revision=VALUES(revision)`,
+            [namespace, key, value, version],
+          );
+        };
+        return commitIndexBatch(input, {
+          lock: () => put('', '', ''),
+          read: keys => read({ namespace, keys }),
+          put: row => put(row.key, row.value, row.version),
+          async remove(key) {
+            await run(`DELETE FROM ${table} WHERE ns=? AND record_key=?`, [namespace, key]);
+          },
+        });
+      },
+    };
+  }
+  readIndexRecords(input: KnowledgeIndexRead) {
+    return this.#manifest(this.#read).read(input);
+  }
+  listIndexRecords(input: KnowledgeIndexList) {
+    return this.#manifest(this.#read).list(input);
+  }
+  commitIndexRecords(input: KnowledgeIndexCommit) {
+    return this.#transaction(tx => this.#manifest(tx).commit(input));
+  }
   /** Deletes every row from the page tables (scopes, pages, notes, pins, activity). */
   async clearAll(): Promise<void> {
     await this.#transaction(async tx => {
-      for (const table of [T.activity, T.pinAudiences, T.pins, T.mentions, T.stamps, T.notes, T.links, T.pages]) {
+      for (const table of [
+        INDEX_MANIFEST,
+        T.activity,
+        T.pinAudiences,
+        T.pins,
+        T.mentions,
+        T.stamps,
+        T.notes,
+        T.links,
+        T.pages,
+      ]) {
         await tx.execute({ sql: `DELETE FROM ${table}`, args: [] });
       }
     });
@@ -485,12 +580,13 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     return result.rows as unknown as Row[];
   }
 
-  async #pageRow(executor: PageExecutor, id: string): Promise<Row | undefined> {
-    return (await this.#query(executor, `SELECT * FROM ${T.pages} WHERE id = ?`, [id]))[0];
+  async #pageRow(executor: PageExecutor, id: string, lock = false): Promise<Row | undefined> {
+    return (await this.#query(executor, `SELECT * FROM ${T.pages} WHERE id = ?${lock ? ' FOR UPDATE' : ''}`, [id]))[0];
   }
 
-  async #livePage(executor: PageExecutor, id: string): Promise<Row> {
-    const row = await this.#pageRow(executor, id);
+  // Versioned writes need a current read that holds the row until commit, not the transaction snapshot.
+  async #livePage(executor: PageExecutor, id: string, lock = false): Promise<Row> {
+    const row = await this.#pageRow(executor, id, lock);
     if (!row || row.deletedAt) throw new KnowledgeNotFoundError('page', id);
     return row;
   }
@@ -529,12 +625,14 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
   async materializeScope(input: MaterializeKnowledgeScopeInput): Promise<MaterializeKnowledgeScopeResult> {
     // Two racing materializations can both pass their existence checks and then collide on a unique
     // index (scope address or live sibling key) or deadlock on its gap locks. The loser's transaction rolls back; running it again
-    // sees the winner's committed rows and treats them as already there.
+    // sees the winner's committed rows and treats them as already there. Retrying at once lets the same writers
+    // deadlock again, so each retry waits a random, growing delay first.
     for (let attempt = 1; ; attempt++) {
       try {
         return await this.#materializeScopeOnce(input);
       } catch (error) {
         if (attempt >= 5 || !isRetryableRace(error)) throw error;
+        await new Promise(resolve => setTimeout(resolve, Math.random() * 10 * 2 ** attempt));
       }
     }
   }
@@ -865,6 +963,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     const core = await loadPagesCore();
     await assertKnowledgePageDescriptionWithinBound(input.description);
     const parent = await this.#livePage(tx, input.parentId);
+    checkPageRecordPlacement(input.record, toPage(parent));
     const isScopeParent = Number(parent.isScope) === 1;
     const scopeId = isScopeParent ? String(parent.id) : String(parent.scopeId);
     const depth = isScopeParent ? 1 : Number(parent.depth) + 1;
@@ -886,7 +985,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     const now = new Date().toISOString();
     const who = JSON.stringify(input.provenance);
     await tx.execute({
-      sql: `INSERT INTO ${T.pages} (id, scopeId, isScope, ${KEY}, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt, occurredAt) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+      sql: `INSERT INTO ${T.pages} (id, scopeId, isScope, ${KEY}, parentId, position, path, depth, name, canonicalName, description, body${input.record ? ', pageRecord' : ''}, version, createdBy, updatedBy, createdAt, updatedAt, occurredAt) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?,  ?${input.record ? ', ?' : ''}, 1, ?, ?, ?, ?, ?)`,
       args: [
         id,
         scopeId,
@@ -899,6 +998,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
         core.canonicalKnowledgeName(input.name),
         input.description || null,
         input.body ?? null,
+        ...(input.record ? [JSON.stringify(input.record)] : []),
         who,
         who,
         now,
@@ -928,8 +1028,14 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     const core = await loadPagesCore();
     await assertKnowledgePageDescriptionWithinBound(input.description);
     return this.#transaction(async tx => {
-      const row = await this.#livePage(tx, input.id);
+      const row = await this.#livePage(tx, input.id, true);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
+      const parentId = toPage(row).parentId;
+      checkPageRecordPlacement(
+        input.record,
+        parentId ? toPage(await this.#livePage(tx, parentId)) : undefined,
+        toPage(row),
+      );
       const now = new Date().toISOString();
       const name = input.name ?? String(row.name);
       const description = input.description === undefined ? (row.description ?? null) : input.description || null;
@@ -937,12 +1043,13 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       const occurredAt =
         input.occurredAt === undefined ? (row.occurredAt ?? null) : (input.occurredAt?.toISOString() ?? null);
       await tx.execute({
-        sql: `UPDATE ${T.pages} SET name = ?, canonicalName = ?, description = ?, body = ?, occurredAt = ?, version = version + 1, updatedBy = ?, updatedAt = ? WHERE id = ?`,
+        sql: `UPDATE ${T.pages} SET name = ?, canonicalName = ?, description = ?, body = ?, ${input.record ? 'pageRecord = ?, ' : ''}occurredAt = ?, version = version + 1, updatedBy = ?, updatedAt = ? WHERE id = ?`,
         args: [
           name,
           core.canonicalKnowledgeName(name),
           description as InValue,
           body as InValue,
+          ...(input.record ? [JSON.stringify(input.record)] : []),
           occurredAt as InValue,
           JSON.stringify(input.provenance),
           now,
@@ -1010,10 +1117,11 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
 
   movePage(input: MoveKnowledgePageInput): Promise<KnowledgePage> {
     return this.#transaction(async tx => {
-      const row = await this.#livePage(tx, input.id);
+      const row = await this.#livePage(tx, input.id, true);
       if (Number(row.isScope) === 1) throw new Error(`Cannot move ${input.id}: it is a scope page`);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       const parent = await this.#livePage(tx, input.parentId);
+      checkPageRecordPlacement(input.record, toPage(parent), toPage(row));
       const path = String(row.path);
       if (String(parent.id) === input.id || String(parent.path).startsWith(path)) {
         throw new Error(`Cannot move ${input.id} into its own subtree`);
@@ -1037,6 +1145,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     return this.#transaction(async tx => {
       const source = await this.#livePage(tx, input.sourceId);
       const target = await this.#livePage(tx, input.targetId);
+      checkPageRecordMerge(toPage(source), toPage(target));
       if (Number(source.isScope) === 1 || Number(target.isScope) === 1) {
         throw new Error('Cannot merge a scope page: merging applies to non-scope pages only');
       }
@@ -1124,7 +1233,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
   async deletePage(input: { id: string; expectedVersion: number; deletedBy: string }): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     return this.#transaction(async tx => {
-      const row = await this.#livePage(tx, input.id);
+      const row = await this.#livePage(tx, input.id, true);
       if (Number(row.isScope) === 1) throw new Error(`Cannot delete ${input.id}: it is a scope page`);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       const children = await this.#query(
@@ -1592,6 +1701,16 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
         { scopeId: String(page.scopeId), pageId: String(page.id), noteId: input.id, provenance: input.provenance },
         now,
       );
+      await this.#manifest(tx).commit({
+        namespace: 'knowledgerestores',
+        changes: [
+          {
+            key: 'restore:' + crypto.randomUUID(),
+            expected: null,
+            value: JSON.stringify({ id: input.id, version: Number(note.version) + 1 }),
+          },
+        ],
+      });
       return (await this.#noteById(tx, input.id))!;
     });
   }

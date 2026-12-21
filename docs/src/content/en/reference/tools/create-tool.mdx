@@ -60,319 +60,319 @@ Mastra streams the tool call and returns `{ acknowledged: true }` as its result,
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'A unique identifier for the tool.',
-    isOptional: false,
-  },
-  {
-    name: 'title',
-    type: 'string',
-    description:
-      'A human-readable display name for the tool. It is not sent to the model. It travels on the `tool-call` and `tool-call-input-streaming-start` stream chunks and on the stored tool-invocation part, so chat UIs can read it to label the call. MCP clients receive it as the tool `title`.',
-    isOptional: true,
-  },
-  {
-    name: 'description',
-    type: 'string',
-    description: 'A description of what the tool does. This is used by the agent to decide when to use the tool.',
-    isOptional: false,
-  },
-  {
-    name: 'inputSchema',
-    type: 'StandardJSONSchemaV1',
-    description: "A Standard JSON Schema defining the expected input parameters for the tool's `execute` function.",
-    isOptional: true,
-  },
-  {
-    name: 'outputSchema',
-    type: 'StandardJSONSchemaV1',
-    description: "A Standard JSON Schema defining the expected output structure of the tool's `execute` function.",
-    isOptional: true,
-  },
-  {
-    name: 'renderOnly',
-    type: 'boolean',
-    description:
-      'When true, streams a display-only tool call and automatically returns `{ acknowledged: true }` to the model so it can continue. Cannot be used with `execute`. The acknowledgement does not confirm that the client rendered the call.',
-    isOptional: true,
-  },
-  {
-    name: 'strict',
-    type: 'boolean',
-    description:
-      'When true, Mastra enables strict tool input generation on model adapters that support it. This helps supported providers return arguments that match the tool schema more closely. When false, Mastra sends the input schema as written, without provider schema compat rewrites, and asks the provider not to make it strict. Use the agent option `toolSchemaCompat: false` to do this for every tool of an agent.',
-    isOptional: true,
-  },
-  {
-    name: 'outputValidation',
-    type: "'strict' | 'warn'",
-    description:
-      "How a result that fails `outputSchema` validation is handled. Both modes log a warning. `'strict'` replaces the result with a validation error object. `'warn'` returns the tool's actual result unchanged, for tools whose side effects have already happened.",
-    isOptional: true,
-    defaultValue: "'strict'",
-  },
-  {
-    name: 'toModelOutput',
-    type: '(output: TSchemaOut) => unknown',
-    description:
-      "Optional function that transforms the tool's `execute` output before it is sent back to the model. Use this to return `text`, `json`, or `content`-shaped outputs (including multimodal parts like images/files) to the model while still keeping the full raw output in your application code. It isn't called when input, request context, or output validation fails; the model receives a validation error that names the fields that failed and the kind of each problem, without issue messages, arguments, output, or request context values. With `outputValidation: 'warn'`, a failed output check keeps the real result, so `toModelOutput` still runs on it.",
-    isOptional: true,
-  },
-  {
-    name: 'transform',
-    type: 'ToolPayloadTransform',
-    description:
-      'Optional target-aware transform for tool payloads before they leave runtime for display streams or user-visible transcript messages. Configure `display` and `transcript` transforms for phases such as `input`, `inputDelta`, `output`, `error`, `approval`, `suspend`, and `resume`.',
-    isOptional: true,
-  },
-  {
-    name: 'suspendSchema',
-    type: 'StandardJSONSchemaV1',
-    description:
-      'A Standard JSON Schema defining the structure of the payload passed to `suspend()`. This payload is returned to the client when the tool suspends execution.',
-    isOptional: true,
-  },
-  {
-    name: 'resumeSchema',
-    type: 'StandardJSONSchemaV1',
-    description:
-      'A Standard JSON Schema defining the expected structure of `resumeData` when the tool is resumed. Used by the agent to extract data from user messages when `autoResumeSuspendedTools` is enabled.',
-    isOptional: true,
-  },
-  {
-    name: 'requireApproval',
-    type: 'boolean',
-    description:
-      'When true, the tool requires explicit approval before execution. The agent will emit a `tool-call-approval` chunk and pause until approved or declined. Input is validated against `inputSchema` first: if it is invalid, the validation error is returned to the model and no approval is requested. Approval applies only to calls the agent makes. Calling the tool directly, through `execute()`, the tool execute HTTP routes, the Client SDK, Studio, or the built-in MCP server, runs it without approval.',
-    isOptional: true,
-  },
-  {
-    name: 'beforeApproval',
-    type: '(input, context) => void | { proceed: false; output: unknown } | Promise<...>',
-    description:
-      'Runs before the approval gate for calls that require approval, receiving the input validated against `inputSchema` (defaults applied) and a context with `toolCallId`, `toolName`, `requestContext`, and `workspace`. Return `{ proceed: false, output }` to reject the call: the agent does not pause for approval, `execute` is not called, and `output` is returned to the model as the tool result. Return nothing to continue to the approval gate. Not run when the input fails `inputSchema` validation (the validation error is returned to the model without asking for approval) or when resuming after an approval decision. If the hook throws, the error is logged and the call proceeds to the approval gate, so keep validating inside `execute` as well.',
-    isOptional: true,
-  },
-  {
-    name: 'mcp',
-    type: 'MCPToolProperties',
-    description:
-      'MCP-specific properties for tools exposed via Model Context Protocol. Includes `annotations` (tool behavior hints like `title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) and `_meta` (arbitrary metadata passed through to MCP clients).',
-    isOptional: true,
-  },
-  {
-    name: 'requestContextSchema',
-    type: 'StandardJSONSchemaV1',
-    description:
-      'A Standard JSON Schema for validating request context values. When provided, the context is validated before execute() runs, returning an error object if validation fails.',
-    isOptional: true,
-  },
-  {
-    name: 'providerOptions',
-    type: 'Record<string, Record<string, unknown>>',
-    description:
-      'Provider-specific options passed to the model when this tool is used. Keys are provider names, such as `anthropic` or `openai`, and values are provider-specific configuration objects.',
-    isOptional: true,
-  },
-  {
-    name: 'inputExamples',
-    type: 'Array<{ input: Record<string, unknown> }>',
-    description: 'Examples of valid tool inputs that supported model providers can use as input examples.',
-    isOptional: true,
-  },
-  {
-    name: 'background',
-    type: 'ToolBackgroundConfig',
-    description:
-      'Background task configuration for this tool. When enabled, the tool can execute in the background while the agent conversation continues.',
-    isOptional: true,
-  },
-  {
-    name: 'execute',
-    type: 'function',
-    description:
-      "The function that contains the tool's logic. Ordinary custom tools usually provide `execute`, but the type allows omission for tool definitions that are executed or adapted elsewhere. It receives two parameters: the validated input data based on inputSchema (first parameter) and an execution context object (second parameter) containing `requestContext`, `abortSignal`, and other execution metadata.",
-    isOptional: true,
-    properties: [
-      {
-        parameters: [
-          {
-            name: 'input',
-            type: 'z.infer<TInput>',
-            description: 'The validated input data based on inputSchema',
-          },
-        ],
-      },
-      {
-        parameters: [
-          {
-            name: 'context',
-            type: 'ToolExecutionContext',
-            isOptional: true,
-            description: 'Optional execution context containing metadata',
-            properties: [
-              {
-                type: 'ToolExecutionContext',
-                parameters: [
-                  {
-                    name: 'requestContext',
-                    type: 'RequestContext',
-                    isOptional: true,
-                    description: 'Request Context for accessing shared state and dependencies',
-                  },
-                  {
-                    name: 'abortSignal',
-                    type: 'AbortSignal',
-                    isOptional: true,
-                    description: 'Signal for aborting the tool execution',
-                  },
-                  {
-                    name: 'agent',
-                    type: 'AgentToolExecutionContext',
-                    isOptional: true,
-                    description: 'Agent-specific context, available when the tool is executed by an agent.',
-                    properties: [
-                      {
-                        name: 'agentId',
-                        type: 'string',
-                        description: 'The ID of the agent executing this tool.',
-                      },
-                      {
-                        name: 'toolCallId',
-                        type: 'string',
-                        description:
-                          'Identifier for this tool call, assigned by the model provider. Some providers reuse IDs across responses. In durable and evented agents, a tool that runs again for the same call receives the same ID, so you can combine it with data from the tool input to build an idempotency key. Tools inside a subagent receive new IDs when the delegation runs again. See [make tools safe to repeat](/docs/harness/durable-agents#make-tools-safe-to-repeat).',
-                      },
-                      {
-                        name: 'messages',
-                        type: 'CoreMessage[]',
-                        description:
-                          'Messages supplied by the tool invocation contract. For ordinary tools in the standard agent loop, this contains input messages only. It does not include the complete current conversation.',
-                      },
-                      {
-                        name: 'getMessages',
-                        type: '() => readonly MastraDBMessage[]',
-                        isOptional: true,
-                        description:
-                          'Reads the current in-memory conversation, including remembered messages and responses produced during this run. Available in the standard and durable agent loops. Reflects message-list removals, but not transient provider-prompt transforms. Treat the returned messages as read-only.',
-                      },
-                      {
-                        name: 'suspend',
-                        type: '(payload, options?) => Promise<void>',
-                        description: 'Suspends tool execution, returning a payload to the caller.',
-                      },
-                      {
-                        name: 'resumeData',
-                        type: 'TResume',
-                        isOptional: true,
-                        description: 'Data provided when resuming a previously suspended tool.',
-                      },
-                      {
-                        name: 'threadId',
-                        type: 'string',
-                        isOptional: true,
-                        description: 'Thread ID for memory-enabled agents.',
-                      },
-                      {
-                        name: 'resourceId',
-                        type: 'string',
-                        isOptional: true,
-                        description: 'Resource ID for memory-enabled agents.',
-                      },
-                      {
-                        name: 'runId',
-                        type: 'string',
-                        isOptional: true,
-                        description:
-                          "ID of the agent run executing this tool. It matches the `runId` on the run's output chunks and stays the same when a durable or evented run moves to another process or resumes after an approval.",
-                      },
-                      {
-                        name: 'writableStream',
-                        type: 'WritableStream<any>',
-                        isOptional: true,
-                        description: 'Original WritableStream from the AI SDK for streaming tool outputs.',
-                      },
-                    ],
-                  },
-                  {
-                    name: 'workflow',
-                    type: 'WorkflowToolExecutionContext',
-                    isOptional: true,
-                    description: 'Workflow-specific context (state, getState, setState, suspend, etc.)',
-                  },
-                  {
-                    name: 'mcp',
-                    type: 'MCPToolExecutionContext',
-                    isOptional: true,
-                    description: 'MCP-specific context (elicitation, etc.)',
-                  },
-                  {
-                    name: 'observe',
-                    type: 'ToolObserve',
-                    isOptional: false,
-                    description:
-                      "Observability helpers for recording child spans and structured logs from inside a tool's execute function. Always provided — when no tracing context is active, `span` runs the function directly and `log` is a no-op.",
-                    properties: [
-                      {
-                        name: 'span',
-                        type: '(name: string, fn: () => Promise<T> | T, attributes?: Record<string, unknown>) => Promise<T>',
-                        description:
-                          'Wraps a function in a child span for tracing. When no tracing context is active, runs the function directly.',
-                      },
-                      {
-                        name: 'log',
-                        type: "(level: 'debug' | 'info' | 'warn' | 'error' | 'fatal', message: string, data?: Record<string, unknown>) => void",
-                        description:
-                          'Emits a structured log event attached to the current span. No-op when tracing is inactive.',
-                      },
-                    ],
-                  },
-                  {
-                    name: 'metrics',
-                    type: 'MetricsContext',
-                    isOptional: true,
-                    description:
-                      "Emits custom metrics correlated with this tool call, such as `context.metrics?.emit('orders_processed', 1, { status: 'ok' })`. A no-op when observability isn't configured. See the [MetricsContext reference](/reference/observability/metrics/metrics-context).",
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'onInputStart',
-    type: 'function',
-    description:
-      'Optional callback invoked when the tool call input streaming begins. Signature: `(options: ToolCallOptions) => void | PromiseLike<void>`.',
-    isOptional: true,
-  },
-  {
-    name: 'onInputDelta',
-    type: 'function',
-    description:
-      'Optional callback invoked for each incremental chunk of input text as it streams in. Signature: `({ inputTextDelta, ...options }: { inputTextDelta: string } & ToolCallOptions) => void | PromiseLike<void>`.',
-    isOptional: true,
-  },
-  {
-    name: 'onInputAvailable',
-    type: 'function',
-    description:
-      'Optional callback invoked when the complete tool input is available and parsed. Signature: `({ input, ...options }: { input: TSchemaIn } & ToolCallOptions) => void | PromiseLike<void>`.',
-    isOptional: true,
-  },
-  {
-    name: 'onOutput',
-    type: 'function',
-    description:
-      "Optional callback invoked after a server-executed tool returns output or after a successful client-executed tool result arrives on a follow-up request. Error results don't invoke the hook. For client-executed results, `TSchemaOut` is a static type only: the server doesn't validate the result against `outputSchema`, so treat the output as untrusted. Signature: `({ output, toolName, ...options }: { output: TSchemaOut; toolName: string } & Omit<ToolCallOptions, 'messages'>) => void | PromiseLike<void>`.",
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'A unique identifier for the tool.',
+      isOptional: false,
+    },
+    {
+      name: 'title',
+      type: 'string',
+      description:
+        'A human-readable display name for the tool. It is not sent to the model. It travels on the `tool-call` and `tool-call-input-streaming-start` stream chunks and on the stored tool-invocation part, so chat UIs can read it to label the call. MCP clients receive it as the tool `title`.',
+      isOptional: true,
+    },
+    {
+      name: 'description',
+      type: 'string',
+      description: 'A description of what the tool does. This is used by the agent to decide when to use the tool.',
+      isOptional: false,
+    },
+    {
+      name: 'inputSchema',
+      type: 'StandardJSONSchemaV1',
+      description: "A Standard JSON Schema defining the expected input parameters for the tool's `execute` function.",
+      isOptional: true,
+    },
+    {
+      name: 'outputSchema',
+      type: 'StandardJSONSchemaV1',
+      description: "A Standard JSON Schema defining the expected output structure of the tool's `execute` function.",
+      isOptional: true,
+    },
+    {
+      name: 'renderOnly',
+      type: 'boolean',
+      description:
+        'When true, streams a display-only tool call and automatically returns `{ acknowledged: true }` to the model so it can continue. Cannot be used with `execute`. The acknowledgement does not confirm that the client rendered the call.',
+      isOptional: true,
+    },
+    {
+      name: 'strict',
+      type: 'boolean',
+      description:
+        'When true, Mastra enables strict tool input generation on model adapters that support it. This helps supported providers return arguments that match the tool schema more closely. For OpenAI models, strict mode lists every optional field as required and nullable, and Mastra turns `null` into `undefined` only if the original field does not accept `null`. Mastra also removes keywords that strict mode rejects, describes selected constraints in the field description, and still validates arguments against the original schema. A `z.record()` field is sent as a list of `{ key, value }` entries, which Mastra reads back into the map before validation. Strict conversion throws `OpenAISchemaLimitError` for an object that mixes fixed fields and a typed map of additional keys. Put the map in its own field instead. When unset, OpenAI tools are sent with `strict: false` and their schema as written, apart from what OpenAI rejects in every mode. The strict rewrite still applies when the provider validates the tool strictly anyway: for Groq models, for AI SDK v4 OpenAI models with structured outputs, and for a native OpenAI request that is strict for another reason, such as strict structured output. When false, Mastra sends the input schema as written, without provider schema compat rewrites, and asks the provider not to make it strict. A native OpenAI request that is strict for another reason is the exception: AI SDK v5 OpenAI models send one strict setting for every tool, so the tool gets the strict rewrite, and Mastra reads its arguments back the way OpenAI sends them. Use the agent option `toolSchemaCompat: false` to skip the tool builder rewrites. In a strict AI SDK v5 request, an explicit `strict: false` tool still gets the request-level rewrite.',
+      isOptional: true,
+    },
+    {
+      name: 'outputValidation',
+      type: "'strict' | 'warn'",
+      description:
+        "How a result that fails `outputSchema` validation is handled. Both modes log a warning. `'strict'` replaces the result with a validation error object. `'warn'` returns the tool's actual result unchanged, for tools whose side effects have already happened.",
+      isOptional: true,
+      defaultValue: "'strict'",
+    },
+    {
+      name: 'toModelOutput',
+      type: '(output: TSchemaOut) => unknown',
+      description:
+        "Optional function that transforms the tool's `execute` output before it is sent back to the model. Use this to return `text`, `json`, or `content`-shaped outputs (including multimodal parts like images/files) to the model while still keeping the full raw output in your application code. It isn't called when input, request context, or output validation fails; the model receives a validation error that names the fields that failed and the kind of each problem, without issue messages, arguments, output, or request context values. With `outputValidation: 'warn'`, a failed output check keeps the real result, so `toModelOutput` still runs on it.",
+      isOptional: true,
+    },
+    {
+      name: 'transform',
+      type: 'ToolPayloadTransform',
+      description:
+        'Optional target-aware transform for tool payloads before they leave runtime for display streams or user-visible transcript messages. Configure `display` and `transcript` transforms for phases such as `input`, `inputDelta`, `output`, `error`, `approval`, `suspend`, and `resume`.',
+      isOptional: true,
+    },
+    {
+      name: 'suspendSchema',
+      type: 'StandardJSONSchemaV1',
+      description:
+        'A Standard JSON Schema defining the structure of the payload passed to `suspend()`. This payload is returned to the client when the tool suspends execution.',
+      isOptional: true,
+    },
+    {
+      name: 'resumeSchema',
+      type: 'StandardJSONSchemaV1',
+      description:
+        'A Standard JSON Schema defining the expected structure of `resumeData` when the tool is resumed. Used by the agent to extract data from user messages when `autoResumeSuspendedTools` is enabled.',
+      isOptional: true,
+    },
+    {
+      name: 'requireApproval',
+      type: 'boolean',
+      description:
+        'When true, the tool requires explicit approval before execution. The agent will emit a `tool-call-approval` chunk and pause until approved or declined. Input is validated against `inputSchema` first: if it is invalid, the validation error is returned to the model and no approval is requested. Approval applies only to calls the agent makes. Calling the tool directly, through `execute()`, the tool execute HTTP routes, the Client SDK, Studio, or the built-in MCP server, runs it without approval.',
+      isOptional: true,
+    },
+    {
+      name: 'beforeApproval',
+      type: '(input, context) => void | { proceed: false; output: unknown } | Promise<...>',
+      description:
+        'Runs before the approval gate for calls that require approval, receiving the input validated against `inputSchema` (defaults applied) and a context with `toolCallId`, `toolName`, `requestContext`, and `workspace`. Return `{ proceed: false, output }` to reject the call: the agent does not pause for approval, `execute` is not called, and `output` is returned to the model as the tool result. Return nothing to continue to the approval gate. Not run when the input fails `inputSchema` validation (the validation error is returned to the model without asking for approval) or when resuming after an approval decision. If the hook throws, the error is logged and the call proceeds to the approval gate, so keep validating inside `execute` as well.',
+      isOptional: true,
+    },
+    {
+      name: 'mcp',
+      type: 'MCPToolProperties',
+      description:
+        'MCP-specific properties for tools exposed via Model Context Protocol. Includes `annotations` (tool behavior hints like `title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) and `_meta` (arbitrary metadata passed through to MCP clients).',
+      isOptional: true,
+    },
+    {
+      name: 'requestContextSchema',
+      type: 'StandardJSONSchemaV1',
+      description:
+        'A Standard JSON Schema for validating request context values. When provided, the context is validated before execute() runs, returning an error object if validation fails.',
+      isOptional: true,
+    },
+    {
+      name: 'providerOptions',
+      type: 'Record<string, Record<string, unknown>>',
+      description:
+        'Provider-specific options passed to the model when this tool is used. Keys are provider names, such as `anthropic` or `openai`, and values are provider-specific configuration objects.',
+      isOptional: true,
+    },
+    {
+      name: 'inputExamples',
+      type: 'Array<{ input: Record<string, unknown> }>',
+      description: 'Examples of valid tool inputs that supported model providers can use as input examples.',
+      isOptional: true,
+    },
+    {
+      name: 'background',
+      type: 'ToolBackgroundConfig',
+      description:
+        'Background task configuration for this tool. When enabled, the tool can execute in the background while the agent conversation continues.',
+      isOptional: true,
+    },
+    {
+      name: 'execute',
+      type: 'function',
+      description:
+        "The function that contains the tool's logic. Ordinary custom tools usually provide `execute`, but the type allows omission for tool definitions that are executed or adapted elsewhere. It receives two parameters: the validated input data based on inputSchema (first parameter) and an execution context object (second parameter) containing `requestContext`, `abortSignal`, and other execution metadata.",
+      isOptional: true,
+      properties: [
+        {
+          parameters: [
+            {
+              name: 'input',
+              type: 'z.infer<TInput>',
+              description: 'The validated input data based on inputSchema',
+            },
+          ],
+        },
+        {
+          parameters: [
+            {
+              name: 'context',
+              type: 'ToolExecutionContext',
+              isOptional: true,
+              description: 'Optional execution context containing metadata',
+              properties: [
+                {
+                  type: 'ToolExecutionContext',
+                  parameters: [
+                    {
+                      name: 'requestContext',
+                      type: 'RequestContext',
+                      isOptional: true,
+                      description: 'Request Context for accessing shared state and dependencies',
+                    },
+                    {
+                      name: 'abortSignal',
+                      type: 'AbortSignal',
+                      isOptional: true,
+                      description: 'Signal for aborting the tool execution',
+                    },
+                    {
+                      name: 'agent',
+                      type: 'AgentToolExecutionContext',
+                      isOptional: true,
+                      description: 'Agent-specific context, available when the tool is executed by an agent.',
+                      properties: [
+                        {
+                          name: 'agentId',
+                          type: 'string',
+                          description: 'The ID of the agent executing this tool.',
+                        },
+                        {
+                          name: 'toolCallId',
+                          type: 'string',
+                          description:
+                            'Identifier for this tool call, assigned by the model provider. Some providers reuse IDs across responses. In durable and evented agents, a tool that runs again for the same call receives the same ID, so you can combine it with data from the tool input to build an idempotency key. Tools inside a subagent receive new IDs when the delegation runs again. See [make tools safe to repeat](/docs/harness/durable-agents#make-tools-safe-to-repeat).',
+                        },
+                        {
+                          name: 'messages',
+                          type: 'CoreMessage[]',
+                          description:
+                            'Messages supplied by the tool invocation contract. For ordinary tools in the standard agent loop, this contains input messages only. It does not include the complete current conversation.',
+                        },
+                        {
+                          name: 'getMessages',
+                          type: '() => readonly MastraDBMessage[]',
+                          isOptional: true,
+                          description:
+                            'Reads the current in-memory conversation, including remembered messages and responses produced during this run. Available in the standard and durable agent loops. Reflects message-list removals, but not transient provider-prompt transforms. Treat the returned messages as read-only.',
+                        },
+                        {
+                          name: 'suspend',
+                          type: '(payload, options?) => Promise<void>',
+                          description: 'Suspends tool execution, returning a payload to the caller.',
+                        },
+                        {
+                          name: 'resumeData',
+                          type: 'TResume',
+                          isOptional: true,
+                          description: 'Data provided when resuming a previously suspended tool.',
+                        },
+                        {
+                          name: 'threadId',
+                          type: 'string',
+                          isOptional: true,
+                          description: 'Thread ID for memory-enabled agents.',
+                        },
+                        {
+                          name: 'resourceId',
+                          type: 'string',
+                          isOptional: true,
+                          description: 'Resource ID for memory-enabled agents.',
+                        },
+                        {
+                          name: 'runId',
+                          type: 'string',
+                          isOptional: true,
+                          description:
+                            "ID of the agent run executing this tool. It matches the `runId` on the run's output chunks and stays the same when a durable or evented run moves to another process or resumes after an approval.",
+                        },
+                        {
+                          name: 'writableStream',
+                          type: 'WritableStream<any>',
+                          isOptional: true,
+                          description: 'Original WritableStream from the AI SDK for streaming tool outputs.',
+                        },
+                      ],
+                    },
+                    {
+                      name: 'workflow',
+                      type: 'WorkflowToolExecutionContext',
+                      isOptional: true,
+                      description: 'Workflow-specific context (state, getState, setState, suspend, etc.)',
+                    },
+                    {
+                      name: 'mcp',
+                      type: 'MCPToolExecutionContext',
+                      isOptional: true,
+                      description: 'MCP-specific context (elicitation, etc.)',
+                    },
+                    {
+                      name: 'observe',
+                      type: 'ToolObserve',
+                      isOptional: false,
+                      description:
+                        "Observability helpers for recording child spans and structured logs from inside a tool's execute function. Always provided — when no tracing context is active, `span` runs the function directly and `log` is a no-op.",
+                      properties: [
+                        {
+                          name: 'span',
+                          type: '(name: string, fn: () => Promise<T> | T, attributes?: Record<string, unknown>) => Promise<T>',
+                          description:
+                            'Wraps a function in a child span for tracing. When no tracing context is active, runs the function directly.',
+                        },
+                        {
+                          name: 'log',
+                          type: "(level: 'debug' | 'info' | 'warn' | 'error' | 'fatal', message: string, data?: Record<string, unknown>) => void",
+                          description:
+                            'Emits a structured log event attached to the current span. No-op when tracing is inactive.',
+                        },
+                      ],
+                    },
+                    {
+                      name: 'metrics',
+                      type: 'MetricsContext',
+                      isOptional: true,
+                      description:
+                        "Emits custom metrics correlated with this tool call, such as `context.metrics?.emit('orders_processed', 1, { status: 'ok' })`. A no-op when observability isn't configured. See the [MetricsContext reference](/reference/observability/metrics/metrics-context).",
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'onInputStart',
+      type: 'function',
+      description:
+        'Optional callback invoked when the tool call input streaming begins. Signature: `(options: ToolCallOptions) => void | PromiseLike<void>`.',
+      isOptional: true,
+    },
+    {
+      name: 'onInputDelta',
+      type: 'function',
+      description:
+        'Optional callback invoked for each incremental chunk of input text as it streams in. Signature: `({ inputTextDelta, ...options }: { inputTextDelta: string } & ToolCallOptions) => void | PromiseLike<void>`.',
+      isOptional: true,
+    },
+    {
+      name: 'onInputAvailable',
+      type: 'function',
+      description:
+        'Optional callback invoked when the complete tool input is available and parsed. Signature: `({ input, ...options }: { input: TSchemaIn } & ToolCallOptions) => void | PromiseLike<void>`.',
+      isOptional: true,
+    },
+    {
+      name: 'onOutput',
+      type: 'function',
+      description:
+        "Optional callback invoked after a server-executed tool returns output or after a successful client-executed tool result arrives on a follow-up request. Error results don't invoke the hook. For client-executed results, `TSchemaOut` is a static type only: the server doesn't validate the result against `outputSchema`, so treat the output as untrusted. Signature: `({ output, toolName, ...options }: { output: TSchemaOut; toolName: string } & Omit<ToolCallOptions, 'messages'>) => void | PromiseLike<void>`.",
+      isOptional: true,
+    },
+  ]}
 />
 
 Runtime-populated fields such as `mastra` and `mcpMetadata` appear in source types but are set by Mastra or MCP adapters. You don't need to configure them for ordinary `createTool()` usage.
@@ -383,12 +383,12 @@ The `createTool()` function returns a `Tool` object.
 
 <PropertiesTable
   content={[
-  {
-    name: 'Tool',
-    type: 'object',
-    description: 'An object representing the defined tool, ready to be added to an agent.',
-  },
-]}
+    {
+      name: 'Tool',
+      type: 'object',
+      description: 'An object representing the defined tool, ready to be added to an agent.',
+    },
+  ]}
 />
 
 ## Define schemas
@@ -803,41 +803,41 @@ mcp: {
 
 <PropertiesTable
   content={[
-  {
-    name: 'title',
-    type: 'string',
-    description: 'A human-readable title for the tool. Used for display purposes in UI components.',
-    isOptional: true,
-  },
-  {
-    name: 'readOnlyHint',
-    type: 'boolean',
-    description:
-      'If true, the tool does not modify its environment. This hint indicates the tool only reads data and has no side effects. Defaults to false.',
-    isOptional: true,
-  },
-  {
-    name: 'destructiveHint',
-    type: 'boolean',
-    description:
-      'If true, the tool may perform destructive updates to its environment. If false, the tool performs only additive updates. This hint helps clients determine if confirmation should be required. Defaults to true.',
-    isOptional: true,
-  },
-  {
-    name: 'idempotentHint',
-    type: 'boolean',
-    description:
-      'If true, calling the tool repeatedly with the same arguments will have no additional effect on its environment. This hint indicates idempotent behavior. Defaults to false.',
-    isOptional: true,
-  },
-  {
-    name: 'openWorldHint',
-    type: 'boolean',
-    description:
-      "If true, this tool may interact with an 'open world' of external entities (e.g., web search, external APIs). If false, the tool's domain is closed and fully defined. Defaults to true.",
-    isOptional: true,
-  },
-]}
+    {
+      name: 'title',
+      type: 'string',
+      description: 'A human-readable title for the tool. Used for display purposes in UI components.',
+      isOptional: true,
+    },
+    {
+      name: 'readOnlyHint',
+      type: 'boolean',
+      description:
+        'If true, the tool does not modify its environment. This hint indicates the tool only reads data and has no side effects. Defaults to false.',
+      isOptional: true,
+    },
+    {
+      name: 'destructiveHint',
+      type: 'boolean',
+      description:
+        'If true, the tool may perform destructive updates to its environment. If false, the tool performs only additive updates. This hint helps clients determine if confirmation should be required. Defaults to true.',
+      isOptional: true,
+    },
+    {
+      name: 'idempotentHint',
+      type: 'boolean',
+      description:
+        'If true, calling the tool repeatedly with the same arguments will have no additional effect on its environment. This hint indicates idempotent behavior. Defaults to false.',
+      isOptional: true,
+    },
+    {
+      name: 'openWorldHint',
+      type: 'boolean',
+      description:
+        "If true, this tool may interact with an 'open world' of external entities (e.g., web search, external APIs). If false, the tool's domain is closed and fully defined. Defaults to true.",
+      isOptional: true,
+    },
+  ]}
 />
 
 These annotations follow the [MCP specification](https://spec.modelcontextprotocol.io/specification/2025-03-26/server/tools/#tool-annotations) and are passed through when tools are listed via MCP.

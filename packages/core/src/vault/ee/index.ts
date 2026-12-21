@@ -1,8 +1,15 @@
 /**
  * @license Mastra Enterprise License - see ee/LICENSE
  */
-/** Bindings use only their own grants. Other sessions check agent, then user, then org. */
-export type VaultSubject = { kind: 'user' | 'agent' | 'org' | 'sandbox' | 'server'; id: string };
+import type { VaultStorage } from '../../storage/domains/vault/base';
+import type { VaultEncryption } from './encryption';
+import type { CredentialSource } from './source';
+export { LocalEncryption, VaultEncryption } from './encryption';
+export type { LocalEncryptionKey } from './encryption';
+
+/** Bindings use only their own grants. Other sessions check agent-owned, then user-owned grants. */
+/** `environment` only owns grants: every agent in that environment may use them, after its own grants. */
+export type VaultSubject = { kind: 'user' | 'agent' | 'environment' | 'sandbox' | 'server'; id: string };
 
 export interface VaultScope {
   orgId: string;
@@ -15,8 +22,15 @@ export type VaultPrincipal = { userId: string; agentId?: string } | { agentId: s
 
 export type VaultTarget = { type: 'server'; serverId: string } | { type: 'sandbox'; sandboxId: string };
 
-/** Live authority read from trusted storage on every request, never from token claims. */
-export interface VaultSession extends VaultScope {
+/** Broker-generated integrity fields. Verify the record kind, ID, scope and authority before use. */
+export interface VaultAuthority {
+  keyId: string;
+  mac: string;
+}
+
+/** The broker must reject invalid MACs and expired leases even when active is true. */
+export interface VaultSession extends VaultScope, VaultAuthority {
+  expiresAt: Date;
   sessionId: string;
   principal: VaultPrincipal;
   target: VaultTarget;
@@ -29,10 +43,15 @@ export interface VaultSession extends VaultScope {
   metadata?: Record<string, string>;
 }
 
-/** How a grant's credential is produced. Static secrets are held by the store; sources mint at request time. */
+/** How a grant's credential is produced. Static secrets are encrypted by Vault; sources mint at request time. */
 export type VaultCredential =
   | { type: 'static'; header: string; prefix?: string }
-  | { type: 'source'; source: string; params: Record<string, unknown> };
+  | { type: 'source'; source: string; params: Record<string, unknown> }
+  /**
+   * Binding grants only: borrow the credential of `grantId`, a user- or agent-owned grant the binding's principal
+   * can use. Checked live on every request, so revoking the parent cuts the binding off immediately.
+   */
+  | { type: 'parent'; grantId: string };
 
 /** Policy record: `owner` may use this credential on `hosts`. Never contains the secret. */
 export interface VaultGrant extends VaultScope {
@@ -42,19 +61,37 @@ export interface VaultGrant extends VaultScope {
   /** Exact hosts (`api.github.com`) or one-level-or-deeper wildcards (`*.googleapis.com`). */
   hosts: string[];
   credential: VaultCredential;
+  /**
+   * The one agent allowed to use this user-owned grant, and only while acting for the owner. The owner alone
+   * cannot use a delegated grant. Absent: only the owning user can use it; every agent is refused.
+   */
+  delegateAgentId?: string;
   createdAt: Date;
   revokedAt?: Date;
 }
 
 export type NewVaultCredential =
   | { type: 'static'; secret: string; header?: string; prefix?: string }
-  | { type: 'source'; source: string; params?: Record<string, unknown> };
+  | {
+      type: 'source';
+      source: string;
+      params?: Record<string, unknown>;
+      /** Encrypted by Vault like a static secret and handed only to the source's `resolve`. */
+      secret?: string;
+    }
+  /** Binding grants only: borrow the credential of an active grant the binding's principal can use. */
+  | { type: 'parent'; grantId: string };
 
 export interface NewVaultGrant extends VaultScope {
   owner: VaultSubject;
   label: string;
-  hosts: string[];
+  /**
+   * Required for static grants. Source grants default to the source's hosts; when given, every pattern must
+   * fall within them.
+   */
+  hosts?: string[];
   credential: NewVaultCredential;
+  delegateAgentId?: string;
 }
 
 /** Signs and verifies session tokens without exposing key material. */
@@ -66,7 +103,7 @@ export interface GrantSigner {
 export interface ResolvedCredential {
   /** Headers attached to the upstream request. */
   headers: Record<string, string>;
-  /** When set, the vault caches the credential until shortly before this time. */
+  /** Set only for credentials reusable across methods and paths on the same host, session and grant. */
   expiresAt?: Date;
 }
 
@@ -74,15 +111,16 @@ export interface CredentialSourceRequest {
   grant: VaultGrant;
   session: VaultSession;
   request: { method: string; url: URL };
+  /** Decrypted secret stored with the grant, when it has one. */
+  secret?: string;
   /** True after upstream answered 401 with a previously resolved credential. */
   forceRefresh: boolean;
 }
 
-/** Produces a credential at request time (OAuth brokers, cloud token exchange, agent identity, ...). */
-export interface CredentialSource {
-  /** Referenced by `{ type: 'source', source: id }` grants. */
-  readonly id: string;
-  resolve(input: CredentialSourceRequest): Promise<ResolvedCredential>;
+export interface CredentialSourceAuthorization {
+  scope: VaultScope;
+  owner: VaultSubject;
+  params: Record<string, unknown>;
 }
 
 export type VaultRejection =
@@ -93,11 +131,20 @@ export type VaultRejection =
   | 'inactive'
   | 'host_not_allowed'
   | 'no_credential'
+  | 'ambiguous_credential'
   | 'policy_denied'
+  | 'runtime_not_allowed'
   | 'source_failed';
 
 export type VaultDecision =
-  | { ok: true; session: VaultSession; grant: VaultGrant; headers: Record<string, string> }
+  | {
+      ok: true;
+      session: VaultSession;
+      grant: VaultGrant;
+      headers: Record<string, string>;
+      /** When the source said the headers stop working. Absent: no known expiry. */
+      expiresAt?: Date;
+    }
   | {
       ok: false;
       status: 401 | 403 | 502;
@@ -127,6 +174,8 @@ export interface VaultAuditRecord {
 }
 
 type BindingContext = VaultScope & {
+  /** Positive, finite lease duration in milliseconds. Defaults to five minutes. */
+  session?: { ttlMs: number };
   passThroughHosts?: string[];
   env?: Record<string, string>;
   proxyUrl: string;
@@ -159,19 +208,23 @@ export interface VaultSandboxConfig {
   onDestroy: () => Promise<void>;
 }
 
+/** A binding grant that borrows another grant through `credential: { type: 'parent' }`. */
+export interface VaultGrantLink extends VaultScope {
+  grantId: string;
+  target: VaultTarget['type'];
+  bindingId: string;
+}
+
 export type VaultBindingOptions = VaultPrincipal &
   BindingContext &
   (
     | {
         target: Extract<VaultTarget, { type: 'server' }>;
-        session?: never;
         delivery?: { type: 'local' | 'remote' } | { type: 'identity'; subject: string };
       }
     | {
         target: Extract<VaultTarget, { type: 'sandbox' }>;
         delivery: SandboxDelivery;
-        /** Only for trusted provider injection with authorization checked on every request. Defaults to five minutes. */
-        session?: { lifetime: 'binding' };
       }
   );
 
@@ -196,51 +249,23 @@ export interface VaultClient {
   fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
 }
 
-/** External policy can approve a source reference, never raw credentials or headers. */
-export type VaultAuthorizationDecision =
-  | { ok: false; reason: string }
-  | { ok: true; grant: VaultGrant & { credential: Extract<VaultCredential, { type: 'source' }> } };
-
-/** Evaluate live policy before credential resolution, including cache hits. Denials are final. */
-export interface VaultAuthorizationResolver {
-  authorize(input: {
-    principal: VaultPrincipal;
-    scope: VaultScope;
-    target: VaultTarget;
-    bindingId?: string;
-    request: CredentialSourceRequest['request'];
-  }): Promise<VaultAuthorizationDecision>;
-}
-
-/** Trusted persistence. Externally authorized sessions need not implement grant management. */
-export interface VaultStore {
-  getSession(input: { sessionId: string }): Promise<VaultSession | null>;
-  saveSession?(session: VaultSession): Promise<void>;
-  bindings?: {
-    getBinding(input: { id: string }): Promise<string | null>;
-    compareAndSetBinding(input: { id: string; expected: string | null; value: string }): Promise<boolean>;
-  };
-  /** Encrypt static secrets at rest. Only the broker may read the matched secret. */
-  grants?: {
-    addGrant(input: NewVaultGrant): Promise<VaultGrant>;
-    listGrants(input: VaultScope & { owner: VaultSubject }): Promise<VaultGrant[]>;
-    revokeGrant(input: VaultScope & { owner: VaultSubject; grantId: string }): Promise<boolean>;
-    findGrant(
-      input: VaultScope & { owners: VaultSubject[]; host: string },
-    ): Promise<{ grant: VaultGrant; secret?: string } | null>;
-  };
+/** Insert only when absent, or replace the exact authenticated state read by the broker. */
+export interface VaultSessionWrite {
+  session: VaultSession;
+  expectedMac: string | null;
 }
 
 export type VaultAuditHandler = (record: VaultAuditRecord) => void | Promise<void>;
 
 export interface VaultOptions {
-  store?: VaultStore;
-  /** Defaults to persisted grants. The broker must still enforce scope, binding and host restrictions. */
-  authorization?: VaultAuthorizationResolver;
+  storage: VaultStorage;
+  /** Encrypts grant secrets at rest, e.g. `new LocalEncryption({ keys })` or a KMS-backed `VaultEncryption`. */
+  encryption: VaultEncryption;
   serverId?: string;
   toolScope?: { projectId: string; environmentId: string };
   signer?: GrantSigner;
-  sources?: CredentialSource[];
+  /** Sources of any param type; Vault validates each grant's params with its source's schema before use. */
+  sources?: CredentialSource<any>[];
   allowedHosts?: string[];
   allowInsecureHttp?: boolean;
   onAudit?: VaultAuditHandler;
@@ -248,18 +273,37 @@ export interface VaultOptions {
   tokenClaim?: string;
 }
 
-type PersonalScope = VaultScope & { userId: string };
+/** A grant is owned by exactly one user or one agent. */
+type OwnerScope = VaultScope &
+  (
+    | { userId: string; agentId?: never; environmentOwned?: never }
+    | { agentId: string; userId?: never; environmentOwned?: never }
+    /** Owned by `environmentId`; usable by every agent acting in that exact scope. */
+    | { environmentOwned: true; environmentId: string; userId?: never; agentId?: never }
+  );
 
 /** Trusted broker interface. Only the broker should see resolved credential headers. */
 export interface VaultBroker {
   readonly grants: {
-    create(input: PersonalScope & Pick<NewVaultGrant, 'hosts' | 'label' | 'credential'>): Promise<VaultGrant>;
-    list(input: PersonalScope): Promise<VaultGrant[]>;
-    revoke(input: PersonalScope & { grantId: string }): Promise<boolean>;
+    create(
+      input: OwnerScope & Pick<NewVaultGrant, 'hosts' | 'label' | 'credential' | 'delegateAgentId'>,
+    ): Promise<VaultGrant>;
+    list(input: OwnerScope): Promise<VaultGrant[]>;
+    revoke(input: OwnerScope & { grantId: string }): Promise<boolean>;
+    /**
+     * Live bindings that borrow `grantId` as a parent, including after the parent is revoked.
+     * Use it to clean up what a grant created, e.g. stop servers once their parent is revoked.
+     */
+    links(input: { orgId: string; grantId: string }): Promise<VaultGrantLink[]>;
   };
   bind(options: VaultBindingOptions): Promise<VaultBinding>;
   getBinding(options: VaultBindingOptions & { bindingId: string }): Promise<VaultBinding>;
-  startSession(input: Omit<VaultSession, 'active' | 'sessionId'> & { sessionId?: string }): Promise<string>;
+  startSession(
+    input: Omit<VaultSession, keyof VaultAuthority | 'active' | 'sessionId' | 'expiresAt'> & {
+      sessionId?: string;
+      ttlMs?: number;
+    },
+  ): Promise<string>;
   endSession(input: { sessionId: string; reason?: string }): Promise<void>;
   check(input: {
     token: string | null | undefined;
@@ -268,3 +312,18 @@ export interface VaultBroker {
   }): Promise<VaultDecision>;
   fetch(input: { token: string | null | undefined; request: Request }): Promise<Response>;
 }
+
+export { Vault } from './engine';
+export { CredentialSource } from './source';
+export type {
+  CredentialParams,
+  CredentialRuntime,
+  CredentialRuntimes,
+  CredentialSourceConfig,
+  SandboxRoute,
+  SandboxRouteRequest,
+  SandboxRuntime,
+  SandboxSetupCommand,
+  ServerRuntime,
+} from './source';
+export { HmacGrantSigner } from './token';

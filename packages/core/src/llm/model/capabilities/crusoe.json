@@ -2,6 +2,7 @@
   "attachment": [
     "Qwen/Qwen3.8-27B",
     "deepseek-ai/DeepSeek-V4.1-Flash",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214",
     "google/gemma-4-31b-it",
     "moonshotai/Kimi-K2.6",
     "nvidia/NVIDIA-Nemotron-3.5-Super-VL",
@@ -13,6 +14,7 @@
     "Qwen/Qwen3.8-27B",
     "deepseek-ai/DeepSeek-V3-0324",
     "deepseek-ai/DeepSeek-V4.1-Flash",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214",
     "google/gemma-4-31b-it",
     "meta-llama/Llama-3.3-70B-Instruct",
     "moonshotai/Kimi-K2.6",
@@ -30,6 +32,7 @@
   "structuredOutput": [
     "Qwen/Qwen3.8-27B",
     "deepseek-ai/DeepSeek-V4.1-Flash",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214",
     "google/gemma-4-31b-it",
     "moonshotai/Kimi-K2.6",
     "nvidia/NVIDIA-Nemotron-3.5-Super-VL",
@@ -41,9 +44,10 @@
     "zai/GLM-5.2"
   ],
   "reasoning": {
-    "moonshotai/Kimi-K2.6": [
+    "openai/gpt-oss-120b": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "medium", "high"]
       }
     ],
     "google/gemma-4-31b-it": [
@@ -51,10 +55,14 @@
         "type": "toggle"
       }
     ],
-    "zai-org/GLM-5.3-Flash": [
+    "moonshotai/Kimi-K2.6": [
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "type": "toggle"
+      }
+    ],
+    "zai/GLM-5.2": [
+      {
+        "type": "toggle"
       }
     ],
     "zai-org/GLM-5.3": [
@@ -63,16 +71,10 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseek-ai/DeepSeek-V4.1-Flash": [
+    "zai-org/GLM-5.3-Flash": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "openai/gpt-oss-120b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["low", "high", "max"]
       }
     ],
     "Qwen/Qwen3.8-27B": [
@@ -81,22 +83,24 @@
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "zai/GLM-5.2": [
+    "deepseek-ai/DeepSeek-V4.1-Flash": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ],
-    "nvidia/NVIDIA-Nemotron-3.5-Super-VL": [
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "nvidia/Nemotron-3-Nano-Omni-Reasoning-30B-A3B": [
       {
         "type": "toggle"
       }
     ],
     "nvidia/Nemotron-3.5-Lightning-30B-A3B": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "nvidia/Nemotron-3-Nano-Omni-Reasoning-30B-A3B": [
       {
         "type": "toggle"
       }
@@ -107,6 +111,11 @@
       }
     ],
     "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "nvidia/NVIDIA-Nemotron-3.5-Super-VL": [
       {
         "type": "toggle"
       }

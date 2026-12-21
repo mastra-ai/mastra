@@ -365,6 +365,21 @@ export interface SendAgentStreamResumeResult {
   toolCallId?: string;
 }
 
+/**
+ * @internal Optional capability for agents (e.g. the Inngest durable wrapper)
+ * that report a tool suspension before `listSuspendedRuns()` can see it.
+ * Resolves `true` once the exact suspended tool call is listed, or `false`
+ * after a bounded wait. It never resumes or claims the run.
+ */
+export interface SuspendedRunVisibilityWaiter {
+  __waitForSuspendedRunVisibility(address: {
+    threadId: string;
+    resourceId: string;
+    runId: string;
+    toolCallId: string;
+  }): Promise<boolean>;
+}
+
 export type SendAgentStateSignalOptions<OUTPUT = unknown> = SendAgentSignalOptions<OUTPUT>;
 
 export type SendAgentStateSignalResult<OUTPUT = unknown> =
@@ -447,7 +462,7 @@ export interface AgentSubscribeToThreadOptions extends AgentThreadIdentityOption
    * newer than that history, then live parts. Pending approval and suspension
    * chunks are always emitted.
    */
-  withInitialHistory?: boolean | { perPage?: number };
+  withInitialHistory?: boolean | { perPage?: number | false };
   /** Emit ordered thread-run-status chunks, including retained outcomes. Defaults to false. */
   withRunStatus?: boolean;
   /** Request context used to resolve the agent's memory when loading initial history. */

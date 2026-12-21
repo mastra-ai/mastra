@@ -24,7 +24,7 @@ import type { PubSub } from '../../../events/pubsub';
 import { reachesOtherProcesses } from '../../../events/reach';
 import type { Event, EventCallback } from '../../../events/types';
 import type { Mastra } from '../../../mastra';
-import type { TracingContext } from '../../../observability';
+import type { AnySpan, TracingContext } from '../../../observability';
 import { SpanType, getWorkflowResumeTracingContext } from '../../../observability';
 import { RequestContext } from '../../../request-context/';
 import type { WorkflowsStorage } from '../../../storage/domains/workflows/base';
@@ -54,6 +54,7 @@ import type {
 } from '../../../workflows/types';
 import type { Workflow } from '../../../workflows/workflow';
 import { workflowTermination, completeWorkflowSpan } from '../../execution-outcome';
+import { isLegacyStepResultRecord } from '../../legacy-stored-result';
 import { hydrateStepResults, isStepResultStub } from '../../run-journal';
 import { createRunStorage } from '../../run-storage';
 import type { HeaderPatchResult, RunStorage } from '../../run-storage';
@@ -70,11 +71,13 @@ import {
   validateStepResumeData,
 } from '../../utils';
 import {
+  endCanceledRunSpan,
   isNonRedeliverable,
   markNonRedeliverable,
   resolveCurrentState,
   restoreLiveRequestContext,
   RunFailure,
+  startWorkflowRunSpan,
   withoutAuthToken,
 } from '../helpers';
 import { StepExecutor } from '../step-executor';
@@ -257,6 +260,17 @@ type ControlAtDispatch = { ready?: boolean; missedAborts?: number; storedRun?: W
  */
 type PrefetchedRun = { control: ControlAtDispatch; run: Promise<WorkflowRunState | null | undefined> };
 
+/**
+ * A storage v2 event's data as its dispatch filled it in from the stored run, for the durable agent hooks that run
+ * after the delivery: the event leaves out step results and state, and the handler may have deleted the run.
+ */
+type DispatchedData = { data?: Record<string, any> };
+
+/** `event` with the data its dispatch read, when that dispatch filled it in. */
+function withDispatchedData(event: Event, { data }: DispatchedData): Event {
+  return data ? { ...event, data } : event;
+}
+
 /** A `workflow.fail` still to publish. `failRun` overrides the run of the event that failed. */
 type PendingFailure = { error: Error; publishAttempts: number; failRun?: Omit<ProcessorArgs, 'workflow'> };
 
@@ -278,6 +292,10 @@ export class WorkflowEventProcessor extends EventProcessor {
   private cancelHandledControllers: WeakSet<AbortController> = new WeakSet();
   // Map of child runId -> parent runId for tracking nested workflows
   private parentChildRelationships: Map<string, string> = new Map();
+  // Run spans this processor opened (see `processWorkflowStart`), by run id, while another process can
+  // handle the run's end. See `#endOnFinish`.
+  #openedRunSpans = new Map<string, AnySpan>();
+  #finishSubscription?: { pubsub: PubSub; callback: EventCallback; ready: Promise<boolean> };
   // This processor's single ungrouped subscription to WORKFLOW_CONTROL_TOPIC,
   // opened on its first step and held for the processor's lifetime. See
   // ensureControlSubscription. `isReady` flips once subscribe() resolved;
@@ -735,7 +753,11 @@ export class WorkflowEventProcessor extends EventProcessor {
     return undefined;
   }
 
-  private endRunSpans(args: ProcessorArgs, status: WorkflowRunStatus) {
+  private endRunSpans(
+    args: Pick<ProcessorArgs, 'runId' | 'workflowId'> & Partial<Pick<ProcessorArgs, 'workflow' | 'prevResult'>>,
+    status: WorkflowRunStatus,
+    root = this.mastra.__getRunTracingContext(args.runId)?.currentSpan,
+  ) {
     const failure = args.prevResult?.status === 'failed' ? args.prevResult : undefined;
     const termination =
       failure && args.workflow?.options?.isOwnershipLostError?.(failure.error)
@@ -745,22 +767,89 @@ export class WorkflowEventProcessor extends EventProcessor {
             error: failure?.error,
             tripwire: failure?.tripwire,
           });
-    const root = this.mastra.__getRunTracingContext(args.runId)?.currentSpan;
     if (root?.type === SpanType.WORKFLOW_RUN && root.entityId === args.workflowId) {
-      completeWorkflowSpan(
-        root,
-        failure && termination.outcome !== 'interrupted'
-          ? { error: { ...termination, error: getErrorFromUnknown(failure?.error), endTree: true } }
-          : {
-              end: {
-                ...termination,
-                output: args.prevResult?.status === 'success' ? args.prevResult.output : undefined,
-                endTree: true,
+      if (status === 'canceled' && !failure) endCanceledRunSpan(root);
+      else
+        completeWorkflowSpan(
+          root,
+          failure && termination.outcome !== 'interrupted'
+            ? { error: { ...termination, error: getErrorFromUnknown(failure?.error), endTree: true } }
+            : {
+                end: {
+                  ...termination,
+                  output: args.prevResult?.status === 'success' ? args.prevResult.output : undefined,
+                  endTree: true,
+                },
               },
-            },
-      );
-      this.mastra.__unregisterRunTracingContext(args.runId);
+        );
+      // A resume of this run may have registered the span of its own execution since.
+      if (this.mastra.__getRunTracingContext(args.runId)?.currentSpan === root)
+        this.mastra.__unregisterRunTracingContext(args.runId);
     }
+    // The span of such a resume ends here. The span opened here still waits for its own finish.
+    if (!root || root === this.#openedRunSpans.get(args.runId)) this.#forgetOpenedRunSpan(args.runId);
+  }
+
+  /**
+   * Another worker can handle the end of a run whose span this processor opened, and it has no live span
+   * to end. `workflows-finish` reaches every process, so the span is ended from there, by the process that
+   * holds it. The subscription lives only while this processor holds such a span. Without the subscription
+   * the span cannot wait for the run, so it ends here.
+   */
+  async #endOnFinish(runId: string, span: AnySpan) {
+    const pubsub = this.mastra.pubsub;
+    if (!reachesOtherProcesses(pubsub)) return;
+    this.#openedRunSpans.set(runId, span);
+    if (this.#finishSubscription?.pubsub !== pubsub) {
+      const callback: EventCallback = (event, ack) => {
+        void ack?.().catch(() => {});
+        const data = event.data as ProcessorArgs | undefined;
+        const opened = event.runId ? this.#openedRunSpans.get(event.runId) : undefined;
+        if (!opened || !data) return;
+        // The span is of the first execution. The finish of a resume says that one suspended, and it comes first
+        // when the notice of the suspend is late. Its result is not the result of this span.
+        if (data.resumeSteps?.length) return this.endRunSpans({ ...data, prevResult: undefined }, 'suspended', opened);
+        let status: WorkflowRunStatus;
+        if (event.type === 'workflow.end')
+          status = endedPaused(data) ? 'paused' : (data.prevResult?.status ?? 'pending');
+        else if (event.type === 'workflow.fail') status = 'failed';
+        else if (event.type === 'workflow.suspend') status = 'suspended';
+        // The outcome was too large to publish: the run ended, and this event does not say how.
+        else if (event.type === 'workflow.publish-failed') status = 'pending';
+        else return;
+        this.endRunSpans(data, status, opened);
+      };
+      // `latest`: this is called before the run's first step is published, so its finish comes later.
+      const subscription = {
+        pubsub,
+        callback,
+        ready: pubsub.subscribe('workflows-finish', callback, { startFrom: 'latest' }).then(
+          () => true,
+          error => {
+            // Dropped so the next run subscribes again.
+            if (this.#finishSubscription === subscription) this.#finishSubscription = undefined;
+            this.mastra
+              .getLogger()
+              ?.warn('Failed to subscribe to workflows-finish; the run span ends before the run', { runId, error });
+            return false;
+          },
+        ),
+      };
+      this.#finishSubscription = subscription;
+    }
+    if (await this.#finishSubscription.ready) return;
+    completeWorkflowSpan(span, { end: workflowTermination({ status: 'pending' }) });
+    this.mastra.__unregisterRunTracingContext(runId);
+    this.#forgetOpenedRunSpan(runId);
+  }
+
+  #forgetOpenedRunSpan(runId: string) {
+    if (!this.#openedRunSpans.delete(runId) || this.#openedRunSpans.size > 0) return;
+    const subscription = this.#finishSubscription;
+    this.#finishSubscription = undefined;
+    void subscription?.ready
+      .then(() => subscription.pubsub.unsubscribe('workflows-finish', subscription.callback))
+      .catch(() => {});
   }
 
   /**
@@ -1377,7 +1466,33 @@ export class WorkflowEventProcessor extends EventProcessor {
     // Both read the same row and nothing is written between them, so they don't wait on each other.
     const [storedResourceId, header] = await Promise.all([runStorage.loadResourceId(), runStorage.loadHeader()]);
     const resourceId = storedResourceId ?? eventResourceId;
-    const tracingContext = header?.tracingContext;
+    let tracingContext = header?.tracingContext;
+    // A run that reaches a worker without a run span (`startAsync()`, a scheduled fire) gets one here. The
+    // worker runs the steps, so it nests them under the span and ends it with the run (see `endRunSpans`).
+    const isFirstStart = !parentWorkflow && !restart && !timeTravel && !resumeSteps?.length;
+    if (isFirstStart && !tracingContext && !workflow.isInternal) {
+      // A repeated delivery of the start finds the span its first delivery opened.
+      let runSpan = this.mastra.__getRunTracingContext(runId)?.currentSpan;
+      if (!runSpan) {
+        runSpan = startWorkflowRunSpan({
+          workflowId,
+          runId,
+          resourceId,
+          input: prevResult?.status === 'success' ? prevResult.output : undefined,
+          tracingPolicy: workflow.options?.tracingPolicy,
+          requestContext: new RequestContext(Object.entries(requestContext ?? {})),
+          mastra: this.mastra,
+        });
+        if (runSpan) {
+          this.mastra.__registerRunTracingContext(runId, { currentSpan: runSpan });
+          await this.#endOnFinish(runId, runSpan);
+        }
+      } else {
+        // The first delivery may still wait in `#endOnFinish`. This one must not start the run before it.
+        await this.#finishSubscription?.ready;
+      }
+      tracingContext = getWorkflowResumeTracingContext(runSpan);
+    }
 
     // Check shouldPersistSnapshot option - default to true if not specified
     // This is particularly important for resume: if shouldPersist returns false for 'running',
@@ -1524,7 +1639,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         // of this start is recognized (see `#admitStart`).
         ...(header?.startEventId
           ? { startEventId: header.startEventId }
-          : !parentWorkflow && !restart && !timeTravel && !resumeSteps?.length && eventId && { startEventId: eventId }),
+          : isFirstStart && eventId && { startEventId: eventId }),
         value: initialState,
         // A cancel sent before the first step result reads its execution claim from here.
         requestContext: withoutAuthToken(requestContext),
@@ -1661,7 +1776,12 @@ export class WorkflowEventProcessor extends EventProcessor {
       shouldPersist &&
       !(await this.#writeRunEnd('endWorkflow', args, runStorage, {
         status: finalStatus,
-        result: normalizedPrevResult,
+        // The stored result is the workflow output (as on the default engine), not the step record.
+        result:
+          finalStatus === 'success' && normalizedPrevResult.status === 'success'
+            ? normalizedPrevResult.output
+            : undefined,
+        resultFormat: 'output',
         activePaths: executionPath,
         activeStepsPath: activeStepsPath,
       }))
@@ -1882,7 +2002,12 @@ export class WorkflowEventProcessor extends EventProcessor {
     return store ? resolveRunFence(store, undefined, runId) : undefined;
   }
 
-  protected async processWorkflowEnd(args: ProcessorArgs & { deleteSnapshotAfterEnd?: boolean }) {
+  /**
+   * `runDeleted`: the end of a nested run that is no longer stored, whose state can't be rebuilt
+   * (see `#endedNestedRunDeleted`). It neither hands off nor publishes the finish, and only runs
+   * the cleanup that follows them.
+   */
+  protected async processWorkflowEnd(args: ProcessorArgs & { deleteSnapshotAfterEnd?: boolean }, runDeleted = false) {
     const internalWorkflow = this.mastra.__hasInternalWorkflow(args.workflowId, args.runId)
       ? this.mastra.__getInternalWorkflow(args.workflowId, args.runId)
       : undefined;
@@ -1946,7 +2071,7 @@ export class WorkflowEventProcessor extends EventProcessor {
     }
 
     let loopFailure: RunFailure | undefined;
-    if (parentWorkflow) {
+    if (parentWorkflow && !runDeleted) {
       // The prune above awaited storage and the user hook; an execution that lost the run during
       // it had its checkpoint rejected by the store's fence, but nothing fences this publish.
       // Re-check, so a superseded execution can't continue the parent with its stale result: the
@@ -1973,20 +2098,22 @@ export class WorkflowEventProcessor extends EventProcessor {
 
     const publishesFinish = this.#publishesFinish(args.workflow, parentWorkflow);
     try {
-      await this.publishFinishEvent(
-        {
-          type: 'workflow.end',
-          runId,
-          data: {
-            ...finishArgs,
-            workflow: undefined,
-            state: finalState,
-            finishPendingCleanup: deleteSnapshotAfterEnd === true && !loopFailure,
+      if (!runDeleted) {
+        await this.publishFinishEvent(
+          {
+            type: 'workflow.end',
+            runId,
+            data: {
+              ...finishArgs,
+              workflow: undefined,
+              state: finalState,
+              finishPendingCleanup: deleteSnapshotAfterEnd === true && !loopFailure,
+            },
           },
-        },
-        !paused,
-        publishesFinish,
-      );
+          !paused,
+          publishesFinish,
+        );
+      }
 
       await this.#afterTerminalDelivery(!paused, async () => {
         await this.assertCurrentRunFence(runId);
@@ -3975,10 +4102,24 @@ export class WorkflowEventProcessor extends EventProcessor {
           recordedParent?.runId === runId &&
           recordedParent.executionPath?.length === executionPath.length &&
           recordedParent.executionPath.every((index, depth) => index === executionPath[depth]);
-        const finishedResult =
-          snapshot.status === 'success' &&
-          (snapshot.result as StepResult<any, any, any, any> | undefined)?.status === 'success'
-            ? (snapshot.result as StepResult<any, any, any, any>)
+        // The stored result is the workflow output. Runs stored before #29759 hold the last
+        // step's result record instead, so hand those up as they are.
+        const storedResult = snapshot.result as any;
+        const isLegacyStepRecord = isLegacyStepResultRecord(snapshot);
+        // Rebuild the record's timing from this step's running record and the run's last write,
+        // as this record replaces the step's record in the parent.
+        const runningRecord = stepResults?.[leafId] as StepResult<any, any, any, any> | undefined;
+        const finishedResult: StepResult<any, any, any, any> | undefined =
+          snapshot.status === 'success'
+            ? isLegacyStepRecord
+              ? storedResult
+              : {
+                  status: 'success',
+                  output: storedResult,
+                  payload: runningRecord?.payload,
+                  startedAt: runningRecord?.startedAt ?? snapshot.timestamp ?? Date.now(),
+                  endedAt: snapshot.timestamp ?? Date.now(),
+                }
             : undefined;
         if (ranForThisStep && (finishedResult || snapshot.status === 'failed')) {
           const parentContext: ParentWorkflow = {
@@ -4771,7 +4912,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         const suspendTracingContext = workflow.__getResumeTracingContext() ?? this.resolveSuspendTracingContext(runId);
         await runStorage.updateHeader({
           status: 'suspended',
-          result: { status: 'suspended' } as any,
+          result: undefined,
           suspendedPaths,
           resumeLabels,
           ...(suspendTracingContext ? { tracingContext: suspendTracingContext } : {}),
@@ -5360,7 +5501,7 @@ export class WorkflowEventProcessor extends EventProcessor {
               workflow.__getResumeTracingContext() ?? this.resolveSuspendTracingContext(runId);
             await runStorage.updateHeader({
               status: 'suspended',
-              result: foreachSuspendResult,
+              result: undefined,
               suspendedPaths,
               resumeLabels: collectedResumeLabels,
               activePaths: executionPath,
@@ -5668,7 +5809,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         const suspendTracingContext = workflow.__getResumeTracingContext() ?? this.resolveSuspendTracingContext(runId);
         await runStorage.updateHeader({
           status: 'suspended',
-          result: prevResult,
+          result: undefined,
           suspendedPaths,
           resumeLabels,
           activePaths: executionPath,
@@ -5894,9 +6035,10 @@ export class WorkflowEventProcessor extends EventProcessor {
     const context = new RequestContext<unknown>(Object.entries(event.data?.requestContext ?? {}));
     if (!isStorageFencedExecution(context, event.runId, event.data?.parentWorkflow)) {
       await carryEndedSegment(this.mastra, event);
-      const result = await this.#handle(event);
+      const dispatched: DispatchedData = {};
+      const result = await this.#handle(event, undefined, dispatched);
       if (result.ok) {
-        endFailedIteration(this.mastra, event);
+        endFailedIteration(this.mastra, withDispatchedData(event, dispatched));
         // No settle runs for a claim without run fencing, and the starting process that settles it may be gone, so a
         // produced stream ends here, with the failure part nothing else in this process writes. The thread lease stays
         // with the starting process, which releases it, or lets it expire. A failure the dispatch dropped because the
@@ -5910,10 +6052,12 @@ export class WorkflowEventProcessor extends EventProcessor {
       if (await retrySettledDurableExecution(this.mastra, event)) return { ok: true };
       const prefetched = this.#prefetchRun(event);
       const execute = async () => {
-        const result = await this.#handle(event, prefetched);
+        const dispatched: DispatchedData = {};
+        const result = await this.#handle(event, prefetched, dispatched);
         if (result.ok) {
-          endFailedIteration(this.mastra, event);
-          await settleEventedDurableExecution(this.mastra, event);
+          const hookEvent = withDispatchedData(event, dispatched);
+          endFailedIteration(this.mastra, hookEvent);
+          await settleEventedDurableExecution(this.mastra, hookEvent);
         }
         // No delivery is left to settle an abandoned root terminal, so stop renewing its claim.
         else if (!result.retry)
@@ -5978,7 +6122,11 @@ export class WorkflowEventProcessor extends EventProcessor {
    * finish publication, or the cleanup after them is retried without spending
    * the budget.
    */
-  async #handle(event: Event, prefetched?: PrefetchedRun): Promise<{ ok: true } | { ok: false; retry: boolean }> {
+  async #handle(
+    event: Event,
+    prefetched?: PrefetchedRun,
+    dispatched?: DispatchedData,
+  ): Promise<{ ok: true } | { ok: false; retry: boolean }> {
     // Build a stable retry key once per call. If event.id is missing we fall
     // back to a deterministic composite of type/runId/workflowId/executionPath
     // so the same logical event lands in the same bucket on each redelivery
@@ -6071,7 +6219,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         });
       }
 
-      await this.#dispatch(event, prefetched);
+      await this.#dispatch(event, prefetched, dispatched);
       this.deliveryAttempts.delete(eventKey);
       return { ok: true };
     } catch (err) {
@@ -6270,14 +6418,28 @@ export class WorkflowEventProcessor extends EventProcessor {
     }
   }
 
-  async #dispatch(event: Event, prefetched?: PrefetchedRun) {
+  async #dispatch(event: Event, prefetched?: PrefetchedRun, dispatched?: DispatchedData) {
     const storageVersion = storageVersionOf(event.data);
     return runInStorageScope(
       storageVersion,
-      () => this.#dispatchInScope(event, storageVersion, prefetched),
+      () => this.#dispatchInScope(event, storageVersion, prefetched, dispatched),
       data => this.#pastLastEntry(data),
       data => this.#stampedStepIdOf(data),
+      data => this.#keepsEndState(data),
     );
+  }
+
+  /**
+   * Whether a nested run's end with `data` sends its state whole: a finish prune replaces the stored
+   * state a patch would apply to on a redelivery, and an unknown workflow may prune.
+   */
+  #keepsEndState(data: Record<string, any>): boolean {
+    try {
+      const workflow = this.#resolveLiveWorkflow(data as ProcessorArgs);
+      return !workflow || !!this.#pruneSnapshotOf(workflow, true);
+    } catch {
+      return true;
+    }
   }
 
   /** The step whose stamp a step message with `data` carries (see `#stampedStepId`), resolved here. */
@@ -6379,7 +6541,46 @@ export class WorkflowEventProcessor extends EventProcessor {
     );
   }
 
-  async #dispatchInScope(event: Event, storageVersion: 1 | 2, prefetched?: PrefetchedRun) {
+  /**
+   * Whether a v2 nested run's `workflow.end` reached a run that is no longer stored, when the end
+   * carries its state only as a patch on that stored state (see `scopedPubSub`). The engine deletes
+   * a run whose end declined its snapshot only after handing the end to the parent and publishing
+   * its finish, so this is a late copy of a handled end: only its cleanup is left. Throws when the
+   * run's finish prune replaced the stored state, which the patch can't be applied to.
+   */
+  #endedNestedRunDeleted(type: string, data: Record<string, any>, stored: WorkflowRunState | null | undefined) {
+    if (type !== 'workflow.end' || !data.parentWorkflow) return false;
+    if (data.state !== undefined || data.stepResults?.__state !== undefined) return false;
+    const details = {
+      workflowId: data.workflowId,
+      runId: data.runId,
+      parentWorkflowId: data.parentWorkflow.workflowId,
+      parentRunId: data.parentWorkflow.runId,
+      parentStepId: data.parentWorkflow.stepId,
+    };
+    if (stored?.prunedAtSeq !== undefined) {
+      throw markNonRedeliverable(
+        new Error(
+          `Nested run ${data.runId} of ${data.workflowId} ended without its state, and its stored state was pruned`,
+        ),
+      );
+    }
+    if (stored) return false;
+    if (data.deleteSnapshotAfterEnd === true) {
+      this.mastra.getLogger()?.debug('Skipping a nested run end handled before its run was deleted', details);
+    } else {
+      // The engine keeps such a run: something else deleted it before its end was handled.
+      this.mastra
+        .getLogger()
+        ?.warn(
+          'Dropping a nested run end: the nested run was deleted before its end was handled, so its parent step does not continue',
+          details,
+        );
+    }
+    return true;
+  }
+
+  async #dispatchInScope(event: Event, storageVersion: 1 | 2, prefetched?: PrefetchedRun, dispatched?: DispatchedData) {
     const { type } = event;
     let { data } = event;
 
@@ -6388,10 +6589,14 @@ export class WorkflowEventProcessor extends EventProcessor {
 
     const currentState = await (prefetched?.run ?? this.#loadRun(type, data, storageVersion));
     if (type === 'workflow.step.run') control.storedRun = currentState ?? null;
+    const runDeleted = storageVersion === 2 && this.#endedNestedRunDeleted(type, data, currentState);
     if (storageVersion === 2) {
       data = hydrateEventData(type, data, currentState);
+      if (dispatched) dispatched.data = data;
     }
-    const { sentStartedBy, ...eventData } = data as Record<string, any>;
+    // `endWorkflow` publishes `workflow: undefined`. An in-process pubsub hands that key on, and it
+    // would override the resolved workflow in the processor's args.
+    const { sentStartedBy, workflow: _sentWorkflow, ...eventData } = data as Record<string, any>;
     const workflowData = { ...(eventData as Omit<ProcessorArgs, 'workflow'>), eventId: event.id };
 
     if (currentState?.status === 'canceled' && type !== 'workflow.end' && type !== 'workflow.cancel') {
@@ -6550,10 +6755,13 @@ export class WorkflowEventProcessor extends EventProcessor {
         });
         break;
       case 'workflow.end':
-        await this.processWorkflowEnd({
-          workflow: workflowArg,
-          ...workflowData,
-        });
+        await this.processWorkflowEnd(
+          {
+            workflow: workflowArg,
+            ...workflowData,
+          },
+          runDeleted,
+        );
         break;
       case 'workflow.step.end':
         await this.processWorkflowStepEnd({
