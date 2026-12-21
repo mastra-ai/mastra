@@ -410,7 +410,7 @@ describe('GET /web/factory/projects/:id/session-rows', () => {
     await createSession('quiet');
     await storeSessionRun(seed.storage.getMastraStorage(), {
       sessionId: 'elsewhere',
-      resourceId: projectId,
+      resourceId: 'u1',
       status: 'running',
       claimed: true,
     });
@@ -422,26 +422,66 @@ describe('GET /web/factory/projects/:id/session-rows', () => {
     expect((await readActivity(buildApp('u1'))).runningSessionIds).toEqual(['elsewhere']);
   });
 
+  it("tells a teammate's session run in another process only to whom a run held here reaches", async () => {
+    // A person's session runs under its owner's resource, a card's under its Factory's.
+    await createSession('their-elsewhere', { userId: 'u2' });
+    await createCardSession('their-card-elsewhere', 'Theirs', { userId: 'u2' });
+    for (const [sessionId, resourceId] of [
+      ['their-elsewhere', 'u2'],
+      ['their-card-elsewhere', projectId],
+    ] as const) {
+      await storeSessionRun(seed.storage.getMastraStorage(), {
+        sessionId,
+        resourceId,
+        status: 'running',
+        claimed: true,
+      });
+    }
+    const here = {
+      running: [
+        { threadId: 'their-elsewhere', resourceId: 'u2' },
+        { threadId: 'their-card-elsewhere', resourceId: projectId },
+      ],
+      storedRuns: async () => [],
+    };
+
+    for (const viewer of ['u1', 'u2']) {
+      const [fromStorage, heldHere] = await Promise.all([
+        readActivity(buildApp(viewer)),
+        readActivity(buildApp(viewer, here)),
+      ]);
+      expect(fromStorage.runningSessionIds.toSorted(), viewer).toEqual(heldHere.runningSessionIds.toSorted());
+    }
+    expect((await readActivity(buildApp('u1'))).runningSessionIds).toEqual(['their-card-elsewhere']);
+  });
+
   it('marks a session waiting on an approval its run stored, though no process here holds the run', async () => {
     await createSession('asking');
     await createSession('their-asking', { userId: 'u2' });
     await createCardSession('card-asking', 'Asks');
-    for (const sessionId of ['asking', 'their-asking', 'card-asking']) {
+    for (const [sessionId, resourceId] of [
+      ['asking', 'u1'],
+      ['their-asking', 'u2'],
+      ['card-asking', projectId],
+    ] as const) {
       await storeSessionRun(seed.storage.getMastraStorage(), {
         sessionId,
-        resourceId: projectId,
+        resourceId,
         status: 'suspended',
         claimed: false,
       });
     }
 
     const body = await readRows(buildApp('u1'));
+    const activity = await readActivity(buildApp('u1'));
 
     expect(rowOf(body, 'asking')?.status).toBe('waiting');
     expect(rowOf(body, 'card-asking')?.status).toBe('waiting');
     // A teammate's own session waits on its owner's answer, as when this process holds its run.
     expect(rowOf(body, 'their-asking')?.status).toBe('idle');
-    expect((await readActivity(buildApp('u1'))).parkedSessionIds.toSorted()).toEqual(['asking', 'card-asking']);
+    expect(activity.parkedSessionIds.toSorted()).toEqual(['asking', 'card-asking']);
+    // A run waiting on a person still runs, as a parked run held here does: its end is what tells it done.
+    expect(activity.runningSessionIds.toSorted()).toEqual(['asking', 'card-asking']);
   });
 
   it('marks a session working once this process resumes its approval, while storage still reads it parked', async () => {
@@ -449,12 +489,12 @@ describe('GET /web/factory/projects/:id/session-rows', () => {
     await createSession('resumed');
     await storeSessionRun(seed.storage.getMastraStorage(), {
       sessionId: 'resumed',
-      resourceId: projectId,
+      resourceId: 'u1',
       status: 'suspended',
       claimed: false,
     });
 
-    const body = await readRows(buildApp('u1', { running: [{ threadId: 'resumed', resourceId: projectId }] }));
+    const body = await readRows(buildApp('u1', { running: [{ threadId: 'resumed', resourceId: 'u1' }] }));
 
     expect(rowOf(body, 'resumed')?.status).toBe('working');
   });

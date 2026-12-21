@@ -9,7 +9,7 @@ import type { LiveSessions } from '../session/live-sessions.js';
 import { sessionActivity, sessionRowsView } from '../session/session-row-view.js';
 import { runningSessionIds } from '../session/session-rows.js';
 import type { SessionRowIndex, SessionStatusViewer } from '../session/session-rows.js';
-import type { StoredSessionRunReader, StoredSessionRuns } from '../session/stored-session-runs.js';
+import type { StoredSessionRun, StoredSessionRunReader } from '../session/stored-session-runs.js';
 import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { hashedBody, sessionIdsWhere } from './board-snapshot.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
@@ -73,8 +73,10 @@ async function sessionFacts(deps: SessionRowRouteDependencies, scope: ViewerScop
   // A run this process holds is told here as it changes, ahead of storage: a resumed approval still reads
   // suspended for a moment. Storage tells the rest: runs other processes hold and runs no process holds.
   const heldHere = new Set(activeRuns.map(run => run.threadId));
-  const storageTells = (sessionId: string) => !heldHere.has(sessionId) && !isParked(sessionId);
+  const storedElsewhere = stored.filter(run => !heldHere.has(run.threadId) && !isParked(run.threadId));
   const ownSessionIds = new Set(seen.sessions.flatMap(s => (s.userId === scope.userId ? [s.sessionId] : [])));
+  // The same reach as a parked run held here: a card's session, or one of the reader's own.
+  const parkedInReach = (sessionId: string) => cardSessionIds.has(sessionId) || ownSessionIds.has(sessionId);
   return {
     seen,
     cards,
@@ -82,35 +84,30 @@ async function sessionFacts(deps: SessionRowRouteDependencies, scope: ViewerScop
     viewer: {
       viewerUserId: scope.userId,
       awaitingPerson: cardsAwaitingPerson(decisions),
-      runningSessionIds: new Set([
-        ...runningSessionIds(activeRuns, {
-          authEnabled: deps.authEnabled(),
-          viewerUserId: scope.userId,
-          factoryProjectId: scope.factoryProjectId,
-          visibleSessionIds: seen,
-          sessionOnThread: threadId => deps.liveSessions.sessionOnThread(threadId),
-        }),
-        ...[...stored.running].filter(storageTells),
-      ]),
+      // A run held elsewhere counts as one held here does, a run waiting on a person included.
+      runningSessionIds: runningSessionIds([...activeRuns, ...storedElsewhere], {
+        authEnabled: deps.authEnabled(),
+        viewerUserId: scope.userId,
+        factoryProjectId: scope.factoryProjectId,
+        visibleSessionIds: seen,
+        sessionOnThread: threadId => deps.liveSessions.sessionOnThread(threadId),
+      }),
       parkedSessionIds: new Set([
         ...sessionIdsWhere(cards, isParked),
         ...[...ownSessionIds].filter(isParked),
-        // The same reach as a parked run held here: a card's session, or one of the reader's own.
-        ...[...stored.parked].filter(
-          sessionId => storageTells(sessionId) && (cardSessionIds.has(sessionId) || ownSessionIds.has(sessionId)),
-        ),
+        ...storedElsewhere.flatMap(run => (run.parked && parkedInReach(run.threadId) ? [run.threadId] : [])),
       ]),
     },
   };
 }
 
-const NO_STORED_RUNS: StoredSessionRuns = { running: new Set(), parked: new Set() };
+const NO_STORED_RUNS: readonly StoredSessionRun[] = [];
 
 /** The stored runs of `sessionIds`. A failed read leaves statuses to this process's runs rather than fail the read. */
 async function readStoredRuns(
   read: StoredSessionRunReader | undefined,
   sessionIds: ReadonlySet<string>,
-): Promise<StoredSessionRuns> {
+): Promise<readonly StoredSessionRun[]> {
   if (!read || sessionIds.size === 0) return NO_STORED_RUNS;
   try {
     return await read(sessionIds);

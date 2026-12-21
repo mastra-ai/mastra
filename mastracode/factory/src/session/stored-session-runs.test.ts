@@ -14,6 +14,7 @@ import { z } from 'zod/v4';
 import { createIsolatedFactoryPostgresForTests } from '../storage/test-utils.js';
 import { storeSessionRun } from './__tests__/stored-run.js';
 import { storedSessionRuns } from './stored-session-runs.js';
+import type { StoredSessionRun } from './stored-session-runs.js';
 
 const PROJECT = 'fp1';
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
@@ -37,7 +38,7 @@ afterEach(() => {
   agentThreadStreamRuntime.resetForTests();
 });
 
-const facts = (running: string[], parked: string[]) => ({ running: new Set(running), parked: new Set(parked) });
+const chat = (parked: boolean): StoredSessionRun => ({ threadId: 'chat', resourceId: PROJECT, parked });
 
 /**
  * A Factory session on the evented engine, as Factory runs its coding agent: its run holds until `ask()` lets
@@ -118,14 +119,14 @@ describe.each(Object.entries(STORES))('sessions read from %s storage', (_store, 
     const asked = new Set(['chat', 'quiet']);
 
     const runId = await start();
-    await vi.waitFor(async () => expect(await read(asked)).toEqual(facts(['chat'], [])));
+    await vi.waitFor(async () => expect(await read(asked)).toEqual([chat(false)]));
 
     ask();
-    await vi.waitFor(async () => expect(await read(asked)).toEqual(facts([], ['chat'])));
+    await vi.waitFor(async () => expect(await read(asked)).toEqual([chat(true)]));
 
     const answer = await agent.approveToolCall({ runId, toolCallId: 'call-1' });
     await answer.consumeStream();
-    await vi.waitFor(async () => expect(await read(asked)).toEqual(facts([], [])));
+    await vi.waitFor(async () => expect(await read(asked)).toEqual([]));
   });
 
   it('stops showing a session working once the claim of the process that ran it lapses', async () => {
@@ -135,8 +136,8 @@ describe.each(Object.entries(STORES))('sessions read from %s storage', (_store, 
     await storeSessionRun(storage, { sessionId: 'orphaned', resourceId: PROJECT, status: 'running', claimed: false });
     await storeSessionRun(storage, { sessionId: 'ended', resourceId: PROJECT, status: 'failed', claimed: false });
 
-    await expect(storedSessionRuns(storage)(new Set(['held', 'orphaned', 'ended']))).resolves.toEqual(
-      facts(['held'], []),
-    );
+    await expect(storedSessionRuns(storage)(new Set(['held', 'orphaned', 'ended']))).resolves.toEqual([
+      { threadId: 'held', resourceId: PROJECT, parked: false },
+    ]);
   });
 });
