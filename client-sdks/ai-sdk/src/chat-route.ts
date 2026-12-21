@@ -14,6 +14,7 @@ import {
   createUIMessageStreamResponse as createUIMessageStreamResponseV7,
 } from '@internal/ai-v7';
 import type { UIMessageStreamOptions as UIMessageStreamOptionsV7 } from '@internal/ai-v7';
+import { isDurableAgentLike } from '@mastra/core/agent';
 import type { AgentExecutionOptions, AgentExecutionOptionsBase } from '@mastra/core/agent';
 import type { Mastra } from '@mastra/core/mastra';
 import { MastraMemory } from '@mastra/core/memory';
@@ -627,9 +628,15 @@ export async function handleChatStream<OUTPUT = undefined>({
     ...restOptions.providerOptions,
   };
 
+  // Durable runs outlive the connection, like on the built-in agent stream routes: a client disconnect
+  // detaches the observer instead of aborting the run.
+  const durableAgent =
+    isDurableAgentLike(agentObj) ||
+    (agentObj as { __hasDurableExecution?: () => boolean }).__hasDurableExecution?.() === true;
   const baseOptions = {
     ...defaultOptionsRest,
     ...restOptions,
+    ...(durableAgent && { abortSignal: undefined, _detachObserverOnCancel: true }),
     ...(runId && { runId }),
     requestContext: requestContext || defaultOptions?.requestContext,
     ...(Object.keys(mergedProviderOptions).length > 0 && { providerOptions: mergedProviderOptions }),

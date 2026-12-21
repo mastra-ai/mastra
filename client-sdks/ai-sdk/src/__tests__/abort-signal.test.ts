@@ -170,4 +170,26 @@ describe('abort signal propagation (issue #13038)', () => {
     expect(options).not.toHaveProperty('actor');
     expect(options).not.toHaveProperty('scopes');
   });
+
+  // https://github.com/mastra-ai/mastra/issues/33450
+  it('detaches instead of aborting a durable agent run on disconnect', async () => {
+    const agent = createTestAgent();
+    const mastra = createTestMastra(agent);
+    (agent as any).__hasDurableExecution = () => true;
+    const streamSpy = vi.spyOn(agent, 'stream');
+    const messages: UIMessage[] = [{ id: 'user-1', role: 'user', parts: [{ type: 'text', text: 'Hello' }] }];
+
+    const stream = await handleChatStream({
+      mastra,
+      agentId: 'test-agent',
+      params: { messages, abortSignal: new AbortController().signal },
+    });
+    for await (const _ of stream as any) {
+      // drain
+    }
+
+    const options = streamSpy.mock.calls[0]![1] as Record<string, unknown>;
+    expect(options.abortSignal).toBeUndefined();
+    expect(options._detachObserverOnCancel).toBe(true);
+  });
 });
