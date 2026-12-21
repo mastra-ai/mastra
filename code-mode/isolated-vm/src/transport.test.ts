@@ -83,6 +83,21 @@ describe('IsolatedVmCodeModeTransport', () => {
     expect(result.logs).toEqual(['hello {"a":1}', 'careful']);
   });
 
+  it('includes a line logged after an await in the returned logs', async () => {
+    for (let i = 0; i < 50; i++) {
+      const result = await run(
+        `const a = await external_echo({ n: 1 }); console.log('got', a.n); return a.n;`,
+        {
+          transport: new IsolatedVmCodeModeTransport(),
+          toolIds: ['echo'],
+          dispatch: async (_tool, args) => args,
+        },
+      );
+      expect(result.success).toBe(true);
+      expect(result.logs).toEqual(['got 1']);
+    }
+  });
+
   it('bounds captured logs to the configured caps', async () => {
     const result = await run(`for (let i = 0; i < 20; i++) console.log('line ' + i); return 'done';`, {
       maxLogLines: 3,
