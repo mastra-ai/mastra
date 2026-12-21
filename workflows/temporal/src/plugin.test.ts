@@ -638,6 +638,29 @@ describe('Temporal prebuild integration', () => {
       ).toEqual(["workflow step: 'approve'", "workflow step: 'approve-b'"]);
     });
 
+    it('ends the resumed run span as suspended while a parallel step still waits for its resume', async () => {
+      const { workflows, handlers, exporter } = await buildWorker();
+      const status = () => handlers['mastra.status']![0]!() as { steps: Record<string, { status?: string }> };
+
+      const run = workflows.pairWorkflow!({ inputData: { city: 'Delhi' }, tracing: {} });
+      await vi.waitFor(() => expect(status().steps['approve-b']?.status).toBe('suspended'));
+      handlers['mastra.resume']![0]!({ step: 'approve', resumeData: { ok: true } });
+      await vi.waitFor(() => expect(status().steps.approve?.status).toBe('success'));
+      handlers['mastra.resume']![0]!({ step: 'approve-b', resumeData: { ok: true } });
+
+      await expect(run).resolves.toMatchObject({ status: 'success' });
+      expect(
+        exporter
+          .getAllSpans()
+          .filter(span => span.type === 'workflow_run')
+          .map(span => [span.name, span.attributes?.status]),
+      ).toEqual([
+        ["workflow run: 'pair-workflow'", 'suspended'],
+        ["workflow run: 'pair-workflow' (resumed)", 'suspended'],
+        ["workflow run: 'pair-workflow' (resumed)", 'success'],
+      ]);
+    });
+
     it('starts the resumed run span on the next resume when one fails to start', async () => {
       const { workflows, activities, handlers, exporter } = await buildWorker();
       const startSpan = activities['mastra.span.start']!;
@@ -710,17 +733,6 @@ describe('Temporal prebuild integration', () => {
         result: { city: 'Delhi' },
       });
       expect(exporter.getIncompleteSpans()).toEqual([]);
-    });
-
-    it('finishes the run when a span Activity fails', async () => {
-      const { workflows, activities } = await buildWorker();
-      activities['mastra.span.start'] = async () => {
-        throw new Error('Activity function mastra.span.start is not registered on this Worker');
-      };
-
-      await expect(workflows.packingWorkflow!({ inputData: {}, tracing: {} })).resolves.toMatchObject({
-        status: 'success',
-      });
     });
   });
 

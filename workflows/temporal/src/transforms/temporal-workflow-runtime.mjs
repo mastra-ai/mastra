@@ -213,6 +213,15 @@ export class TemporalExecutionEngine {
     }
   }
 
+  // The resume of a suspended step starts the next run span.
+  async suspendRunSpan() {
+    const span = this.runSpan;
+    this.suspendedSpan = span;
+    this.runSpan = undefined;
+    this.runSpanStart = undefined;
+    await this.endSpan(span, { status: 'suspended' });
+  }
+
   // An error from Workflow code ends no span: Temporal retries the Workflow Task.
   async failSpan(span, error) {
     if (isCancellation(error)) {
@@ -303,14 +312,9 @@ export class TemporalExecutionEngine {
         if (this.runSpan?.snapshot && group?.running > 0) {
           await condition(() => this.resumePayloads.has(id) || group.failed || group.running === 0);
         }
-        const endingSpan =
-          this.runSpan?.snapshot && !this.resumePayloads.has(id) && !group?.failed ? this.runSpan : undefined;
-        if (endingSpan) {
-          this.suspendedSpan = endingSpan;
-          this.runSpan = undefined;
-          this.runSpanStart = undefined;
+        if (this.runSpan?.snapshot && !this.resumePayloads.has(id) && !group?.failed) {
           // The run reports the suspension and takes resumes while its span exports.
-          await this.endSpan(endingSpan, { status: 'suspended' });
+          await this.suspendRunSpan();
         }
         await condition(() => this.resumePayloads.has(id) || group?.failed === true);
         // A failed sibling branch ends the run, so the step stays suspended in the records.
@@ -475,6 +479,10 @@ export class TemporalExecutionEngine {
             this.executeEntry(step, inputData, stepResults, group).then(
               output => {
                 group.running--;
+                // The last running branch ended while another waits for its resume.
+                if (this.runSpan?.snapshot && group.running === 0 && this.suspendedSteps.size > 0) {
+                  return this.suspendRunSpan().then(() => output);
+                }
                 return output;
               },
               error => {

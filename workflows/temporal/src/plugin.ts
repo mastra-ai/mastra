@@ -118,23 +118,17 @@ function stepSpanOptions(stepId: string, input: unknown) {
 
 /**
  * Starts a span under one that another Activity or Worker made. Rebuilt from its snapshot, that
- * span is the new span's parent, as in a local run. An unsampled one has no snapshot, only ids.
+ * span is the new span's parent, as in a local run. An unsampled one has no snapshot and no span.
  */
 function startSpanUnder<TType extends SpanType>(
   observability: ObservabilityInstance,
-  { parent, parentSnapshot, tracingPolicy }: TracingParams,
+  { parentSnapshot, tracingPolicy }: TracingParams,
   options: StartSpanOptions<TType>,
 ) {
-  if (parentSnapshot) {
-    return observability.startSpan({ ...options, tracingPolicy, parent: observability.rebuildSpan(parentSnapshot) });
-  }
   return observability.startSpan({
     ...options,
     tracingPolicy,
-    traceId: parent?.traceId,
-    parentSpanId: parent?.spanId,
-    samplingDecision: parent?.sampled,
-    traceState: parent?.traceState,
+    ...(parentSnapshot ? { parent: observability.rebuildSpan(parentSnapshot) } : { samplingDecision: false }),
   });
 }
 
