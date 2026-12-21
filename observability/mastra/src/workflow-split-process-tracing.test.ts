@@ -172,6 +172,28 @@ describe('evented workflow tracing across processes', () => {
     }
   });
 
+  it('still resumes a run whose worker cannot save the span of the resume', async () => {
+    const api = await startProcess(false);
+    await startProcess(true);
+    const run = await api.getWorkflow('pausedUnsaved').createRun();
+    expect((await run.start({ inputData: {} })).status).toBe('suspended');
+
+    // Each save of the resume span fails, the one of the caller and the one of the worker. They only link the trace.
+    const workflows = (await storage.getStore('workflows'))!;
+    const update = workflows.updateWorkflowState.bind(workflows);
+    const failing = vi.spyOn(workflows, 'updateWorkflowState').mockImplementation(async args => {
+      if (args.opts.tracingContext) throw new Error('store unavailable');
+      return update(args);
+    });
+    try {
+      const resumed = await run.resume({ step: 'approval', resumeData: { approved: true } });
+      expect(resumed.status).toBe('success');
+      expect(failing.mock.calls.filter(([args]) => args.opts.tracingContext)).toHaveLength(2);
+    } finally {
+      failing.mockRestore();
+    }
+  });
+
   it('keeps one trace per startAsync() run when several workers share the run', async () => {
     const api = await startProcess(false);
     await startProcess(true);

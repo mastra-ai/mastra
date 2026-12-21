@@ -1789,11 +1789,19 @@ export class WorkflowEventProcessor extends EventProcessor {
       // No running snapshot is written, so the run record still names the span of the execution before
       // this one. A process with no live span reads the record to nest its steps: save the span that
       // this event carries before the steps start. The caller's own save does not wait and can fail.
-      await runStorage.updateHeader({
-        status: 'running',
-        expectedStatus: 'running',
-        tracingContext: runTracingContext,
-      });
+      try {
+        await runStorage.updateHeader({
+          status: 'running',
+          expectedStatus: 'running',
+          tracingContext: runTracingContext,
+        });
+      } catch (error) {
+        // Only the trace link is lost: steps in such a process nest under the span of the execution before.
+        this.mastra.getLogger()?.warn('Failed to save the run span of a resume, restart or time travel', {
+          runId,
+          error,
+        });
+      }
     }
 
     // Keep the captured cursor until the successor records its own input. A crash
