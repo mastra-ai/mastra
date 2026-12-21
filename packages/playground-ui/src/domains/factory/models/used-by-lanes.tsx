@@ -7,8 +7,8 @@ import {
 } from './model-routes';
 import type { FactoryModelScope, ModelDefaults, ModelLane } from './model-routes';
 
+import { Badge } from '@/ds/components/Badge';
 import { Txt } from '@/ds/components/Txt';
-import { cn } from '@/utils/cn';
 
 export function UsedByLanes({ scope, defaults }: { scope: FactoryModelScope; defaults: ModelDefaults }) {
   const lanes = lanesUsing(scope, defaults);
@@ -21,21 +21,26 @@ export function UsedByLanes({ scope, defaults }: { scope: FactoryModelScope; def
   }
 
   return (
-    <Txt as="span" variant="meta" tone="muted" className="flex flex-wrap items-center gap-2">
-      Used by
+    <span className="flex flex-wrap items-center gap-2">
+      <Txt as="span" variant="meta" tone="muted">
+        Used by
+      </Txt>
       {lanes.map(lane => (
         <LaneBadge key={lane} lane={lane} defaults={defaults} />
       ))}
-    </Txt>
+    </span>
   );
 }
 
 function LaneBadge({ lane, defaults }: { lane: ModelLane; defaults: ModelDefaults }) {
   const LaneIcon = MODEL_LANE_ICONS[lane];
   return (
-    <span className="inline-flex h-6 items-center gap-1.5 rounded-md bg-fill-subtle px-2 text-foreground">
-      <LaneIcon className={cn('size-3.5', MODEL_DEFAULTS_TONES[defaults])} aria-hidden="true" />
+    <Badge
+      size="sm"
+      emphasis="subtle"
+      icon={<LaneIcon className={MODEL_DEFAULTS_TONES[defaults]} aria-hidden="true" />}
+    >
       {MODEL_LANE_LABELS[lane]}
-    </span>
+    </Badge>
   );
 }

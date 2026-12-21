@@ -3,11 +3,13 @@ import { RequestContext } from '@mastra/core/request-context';
 import type { MastraWorker, WorkerDeps } from '@mastra/core/worker';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-
 import { createBoardRegistry } from '../../../boards/index.js';
 import { createStateSigner } from '../../../state-signing.js';
+
 import type { IntegrationContext } from '../../base.js';
 import { EXTERNAL_SOURCE_MISSING_KEY } from '../../issue-reconciler.js';
+import { defaultLinearRules } from '../../linear/default-rules.js';
+import type { LinearEventRules } from '../../linear/default-rules.js';
 import { attachLinearIssueReconciler } from '../../linear/issue-reconciler.js';
 import { buildPlatformConnectRoutes } from '../connect/routes.js';
 import { createPlatformStorageForTests, mountApiRoutes } from '../test-utils.js';
@@ -57,9 +59,19 @@ function createIntegration(config: PlatformLinearIntegrationConfig = {}): Platfo
   return new PlatformLinearIntegration({ connect: fake.platform.connect(), ...config });
 }
 
-async function setup(options: { config?: PlatformLinearIntegrationConfig; auth?: ReturnType<typeof fakeAuth> } = {}) {
+async function setup(
+  options: {
+    config?: PlatformLinearIntegrationConfig;
+    auth?: ReturnType<typeof fakeAuth>;
+    rules?: Partial<LinearEventRules>;
+  } = {},
+) {
   const seed = await createPlatformStorageForTests();
   const integration = createIntegration(options.config);
+  // Integrations always run their built-in handlers; a test swaps one in to record what reaches it.
+  if (options.rules) {
+    Object.defineProperty(integration, 'rules', { value: Object.freeze({ ...defaultLinearRules, ...options.rules }) });
+  }
   const auth = options.auth ?? fakeAuth();
   const sourceControl = seed.sourceControl.forIntegration('linear');
   const runtime = { configVersion: 'v1', workItems: seed.workItems, boards: createBoardRegistry() };
@@ -1709,7 +1721,7 @@ describe('PlatformLinearIntegration', () => {
   it('runs custom Linear rules on Platform issues from the sweep, not from board reads', async () => {
     fake.connect(linearWorkspace());
     const onEvent = vi.fn();
-    const { app, seed, ctx, integration } = await setup({ config: { rules: { issueObserved: onEvent } } });
+    const { app, seed, ctx, integration } = await setup({ rules: { issueObserved: onEvent } });
     const projectRecord = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Acme app' } });
     await seed.intake.saveConfig({
       orgId: 'org-1',

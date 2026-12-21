@@ -1,12 +1,14 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { useState } from 'react';
 import { expect, fn, userEvent, within } from 'storybook/test';
 import { ToolApproval } from './tool-approval';
-import type { ToolApprovalProps } from './tool-approval';
+import type { ToolApprovalProps, ToolApprovalStatusProps } from './tool-approval';
 import { ToolCallProvider } from '@/domains/chat/context/tool-call-context';
 import { ToolBadge } from '@/domains/chat/tools/badges/tool-badge';
 
 const toolArguments = { path: 'src/agent.ts', content: 'export const agent = createAgent({ name: "Assistant" });' };
+
+/** `status` drives the Studio examples' approval state; ToolApproval itself is always pending. */
+type ToolApprovalStoryArgs = ToolApprovalProps & Pick<ToolApprovalStatusProps, 'status'>;
 
 const meta = {
   title: 'AI/Tool Approval',
@@ -21,13 +23,12 @@ const meta = {
     toolName: { description: 'Tool name shown in the heading and accessible action names.' },
     args: { description: 'Full tool arguments, rendered as shared tool details or a file preview.', control: 'object' },
     disabled: { description: 'Blocks both decisions while the consumer is busy.', control: 'boolean' },
+    autoFocus: { description: 'Focuses Approve on mount, as Factory does for a new request.', control: 'boolean' },
     status: {
-      description: 'A decision replaces the actions with a status badge. Clear it to allow another decision.',
+      description: 'Studio examples only: a decision replaces the actions with a status badge.',
       control: 'select',
       options: [undefined, 'approved', 'declined'],
     },
-    autoFocus: { description: 'Focuses Approve on mount, as Factory does for a new request.', control: 'boolean' },
-    children: { description: 'Optional custom details that replace the argument renderer.', control: false },
   },
   decorators: [
     Story => (
@@ -41,11 +42,11 @@ const meta = {
     docs: {
       description: {
         component:
-          'One approval component for Factory and Studio. ToolApproval frames a standalone request in the shared activity layout with the tool argument preview. Tools that already have their own activity compose the parts instead: ToolApprovalStatus beside the tool name, ToolApprovalActions in the details. Pending requests stay expanded; a decision removes the actions and the status stays visible when Studio details are collapsed. Consumers own requests, errors, and status (including optimistic updates and rollback). Studio integration examples below use the real tool badge and routing provider with callback spies; transport behavior is covered by application tests.',
+          'One approval component for Factory and Studio. ToolApproval frames a standalone pending request in the shared activity layout with the tool argument preview; the consumer drops it once decided. Tools that already have their own activity compose the parts instead: ToolApprovalStatus beside the tool name, ToolApprovalActions in the details. Pending requests stay expanded; a decision removes the actions and the status stays visible when Studio details are collapsed. Consumers own requests, errors, and status (including optimistic updates and rollback). Studio integration examples below use the real tool badge and routing provider with callback spies; transport behavior is covered by application tests.',
       },
     },
   },
-} satisfies Meta<typeof ToolApproval>;
+} satisfies Meta<ToolApprovalStoryArgs>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
@@ -64,26 +65,6 @@ export const Submitting: Story = {
     const canvas = within(canvasElement);
     await expect(canvas.getByRole('button', { name: `Approve ${args.toolName}` })).toBeDisabled();
     await expect(canvas.getByRole('button', { name: `Decline ${args.toolName}` })).toBeDisabled();
-  },
-};
-
-export const Approved: Story = {
-  args: { status: 'approved' },
-  play: async ({ canvasElement, args }) => {
-    const canvas = within(canvasElement);
-    await expect(canvas.getByRole('status')).toHaveTextContent('Approved');
-    await expect(canvas.queryByRole('button', { name: `Approve ${args.toolName}` })).not.toBeInTheDocument();
-    await expect(canvas.queryByRole('button', { name: `Decline ${args.toolName}` })).not.toBeInTheDocument();
-  },
-};
-
-export const Declined: Story = {
-  args: { status: 'declined' },
-  play: async ({ canvasElement, args }) => {
-    const canvas = within(canvasElement);
-    await expect(canvas.getByRole('status')).toHaveTextContent('Declined');
-    await expect(canvas.queryByRole('button', { name: `Approve ${args.toolName}` })).not.toBeInTheDocument();
-    await expect(canvas.queryByRole('button', { name: `Decline ${args.toolName}` })).not.toBeInTheDocument();
   },
 };
 
@@ -106,40 +87,19 @@ export const LongToolName: Story = {
 
 export const WithoutDetails: Story = { args: { args: undefined } };
 
-function InteractiveApproval(props: ToolApprovalProps) {
-  const [status, setStatus] = useState<ToolApprovalProps['status']>();
-  return (
-    <ToolApproval
-      {...props}
-      status={status}
-      onApprove={() => {
-        props.onApprove();
-        setStatus('approved');
-      }}
-      onDecline={() => {
-        props.onDecline();
-        setStatus('declined');
-      }}
-    />
-  );
-}
-
-export const Decision: Story = {
-  render: args => <InteractiveApproval {...args} />,
-  play: async ({ canvasElement, args }) => {
+const expectDecided = (status: 'Approved' | 'Declined'): NonNullable<Story['play']> =>
+  async function decidedPlay({ canvasElement, args }) {
     const canvas = within(canvasElement);
-    await userEvent.click(canvas.getByRole('button', { name: `Approve ${args.toolName}` }));
-    await expect(args.onApprove).toHaveBeenCalledOnce();
-    await expect(canvas.getByRole('status')).toHaveTextContent('Approved');
+    await expect(canvas.getByRole('status')).toHaveTextContent(status);
+    await expect(canvas.queryByRole('button', { name: `Approve ${args.toolName}` })).not.toBeInTheDocument();
     await expect(canvas.queryByRole('button', { name: `Decline ${args.toolName}` })).not.toBeInTheDocument();
-  },
-};
+  };
 
 // Exercise Studio's real adapter here; its stream/generate/network dispatch is covered by its unit tests.
 function StudioApproval({
   mode = 'stream',
   ...props
-}: ToolApprovalProps & { mode?: 'stream' | 'generate' | 'network' }) {
+}: ToolApprovalStoryArgs & { mode?: 'stream' | 'generate' | 'network' }) {
   return (
     <ToolCallProvider
       approveToolcall={props.onApprove}
@@ -207,7 +167,7 @@ export const StudioApproved: Story = {
   args: { status: 'approved' },
   render: EmbeddedInToolDetails.render,
   play: async context => {
-    await Approved.play?.(context);
+    await expectDecided('Approved')(context);
     const canvas = within(context.canvasElement);
     await userEvent.click(canvas.getByRole('button', { expanded: true }));
     await expect(canvas.getByRole('status')).toBeVisible();
@@ -218,5 +178,5 @@ export const StudioApproved: Story = {
 export const StudioNetworkDeclined: Story = {
   args: { status: 'declined' },
   render: StudioNetwork.render,
-  play: Declined.play,
+  play: expectDecided('Declined'),
 };

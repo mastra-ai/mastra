@@ -223,14 +223,17 @@ describe('Go to file', () => {
     expect(screen.queryByText(/No files match/)).not.toBeInTheDocument();
   });
 
-  it('offers to wake the sandbox instead of saying nothing matches when the index could not be read', async () => {
-    installHandlers({ index: { workspacePath: WORKSPACE, available: false, paths: [], truncated: false } });
+  it('says the sandbox is unreachable instead of saying nothing matches when the index could not be read', async () => {
+    installHandlers({
+      index: { workspacePath: WORKSPACE, available: false, reason: 'attach-failed', paths: [], truncated: false },
+    });
     const user = userEvent.setup();
     renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
 
     await goToFile(user, 'agent');
 
-    expect(await screen.findByRole('button', { name: 'Wake sandbox' })).toBeInTheDocument();
+    expect(await screen.findByText("Couldn't reach the sandbox.")).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
     expect(screen.queryByText(/No files match/)).not.toBeInTheDocument();
     expect(screen.queryByRole('option')).not.toBeInTheDocument();
   });

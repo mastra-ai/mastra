@@ -91,6 +91,7 @@ vi.mock('@mastra/core/agent-controller', () => ({
 }));
 
 vi.mock('@mastra/core/processors', () => ({
+  AnthropicCacheProcessor: class {},
   AgentsMDInjector: class {},
   createBackgroundWorkSignalProcessor: () => ({}),
   CyberRefusalHandler: class {},

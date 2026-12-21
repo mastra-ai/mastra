@@ -7,7 +7,7 @@ description: "Browse Token Harbor model IDs, capabilities, context windows, and 
 
 # <img src="https://models.dev/logos/tokenharbor.svg" alt="Token Harbor logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Token Harbor
 
-Access 91 Token Harbor models through Mastra's model router. Authentication is handled automatically using the `TOKENHARBOR_API_KEY` environment variable.
+Access 93 Token Harbor models through Mastra's model router. Authentication is handled automatically using the `TOKENHARBOR_API_KEY` environment variable.
 
 Learn more in the [Token Harbor documentation](https://tokenharbor.ai/docs).
 
@@ -308,6 +308,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": 1.2,
     "outputCost": 4.8
+  },
+  {
+    "model": "tokenharbor/deepseek-v4.1-flash-1214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 128000,
+    "inputCost": 0.15,
+    "outputCost": 0.6
+  },
+  {
+    "model": "tokenharbor/deepseek-v4.1-flash-1214-fast",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 128000,
+    "inputCost": 0.5,
+    "outputCost": 2
   },
   {
     "model": "tokenharbor/deepseek-v4.1-flash:free",

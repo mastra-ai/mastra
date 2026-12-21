@@ -1,7 +1,7 @@
-import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { parentOf, ROOT_PATH } from '../path';
+import { ROOT_PATH } from '../path';
 import { useWorkspaceContext } from './use-workspace-context';
+import type { WorkspaceCreateDirectoryHandler } from './use-workspace-context';
 import { Button } from '@/ds/components/Button';
 import {
   Dialog,
@@ -15,15 +15,21 @@ import {
 import { Input } from '@/ds/components/Input';
 import { IconFolderAddRight } from '@/ds/icons/central/IconFolderAddRight';
 
-/** "New folder" icon button; renders nothing unless `onCreateDirectory` is provided. */
-export function WorkspaceCreateDirectory({ labeled = false }: { labeled?: boolean } = {}) {
-  const { workspaceId, onCreateDirectory, isReadOnly } = useWorkspaceContext();
-  const queryClient = useQueryClient();
+export interface WorkspaceCreateDirectoryProps {
+  /** Creates the folder at the typed workspace-relative path. The dialog stays open until it resolves. */
+  onCreateDirectory: WorkspaceCreateDirectoryHandler;
+  /** Shows "New folder" next to the icon, as in the empty workspace. */
+  labeled?: boolean;
+}
+
+/** "New folder" button and its dialog; hidden when the whole workspace is read-only. */
+export function WorkspaceCreateDirectory({ onCreateDirectory, labeled = false }: WorkspaceCreateDirectoryProps) {
+  const { isReadOnly } = useWorkspaceContext();
   const [open, setOpen] = useState(false);
   const [path, setPath] = useState('');
   const [pending, setPending] = useState(false);
 
-  if (!onCreateDirectory || isReadOnly(ROOT_PATH)) return null;
+  if (isReadOnly(ROOT_PATH)) return null;
 
   const trimmed = path.trim().replace(/^\.?\/+|\/+$/g, '');
 
@@ -32,11 +38,10 @@ export function WorkspaceCreateDirectory({ labeled = false }: { labeled?: boolea
     setPending(true);
     try {
       await onCreateDirectory(trimmed);
-      await queryClient.invalidateQueries({ queryKey: ['workspace', workspaceId, 'fs', 'list', parentOf(trimmed)] });
       setOpen(false);
       setPath('');
     } catch {
-      // The caller reports the failure; keep the dialog open so the user can retry.
+      // The host reports the failure; the dialog stays open to retry.
     } finally {
       setPending(false);
     }

@@ -279,6 +279,30 @@ describe('stored scorers in durable experiments', () => {
     ]);
   });
 
+  it('the judge sees the ground truth of items that have one', async () => {
+    const { api } = await setup();
+    await createJudge(api, 'correctness');
+    const dataset = await api.datasets.create({ name: 'ground-truth' });
+    await dataset.addItems({
+      items: [{ input: { text: 'a' }, groundTruth: { text: 'Z' } }, { input: { text: 'b' } }],
+    });
+    const callsBefore = judgeModel.doStreamCalls.length;
+
+    await dataset.startExperiment({ targetType: 'workflow', targetId: 'upper', scorers: ['correctness'] });
+
+    const prompts = judgeModel.doStreamCalls
+      .slice(callsBefore)
+      .map(({ prompt }) => prompt.flatMap(m => (m.role === 'user' ? m.content : [])))
+      .map(parts => parts.map(part => (part.type === 'text' ? part.text : '')).join(''));
+    const withGroundTruth = prompts.filter(prompt => prompt.includes('Output: {"text":"A"}'));
+    const withoutGroundTruth = prompts.filter(prompt => prompt.includes('Output: {"text":"B"}'));
+    // One call for the score and one for the reason.
+    expect(withGroundTruth).toHaveLength(2);
+    expect(withoutGroundTruth).toHaveLength(2);
+    for (const prompt of withGroundTruth) expect(prompt).toContain('Ground truth: {"text":"Z"}');
+    for (const prompt of withoutGroundTruth) expect(prompt).not.toContain('Ground truth');
+  });
+
   it('scores with a code scorer whose id matches a built-in object property alongside a pinned scorer', async () => {
     const { storage, api } = await setup();
     const versionId = await createJudge(api, 'helpfulness');

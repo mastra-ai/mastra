@@ -19,8 +19,13 @@
  * @experimental Knowledge APIs are experimental and may change without notice.
  */
 
-import { knowledgePageKeyProblem } from '@internal/core/knowledge-compat';
+import {
+  knowledgePageKeyProblem,
+  MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES,
+  MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS,
+} from '@internal/core/knowledge-compat';
 import { estimateTokenCount } from 'tokenx';
+import type { KnowledgeRecordBinding } from '../../../knowledge/schema-runtime';
 
 /**
  * Who changed something, recorded on every page and note change.
@@ -85,7 +90,38 @@ export type KnowledgeReadScope =
       addresses: string[];
       prefixes: KnowledgeScopePrefix[];
       children: KnowledgeScopeChildren[];
+      /**
+       * Sequence item types this read hides, by the home scope of the item's sequence page. Core
+       * fills it from scope `itemTypeAccess` and `sensitive` item types; every store applies it in the
+       * same query as the read, before any limit. Untyped items are never hidden by type.
+       */
+      hiddenItemTypes?: KnowledgeHiddenItemTypes[];
     };
+
+/**
+ * Item types hidden in home scopes of one declaration: in every scope of `declaration`, or only the
+ * `only` addresses when set, except scopes whose address is in `except.addresses`, starts with one of
+ * `except.prefixes`, or whose tree parent is in `except.parentIds`. Matching is exact and
+ * case-sensitive, as for read prefixes.
+ *
+ * @experimental
+ */
+export interface KnowledgeHiddenItemTypes {
+  declaration: string;
+  types: string[];
+  only?: string[];
+  except?: { addresses: string[]; prefixes: string[]; parentIds: string[] };
+}
+
+export interface KnowledgePageFacts {
+  schema?: string;
+  type?: string;
+  properties?: Record<string, unknown>;
+  /** Host-only creation policy for direct children. */
+  requireStrictPages?: boolean;
+  /** @internal Reviewed definition used for this record. */
+  schemaBinding?: KnowledgeRecordBinding & { strict: boolean };
+}
 
 /**
  * A topic or entity. A scope is a page marked as a boundary (`isScope`, with an `address`). Every
@@ -94,7 +130,7 @@ export type KnowledgeReadScope =
  *
  * @experimental
  */
-export interface KnowledgePage {
+export interface KnowledgePage extends KnowledgePageFacts {
   id: string;
   /** The home scope's page id. Equal to `id` for a scope page. */
   scopeId: string;
@@ -124,6 +160,12 @@ export interface KnowledgePage {
   updatedBy: KnowledgeProvenance;
   createdAt: Date;
   updatedAt: Date;
+  /**
+   * When what the page is about happened, e.g. the message a thread page hangs off. Any writer can
+   * set it. A child of a `timeline` sequence sits on it at this time; without one, at `createdAt`.
+   * Elsewhere it's kept and read back but doesn't affect ordering.
+   */
+  occurredAt?: Date;
   deletedAt?: Date;
   deletedBy?: string;
 }
@@ -216,6 +258,11 @@ export interface KnowledgePageBodyLink {
   ref: string;
   /** The page the ref resolved to, or `null` while it names no page. */
   toPageId: string | null;
+  /**
+   * The timeline item a `<page>@<item>` ref resolved to, on the timeline `toPageId`; `null` or left
+   * out for every other ref. The id is kept as written: `ref` is a match key and may be lower-cased.
+   */
+  toItemId?: string | null;
   /** How many times the body links this ref (at least 1). */
   count: number;
 }
@@ -241,6 +288,53 @@ export interface KnowledgePageLinkEdge {
 }
 
 /**
+ * One end of a link: a page, or an item on the timeline `pageId` when `itemId` is set.
+ *
+ * @experimental
+ */
+export interface KnowledgeItemLinkEnd {
+  pageId: string;
+  itemId: string | null;
+}
+
+/**
+ * One resolved link touching a timeline item: from a page body (`from.itemId` is `null`) or an item
+ * body, to a page or an item.
+ *
+ * @experimental
+ */
+export interface KnowledgeItemLinkEdge {
+  from: KnowledgeItemLinkEnd;
+  to: KnowledgeItemLinkEnd;
+  /** How many times the source body links the target (at least 1). */
+  count: number;
+}
+
+/**
+ * One direction of one item's links in a {@link KnowledgePageStore.listItemLinkWindow} read.
+ *
+ * @experimental
+ */
+export interface KnowledgeItemLinkPage {
+  edges: KnowledgeItemLinkEdge[];
+  /** More readable edges follow the last one; pass its other end as `after` to read them. */
+  more: boolean;
+}
+
+/**
+ * The links in and out of one item.
+ *
+ * @experimental
+ */
+export interface KnowledgeItemLinkWindowItem {
+  itemId: string;
+  /** Links to the item, by `from` (page bodies first within a page). */
+  in: KnowledgeItemLinkPage;
+  /** Links from the item's body, by `to` (page targets first within a page). */
+  out: KnowledgeItemLinkPage;
+}
+
+/**
  * Per-page link totals: how many distinct other pages link to it (`in`) and it links to (`out`).
  *
  * @experimental
@@ -252,15 +346,19 @@ export interface KnowledgePageLinkCounts {
 
 /**
  * The key a `[[ref]]` is matched by when core looks for links a new or moved page now resolves:
- * `scope#key/key` refs as written (trimmed), every other ref (id, address, name) by
- * {@link canonicalKnowledgeName}. Core computes both sides with this function; a key collision only
- * makes core re-resolve a source page, never links it wrongly.
+ * `scope#key/key` refs as written with empty path segments dropped, every other ref (id, address, name) by
+ * {@link canonicalKnowledgeName}. A `<page>@<item>` ref that resolved to an item keys by core's own
+ * item key instead, so two spellings of a case-sensitive item id stay two links. Core computes both
+ * sides with this function; a key collision only makes core re-resolve a source page, never links it wrongly.
  *
  * @experimental
  */
 export function knowledgeLinkRefKey(ref: string): string {
   const trimmed = ref.trim();
-  return trimmed.includes('#') ? trimmed : canonicalKnowledgeName(trimmed);
+  const hash = trimmed.indexOf('#');
+  // A path keys by its clean form, as the resolver reads it: `#/a//b@I` and `#a/b@I` name the same target.
+  if (hash >= 0) return `${trimmed.slice(0, hash)}#${knowledgePagePath(trimmed.slice(hash + 1)).join('/')}`;
+  return canonicalKnowledgeName(trimmed);
 }
 
 /** A pin as listed, with its page's name. */
@@ -283,19 +381,62 @@ export const MAX_KNOWLEDGE_PAGE_DEPTH = 10;
  *
  * @experimental
  */
-export const MAX_KNOWLEDGE_MOVE_PAGES = 500;
+export const MAX_KNOWLEDGE_MOVE_PAGES = 10_000;
+
+/**
+ * Most pages one delete with children may remove (the page and everything under it). They go in
+ * transactions of {@link MAX_KNOWLEDGE_DELETE_CHUNK_PAGES} pages, deepest first, where the store has them.
+ *
+ * @experimental
+ */
+export const MAX_KNOWLEDGE_DELETE_PAGES = 10_000;
+
+/**
+ * Most pages one transaction of a delete with children removes, which bounds how long it holds its
+ * locks.
+ *
+ * @experimental
+ */
+export const MAX_KNOWLEDGE_DELETE_CHUNK_PAGES = 1_000;
 
 /** @experimental */
 export const MAX_KNOWLEDGE_PAGE_LIST_LIMIT = 100;
 
 /** Most edges one {@link KnowledgePageStore.listPageLinks} call returns. @experimental */
 export const MAX_KNOWLEDGE_PAGE_LINKS = 10_000;
+export {
+  compareKnowledgeItemLinkEnds,
+  knowledgeItemLinkLimit,
+  knowledgeItemLinkWindowShare,
+  MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES,
+  MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS,
+} from '@internal/core/knowledge-compat';
 
 /** Distinct `[[refs]]` core indexes per page body; further refs stay plain text. @experimental */
 export const MAX_KNOWLEDGE_PAGE_BODY_LINKS = 1_000;
 
 /** Longest body-link ref key core stores; a longer `[[ref]]` stays plain text. Stores may size the column to it. @experimental */
 export const MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH = 512;
+export const MAX_KNOWLEDGE_PAGE_SEGMENT_LENGTH = 512;
+
+/** @experimental Stores advertise these only after verifying their schema. */
+export interface KnowledgeLimits {
+  readonly pageDepth: number;
+  readonly linkRefLength: number;
+}
+export const EXTENDED_KNOWLEDGE_LIMITS = Object.freeze({ pageDepth: 100, linkRefLength: 8192 });
+const legacyLimits = Object.freeze({
+  pageDepth: MAX_KNOWLEDGE_PAGE_DEPTH,
+  linkRefLength: MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
+});
+export function knowledgeLimits(store: { readonly knowledgeLimits?: KnowledgeLimits }): KnowledgeLimits {
+  const limits = store.knowledgeLimits;
+  if (!limits) return legacyLimits;
+  return {
+    pageDepth: Math.min(limits.pageDepth, EXTENDED_KNOWLEDGE_LIMITS.pageDepth),
+    linkRefLength: Math.min(limits.linkRefLength, EXTENDED_KNOWLEDGE_LIMITS.linkRefLength),
+  };
+}
 
 /**
  * Maximum page description in estimated tokens (tokenx), enforced by every adapter on create and
@@ -322,7 +463,7 @@ export const MAX_KNOWLEDGE_NOTE_TOKENS = 250;
 export function assertKnowledgePageDescriptionWithinBound(description: string | undefined): void {
   if (description === undefined) return;
   if (estimateTokenCount(description) > MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS) {
-    throw new Error(
+    throw new KnowledgeTokenBoundError(
       `Knowledge page description exceeds the ${MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS} token limit; put long-form text in the page body`,
     );
   }
@@ -335,13 +476,33 @@ export function assertKnowledgePageDescriptionWithinBound(description: string | 
  */
 export function assertKnowledgeNoteTextWithinBound(text: string): void {
   if (estimateTokenCount(text) > MAX_KNOWLEDGE_NOTE_TOKENS) {
-    throw new Error(
+    throw new KnowledgeTokenBoundError(
       `Knowledge note text exceeds the ${MAX_KNOWLEDGE_NOTE_TOKENS} token limit; split it into separate notes or put long-form text in the page body`,
     );
   }
 }
 
+/**
+ * Thrown when a page description or note text is over its token bound, so hosts can map it by name.
+ *
+ * @experimental
+ */
+export class KnowledgeTokenBoundError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'KnowledgeTokenBoundError';
+  }
+}
+
 export { KnowledgeInvalidCursorError, KnowledgeInvalidSearchError } from '@internal/core/knowledge-compat';
+
+/** @experimental A scope delete would remove more than {@link MAX_KNOWLEDGE_DELETE_PAGES} pages. */
+export class KnowledgeScopeDeleteTooLargeError extends Error {
+  constructor(readonly address: string) {
+    super(`Scope ${address} exceeds the deletion page limit of ${MAX_KNOWLEDGE_DELETE_PAGES} pages.`);
+    this.name = 'KnowledgeScopeDeleteTooLargeError';
+  }
+}
 
 /** @experimental */
 export class KnowledgeMoveTooLargeError extends Error {
@@ -358,8 +519,8 @@ export class KnowledgeMoveTooLargeError extends Error {
 
 /** @experimental */
 export class KnowledgePageDepthError extends Error {
-  constructor(pageId: string) {
-    super(`Page ${pageId} would sit more than ${MAX_KNOWLEDGE_PAGE_DEPTH} levels below its home scope.`);
+  constructor(pageId: string, limit: number = MAX_KNOWLEDGE_PAGE_DEPTH) {
+    super(`Page ${pageId} would sit more than ${limit} levels below its home scope.`);
     this.name = 'KnowledgePageDepthError';
   }
 }
@@ -434,6 +595,33 @@ export function knowledgeScopeReadable(
   if (read.addresses.includes(address)) return true;
   if (read.prefixes.some(entry => entry.declaration === declaration && address.startsWith(entry.prefix))) return true;
   return read.children.some(entry => entry.declaration === declaration && entry.parentId === parentId);
+}
+
+/**
+ * Whether `read` hides an item of `type` whose sequence page's home scope is `scope`. The reference
+ * for what stores filter in SQL.
+ *
+ * @experimental
+ */
+export function knowledgeItemTypeHidden(
+  scope: Pick<KnowledgePage, 'address' | 'declaration' | 'parentId'>,
+  type: string | null | undefined,
+  read: KnowledgeReadScope,
+): boolean {
+  if (read === 'all' || !type || !read.hiddenItemTypes?.length) return false;
+  const { address, declaration, parentId } = scope;
+  return read.hiddenItemTypes.some(
+    entry =>
+      entry.declaration === declaration &&
+      entry.types.includes(type) &&
+      (!entry.only || (address != null && entry.only.includes(address))) &&
+      !(
+        (address != null &&
+          (entry.except?.addresses.includes(address) ||
+            entry.except?.prefixes.some(prefix => address.startsWith(prefix)))) ||
+        (parentId != null && entry.except?.parentIds.includes(parentId))
+      ),
+  );
 }
 
 const POSITION_DIGITS = '0123456789abcdefghijklmnopqrstuvwxyz';
@@ -531,6 +719,12 @@ export interface MaterializeKnowledgeScopeInput {
    * request is reported as `parentConflict`. An absent/null request leaves an existing link alone.
    */
   parentId?: string | null;
+  /**
+   * Parent authorized by the caller. When supplied, compare against the final placement atomically
+   * before creating children or templates. A mismatch returns parentConflict without those writes.
+   * Omit to retain unconditional materialization; null requires an unlinked scope.
+   */
+  expectedParentId?: string | null;
   children?: Array<{ address: string; declaration: string; name: string; description?: string }>;
   pages?: KnowledgePageTemplateInput[];
   provenance: KnowledgeProvenance;
@@ -559,6 +753,8 @@ export interface KnowledgeNoteListOutput {
 
 /** @experimental */
 export interface CreateKnowledgePageInput {
+  /** @internal Whole record validated by the Knowledge writer. */
+  record?: KnowledgePageFacts;
   id?: string;
   /** The tree parent: a scope page for a top-level page, or any page in the same scope. */
   parentId: string;
@@ -572,22 +768,30 @@ export interface CreateKnowledgePageInput {
   body?: string;
   /** Defaults to after the last sibling. */
   position?: string;
+  /** See {@link KnowledgePage.occurredAt}. */
+  occurredAt?: Date;
   provenance: KnowledgeProvenance;
 }
 
 /** @experimental */
 export interface UpdateKnowledgePageInput {
+  /** @internal Whole record validated by the Knowledge writer. */
+  record?: KnowledgePageFacts;
   id: string;
   expectedVersion: number;
   name?: string;
   /** Empty string clears it. */
   description?: string;
   body?: string;
+  /** See {@link KnowledgePage.occurredAt}. Null clears it. */
+  occurredAt?: Date | null;
   provenance: KnowledgeProvenance;
 }
 
 /** @experimental */
 export interface MoveKnowledgePageInput {
+  /** @internal Whole record validated by the Knowledge writer. */
+  record?: KnowledgePageFacts;
   id: string;
   expectedVersion: number;
   /** New tree parent. A different scope moves the page and its subtree to that scope. */
@@ -645,6 +849,7 @@ export type KnowledgePageWrite =
       body?: string;
       position: string;
       depth: number;
+      occurredAt?: Date;
       provenance: KnowledgeProvenance;
     }
   | {
@@ -656,6 +861,8 @@ export type KnowledgePageWrite =
       /** Empty string clears it. */
       description?: string;
       body?: string;
+      /** Null clears it. */
+      occurredAt?: Date | null;
       provenance: KnowledgeProvenance;
     }
   | {
@@ -725,7 +932,9 @@ export type KnowledgePageActivityAction =
   | 'note-removed'
   | 'note-restored'
   | 'pin-added'
-  | 'pin-removed';
+  | 'pin-removed'
+  /** An item of the page's sequence was written or removed (one event per write call). */
+  | 'sequence-updated';
 
 /** @experimental */
 export interface KnowledgePageActivityEvent {
@@ -897,6 +1106,45 @@ export interface KnowledgePageStore {
     kinds?: KnowledgePageLinkKind[];
     limit?: number;
   }): Promise<KnowledgePageLinkEdge[]>;
+  /**
+   * The links in and out of `itemIds`, items on the timeline `pageId`, a bounded window for showing
+   * them beside the items. Links come from page bodies and item bodies. A link is listed only while
+   * both its ends are live and readable under `read`: the pages, their scopes, and each item end with
+   * its stamps. A link to a removed or hidden item is never shown as a link to its page.
+   *
+   * Items come back in `itemIds` order, each once; unknown, removed or unreadable items are left out.
+   * Each item gets an equal share of `limit` per direction, `floor(limit / itemIds.length)` and at
+   * least 1, so one busy item never hides the others. Edges are one per (from, to), ordered by the
+   * other end's `pageId`, then `itemId` (`null` first); `after` maps an item to the other end of the
+   * last edge it read in each direction, to continue after it. Every call re-checks access.
+   *
+   * Refuses an empty `itemIds`, more than {@link MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS}, and a `limit`
+   * that is not a positive integer up to {@link MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES} (the default).
+   */
+  listItemLinkWindow(input: {
+    pageId: string;
+    itemIds: string[];
+    read: KnowledgeReadScope;
+    limit?: number;
+    after?: Record<string, { in?: KnowledgeItemLinkEnd; out?: KnowledgeItemLinkEnd }>;
+  }): Promise<KnowledgeItemLinkWindowItem[]>;
+  /**
+   * The timeline items whose bodies link the page `pageId` itself (not one of its items), one edge
+   * per item, ordered by `from` (`pageId`, then `itemId`), after `after` when given. A link is listed
+   * only while the target page, the item, its timeline page and their scopes are live and readable
+   * under `read`, the item's stamps included. `more` says readable edges follow the last one.
+   * Items on `pageId`'s own timeline are listed too: the item is the source, though
+   * {@link listPageLinks} drops the timeline's edge to itself.
+   *
+   * Refuses a `limit` that is not a positive integer up to
+   * {@link MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES} (the default).
+   */
+  listItemLinksTo(input: {
+    pageId: string;
+    read: KnowledgeReadScope;
+    limit?: number;
+    after?: KnowledgeItemLinkEnd;
+  }): Promise<KnowledgeItemLinkPage>;
   /** Readable live ordinary pages, optionally in one scope and by name prefix, by name then id. */
   listPages(input: {
     read: KnowledgeReadScope;
@@ -1011,6 +1259,12 @@ export interface KnowledgePageStore {
   listPageActivity(
     input: KnowledgePageActivityInput,
   ): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }>;
+  /**
+   * @experimental Last visible position of `listPageActivity({ read, order: 'asc' })`, or
+   * `undefined` for an empty feed. Pass the opaque position as `after` on the same feed.
+   * When absent, walk the ascending feed to its last event instead.
+   */
+  getPageActivityBoundary?(input: { read: KnowledgeReadScope }): Promise<string | undefined>;
 
   // Pins
   /**

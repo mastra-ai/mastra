@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { LLMock } from '@copilotkit/aimock';
+import { USER_SESSION_BRANCH_PREFIX } from '@internal/factory-contract';
 import type { RuleGroup } from '@internal/factory-contract';
 import { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
@@ -22,6 +23,7 @@ import { ABORT_AGENT_CONTROLLER_SESSION_ROUTE } from '@mastra/server/handlers/ag
 import { Hono } from 'hono';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDispatcherBoardEngine } from '../board-engine/engine.js';
 import type { FactoryBoardEngine, FactoryBoardEngineFactory } from '../board-engine/engine.js';
 import { createWorkflowBoardEngine, WorkflowBoardEngine } from '../board-engine/workflow-engine.js';
 import { defineBoard } from '../boards/index.js';
@@ -35,6 +37,7 @@ import type { MemorySettingsStorage } from '../storage/domains/memory-settings/b
 import { factoryProjectSettingsUserId } from '../storage/domains/projects/base.js';
 import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { isolatedPostgresSchemaForTests } from '../storage/test-utils.js';
+import { FACTORY_KICKOFF_METADATA_KEY, observeSessionRunReports } from '../tools/run-watch.js';
 
 class TestSandbox extends MastraSandbox {
   readonly id = randomUUID();
@@ -69,8 +72,8 @@ const publishSkill = createSkill({ name: 'publish', description: 'Publish a card
 
 /**
  * Cards enter Build through the project's intake route, not a person, so only the phase's start
- * rule decides whether their run starts. Build ends when its agent has listed the work items; the
- * agent then moves the card itself.
+ * rule decides whether their run starts. Build ends when its agent has checked its tasks, which
+ * reports done.
  */
 const release = defineBoard({
   id: 'release',
@@ -88,12 +91,30 @@ const release = defineBoard({
       runner: { context: 'publisher', skill: 'publish', instructions: 'Keep it short.' },
       autoStart: true,
       autoStartWhen: LOW_EFFORT,
-      exitTool: 'factory_list_work_items',
+      exitTool: { id: 'task_check', approved: 'done' },
       nextPhases: ['done', 'backlog'],
     },
     done: { name: 'Done', kind: 'terminal' },
   },
 });
+
+/** Release, with an exit tool whose approval reports no outcome: the agent reports one after it. */
+const unmappedRelease = defineBoard({
+  ...release,
+  phases: { ...release.phases, build: { ...release.phases.build, exitTool: { id: 'task_check' } } },
+});
+
+/** Approves the phase's exit tool, then reports the outcome its approval names none for. */
+function reportingPublisher(): (text: string) => ToolCall | undefined {
+  let step = 0;
+  return text => {
+    if (!text.includes(PUBLISH) || !text.includes('quick fix')) return undefined;
+    step += 1;
+    if (step === 1) return { name: 'task_check', args: {} };
+    if (step === 2) return { name: 'factory_report_outcome', args: { outcome: 'done', reason: 'Published.' } };
+    return undefined;
+  };
+}
 
 function sse(events: unknown[]): Response {
   return new Response(
@@ -103,11 +124,6 @@ function sse(events: unknown[]): Response {
 }
 
 type ToolCall = { name: string; args: Record<string, unknown> };
-
-/** The first outcome the factory-phase signal lists for the agent to report. */
-function firstOutcome(text: string): string | undefined {
-  return [...text.matchAll(/Outcomes: ([a-z-]+):/g)].at(-1)?.[1];
-}
 
 function toolCallAnswer(calls: number, call: ToolCall): unknown[] {
   const item = {
@@ -172,18 +188,17 @@ function fakeModel(requests: string[], decide: (text: string) => ToolCall | unde
 }
 
 /**
- * Asked to publish, the agent runs `factory_list_work_items` and then reports the first outcome
- * the factory-phase signal offers with `factory_report_outcome`.
+ * Asked to publish, the agent runs `task_check`, Build's exit tool, and reports nothing more.
  */
 function publisher(): (text: string) => ToolCall | undefined {
   const steps = new Map<string, number>();
   return text => {
     const title = text.includes(PUBLISH) ? text.match(/quick fix|large rewrite/)?.[0] : undefined;
-    const step = title ? (steps.get(title) ?? 0) : 2;
-    if (!title || step >= 2) return undefined;
+    const step = title ? (steps.get(title) ?? 0) : 1;
+    if (!title || step >= 1) return undefined;
     steps.set(title, step + 1);
-    if (step === 0) return { name: 'factory_list_work_items', args: {} };
-    return { name: 'factory_report_outcome', args: { outcome: firstOutcome(text), reason: 'Published.' } };
+    // The exit tool's success is the phase's outcome: the agent reports nothing after it.
+    return { name: 'task_check', args: {} };
   };
 }
 
@@ -340,7 +355,103 @@ function phaseUserContext() {
   return requestContext;
 }
 
-function spawnPhaseWorker(connectionString: string, keyPrefix: string, stopPath: string, sessionId?: string) {
+/** Whether a notification is the fallback report Factory sends for `sessionId`'s run end. */
+function isRunEndReport(input: unknown, sessionId: string): boolean {
+  const notification = input as { source?: string; attributes?: Record<string, string> | null };
+  return (
+    notification.source === 'factory-session' &&
+    notification.attributes?.backstop === 'true' &&
+    notification.attributes?.['from-session'] === sessionId
+  );
+}
+
+/**
+ * Holds `sessionId`'s run-end reports at this process's notifications store until
+ * `<stopPath>.release` exists, after writing `<stopPath>.at-store-<side>`. Every process that
+ * holds the session then gets past the report checks before any report is stored, whichever is
+ * faster, so the store alone decides how many reports go out.
+ */
+async function holdRunEndReportsAtStore(storage: PgFactoryStorage, sessionId: string, stopPath: string, side: string) {
+  const notifications = (await storage.getMastraStorage().getStore('notifications'))!;
+  const gate = async (input: unknown) => {
+    if (!isRunEndReport(input, sessionId)) return;
+    writeFileSync(`${stopPath}.at-store-${side}`, '');
+    const deadline = Date.now() + 60_000;
+    while (!existsSync(`${stopPath}.release`)) {
+      if (Date.now() > deadline) throw new Error(`The ${side} process's run-end report was never let through.`);
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  };
+  const create = notifications.createNotification.bind(notifications);
+  notifications.createNotification = async input => {
+    await gate(input);
+    return create(input);
+  };
+  // Absent before the idempotency key, where the gate on `createNotification` is the one that holds.
+  const createOnce = notifications.createNotificationOnce?.bind(notifications);
+  if (createOnce) {
+    notifications.createNotificationOnce = async input => {
+      await gate(input);
+      return createOnce(input);
+    };
+  }
+}
+
+/** Tells `onSent` whether each of `sessionId`'s run-end reports sent through `agent` went out or was a duplicate. */
+function watchRunEndReportSends(
+  agent: { sendNotificationSignal: (...args: any[]) => Promise<{ duplicate?: true }> },
+  sessionId: string,
+  onSent: (result: 'sent' | 'duplicate') => void,
+) {
+  const send = agent.sendNotificationSignal.bind(agent);
+  agent.sendNotificationSignal = async (...args: any[]) => {
+    const result = await send(...args);
+    if (isRunEndReport(args[0], sessionId)) onSent(result.duplicate ? 'duplicate' : 'sent');
+    return result;
+  };
+}
+
+/**
+ * Logs, as `factory-phase-watch:<side>:<json>` lines, what this process saw of `sessionId`'s
+ * runs: their starts, the signals they carried (kickoff or not), their ends with run ids, the
+ * outcome Factory's run watcher computed for each end, and how each run-end report send went.
+ */
+function logSessionRunView(
+  side: string,
+  session: { subscribe: (listener: (event: any) => void) => () => void } & Parameters<
+    typeof observeSessionRunReports
+  >[0],
+  agent: { sendNotificationSignal: (...args: any[]) => Promise<{ duplicate?: true }> },
+  sessionId: string,
+  log: (line: string) => void = line => console.log(line),
+) {
+  const write = (entry: Record<string, unknown>) => log(`factory-phase-watch:${side}:${JSON.stringify(entry)}`);
+  session.subscribe(event => {
+    if (event.type === 'agent_start') write({ event: 'agent_start' });
+    if (event.type === 'message_start') {
+      const signal = event.message?.content?.metadata?.signal as { metadata?: Record<string, unknown> } | undefined;
+      write({
+        event: 'message_start',
+        role: event.message?.role,
+        kickoff: signal?.metadata?.[FACTORY_KICKOFF_METADATA_KEY] !== undefined,
+      });
+    }
+    if (event.type === 'agent_end') write({ event: 'agent_end', reason: event.reason });
+  });
+  observeSessionRunReports(session, async (outcome, _since, run) => {
+    write({ event: 'outcome', outcome, runId: run?.id });
+  });
+  watchRunEndReportSends(agent, sessionId, result => write({ event: 'send', result }));
+}
+
+function spawnPhaseWorker(
+  connectionString: string,
+  keyPrefix: string,
+  stopPath: string,
+  sessionId?: string,
+  holdSessionId?: string,
+  extraEnv: Record<string, string> = {},
+) {
   const factoryDir = fileURLToPath(new URL('../..', import.meta.url));
   const processHandle = spawn(
     process.execPath,
@@ -348,6 +459,8 @@ function spawnPhaseWorker(connectionString: string, keyPrefix: string, stopPath:
       join(factoryDir, 'node_modules/vitest/vitest.mjs'),
       'run',
       '--pool=threads',
+      // On Windows the intercepted readiness line did not reach the pipe; written directly, it does.
+      '--disableConsoleIntercept',
       'src/rules/board-phase-runtime.test.ts',
       '-t',
       workerTestName,
@@ -361,6 +474,8 @@ function spawnPhaseWorker(connectionString: string, keyPrefix: string, stopPath:
         FACTORY_PHASE_TEST_WORKER_PREFIX: keyPrefix,
         FACTORY_PHASE_TEST_WORKER_STOP: stopPath,
         ...(sessionId ? { FACTORY_PHASE_TEST_PARK_SESSION: sessionId } : {}),
+        ...(holdSessionId ? { FACTORY_PHASE_TEST_HOLD_SESSION: holdSessionId } : {}),
+        ...extraEnv,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     },
@@ -392,6 +507,14 @@ it.skipIf(!workerPrefix)(
     const pubsub = new RedisStreamsPubSub({ url: redisUrl!, keyPrefix: workerPrefix! });
     try {
       const sessionId = process.env.FACTORY_PHASE_TEST_PARK_SESSION;
+      const holdSessionId = process.env.FACTORY_PHASE_TEST_HOLD_SESSION;
+      const watchSessionId = process.env.FACTORY_PHASE_TEST_WATCH_SESSION;
+      // Boots once the other process has set up the schema and the session to hold.
+      if (holdSessionId || watchSessionId) {
+        await expect
+          .poll(() => existsSync(`${process.env.FACTORY_PHASE_TEST_WORKER_STOP!}.hold`), { timeout: 120_000 })
+          .toBe(true);
+      }
       const runtime = sessionId
         ? await startFactory(release, 'build', [publishSkill], { evented: { storage, pubsub } })
         : await bootFactory(storage, release, [publishSkill], pubsub);
@@ -422,10 +545,75 @@ it.skipIf(!workerPrefix)(
           ).toBe(true);
           await turn;
         }
+        if (holdSessionId) {
+          // Loads a session the other process already holds, as the dispatcher's retry does.
+          const memory = (await storage.getMastraStorage().getStore('memory'))!;
+          const thread = (await memory.getThreadById({ threadId: holdSessionId }))!;
+          const [controller] = Object.values(runtime.mastra.listAgentControllers());
+          const held = await controller!.createSession({
+            id: holdSessionId,
+            resourceId: thread.resourceId,
+            threadId: holdSessionId,
+            ownerId: 'phase-user',
+            requestContext: phaseUserContext(),
+          });
+          // Tells the other process this one saw the run end too, with the run id it saw.
+          held.onBeforeAgentEnd((_event, { runId }) => {
+            console.log(`factory-phase-held-run-ending:${runId ?? ''}`);
+          });
+          held.subscribe(event => {
+            if (event.type === 'agent_end') console.log('factory-phase-held-run-ended');
+          });
+          await holdRunEndReportsAtStore(storage, holdSessionId, process.env.FACTORY_PHASE_TEST_WORKER_STOP!, 'holder');
+          // Tells the other process how this one's report of that run end went.
+          watchRunEndReportSends(controller!.getCurrentAgent(held), holdSessionId, result =>
+            console.log(`factory-phase-held-report:${result}`),
+          );
+        }
+        let kickoffPoll: ReturnType<typeof setInterval> | undefined;
+        if (watchSessionId) {
+          // Holds a session the other process created, logging what this process sees of its runs.
+          const memory = (await storage.getMastraStorage().getStore('memory'))!;
+          const thread = (await memory.getThreadById({ threadId: watchSessionId }))!;
+          const [controller] = Object.values(runtime.mastra.listAgentControllers());
+          const requestContext = phaseUserContext();
+          const watched = await controller!.createSession({
+            id: watchSessionId,
+            resourceId: thread.resourceId,
+            threadId: watchSessionId,
+            ownerId: 'phase-user',
+            requestContext,
+          });
+          logSessionRunView('worker', watched, controller!.getCurrentAgent(watched), watchSessionId);
+          // Sends the board kickoff from this process once asked to, as a dispatcher here would.
+          const kickoffPath = `${process.env.FACTORY_PHASE_TEST_WORKER_STOP!}.kickoff`;
+          let kicked = false;
+          kickoffPoll = setInterval(() => {
+            if (kicked || !existsSync(kickoffPath)) return;
+            kicked = true;
+            const sent = watched.sendSignal(
+              {
+                type: 'user',
+                tagName: 'user',
+                contents: 'Say hello for the next stage.',
+                metadata: { [FACTORY_KICKOFF_METADATA_KEY]: 'stage-2' },
+              },
+              { requestContext, requireDelivery: true },
+            );
+            void sent.accepted.then(
+              settled =>
+                console.log(
+                  `factory-phase-watch:worker:${JSON.stringify({ event: 'kickoff-sent', action: settled.action })}`,
+                ),
+              error => console.error('factory-phase-watch kickoff failed', error),
+            );
+          }, 50);
+        }
         console.log('factory-phase-worker-ready');
         await expect
-          .poll(() => existsSync(process.env.FACTORY_PHASE_TEST_WORKER_STOP!), { timeout: 60_000 })
+          .poll(() => existsSync(process.env.FACTORY_PHASE_TEST_WORKER_STOP!), { timeout: 150_000 })
           .toBe(true);
+        if (kickoffPoll) clearInterval(kickoffPoll);
       } finally {
         await runtime.close();
       }
@@ -434,7 +622,9 @@ it.skipIf(!workerPrefix)(
       await storage.close();
     }
   },
-  90_000,
+  // Hold and watch modes wait up to 120s for the other process, then up to 150s for its stop: longer than the other
+  // process's waits on two stages after this one is ready.
+  330_000,
 );
 
 it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
@@ -529,6 +719,376 @@ it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
   120_000,
 );
 
+// A notification wakes an idle session on an API process that runs no workers,
+// so the wake's model step runs on a separate worker process. That worker can
+// only rebuild the session's call-time tools (ask_user, submit_plan) from the
+// run binding the wake stores with its run.
+it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix)(
+  'finishes a notification wake on a separate worker process with the call-time tools',
+  async () => {
+    const model = new LLMock({ port: 0 });
+    const keyPrefix = `factory-wake-${randomUUID()}`;
+    const pubsub = new RedisStreamsPubSub({ url: redisUrl!, keyPrefix });
+    const connectionString = await isolatedPostgresSchemaForTests(postgresUrl!);
+    const storage = new PgFactoryStorage({ id: 'factory-test', connectionString });
+    const appData = mkdtempSync(join(tmpdir(), 'factory-evented-wake-'));
+    const workerStop = join(appData, 'worker.stop');
+    vi.stubEnv('MASTRA_APP_DATA_DIR', appData);
+    vi.stubEnv('MASTRA_EVENTED_EXECUTION', 'true');
+    vi.stubEnv('MASTRACODE_EXPERIMENTAL_AGENT', 'evented');
+    vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
+    vi.stubEnv('MASTRACODE_DISABLE_TITLE_GENERATION', '1');
+    const lastUserText = (request: unknown) => {
+      const messages = (request as { messages?: { role: string; content: unknown }[] }).messages ?? [];
+      const last = messages.at(-1);
+      return last?.role === 'user' ? JSON.stringify(last.content) : '';
+    };
+    // Recorded request bodies are truncated, so the wake's tools are read as it arrives.
+    let wakeTools: string[] | undefined;
+    model.on(
+      {
+        predicate: request => {
+          if (!lastUserText(request).includes('<notification')) return false;
+          const tools = (request as { tools?: { function?: { name?: string }; name?: string }[] }).tools ?? [];
+          wakeTools = tools.map(tool => tool.function?.name ?? tool.name ?? '');
+          return true;
+        },
+      },
+      { content: 'Woken.' },
+    );
+    model.onMessage(/Say hello/, { content: 'Hello.' });
+
+    try {
+      await model.start();
+      vi.stubEnv('OPENAI_BASE_URL', `${model.url.replace(/\/+$/, '')}/v1`);
+      vi.stubEnv('MASTRA_WORKERS', 'false');
+      const runtime = await startFactory(release, 'build', [publishSkill], { evented: { storage, pubsub } });
+      const worker = spawnPhaseWorker(connectionString, keyPrefix, workerStop);
+      try {
+        await expect.poll(() => worker.output(), { timeout: 30_000 }).toContain('factory-phase-worker-ready');
+        const sessionId = randomUUID();
+        const response = await runtime.send(
+          'POST',
+          `/web/source-control/projects/${runtime.projectRepository.id}/sessions`,
+          { sessionId },
+        );
+        expect(response.status, await response.text()).toBe(200);
+        const [controller] = Object.values(runtime.mastra.listAgentControllers());
+        const requestContext = phaseUserContext();
+        const session = (await controller!.getSession(sessionId, requestContext))!;
+        await session.state.set({ yolo: true });
+        await session.sendMessage({ content: 'Say hello.', requestContext });
+        const memory = (await runtime.storage.getMastraStorage().getStore('memory'))!;
+        const assistantText = async () => {
+          const { messages } = await memory.listMessages({ threadId: session.thread.getId()!, perPage: false });
+          return JSON.stringify(messages.filter(message => message.role === 'assistant'));
+        };
+        await expect.poll(assistantText, { timeout: 15_000 }).toContain('Hello.');
+        await expect.poll(() => session.stream.isActive(), { timeout: 15_000 }).toBe(false);
+
+        const sent = await controller!
+          .getCurrentAgent(session)
+          .sendNotificationSignal(
+            { source: 'factory', kind: 'task', priority: 'high', summary: 'Check the board.' },
+            { resourceId: session.identity.getResourceId(), threadId: session.thread.getId()! },
+          );
+        expect(sent.decision).toMatchObject({ action: 'deliver' });
+
+        await expect.poll(assistantText, { timeout: 30_000 }).toContain('Woken.');
+        expect(wakeTools).toEqual(expect.arrayContaining(['ask_user', 'submit_plan']));
+        expect(worker.output()).not.toContain('DURABLE_AGENT_TOOLSETS_UNAVAILABLE');
+      } finally {
+        await worker.stop();
+        await runtime.close();
+      }
+    } finally {
+      await pubsub.close();
+      await storage.close();
+      await model.stop();
+      vi.unstubAllEnvs();
+      rmSync(appData, { recursive: true, force: true });
+    }
+  },
+  120_000,
+);
+
+// COR-1740: a side session live in two processes. Both see its run end, and each would send its
+// origin the fallback report.
+it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix)(
+  'tells the session that started a side session once how its run ended when two processes hold it',
+  async () => {
+    const model = new LLMock({ port: 0 });
+    const keyPrefix = `factory-report-once-${randomUUID()}`;
+    const pubsub = new RedisStreamsPubSub({ url: redisUrl!, keyPrefix });
+    const connectionString = await isolatedPostgresSchemaForTests(postgresUrl!);
+    const storage = new PgFactoryStorage({ id: 'factory-test', connectionString });
+    const appData = mkdtempSync(join(tmpdir(), 'factory-evented-report-once-'));
+    const stopPath = join(appData, 'worker.stop');
+    vi.stubEnv('MASTRA_APP_DATA_DIR', appData);
+    vi.stubEnv('MASTRA_EVENTED_EXECUTION', 'true');
+    vi.stubEnv('MASTRACODE_EXPERIMENTAL_AGENT', 'evented');
+    vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
+    vi.stubEnv('MASTRACODE_DISABLE_TITLE_GENERATION', '1');
+    const originId = randomUUID();
+    const sideId = randomUUID();
+    // Each run the side session's report starts on the origin's thread asks the model once. Counted
+    // as answered: the request journal cuts bodies past 64 KB, and these requests are larger.
+    let originWakes = 0;
+    model.on(
+      {
+        predicate: request => {
+          const messages = (request as { messages?: { role: string; content: unknown }[] }).messages ?? [];
+          const last = messages.at(-1);
+          const text = last?.role === 'user' ? JSON.stringify(last.content) : '';
+          return text.includes('<notification') && text.includes(sideId);
+        },
+      },
+      () => {
+        originWakes += 1;
+        return { content: 'Noted.' };
+      },
+    );
+    model.onMessage(/Say hello/, { content: 'Hello.' });
+
+    try {
+      await model.start();
+      vi.stubEnv('OPENAI_BASE_URL', `${model.url.replace(/\/+$/, '')}/v1`);
+      vi.stubEnv('OPENAI_API_KEY', 'sk-phase-test');
+      // Started first, so its slow start overlaps this process's; it boots once told the session exists.
+      const holder = spawnPhaseWorker(connectionString, keyPrefix, stopPath, undefined, sideId);
+      let closeRuntime: (() => Promise<void>) | undefined;
+      try {
+        const runtime = await startFactory(release, 'build', [publishSkill], { evented: { storage, pubsub } });
+        closeRuntime = runtime.close;
+        const createSession = async (sessionId: string) => {
+          const response = await runtime.send(
+            'POST',
+            `/web/source-control/projects/${runtime.projectRepository.id}/sessions`,
+            { sessionId },
+          );
+          expect(response.status, await response.text()).toBe(200);
+        };
+        await createSession(originId);
+        // The side session's row names its origin, as factory_start_session files it.
+        await runtime.sourceControl.sessions.create({
+          sessionId: sideId,
+          projectRepositoryId: runtime.projectRepository.id,
+          orgId: ORG,
+          userId: 'phase-user',
+          branch: `${USER_SESSION_BRANCH_PREFIX}${sideId}`,
+          baseBranch: 'main',
+          origin: { sessionId: originId, threadId: originId },
+        });
+        await createSession(sideId);
+        writeFileSync(`${stopPath}.hold`, '');
+        await expect.poll(holder.output, { timeout: 90_000 }).toContain('factory-phase-worker-ready');
+
+        const [controller] = Object.values(runtime.mastra.listAgentControllers());
+        const requestContext = phaseUserContext();
+        const session = (await controller!.getSession(sideId, requestContext))!;
+        let endingRunId: string | undefined;
+        session.onBeforeAgentEnd((_event, { runId }) => {
+          endingRunId = runId;
+        });
+        await session.state.set({ yolo: true });
+        await holdRunEndReportsAtStore(storage, sideId, stopPath, 'main');
+        const sends: string[] = [];
+        watchRunEndReportSends(controller!.getCurrentAgent(session), sideId, result => sends.push(result));
+        // The agent answers and reports nothing, so Factory reports the run's end for it.
+        await session.sendMessage({ content: 'Say hello.', requestContext });
+
+        const notifications = (await storage.getMastraStorage().getStore('notifications'))!;
+        const fallbackReports = async () =>
+          (await notifications.listNotifications({ threadId: originId })).filter(
+            record => record.attributes?.backstop === 'true' && record.attributes?.['from-session'] === sideId,
+          );
+        // Both processes took part: the other one saw the same run end, so both build the same key.
+        await expect.poll(holder.output, { timeout: 30_000 }).toContain('factory-phase-held-run-ended');
+        expect(endingRunId).toEqual(expect.any(String));
+        expect(holder.output()).toContain(`factory-phase-held-run-ending:${endingRunId}\n`);
+        // Both got past the report checks and wait at the store; then both store at once.
+        await expect
+          .poll(() => existsSync(`${stopPath}.at-store-main`), {
+            timeout: 15_000,
+            message: 'this process never brought its run-end report to the store',
+          })
+          .toBe(true);
+        await expect
+          .poll(() => existsSync(`${stopPath}.at-store-holder`), {
+            timeout: 15_000,
+            message: 'the holder never brought its run-end report to the store',
+          })
+          .toBe(true);
+        writeFileSync(`${stopPath}.release`, '');
+        await expect
+          .poll(() => sends.length, { timeout: 15_000, message: "this process's send never returned" })
+          .toBe(1);
+        await expect
+          .poll(holder.output, { timeout: 15_000, message: "the holder's send never returned" })
+          .toMatch(/factory-phase-held-report:\w+/);
+        await expect
+          .poll(() => originWakes, { timeout: 30_000, message: 'the origin was never woken' })
+          .toBeGreaterThan(0);
+        // Room for a second wake of the origin to reach the model.
+        await new Promise(resolve => setTimeout(resolve, 3_000));
+        expect(holder.processHandle.exitCode).toBeNull();
+        const reports = await fallbackReports();
+        expect(reports.map(record => record.summary)).toEqual([expect.stringMatching(/ finished\.$/)]);
+        expect(originWakes).toBe(1);
+        const holderSend = /factory-phase-held-report:(\w+)/.exec(holder.output())![1]!;
+        expect([...sends, holderSend].sort()).toEqual(['duplicate', 'sent']);
+      } finally {
+        await holder.stop();
+        await closeRuntime?.();
+      }
+    } finally {
+      await pubsub.close();
+      await storage.close();
+      await model.stop();
+      vi.unstubAllEnvs();
+      rmSync(appData, { recursive: true, force: true });
+    }
+  },
+  // The holder's start (up to 90s) and the polls after it fit inside, so a slow runner fails on the missing step.
+  240_000,
+);
+
+// COR-1761: a session already told its follower `done`, then a board kickoff starts its next stage.
+// With the session live in two processes, the next stage's `done` must still reach the follower.
+it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each(['main', 'worker', 'single'] as const)(
+  "tells a session's follower that a later stage finished (kickoff from %s)",
+  async kickoffFrom => {
+    const model = new LLMock({ port: 0 });
+    const keyPrefix = `factory-later-stage-${randomUUID()}`;
+    const pubsub = new RedisStreamsPubSub({ url: redisUrl!, keyPrefix });
+    const connectionString = await isolatedPostgresSchemaForTests(postgresUrl!);
+    const storage = new PgFactoryStorage({ id: 'factory-test', connectionString });
+    const appData = mkdtempSync(join(tmpdir(), 'factory-evented-later-stage-'));
+    const stopPath = join(appData, 'worker.stop');
+    vi.stubEnv('MASTRA_APP_DATA_DIR', appData);
+    vi.stubEnv('MASTRA_EVENTED_EXECUTION', 'true');
+    vi.stubEnv('MASTRACODE_EXPERIMENTAL_AGENT', 'evented');
+    vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
+    vi.stubEnv('MASTRACODE_DISABLE_TITLE_GENERATION', '1');
+    const originId = randomUUID();
+    const sideId = randomUUID();
+    model.on(
+      {
+        predicate: request => {
+          const messages = (request as { messages?: { role: string; content: unknown }[] }).messages ?? [];
+          const last = messages.at(-1);
+          const text = last?.role === 'user' ? JSON.stringify(last.content) : '';
+          return text.includes('<notification') && text.includes(sideId);
+        },
+      },
+      { content: 'Noted.' },
+    );
+    model.onMessage(/Say hello/, { content: 'Hello.' });
+
+    const mainLog: string[] = [];
+    try {
+      await model.start();
+      vi.stubEnv('OPENAI_BASE_URL', `${model.url.replace(/\/+$/, '')}/v1`);
+      vi.stubEnv('OPENAI_API_KEY', 'sk-phase-test');
+      const worker =
+        kickoffFrom === 'single'
+          ? undefined
+          : spawnPhaseWorker(connectionString, keyPrefix, stopPath, undefined, undefined, {
+              FACTORY_PHASE_TEST_WATCH_SESSION: sideId,
+            });
+      let closeRuntime: (() => Promise<void>) | undefined;
+      try {
+        const runtime = await startFactory(release, 'build', [publishSkill], { evented: { storage, pubsub } });
+        closeRuntime = runtime.close;
+        const createSession = async (sessionId: string) => {
+          const response = await runtime.send(
+            'POST',
+            `/web/source-control/projects/${runtime.projectRepository.id}/sessions`,
+            { sessionId },
+          );
+          expect(response.status, await response.text()).toBe(200);
+        };
+        await createSession(originId);
+        await runtime.sourceControl.sessions.create({
+          sessionId: sideId,
+          projectRepositoryId: runtime.projectRepository.id,
+          orgId: ORG,
+          userId: 'phase-user',
+          branch: `${USER_SESSION_BRANCH_PREFIX}${sideId}`,
+          baseBranch: 'main',
+          origin: { sessionId: originId, threadId: originId },
+        });
+        await createSession(sideId);
+        writeFileSync(`${stopPath}.hold`, '');
+        if (worker) await expect.poll(worker.output, { timeout: 90_000 }).toContain('factory-phase-worker-ready');
+
+        const [controller] = Object.values(runtime.mastra.listAgentControllers());
+        const requestContext = phaseUserContext();
+        const session = (await controller!.getSession(sideId, requestContext))!;
+        await session.state.set({ yolo: true });
+        logSessionRunView('main', session, controller!.getCurrentAgent(session), sideId, line => mainLog.push(line));
+
+        const notifications = (await storage.getMastraStorage().getStore('notifications'))!;
+        const doneReports = async () =>
+          (await notifications.listNotifications({ threadId: originId })).filter(
+            record => record.attributes?.backstop === 'true' && record.attributes?.['from-session'] === sideId,
+          );
+        const ends = (side: 'main' | 'worker') =>
+          (side === 'main' ? mainLog.join('\n') : (worker?.output() ?? '')).split('"event":"agent_end"').length - 1;
+
+        // Stage 1: the agent answers and reports nothing, so Factory tells the follower it finished.
+        await session.sendMessage({ content: 'Say hello.', requestContext });
+        await expect.poll(async () => (await doneReports()).length, { timeout: 30_000 }).toBe(1);
+        if (worker) await expect.poll(() => ends('worker'), { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
+        const mainEndsBefore = ends('main');
+        const workerEndsBefore = ends('worker');
+
+        // Stage 2: the board kicks the next stage off on the same session.
+        if (kickoffFrom !== 'worker') {
+          const sent = session.sendSignal(
+            {
+              type: 'user',
+              tagName: 'user',
+              contents: 'Say hello for the next stage.',
+              metadata: { [FACTORY_KICKOFF_METADATA_KEY]: 'stage-2' },
+            },
+            { requestContext, requireDelivery: true },
+          );
+          const settled = await sent.accepted;
+          mainLog.push(`factory-phase-watch:main:${JSON.stringify({ event: 'kickoff-sent', action: settled.action })}`);
+        } else {
+          writeFileSync(`${stopPath}.kickoff`, '');
+          await expect.poll(worker!.output, { timeout: 15_000 }).toContain('"event":"kickoff-sent"');
+        }
+        await expect.poll(() => ends('main'), { timeout: 30_000 }).toBeGreaterThan(mainEndsBefore);
+        if (worker) await expect.poll(() => ends('worker'), { timeout: 30_000 }).toBeGreaterThan(workerEndsBefore);
+        // Room for either process's report of the stage's end to be stored.
+        await new Promise(resolve => setTimeout(resolve, 5_000));
+
+        const reports = await doneReports();
+        const runView = [mainLog.join('\n'), worker?.output() ?? '']
+          .flatMap(text => text.split('\n'))
+          .filter(line => line.startsWith('factory-phase-watch:'))
+          .join('\n');
+        expect(
+          reports.map(record => record.summary),
+          runView,
+        ).toEqual([expect.stringMatching(/ finished\.$/), expect.stringMatching(/ finished\.$/)]);
+      } finally {
+        await worker?.stop();
+        await closeRuntime?.();
+      }
+    } finally {
+      await pubsub.close();
+      await storage.close();
+      await model.stop();
+      vi.unstubAllEnvs();
+      rmSync(appData, { recursive: true, force: true });
+    }
+  },
+  240_000,
+);
+
 it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
   'records an approved task in an evented Factory session (owner killed=%s)',
   async crash => {
@@ -574,7 +1134,6 @@ it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
           const requestContext = phaseUserContext();
           controller!.onSessionCreated(
             async session => {
-              await session.state.set({ yolo: false });
               await session.permissions.setForTool({ toolName: 'task_write', policy: 'ask' });
             },
             { blocking: true },
@@ -586,7 +1145,10 @@ it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
             ownerId: 'phase-user',
             requestContext,
           });
-          expect(session.approval.isArmed({ toolCallId: approvalCallId })).toBe(false);
+          // The owner turned Auto-approve off before the call parked, so the rebuilt session restores
+          // that and the replayed approval waits for the user instead of running on its own.
+          expect(session.state.get().yolo).toBe(false);
+          await expect.poll(() => session.approval.isArmed({ toolCallId: approvalCallId })).toBe(true);
           expect(session.resolveToolApproval('task_write', requestContext)).toBe('ask');
           expect(await session.hasPersistedToolApproval(approvalCallId)).toBe(true);
           await session.respondToPersistedToolApproval({ toolCallId: approvalCallId, approved: true, requestContext });
@@ -809,7 +1371,7 @@ it('takes up the era a later boot started on its next walk, so replicas booted a
   }
 });
 
-it("flags a card on the workflow engine when its phase's agent ends two runs without reporting an outcome", async () => {
+it("flags a card on the workflow engine when its phase's agent ends two runs before the exit tool ends the phase", async () => {
   const requests: string[] = [];
   // The agent answers in words and never reports how the phase ended.
   fakeModel(requests, () => undefined);
@@ -829,7 +1391,7 @@ it("flags a card on the workflow engine when its phase's agent ends two runs wit
           state: 'needs_attention',
           phase: 'build',
           probes: 2,
-          reason: "The agent's run ended twice without reporting how the phase ended.",
+          reason: "The agent's run ended twice before task_check ended the phase.",
         }),
       { timeout: 45_000, interval: 250 },
     );
@@ -837,6 +1399,9 @@ it("flags a card on the workflow engine when its phase's agent ends two runs wit
     expect(requests.filter(text => text.includes(PUBLISH) && text.includes('quick fix')).length).toBeGreaterThanOrEqual(
       2,
     );
+    // The second run asks the agent for the outcome it didn't report, rather than starting the phase over.
+    expect(requests.at(-1)).toContain('ended without reporting how this phase ended');
+    expect(requests.at(-1)).toContain('`task_check`');
     await vi.waitFor(
       async () =>
         expect((await decisionsFor(quick)).map(record => [record.decision.type, record.status])).toEqual(
@@ -882,6 +1447,88 @@ it("flags a card on the workflow engine with its failure's label once every atte
     );
     expect((await read(quick)).stages).toEqual(['build']);
     expect(failures).toBeGreaterThanOrEqual(5);
+  } finally {
+    await runtime.close();
+  }
+}, 90_000);
+
+it("pings a phase's agent on the workflow engine for the outcome its run ended without, and moves the card on its answer", async () => {
+  const requests: string[] = [];
+  const publish = publisher();
+  // The agent stops in words the first time, and reports the outcome once asked for it.
+  fakeModel(requests, text =>
+    text.includes('ended without reporting how this phase ended') ? publish(text) : undefined,
+  );
+  const runtime = await startFactory(release, 'build', [publishSkill], { boardEngine: createWorkflowBoardEngine });
+  try {
+    const { card, read } = runtime;
+    const quick = await card('quick fix', ['effort:low']);
+
+    await vi.waitFor(async () => expect((await read(quick)).stages).toEqual(['done']), {
+      timeout: 30_000,
+      interval: 250,
+    });
+    // The skill ran once; the second run was the ping, not the phase started over: the ping's request
+    // carries the first run's history, and no fresh activation of the skill on top of it.
+    const occurrences = (text: string) => text.split(PUBLISH).length - 1;
+    const first = requests.find(text => text.includes(PUBLISH) && text.includes('quick fix'));
+    const ping = requests.find(text => text.includes('ended without reporting how this phase ended'));
+    expect(first).toBeDefined();
+    expect(ping).toBeDefined();
+    expect(occurrences(ping!)).toBe(occurrences(first!));
+    expect(ping!.split('<skill').length).toBe(first!.split('<skill').length);
+    // What the probe sent, the request's latest message, is the ping as a system reminder, not a skill.
+    const sent = JSON.stringify((JSON.parse(ping!) as unknown[]).at(-1));
+    expect(sent).toContain('ended without reporting how this phase ended');
+    expect(sent).toContain('system-reminder');
+    expect(sent).not.toContain('<skill');
+    expect(sent).not.toContain(PUBLISH);
+    expect(requests.some(text => text.includes('`task_check`'))).toBe(true);
+  } finally {
+    await runtime.close();
+  }
+}, 90_000);
+
+it("starts a phase run that errored again on the workflow engine, resumed, and moves the card on the next attempt's outcome", async () => {
+  // The provider call fails once; after that the agent publishes, as `publisher` does.
+  const requests: string[] = [];
+  const decide = publisher();
+  let calls = 0;
+  let failures = 0;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (!url.endsWith('/responses')) throw new Error(`Unexpected external request: ${url}`);
+    if (failures === 0) {
+      failures += 1;
+      throw new Error('The model broke.');
+    }
+    const body = input instanceof Request ? await input.clone().text() : String(init?.body ?? '');
+    const text = JSON.stringify(JSON.parse(body).input);
+    requests.push(text);
+    const call = decide(text);
+    if (!call) return sse(textAnswer());
+    calls += 1;
+    return sse(toolCallAnswer(calls, call));
+  });
+  const runtime = await startFactory(release, 'build', [publishSkill], { boardEngine: createWorkflowBoardEngine });
+  try {
+    const { card, read, decisionsFor } = runtime;
+    const quick = await card('quick fix', ['effort:low']);
+
+    await vi.waitFor(async () => expect((await read(quick)).stages).toEqual(['done']), {
+      timeout: 30_000,
+      interval: 250,
+    });
+    expect(failures).toBe(1);
+    // The board started the phase's run again, as a continuation on its session, not a fresh kickoff.
+    expect(requests[0]).toContain('ended before the work was finished');
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await decisionsFor(quick)).map(record => [record.decision.type, record.status, record.attempts]),
+        ).toEqual([['invokeSkill', 'succeeded', 2]]),
+      { timeout: 10_000, interval: 250 },
+    );
   } finally {
     await runtime.close();
   }
@@ -938,9 +1585,12 @@ it('flags a card on the workflow engine on its first attempt when a board rule r
       { timeout: 45_000, interval: 250 },
     );
     expect((await read(feature)).stages).toEqual(['planning']);
-    // Every retry would replay the refusal, so the phase ran once.
-    expect((await decisionsFor(feature)).map(record => [record.decision.type, record.status, record.attempts])).toEqual(
-      [['invokeSkill', 'failed', 1]],
+    // Every retry would replay the refusal, so the phase ran once. The card hears first, then the
+    // dispatcher settles the run's row.
+    await vi.waitFor(async () =>
+      expect(
+        (await decisionsFor(feature)).map(record => [record.decision.type, record.status, record.attempts]),
+      ).toEqual([['invokeSkill', 'failed', 1]]),
     );
   } finally {
     await runtime.close();
@@ -1003,10 +1653,10 @@ it("moves a card on the workflow engine by its agent's reported outcome once a s
 }, 90_000);
 
 describe.each([
-  ['dispatcher', undefined],
-  ['workflow', createWorkflowBoardEngine],
+  ['dispatcher', createDispatcherBoardEngine],
+  ['workflow', undefined],
 ] as const)('board phase fields at runtime (%s engine)', (engineName, boardEngine) => {
-  it('starts a phase only for the cards its condition matches, and moves the card on the outcome the agent reports after the exit tool', async () => {
+  it('starts a phase only for the cards its condition matches, and moves the card on the outcome its exit tool approves', async () => {
     const requests: string[] = [];
     fakeModel(requests, publisher());
     const runtime = await startFactory(release, 'build', [publishSkill], { boardEngine });
@@ -1018,15 +1668,15 @@ describe.each([
       const large = await card('large rewrite', ['effort:high']);
 
       // The low-effort card starts on its own and its run carries the phase instructions. The
-      // factory-phase signal names the exit tool and the outcomes; after the exit tool the agent
-      // reports one, and Factory moves the card once the run ends.
+      // factory-phase signal names the exit tool and the outcome its approval reports; Factory
+      // moves the card once the run ends.
       await vi.waitFor(async () => expect(await stagesOf(quick)).toEqual(['done']), { timeout: 15_000 });
       const publishRequest = requests.find(text => text.includes(PUBLISH) && text.includes('quick fix'));
       expect(publishRequest).toContain('Keep it short.');
+      expect(publishRequest).toContain('This phase ends with task_check. An approved call reports done (Done) → Done;');
       expect(publishRequest).toContain(
-        'This phase ends when factory_list_work_items succeeds; until then the card stays here. Then report an outcome with factory_report_outcome.',
+        'Outcomes: done: Done → Done (done, completed) [task_check approved]; backlog: Backlog → Backlog (backlog, resting)',
       );
-      expect(publishRequest).toContain('Outcomes: done: Done → Done; backlog: Backlog → Backlog');
 
       // The high-effort card reaches Build too, but its run waits for a person: nothing ran.
       await vi.waitFor(
@@ -1040,6 +1690,24 @@ describe.each([
       );
       expect(await workItems.listRunBindings(ORG, project.id, large.id)).toEqual([]);
       expect(requests.some(text => text.includes('large rewrite'))).toBe(false);
+    } finally {
+      await runtime.close();
+    }
+  }, 60_000);
+  it('moves the card on the outcome the agent reports after its exit tool approves, where the approval names none', async () => {
+    const requests: string[] = [];
+    fakeModel(requests, reportingPublisher());
+    const runtime = await startFactory(unmappedRelease, 'build', [publishSkill], { boardEngine });
+    try {
+      const { card, read } = runtime;
+      const quick = await card('quick fix', ['effort:low']);
+
+      await vi.waitFor(async () => expect((await read(quick)).stages).toEqual(['done']), { timeout: 15_000 });
+      // The signal tells the agent to report the outcome itself once the call is approved.
+      expect(requests.find(text => text.includes(PUBLISH) && text.includes('quick fix'))).toContain(
+        'an approved call that names none lets you report one with factory_report_outcome',
+      );
+      expect((await read(quick)).metadata?.phaseOutcome).toMatchObject({ outcome: 'done', reason: 'Published.' });
     } finally {
       await runtime.close();
     }

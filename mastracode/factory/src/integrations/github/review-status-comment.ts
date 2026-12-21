@@ -31,11 +31,17 @@ export interface ReviewStatusState {
   head?: string;
   /** The Factory UI link to the session running the review. Absent until the run starts. */
   session?: string;
+  /** The commit this run's check in the Checks tab is on. */
+  checkHead?: string;
 }
 
 export interface ReviewStatusStats {
-  verdict?: 'approve' | 'request changes';
-  /** The commit the recorded verdict covers. */
+  /**
+   * The outcome the run's review recorded: its label, whether it sent the change back, and
+   * whether it is a verdict recorded before reviews ended with outcomes.
+   */
+  review?: { label: string; sentBack: boolean; verdict?: true };
+  /** The commit the recorded review covers. */
   reviewedHeadSha?: string;
   durationMs?: number;
 }
@@ -105,6 +111,7 @@ export function parseReviewStatusState(body: string | null | undefined): ReviewS
     ...(isTimestamp(value.startedAt) ? { startedAt: value.startedAt } : {}),
     ...(typeof value.head === 'string' && COMMIT_SHA.test(value.head) ? { head: value.head } : {}),
     ...(isSessionUrl(value.session) ? { session: value.session } : {}),
+    ...(typeof value.checkHead === 'string' && COMMIT_SHA.test(value.checkHead) ? { checkHead: value.checkHead } : {}),
   };
 }
 
@@ -170,10 +177,19 @@ function finalHeading(view: ReviewStatusView): string {
   const { phase } = view.state;
   if (phase === 'failed') return '### ❌ Review failed';
   if (phase === 'cancelled') return '### ⏹️ Review cancelled';
-  const verdict = view.stats?.verdict;
-  if (verdict === 'approve') return '### ✅ Review complete: approved';
-  if (verdict === 'request changes') return '### 🔁 Review complete: changes requested';
-  return '### ☑️ Review finished';
+  const review = view.stats?.review;
+  if (!review) return '### ☑️ Review finished';
+  // A verdict recorded before reviews ended with outcomes is named as it always was.
+  const words = review.verdict ? (review.sentBack ? 'changes requested' : 'approved') : sentenceCase(review.label);
+  return `### ${review.sentBack ? '🔁' : '✅'} Review complete: ${words}`;
+}
+
+/** "Changes requested" reads "changes requested" mid-sentence; "QA passed" keeps its acronym. */
+function sentenceCase(label: string): string {
+  const second = label.charAt(1);
+  return second && second === second.toUpperCase() && second !== second.toLowerCase()
+    ? label
+    : `${label.charAt(0).toLowerCase()}${label.slice(1)}`;
 }
 
 const REPOSITORY_SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -195,7 +211,7 @@ function footer(view: ReviewStatusView): string[] {
   const parts: string[] = [];
   const final = state.phase === 'completed' || state.phase === 'failed' || state.phase === 'cancelled';
   if (final) {
-    if (stats.reviewedHeadSha && stats.verdict && state.phase === 'completed')
+    if (stats.reviewedHeadSha && stats.review && state.phase === 'completed')
       parts.push(`Reviewed ${commitLink(stats.reviewedHeadSha, view.repository)}`);
     else if (state.head) parts.push(`Started on ${commitLink(state.head, view.repository)}`);
     if (stats.durationMs !== undefined) parts.push(`took ${formatDuration(stats.durationMs)}`);
@@ -244,7 +260,7 @@ function alertType(view: ReviewStatusView): AlertType {
     case 'failed':
       return 'CAUTION';
     case 'completed':
-      return view.stats?.verdict === 'approve' ? 'TIP' : 'IMPORTANT';
+      return view.stats?.review && !view.stats.review.sentBack ? 'TIP' : 'IMPORTANT';
   }
 }
 
@@ -280,7 +296,7 @@ function statusLines(view: ReviewStatusView): string[] {
     case 'completed':
       return [
         finalHeading(view),
-        ...(view.stats?.verdict ? [] : ['', 'The review run ended without recording a verdict for this pass.']),
+        ...(view.stats?.review ? [] : ['', 'The review run ended without reporting an outcome for this pass.']),
         ...footer(view),
       ];
     case 'failed':

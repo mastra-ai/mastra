@@ -73,12 +73,18 @@ describe('MemoryLibSQL.updateThread metadata', () => {
 
   it('wraps a failing metadata write as UPDATE_THREAD FAILED', async () => {
     const { MastraError } = await import('@mastra/core/error');
-    const execute = client.execute.bind(client);
-    vi.spyOn(client, 'execute').mockImplementation((async (statement: any) => {
-      if (typeof statement === 'object' && /^UPDATE mastra_threads SET title/.test(statement.sql)) {
-        throw new MastraError({ id: 'INNER', domain: 'STORAGE', category: 'THIRD_PARTY' });
-      }
-      return execute(statement);
+    // The metadata write runs inside a write transaction; fail its UPDATE statement.
+    const transaction = client.transaction.bind(client);
+    vi.spyOn(client, 'transaction').mockImplementation((async (mode: any) => {
+      const tx = await transaction(mode);
+      const execute = tx.execute.bind(tx);
+      tx.execute = (async (statement: any) => {
+        if (typeof statement === 'object' && /^UPDATE mastra_threads SET title/.test(statement.sql)) {
+          throw new MastraError({ id: 'INNER', domain: 'STORAGE', category: 'THIRD_PARTY' });
+        }
+        return execute(statement);
+      }) as any;
+      return tx;
     }) as any);
 
     await expect(store.updateThread({ id: 'thread-1', metadata: { added: 1 } })).rejects.toMatchObject({

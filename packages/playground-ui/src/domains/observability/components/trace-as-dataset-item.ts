@@ -3,6 +3,7 @@ import { collectToolMocks } from '@mastra/core/utils/collect-tool-mocks';
 import { safeStringify } from '@mastra/core/utils/safe-stringify';
 import type { AddDatasetItemDialogProps, AddDatasetItemInitialValues, TrajectoryExpectation } from '@/domains/datasets';
 import type { SpanRecord } from '@/domains/traces/types';
+import { getSpanSignal } from '@/domains/traces/utils/span-signal';
 
 type ExpectedStep = NonNullable<TrajectoryExpectation['steps']>[number];
 
@@ -34,6 +35,13 @@ function toEditorText(value: unknown): string {
 
 function getInitialInput(traceDetails?: SpanRecord): string {
   if (traceDetails?.input == null) return '{}';
+
+  // A chat message is recorded as a signal: keep what the user sent, as a valid MessageListInput
+  const signal = getSpanSignal(traceDetails);
+  if (signal?.type === 'user') {
+    const { contents } = signal;
+    return toEditorText(typeof contents === 'string' ? contents : { role: 'user', content: contents });
+  }
 
   // Unwrap legacy { messages } wrapper from agent_run spans so the dataset item stores a valid MessageListInput
   const spanInput = traceDetails.input;

@@ -13,9 +13,11 @@ import type {
   WorkItemFilterOptionsResponse,
 } from '@mastra/client-js';
 import type { UseQueryResult } from '@tanstack/react-query';
+import { useQueries } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef } from 'react';
 
-import { useAttentionReasons } from './use-attention-reasons';
+import { useFactory } from './context';
+import { useAttentionReasons, useInterruptedPhases } from './use-attention-reasons';
 import { useBoardActivity, useCardSessions } from './use-board-activity';
 import { useBoardAgents, useBoardCatalog, useIntakeRoutesQuery } from './use-boards';
 import { useFactoryDecisionAction, useItemDecisions, useRunQueue } from './use-factory-decisions';
@@ -26,6 +28,7 @@ import {
   useUpdateWorkItemMutation,
   useUpsertWorkItemMutation,
   useWorkItemFilterOptionsQuery,
+  workItemRunStateQueryOptions,
 } from './use-work-items';
 import type { BoardPhasesSnapshot } from './use-work-items';
 
@@ -59,6 +62,7 @@ export interface BoardContentValues extends BoardChromeValues {
     effectByItem: ReadonlyMap<string, FactoryDecisionSummary>;
   };
   attentionReasons: ReadonlyMap<string, string>;
+  interruptedPhases: ReadonlyMap<string, string>;
   ownersKnown: boolean;
   evaluatingStages: ReadonlyMap<string, string>;
 }
@@ -109,6 +113,29 @@ export function useBoardContent(
   const sessions = useCardSessions(factoryProjectId);
   const decisions = useItemDecisions(factoryProjectId);
   const attentionReasons = useAttentionReasons(factoryProjectId, decisions.effectByItem);
+  const workingPhases = new Set(
+    catalog.data
+      ?.find(entry => entry.id === board)
+      ?.phases.filter(phase => phase.kind === 'working')
+      .map(phase => phase.id),
+  );
+  // Any card the board gave up on may run its phase again, as the server allows for every phase run it
+  // stopped retrying, failed decision or not. Running the phase again works on every such card, also one
+  // whose failure the board never retries, and continues a skill phase's work in the card's session.
+  const givenUpCandidates =
+    decisions.isCurrent && sessions.current && !phases.isPlaceholderData
+      ? (phases.data?.workItems ?? []).filter(
+          item =>
+            item.stages.some(stage => workingPhases.has(stage)) &&
+            Object.keys(item.sessions).length > 0 &&
+            !sessions.held.has(item.id),
+        )
+      : [];
+  const interruptedPhases = useInterruptedPhases(
+    factoryProjectId,
+    givenUpCandidates.map(item => item.id),
+  );
+  const givenUpReasons = useGivenUpReasons(factoryProjectId, givenUpCandidates);
   const runQueue = useRunQueue(factoryProjectId);
   const filterOptions = useWorkItemFilterOptionsQuery(factoryProjectId);
   // Keyed by the people the filters name: read before they answer, the activity would download twice.
@@ -153,7 +180,10 @@ export function useBoardContent(
       snapshotCurrent,
       sessions,
       decisions,
-      attentionReasons,
+      // A failed run's own reason wins over the reason the board gave up for.
+      attentionReasons:
+        givenUpReasons.size === 0 ? attentionReasons : new Map([...givenUpReasons, ...attentionReasons]),
+      interruptedPhases,
       // Only with every read that says who holds a card answered does the board refuse a move itself.
       ownersKnown: snapshotCurrent && decisions.isCurrent && runQueue.isSuccess && sessions.current,
       evaluatingStages,
@@ -190,4 +220,25 @@ function useNextAnswer(answered: boolean, data: unknown): () => Promise<void> {
     for (const resolve of settled) resolve();
   }, [answered, data]);
   return () => new Promise<void>(resolve => waiting.current.push(resolve));
+}
+
+const NO_REASONS: ReadonlyMap<string, string> = new Map();
+
+/** Why the board gave up on each card's run in a phase the card holds, as the board run records it. */
+function useGivenUpReasons(factoryProjectId: string, items: readonly WorkItem[]): ReadonlyMap<string, string> {
+  const factory = useFactory(factoryProjectId);
+  return useQueries({
+    queries: items.map(item => workItemRunStateQueryOptions(factory, item.id)),
+    combine: results => {
+      if (items.length === 0) return NO_REASONS;
+      const reasons = new Map<string, string>();
+      items.forEach((item, index) => {
+        const runState = results[index]?.data;
+        if (runState?.state !== 'needs_attention' || !runState.reason) return;
+        if (runState.phase === undefined || !item.stages.includes(runState.phase)) return;
+        reasons.set(item.id, runState.reason);
+      });
+      return reasons;
+    },
+  });
 }

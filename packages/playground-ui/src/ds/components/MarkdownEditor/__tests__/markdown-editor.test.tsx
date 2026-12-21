@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { EditorSelection } from '@codemirror/state';
 import type { SelectionRange } from '@codemirror/state';
-import { EditorView } from '@codemirror/view';
+import { EditorView, runScopeHandlers } from '@codemirror/view';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -9,17 +9,32 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { MarkdownEditor } from '../markdown-editor';
 import { TooltipProvider } from '@/ds/components/Tooltip';
 
-const open = (initial: string, { editable = true, files }: { editable?: boolean; files?: string[] } = {}) => {
+type OpenOptions = { editable?: boolean; files?: string[]; revealMarkupOnActiveLine?: boolean };
+
+const open = (initial: string, { editable = true, files, revealMarkupOnActiveLine }: OpenOptions = {}) => {
   const onChange = vi.fn<(value: string) => void>();
-  render(
+  const editor = (reveal?: boolean) => (
     <TooltipProvider>
-      <MarkdownEditor aria-label="Instructions" value={initial} onChange={onChange} editable={editable} files={files} />
-    </TooltipProvider>,
+      <MarkdownEditor
+        aria-label="Instructions"
+        value={initial}
+        onChange={onChange}
+        editable={editable}
+        files={files}
+        revealMarkupOnActiveLine={reveal}
+      />
+    </TooltipProvider>
   );
+  const { rerender } = render(editor(revealMarkupOnActiveLine));
   const textbox = screen.getByRole('textbox', { name: 'Instructions' });
   const view = EditorView.findFromDOM(textbox);
   if (!view) throw new Error('No editor view');
-  return { textbox, view, saved: () => onChange.mock.lastCall?.[0] };
+  return {
+    textbox,
+    view,
+    saved: () => onChange.mock.lastCall?.[0],
+    setReveal: (reveal: boolean) => rerender(editor(reveal)),
+  };
 };
 
 const shownLines = (textbox: HTMLElement) => [...textbox.querySelectorAll('.cm-line')].map(line => line.textContent);
@@ -74,14 +89,70 @@ describe('MarkdownEditor — what it shows', () => {
     ]);
   });
 
-  it('keeps headings, quotes and bullets in place while the caret is in them', () => {
+  it('draws an indented code block as a code block, its indentation hidden until the caret is on the line', () => {
+    const { textbox, view } = open('Intro\n\n    const a = 1;\n    ---\n\nOutro');
+    const lines = () => [...textbox.querySelectorAll('.cm-line')];
+
+    expect(shownLines(textbox)).toEqual(['Intro', '', 'const a = 1;', '---', '', 'Outro']);
+    const [, , first, second] = lines();
+    expect(first?.classList).toContain('cm-md-fence-start');
+    expect(second?.classList).toContain('cm-md-fence-end');
+    expect(lines().filter(line => line.classList.contains('cm-md-fence-line'))).toEqual([first, second]);
+    expect(textbox.querySelector('.cm-md-rule-line')).toBeNull();
+
+    placeCaret(view, view.state.doc.line(4).to);
+    expect(shownLines(textbox).slice(2, 4)).toEqual(['const a = 1;', '    ---']);
+  });
+
+  it('shows the markdown of the line holding the caret, and keeps the other lines rendered', () => {
     const { textbox, view } = open('# Review\n> careful\n- one\n- two');
+
+    placeCaret(view, view.state.doc.line(1).to);
+    expect(shownLines(textbox)).toEqual(['# Review', 'careful', '• one', '• two']);
+
+    placeCaret(view, view.state.doc.line(3).to);
+    expect(shownLines(textbox)).toEqual(['Review', 'careful', '- one', '• two']);
+  });
+
+  it('shows the markdown of every line the selection touches', () => {
+    const { textbox, view } = open('# Review\n> careful\n- one\n- two');
+
+    select(view, 'careful\n- o');
+
+    expect(shownLines(textbox)).toEqual(['Review', '> careful', '- one', '• two']);
+  });
+
+  it('follows revealMarkupOnActiveLine when it changes while the caret stays on the line', () => {
+    const { textbox, view, setReveal } = open('# Review\nBody');
+    placeCaret(view, view.state.doc.line(1).to);
+
+    setReveal(false);
+    expect(shownLines(textbox)).toEqual(['Review', 'Body']);
+
+    setReveal(true);
+    expect(shownLines(textbox)).toEqual(['# Review', 'Body']);
+  });
+
+  it('keeps headings, quotes and bullets rendered while the caret is in them when the markup stays hidden', () => {
+    const { textbox, view } = open('# Review\n> careful\n- one\n- two', { revealMarkupOnActiveLine: false });
     const before = shownLines(textbox);
 
     for (let number = 1; number <= view.state.doc.lines; number++) {
       placeCaret(view, view.state.doc.line(number).to);
       expect(shownLines(textbox)).toEqual(before);
     }
+  });
+
+  // jsdom applies no layered CSS, so the sizes and face these classes share with the renderer's h1–h3 are checked
+  // in a browser; this holds each level to its class.
+  it('marks each heading level with the class the renderer’s heading scale and title face apply to', () => {
+    const { textbox } = open('# Review\n## Steps\n### Notes\n#### Aside');
+    const marked = (className: string) => [...textbox.querySelectorAll(`.${className}`)].map(node => node.textContent);
+
+    expect(marked('cm-md-h1')).toEqual(['Review']);
+    expect(marked('cm-md-h2')).toEqual(['Steps']);
+    expect(marked('cm-md-h3')).toEqual(['Notes']);
+    expect(marked('cm-md-heading')).toEqual(['Review', 'Steps', 'Notes', 'Aside']);
   });
 
   it('shows the markup of an empty block while it is being written', () => {
@@ -110,8 +181,10 @@ describe('MarkdownEditor — what it shows', () => {
 });
 
 describe('MarkdownEditor — editing around hidden block marks', () => {
+  const openRendered = (initial: string) => open(initial, { revealMarkupOnActiveLine: false });
+
   it('types at the start of the heading text when the caret lands before its hidden marks', async () => {
-    const { view, saved } = open('Intro\n## Steps');
+    const { view, saved } = openRendered('Intro\n## Steps');
     const user = userEvent.setup();
 
     placeCaret(view, view.state.doc.line(2).from);
@@ -125,7 +198,7 @@ describe('MarkdownEditor — editing around hidden block marks', () => {
     ['quote', '> Careful', 'Careful'],
     ['bullet', '- One', 'One'],
   ] as const)('turns a %s back into text with one Backspace at its start', async (_block, initial, expected) => {
-    const { view, saved } = open(`Intro\n${initial}`);
+    const { view, saved } = openRendered(`Intro\n${initial}`);
     const user = userEvent.setup();
 
     placeCaret(view, view.state.doc.line(2).from);
@@ -135,7 +208,7 @@ describe('MarkdownEditor — editing around hidden block marks', () => {
   });
 
   it('moves left from the start of a heading to the end of the line above', async () => {
-    const { view } = open('Intro\n## Steps');
+    const { view } = openRendered('Intro\n## Steps');
     const user = userEvent.setup();
 
     placeCaret(view, view.state.doc.line(2).from);
@@ -148,7 +221,7 @@ describe('MarkdownEditor — editing around hidden block marks', () => {
     ['a heading keeps its type and opens a text line', 'Intro\n## Steps', 'Intro\n\n## Steps'],
     ['a bullet opens an empty bullet', '- one\n- two', '- one\n-\n- two'],
   ] as const)('on Enter at its start, %s above', async (_title, initial, expected) => {
-    const { view, saved } = open(initial);
+    const { view, saved } = openRendered(initial);
     const user = userEvent.setup();
 
     placeCaret(view, view.state.doc.line(2).from);
@@ -158,7 +231,7 @@ describe('MarkdownEditor — editing around hidden block marks', () => {
   });
 
   it('turns a heading into another block from a slash typed at its start', async () => {
-    const { view, saved } = open('## Steps');
+    const { view, saved } = openRendered('## Steps');
     const user = userEvent.setup();
 
     placeCaret(view, 0);
@@ -166,6 +239,18 @@ describe('MarkdownEditor — editing around hidden block marks', () => {
     await user.click(await firstOption());
 
     expect(saved()).toBe('### Steps');
+  });
+});
+
+describe('MarkdownEditor — editing next to shown block marks', () => {
+  it('keeps a heading and opens a text line above on Enter at the start of its text', async () => {
+    const { view, saved } = open('Intro\n## Steps');
+    const user = userEvent.setup();
+
+    placeCaret(view, 'Intro\n## '.length);
+    await user.keyboard('{Enter}');
+
+    expect(saved()).toBe('Intro\n\n## Steps');
   });
 });
 
@@ -576,7 +661,7 @@ describe('MarkdownEditor — slash menu', () => {
     const { view, saved } = open('- First step');
     const user = userEvent.setup();
 
-    placeCaret(view, 0);
+    placeCaret(view, '- '.length);
     await user.keyboard('/h2');
     const option = await firstOption();
     expect(screen.getAllByRole('option')).toHaveLength(1);
@@ -610,16 +695,6 @@ describe('MarkdownEditor — slash menu', () => {
     expect(saved()).toBe('- ');
   });
 
-  it('still indents with Tab when no menu is open', async () => {
-    const { view, saved } = open('- one\n- ');
-    const user = userEvent.setup();
-
-    placeCaret(view, view.state.doc.length);
-    await user.keyboard('{Tab}');
-
-    expect(saved()).toBe('- one\n  - ');
-  });
-
   it('stays closed after Escape so a path that starts with a slash can be typed', async () => {
     const { view, saved } = open('');
     const user = userEvent.setup();
@@ -636,25 +711,262 @@ describe('MarkdownEditor — slash menu', () => {
   });
 });
 
+describe('MarkdownEditor — slash menu popover', () => {
+  it('draws the menu in a popover that leaves the caret typing in the editor', async () => {
+    const { view, saved } = open('');
+    const user = userEvent.setup();
+
+    placeCaret(view, 0);
+    await user.keyboard('/');
+    const listbox = await screen.findByRole('listbox');
+
+    expect(listbox.closest('[data-slot="popover-content"]')).not.toBeNull();
+    expect(document.activeElement).toBe(view.contentDOM);
+    await act(() => new Promise(resolve => setTimeout(resolve, 100)));
+    await user.keyboard('{ArrowDown}{Enter}');
+
+    expect(saved()).toBe('# ');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(document.activeElement).toBe(view.contentDOM);
+  });
+
+  it.each([
+    ['below the slash when there is room', 40, 'bottom'],
+    ['above the slash near the bottom of the window', 740, 'top'],
+  ])('opens %s', async (_where, top, side) => {
+    // jsdom has no layout: a 1024×768 window, a 200px menu, and the slash wherever the case puts it.
+    const width = vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1024);
+    const height = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(768);
+    const size = (axis: 'offsetWidth' | 'offsetHeight') =>
+      vi.spyOn(HTMLElement.prototype, axis, 'get').mockImplementation(function (this: HTMLElement) {
+        return this.hasAttribute('data-side') ? 200 : 0;
+      });
+    const menuWidth = size('offsetWidth');
+    const menuHeight = size('offsetHeight');
+    onTestFinished(() => [width, height, menuWidth, menuHeight].forEach(spy => spy.mockRestore()));
+    const { view } = open('');
+    vi.spyOn(view, 'coordsAtPos').mockReturnValue({ left: 40, right: 40, top, bottom: top + 20 });
+    const user = userEvent.setup();
+
+    placeCaret(view, 0);
+    await user.keyboard('/');
+    const listbox = await screen.findByRole('listbox');
+
+    await waitFor(() => expect(listbox.closest('[data-side]')?.getAttribute('data-side')).toBe(side));
+  });
+});
+
+describe('MarkdownEditor — Tab', () => {
+  it('nests a list item under the one above, and Shift-Tab brings it back out', async () => {
+    const { view, saved } = open('1. one\n2. two\n   - child');
+    const user = userEvent.setup();
+
+    placeCaret(view, view.state.doc.line(2).to);
+    await user.keyboard('{Tab}');
+    expect(saved()).toBe('1. one\n   2. two\n      - child');
+
+    await user.keyboard('{Shift>}{Tab}{/Shift}');
+    expect(saved()).toBe('1. one\n2. two\n   - child');
+  });
+
+  it('indents fenced code at the caret, and Shift-Tab takes it back', async () => {
+    const { view, saved } = open('```\nreturn a;\n```');
+    const user = userEvent.setup();
+
+    placeCaret(view, view.state.doc.line(2).from);
+    await user.keyboard('{Tab}{Tab}');
+    expect(saved()).toBe('```\n    return a;\n```');
+
+    await user.keyboard('{Shift>}{Tab}{/Shift}');
+    expect(saved()).toBe('```\n  return a;\n```');
+  });
+
+  it.each([
+    ['a paragraph', 'Some text'],
+    ['a heading', '# Title'],
+    ['a quote', '> Quoted'],
+    ['a list item with nothing above to nest under', '- only'],
+    ['a code fence line', '```\nreturn a;\n```'],
+  ])('moves focus on from %s without indenting it', async (_where, initial) => {
+    const { view, saved } = open(initial);
+    const user = userEvent.setup();
+
+    placeCaret(view, view.state.doc.line(1).to);
+    await user.keyboard('{Tab}');
+
+    expect(saved()).toBeUndefined();
+    expect(view.state.doc.toString()).toBe(initial);
+    expect(view.hasFocus).toBe(false);
+  });
+
+  it.each([
+    ['from prose into a code fence', 'Intro', 'return'],
+    ['from a code fence into prose', 'return', 'Outro'],
+  ])('leaves a selection reaching %s alone', async (_where, start, end) => {
+    const initial = 'Intro\n```\nreturn a;\n```\nOutro';
+    const { view, saved } = open(initial);
+    const user = userEvent.setup();
+
+    setSelection(view, EditorSelection.range(initial.indexOf(start), initial.indexOf(end) + end.length));
+    await user.keyboard('{Tab}');
+
+    expect(saved()).toBeUndefined();
+    expect(view.hasFocus).toBe(false);
+  });
+
+  it.each([
+    ['a list-like line in an indented code block', 'Intro\n\n    - a\n    - b', '    - b', '    - b'],
+    ['a selection from a list item into a fence', '- a\n- b\n```\n- c\n```', '- b', '- c'],
+    ['a list-like line in a raw HTML block', 'Intro\n\n<div>\n- a\n- b\n</div>', '- b', '- b'],
+    ['an item whose only earlier item is raw HTML', '<div>\n- literal\n\n- real', '- real', '- real'],
+  ])('leaves %s alone', async (_where, initial, start, end) => {
+    const { view, saved } = open(initial);
+    const user = userEvent.setup();
+
+    setSelection(view, EditorSelection.range(initial.indexOf(start), initial.lastIndexOf(end) + end.length));
+    await user.keyboard('{Tab}');
+
+    expect(saved()).toBeUndefined();
+    expect(view.hasFocus).toBe(false);
+  });
+
+  it('never indents a read-only document', () => {
+    const initial = '- one\n- two\n```\nreturn a;\n```';
+    const { view } = open(initial, { editable: false });
+    const press = (pos: number, shiftKey = false) => {
+      act(() => view.dispatch({ selection: EditorSelection.cursor(pos) }));
+      return runScopeHandlers(view, new KeyboardEvent('keydown', { key: 'Tab', shiftKey }), 'editor');
+    };
+
+    expect(press(view.state.doc.line(2).to)).toBe(false);
+    expect(press(view.state.doc.line(4).from)).toBe(false);
+    expect(press(view.state.doc.line(4).from, true)).toBe(false);
+    expect(view.state.doc.toString()).toBe(initial);
+  });
+});
+
+describe('MarkdownEditor — slash menu, scrolled', () => {
+  // jsdom has no layout: lay the rows out 30px apart in a popup that shows the first five.
+  const rowHeight = 30;
+  const viewportHeight = 150;
+  const scrollerOf = (list: Element) => {
+    for (let node = list.parentElement; node; node = node.parentElement) {
+      if (node.style.overflowY === 'scroll') return node;
+    }
+    return null;
+  };
+  const layOutRows = () => {
+    const layout = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const list = this.closest('[role="listbox"]');
+      if (list && this.getAttribute('role') === 'option') {
+        const index = [...list.children].indexOf(this);
+        return new DOMRect(0, index * rowHeight - (scrollerOf(list)?.scrollTop ?? 0), 200, rowHeight);
+      }
+      const listInside = this.querySelector('[role="listbox"]');
+      if (listInside && (scrollerOf(listInside) === this || this.classList.contains('cm-tooltip-autocomplete'))) {
+        return new DOMRect(0, 0, 200, viewportHeight);
+      }
+      return new DOMRect();
+    });
+    onTestFinished(() => layout.mockRestore());
+  };
+
+  it('scrolls the highlighted block into view as the arrows move past the rows that fit', async () => {
+    layOutRows();
+    const { view } = open('');
+    const user = userEvent.setup();
+    const highlighted = () => {
+      const option = document.querySelector('[role="option"][aria-selected]');
+      if (!option) throw new Error('No highlighted block');
+      return { name: option.textContent, box: option.getBoundingClientRect() };
+    };
+
+    placeCaret(view, 0);
+    await user.keyboard('/');
+    const list = await screen.findByRole('listbox');
+    await waitFor(() => expect(scrollerOf(list)).not.toBeNull());
+    // CodeMirror ignores keys for a moment after the menu opens.
+    await act(() => new Promise(resolve => setTimeout(resolve, 100)));
+
+    await user.keyboard('{ArrowDown>7/}');
+    await waitFor(() => expect(highlighted().box.bottom).toBeLessThanOrEqual(viewportHeight));
+    expect(highlighted().name).toMatch(/Quote/);
+    expect(highlighted().box.top).toBeGreaterThanOrEqual(0);
+
+    await user.keyboard('{ArrowUp>7/}');
+    await waitFor(() => expect(highlighted().box.top).toBeGreaterThanOrEqual(0));
+    expect(highlighted().name).toMatch(/^Text/);
+  });
+
+  it("hides a variable's description once its row scrolls out of the menu", async () => {
+    layOutRows();
+    const properties = Object.fromEntries(
+      Array.from({ length: 8 }, (_, index) => [`var${index}`, { type: 'string', description: `About var${index}` }]),
+    );
+    render(
+      <TooltipProvider>
+        <MarkdownEditor aria-label="Prompt" value="" variables={{ type: 'object', properties }} />
+      </TooltipProvider>,
+    );
+    const view = EditorView.findFromDOM(screen.getByRole('textbox', { name: 'Prompt' }));
+    if (!view) throw new Error('No editor view');
+    const user = userEvent.setup();
+    const description = () => document.querySelector<HTMLElement>('.cm-completionInfo');
+    // CodeMirror gives a placed description a max width, and parks a hidden one off-screen without one.
+    const shown = () => Boolean(description()?.style.maxWidth);
+    // jsdom's page has no size, so CodeMirror would find no room to place the description in.
+    const width = vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1024);
+    const height = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(768);
+    onTestFinished(() => {
+      width.mockRestore();
+      height.mockRestore();
+    });
+
+    placeCaret(view, 0);
+    await user.keyboard('{{{{var');
+    const list = await screen.findByRole('listbox');
+    await waitFor(() => expect(scrollerOf(list)).not.toBeNull());
+    await waitFor(() => expect(description()?.textContent).toBe('About var0'));
+    await waitFor(() => expect(shown()).toBe(true));
+
+    const scroller = scrollerOf(list);
+    if (!scroller) throw new Error('No scroller');
+    scroller.scrollTop = 3 * rowHeight;
+    fireEvent.scroll(scroller);
+
+    await waitFor(() => expect(shown()).toBe(false));
+  });
+});
+
 describe('MarkdownEditor — slash cue', () => {
   const cues = () => [...document.querySelectorAll('.cm-md-slash-cue')];
 
   it('points to the slash menu on the empty line being written, and opens it when clicked', async () => {
     const { view, saved } = open('Intro\n\nOutro\n');
+    const user = userEvent.setup();
 
     expect(cues()).toHaveLength(0);
     placeCaret(view, view.state.doc.line(2).from);
-    expect(cues().map(cue => cue.textContent)).toEqual(['Type / for blocks']);
+    // The first cue of a run fills in a microtask later, once its template has rendered.
+    await waitFor(() => expect(cues().map(cue => cue.textContent)).toEqual(['Type / for blocks']));
 
-    const [cue] = cues();
-    if (!cue) throw new Error('No slash cue');
+    const cue = screen.getByRole('button', { name: 'Type / for blocks' });
     expect(cue.querySelector('kbd')?.textContent).toBe('/');
-    fireEvent.mouseDown(cue);
+    await user.click(cue);
 
     expect(await screen.findByRole('listbox')).not.toBeNull();
     expect(saved()).toBe('Intro\n/\nOutro\n');
     placeCaret(view, 0);
     expect(cues()).toHaveLength(0);
+  });
+
+  it('opens the menu when the cue is activated without a pointer, as assistive technology does', async () => {
+    const { view } = open('Intro\n\nOutro\n');
+
+    placeCaret(view, view.state.doc.line(2).from);
+    fireEvent.click(screen.getByRole('button', { name: 'Type / for blocks' }));
+
+    expect(await screen.findByRole('listbox')).not.toBeNull();
   });
 
   it.each([

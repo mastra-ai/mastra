@@ -44,6 +44,10 @@ export class InMemoryThreadStateStorage extends ThreadStateStorage {
     if (byType.size === 0) this.stateByThread.delete(threadId);
   }
 
+  async deleteAllStates({ threadId }: { threadId: string }): Promise<void> {
+    this.stateByThread.delete(threadId);
+  }
+
   async dangerouslyClearAll(): Promise<void> {
     this.stateByThread.clear();
   }
