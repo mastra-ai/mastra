@@ -1,5 +1,18 @@
 # mastracode
 
+## 0.53.0-alpha.4
+
+### Patch Changes
+
+- Updated dependencies [[`747e23d`](https://github.com/mastra-ai/mastra/commit/747e23de6cc6afb6365f32c3b2e520b072cfc72e), [`446c2c5`](https://github.com/mastra-ai/mastra/commit/446c2c5f563f762732b5d530f0b21b96a1c1d641), [`a1ead48`](https://github.com/mastra-ai/mastra/commit/a1ead487f053cd59b82f494082b21b2e25179d6c), [`a1ead48`](https://github.com/mastra-ai/mastra/commit/a1ead487f053cd59b82f494082b21b2e25179d6c), [`066faef`](https://github.com/mastra-ai/mastra/commit/066faef86099106c8d3637e22b8a473f46c79351), [`b28c443`](https://github.com/mastra-ai/mastra/commit/b28c443d3ee9b34e2e3a6e18ce2a40b261e6bdd9), [`13b529c`](https://github.com/mastra-ai/mastra/commit/13b529c8e3d53546a483927831f6a20f71c1d161), [`bff3caf`](https://github.com/mastra-ai/mastra/commit/bff3cafb9fd454c9492e4b79e480bda84afb6036), [`cf1282a`](https://github.com/mastra-ai/mastra/commit/cf1282a1659b4b7ca84dd8f17a46eb0615895652), [`3406d56`](https://github.com/mastra-ai/mastra/commit/3406d5652f8cbfbdd0cceeca6c5edcecc7ce442a), [`1920a8c`](https://github.com/mastra-ai/mastra/commit/1920a8cd5c38d1d293c3f84d452901dad43b86fb), [`45bd7a3`](https://github.com/mastra-ai/mastra/commit/45bd7a347c07cf925753e9c40ada6415a260ab2d), [`d965bf5`](https://github.com/mastra-ai/mastra/commit/d965bf56a1bac31b0e401f07a7d4b32e13626d5f), [`6745d20`](https://github.com/mastra-ai/mastra/commit/6745d20b23b363cba6a690d94abe25523cb1057b), [`440c5be`](https://github.com/mastra-ai/mastra/commit/440c5be411bd813cc24918cda448a1df51d39132), [`b28c443`](https://github.com/mastra-ai/mastra/commit/b28c443d3ee9b34e2e3a6e18ce2a40b261e6bdd9), [`7bd94e0`](https://github.com/mastra-ai/mastra/commit/7bd94e0e5733ec8fbc8043832043c8a280afc30e)]:
+  - @mastra/code-sdk@1.25.0-alpha.4
+  - @mastra/observability@1.26.0-alpha.4
+  - @mastra/core@1.92.0-alpha.4
+  - @mastra/memory@1.45.1-alpha.1
+  - @mastra/pg@1.42.0-alpha.4
+  - @mastra/libsql@1.36.0-alpha.4
+  - @mastra/mcp@2.13.3-alpha.2
+
 ## 0.53.0-alpha.3
 
 ### Patch Changes
