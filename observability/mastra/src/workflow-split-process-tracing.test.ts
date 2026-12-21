@@ -299,6 +299,53 @@ describe('evented workflow tracing across processes', () => {
     expect(watchFailed).toBe(true);
   });
 
+  // A broker can deliver one start to two workers. The second copy opens a run span before the first saves its own.
+  const startHandlers: EventCallback[] = [];
+  class SharedStartPubSub extends UnixSocketPubSub {
+    #shared = new Map<EventCallback, EventCallback>();
+
+    async subscribe(...[topic, cb, options]: Parameters<UnixSocketPubSub['subscribe']>) {
+      if (topic === 'workflows-finish') await new Promise(resolve => setTimeout(resolve, 100));
+      if (topic === 'workflows') {
+        startHandlers.push(cb);
+        this.#shared.set(cb, (event, ack) => {
+          if (event.type === 'workflow.start')
+            for (const other of startHandlers)
+              if (other !== cb) setTimeout(() => void other(event, async () => {}), 50);
+          return cb(event, ack);
+        });
+      }
+      await super.subscribe(topic, this.#shared.get(cb) ?? cb, options);
+    }
+
+    unsubscribe(topic: string, cb: EventCallback) {
+      return super.unsubscribe(topic, this.#shared.get(cb) ?? cb);
+    }
+  }
+
+  it('nests every step under the saved run span when a start reaches two workers', async () => {
+    startHandlers.length = 0;
+    const api = await startProcess(false);
+    await startProcess(true, new SharedStartPubSub(socket()));
+    await startProcess(true, new SharedStartPubSub(socket()));
+
+    const run = await api.getWorkflow('split').createRun();
+    await run.startAsync({ inputData: {} });
+
+    await expect
+      .poll(() => ended().filter(span => span.type === SpanType.WORKFLOW_RUN).length, { timeout: 10_000 })
+      .toBe(2);
+    const saved = (
+      await (await storage.getStore('workflows'))!.loadWorkflowSnapshot({
+        workflowName: 'split',
+        runId: run.runId,
+      })
+    )?.tracingContext?.spanId;
+    const steps = ended().filter(span => span.type === SpanType.WORKFLOW_STEP);
+    expect(steps.length).toBeGreaterThan(0);
+    expect(new Set(steps.map(span => span.parentSpanId))).toEqual(new Set([saved]));
+  });
+
   // The suspend is held back: on `workflows`, where a worker handles it, or on `workflows-finish`, where the worker
   // that opened the run span hears of it.
   let suspendHeard: PromiseWithResolvers<void>;

@@ -1571,15 +1571,17 @@ export class WorkflowEventProcessor extends EventProcessor {
           mastra: this.mastra,
         });
         if (runSpan) {
-          this.mastra.__registerRunTracingContext(runId, { currentSpan: runSpan });
+          // A copy of a start that another worker took. That worker saves its own span: keep it, and let steps here
+          // nest under it, also while this one waits. With none saved, the delivery that took the run failed before
+          // it opened one, and the run saves this span.
+          const repeat = admission === 'repeat';
+          if (!repeat) this.mastra.__registerRunTracingContext(runId, { currentSpan: runSpan });
           await this.#endOnFinish(runId, runSpan, admission === 'took');
-          // A copy of a start that another worker took. That worker saves its own span: keep it. With none saved,
-          // the delivery that took the run failed before it opened one, and the run saves this span.
-          const saved = admission === 'repeat' ? (await runStorage.loadHeader())?.tracingContext : undefined;
+          const saved = repeat ? (await runStorage.loadHeader())?.tracingContext : undefined;
           if (saved) {
             this.#copiedStartSpans.add(runSpan);
             tracingContext = saved;
-          }
+          } else if (repeat) this.mastra.__registerRunTracingContext(runId, { currentSpan: runSpan });
         }
       } else {
         // The first delivery may still wait in `#endOnFinish`. This one must not start the run before it.
