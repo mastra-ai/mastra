@@ -300,6 +300,23 @@ describe('unsubscribe acquired batches', () => {
     expect(reader.xReadGroup).toHaveBeenCalledTimes(1);
   });
 
+  it("leaves a replacement subscription alone when a cancelled attempt's setup finishes late (#33468)", async () => {
+    const connected = deferred<void>();
+    const late = { ...reader, connect: vi.fn(() => connected.promise), quit: vi.fn() };
+    const replacement = { ...reader, connect: vi.fn(), quit: vi.fn(), xReadGroup: vi.fn(() => read.promise) };
+    writer.duplicate.mockReturnValueOnce(late).mockReturnValueOnce(replacement);
+    const cb = vi.fn();
+    void ps.subscribe('topic', cb, { group: 'workers' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(late.connect).toHaveBeenCalled();
+    await ps.unsubscribe('topic', cb);
+    await ps.subscribe('topic', cb, { group: 'workers' });
+    connected.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(late.quit).toHaveBeenCalledTimes(1);
+    expect(replacement.quit).not.toHaveBeenCalled();
+  });
+
   it('close() tears down a subscription registered by an in-flight subscribe', async () => {
     const connectGate = deferred<void>();
     reader.connect = vi.fn(() => connectGate.promise);
