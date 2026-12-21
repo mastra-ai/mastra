@@ -252,6 +252,54 @@ describe('unsubscribe acquired batches', () => {
     await second;
   });
 
+  it('opens no reader and destroys the private group when cancelled during group creation (#33468)', async () => {
+    const created = deferred<void>();
+    writer.xGroupCreate.mockImplementationOnce(() => created.promise);
+    const cb = vi.fn();
+    const sub = ps.subscribe('topic', cb);
+    await vi.advanceTimersByTimeAsync(0);
+    await ps.unsubscribe('topic', cb);
+    created.resolve();
+    await expect(sub).resolves.toBeUndefined();
+    expect(writer.duplicate).not.toHaveBeenCalled();
+    expect(writer.xGroupDestroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('close() waits for a cancelled setup to destroy its group before quitting the writer (#33468)', async () => {
+    const created = deferred<void>();
+    const destroyed = deferred<void>();
+    writer.xGroupCreate.mockImplementationOnce(() => created.promise);
+    writer.xGroupDestroy.mockImplementationOnce(() => destroyed.promise);
+    const cb = vi.fn();
+    void ps.subscribe('topic', cb);
+    await vi.advanceTimersByTimeAsync(0);
+    await ps.unsubscribe('topic', cb);
+    const closing = ps.close();
+    created.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writer.xGroupDestroy).toHaveBeenCalledTimes(1);
+    expect(writer.quit).not.toHaveBeenCalled();
+    destroyed.resolve();
+    await closing;
+    expect(writer.quit).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands fan-out setup to a waiting subscriber when the opener is cancelled (#33468)', async () => {
+    const created = deferred<void>();
+    writer.xGroupCreate.mockImplementationOnce(() => created.promise);
+    const first = vi.fn();
+    const second = vi.fn();
+    void ps.subscribe('topic', first);
+    await vi.advanceTimersByTimeAsync(0);
+    const waiting = ps.subscribe('topic', second);
+    await ps.unsubscribe('topic', first);
+    created.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await waiting;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reader.xReadGroup).toHaveBeenCalledTimes(1);
+  });
+
   it('close() tears down a subscription registered by an in-flight subscribe', async () => {
     const connectGate = deferred<void>();
     reader.connect = vi.fn(() => connectGate.promise);
