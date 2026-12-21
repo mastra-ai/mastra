@@ -276,9 +276,22 @@ export interface BoardPhasesRequest {
   item?: string;
 }
 
+/**
+ * What runs now in one project, for one reader. `sessionStatuses` and `cardStatuses` are what a sidebar row and a
+ * board card show, worked out by the same rule. `runningSessionIds` and `parkedSessionIds` are the run facts behind
+ * them, for the few readers that act on the run itself.
+ */
 export const sessionActivityResponseSchema = z.object({
+  /**
+   * Sessions with a run in flight on their thread. A host reads it to notice a run ending, not to show a status:
+   * read `sessionStatuses` for that.
+   */
   runningSessionIds: z.array(z.string()),
-  /** Sessions of a card, or of the reader, whose run waits on a person's answer. */
+  /**
+   * Sessions of a card, or of the reader, whose run waits on a person's answer to one of its tool calls: the
+   * reader can answer it from the session, a submitted plan included. A session whose card waits on a proposed
+   * move is not in it, though `sessionStatuses` shows it waiting.
+   */
   parkedSessionIds: z.array(z.string()),
   /** The status of each card's sidebar row, by card id, for the cards neither idle nor done. */
   cardStatuses: z.record(z.string(), z.enum(SESSION_ROW_STATUSES)),
@@ -286,7 +299,8 @@ export const sessionActivityResponseSchema = z.object({
   sessionHeldCardIds: z.array(z.string()),
   /**
    * Each session's own status, by the id its row goes by, for the sessions the reader sees that are
-   * neither idle nor done. A card's row shows its most urgent session's status instead. Absent from older servers.
+   * neither idle nor done. A card's row shows its most urgent session's status instead. The status to show for a
+   * session, wherever a host lists it. Absent from older servers.
    */
   sessionStatuses: z.record(z.string(), z.enum(SESSION_ROW_STATUSES)).optional(),
   /** Cards in `cardStatuses` working, and waiting on a person. */
