@@ -82,7 +82,7 @@ function ToolIconFamilies() {
       <div className="flex items-center gap-2" aria-live="polite">
         <AgentIndicator state={pose} className="size-4 shrink-0" />
         <Txt>{toolPhrases(label).live}</Txt>
-        <Txt tone="muted" className="truncate">
+        <Txt tone="muted" truncate>
           {detail}
         </Txt>
       </div>

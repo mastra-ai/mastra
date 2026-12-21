@@ -8,8 +8,8 @@ export type TracePanelSpan = LightSpanRecord & { signalLabel?: string };
 /** Which of the two span layouts the main column shows. */
 export type TraceSpanView = 'tree' | 'timeline';
 
-/** The standard views of the side column; a host may add its own under any other value. */
-export type TraceSideView = 'messages' | 'review' | 'feedback' | 'scores';
+/** What the main column shows: the spans (in their `TraceSpanView` layout) or the trace's messages. */
+export type TraceMainView = 'spans' | 'messages';
 
 export interface TracePanelContextValue {
   traceId: string;
@@ -27,6 +27,10 @@ export interface TracePanelContextValue {
   keepSpan: boolean;
   /** Opens a span (or closes it with `undefined`) and tells the host. */
   selectSpan: (spanId: string | undefined) => void;
+  /** The span the reader just closed: `TracePanel.Body`'s span column keeps drawing it while it collapses. */
+  closedSpanId?: string;
+  /** Lets the closed span go, once the span column has collapsed. */
+  clearClosedSpan: () => void;
   /** The span search query; it also highlights matches across the columns. */
   query: string;
   setQuery: (query: string) => void;
@@ -35,12 +39,15 @@ export interface TracePanelContextValue {
   /** The open span's tab, when the host holds it. */
   spanTab?: SpanTab;
   onSpanTabChange?: (tab: SpanTab) => void;
-  /** The side column view picked by the reader or the host (e.g. Scores once a scorer started). */
-  sideView?: string;
-  setSideView: (view: string) => void;
+  /** The main column's view picked by the reader or the host. */
+  mainView: TraceMainView;
+  setMainView: (view: TraceMainView) => void;
   /** The scoring dialog is open (`TracePanel.ScoreButton` opens it, `TracePanel.ScoreDialog` shows it). */
   isScoring: boolean;
   setScoring: (open: boolean) => void;
+  /** The `TracePanel.Scores` popover is open; it opens again once a scorer started. */
+  isScoresOpen: boolean;
+  setScoresOpen: (open: boolean) => void;
   onClose: () => void;
 }
 

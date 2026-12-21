@@ -1,4 +1,4 @@
-import { BUSY_CARD_MOVE_REFUSAL } from '@internal/factory-contract';
+import { BUSY_CARD_MOVE_REFUSAL, phaseMayStartRun } from '@internal/factory-contract';
 import type { InstalledBoardInfo, InstalledPhaseInfo, WorkItem } from '@mastra/client-js';
 
 import {
@@ -6,13 +6,12 @@ import {
   boardCardState,
   canMoveTo,
   installedPhaseName,
-  phaseIconKind,
   useCardMoves,
-} from '..';
-import type { CardStagePhase, PullRequestSubscription } from '..';
-import { elapsedLabel } from '../session';
+} from '../index';
+import type { CardStagePhase, PullRequestSubscription } from '../index';
+import { phaseRunnerName } from '../rules/phase-summary';
 import type { CardControls } from './card-controls';
-import { cardStages, enteredCurrentStageAt, stageBlockReason, stageDescription } from './card-stage-bar';
+import { cardStages, stageBlockReason, stageDescription } from './card-stage-bar';
 import type { StageStep } from './card-stage-bar';
 import { toast } from '@/ds/components/Toaster';
 
@@ -50,16 +49,20 @@ export function CardPanelStageBar({
     sessionHolds: data.sessionHeld.has(item.id),
   });
   const stages = cardStages(item, board);
-  const enteredAt = stages?.current.kind === 'working' ? enteredCurrentStageAt(item, stages.current.id) : undefined;
   if (!stages) return null;
+  // Only a working phase runs an agent; a card resting or done has none at work.
+  const agent = stages.current.kind === 'working' ? phaseRunnerName(stages.current, data.agents) : undefined;
 
   const held = (phase: InstalledPhaseInfo) => !canMoveTo(owner.kind, phase.kind);
   const shared = (phase: InstalledPhaseInfo, blockedReason?: string): CardStagePhase => ({
     id: phase.id,
     name: installedPhaseName(phase),
-    kind: phaseIconKind(board.id, phase.kind),
+    kind: phase.kind,
+    icon: phase.icon,
     description: stageDescription(board, item, phase, openContext, { repository, subscriptions }),
     ...(blockedReason === undefined ? {} : { blockedReason }),
+    // The moves the server stops the card's run for: one into a phase that runs, or one that ends the card.
+    confirmMove: phaseMayStartRun(phase.kind) || phase.kind === 'terminal',
   });
   const option = (phase: InstalledPhaseInfo) => shared(phase, held(phase) ? BUSY_CARD_MOVE_REFUSAL : undefined);
   const neighbour = (step: StageStep | undefined) =>
@@ -72,9 +75,8 @@ export function CardPanelStageBar({
       stop={stages.stop.map(option)}
       previous={neighbour(stages.previous)}
       next={neighbour(stages.next)}
-      enteredAt={enteredAt}
+      agent={agent}
       moving={data.evaluatingStages.has(item.id)}
-      elapsed={elapsedLabel}
       onMove={stage => move(item.id, stage)}
     />
   );

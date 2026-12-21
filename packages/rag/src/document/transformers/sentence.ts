@@ -2,6 +2,14 @@ import type { SentenceChunkOptions } from '../types';
 import { TextTransformer } from './text';
 import type { LocatedChunk } from './text';
 
+// Sticky patterns, matched at an index of the full text so no remainder is sliced off.
+const NEXT_START_AFTER_WHITESPACE = /\s+[\p{Lu}\p{Lt}\p{Lo}]/uy;
+const NEXT_START = /\s*[\p{Lu}\p{Lt}\p{Lo}]/uy;
+const COLON_LIST_NEXT_ITEM = /\s*\S+\s+\d+\.\s/y;
+
+const isWhitespace = (char: string | undefined) => char !== undefined && /\s/.test(char);
+const isAsciiDigit = (char: string | undefined) => char !== undefined && char >= '0' && char <= '9';
+
 export class SentenceTransformer extends TextTransformer {
   protected minSize: number;
   protected maxSize: number;
@@ -36,54 +44,78 @@ export class SentenceTransformer extends TextTransformer {
     if (!text) return [];
 
     const sentences: LocatedChunk[] = [];
-    let currentSentence = '';
+    // Only whitespace follows this index, so an ender at or past it always ends a sentence.
+    const contentEnd = text.trimEnd().length;
     // Index in `text` where the current raw (untrimmed) sentence begins.
     let sentenceStart = 0;
-    let i = 0;
+    // Whether the current sentence already contains a bare-number list marker (`1. `).
+    // Tracked during this forward scan so the boundary predicate never searches the
+    // sentence again.
+    let hasListMarker = false;
 
-    const pushSentence = () => {
-      const trimmed = currentSentence.trim();
+    const pushSentence = (end: number) => {
+      const raw = text.slice(sentenceStart, end);
+      const trimmed = raw.trim();
       if (trimmed.length > 0) {
         // Offsets are absolute UTF-16 positions: the raw start plus the whitespace
         // that trimming removed from the front.
-        const leading = currentSentence.length - currentSentence.trimStart().length;
+        const leading = raw.length - raw.trimStart().length;
         sentences.push({ text: trimmed, startIndex: sentenceStart + leading });
       }
     };
 
-    while (i < text.length) {
-      const char = text[i];
-      if (!char) break; // Safety check
+    for (let i = 0; i < text.length; i++) {
+      const char = text[i]!;
+      if (!this.sentenceEnders.includes(char)) continue;
 
-      currentSentence += char;
-
-      if (this.sentenceEnders.includes(char)) {
-        const remainingText = text.slice(i + 1);
-
-        if (this.isRealSentenceBoundary(currentSentence, remainingText, char)) {
-          pushSentence();
-          currentSentence = '';
-          sentenceStart = i + 1;
-        }
+      if (this.isRealSentenceBoundary(text, i, sentenceStart, contentEnd, hasListMarker, char)) {
+        pushSentence(i + 1);
+        sentenceStart = i + 1;
+        hasListMarker = false;
+      } else if (char === '.' && !hasListMarker) {
+        hasListMarker = this.endsListMarker(text, i, sentenceStart);
       }
-      i++;
     }
 
-    pushSentence();
+    pushSentence(text.length);
 
     return sentences;
   }
 
-  private isRealSentenceBoundary(currentSentence: string, remainingText: string, ender: string): boolean {
-    if (!remainingText.trim()) {
+  /**
+   * Whether the period at `end` closes a bare-number token (`12.`) that starts the sentence
+   * or follows whitespace, and is itself followed by whitespace.
+   */
+  private endsListMarker(text: string, end: number, sentenceStart: number): boolean {
+    if (!isWhitespace(text[end + 1])) return false;
+    let start = end;
+    while (start > sentenceStart && isAsciiDigit(text[start - 1])) start--;
+    return start < end && (start === sentenceStart || isWhitespace(text[start - 1]));
+  }
+
+  /**
+   * Decides whether the ender at `index` ends the sentence that began at `sentenceStart`.
+   * Only the tokens next to the ender are inspected, so each call costs the length of the
+   * final token and its preceding whitespace rather than the whole sentence.
+   */
+  private isRealSentenceBoundary(
+    text: string,
+    index: number,
+    sentenceStart: number,
+    contentEnd: number,
+    hasEarlierMarker: boolean,
+    ender: string,
+  ): boolean {
+    if (index + 1 >= contentEnd) {
       return true;
     }
 
     // ASCII enders only end a sentence when the next sentence starts with an uppercase
     // or caseless letter after whitespace. Configured non-ASCII enders (CJK, Indic, ...)
     // do not require that whitespace, so the gap is optional for them.
-    const gap = this.isAsciiEnder(ender) ? '\\s+' : '\\s*';
-    if (!new RegExp(`^${gap}[\\p{Lu}\\p{Lt}\\p{Lo}]`, 'u').test(remainingText)) {
+    const nextStart = this.isAsciiEnder(ender) ? NEXT_START_AFTER_WHITESPACE : NEXT_START;
+    nextStart.lastIndex = index + 1;
+    if (!nextStart.test(text)) {
       return false;
     }
 
@@ -93,13 +125,15 @@ export class SentenceTransformer extends TextTransformer {
       return true;
     }
 
-    const trimmed = currentSentence.trim();
-    const words = trimmed.split(/\s+/);
-    const lastWord = words[words.length - 1] || '';
-    const baseWord = lastWord.slice(0, -1);
-    const previous = words.length >= 2 ? words[words.length - 2] : undefined;
-    // Text before the final word, used to spot an earlier numbered-list marker.
-    const prefix = lastWord ? trimmed.slice(0, trimmed.length - lastWord.length) : trimmed;
+    // The final token runs back from the period to the preceding whitespace. A period only
+    // gets here when whitespace follows it, so each token is scanned at most once.
+    let wordStart = index;
+    while (wordStart > sentenceStart && !isWhitespace(text[wordStart - 1])) wordStart--;
+    const baseWord = text.slice(wordStart, index);
+
+    if (!/^\d+$/.test(baseWord)) {
+      return !this.isCommonAbbreviation(baseWord);
+    }
 
     // A bare integer ending in a period is a numbered-list marker (not a sentence-final
     // number) when one of these holds:
@@ -114,18 +148,21 @@ export class SentenceTransformer extends TextTransformer {
     // never depends on the number's value or reaches a later, unrelated list: a colon-labelled
     // value (`Result: 5. The score was 6. Done.`) and the same prose with `1.`/`2.`
     // (`Result: 1. The score was 2. Done.`) both keep their sentence boundaries.
-    // `startsLine` inspects the last line of the prefix directly: the equivalent unanchored
-    // `/(?:^|\n)\s*$/` backtracks quadratically over long newline runs.
-    const startsLine = /^\s*$/.test(prefix.slice(prefix.lastIndexOf('\n') + 1));
-    const hasEarlierMarker = /(?:^|\s)\d+\.\s/.test(prefix);
-    const startsColonList = previous !== undefined && previous.endsWith(':') && /^\s*\S+\s+\d+\.\s/.test(remainingText);
+    let previousEnd = wordStart - 1;
+    let startsLine = false;
+    while (previousEnd >= sentenceStart && isWhitespace(text[previousEnd])) {
+      if (text[previousEnd] === '\n') startsLine = true;
+      previousEnd--;
+    }
+    const opensSentence = previousEnd < sentenceStart;
+    const previousChar = text[previousEnd]!;
+    let startsColonList = false;
+    if (!opensSentence && previousChar === ':') {
+      COLON_LIST_NEXT_ITEM.lastIndex = index + 1;
+      startsColonList = COLON_LIST_NEXT_ITEM.test(text);
+    }
     const isListMarker =
-      /^\d+$/.test(baseWord) &&
-      (!previous ||
-        this.sentenceEnders.includes(previous.slice(-1)) ||
-        startsLine ||
-        hasEarlierMarker ||
-        startsColonList);
+      opensSentence || this.sentenceEnders.includes(previousChar) || startsLine || hasEarlierMarker || startsColonList;
 
     return !this.isCommonAbbreviation(baseWord, isListMarker);
   }

@@ -121,7 +121,7 @@ export async function verifyKeyboardRemoval({ canvasElement }: { canvasElement: 
 export async function verifyContextMenu({ canvasElement }: { canvasElement: HTMLElement }) {
   const canvas = within(canvasElement);
   const body = within(canvasElement.ownerDocument.body);
-  for (const action of canvas.getAllByRole('button', { name: /^(Remove |Edit |Actions for )/ })) {
+  for (const action of canvas.getAllByRole('button', { name: /^(Remove |Actions for )/ })) {
     action.focus();
     await userEvent.keyboard('{Shift>}{F10}{/Shift}');
     const keyboardMenu = await body.findByRole('menu');
@@ -165,41 +165,11 @@ export async function verifyAttachmentSpacing({ canvasElement }: { canvasElement
   await waitFor(async () => {
     const bounds = card.getBoundingClientRect();
     const top = firstAction.getBoundingClientRect();
-    const edit = canvas.queryByRole('button', { name: /^Edit / });
-    const bottom = edit?.getBoundingClientRect() ?? top;
     const rightInset = bounds.right - top.right;
     await expect(rightInset).toBe(4);
     await expect(top.top - bounds.top).toBe(rightInset);
-    await expect(bounds.bottom - bottom.bottom).toBe(rightInset);
+    await expect(bounds.bottom - top.bottom).toBe(rightInset);
     if (!menuButton) await expect(top.left - cover.getBoundingClientRect().right).toBe(rightInset);
-    if (edit) {
-      await expect(bottom.top - top.bottom).toBe(rightInset);
-      await expect(bottom.height).toBe(top.height);
-    } else {
-      await expect(top.height).toBe(bounds.height - 2 * rightInset);
-    }
+    await expect(top.height).toBe(bounds.height - 2 * rightInset);
   });
-}
-
-export async function verifyEditing(context: { canvasElement: HTMLElement }, onEdit: () => void) {
-  await verifyAttachmentSpacing(context);
-  const canvas = within(context.canvasElement);
-  const edit = canvas.queryByRole('button', { name: 'Edit diagram.png' });
-  if (edit) {
-    await userEvent.click(edit);
-  } else {
-    await userEvent.click(canvas.getByRole('button', { name: 'Actions for diagram.png' }));
-    const body = within(context.canvasElement.ownerDocument.body);
-    await userEvent.click(await body.findByRole('menuitem', { name: 'Edit' }));
-  }
-  await expect(onEdit).toHaveBeenCalledOnce();
-
-  const opener = edit ?? canvas.getByRole('button', { name: 'Actions for diagram.png' });
-  opener.focus();
-  await userEvent.keyboard('{Shift>}{F10}{/Shift}');
-  const body = within(context.canvasElement.ownerDocument.body);
-  (await body.findByRole('menuitem', { name: 'Edit' })).focus();
-  await userEvent.keyboard('{Enter}');
-  await waitFor(() => expect(opener).toHaveFocus());
-  await expect(onEdit).toHaveBeenCalledTimes(2);
 }

@@ -3,14 +3,17 @@ import { createHash } from 'node:crypto';
 import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import { Mastra } from '@mastra/core/mastra';
+import { MockMemory } from '@mastra/core/memory';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { Workspace } from '@mastra/core/workspace';
+import { Memory } from '@mastra/memory';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { z } from 'zod';
 
 import { MASTRA_USER_KEY } from '../constants';
 import { HTTPException } from '../http-exception';
+import { parseRouteQueryParams } from '../server-adapter';
 import { redactStreamChunk } from '../server-adapter/redact';
 import { serializeStreamChunk } from '../server-adapter/serialize';
 import {
@@ -41,16 +44,28 @@ import {
   GET_AGENT_CONTROLLER_RESOURCE_IDS_ROUTE,
   GET_AGENT_CONTROLLER_GOAL_ROUTE,
   GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE,
+  SET_AGENT_CONTROLLER_RESOURCE_ID_ROUTE,
+  SET_AGENT_CONTROLLER_GOAL_ROUTE,
+  UPDATE_AGENT_CONTROLLER_GOAL_ROUTE,
+  CLEAR_AGENT_CONTROLLER_GOAL_ROUTE,
+  SET_AGENT_CONTROLLER_CATEGORY_PERMISSION_ROUTE,
+  SET_AGENT_CONTROLLER_TOOL_PERMISSION_ROUTE,
+  REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE,
 } from './agent-controller';
 
 function makeAgent(id = 'test-agent') {
   return new Agent({ id, name: id, instructions: 'test', model: {} as any });
 }
 
-function makeControllerOn(storage: InMemoryStore) {
+/**
+ * Builds the `code` controller on the given storage.
+ * @param memory The controller's memory, static or a dynamic factory. Omit it for a controller without memory.
+ */
+function makeControllerOn(storage: InMemoryStore, memory?: ConstructorParameters<typeof AgentController>[0]['memory']) {
   return new AgentController({
     id: 'code',
     storage,
+    memory,
     workspace: new Workspace({ name: 'test-workspace', skills: ['/tmp/test-skills'] }),
     modes: [
       { id: 'build', name: 'Build', default: true, agent: makeAgent() },
@@ -324,6 +339,35 @@ describe('agent-controller routes', () => {
     });
   });
 
+  describe('"Always allow" grants', () => {
+    it("lists the current thread's category grants and revokes them by category", async () => {
+      const created = (await CREATE_AGENT_CONTROLLER_SESSION_ROUTE.handler({
+        mastra,
+        controllerId: 'code',
+        resourceId: 'grant-user',
+      } as any)) as { threadId: string };
+      const session = await mastra.getAgentController('code')!.getSession('grant-user');
+      session!.grantCategory('edit', created.threadId);
+      const address = { mastra, controllerId: 'code', sessionId: 'grant-user' } as any;
+
+      expect(await GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE.handler(address)).toMatchObject({
+        grants: { categories: ['edit'], tools: [] },
+      });
+
+      expect(await REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE.handler({ ...address, category: 'edit' })).toEqual({
+        ok: true,
+        revoked: true,
+      });
+      expect(await GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE.handler(address)).toMatchObject({
+        grants: { categories: [], tools: [] },
+      });
+      expect(await REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE.handler({ ...address, category: 'edit' })).toEqual({
+        ok: true,
+        revoked: false,
+      });
+    });
+  });
+
   describe('read-only session routes', () => {
     it('require read permission', () => {
       for (const route of [
@@ -358,6 +402,40 @@ describe('agent-controller routes', () => {
         expect.objectContaining({ resourceId: 'lost-resource', resumeOnly: true, requestContext: undefined }),
       );
       expect(state.threadId).toBe('lost-thread');
+    });
+
+    it('rebuilds a session named after its first thread with the settings it changed on another thread', async () => {
+      const storage = new InMemoryStore();
+      const before = makeControllerOn(storage);
+      await before.init();
+      // Many sessions share one resource; each starts on a thread named after itself.
+      const other = await before.createSession({
+        resourceId: 'shared',
+        id: 'other',
+        ownerId: before.id,
+        threadId: 'other',
+      });
+      const session = await before.createSession({
+        resourceId: 'shared',
+        id: 'sess',
+        ownerId: before.id,
+        threadId: 'sess',
+      });
+      await session.thread.create();
+      await session.state.set({ yolo: false } as any);
+      await other.thread.create();
+
+      const controller = makeControllerOn(storage);
+      const restarted = new Mastra({ agentControllers: { code: controller }, storage });
+      const state = (await GET_AGENT_CONTROLLER_SESSION_STATE_ROUTE.handler({
+        mastra: restarted,
+        controllerId: 'code',
+        sessionId: 'sess',
+      } as any)) as { threadId: string };
+
+      // It resumes on its own thread, as before; that thread holds the session's settings.
+      expect(state.threadId).toBe('sess');
+      expect((await controller.getSession('sess'))?.state.get()).toMatchObject({ yolo: false });
     });
 
     it('returns 404 instead of starting a session that was never created', async () => {
@@ -2492,6 +2570,247 @@ describe('agent-controller routes', () => {
     });
   });
 
+  // A thread opened in the Factory UI drew newest-first once the route read through
+  // `Memory.recall`, which returns oldest-first whatever `orderBy` asked for and hides
+  // system-reminder signals, so a full page came back short and read as the top of history.
+  describe('LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE order and paging', () => {
+    const resourceId = 'order-user';
+    const threadId = 'order-thread';
+    const ids = ['m1', 'm2', 'm3-reminder', 'm4', 'm5', 'm6a', 'm6b'];
+    const minute = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, n));
+
+    type ListedPage = { messages: string[]; total: number; page: number; perPage: number | false; hasMore: boolean };
+
+    /**
+     * Lists a thread's messages the way an HTTP request does: the query arrives as strings
+     * and goes through the route's query schema before the handler sees it.
+     */
+    function lister(mastra: Mastra, listedThreadId: string) {
+      return async (query: Record<string, string>): Promise<ListedPage> => {
+        const parsed = await parseRouteQueryParams(LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE as any, query);
+        const res = (await LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE.handler({
+          ...parsed,
+          mastra,
+          controllerId: 'code',
+          sessionId: resourceId,
+          threadId: listedThreadId,
+          requestContext: new RequestContext(),
+        } as any)) as Omit<ListedPage, 'messages'> & { messages: { id: string }[] };
+        return { ...res, messages: res.messages.map(message => message.id) };
+      };
+    }
+
+    const json = (value: unknown) => JSON.stringify(value);
+
+    /**
+     * Seeds messages a minute apart, the third a temporal-gap system reminder and the last two
+     * sharing a `createdAt`, on a controller that either reads through a real `Memory` or reads
+     * its store directly.
+     */
+    async function setup(withMemory: boolean) {
+      const storage = new InMemoryStore();
+      const controller = makeControllerOn(storage, withMemory ? new Memory({ storage }) : undefined);
+      const mastra = new Mastra({ agentControllers: { code: controller }, storage });
+      const store = await storage.getStore('memory');
+      await store!.saveThread({
+        thread: {
+          id: threadId,
+          resourceId,
+          title: 'order',
+          metadata: {},
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+          updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      });
+      await store!.saveMessages({
+        messages: ids.map((id, index) => {
+          const createdAt = minute(Math.min(index + 1, 6));
+          if (id === 'm3-reminder') {
+            return {
+              id,
+              role: 'signal',
+              threadId,
+              resourceId,
+              createdAt,
+              content: {
+                format: 2,
+                parts: [
+                  {
+                    type: 'data-signal',
+                    data: { id, type: 'reactive', tagName: 'system-reminder', contents: '2 hours later' },
+                  },
+                ],
+                metadata: { signal: { id, type: 'reactive', tagName: 'system-reminder' } },
+              },
+            };
+          }
+          return {
+            id,
+            role: index % 2 === 0 ? 'user' : 'assistant',
+            threadId,
+            resourceId,
+            createdAt,
+            content: { format: 2, parts: [{ type: 'text', text: id }] },
+          };
+        }) as any,
+      });
+      return mastra;
+    }
+
+    it.each([
+      { name: 'memory', withMemory: true },
+      { name: 'direct store read', withMemory: false },
+    ])('returns the same pages and order as before branching ($name)', async ({ withMemory }) => {
+      const list = lister(await setup(withMemory), threadId);
+      const asc = json({ field: 'createdAt', direction: 'ASC' });
+      const desc = json({ field: 'createdAt', direction: 'DESC' });
+      // InMemoryStore keeps insertion order inside a `createdAt` tie in both directions.
+      const newestFirst = ['m6a', 'm6b', 'm5', 'm4', 'm3-reminder', 'm2', 'm1'];
+
+      // `listMessages(threadId, 3)` sends `limit=3`: the newest three, oldest first, signals
+      // included. The tie group comes back reversed, as the store read always returned it.
+      expect(await list({ limit: '3' })).toEqual({
+        messages: ['m5', 'm6b', 'm6a'],
+        total: 7,
+        page: 0,
+        perPage: 3,
+        hasMore: true,
+      });
+      expect(await list({ limit: '3', page: '1' })).toEqual({
+        messages: ['m2', 'm3-reminder', 'm4'],
+        total: 7,
+        page: 1,
+        perPage: 3,
+        hasMore: true,
+      });
+
+      // Explicit orderBy is honored in both directions, ties included.
+      expect(await list({ perPage: 'false', orderBy: asc })).toEqual({
+        messages: ['m1', 'm2', 'm3-reminder', 'm4', 'm5', 'm6a', 'm6b'],
+        total: 7,
+        page: 0,
+        perPage: false,
+        hasMore: false,
+      });
+      expect(await list({ perPage: '2', page: '0', orderBy: desc })).toEqual({
+        messages: ['m6a', 'm6b'],
+        total: 7,
+        page: 0,
+        perPage: 2,
+        hasMore: true,
+      });
+      expect(await list({ perPage: '2', page: '2', orderBy: desc })).toEqual({
+        messages: ['m3-reminder', 'm2'],
+        total: 7,
+        page: 2,
+        perPage: 2,
+        hasMore: true,
+      });
+
+      // A date range narrows the page and the count.
+      const range = json({ dateRange: { start: minute(2).toISOString(), end: minute(4).toISOString() } });
+      expect(await list({ perPage: '2', orderBy: desc, filter: range })).toEqual({
+        messages: ['m4', 'm3-reminder'],
+        total: 3,
+        page: 0,
+        perPage: 2,
+        hasMore: true,
+      });
+
+      // Included messages, with their context, join the page.
+      const include = json([{ id: 'm2', withPreviousMessages: 1 }]);
+      expect(await list({ perPage: '1', orderBy: desc, include })).toMatchObject({
+        messages: ['m6a', 'm2', 'm1'],
+        total: 7,
+        page: 0,
+        perPage: 1,
+      });
+
+      // Without orderBy the route has always returned newest first. `listMessages(threadId)`
+      // sends `perPage=false`; a request with no `perPage` gets the store's page of 40.
+      expect(await list({ perPage: '2' })).toMatchObject({ messages: ['m6a', 'm6b'], total: 7, hasMore: true });
+      expect(await list({ perPage: 'false' })).toEqual({
+        messages: newestFirst,
+        total: 7,
+        page: 0,
+        perPage: false,
+        hasMore: false,
+      });
+      expect(await list({})).toEqual({ messages: newestFirst, total: 7, page: 0, perPage: 40, hasMore: false });
+    });
+
+    // Memory only: without a memory the route refuses branch threads, since the direct store
+    // read cannot see the history a branch inherits.
+    it('pages a branch thread through the history it inherits, in the same order', async () => {
+      const storage = new InMemoryStore();
+      const memory = new Memory({ storage });
+      const controller = makeControllerOn(storage, memory);
+      const mastra = new Mastra({ agentControllers: { code: controller }, storage });
+      await memory.saveThread({
+        thread: {
+          id: threadId,
+          resourceId,
+          title: 'order',
+          metadata: {},
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+          updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      });
+      await memory.saveMessages({
+        messages: ['m1', 'm2', 'm3'].map((id, index) => ({
+          id,
+          role: index % 2 === 0 ? 'user' : 'assistant',
+          threadId,
+          resourceId,
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, index + 1)),
+          content: { format: 2, parts: [{ type: 'text', text: id }] },
+        })) as any,
+      });
+      const { thread: branch } = await memory.branchThread({ threadId, branchPointMessageId: 'm2' });
+      await memory.saveMessages({
+        messages: [
+          {
+            id: 'b3',
+            role: 'user',
+            threadId: branch.id,
+            resourceId,
+            createdAt: new Date(Date.UTC(2026, 0, 1, 0, 10)),
+            content: { format: 2, parts: [{ type: 'text', text: 'b3' }] },
+          },
+        ] as any,
+      });
+
+      const list = lister(mastra, branch.id);
+      const desc = json({ field: 'createdAt', direction: 'DESC' });
+
+      expect(await list({ limit: '2' })).toEqual({
+        messages: ['m2', 'b3'],
+        total: 3,
+        page: 0,
+        perPage: 2,
+        hasMore: true,
+      });
+      expect(await list({ perPage: '2', page: '1', orderBy: desc })).toEqual({
+        messages: ['m1'],
+        total: 3,
+        page: 1,
+        perPage: 2,
+        hasMore: false,
+      });
+      expect(await list({ perPage: 'false', orderBy: json({ field: 'createdAt', direction: 'ASC' }) })).toEqual({
+        messages: ['m1', 'm2', 'b3'],
+        total: 3,
+        page: 0,
+        perPage: false,
+        hasMore: false,
+      });
+      // An inherited message can be included; one past the branch point is not on this branch.
+      expect(
+        (await list({ perPage: '1', orderBy: desc, include: json([{ id: 'm1' }, { id: 'm3' }]) })).messages,
+      ).toEqual(['b3', 'm1']);
+    });
+  });
+
   describe('SWITCH_AGENT_CONTROLLER_MODE_ROUTE', () => {
     it('switches the active mode', async () => {
       await CREATE_AGENT_CONTROLLER_SESSION_ROUTE.handler({
@@ -2704,6 +3023,52 @@ describe('agent-controller routes', () => {
       expect(all.threads.length).toBeGreaterThanOrEqual(3);
     });
 
+    it('drops threads hidden by the branch-aware memory when listing', async () => {
+      // A resource can hold threads the caller may not branch-read: pending
+      // branches and branches whose ancestors are inaccessible. The list route
+      // must filter them out through the same branch authorization used for
+      // single-thread reads, not just page the raw resource.
+      await CREATE_AGENT_CONTROLLER_SESSION_ROUTE.handler({
+        mastra,
+        controllerId: 'code',
+        resourceId: 'user-branch',
+      } as any);
+      const session = await mastra.getAgentController('code')!.createSession({ resourceId: 'user-branch' });
+      await session.thread.create({ title: 'visible' });
+      const hidden = await session.thread.create({ title: 'pending-branch' });
+
+      const controller = mastra.getAgentController('code')!;
+      const visible = (await controller.queryThreads({ resourceId: 'user-branch' })).filter(
+        thread => thread.id !== hidden.id,
+      );
+      const fakeMemory = {
+        supportsThreadBranching: true,
+        __mastraInspectThreadBranchState: async (threadId: string) =>
+          threadId === hidden.id
+            ? { state: 'pending' as const, hasReadyDescendants: false }
+            : { state: 'ordinary' as const, hasReadyDescendants: false },
+        __mastraGetThreadBranchAuthorizationCandidates: async (threadId: string) => [{ id: threadId }],
+        // An unreachable history is how a hidden branch surfaces: the walkback
+        // does not end at the thread itself, so the read is refused.
+        getBranchHistory: async ({ threadId }: { threadId: string }) => ({
+          history:
+            threadId === hidden.id
+              ? []
+              : [{ thread: visible.find(thread => thread.id === threadId) ?? { id: threadId } }],
+        }),
+      };
+      (controller as any).resolveMemoryForRequestContext = async () => fakeMemory;
+
+      const res = (await LIST_AGENT_CONTROLLER_THREADS_ROUTE.handler({
+        mastra,
+        controllerId: 'code',
+        sessionId: 'user-branch',
+      } as any)) as { threads: { id: string }[] };
+      expect(res.threads.map(thread => thread.id)).toContain(visible[0]!.id);
+      expect(res.threads.map(thread => thread.id)).not.toContain(hidden.id);
+      delete (controller as any).resolveMemoryForRequestContext;
+    });
+
     it('keeps persisted session preferences out of a thread\u2019s tags', async () => {
       // Preferences that survive a restart (thinking level, notifications) share
       // the flat thread `metadata` bag with the scoping tags. They are string
@@ -2848,8 +3213,10 @@ describe('agent-controller routes', () => {
       }
     });
 
-    it('lists active runs controller-wide without creating a session', async () => {
+    it('lists authorized active runs controller-wide without creating a session', async () => {
       const controller = mastra.getAgentController('code')!;
+      const memory = await mastra.getStorage()!.getStore('memory');
+      await memory!.saveThread({ thread: { id: 'thread-a', resourceId: 'workspace-a', title: 'Active run' } });
       const createSession = vi.spyOn(controller, 'createSession');
       const spy = vi
         .spyOn(Agent.prototype, 'listActiveThreadRuns')
@@ -2866,6 +3233,190 @@ describe('agent-controller routes', () => {
         spy.mockRestore();
         createSession.mockRestore();
       }
+    });
+  });
+
+  describe('session routes with a memory factory that needs the caller', () => {
+    const missingUserError = 'Memory factory needs an authenticated user';
+    const user = { id: 'user-memory-factory' };
+
+    /**
+     * Starts one session on a controller whose memory factory throws without a `user`, as a factory that
+     * prepares per-user model credentials does.
+     */
+    async function setup() {
+      const storage = new InMemoryStore();
+      const memory = new MockMemory({ storage });
+      const seenUsers: unknown[] = [];
+      const controller = makeControllerOn(storage, ({ requestContext }) => {
+        const caller = requestContext.get('user');
+        seenUsers.push(caller);
+        if (!caller) throw new Error(missingUserError);
+        return memory;
+      });
+      const mastra = new Mastra({ agentControllers: { code: controller }, storage });
+      await controller.init();
+      const session = await controller.createSession({
+        id: 'caller-session',
+        resourceId: 'caller-resource',
+        ownerId: controller.id,
+        requestContext: makeCallerContext(),
+      });
+      seenUsers.length = 0;
+      return { mastra, controller, session, seenUsers };
+    }
+
+    /** Builds the request context an authenticated request carries. */
+    function makeCallerContext() {
+      const requestContext = new RequestContext();
+      requestContext.set('user', user);
+      return requestContext;
+    }
+
+    const ok = { value: { ok: true } };
+
+    it.each([
+      {
+        name: 'GET session state',
+        route: GET_AGENT_CONTROLLER_SESSION_STATE_ROUTE,
+        body: {},
+        expected: {
+          value: expect.objectContaining({
+            sessionId: 'caller-session',
+            resourceId: 'caller-resource',
+            threadId: expect.any(String),
+          }),
+        },
+      },
+      {
+        name: 'GET permissions',
+        route: GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE,
+        body: {},
+        expected: { value: { categories: {}, tools: {}, grants: { categories: [], tools: [] } } },
+      },
+      {
+        name: 'GET om',
+        route: GET_AGENT_CONTROLLER_OM_RECORD_ROUTE,
+        body: {},
+        expected: { value: { record: undefined } },
+      },
+      { name: 'GET goal', route: GET_AGENT_CONTROLLER_GOAL_ROUTE, body: {}, expected: { value: { goal: undefined } } },
+      { name: 'POST abort', route: ABORT_AGENT_CONTROLLER_SESSION_ROUTE, body: {}, expected: ok },
+      {
+        name: 'POST tool-approval',
+        route: AGENT_CONTROLLER_TOOL_APPROVAL_ROUTE,
+        body: { toolCallId: 'call-1', approved: true },
+        expected: { value: { ok: false, reason: 'not_pending' } },
+      },
+      {
+        name: 'POST tool-suspension',
+        route: AGENT_CONTROLLER_TOOL_SUSPENSION_ROUTE,
+        body: { toolCallId: 'call-1', resumeData: 'yes' },
+        expected: { value: { ok: false, reason: 'no_pending_suspension' } },
+      },
+      {
+        name: 'POST steer',
+        route: STEER_AGENT_CONTROLLER_SESSION_ROUTE,
+        body: { message: 'steer' },
+        expected: ok,
+        background: 'steer',
+      },
+      {
+        name: 'POST follow-up',
+        route: FOLLOW_UP_AGENT_CONTROLLER_SESSION_ROUTE,
+        body: { message: 'follow up' },
+        expected: ok,
+        background: 'followUp',
+      },
+      { name: 'POST mode', route: SWITCH_AGENT_CONTROLLER_MODE_ROUTE, body: { modeId: 'plan' }, expected: ok },
+      {
+        name: 'POST model',
+        route: SWITCH_AGENT_CONTROLLER_MODEL_ROUTE,
+        body: { modelId: 'openai/gpt-4o' },
+        expected: ok,
+      },
+      {
+        name: 'POST notifications',
+        route: SEND_AGENT_CONTROLLER_NOTIFICATION_ROUTE,
+        body: { source: 'ci', kind: 'build', summary: 'done' },
+        expected: { value: expect.objectContaining({ decision: 'deliver', notificationId: expect.any(String) }) },
+      },
+      {
+        name: 'POST resource',
+        route: SET_AGENT_CONTROLLER_RESOURCE_ID_ROUTE,
+        body: { newResourceId: 'caller-resource-2' },
+        expected: ok,
+      },
+      {
+        name: 'POST goal',
+        route: SET_AGENT_CONTROLLER_GOAL_ROUTE,
+        body: { objective: 'ship it' },
+        expected: { value: { goal: expect.objectContaining({ objective: 'ship it', status: 'active' }) } },
+      },
+      {
+        name: 'PUT goal',
+        route: UPDATE_AGENT_CONTROLLER_GOAL_ROUTE,
+        body: { maxRuns: 2 },
+        expected: { value: { goal: undefined } },
+      },
+      { name: 'DELETE goal', route: CLEAR_AGENT_CONTROLLER_GOAL_ROUTE, body: {}, expected: ok },
+      {
+        name: 'PUT permissions/category',
+        route: SET_AGENT_CONTROLLER_CATEGORY_PERMISSION_ROUTE,
+        body: { category: 'edit', policy: 'allow' },
+        expected: ok,
+      },
+      {
+        name: 'PUT permissions/tool',
+        route: SET_AGENT_CONTROLLER_TOOL_PERMISSION_ROUTE,
+        body: { toolName: 'view', policy: 'allow' },
+        expected: ok,
+      },
+      {
+        name: 'DELETE permissions/grants/categories',
+        route: REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE,
+        body: { category: 'edit' },
+        expected: { value: { ok: true, revoked: false } },
+      },
+    ] as const)('$name hands the memory factory the caller', async ({ route, body, expected, ...row }) => {
+      const { mastra, controller, session, seenUsers } = await setup();
+      const accessCheck = vi.spyOn(controller, 'resolveSessionMemory');
+      const background = 'background' in row ? vi.spyOn(session, row.background) : undefined;
+
+      const outcome = await (route.handler as (input: unknown) => Promise<unknown>)({
+        mastra,
+        controllerId: 'code',
+        sessionId: 'caller-session',
+        requestContext: makeCallerContext(),
+        ...body,
+      }).then(
+        value => ({ value }),
+        (error: Error) => ({ error: error.message }),
+      );
+      // Acked work keeps running after the response and may resolve memory again.
+      await Promise.allSettled(background?.mock.results.map(result => result.value) ?? []);
+
+      expect(outcome).toEqual(expected);
+      // The run a route starts afterwards also reaches the factory with the user, so check the access check itself.
+      expect(accessCheck.mock.calls[0]?.[1]?.get('user')).toBe(user);
+      expect(seenUsers).toContain(user);
+      expect(seenUsers).not.toContain(undefined);
+    });
+
+    // Listing threads resolves memory through the session's thread store, which resolves it once per session
+    // without a caller context.
+    it.fails('GET resources lists the known resources for a caller whose memory factory needs the user', async () => {
+      const { mastra, seenUsers } = await setup();
+
+      const res = await GET_AGENT_CONTROLLER_RESOURCE_IDS_ROUTE.handler({
+        mastra,
+        controllerId: 'code',
+        sessionId: 'caller-session',
+        requestContext: makeCallerContext(),
+      } as any);
+
+      expect(res).toEqual({ resourceIds: ['caller-resource'] });
+      expect(seenUsers).not.toContain(undefined);
     });
   });
 

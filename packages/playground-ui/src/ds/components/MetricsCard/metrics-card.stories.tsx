@@ -189,7 +189,7 @@ function RoutesCard() {
           <Txt as="span" variant="body-sm" font="mono" tone="faint" className="w-14 shrink-0">
             {r.method}
           </Txt>
-          <Txt as="span" variant="body-sm" font="mono" tone="ink" className="truncate">
+          <Txt as="span" variant="body-sm" font="mono" tone="ink" truncate>
             {r.path}
           </Txt>
         </span>
@@ -205,7 +205,7 @@ function RoutesCard() {
         <MetricsCard.TitleMenu<Lens> title={spec.title} value={lens} onValueChange={setLens} options={LENS_OPTIONS} />
         <MetricsCard.Total value={String(routeStats.length)} />
       </MetricsCard.TopBar>
-      <MetricsCard.Content className="flex flex-col gap-4 overflow-visible">
+      <MetricsCard.Content variant="chart">
         <ShareBar
           key={lens}
           rows={rows}
@@ -261,7 +261,7 @@ function ActionsOnHoverCard() {
               className={starred ? undefined : onCardHover}
               onClick={() => setStarred(!starred)}
             >
-              <IconStar className={starred ? 'fill-current' : undefined} />
+              <IconStar filled={starred} />
             </MetricsCard.Action>
           </MetricsCard.Actions>
           <MetricsCard.Total value="2.6s" />
@@ -296,6 +296,32 @@ export const LoadingTotal: Story = {
           <MetricsLineChart data={requestsByHour} series={percentileSeries} height={200} showYAxis={false} isLoading />
         </MetricsCard.Content>
       </MetricsCard>
+    </div>
+  ),
+};
+
+/**
+ * `stale` on the card: a new range is loading, so the data on show is out of date. The total and
+ * the chart in `MetricsCard.Body` dim until it lands; the title stays. Shown next to a fresh card.
+ */
+export const Stale: Story = {
+  render: () => (
+    <div className="flex flex-wrap gap-4">
+      {[true, false].map(stale => (
+        <div key={String(stale)} style={{ width: '32rem' }}>
+          <MetricsCard stale={stale}>
+            <MetricsCard.TopBar>
+              <MetricsCard.Title>Latency</MetricsCard.Title>
+              <MetricsCard.Total value="2.6s" />
+            </MetricsCard.TopBar>
+            <MetricsCard.Content variant="chart">
+              <MetricsCard.Body>
+                <MetricsLineChart data={requestsByHour} series={percentileSeries} valueFormatter={ms} height={200} />
+              </MetricsCard.Body>
+            </MetricsCard.Content>
+          </MetricsCard>
+        </div>
+      ))}
     </div>
   ),
 };

@@ -27,7 +27,7 @@ function LockedValue({ label, value }: { label: string; value: string }) {
       <Txt as="span" id={labelId} variant="label" tone="muted">
         {label}
       </Txt>
-      <Txt as="p" variant="body" tone={value ? 'ink' : 'muted'} className="break-words">
+      <Txt as="p" variant="body" tone={value ? 'ink' : 'muted'} wrap="anywhere">
         {value || 'None'}
       </Txt>
     </div>
@@ -69,7 +69,7 @@ export function SkillSimpleForm({
         </Field>
       )}
 
-      <Field className="flex min-h-0 flex-1 flex-col gap-1.5">
+      <Field fill className="min-h-0 flex-1">
         <FieldLabel>Instructions</FieldLabel>
 
         {readOnly ? (
@@ -77,7 +77,7 @@ export function SkillSimpleForm({
             {instructions ? (
               <MarkdownRenderer>{instructions}</MarkdownRenderer>
             ) : (
-              <Txt variant="caption" tone="muted" className="italic">
+              <Txt variant="caption" tone="muted">
                 No instructions provided.
               </Txt>
             )}

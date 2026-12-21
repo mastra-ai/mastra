@@ -53,7 +53,12 @@ describe('channelReplyTypingStatus', () => {
 describe('ChannelReplyModeProcessor', () => {
   const render = { platform: 'slack', textDisplay: 'hidden', chatThread: {} } as never;
 
-  async function step(adapter: ChannelReplyModeAdapter | undefined, found: unknown = render, activeTools?: string[]) {
+  async function step(
+    adapter: ChannelReplyModeAdapter | undefined,
+    found: unknown = render,
+    activeTools?: string[],
+    tools: Record<string, unknown> = { other: {} },
+  ) {
     const messageList = new MessageList({});
     const requestContext = new RequestContext();
     requestContext.set('channel', { platform: 'slack', isDM: false });
@@ -64,7 +69,7 @@ describe('ChannelReplyModeProcessor', () => {
     const result = await processor.processInputStep({
       messageList,
       requestContext,
-      tools: { other: {} },
+      tools,
       activeTools,
       state: {},
     } as unknown as ProcessInputStepArgs);
@@ -94,5 +99,42 @@ describe('ChannelReplyModeProcessor', () => {
     const { result } = await step({ replyMode: 'tool' }, render, ['other']);
     expect(result!.activeTools).toEqual(['other', REPLY_TOOL_NAME]);
     expect((await step({ replyMode: 'tool' })).result).not.toHaveProperty('activeTools');
+  });
+
+  it("keeps the agent's own reply_in_thread instead of replacing it", async () => {
+    const own = { id: REPLY_TOOL_NAME };
+    const { result, guidance } = await step({ replyMode: 'tool' }, render, ['other'], {
+      other: {},
+      [REPLY_TOOL_NAME]: own,
+    });
+    expect(result!.tools![REPLY_TOOL_NAME]).toBe(own);
+    expect(result!.activeTools).toEqual(['other', REPLY_TOOL_NAME]);
+    expect(guidance).toHaveLength(1);
+  });
+
+  it("drops the agent's own reply_in_thread when reply text is shown, so replies don't post twice", async () => {
+    const shown = { platform: 'slack', textDisplay: 'show', chatThread: {} };
+    const { result, guidance } = await step({ replyMode: 'tool' }, shown, ['other', REPLY_TOOL_NAME], {
+      other: {},
+      [REPLY_TOOL_NAME]: { id: REPLY_TOOL_NAME },
+    });
+    expect(Object.keys(result!.tools!)).toEqual(['other']);
+    expect(result!.activeTools).toEqual(['other']);
+    // The guidance is for shown text, not for posting through a tool the step no longer has.
+    expect(guidance).toHaveLength(1);
+    expect(String(guidance[0]!.content)).not.toContain(REPLY_TOOL_NAME);
+  });
+
+  it("drops the agent's own reply_in_thread on runs that can't post through it", async () => {
+    const tools = { other: {}, [REPLY_TOOL_NAME]: { id: REPLY_TOOL_NAME } };
+    const active = ['other', REPLY_TOOL_NAME];
+    for (const { result, guidance } of [
+      await step({}, render, active, tools), // the run's adapter has no reply mode
+      await step({ replyMode: 'tool' }, null, active, tools), // the run has no chat thread
+    ]) {
+      expect(Object.keys(result!.tools!)).toEqual(['other']);
+      expect(result!.activeTools).toEqual(['other']);
+      expect(guidance).toHaveLength(0);
+    }
   });
 });

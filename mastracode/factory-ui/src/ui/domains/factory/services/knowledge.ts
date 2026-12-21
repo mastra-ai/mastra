@@ -5,6 +5,7 @@
  * reads the page store as the project's org and project scopes: the member sees org and project pages,
  * never another project's or a session's.
  */
+import type { Factory, KnowledgeChangeNotice } from '@mastra/client-js';
 import type {
   KnowledgeExplorerActivity,
   KnowledgeExplorerGraph,
@@ -14,9 +15,7 @@ import type {
 } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
 import type { KnowledgePagePayload } from '@mastra/playground-ui/domains/knowledge/pageTypes';
 
-import { isRecord } from '../../../../lib/isRecord';
-import { readSSE } from '../../../lib/readSSE';
-import { RequestError, requestJson } from './request';
+import { requestJson } from './request';
 
 export interface KnowledgeSearchPayload {
   results: Array<{ page: KnowledgePagePayload }>;
@@ -83,34 +82,17 @@ export function fetchKnowledgeSearch(
   });
 }
 
-/** One committed write the member can read: re-read what it names through the other routes. */
-export interface KnowledgeChangeNotice {
-  kind: 'scope' | 'page' | 'note' | 'pin';
-  op: string;
-  pageId?: string;
-  scopeId?: string;
-  at: string;
-}
-
 /** Follows the project's Knowledge change stream until it ends, errors or `signal` aborts. */
 export async function streamKnowledgeChanges(
-  baseUrl: string,
-  factoryProjectId: string,
+  factory: Factory,
   handlers: { onChange: (change: KnowledgeChangeNotice) => void; onConnected: () => void },
   signal: AbortSignal,
 ): Promise<void> {
-  const response = await fetch(`${knowledgeBase(baseUrl, factoryProjectId)}/events`, {
-    headers: { Accept: 'text/event-stream' },
-    credentials: 'include',
-    signal,
-  });
-  if (!response.ok || !response.body) {
-    throw new RequestError(`Knowledge change stream failed (${response.status})`, response.status);
-  }
+  const reader = (await factory.knowledgeChanges({ signal })).getReader();
   handlers.onConnected();
-  await readSSE(response.body, (event, data) => {
-    if (event !== 'change') return;
-    const parsed: unknown = JSON.parse(data);
-    if (isRecord(parsed)) handlers.onChange(parsed as unknown as KnowledgeChangeNotice);
-  });
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    handlers.onChange(value);
+  }
 }

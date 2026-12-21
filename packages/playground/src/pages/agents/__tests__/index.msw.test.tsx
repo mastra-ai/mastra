@@ -9,7 +9,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { http, HttpResponse } from 'msw';
 import { forwardRef } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
-import AgentsPage from '..';
+import AgentsPage from '../index';
 import {
   agentsList,
   agentsListWithSubagent,

@@ -75,8 +75,8 @@ describe('custom-board card menu', () => {
   });
 
   it("names the move into a board's completed phase a completion, on a board without a pull request loop", async () => {
-    // The server names the completed phase for every board, loop or not.
-    renderMenu('shipping', [{ ...releaseBoard, flow: { completed: 'shipped' } }]);
+    // A board's first terminal phase completes its cards, loop or not.
+    renderMenu('shipping');
     expect(await screen.findByRole('menuitem', { name: 'Mark shipped' })).toBeVisible();
     expect(screen.queryByRole('menuitem', { name: 'Move to Shipped' })).toBeNull();
   });

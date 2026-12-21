@@ -42,10 +42,18 @@ const launched = vi.hoisted(() => ({
 }));
 // Opening a real browser is the other edge: record the address the launcher opened instead.
 const opened = vi.hoisted(() => [] as string[]);
-vi.mock('node:child_process', async importOriginal => ({
-  ...(await importOriginal<typeof import('node:child_process')>()),
-  execFileSync: (_command: string, args: string[]) => void opened.push(args.at(-1)!),
-}));
+vi.mock('node:child_process', async importOriginal => {
+  const { EventEmitter } = await import('node:events');
+  return {
+    ...(await importOriginal<typeof import('node:child_process')>()),
+    spawn: (_command: string, args: string[]) => {
+      opened.push(args.at(-1)!);
+      const child = Object.assign(new EventEmitter(), { unref: () => {} });
+      queueMicrotask(() => child.emit('exit', 0));
+      return child;
+    },
+  };
+});
 // Mastra Code's own terminal UI is an edge too; reading the launch from the environment is the real code.
 vi.mock('@mastra/workstation', async importOriginal => ({
   ...(await importOriginal<typeof import('@mastra/workstation')>()),

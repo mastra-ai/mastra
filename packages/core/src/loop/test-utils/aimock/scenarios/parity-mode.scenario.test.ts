@@ -173,51 +173,6 @@ function failingScenario(overrides: Partial<EngineParityScenario> = {}): EngineP
 const FLAT_SCHEMA = z.object({ reply: z.string(), number: z.number() });
 const PARSED = { reply: 'hi', number: 7 };
 
-/**
- * The two ways the wrapped engines' structured-output chunks differ from
- * plain's: they emit `object-result` after `step-finish` but before
- * `finish` rather than before both, and their `step-finish`
- * payload does not carry the parsed object. Declaring both as the expectation
- * keeps every parsed value itself compared.
- */
-function declareWrappedObjectChunks(plain: EngineObservation): EngineObservation {
-  return {
-    requests: plain.requests,
-    turns: plain.turns.map(turn => {
-      const objectIndex = turn.chunkTypes.indexOf('object-result');
-      if (objectIndex < 0) return turn;
-      const move = <T>(list: T[]): T[] => {
-        const copy = [...list];
-        const [object] = copy.splice(objectIndex, 1);
-        copy.splice(turn.chunkTypes.filter(type => type !== 'object-result').indexOf('finish'), 0, object!);
-        return copy;
-      };
-      const chunkTypes = move(turn.chunkTypes);
-      const chunkPayloads = move(turn.chunkPayloads);
-      const stepFinish = chunkTypes.indexOf('step-finish');
-      const payload = chunkPayloads[stepFinish] as { output?: Record<string, unknown> } | undefined;
-      if (payload?.output && 'object' in payload.output) {
-        const output = { ...payload.output };
-        delete output.object;
-        chunkPayloads[stepFinish] = { ...payload, output };
-      }
-      return { ...turn, chunks: move(turn.chunks), chunkTypes, chunkPayloads };
-    }),
-  };
-}
-
-const objectChunkDifference: EngineDifference = {
-  reason:
-    'durable engines emit object-result after step-finish but before finish and omit the parsed object from step-finish',
-  expect: declareWrappedObjectChunks,
-};
-const DECLARE_OBJECT_CHUNKS = {
-  durable: objectChunkDifference,
-  evented: objectChunkDifference,
-  'native-default': objectChunkDifference,
-  'native-evented': objectChunkDifference,
-};
-
 function structuredScenario(overrides: Partial<EngineParityScenario> = {}): EngineParityScenario {
   return {
     model: { respond: () => textOnlyTape(JSON.stringify(PARSED)) },
@@ -476,7 +431,7 @@ describeParity('parity mode', target => {
   });
 
   it('records the structured output a run parsed, and compares it', async () => {
-    const results = await expectParity(target, structuredScenario({ differences: DECLARE_OBJECT_CHUNKS }));
+    const results = await expectParity(target, structuredScenario());
 
     for (const engine of ['plain', target] as const) {
       const turn = results[engine]!.turns[0]!;
@@ -490,11 +445,11 @@ describeParity('parity mode', target => {
       expect(turn.chunkPayloads[turn.chunkTypes.indexOf('object')]).toEqual({ object: PARSED });
     }
 
-    // The order difference the declaration above covers is real, on both sides.
-    const plainTypes = results.plain!.turns[0]!.chunkTypes;
-    expect(plainTypes.indexOf('object-result')).toBeLessThan(plainTypes.indexOf('step-finish'));
-    const wrappedTypes = results[target]!.turns[0]!.chunkTypes;
-    expect(wrappedTypes.indexOf('object-result')).toBe(wrappedTypes.indexOf('finish') - 1);
+    // Every engine emits the object before the step ends (COR-1547).
+    for (const engine of ['plain', target] as const) {
+      const types = results[engine]!.turns[0]!.chunkTypes;
+      expect(types.indexOf('object-result')).toBeLessThan(types.indexOf('step-finish'));
+    }
   });
 
   it('runs a generate() turn on plain and the target engine and compares it', async () => {
@@ -1231,9 +1186,6 @@ describe('expectEngineParity', () => {
             model,
           }),
         engines: ['plain', 'durable'],
-        differences: {
-          durable: DECLARE_OBJECT_CHUNKS.durable,
-        },
       }),
     ).catch((e: Error) => e);
 

@@ -1,9 +1,10 @@
+import { startBrowserLogin } from '@mastra/platform/auth';
 import type { WorkstationAuth } from '@mastra/workstation';
+import { MASTRA_PLATFORM_API_URL } from '../auth/client.js';
 import {
   loadCredentials,
   openBrowser as openInBrowser,
   saveCredentials,
-  startBrowserLogin,
   tryRefreshToken,
 } from '../auth/credentials.js';
 import type { Credentials } from '../auth/credentials.js';
@@ -76,15 +77,21 @@ export function workstationSession(
   const auth: WorkstationAuth = {
     async signIn(signal) {
       const before = await loadCredentials();
-      const login = await startBrowserLogin({ signal, source: 'mastra-cli' });
+      const login = await startBrowserLogin({
+        apiUrl: MASTRA_PLATFORM_API_URL,
+        source: 'mastra-cli',
+        signal,
+        openBrowser: false,
+      });
       try {
-        (options.openBrowser ?? openInBrowser)(login.url);
+        if (options.openBrowser) options.openBrowser(login.url);
+        else void openInBrowser(login.url);
       } catch {
         // The Workstation shows the address for a browser that didn't open.
       }
       return {
         url: login.url,
-        paste: address => login.paste(address),
+        paste: address => login.complete(address),
         done: login.credentials.then(async signedIn => {
           // A refresh still in flight was for the session this sign-in replaces: stop it and let it
           // settle, so it neither hands its token to this session's requests nor leaves its login
@@ -96,8 +103,7 @@ export function workstationSession(
           // The login replaced the saved credentials; keep the organization this person last chose.
           const keepOrg = !!before?.currentOrgId && before.user.id === signedIn.user.id;
           if (keepOrg) signedIn.currentOrgId = before!.currentOrgId;
-          // Saved again when the stopped refresh may have written its login after this one.
-          if (keepOrg || pending) await saveCredentials(signedIn);
+          await saveCredentials(signedIn);
           session = { token: signedIn.token, userId: signedIn.user.id };
           return {
             id: signedIn.user.id,

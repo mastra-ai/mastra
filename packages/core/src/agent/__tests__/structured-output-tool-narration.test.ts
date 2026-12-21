@@ -3,9 +3,12 @@ import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
+import { Mastra } from '../../mastra';
+import { InMemoryStore } from '../../storage/mock';
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
 import { createDurableAgent } from '../durable/create-durable-agent';
+import { createEventedAgent } from '../durable/create-evented-agent';
 
 /**
  * Regression tests for #25038: with direct-mode structured output, text the model writes before
@@ -124,26 +127,40 @@ describe('structured output with text before tool calls (#25038)', () => {
     });
   });
 
-  describe('durable agent', () => {
+  // The durable engines build the object where the step runs (COR-1547), so the narration step's
+  // pending tool call must keep it from becoming the answer there too.
+  describe.each(['durable', 'evented'] as const)('%s agent', engine => {
     let pubsub: EventEmitterPubSub;
+    let mastra: Mastra | undefined;
 
     beforeEach(() => {
       pubsub = new EventEmitterPubSub();
     });
 
     afterEach(async () => {
+      await mastra?.shutdown();
+      mastra = undefined;
       await pubsub.close();
     });
 
     it.each(cases)('resolves the final answer when $label precedes a tool call', async ({ intermediate }) => {
       const baseAgent = new Agent({
-        id: 'durable-narration-agent',
+        id: `${engine}-narration-agent`,
         name: 'Durable Narration Agent',
         instructions: 'Say what you will look up, then call tools.',
         model: createNarratingModel(intermediate, FINAL) as LanguageModelV2,
         tools: { lookup: lookupTool },
       });
-      const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
+      const durableAgent =
+        engine === 'durable'
+          ? createDurableAgent({ agent: baseAgent, pubsub })
+          : createEventedAgent({ agent: baseAgent, pubsub });
+      mastra = new Mastra({
+        agents: { [baseAgent.id]: durableAgent },
+        storage: new InMemoryStore(),
+        pubsub,
+        logger: false,
+      });
 
       const { output, cleanup } = await durableAgent.stream('What is the capital?', {
         maxSteps: 3,

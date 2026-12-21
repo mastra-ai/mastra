@@ -6,7 +6,7 @@
  */
 
 import { TracingEventType } from '@mastra/core/observability';
-import type { TracingEvent, AnyExportedSpan, SpanErrorInfo } from '@mastra/core/observability';
+import type { TracingEvent, AnyExportedSpan, SpanErrorInfo, SpanFilteredEvent } from '@mastra/core/observability';
 import type { BaseExporterConfig } from './base';
 import { BaseExporter } from './base';
 
@@ -312,6 +312,16 @@ export class TraceData<TRootData, TSpanData, TEventData, TMetadata> {
   }
 
   /**
+   * Register a span this exporter never saw start (another process did) so children can attach
+   * to it. It is never active here: nothing finishes or aborts it.
+   * @param args.spanId - The span ID
+   * @param args.spanData - The vendor-specific stand-in for the span
+   */
+  addRemoteSpan(args: { spanId: string; spanData: TSpanData }): void {
+    this.#spans.set(args.spanId, args.spanData);
+  }
+
+  /**
    * Check if a span exists (regardless of active state).
    * @param args.spanId - The span ID to check
    * @returns True if the span exists
@@ -484,6 +494,8 @@ export abstract class TrackingExporter<
   #traceMap = new Map<string, TraceData<TRootData, TSpanData, TEventData, TMetadata>>();
   /** Flag to prevent processing during shutdown */
   #shutdownStarted = false;
+  /** Span ends built from span_filtered events. They have no span data. */
+  #filteredEnds = new WeakSet<TracingEvent>();
   /** Flag to prevent concurrent hard cap enforcement */
   #hardCapEnforcementInProgress = false;
   /** Map of traceId to scheduled cleanup timeout */
@@ -504,6 +516,8 @@ export abstract class TrackingExporter<
   readonly #earlyQueueTTLMs: number;
   /** Delay before cleaning up completed traces */
   readonly #traceCleanupDelayMs: number;
+  /** Rebuilt spans whose registration is in flight (see `onSpanRebuilt`). */
+  #rebuilding = new Set<string>();
   /** Soft cap on traces awaiting cleanup */
   readonly #maxPendingCleanupTraces: number;
   /** Hard cap on total traces (will abort active spans if exceeded) */
@@ -818,7 +832,7 @@ export abstract class TrackingExporter<
             return true;
           }
           traceData.endSpan({ spanId: exportedSpan.id });
-          await this._finishSpan({ span: exportedSpan, traceData });
+          await this.#finishSpan(event, exportedSpan, traceData);
           // Check if we should schedule cleanup
           if (traceData.activeSpanCount() === 0) {
             this.#scheduleCleanup(exportedSpan.traceId);
@@ -1056,6 +1070,23 @@ export abstract class TrackingExporter<
   }): Promise<TSpanData | undefined>;
 
   /**
+   * Build a stand-in for a span rebuilt from a snapshot: it started in another process, which
+   * exported it, so here it only has to act as the parent of the spans started in this process.
+   * It is never finished or aborted. Return undefined (the default) when the vendor cannot attach
+   * children to a span it did not start here; those children are then dropped as before.
+   *
+   * @param args.span - The rebuilt span data
+   * @param args.traceData - The trace data container
+   * @returns The vendor-specific stand-in, or undefined
+   */
+  protected async _buildRemoteSpan(_args: {
+    span: AnyExportedSpan;
+    traceData: TraceData<TRootData, TSpanData, TEventData, TMetadata>;
+  }): Promise<TSpanData | undefined> {
+    return undefined;
+  }
+
+  /**
    * Update a span with new data (called on span_updated events).
    * Should update the vendor span with any new attributes, metrics, etc.
    *
@@ -1091,6 +1122,23 @@ export abstract class TrackingExporter<
     span: TSpanData;
     traceData: TraceData<TRootData, TSpanData, TEventData, TMetadata>;
     reason: SpanErrorInfo;
+  }): Promise<void>;
+
+  /**
+   * Close a span that gets no end event, because the end was dropped after the
+   * start was exported (called on span_filtered events). There is no end data,
+   * so only end the vendor span at `endTime`.
+   *
+   * Optional. Without it the span stays active, and `_abortSpan` closes it at shutdown.
+   *
+   * @param args.span - The vendor-specific span object to close
+   * @param args.endTime - When the span ended
+   * @param args.traceData - The trace data container
+   */
+  protected _closeFilteredSpan?(args: {
+    span: TSpanData;
+    endTime: Date;
+    traceData: TraceData<TRootData, TSpanData, TEventData, TMetadata>;
   }): Promise<void>;
 
   // ============================================================================
@@ -1138,6 +1186,71 @@ export abstract class TrackingExporter<
     }
   }
 
+  /**
+   * Register a span rebuilt from a snapshot (see `_buildRemoteSpan`). Spans started under it in
+   * this process then build normally instead of waiting for a start that already happened elsewhere.
+   */
+  async onSpanRebuilt(span: AnyExportedSpan): Promise<void> {
+    if (this.isDisabled || this.#shutdownStarted) {
+      return;
+    }
+    // Called again before each child of the span: tracked, or on its way, is the common case.
+    if (this.#traceMap.get(span.traceId)?.hasSpan({ spanId: span.id }) || this.#rebuilding.has(span.id)) {
+      return;
+    }
+    this.#rebuilding.add(span.id);
+    const tracked = this.#trackRebuiltSpan(span).finally(() => this.#rebuilding.delete(span.id));
+    // flush() waits for it, then builds the spans that wait for it as their parent.
+    this.#trackReplay(tracked.catch(() => {}));
+    await tracked;
+  }
+
+  async #trackRebuiltSpan(span: AnyExportedSpan): Promise<void> {
+    const { exportedSpan } = await this.applySpanFormatter({ type: TracingEventType.SPAN_STARTED, exportedSpan: span });
+    const traceId = exportedSpan.traceId;
+    const traceData = this.getTraceData({ traceId, method: 'onSpanRebuilt' });
+    try {
+      // Rebuilt in the process that started it: already tracked.
+      if (traceData.hasSpan({ spanId: exportedSpan.id })) {
+        return;
+      }
+      let rootAdded = false;
+      if (!this.skipBuildRootTask && !traceData.hasRoot()) {
+        // The root started elsewhere too; the rebuilt span's trace object stands in for it.
+        const rootData = await this._buildRoot({ span: exportedSpan, traceData });
+        if (!rootData) {
+          return;
+        }
+        traceData.addRoot({ rootId: exportedSpan.id, rootData });
+        rootAdded = true;
+      }
+      traceData.addBranch({ spanId: exportedSpan.id, parentSpanId: exportedSpan.parentSpanId });
+      const spanData = await this._buildRemoteSpan({ span: exportedSpan, traceData });
+      if (!spanData) {
+        this.logger.debug(`${this.name}: cannot attach children to a span started in another process`, {
+          traceId,
+          spanId: exportedSpan.id,
+        });
+        return;
+      }
+      traceData.addRemoteSpan({ spanId: exportedSpan.id, spanData });
+      if (exportedSpan.isRootSpan) {
+        traceData.markRootSpanProcessed();
+      }
+      if (rootAdded || exportedSpan.isRootSpan) {
+        this.#scheduleProcessWaitingForRoot(traceId);
+      }
+      this.#scheduleProcessWaitingFor(traceId, exportedSpan.id);
+    } catch (error) {
+      this.logger.error(`${this.name}: error registering rebuilt span`, { error, traceId, spanId: exportedSpan.id });
+    } finally {
+      // getTraceData cancelled any pending cleanup; nothing is active until a child starts.
+      if (traceData.activeSpanCount() === 0) {
+        this.#scheduleCleanup(traceId);
+      }
+    }
+  }
+
   protected async _exportTracingEvent(event: TracingEvent): Promise<void> {
     if (this.#shutdownStarted) {
       return;
@@ -1151,7 +1264,8 @@ export abstract class TrackingExporter<
     const traceId = event.exportedSpan.traceId;
     const traceData = this.getTraceData({ traceId, method });
 
-    const { exportedSpan } = await this._preExportTracingEvent(event);
+    // A span end built from a span_filtered event has no span data for the hook to read.
+    const { exportedSpan } = this.#filteredEnds.has(event) ? event : await this._preExportTracingEvent(event);
 
     // Handle root span building for exporters that need it
     if (!this.skipBuildRootTask && !traceData.hasRoot()) {
@@ -1277,7 +1391,7 @@ export abstract class TrackingExporter<
             break;
           }
           traceData.endSpan({ spanId: exportedSpan.id });
-          await this._finishSpan({ span: exportedSpan, traceData });
+          await this.#finishSpan(event, exportedSpan, traceData);
           // Schedule cleanup when all spans have ended
           if (traceData.activeSpanCount() === 0) {
             this.#scheduleCleanup(traceId);
@@ -1296,6 +1410,44 @@ export abstract class TrackingExporter<
     }
 
     await this._postExportTracingEvent();
+  }
+
+  /**
+   * The end of a span this exporter saw start was dropped. Close the span, so
+   * it is not aborted with an error at shutdown.
+   */
+  async onSpanFilteredEvent(event: SpanFilteredEvent): Promise<void> {
+    // A trace this exporter never saw has nothing to close.
+    if (!this._closeFilteredSpan || this.isDisabled || !this.#traceMap.has(event.traceId)) return;
+
+    // Handle it as a span end with no span data. It then waits for the span's
+    // start and stays behind the span's queued updates, the same way an end does.
+    const end: TracingEvent = {
+      type: TracingEventType.SPAN_ENDED,
+      exportedSpan: {
+        id: event.spanId,
+        traceId: event.traceId,
+        endTime: event.endTime,
+        isEvent: false,
+      } as AnyExportedSpan,
+    };
+    this.#filteredEnds.add(end);
+    await this._exportTracingEvent(end);
+  }
+
+  /** Finish a span with its end data, or only close it when the end comes from a span_filtered event. */
+  async #finishSpan(
+    event: TracingEvent,
+    span: AnyExportedSpan,
+    traceData: TraceData<TRootData, TSpanData, TEventData, TMetadata>,
+  ): Promise<void> {
+    if (!this.#filteredEnds.has(event)) {
+      return this._finishSpan({ span, traceData });
+    }
+    const spanData = traceData.getSpan({ spanId: span.id });
+    if (spanData && span.endTime) {
+      await this._closeFilteredSpan?.({ span: spanData, endTime: span.endTime, traceData });
+    }
   }
 
   // ============================================================================

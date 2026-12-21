@@ -46,7 +46,7 @@ export interface ProviderListProps {
    * offers them.
    */
   includedRows?: ReactNode;
-  /** Shown under the rows while a Mastra Gateway connection is listed, e.g. `MastraGatewayCreditsNotice`. */
+  /** Shown under the rows while a Mastra Gateway connection is listed, e.g. `GatewayCreditsNotice`. */
   gatewayNotice?: ReactNode;
   /** How Mastra Gateway bills, in the drawer, e.g. `MastraGatewayBilling` with the host's balance. */
   gatewayBilling?: ReactNode;

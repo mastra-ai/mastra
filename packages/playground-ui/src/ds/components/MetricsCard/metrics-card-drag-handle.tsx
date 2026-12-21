@@ -16,12 +16,7 @@ export type MetricsCardDragHandleProps = {
 /** The grip a card is dragged by, left of its title. Its negative margin keeps the top bar's height. */
 export function MetricsCardDragHandle({ className, ...props }: MetricsCardDragHandleProps) {
   return (
-    <Button
-      variant="ghost"
-      size="icon-sm"
-      className={cn('-my-1 shrink-0 cursor-grab active:cursor-grabbing', className)}
-      {...props}
-    >
+    <Button variant="ghost" size="icon-sm" grip className={cn('-my-1 shrink-0', className)} {...props}>
       <IconDotGrid2x3 />
     </Button>
   );
