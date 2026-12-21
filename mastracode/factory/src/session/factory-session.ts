@@ -376,7 +376,11 @@ export async function hydrateFactorySession(
     selectedModelId = await resolveTenantProviderDefaultModel(tenant, modeModelId);
     if (!selectedModelId && modeModelId) {
       // The built-in default is a model nobody chose, so it only runs on a provider the session can use.
-      if (!(await tenantCanUseModel(tenant, modeModelId))) throw missingModelError(args);
+      if (!(await tenantCanUseModel(tenant, modeModelId))) {
+        // A channel still answers after this error, on the built-in model, so its reply can say why.
+        await session.state.set({ factoryUnchosenModelId: modeModelId });
+        throw missingModelError(args);
+      }
       selectedModelId = modeModelId;
     }
   }

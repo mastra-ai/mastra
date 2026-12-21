@@ -5,7 +5,8 @@ import type { SourceControlSession } from '../storage/domains/source-control/bas
 import { hydrateSessionDefaultModel } from './default-model-hydration.js';
 import type { DefaultModelHydrationDependencies, DefaultModelHydrationSession } from './default-model-hydration.js';
 
-const { primeTenant, providerDefault } = vi.hoisted(() => ({
+const { primeTenant, providerDefault, canUseModel } = vi.hoisted(() => ({
+  canUseModel: vi.fn(async (_tenant: unknown, _modelId: string) => true),
   primeTenant: vi.fn(async (_tenant: unknown) => undefined),
   providerDefault: vi.fn(
     async (_tenant: unknown, _current: string | undefined): Promise<string | undefined> => undefined,
@@ -14,6 +15,7 @@ const { primeTenant, providerDefault } = vi.hoisted(() => ({
 vi.mock('../routes/tenant-credentials.js', () => ({
   primeTenantCredentialsForTenant: primeTenant,
   resolveTenantProviderDefaultModel: providerDefault,
+  tenantCanUseModel: canUseModel,
 }));
 
 const modelId = 'anthropic/claude-opus-5';
@@ -181,6 +183,29 @@ describe('hydrateSessionDefaultModel', () => {
     await hydrateSessionDefaultModel(session, createDependencies(null));
 
     expect(session.model.switch).not.toHaveBeenCalled();
+  });
+
+  it('records the built-in model as unchosen when no connected provider can run it', async () => {
+    canUseModel.mockResolvedValueOnce(false);
+    const state: Record<string, unknown> = {};
+    const session = createSession(state);
+
+    await hydrateSessionDefaultModel(session, createDependencies(null));
+
+    expect(canUseModel).toHaveBeenCalledWith(
+      { orgId: 'org-1', userId: 'user-1', credentialScope: 'user' },
+      'openai/mode-default',
+    );
+    expect(state.factoryUnchosenModelId).toBe('openai/mode-default');
+    expect(session.model.switch).not.toHaveBeenCalled();
+  });
+
+  it('does not record a usable built-in model as unchosen', async () => {
+    const state: Record<string, unknown> = {};
+
+    await hydrateSessionDefaultModel(createSession(state), createDependencies(null));
+
+    expect(state).not.toHaveProperty('factoryUnchosenModelId');
   });
 
   it('never consults provider defaults when a default was chosen', async () => {

@@ -487,6 +487,7 @@ describe('hydrateFactorySession', () => {
 
         expect(error).toMatchObject({ code: 'run_model_missing', message: expect.stringContaining(advice) });
         expect((error as Error).message).not.toContain('openai/');
+        expect(double.state.set).toHaveBeenCalledWith({ factoryUnchosenModelId: 'openai/gpt-5.5' });
         expect(double.model.switch).not.toHaveBeenCalled();
         expect(double.subagents.model.set).not.toHaveBeenCalled();
       } finally {

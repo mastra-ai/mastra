@@ -1,4 +1,8 @@
-import { primeTenantCredentialsForTenant, resolveTenantProviderDefaultModel } from '../routes/tenant-credentials.js';
+import {
+  primeTenantCredentialsForTenant,
+  resolveTenantProviderDefaultModel,
+  tenantCanUseModel,
+} from '../routes/tenant-credentials.js';
 import type { ModelDefaultsStorage } from '../storage/domains/model-defaults/base.js';
 import { effectiveModelScope } from '../storage/domains/projects/base.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
@@ -88,19 +92,23 @@ export async function hydrateSessionDefaultModel(
     if (binding) return;
     if (threadId && (await session.thread.firstUserMessage({ threadId }))) return;
 
+    const tenant = { orgId: sourceSession.orgId, userId: sourceSession.userId, credentialScope: modelScope };
     const scopedModelId =
       (modelScope === 'factory'
         ? project.defaultModelId
         : (await modelDefaults.get({ orgId: sourceSession.orgId, userId: sourceSession.userId }))?.modelId) ??
       // No chosen default: a connected provider's default, unless the current model is usable.
-      (await resolveTenantProviderDefaultModel(
-        { orgId: sourceSession.orgId, userId: sourceSession.userId, credentialScope: modelScope },
-        session.model.get() || undefined,
-      ).catch(error => {
+      (await resolveTenantProviderDefaultModel(tenant, session.model.get() || undefined).catch(error => {
         console.warn('[Factory default-model hydration] Unable to resolve a provider default model.', error);
         return undefined;
       }));
-    if (!scopedModelId) return;
+    if (!scopedModelId) {
+      const currentModelId = session.model.get();
+      if (currentModelId && !(await tenantCanUseModel(tenant, currentModelId))) {
+        await session.state.set({ factoryUnchosenModelId: currentModelId });
+      }
+      return;
+    }
     // A thread the session creates later (the UI binding its conventional
     // thread after a thread-agnostic request opened the session) starts from
     // the session default, not from the thread hydrated here.
