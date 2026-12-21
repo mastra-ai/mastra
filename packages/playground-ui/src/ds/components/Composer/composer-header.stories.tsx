@@ -5,7 +5,7 @@ import { Button } from '../Button';
 import { Checkbox } from '../Checkbox';
 import { Spinner } from '../Spinner';
 import { Composer, ComposerActions, ComposerBox, ComposerInput, ComposerRing } from './composer';
-import { ComposerHeader, ComposerHeaderActions, ComposerHeaderContent, ComposerHeaderRow } from './composer-header';
+import { ComposerHeader, ComposerHeaderContent, ComposerHeaderRow } from './composer-header';
 import { IconUser } from '@/ds/icons/central/IconUser';
 
 const meta: Meta<typeof ComposerHeader> = {
@@ -67,21 +67,10 @@ export const OverlayPlacement: Story = {
 };
 
 function OwnershipRow() {
-  const [owned, setOwned] = useState(false);
-
   return (
     <ComposerHeaderRow>
       <IconUser aria-hidden="true" />
-      <ComposerHeaderContent>
-        {owned ? 'You own this session.' : "You're viewing Sam's session. Take ownership to change its model."}
-      </ComposerHeaderContent>
-      {!owned && (
-        <ComposerHeaderActions>
-          <Button type="button" size="sm" onClick={() => setOwned(true)}>
-            Take ownership
-          </Button>
-        </ComposerHeaderActions>
-      )}
+      <ComposerHeaderContent>You're viewing Sam's session.</ComposerHeaderContent>
     </ComposerHeaderRow>
   );
 }
