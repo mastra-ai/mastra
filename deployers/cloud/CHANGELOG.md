@@ -1,5 +1,13 @@
 # @mastra/deployer-cloud
 
+## 1.92.0-alpha.8
+
+### Patch Changes
+
+- Updated dependencies [[`93186c7`](https://github.com/mastra-ai/mastra/commit/93186c79ed2bd08121ae3b597158da1455cb5f16), [`de192e9`](https://github.com/mastra-ai/mastra/commit/de192e9a9a0ec85b88052d453c02f7e1b2ec5c12), [`5e4025e`](https://github.com/mastra-ai/mastra/commit/5e4025e8b2dde34aa927e8a131c8d8d2209644a0), [`62686bf`](https://github.com/mastra-ai/mastra/commit/62686bfe5d039137f5e3f9306a2d19b16e446730), [`01d1ba5`](https://github.com/mastra-ai/mastra/commit/01d1ba5215eff3bfb6e46f8be9c67c04871ea99d), [`9e629f3`](https://github.com/mastra-ai/mastra/commit/9e629f3bb48fffad98bcdfa81c9267ccda866adb)]:
+  - @mastra/core@1.92.0-alpha.8
+  - @mastra/deployer@1.92.0-alpha.8
+
 ## 1.92.0-alpha.7
 
 ### Patch Changes

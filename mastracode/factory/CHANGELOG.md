@@ -1,5 +1,17 @@
 # @mastra/factory
 
+## 0.36.0-alpha.8
+
+### Patch Changes
+
+- Fixed Factory UI polling session state every second forever while the live stream was down. Polling now backs off (1s, 2s, 4s … up to 30s) until the stream reconnects, which cuts battery and network use on mobile. ([#34041](https://github.com/mastra-ai/mastra/pull/34041))
+- Updated dependencies [[`93186c7`](https://github.com/mastra-ai/mastra/commit/93186c79ed2bd08121ae3b597158da1455cb5f16), [`62686bf`](https://github.com/mastra-ai/mastra/commit/62686bfe5d039137f5e3f9306a2d19b16e446730), [`01d1ba5`](https://github.com/mastra-ai/mastra/commit/01d1ba5215eff3bfb6e46f8be9c67c04871ea99d), [`9e629f3`](https://github.com/mastra-ai/mastra/commit/9e629f3bb48fffad98bcdfa81c9267ccda866adb)]:
+  - @mastra/core@1.92.0-alpha.8
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/code-sdk@1.25.0-alpha.8
+  - @mastra/mcp@2.13.3-alpha.2
+  - @mastra/server@1.92.0-alpha.8
+
 ## 0.36.0-alpha.7
 
 ### Minor Changes

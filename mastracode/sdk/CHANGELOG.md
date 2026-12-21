@@ -1,5 +1,16 @@
 # @mastra/code-sdk
 
+## 1.25.0-alpha.8
+
+### Patch Changes
+
+- Updated dependencies [[`93186c7`](https://github.com/mastra-ai/mastra/commit/93186c79ed2bd08121ae3b597158da1455cb5f16), [`62686bf`](https://github.com/mastra-ai/mastra/commit/62686bfe5d039137f5e3f9306a2d19b16e446730), [`01d1ba5`](https://github.com/mastra-ai/mastra/commit/01d1ba5215eff3bfb6e46f8be9c67c04871ea99d), [`9e629f3`](https://github.com/mastra-ai/mastra/commit/9e629f3bb48fffad98bcdfa81c9267ccda866adb)]:
+  - @mastra/core@1.92.0-alpha.8
+  - @mastra/pg@1.42.0-alpha.6
+  - @mastra/libsql@1.36.0-alpha.7
+  - @mastra/client-js@1.67.0-alpha.8
+  - @mastra/mcp@2.13.3-alpha.2
+
 ## 1.25.0-alpha.7
 
 ### Patch Changes
