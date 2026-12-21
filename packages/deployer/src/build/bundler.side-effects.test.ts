@@ -51,4 +51,43 @@ describe('getInputOptions side-effect imports (#32986)', () => {
       await rm(projectRoot, { recursive: true, force: true });
     }
   });
+
+  it('still drops unused optimized dependency modules written under .mastra/.build', async () => {
+    const projectRoot = await mkdtemp(join(tmpdir(), 'mastra-bundler-optimized-deps-'));
+    const entryFile = join(projectRoot, 'src', 'index.ts');
+
+    try {
+      await mkdir(join(projectRoot, 'src'), { recursive: true });
+      await mkdir(join(projectRoot, '.mastra', '.build'), { recursive: true });
+      await Promise.all([
+        writeFile(entryFile, `import 'pure-dep';\nexport const value = 1;\n`),
+        writeFile(
+          join(projectRoot, '.mastra', '.build', 'pure-dep.mjs'),
+          `globalThis.__PURE_DEP_RAN = 'OPTIMIZED_DEP_MARKER';\n`,
+        ),
+      ]);
+
+      const inputOptions = await getInputOptions(
+        entryFile,
+        {
+          dependencies: new Map([['pure-dep', '.mastra/.build/pure-dep.mjs']]),
+          externalDependencies: new Map(),
+          workspaceMap: new Map(),
+        },
+        'node',
+        undefined,
+        { projectRoot },
+      );
+      const bundler = await rollup({ ...inputOptions, input: entryFile });
+      try {
+        const { output } = await bundler.generate({ format: 'esm' });
+        const code = output.map(chunk => ('code' in chunk ? chunk.code : '')).join('\n');
+        expect(code).not.toContain('OPTIMIZED_DEP_MARKER');
+      } finally {
+        await bundler.close();
+      }
+    } finally {
+      await rm(projectRoot, { recursive: true, force: true });
+    }
+  });
 });

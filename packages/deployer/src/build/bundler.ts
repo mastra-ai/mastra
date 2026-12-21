@@ -65,7 +65,11 @@ function isProjectFile(id: string, roots: string[]): boolean {
   if (!isAbsolute(path) || path.includes('\0')) return false;
   return roots.some(root => {
     const rel = relative(root, path);
-    return !rel.startsWith('..') && !isAbsolute(rel) && !rel.split(/[\\/]/).includes('node_modules');
+    const segments = rel.split(/[\\/]/);
+    // `.mastra` holds optimized dependency modules (`.mastra/.build`), not project source.
+    return (
+      !rel.startsWith('..') && !isAbsolute(rel) && !segments.includes('node_modules') && !segments.includes('.mastra')
+    );
   });
 }
 
