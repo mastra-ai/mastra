@@ -274,6 +274,31 @@ describe('evented workflow tracing across processes', () => {
     expect(order[0]).toBe('subscribed');
   });
 
+  // The first delivery of the start takes the run, then fails before it opens a run span. The broker delivers it again.
+  let watchFailed = false;
+  class FailedWatchPubSub extends UnixSocketPubSub {
+    publish(...[topic, event]: Parameters<UnixSocketPubSub['publish']>) {
+      if (!watchFailed && topic.startsWith('workflow.events.v2.')) {
+        watchFailed = true;
+        return Promise.reject(new Error('publish failed'));
+      }
+      return super.publish(topic, event);
+    }
+  }
+
+  it('nests the steps of every worker under the run span of a start delivered again after it failed', async () => {
+    watchFailed = false;
+    const api = await startProcess(false);
+    await startProcess(true, new FailedWatchPubSub(socket()));
+    await startProcess(true, new FailedWatchPubSub(socket()));
+
+    const run = await api.getWorkflow('split').createRun();
+    await run.startAsync({ inputData: {} });
+
+    await expectWholeTraces(1);
+    expect(watchFailed).toBe(true);
+  });
+
   // The suspend is held back: on `workflows`, where a worker handles it, or on `workflows-finish`, where the worker
   // that opened the run span hears of it.
   let suspendHeard: PromiseWithResolvers<void>;
