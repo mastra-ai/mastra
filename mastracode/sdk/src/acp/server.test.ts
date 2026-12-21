@@ -141,4 +141,25 @@ describe('ACP server stdout', () => {
     }
     expect(process.stdout.write).toBe(stdout);
   });
+
+  it('logs null-prototype objects and forwards stderr drain to stdout writers (#33366)', async () => {
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => false);
+    const closed = Promise.withResolvers<void>();
+    state.closed = closed.promise;
+    const server = runAcpServer(vi.fn());
+    try {
+      // eslint-disable-next-line no-console
+      expect(() => console.info('diag', Object.create(null))).not.toThrow();
+      expect(stderr.mock.calls.map(([c]) => String(c)).join('')).toContain('diag');
+      const drained = vi.fn();
+      process.stdout.once('drain', drained);
+      expect(process.stdout.write('backed up\n')).toBe(false);
+      process.stderr.emit('drain');
+      expect(drained).toHaveBeenCalledOnce();
+    } finally {
+      closed.resolve();
+      await server;
+    }
+  });
 });

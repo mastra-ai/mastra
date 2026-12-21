@@ -1,3 +1,4 @@
+import { Console } from 'node:console';
 import { Readable } from 'node:stream';
 import { AgentSideConnection, ndJsonStream } from '@agentclientprotocol/sdk';
 import { MastraCodeAcpAgent } from './agent.js';
@@ -14,12 +15,17 @@ export async function runAcpServer(createSession: AcpSessionFactory): Promise<vo
     write: chunk =>
       new Promise<void>((resolve, reject) => writeFrame(chunk, error => (error ? reject(error) : resolve()))),
   });
-  process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
+  // Redirected writes keep stdout's contract: if stderr is backed up, stdout emits 'drain' once stderr does.
+  process.stdout.write = ((...args: Parameters<typeof process.stderr.write>) => {
+    const ok = process.stderr.write(...args);
+    if (!ok) process.stderr.once('drain', () => process.stdout.emit('drain'));
+    return ok;
+  }) as typeof process.stdout.write;
   /* eslint-disable no-console */
   const { log: originalLog, info: originalInfo } = console;
-  console.log = console.info = (...args: unknown[]) => {
-    process.stderr.write(args.map(String).join(' ') + '\n');
-  };
+  const stderrConsole = new Console({ stdout: process.stderr, stderr: process.stderr });
+  console.log = stderrConsole.log.bind(stderrConsole);
+  console.info = stderrConsole.info.bind(stderrConsole);
   /* eslint-enable no-console */
   let agent: MastraCodeAcpAgent | undefined;
   let cleanupPromise: Promise<void> | undefined;
