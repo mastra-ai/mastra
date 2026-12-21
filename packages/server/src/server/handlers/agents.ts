@@ -2686,7 +2686,7 @@ async function validateSignalRunOwnership(
 function rejectBlockedSignal(settled: unknown): void {
   const decision = settled as { action?: unknown; reason?: unknown; runId?: unknown } | undefined;
   if (decision?.action !== 'blocked') return;
-  const message = `Signal not accepted: ${String(decision.reason)} (blocking run ${String(decision.runId)})`;
+  const message = `Signal not accepted${decision.reason ? `: ${String(decision.reason)}` : ''} (blocking run ${String(decision.runId)})`;
   throw new HTTPException(409, {
     message,
     res: new Response(
@@ -2714,6 +2714,18 @@ function handleSignalRoutingError(error: unknown, defaultMessage: string): never
 
 const sendAgentMessageResponseSchema = sendAgentSignalResponseSchema;
 
+const blockedSignalResponses = {
+  409: {
+    description: 'The runtime blocked the signal; nothing was delivered',
+    schema: z.object({
+      error: z.string(),
+      accepted: z.literal(false),
+      reason: z.string().optional(),
+      runId: z.string(),
+    }),
+  },
+};
+
 export const SEND_AGENT_SIGNAL_ROUTE: ServerRoute<
   InferParams<typeof agentIdPathParams, undefined, typeof sendAgentSignalBodySchema>,
   z.infer<typeof sendAgentSignalResponseSchema>,
@@ -2733,6 +2745,7 @@ export const SEND_AGENT_SIGNAL_ROUTE: ServerRoute<
   pathParamSchema: agentIdPathParams,
   bodySchema: sendAgentSignalBodySchema,
   responseSchema: sendAgentSignalResponseSchema,
+  errorResponses: blockedSignalResponses,
   summary: 'Send agent signal',
   description: 'Sends a signal to an active agent run or starts a memory thread run when the thread is idle',
   tags: ['Agents', 'Streaming'],
@@ -2947,6 +2960,7 @@ export const SEND_AGENT_MESSAGE_ROUTE = createRoute({
   pathParamSchema: agentIdPathParams,
   bodySchema: sendAgentMessageBodySchema,
   responseSchema: sendAgentMessageResponseSchema,
+  errorResponses: blockedSignalResponses,
   summary: 'Send agent message',
   description: 'Sends a user message to an active agent run or starts a memory thread run when the thread is idle',
   tags: ['Agents', 'Streaming'],
@@ -2976,6 +2990,7 @@ export const QUEUE_AGENT_MESSAGE_ROUTE = createRoute({
   pathParamSchema: agentIdPathParams,
   bodySchema: queueAgentMessageBodySchema,
   responseSchema: sendAgentMessageResponseSchema,
+  errorResponses: blockedSignalResponses,
   summary: 'Queue agent message',
   description:
     'Queues a user message to run after the active thread run completes, or starts a memory thread run when idle',
@@ -3006,6 +3021,7 @@ export const QUEUE_AGENT_SIGNAL_ROUTE = createRoute({
   pathParamSchema: agentIdPathParams,
   bodySchema: queueAgentSignalBodySchema,
   responseSchema: sendAgentSignalResponseSchema,
+  errorResponses: blockedSignalResponses,
   summary: 'Queue agent signal',
   description:
     'Queues a typed signal to run after the active thread run completes, or starts a memory thread run when idle',

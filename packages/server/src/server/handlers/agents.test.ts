@@ -1571,6 +1571,18 @@ describe('Agent Routes Authorization', () => {
       }
     });
 
+    it('documents the blocked 409 response in OpenAPI for every signal route (#32665)', () => {
+      for (const route of [
+        SEND_AGENT_SIGNAL_ROUTE,
+        SEND_AGENT_MESSAGE_ROUTE,
+        QUEUE_AGENT_MESSAGE_ROUTE,
+        QUEUE_AGENT_SIGNAL_ROUTE,
+      ]) {
+        expect(route.openapi?.responses).toHaveProperty('409');
+        expect(route.openapi?.responses).toHaveProperty('200');
+      }
+    });
+
     it('maps a scopes conflict to HTTP 400 on generate and stream', async () => {
       for (const route of [GENERATE_AGENT_ROUTE, STREAM_GENERATE_ROUTE]) {
         await expect(
