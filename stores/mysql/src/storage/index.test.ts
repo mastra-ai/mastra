@@ -204,4 +204,73 @@ describe('retention', () => {
       await pool.end();
     }
   });
+
+  // https://github.com/mastra-ai/mastra/issues/33890
+  it('prunes aged workflow snapshots and indexes updatedAt for it', async () => {
+    const pool = createPool({ ...TEST_CONFIG, connectionLimit: 1 });
+    const retentionStore = new MySQLStore({
+      ...TEST_CONFIG,
+      id: 'mysql-workflow-retention-test',
+      retention: { workflows: { workflowSnapshot: { maxAge: '10d' } } },
+    });
+    try {
+      await retentionStore.init();
+      // Start without the index so the assertion below proves prune created it.
+      const [existing] = await pool.query(
+        `SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE()
+           AND TABLE_NAME = 'mastra_workflow_snapshot' AND INDEX_NAME = 'mastra_workflowSnapshot_retention_idx'`,
+      );
+      if ((existing as unknown[]).length > 0) {
+        await pool.query('DROP INDEX `mastra_workflowSnapshot_retention_idx` ON `mastra_workflow_snapshot`');
+      }
+      const workflows = (await retentionStore.getStore('workflows'))!;
+      await workflows.dangerouslyClearAll();
+      await workflows.persistWorkflowSnapshot({
+        workflowName: 'wf',
+        runId: 'run-old',
+        snapshot: { status: 'success' } as any,
+      });
+      await workflows.persistWorkflowSnapshot({
+        workflowName: 'wf',
+        runId: 'run-recent',
+        snapshot: { status: 'success' } as any,
+      });
+      await pool.query(`UPDATE mastra_workflow_snapshot SET updatedAt = ?, createdAt = ? WHERE run_id = 'run-old'`, [
+        new Date(Date.now() - 30 * 86_400_000),
+        new Date(Date.now() - 30 * 86_400_000),
+      ]);
+      // Created long ago but updated recently: retention anchors on updatedAt, so it stays.
+      await workflows.persistWorkflowSnapshot({
+        workflowName: 'wf',
+        runId: 'run-old-but-active',
+        snapshot: { status: 'suspended' } as any,
+      });
+      await pool.query(`UPDATE mastra_workflow_snapshot SET createdAt = ? WHERE run_id = 'run-old-but-active'`, [
+        new Date(Date.now() - 30 * 86_400_000),
+      ]);
+
+      const results = await retentionStore.prune();
+      expect(results).toContainEqual({
+        domain: 'workflows',
+        table: 'mastra_workflow_snapshot',
+        deleted: 1,
+        done: true,
+      });
+      await expect(workflows.getWorkflowRunById({ runId: 'run-old', workflowName: 'wf' })).resolves.toBeNull();
+      await expect(workflows.getWorkflowRunById({ runId: 'run-recent', workflowName: 'wf' })).resolves.not.toBeNull();
+      await expect(
+        workflows.getWorkflowRunById({ runId: 'run-old-but-active', workflowName: 'wf' }),
+      ).resolves.not.toBeNull();
+
+      const [rows] = await pool.query(
+        `SELECT DISTINCT INDEX_NAME AS name FROM information_schema.STATISTICS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mastra_workflow_snapshot'
+           AND INDEX_NAME = 'mastra_workflowSnapshot_retention_idx'`,
+      );
+      expect(rows).toHaveLength(1);
+    } finally {
+      await retentionStore.close();
+      await pool.end();
+    }
+  });
 });
