@@ -75,14 +75,15 @@ export const agent = new Agent({
               name: 'storage',
               type: "'auto' | 'in-memory' | 'workspace'",
               description:
-                "Where the rest of a truncated result goes. `'in-memory'` keeps it in memory for the step and adds the `readToolResult` tool. `'workspace'` writes it to a file in the agent's workspace, which the model reads with the workspace file tools. `'auto'` uses `'workspace'` on a step where the agent has a writable workspace and the model can call its read tool, and `'in-memory'` otherwise.",
+                "Where the rest of a truncated result goes. `'in-memory'` keeps it in memory for the step and adds the `readToolResult` tool. `'workspace'` writes it to a file in the agent's workspace, which the model reads with the workspace file tools. `'auto'` uses `'workspace'` on a step where the agent's workspace can write to `directory` and the model can call its read tool, and `'in-memory'` otherwise.",
               isOptional: true,
               defaultValue: "'auto'",
             },
             {
               name: 'directory',
               type: 'string',
-              description: 'Workspace directory the result files are written to.',
+              description:
+                'Workspace directory the result files are written to. In a workspace with mounts, name a directory inside a writable mount.',
               isOptional: true,
               defaultValue: "'tool-results'",
             },
@@ -111,14 +112,14 @@ export const agent = new Agent({
     },
     {
       name: 'processInputStep',
-      type: '(args: ProcessInputStepArgs) => ProcessInputStepResult | undefined',
+      type: '(args: ProcessInputStepArgs) => Promise<ProcessInputStepResult | undefined>',
       description:
         "Adds the `readToolResult` tool for the step when a stored tool result is likely over budget. Returns undefined when no tool result is large, or when the step's results go to a workspace file.",
       isOptional: false,
     },
     {
       name: 'processLLMRequest',
-      type: '(args: ProcessLLMRequestArgs) => ProcessLLMRequestResult | undefined',
+      type: '(args: ProcessLLMRequestArgs) => ProcessLLMRequestResult | Promise<ProcessLLMRequestResult>',
       description:
         "Replaces each over-budget tool result in the outgoing prompt with a preview. When the step's results go to a workspace file, it writes the file first. Changes to the prompt are transient and are not persisted to the message list or memory.",
       isOptional: false,
@@ -234,7 +235,9 @@ Read it with mastra_workspace_read_file (path, offset, limit) or search it with 
 The file holds the value the model would have seen, laid out the same way as the in-memory preview but without soft wraps. Its line numbers match what the read tool returns. Keep these points in mind:
 
 - **File names**: A file is named after the tool and a hash of its content. A result is written once, identical results share one file, and different results never do.
-- **Missing files**: When a file is gone on a later turn, for example because the sandbox was replaced, the processor writes it again from the stored result.
+- **Missing files**: When a file is gone on a later step or turn, for example because the sandbox was replaced, the processor writes it again from the stored result.
+- **Long lines**: A line too long for the workspace read tool to return in one call is split across lines in the file. Every line can then be read whole.
+- **Mounts**: In a workspace with mounts, set `directory` to a path inside a writable mount, such as `/data/tool-results`. The default `tool-results` is outside every mount.
 - **Page size**: Results of the workspace read and search tools are never truncated or written to a file. Set their size with the workspace's [`maxOutputTokens` tool config](/reference/workspace/workspace-class#tool-configuration).
 - **Renamed tools**: The preview uses the names the workspace gives its tools.
 - **Cleanup**: The processor doesn't delete result files. They stay until you remove them or the workspace is discarded.
@@ -242,7 +245,7 @@ The file holds the value the model would have seen, laid out the same way as the
 
 ### Choose where results go
 
-By default, the processor decides on each step. It writes a workspace file when the agent has a writable workspace and the model can call the workspace read tool. Otherwise it keeps the result in memory and adds `readToolResult`. Set `storage` to force one:
+By default, the processor decides on each step. It writes a workspace file when the agent's workspace can write to `directory` and the model can call the workspace read tool. Otherwise it keeps the result in memory and adds `readToolResult`. Set `storage` to force one:
 
 ```typescript
 // Always keep results in memory, even when the agent has a workspace
@@ -252,7 +255,7 @@ new ToolResultTruncationProcessor({ storage: 'in-memory' })
 new ToolResultTruncationProcessor({ storage: 'workspace' })
 ```
 
-With `storage: 'workspace'`, the processor throws an error if an over-budget result arrives and the agent has no workspace, or its filesystem is read-only.
+With `storage: 'workspace'`, the processor throws an error if an over-budget result arrives and the agent has no workspace, or the workspace can't write to `directory`.
 
 ## When the processor leaves results untouched
 

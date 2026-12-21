@@ -62,6 +62,20 @@ const queryDatabase = createTool({
 });
 
 /** No `storage`: the processor picks the workspace file because the agent has a workspace. */
+/** A log that is one 50,000-character line: more than the workspace read tool returns in one call. */
+const LOG = 'word '.repeat(10000) + 'TAIL';
+
+/** The log as it is written to the file: wrapped at 600 characters, so the read tool can return every line whole. */
+const LOG_FILE = (LOG.match(/[^]{1,600}/g) ?? []).join('\n');
+const LOG_PATH = resultPath('readLog', LOG_FILE);
+
+const readLog = createTool({
+  id: 'readLog',
+  description: 'Reads the server log',
+  inputSchema: z.object({}),
+  execute: async () => LOG,
+});
+
 function truncation(storage?: 'in-memory' | 'workspace') {
   return new ToolResultTruncationProcessor({ maxTokens: 300, previewLines: 3, storage });
 }
@@ -384,6 +398,42 @@ describeForAllEngines('AIMock loop scenario: tool result truncation to a workspa
     expect(toolNames(requests[1])).not.toContain('readToolResult');
     expect(toolMessage(requests[1], 'call_1')).toBe(ROWS_PREVIEW);
     expect(await onDisk(ROWS_PATH)).toBe(ROWS_FILE);
+  });
+
+  it('wraps a one-line result in the file so the model can read its end with the workspace read tool', async () => {
+    const { requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'How does the log end?',
+      tools: { readLog },
+      workspace,
+      inputProcessors: [truncation()],
+      stopWhen: stepCountIs(4),
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', hasToolResult: false },
+          { toolCalls: [{ id: 'call_1', name: 'readLog', arguments: {} }] },
+        );
+        llm.on(
+          { endpoint: 'chat', toolCallId: 'call_1' },
+          {
+            toolCalls: [
+              { id: 'call_2', name: 'mastra_workspace_read_file', arguments: { path: LOG_PATH, offset: 84, limit: 1 } },
+            ],
+          },
+        );
+        llm.on({ endpoint: 'chat', toolCallId: 'call_2' }, { content: 'It ends with TAIL.' });
+      },
+    });
+
+    expect(toolMessage(requests[1], 'call_1')).toMatch(
+      new RegExp(`^Full result saved to ${LOG_PATH.replace('.', '\\.')}\\. Lines: 84\\n`),
+    );
+    expect(await onDisk(LOG_PATH)).toBe(LOG_FILE);
+    // The last line comes back whole, with no cut by the read tool.
+    const lastLine = toolMessage(requests[2], 'call_2')!;
+    expect(lastLine).toContain(`    84→${'word '.repeat(40)}TAIL`);
+    expect(lastLine).not.toContain('output truncated');
   });
 
   it('leaves a result within budget untouched and writes no file', async () => {

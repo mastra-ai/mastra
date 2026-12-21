@@ -9,7 +9,10 @@ import { z } from 'zod/v4';
 import type { MastraDBMessage } from '../../agent/message-list';
 import { createTool } from '../../tools';
 import { WORKSPACE_TOOLS } from '../../workspace/constants';
+import type { CompositeFilesystem } from '../../workspace/filesystem/composite-filesystem';
+import type { WorkspaceFilesystem } from '../../workspace/filesystem/filesystem';
 import { formatWithLineNumbers } from '../../workspace/line-utils';
+import { DEFAULT_MAX_OUTPUT_TOKENS } from '../../workspace/tools/output-helpers';
 import type { AnyWorkspace } from '../../workspace/workspace';
 import type { ProcessInputStepArgs, ProcessLLMRequestArgs, ProcessLLMRequestResult, Processor } from '../index';
 
@@ -50,14 +53,15 @@ export interface ToolResultTruncationProcessorOptions {
    * - `'in-memory'`: held in memory for the step. The model reads it with `readToolResult`.
    * - `'workspace'`: written to a file in the agent's workspace. The model reads it with the
    *   workspace file tools it already has, and no `readToolResult` tool is added. Throws when
-   *   the agent has no workspace with a writable filesystem.
-   * - `'auto'`: `'workspace'` on a step where the agent has a writable workspace and the model
-   *   can call its read tool, `'in-memory'` otherwise.
+   *   the agent has no workspace that can write to `directory`.
+   * - `'auto'`: `'workspace'` on a step where the agent's workspace can write to `directory` and
+   *   the model can call its read tool, `'in-memory'` otherwise.
    * @default 'auto'
    */
   storage?: 'auto' | 'in-memory' | 'workspace';
   /**
-   * Workspace directory the result files are written to.
+   * Workspace directory the result files are written to. In a workspace with mounts, name a
+   * directory inside a writable mount.
    * @default 'tool-results'
    */
   directory?: string;
@@ -65,6 +69,9 @@ export interface ToolResultTruncationProcessorOptions {
 
 /** One numbered line of a truncated result. `continued` marks a soft wrap of the line before it. */
 type ResultLine = { text: string; continued: boolean };
+
+/** A result written to a workspace file, and the preview sent for it with these tools on offer. */
+type ResultFile = { serialized: string; path: string; readTool: string; searchTool?: string; preview: string };
 
 type TruncationState = {
   /**
@@ -77,7 +84,7 @@ type TruncationState = {
    * text it was made from. A later step reuses it without laying the result out or touching the
    * filesystem again.
    */
-  files?: Map<string, { serialized: string; preview: string }>;
+  files?: Map<string, ResultFile>;
 };
 
 /** A tool result in the prompt that is over budget, with the value the model would have been sent. */
@@ -162,7 +169,7 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
     if (this.storage === 'workspace') return;
     if (!this.hasLargeResult(messages)) return;
     if (this.storage === 'auto') {
-      const access = fileAccess(await agent?.getWorkspace({ requestContext }), tools, activeTools);
+      const access = fileAccess(await agent?.getWorkspace({ requestContext }), tools, activeTools, this.directory);
       if (access.filesystem && access.canRead) return;
     }
     // A tool of the same name is the app's own: never shadow it.
@@ -211,7 +218,8 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
     workspace,
     state,
   }: ProcessLLMRequestArgs): Promise<ProcessLLMRequestResult> {
-    const { filesystem, readTool, grepTool, canRead, canSearch } = fileAccess(workspace, tools, activeTools);
+    const access = fileAccess(workspace, tools, activeTools, this.directory);
+    const { filesystem, readTool, grepTool } = access;
 
     // What the model reads back from a result file is never itself written to a file.
     const large = this.largeResults(prompt, [readTool, grepTool]);
@@ -220,26 +228,35 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
     if (!filesystem) {
       if (this.storage === 'auto') return;
       throw new Error(
-        "ToolResultTruncationProcessor: storage 'workspace' needs an agent workspace with a writable filesystem",
+        `ToolResultTruncationProcessor: storage 'workspace' needs an agent workspace that can write to "${this.directory}"`,
       );
     }
     // The model must be able to read the file, or a truncated result is lost to it.
-    if (!canRead) return;
+    if (!access.canRead) return;
+    const searchTool = access.canSearch ? grepTool : undefined;
+    // A line the read tool could not return whole would be lost past its cut, so wrap it sooner.
+    const lineTokens = Math.max(1, Math.min(this.lineTokens, Math.floor(access.readTokens / 2)));
 
     const stepState = state as TruncationState;
     const files = (stepState.files ??= new Map());
     const previews = new Map<LanguageModelV2ToolResultPart, string>();
     for (const { part, serialized, value } of large) {
       let file = files.get(part.toolCallId);
-      if (file?.serialized !== serialized) {
-        const lines = logicalLines(value, this.lineWidth);
+      // The preview is sent again only while it is still true: same result, same tools, file in place.
+      const current =
+        file?.serialized === serialized &&
+        file.readTool === readTool &&
+        file.searchTool === searchTool &&
+        (await filesystem.exists(file.path));
+      if (!file || !current) {
+        const lines = logicalLines(value, this.lineWidth).flatMap(line => wrap(line, this.lineWidth, lineTokens));
         const content = lines.join('\n');
         const path = `${this.directory}/${resultFileName(part.toolName, content)}`;
         // The name carries a hash of the content, so a file that exists already holds this result.
         if (!(await filesystem.exists(path))) {
           await filesystem.writeFile(path, content, { recursive: true });
         }
-        file = { serialized, preview: this.filePreview(path, lines, readTool, canSearch ? grepTool : undefined) };
+        file = { serialized, path, readTool, searchTool, preview: this.filePreview(path, lines, readTool, searchTool) };
         files.set(part.toolCallId, file);
       }
       previews.set(part, file.preview);
@@ -358,24 +375,22 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
       `Read it with ${readTool} (path, offset, limit)` +
       (searchTool ? ` or search it with ${searchTool}` : '') +
       '.';
+    const render = (shown: string[]) =>
+      shown.length > 0 ? `${header}\n${formatWithLineNumbers(shown.join('\n'))}` : header;
+    const fits = (shown: string[]) => estimateTokenCount(render(shown)) <= this.maxTokens;
+
     const shown: string[] = [];
-    // Tokens left for lines after the header. A line costs its text and its line number.
-    let room = this.maxTokens - estimateTokenCount(header);
     for (const line of lines.slice(0, this.previewLines)) {
-      const cost = estimateTokenCount(line) + 2;
-      if (line.length <= this.lineWidth && cost <= room) {
-        shown.push(line);
-        room -= cost;
-        continue;
-      }
-      // The first line is too long for the preview: show its start. The file holds all of it.
-      if (shown.length === 0 && room > 4) {
-        const start = line.slice(0, pairBoundary(line, Math.min(this.lineWidth, line.length)));
-        shown.push(`${fitTokens(start, Math.min(this.lineTokens, room - 4))[0]}…`);
-      }
-      break;
+      if (!fits([...shown, line])) break;
+      shown.push(line);
     }
-    return shown.length > 0 ? `${header}\n${formatWithLineNumbers(shown.join('\n'))}` : header;
+    // Not even the first line fits beside the header: show its start. The file holds all of it.
+    const room = this.maxTokens - estimateTokenCount(header) - 4;
+    if (shown.length === 0 && lines.length > 0 && room > 0) {
+      const start = `${fitTokens(lines[0]!, room)[0]}…`;
+      if (fits([start])) shown.push(start);
+    }
+    return render(shown);
   }
 
   private readPage(lines: ResultLine[], offset: number, limit: number | undefined): string {
@@ -456,26 +471,39 @@ function isOffered(
 }
 
 /**
- * How a result file in `workspace` would be written and read on this step. `filesystem` is set
- * only when the workspace has one that can be written to.
+ * How a result file in `directory` of `workspace` would be written and read on this step.
+ * `filesystem` is set only when the workspace can write there.
  */
 function fileAccess(
   workspace: AnyWorkspace | undefined,
   tools: Record<string, unknown> | undefined,
   activeTools: string[] | undefined,
+  directory: string,
 ) {
   // A workspace can rename its tools, so ask it what the model calls them.
   const toolsConfig = workspace?.getToolsConfig();
-  const readTool = toolsConfig?.[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE]?.name ?? WORKSPACE_TOOLS.FILESYSTEM.READ_FILE;
+  const read = toolsConfig?.[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE];
+  const readTool = read?.name ?? WORKSPACE_TOOLS.FILESYSTEM.READ_FILE;
   const grepTool = toolsConfig?.[WORKSPACE_TOOLS.FILESYSTEM.GREP]?.name ?? WORKSPACE_TOOLS.FILESYSTEM.GREP;
   const filesystem = workspace?.filesystem;
+  // A workspace with mounts sends each path to one of them. The directory may sit outside them
+  // all, or in one that is read-only.
+  const target = filesystem && hasMounts(filesystem) ? filesystem.getFilesystemForPath(directory) : filesystem;
   return {
-    filesystem: filesystem && !filesystem.readOnly ? filesystem : undefined,
+    filesystem: filesystem && target && !target.readOnly ? filesystem : undefined,
     readTool,
     grepTool,
+    /** Most tokens the read tool returns in one call. */
+    readTokens: read?.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
     canRead: isOffered(readTool, tools, activeTools),
     canSearch: isOffered(grepTool, tools, activeTools),
   };
+}
+
+function hasMounts(
+  filesystem: WorkspaceFilesystem,
+): filesystem is WorkspaceFilesystem & Pick<CompositeFilesystem, 'getFilesystemForPath'> {
+  return typeof (filesystem as Partial<CompositeFilesystem>).getFilesystemForPath === 'function';
 }
 
 /** A copy of `prompt` with each tool result in `previews` replaced by its preview. An error result stays an error. */
