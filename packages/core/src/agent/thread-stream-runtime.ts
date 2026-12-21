@@ -4012,17 +4012,54 @@ export class AgentThreadStreamRuntime {
         failThreadAdmission = reject;
       });
       this.#trackPendingThreadAdmission(state, key, runId, owner.agent.id, threadAdmission);
+      // A start its engine admits takes no lease: it runs as below, without the lease steps.
+      const admits = this.#startsAdmittedRun(owner.agent, key, streamOptions);
+      if (typeof admits === 'boolean' ? admits : await admits) {
+        const ownerActive = isOwnerActive();
+        if (!ownerActive || Date.now() >= expiresAt) {
+          if (state.activeThreadRunIds.get(key) === runId) {
+            state.activeThreadRunIds.delete(key);
+            state.signalQueues.discardPreRunQueue(key);
+          }
+          state.threadKeysByRunId.delete(runId);
+          state.storedSignals.settlePreRunWaiters(runId);
+          settleThreadAdmission({ action: 'blocked', runId });
+          const error = !ownerActive
+            ? `Claimed thread owner was released for ${describeThreadKey(key)}`
+            : `Claimed thread owner acceptance expired for ${describeThreadKey(key)}`;
+          releaseMessageIdentity(error);
+          await this.#drainPendingIdleSignals(state, pubsub, key, runId);
+          return { runId, error };
+        }
+        settleThreadAdmission({ action: 'local', runId });
+        try {
+          const output = toModelOutput<OUTPUT>(
+            await owner.agent.stream(signal, {
+              ...(streamOptions as any),
+              runId,
+              memory: withThreadMemory(streamOptions?.memory, owner.resourceId, owner.threadId),
+            }),
+          );
+          settleMessageIdentity?.({ runId });
+          if (messageIdentity) this.#releaseIdentityIfRunFailsBeforeModelStep(state, messageIdentity, runId, output);
+          return { runId, output };
+        } catch (error) {
+          const message = getErrorFromUnknown(error).message;
+          settleMessageIdentity?.({ runId, terminalReason: message });
+          state.threadKeysByRunId.delete(runId);
+          this.#cleanupPreparedRun(state, runId);
+          if (state.activeThreadRunIds.get(key) === runId) state.activeThreadRunIds.delete(key);
+          this.#publish(pubsub, key, { type: 'run-failed', runId, error: message });
+          this.#trimRunLater(pubsub, key, runId);
+          await this.#drainPendingIdleSignals(state, pubsub, key, runId);
+          return { runId, error: message };
+        }
+      }
       let lease: { acquired: boolean; owner?: string };
-      // A start its engine admits takes no lease.
-      let admitted = false;
       // A run that ended here can hold the lease until its worker settles it; take it over from its exact owner (COR-1676).
       const ended = state.storedSignals.endedRun(key);
       try {
-        const admits = this.#startsAdmittedRun(owner.agent, key, streamOptions);
-        admitted = typeof admits === 'boolean' ? admits : await admits;
-        lease = admitted
-          ? { acquired: true }
-          : await this.#acquireOrTransferThreadLease(pubsub, key, runId, ended?.run.runId, ended?.leaseOwner);
+        lease = await this.#acquireOrTransferThreadLease(pubsub, key, runId, ended?.run.runId, ended?.leaseOwner);
       } catch (error) {
         failThreadAdmission(error);
         // No run and no lease exist for this attempt yet, so unwind the run
@@ -4063,7 +4100,7 @@ export class AgentThreadStreamRuntime {
             : `Claimed thread owner acceptance expired for ${describeThreadKey(key)}`;
           releaseMessageIdentity(error);
           const drained = await this.#drainPendingIdleSignals(state, pubsub, key, lease.acquired ? runId : undefined);
-          if (lease.acquired && !drained && !admitted) this.#releaseThreadLease(pubsub, key, runId);
+          if (lease.acquired && !drained) this.#releaseThreadLease(pubsub, key, runId);
           return { runId, error };
         }
         if (lease.owner && isRetakeLeaseOwner(lease.owner)) {
@@ -4147,7 +4184,7 @@ export class AgentThreadStreamRuntime {
           error: message,
         });
         this.#trimRunLater(pubsub, key, runId);
-        if (!(await this.#drainPendingIdleSignals(state, pubsub, key, runId)) && !admitted) {
+        if (!(await this.#drainPendingIdleSignals(state, pubsub, key, runId))) {
           this.#releaseThreadLease(pubsub, key, runId);
         }
         return { runId, error: message };
@@ -7534,10 +7571,6 @@ export class AgentThreadStreamRuntime {
       return;
     }
 
-    // Settled before the run ends, so the thread's later lease steps decide without yielding for an agent whose
-    // store admits nothing. A failure here is asked again by the step that needs the answer.
-    void Promise.resolve(threadAdmissionStore(agent)).catch(() => {});
-
     if (registrationOptions?.strict) {
       return this.#registerRunStrict(agent, output, streamOptions, pubsub, threadId, resourceId, registrationOptions);
     }
@@ -7602,9 +7635,7 @@ export class AgentThreadStreamRuntime {
       // starts: if the acquire landed server-side but the response failed,
       // skipping renewal would let the lease expire mid-run; renewal
       // self-stops when we don't own the key.
-      if (record.admitted) {
-        // Its admission put the run on the thread, so it takes no lease.
-      } else if (takesLeaseFrom) {
+      if (takesLeaseFrom) {
         // Starts the renewal under the owner it took the lease with.
         const taken = await this.#acquireOrTransferThreadLease(resolvedPubSub, key, output.runId, takesLeaseFrom);
         if (taken.acquired) record.leaseOwner = state.leaseOwners.get(output.runId);
@@ -7678,23 +7709,18 @@ export class AgentThreadStreamRuntime {
     }
     const resolvedPubSub = this.#getPubSub(pubsub);
     const owner = this.#threadLeaseOwner(resolvedPubSub, output.runId, registrationOptions.generation);
-    if (registrationOptions.admitted) {
-      // Its admission put the run on the thread, so it takes no lease: `validate` checks the claim it was made under.
-      await registrationOptions.validate?.();
-    } else {
-      const lease = await this.#acquireThreadLease(resolvedPubSub, key, output.runId, owner);
-      if (!lease.acquired) {
-        throw new AgentThreadLeaseConflictError(output.runId, lease.owner ?? 'another owner');
-      }
-
-      // A failed external-ownership validation means another recovery attempt may
-      // already own this same runId. Do not release its indistinguishable thread
-      // lease; its TTL or the successor registration will take over renewal.
-      await registrationOptions.validate?.();
-
-      this.#stopLeaseRenewal(resolvedPubSub, output.runId);
-      this.#startLeaseRenewal(resolvedPubSub, key, output.runId, owner);
+    const lease = await this.#acquireThreadLease(resolvedPubSub, key, output.runId, owner);
+    if (!lease.acquired) {
+      throw new AgentThreadLeaseConflictError(output.runId, lease.owner ?? 'another owner');
     }
+
+    // A failed external-ownership validation means another recovery attempt may
+    // already own this same runId. Do not release its indistinguishable thread
+    // lease; its TTL or the successor registration will take over renewal.
+    await registrationOptions.validate?.();
+
+    this.#stopLeaseRenewal(resolvedPubSub, output.runId);
+    this.#startLeaseRenewal(resolvedPubSub, key, output.runId, owner);
     const { record, streamId, streamSeq, startBroadcast, cancelBroadcast, setSuspensionBoundaryHandler } =
       this.#attachInvocationOutput(
         state,
@@ -7738,8 +7764,7 @@ export class AgentThreadStreamRuntime {
 
       // Renewal is keyed by runId, so only the current record may stop or
       // release it; an older rollback must not disturb a newer registration.
-      // An admitted run took no lease to give back.
-      if (ownsCurrentRecord && !record.admitted) {
+      if (ownsCurrentRecord) {
         this.#stopLeaseRenewal(resolvedPubSub, record.runId);
         if (releaseLease) {
           await this.#getLeaseProvider(resolvedPubSub)
@@ -7808,6 +7833,233 @@ export class AgentThreadStreamRuntime {
     } else {
       this.#clearSuspendedRun(state, output.runId);
     }
+    if (record.continuation) {
+      setSuspensionBoundaryHandler(() => this.#publishRunSuspended(pubsub, key, record));
+    }
+    this.#watchThreadRunCompletion(state, pubsub, key, record, undefined, () => completionWatcherDisabled);
+    startBroadcast();
+    return { rollback, streamId, threadId, ...(resourceId ? { resourceId } : {}) };
+  }
+
+  /**
+   * @internal {@link registerRun} for a durable run. A run its engine admitted to the thread
+   * ({@link AgentThreadRunClaim.admitted}) registers the same way without the thread lease.
+   */
+  registerDurableRun<OUTPUT>(
+    agent: Agent<any, any, any, any>,
+    output: MastraModelOutput<OUTPUT>,
+    streamOptions: AgentExecutionOptions<OUTPUT>,
+    pubsub: PubSub | undefined,
+    registrationOptions: AgentThreadStrictRegistrationOptions,
+  ): Promise<AgentThreadRunRegistration> | undefined;
+  registerDurableRun<OUTPUT>(
+    agent: Agent<any, any, any, any>,
+    output: MastraModelOutput<OUTPUT>,
+    streamOptions: AgentExecutionOptions<OUTPUT>,
+    pubsub: PubSub | undefined,
+    registrationOptions: AgentThreadStreamRegistrationOptions,
+  ): Promise<AgentThreadRunRegistered> | undefined;
+  registerDurableRun<OUTPUT>(
+    agent: Agent<any, any, any, any>,
+    output: MastraModelOutput<OUTPUT>,
+    streamOptions: AgentExecutionOptions<OUTPUT>,
+    pubsub: PubSub | undefined,
+    registrationOptions: AgentThreadStrictRegistrationOptions | AgentThreadStreamRegistrationOptions,
+  ): Promise<AgentThreadRunRegistered | AgentThreadRunRegistration> | undefined {
+    const { threadId, resourceId } = this.#getThreadTarget(streamOptions);
+    if (!registrationOptions.admitted || !threadId) {
+      // Settled before the run ends, so the thread's later lease steps decide without yielding for an agent whose
+      // store admits nothing (a run without a fenced claim never asked it). A failure is asked again where needed.
+      if (threadId) void Promise.resolve(threadAdmissionStore(agent)).catch(() => {});
+      return registrationOptions.strict
+        ? this.registerRun(agent, output, streamOptions, pubsub, registrationOptions)
+        : this.registerRun(agent, output, streamOptions, pubsub, registrationOptions);
+    }
+    const preparedRun = streamOptions.abortSignal
+      ? this.#preparedRunsByAbortSignal.get(streamOptions.abortSignal)
+      : undefined;
+    if (preparedRun) preparedRun.output = new WeakRef(output);
+    return registrationOptions.strict
+      ? this.#registerAdmittedRunStrict(agent, output, streamOptions, pubsub, threadId, resourceId, registrationOptions)
+      : this.#registerAdmittedRun(agent, output, streamOptions, pubsub, threadId, resourceId, registrationOptions);
+  }
+
+  /** {@link registerRun}'s registration of a thread run, for a run admitted to the thread: it takes no lease. */
+  #registerAdmittedRun<OUTPUT>(
+    agent: Agent<any, any, any, any>,
+    output: MastraModelOutput<OUTPUT>,
+    streamOptions: AgentExecutionOptions<OUTPUT>,
+    pubsub: PubSub | undefined,
+    threadId: string,
+    resourceId: string | undefined,
+    registrationOptions: AgentThreadStreamRegistrationOptions,
+  ): Promise<AgentThreadRunRegistered> {
+    const state = this.#getState(pubsub);
+    this.#sweepStaleSuspendedRecords(state, pubsub);
+    const key = this.#threadKey(resourceId, threadId);
+    const runOptions = keepRunAutoResume(streamOptions, state.threadRunsById.get(output.runId)?.streamOptions);
+    const { record, streamId, streamSeq, startBroadcast, setSuspensionBoundaryHandler } = this.#attachInvocationOutput(
+      state,
+      agent,
+      output,
+      runOptions,
+      pubsub,
+      threadId,
+      resourceId,
+      registrationOptions,
+    );
+    // A run that starts past a parked one takes the thread over; the parked run stays resumable.
+    const activeRunId = state.activeThreadRunIds.get(key);
+    const displaced =
+      activeRunId !== undefined &&
+      activeRunId !== output.runId &&
+      state.threadKeysByRunId.get(activeRunId) === key &&
+      this.#isParkedRun(state, activeRunId)
+        ? activeRunId
+        : undefined;
+    const replaced = state.threadRunsById.get(output.runId);
+    if (registrationOptions.discardIfUnregistered && replaced?.lifecycle === 'suspended') {
+      record.replacedParkedRecord = replaced;
+    }
+    state.threadRunsById.set(output.runId, record);
+    state.threadRunsByStreamId.set(streamId, record);
+    state.registeredStreamIds.set(streamId, true);
+    state.threadKeysByRunId.set(output.runId, key);
+    state.activeThreadRunIds.set(key, output.runId);
+    state.activeThreadStreamIds.set(key, streamId);
+    state.lostRunsByThread.delete(key);
+    this.#takeQueuedSignalsAtRegistration(state, pubsub, key, record);
+    if (displaced) this.#stopReadingDisplacedRun(state, displaced);
+    const registered = (async () => {
+      await this.#ensureThreadControlSubscription(state, this.#getPubSub(pubsub), key).ready;
+      await this.#publishAndWait(pubsub, key, {
+        type: 'run-registered',
+        runId: output.runId,
+        streamId,
+        streamSeq,
+        sourceId: this.#getSourceId(),
+        agentId: agent.id,
+        generation: registrationOptions.generation,
+        ...(this.#isStorageBacked(record) ? { signalsStored: true } : {}),
+        ...(record.produced ? { mode: 'produced' as const } : {}),
+        ...(registrationOptions.discardIfUnregistered ? { discardable: true } : {}),
+      });
+      if (registrationOptions.discardIfUnregistered) this.#clearResumedSuspension(state, output.runId, runOptions);
+      record.replacedParkedRecord = undefined;
+      return { streamId, threadId, ...(resourceId ? { resourceId } : {}) };
+    })().catch(error => {
+      if (registrationOptions.discardIfUnregistered) state.unregisteredStreamIds.add(streamId);
+      throw error;
+    });
+    if (record.continuation) {
+      setSuspensionBoundaryHandler(() => this.#publishRunSuspended(pubsub, key, record));
+    }
+    void registered.then(startBroadcast, startBroadcast);
+    this.#watchThreadRunCompletion(state, pubsub, key, record, registered);
+    return registered;
+  }
+
+  /** {@link registerRun}'s strict registration, for a run admitted to the thread: it takes no lease. */
+  async #registerAdmittedRunStrict<OUTPUT>(
+    agent: Agent<any, any, any, any>,
+    output: MastraModelOutput<OUTPUT>,
+    streamOptions: AgentExecutionOptions<OUTPUT>,
+    pubsub: PubSub | undefined,
+    threadId: string,
+    resourceId: string | undefined,
+    registrationOptions: AgentThreadStrictRegistrationOptions,
+  ): Promise<AgentThreadRunRegistration> {
+    await registrationOptions.validate?.();
+
+    const state = this.#getState(pubsub);
+    this.#sweepStaleSuspendedRecords(state, pubsub);
+    const key = this.#threadKey(resourceId, threadId);
+    const activeRunId = state.activeThreadRunIds.get(key);
+    const activeRecord = activeRunId ? state.threadRunsById.get(activeRunId) : undefined;
+    if (activeRecord && activeRecord.runId !== output.runId && this.#isThreadBlockingRun(state, activeRecord)) {
+      throw new Error(`Cannot register run ${output.runId}: thread is already active with run ${activeRunId}`);
+    }
+    const resolvedPubSub = this.#getPubSub(pubsub);
+    const owner = this.#threadLeaseOwner(resolvedPubSub, output.runId, registrationOptions.generation);
+    // `validate` checks the claim the run was admitted under.
+    await registrationOptions.validate?.();
+    const { record, streamId, streamSeq, startBroadcast, cancelBroadcast, setSuspensionBoundaryHandler } =
+      this.#attachInvocationOutput(
+        state,
+        agent,
+        output,
+        streamOptions,
+        pubsub,
+        threadId,
+        resourceId,
+        registrationOptions,
+        owner,
+      );
+
+    let rolledBack = false;
+    let registrationPublished = false;
+    let completionWatcherDisabled = false;
+    const discardPublishedRegistration = () =>
+      this.#publishAndWait(pubsub, key, { type: 'run-discarded', runId: record.runId, streamId: record.streamId });
+    const rollback = async () => {
+      if (rolledBack) return;
+      rolledBack = true;
+      completionWatcherDisabled = true;
+      await cancelBroadcast();
+      if (state.threadRunsByStreamId.get(record.streamId) === record) {
+        state.threadRunsByStreamId.delete(record.streamId);
+      }
+      state.watchedThreadStreamIds.delete(record.streamId);
+      if (state.threadRunsById.get(record.runId) === record) {
+        state.threadRunsById.delete(record.runId);
+        if (state.threadKeysByRunId.get(record.runId) === key) {
+          state.threadKeysByRunId.delete(record.runId);
+        }
+      }
+      if (
+        state.activeThreadRunIds.get(key) === record.runId &&
+        state.activeThreadStreamIds.get(key) === record.streamId
+      ) {
+        state.activeThreadRunIds.delete(key);
+        state.activeThreadStreamIds.delete(key);
+      }
+      if (registrationPublished) await discardPublishedRegistration().catch(() => {});
+      this.#releaseUnusedThreadControlSubscription(state, key);
+    };
+
+    state.threadRunsById.set(output.runId, record);
+    state.threadRunsByStreamId.set(streamId, record);
+    state.registeredStreamIds.set(streamId, true);
+    state.threadKeysByRunId.set(output.runId, key);
+    state.activeThreadRunIds.set(key, output.runId);
+    state.activeThreadStreamIds.set(key, streamId);
+    this.#takeQueuedSignalsAtRegistration(state, pubsub, key, record);
+
+    try {
+      await this.#ensureThreadControlSubscription(state, resolvedPubSub, key).ready;
+      await this.#publishAndWait(pubsub, key, {
+        type: 'run-registered',
+        runId: output.runId,
+        streamId,
+        streamSeq,
+        sourceId: this.#getSourceId(),
+        agentId: agent.id,
+        generation: registrationOptions.generation,
+        supersedes: record.supersedes,
+        ...(this.#isStorageBacked(record) ? { signalsStored: true } : {}),
+        ...(record.produced ? { mode: 'produced' as const } : {}),
+      });
+      registrationPublished = true;
+      await registrationOptions.validate?.();
+    } catch (error) {
+      if (!rolledBack) {
+        await rollback();
+        if (!registrationPublished) await discardPublishedRegistration().catch(() => {});
+      }
+      throw error;
+    }
+    state.lostRunsByThread.delete(key);
+    this.#clearResumedSuspension(state, output.runId, streamOptions);
     if (record.continuation) {
       setSuspensionBoundaryHandler(() => this.#publishRunSuspended(pubsub, key, record));
     }

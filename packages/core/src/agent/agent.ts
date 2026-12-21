@@ -13459,7 +13459,7 @@ export class Agent<
           : {}),
       } as AgentExecutionOptions<TOutput>;
       executionFence.throwIfLost();
-      threadRegistration = await agentThreadStreamRuntime.registerRun(
+      threadRegistration = await agentThreadStreamRuntime.registerDurableRun(
         this as unknown as Agent<any, any, any, any>,
         stream.output,
         recoverStreamOptions,
@@ -15196,7 +15196,7 @@ export class Agent<
 
       const producedThreadStream = this.#producesThreadStream(workflowInput.options?.callOutputProcessors === true);
       // Install thread controls and lease renewal before shared dispatch can hand renewal to a worker.
-      const threadRegistration = agentThreadStreamRuntime.registerRun(
+      const threadRegistration = agentThreadStreamRuntime.registerDurableRun(
         this as unknown as Agent<any, any, any, any>,
         output,
         options as AgentExecutionOptions<TOutput>,
@@ -16218,7 +16218,7 @@ export class Agent<
           entry.holdsCallOutputProcessors === true ||
           (options as { outputProcessors?: unknown } | undefined)?.outputProcessors !== undefined,
       );
-      const registered = await agentThreadStreamRuntime.registerRun(
+      const registered = await agentThreadStreamRuntime.registerDurableRun(
         this as unknown as Agent<any, any, any, any>,
         output,
         resumeStreamOptions,
