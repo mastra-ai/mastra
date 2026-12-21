@@ -40,3 +40,33 @@ export {
   type SeriesColorItem,
   type SeriesHue,
 } from './series-colors';
+export {
+  metricsLayout,
+  spanAggregateGate,
+  traceAggregateGate,
+  traceRetentionMinDate,
+  type AggregateGate,
+  type MetricsLayout,
+  type SpanAggregateGate,
+  type SpanAggregateScope,
+  type TraceAggregateGate,
+  type TraceAggregateScope,
+} from './aggregate-gates';
+export {
+  breakdownModelsRequests,
+  breakdownOpeningTab,
+  breakdownSpansRequests,
+  breakdownTabs,
+  breakdownTracesRequests,
+} from './breakdown-requests';
+export { isEntityTab, type BreakdownTraceTabName } from './breakdown';
+export { distinctIdsRequests } from './distinct-ids';
+export { agentSpendRows, spendRows, type SpendRow } from './spend-rows';
+export {
+  agentRunsTotal,
+  failureRateTotal,
+  latencyTotal,
+  tokenUsageTotal,
+  traceVolumeTotal,
+  usageTotal,
+} from './card-totals';

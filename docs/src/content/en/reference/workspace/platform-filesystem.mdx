@@ -69,7 +69,7 @@ const agent = new Agent({
   id: 'file-agent',
   name: 'File Agent',
   instructions: 'You are a research assistant that reads and writes reports.',
-  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  model: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
   workspace,
 })
 ```
@@ -112,98 +112,99 @@ await fs.writeFile('/analyses/repo.md', 'x') // throws WorkspaceReadOnlyError
 
 <PropertiesTable
   content={[
-  {
-    name: 'accessToken',
-    type: 'string',
-    description: 'Platform access token. Falls back to the MASTRA_PLATFORM_ACCESS_TOKEN environment variable.',
-    isOptional: true,
-  },
-  {
-    name: 'projectId',
-    type: 'string',
-    description: 'Platform project ID. Falls back to the MASTRA_PROJECT_ID environment variable.',
-    isOptional: true,
-  },
-  {
-    name: 'bucketName',
-    type: 'string',
-    description:
-      'Platform bucket name to store files in. Falls back to the MASTRA_PLATFORM_BUCKET_NAME environment variable.',
-    isOptional: true,
-  },
-  {
-    name: 'readOnly',
-    type: 'boolean',
-    description: 'When true, all mutating calls throw WorkspaceReadOnlyError.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-  {
-    name: 'displayName',
-    type: 'string',
-    description: 'Human-readable name shown in workspace UIs.',
-    isOptional: true,
-  },
-  {
-    name: 'description',
-    type: 'string',
-    description: 'Short description shown in workspace UIs.',
-    isOptional: true,
-  },
-  {
-    name: 'icon',
-    type: 'FilesystemIcon',
-    description: 'Icon shown in workspace UIs.',
-    isOptional: true,
-  },
-  {
-    name: 'instructions',
-    type: 'string | ((opts: { defaultInstructions: string; requestContext?: RequestContext }) => string)',
-    description:
-      'Custom instructions returned by getInstructions(). A string fully replaces the defaults; a function receives the defaults and can extend or customize them per-request.',
-    isOptional: true,
-  },
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this filesystem instance.',
-    isOptional: true,
-    defaultValue: 'Auto-generated',
-  },
-  {
-    name: 'fetch',
-    type: 'typeof fetch',
-    description: 'Custom fetch implementation, mainly for testing.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'accessToken',
+      type: 'string | (() => string | Promise<string>)',
+      description:
+        'Platform access token or a function called before every request to resolve the token. Falls back to the MASTRA_PLATFORM_ACCESS_TOKEN environment variable.',
+      isOptional: true,
+    },
+    {
+      name: 'projectId',
+      type: 'string',
+      description: 'Platform project ID. Falls back to the MASTRA_PROJECT_ID environment variable.',
+      isOptional: true,
+    },
+    {
+      name: 'bucketName',
+      type: 'string',
+      description:
+        'Platform bucket name to store files in. Falls back to the MASTRA_PLATFORM_BUCKET_NAME environment variable.',
+      isOptional: true,
+    },
+    {
+      name: 'readOnly',
+      type: 'boolean',
+      description: 'When true, all mutating calls throw WorkspaceReadOnlyError.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'displayName',
+      type: 'string',
+      description: 'Human-readable name shown in workspace UIs.',
+      isOptional: true,
+    },
+    {
+      name: 'description',
+      type: 'string',
+      description: 'Short description shown in workspace UIs.',
+      isOptional: true,
+    },
+    {
+      name: 'icon',
+      type: 'FilesystemIcon',
+      description: 'Icon shown in workspace UIs.',
+      isOptional: true,
+    },
+    {
+      name: 'instructions',
+      type: 'string | ((opts: { defaultInstructions: string; requestContext?: RequestContext }) => string)',
+      description:
+        'Custom instructions returned by getInstructions(). A string fully replaces the defaults; a function receives the defaults and can extend or customize them per-request.',
+      isOptional: true,
+    },
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this filesystem instance.',
+      isOptional: true,
+      defaultValue: 'Auto-generated',
+    },
+    {
+      name: 'fetch',
+      type: 'typeof fetch',
+      description: 'Custom fetch implementation, mainly for testing.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Filesystem instance identifier.',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: "Provider name ('PlatformFilesystem').",
-  },
-  {
-    name: 'provider',
-    type: 'string',
-    description: "Provider identifier ('platform').",
-  },
-  {
-    name: 'readOnly',
-    type: 'boolean | undefined',
-    description: 'Whether the filesystem was mounted read-only.',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Filesystem instance identifier.',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: "Provider name ('PlatformFilesystem').",
+    },
+    {
+      name: 'provider',
+      type: 'string',
+      description: "Provider identifier ('platform').",
+    },
+    {
+      name: 'readOnly',
+      type: 'boolean | undefined',
+      description: 'Whether the filesystem was mounted read-only.',
+    },
+  ]}
 />
 
 ## Errors

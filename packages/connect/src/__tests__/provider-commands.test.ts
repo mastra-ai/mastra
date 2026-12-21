@@ -294,6 +294,27 @@ const action = createAction({
 export default action;
 `;
 
+const looseObjectTemplate = `import { z } from 'zod';
+import { createAction } from 'nango';
+
+const InputSchema = z.object({ value: z.looseObject({ nested: z.looseObject({}).optional() }) });
+const OutputSchema = z.object({ value: z.string() }).loose();
+
+const action = createAction({
+  description: 'Echo a value that keeps unknown keys.',
+  version: '1.0.0',
+  input: InputSchema,
+  output: OutputSchema,
+  scopes: [],
+  exec: async (nango, input): Promise<z.infer<typeof OutputSchema>> => {
+    const response = await nango.post({ endpoint: '/echo', data: z.looseObject({}).parse(input) });
+    return OutputSchema.parse(response.data);
+  },
+});
+
+export default action;
+`;
+
 const arrayBufferResponseTypeTemplate = `import { z } from 'zod';
 import { createAction } from 'nango';
 
@@ -640,6 +661,7 @@ describe('maintainer provider commands', () => {
         writeFileSync(resolve(actionDir, 'generic-proxy-request.ts'), genericProxyRequestTemplate);
         writeFileSync(resolve(actionDir, 'random-uuid-import.ts'), randomUuidImportTemplate);
         writeFileSync(resolve(actionDir, 'paginate-only.ts'), paginateOnlyTemplate);
+        writeFileSync(resolve(actionDir, 'loose-object.ts'), looseObjectTemplate);
       }
     }
     const integrationsDir = resolve(packageRoot, '.templates', 'integrations');
@@ -1030,7 +1052,7 @@ export default action;
       'first-provider (1 action templates) [installed as custom]',
     ]);
     expect(listProviders({ installedOnly: false, search: 'second' })).toEqual([
-      'second-provider (14 action templates)',
+      'second-provider (15 action templates)',
     ]);
   });
 
@@ -1231,10 +1253,22 @@ export default action;
     );
     expect(paginateTool).toContain('platformProxy.paginate<{ id: string }>(config)');
 
+    // `z.looseObject()` and `.loose()` don't exist in zod 3, which the package supports.
+    const looseObjectTool = readFileSync(
+      resolve(packageRoot, 'src/providers/second-provider/tools/loose-object.ts'),
+      'utf8',
+    );
+    expect(looseObjectTool).toMatch(
+      /value: z\s*\.object\(\{\s*nested: z\s*\.object\(\{\}\)\s*\.passthrough\(\)\s*\.optional\(\),?\s*\}\)\s*\.passthrough\(\)/,
+    );
+    expect(looseObjectTool).toMatch(/data: z\s*\.object\(\{\}\)\s*\.passthrough\(\)\s*\.parse\(input\)/);
+    expect(looseObjectTool).toMatch(/OutputSchema = z\s*\.object\(\{ value: z\.string\(\) \}\)\s*\.passthrough\(\)/);
+    expect(looseObjectTool).not.toMatch(/looseObject\(|\.loose\(/);
+
     const manifest = JSON.parse(
       readFileSync(resolve(packageRoot, 'src/providers/second-provider/.manifest.json'), 'utf8'),
     ) as { toolCount: number; skippedActions: { action: string; reason: string }[] };
-    expect(manifest.toolCount).toBe(13);
+    expect(manifest.toolCount).toBe(14);
     expect(manifest.skippedActions).toEqual([
       {
         action: 'unsupported-no-proxy',
@@ -1293,7 +1327,7 @@ export default action;
     expect(providerIndex).not.toContain('.stale.generate-123');
     expect(listProviders({ installedOnly: true })).toEqual([
       'local <- first-provider (1 tools, 0 skipped)',
-      'other <- second-provider (13 tools, 1 skipped)',
+      'other <- second-provider (14 tools, 1 skipped)',
     ]);
   });
 
@@ -1306,27 +1340,30 @@ export default action;
     ).rejects.toThrow("Local ID 'local' already exists without a generator manifest");
   });
 
-  it('rejects local ID collisions between different template providers', async () => {
-    await addProvider({ providerId: 'first-provider', localId: 'shared', yes: true, expectedTemplateSha: templateSha });
-
-    await expect(
-      addProvider({ providerId: 'second-provider', localId: 'shared', yes: true, expectedTemplateSha: templateSha }),
-    ).rejects.toThrow("Local ID 'shared' is already assigned to template provider 'first-provider'");
-  });
-
-  it('rejects aliases that normalize to an installed provider connection env var', async () => {
-    await addProvider({
-      providerId: 'first-provider',
-      localId: 'foo-bar',
-      yes: true,
-      expectedTemplateSha: templateSha,
-    });
-
-    await expect(
-      addProvider({ providerId: 'second-provider', localId: 'foo_bar', yes: true, expectedTemplateSha: templateSha }),
-    ).rejects.toThrow(
+  it.each([
+    [
+      'rejects local ID collisions between different template providers',
+      'shared',
+      'shared',
+      "Local ID 'shared' is already assigned to template provider 'first-provider'",
+    ],
+    [
+      'rejects aliases that normalize to an installed provider connection env var',
+      'foo-bar',
+      'foo_bar',
       "Local ID 'foo_bar' conflicts with installed provider 'foo-bar' via MASTRA_FOO_BAR_CONNECTION_ID",
-    );
+    ],
+  ] as const)('%s', async (_title, localId, localIdValue, expected) => {
+    await addProvider({ providerId: 'first-provider', localId, yes: true, expectedTemplateSha: templateSha });
+
+    await expect(
+      addProvider({
+        providerId: 'second-provider',
+        localId: localIdValue,
+        yes: true,
+        expectedTemplateSha: templateSha,
+      }),
+    ).rejects.toThrow(expected);
   });
 
   it('refuses to overwrite an unmanaged provider directory', async () => {

@@ -69,6 +69,10 @@ export type SerializedOMCurrentRecord = {
   activeObservations?: string;
   /** The snapshot's observation token count; tokens appended since are added to the new generation. */
   observationTokenCount?: number;
+  /** The snapshot's buffered reflection; a buffered-reflection swap only applies if it is still stored. */
+  bufferedReflection?: string | null;
+  /** The snapshot's reflected line count; a buffered-reflection swap only applies if it is still stored. */
+  reflectedObservationLineCount?: number | null;
 };
 
 export type StorageRequest =
@@ -115,6 +119,16 @@ export type StorageRequest =
       op: 'loadMany';
       tableName: TABLE_NAMES | string;
       ids: string[];
+    }
+  | {
+      /** Reads one thread's messages in `createdAt` order through the by_thread_created index. */
+      op: 'listMessagesWindow';
+      tableName: TABLE_NAMES | string;
+      /** Reads one thread through by_thread_created; without it, reads the whole resource through by_resource_created. */
+      threadId?: string;
+      resourceId?: string;
+      direction: 'asc' | 'desc';
+      limit: number;
     }
   | {
       op: 'clearTable' | 'dropTable';

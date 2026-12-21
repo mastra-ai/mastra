@@ -1,5 +1,6 @@
 import type { DraggableChildrenFn, DropResult, DroppableProvided } from '@hello-pangea/dnd';
 import { DragDropContext, Droppable } from '@hello-pangea/dnd';
+import { cn } from '@/lib/utils';
 
 export interface ContentBlocksProps<T> {
   children: React.ReactNode;
@@ -42,7 +43,8 @@ export function ContentBlocks<T>({ children, items, onChange, className, renderD
     <DragDropContext onDragEnd={handleDragEnd}>
       <Droppable droppableId="droppable" renderClone={renderDragPreview && dragPreviewOnBody(items, renderDragPreview)}>
         {(provided: DroppableProvided) => (
-          <div {...provided.droppableProps} ref={provided.innerRef} className={className}>
+          // A column: the blocks stack and stretch to its width, and the drop placeholder takes a row of its own.
+          <div {...provided.droppableProps} ref={provided.innerRef} className={cn('flex flex-col', className)}>
             {children}
             {provided.placeholder}
           </div>

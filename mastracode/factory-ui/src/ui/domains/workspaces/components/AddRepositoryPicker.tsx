@@ -1,4 +1,4 @@
-import { AddRepositoryDrawerContent } from '@mastra/playground-ui/components/RepositoryList';
+import { AddRepositoryDialog } from '@mastra/playground-ui/components/RepositoryList';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { useDebouncedValue } from '@mastra/playground-ui/hooks/use-debounced-value';
@@ -20,11 +20,13 @@ export function AddRepositoryPicker({
   factory,
   addingRepository,
   linkError,
+  onOpenChange,
   onAddRepository,
 }: {
   factory: FactoryProject;
   addingRepository?: SourceControlRepository;
   linkError?: Error;
+  onOpenChange: (open: boolean) => void;
   onAddRepository: (repo: SourceControlRepository) => void;
 }) {
   const [query, setQuery] = useState('');
@@ -78,7 +80,9 @@ export function AddRepositoryPicker({
   const byKey = new Map(available.map(repo => [repositoryKey(repo), repo]));
 
   return (
-    <AddRepositoryDrawerContent
+    <AddRepositoryDialog
+      open
+      onOpenChange={onOpenChange}
       repositories={available.map(repo => ({
         key: repositoryKey(repo),
         fullName: repo.fullName,

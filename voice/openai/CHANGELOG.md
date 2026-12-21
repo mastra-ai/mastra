@@ -1,5 +1,25 @@
 # @mastra/voice-openai
 
+## 0.13.6
+
+### Patch Changes
+
+- Fixed `OpenAIVoice` so it can be created with only a speech key or only a listening key, for example as the speech output of a `CompositeVoice`. The constructor now requires at least one key. Listening-only configurations report no speakers, and calling `speak()` or `listen()` without the corresponding key reports an error at call time. ([#33081](https://github.com/mastra-ai/mastra/pull/33081))
+
+## 0.13.6-alpha.0
+
+### Patch Changes
+
+- Fixed `OpenAIVoice` so it can be created with only a speech key or only a listening key, for example as the speech output of a `CompositeVoice`. The constructor now requires at least one key. Listening-only configurations report no speakers, and calling `speak()` or `listen()` without the corresponding key reports an error at call time. ([#33081](https://github.com/mastra-ai/mastra/pull/33081))
+
+## 0.13.5
+
+### Patch Changes
+
+- Stopped publishing JavaScript source maps (`.js.map` and `.cjs.map` files) and their `//# sourceMappingURL=` comments. They made up more than half of the installed size of some packages and pointed at `src/*.ts` files that are not included in the package. ([#31176](https://github.com/mastra-ai/mastra/pull/31176))
+
+- Stopped publishing TypeScript declaration map files (`.d.ts.map`). They pointed at source files that are not included in the package, so they could not be used after install. Installs are smaller (about 1,050 fewer files and 2 MB less for `@mastra/core`), and go to definition and type checking work exactly as before. ([#31173](https://github.com/mastra-ai/mastra/pull/31173))
+
 ## 0.13.5-alpha.0
 
 ### Patch Changes

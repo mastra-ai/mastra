@@ -1,2 +1,2 @@
 export { Metadata } from './metadata';
-export type { MetadataProps } from './metadata';
+export type { MetadataItemProps, MetadataProps } from './metadata';

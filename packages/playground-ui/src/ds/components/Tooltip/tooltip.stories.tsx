@@ -1,13 +1,16 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { Badge } from '../Badge';
 import { Button } from '../Button';
+import { Txt } from '../Txt';
 import { InfoTooltip } from './info-tooltip';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './tooltip';
+import { ShortcutHint } from '@/ds/components/Kbd/shortcut-hint';
 import { IconCircleInfo } from '@/ds/icons/central/IconCircleInfo';
 import { IconFloppyDisk1 } from '@/ds/icons/central/IconFloppyDisk1';
 import { cn } from '@/lib/utils';
 
 const meta: Meta<typeof Tooltip> = {
-  title: 'Elements/Tooltip',
+  title: 'Design System/Elements/Tooltip',
   component: Tooltip,
   decorators: [
     Story => (
@@ -23,12 +26,6 @@ const meta: Meta<typeof Tooltip> = {
 
 export default meta;
 type Story = StoryObj<typeof Tooltip>;
-
-const KbdHint = ({ children }: { children: React.ReactNode }) => (
-  <kbd className="ml-1 inline-flex items-center justify-center rounded-sm bg-muted px-1.5 py-0.5 font-mono text-meta text-muted-foreground">
-    {children}
-  </kbd>
-);
 
 export const Default: Story = {
   render: () => (
@@ -50,8 +47,7 @@ export const WithKeyboardShortcut: Story = {
         </Button>
       </TooltipTrigger>
       <TooltipContent>
-        Save changes
-        <KbdHint>S</KbdHint>
+        <ShortcutHint label="Save changes" shortcut="S" />
       </TooltipContent>
     </Tooltip>
   ),
@@ -62,7 +58,7 @@ export const WithIcon: Story = {
     <Tooltip>
       <TooltipTrigger asChild>
         <button className="rounded p-1 hover:bg-fill-subtle" aria-label="More information">
-          <IconCircleInfo className="size-4 text-muted-foreground" />
+          <IconCircleInfo tone="muted" className="size-4" />
         </button>
       </TooltipTrigger>
       <TooltipContent>More information</TooltipContent>
@@ -83,7 +79,7 @@ export const InfoTooltipDefault: Story = {
 
 export const InfoTooltipRichContent: Story = {
   render: () => (
-    <InfoTooltip aria-label="What is trace intelligence?" contentClassName="max-w-sm space-y-3 p-4">
+    <InfoTooltip aria-label="What is trace intelligence?" variant="rich">
       <p>Every trace is analyzed for signals, and similar traces are clustered into themes.</p>
       <p className="text-muted-foreground">Snapshots show how themes appear, grow, and fade.</p>
     </InfoTooltip>
@@ -183,13 +179,48 @@ export const UsingRenderProp: Story = {
   ),
 };
 
+/** `term` marks a word in running text that has more behind it, with the dotted underline a HoverCard term has. */
+export const Term: Story = {
+  render: () => (
+    <Txt variant="caption" tone="muted" className="max-w-xs">
+      Blocks are combined in order to form the system prompt. You can{' '}
+      <Tooltip>
+        <TooltipTrigger term className="inline">
+          use variables
+        </TooltipTrigger>
+        <TooltipContent side="bottom">Variables are filled in from the request context.</TooltipContent>
+      </Tooltip>{' '}
+      in any block.
+    </Txt>
+  ),
+};
+
+/** `focusable` puts a trigger that isn't a control (a badge, a status, an icon) in the tab order, with a focus ring. */
+export const Focusable: Story = {
+  render: () => (
+    <Tooltip>
+      <TooltipTrigger focusable render={<span />} role="note" aria-label="Dynamic workflow">
+        <Badge variant="blue">Dynamic</Badge>
+      </TooltipTrigger>
+      <TooltipContent>Registered via the dynamic-workflows API and saved in storage</TooltipContent>
+    </Tooltip>
+  ),
+};
+
 export const AllSides: Story = {
   render: () => (
     <div className="grid grid-cols-2 gap-8 p-12">
-      {(['top', 'right', 'bottom', 'left'] as const).map(side => (
+      {(
+        [
+          ['top', 'Top'],
+          ['right', 'Right'],
+          ['bottom', 'Bottom'],
+          ['left', 'Left'],
+        ] as const
+      ).map(([side, label]) => (
         <Tooltip key={side}>
           <TooltipTrigger asChild>
-            <Button className="capitalize">{side}</Button>
+            <Button>{label}</Button>
           </TooltipTrigger>
           <TooltipContent side={side}>Tooltip on {side}</TooltipContent>
         </Tooltip>

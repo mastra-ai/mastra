@@ -6,7 +6,7 @@ import type { WorkflowRunState } from '@mastra/core/workflows';
 import dotenv from 'dotenv';
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi, afterEach } from 'vitest';
 
-import { CloudflareStore } from '..';
+import { CloudflareStore } from '../index';
 import { createSampleTrace, createSampleWorkflowSnapshot, retryUntil } from './test-utils';
 import type { CloudflareStoreConfig } from './types';
 

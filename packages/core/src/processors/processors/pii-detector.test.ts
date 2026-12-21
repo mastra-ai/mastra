@@ -80,10 +80,13 @@ describe('PIIDetector', () => {
   });
 
   describe('basic functionality', () => {
-    it('should return messages unchanged when no PII is detected', async () => {
+    it.each([
+      ['should return messages unchanged when no PII is detected', 'Hello world'],
+      ['should handle messages with empty text content', ''],
+    ] as const)('%s', async (_title, input) => {
       const model = setupMockModel(createMockPIIResult());
       const detector = new PIIDetector({ model });
-      const messages = [createTestMessage('Hello world')];
+      const messages = [createTestMessage(input)];
 
       const result = await detector.processInput({ messages, abort: vi.fn() as any });
 
@@ -111,17 +114,6 @@ describe('PIIDetector', () => {
           createdAt: new Date(),
         },
       ];
-
-      const result = await detector.processInput({ messages, abort: vi.fn() as any });
-
-      expect(result).toHaveLength(1);
-      expect(result[0]).toBe(messages[0]);
-    });
-
-    it('should handle messages with empty text content', async () => {
-      const model = setupMockModel(createMockPIIResult());
-      const detector = new PIIDetector({ model });
-      const messages = [createTestMessage('')];
 
       const result = await detector.processInput({ messages, abort: vi.fn() as any });
 
@@ -1040,7 +1032,11 @@ describe('PIIDetector', () => {
       expect(llmCallCount).toBe(0);
     });
 
-    it('should detect phone numbers via regex during streaming', async () => {
+    it.each([
+      ['should detect phone numbers via regex during streaming', 'Call me at 555-123-4567'],
+      ['should detect SSN via regex during streaming', 'SSN: 123-45-6789'],
+      ['should detect credit card numbers via regex during streaming', 'Card: 4111-1111-1111-1111'],
+    ] as const)('%s', async (_title, text) => {
       const model = setupMockModel(createMockPIIResult());
       const detector = new PIIDetector({ model, strategy: 'filter', detectionTypes: REGEX_ONLY_TYPES });
 
@@ -1048,55 +1044,7 @@ describe('PIIDetector', () => {
         type: 'text-delta',
         payload: {
           id: 'test-id',
-          text: 'Call me at 555-123-4567',
-        },
-        runId: 'test-run-id',
-        from: ChunkFrom.AGENT,
-      };
-
-      const result = await detector.processOutputStream({
-        part,
-        streamParts: [],
-        state: {},
-        abort: vi.fn() as any,
-      });
-
-      expect(result).toBeNull();
-    });
-
-    it('should detect SSN via regex during streaming', async () => {
-      const model = setupMockModel(createMockPIIResult());
-      const detector = new PIIDetector({ model, strategy: 'filter', detectionTypes: REGEX_ONLY_TYPES });
-
-      const part: ChunkType = {
-        type: 'text-delta',
-        payload: {
-          id: 'test-id',
-          text: 'SSN: 123-45-6789',
-        },
-        runId: 'test-run-id',
-        from: ChunkFrom.AGENT,
-      };
-
-      const result = await detector.processOutputStream({
-        part,
-        streamParts: [],
-        state: {},
-        abort: vi.fn() as any,
-      });
-
-      expect(result).toBeNull();
-    });
-
-    it('should detect credit card numbers via regex during streaming', async () => {
-      const model = setupMockModel(createMockPIIResult());
-      const detector = new PIIDetector({ model, strategy: 'filter', detectionTypes: REGEX_ONLY_TYPES });
-
-      const part: ChunkType = {
-        type: 'text-delta',
-        payload: {
-          id: 'test-id',
-          text: 'Card: 4111-1111-1111-1111',
+          text,
         },
         runId: 'test-run-id',
         from: ChunkFrom.AGENT,
@@ -1728,6 +1676,83 @@ describe('PIIDetector', () => {
 
       // LLM was called once on flush
       expect(llmCallCount).toBe(1);
+    });
+
+    it.each([[['aadhaar']], [['email', 'aadhaar']], [['toString']], [['constructor']]])(
+      'holds streamed text for a custom type with no regex (%j) until the LLM checks it (#33650)',
+      async detectionTypes => {
+        const detections: PIIDetection[] = [
+          {
+            type: detectionTypes.at(-1)!,
+            value: '0123 4567 8901',
+            confidence: 0.9,
+            start: 14,
+            end: 28,
+            redacted_value: '[REDACTED]',
+          },
+        ];
+        const model = setupMockModel(
+          createMockPIIResult([detectionTypes.at(-1)!], detections, 'Your ID is on [REDACTED]'),
+        );
+        const detector = new PIIDetector({ model, strategy: 'block', detectionTypes });
+        const state: Record<string, any> = {};
+
+        const released = await detector.processOutputStream({
+          part: {
+            type: 'text-delta',
+            payload: { id: 'test-id', text: 'Your ID is on 0123 4567 8901' },
+            runId: 'test-run-id',
+            from: ChunkFrom.AGENT,
+          },
+          streamParts: [],
+          state,
+          abort: vi.fn() as any,
+        });
+        expect(released).toBeNull();
+
+        const mockAbort = vi.fn().mockImplementation(() => {
+          throw new TripWire('PII detected');
+        });
+        await expect(
+          detector.processOutputStream({
+            part: { type: 'step-finish' as any, payload: {}, runId: 'test-run-id', from: ChunkFrom.AGENT },
+            streamParts: [],
+            state,
+            abort: mockAbort as any,
+          }),
+        ).rejects.toThrow('PII detected');
+      },
+    );
+
+    it('keeps a whitespace chunk in order behind held text', async () => {
+      const model = setupMockModel(createMockPIIResult([], [], undefined));
+      const detector = new PIIDetector({ model, strategy: 'block', detectionTypes: ['aadhaar'] });
+      const state: Record<string, any> = {};
+      const out: string[] = [];
+      const collect = (r: any) => {
+        if (r?.type === 'text-delta') out.push(r.payload.text);
+      };
+
+      for (const text of ['Hello', ' ', 'world']) {
+        collect(
+          await detector.processOutputStream({
+            part: { type: 'text-delta', payload: { id: 'test-id', text }, runId: 'test-run-id', from: ChunkFrom.AGENT },
+            streamParts: [],
+            state,
+            abort: vi.fn() as any,
+          }),
+        );
+      }
+      collect(
+        await detector.processOutputStream({
+          part: { type: 'step-finish' as any, payload: {}, runId: 'test-run-id', from: ChunkFrom.AGENT },
+          streamParts: [],
+          state,
+          abort: vi.fn() as any,
+        }),
+      );
+
+      expect(out.join('')).toBe('Hello world');
     });
 
     it('should flush buffer on sentence boundary during streaming', async () => {

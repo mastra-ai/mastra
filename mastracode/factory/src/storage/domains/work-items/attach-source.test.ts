@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 
+import type { ExternalWorkItemSource } from '@internal/factory-contract';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
-import { describe, expect, it, onTestFinished } from 'vitest';
 
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { createFactoryStorageForTests, createIsolatedFactoryPostgresForTests } from '../../test-utils.js';
 import { WorkItemSourceConflictError } from './base.js';
-import type { ExternalWorkItemSource } from './base.js';
 import { FACTORY_BOARD_ITEMS_SCHEMA, FACTORY_WORK_ITEM_SOURCES_SCHEMA } from './work-item-schema.js';
 import type { WorkItemSourceDbRecord } from './work-item-schema.js';
 
@@ -72,6 +72,46 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('one card for an
       });
       expect(found?.id).toBe(card.id);
     }
+  });
+
+  it('files a pull request on a card with no source, which stays a card with no source', async () => {
+    const { workItems, scope } = await setup();
+    const card = (
+      await workItems.upsert({
+        ...scope,
+        input: { title: 'Rate limit the API', board: 'work', stages: ['execute'], metadata: { priority: 'high' } },
+      })
+    ).item;
+
+    const attached = await workItems.attachSource({
+      orgId: scope.orgId,
+      id: card.id,
+      source: pullRequest34,
+      metadata: { state: 'open', number: 34, author: 'factory-app[bot]', githubPullRequestNumber: 34 },
+    });
+
+    expect(attached).toMatchObject({ attached: true });
+    const stored = (await workItems.get({ orgId: scope.orgId, id: card.id }))!;
+    expect(stored.workItem.sources.map(source => source.sourceType)).toEqual(['pull-request']);
+    // The pull request is the card's only source, and still not what the card is.
+    expect(stored.externalSource ?? null).toBeNull();
+    expect(stored).toMatchObject({ title: 'Rate limit the API', stages: ['execute'] });
+    expect(stored.workItem).toMatchObject({ provider: 'factory', state: null, author: null, url: null });
+    expect(stored.metadata).toMatchObject({ priority: 'high' });
+    expect(stored.metadata).not.toHaveProperty('author');
+    expect(stored.workItem.sources[0]).toMatchObject({ state: 'open', author: 'factory-app[bot]' });
+    expect((await workItems.getByProjectSource({ ...scope, source: pullRequest34 }))?.id).toBe(card.id);
+
+    // What the card records about itself stays on the card, not on the pull request.
+    await workItems.update({
+      orgId: scope.orgId,
+      id: card.id,
+      userId: scope.userId,
+      patch: { metadata: { priority: 'low' } },
+    });
+    const updated = (await workItems.get({ orgId: scope.orgId, id: card.id }))!;
+    expect(updated.metadata).toMatchObject({ priority: 'low' });
+    expect(updated.workItem.sources[0]!.metadata).not.toHaveProperty('priority');
   });
 
   it('treats attaching the same pull request again as already filed', async () => {

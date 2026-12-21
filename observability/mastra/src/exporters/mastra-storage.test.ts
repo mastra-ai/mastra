@@ -346,6 +346,32 @@ describe('MastraStorageExporter', () => {
         expect(mockStorage.getStore).toHaveBeenCalledTimes(2);
         expect(mockObservabilityStore.batchCreateSpans).toHaveBeenCalledTimes(2);
       });
+
+      it('should run a recovery attempt per caller on Cloudflare Workers', async () => {
+        vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
+        try {
+          mockObservabilityStore.observabilityStrategy = {
+            preferred: 'realtime',
+            supported: ['realtime', 'batch-with-updates', 'insert-only'],
+          };
+          // The first caller's recovery never settles, as when the request that started it ends.
+          mockStorage.getStore
+            .mockResolvedValueOnce(undefined)
+            .mockReturnValueOnce(new Promise(() => {}))
+            .mockResolvedValueOnce(mockObservabilityStore);
+
+          const exporter = new MastraStorageExporter({ logger: mockLogger });
+          await exporter.init({ mastra: mockMastra });
+
+          void exporter.exportTracingEvent(createMockEvent(TracingEventType.SPAN_STARTED, 'trace-1', 'span-1'));
+          await exporter.exportTracingEvent(createMockEvent(TracingEventType.SPAN_STARTED, 'trace-2', 'span-2'));
+
+          expect(mockStorage.getStore).toHaveBeenCalledTimes(3);
+          expect(mockObservabilityStore.batchCreateSpans).toHaveBeenCalledOnce();
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      });
     });
 
     describe('Realtime strategy', () => {
@@ -2218,6 +2244,162 @@ describe.each(['batch-with-updates', 'realtime'] as const)(
     });
   },
 );
+
+describe.each(['batch-with-updates', 'realtime'] as const)(
+  'MastraStorageExporter span end dropped by spanFilter (%s)',
+  strategy => {
+    it('sets the end time of a stored span whose end is not exported', async () => {
+      const storage = new InMemoryStore();
+      const observability = new Observability({
+        configs: {
+          default: {
+            serviceName: 'filtered-end',
+            exporters: [new MastraStorageExporter({ strategy, maxBatchWaitMs: 60_000 })],
+            // `endTime` is set only at the end: the tool call's start is stored, its end is dropped.
+            spanFilter: span => !(span.type === SpanType.TOOL_CALL && span.endTime),
+          },
+        },
+      });
+      const mastra = new Mastra({ storage, observability, logger: false });
+      try {
+        const tracing = observability.getDefaultInstance()!;
+        const span = tracing.startSpan({ type: SpanType.TOOL_CALL, name: 'tool', input: { city: 'Paris' } });
+        span.end({ output: 'not stored' });
+        await tracing.flush();
+
+        const observabilityStore = await storage.getStore('observability');
+        const stored = (await observabilityStore?.getSpan({ traceId: span.traceId, spanId: span.id }))?.span;
+        expect(stored?.endedAt).toEqual(span.endTime);
+        expect(stored?.input).toEqual({ city: 'Paris' });
+        expect(stored?.output).toBeFalsy();
+      } finally {
+        await mastra.shutdown();
+      }
+    });
+
+    it('sets the end time of a span that is rebuilt from a snapshot before it ends', async () => {
+      const storage = new InMemoryStore();
+      const observability = new Observability({
+        configs: {
+          default: {
+            serviceName: 'filtered-end',
+            exporters: [new MastraStorageExporter({ strategy, maxBatchWaitMs: 60_000 })],
+            // The tool call's start is stored and its end is dropped. The generic span is never stored.
+            spanFilter: span => span.type !== SpanType.GENERIC && !(span.type === SpanType.TOOL_CALL && span.endTime),
+          },
+        },
+      });
+      const mastra = new Mastra({ storage, observability, logger: false });
+      try {
+        const tracing = observability.getDefaultInstance()!;
+        const tool = tracing.startSpan({ type: SpanType.TOOL_CALL, name: 'tool', input: { city: 'Paris' } });
+        const generic = tracing.startSpan({ type: SpanType.GENERIC, name: 'never stored' });
+        const snapshots = structuredClone([tool.snapshot(), generic.snapshot()]);
+        await tracing.flush();
+
+        const rebuiltTool = tracing.rebuildSpan(snapshots[0]!);
+        rebuiltTool.end({ output: 'not stored' });
+        tracing.rebuildSpan(snapshots[1]!).end();
+        await tracing.flush();
+
+        const observabilityStore = await storage.getStore('observability');
+        const stored = (await observabilityStore?.getSpan({ traceId: tool.traceId, spanId: tool.id }))?.span;
+        expect(stored?.endedAt).toEqual(rebuiltTool.endTime);
+        expect(stored?.output).toBeFalsy();
+        expect(await observabilityStore?.getSpan({ traceId: generic.traceId, spanId: generic.id })).toBeNull();
+      } finally {
+        await mastra.shutdown();
+      }
+    });
+
+    it('keeps an update that is retried after a storage failure', async () => {
+      const storage = new InMemoryStore();
+      const observability = new Observability({
+        configs: {
+          default: {
+            serviceName: 'filtered-end',
+            exporters: [new MastraStorageExporter({ strategy, maxBatchWaitMs: 60_000, retryDelayMs: 1 })],
+            spanFilter: span => !(span.type === SpanType.TOOL_CALL && span.endTime),
+          },
+        },
+      });
+      const mastra = new Mastra({ storage, observability, logger: false });
+      try {
+        const tracing = observability.getDefaultInstance()!;
+        const observabilityStore = (await storage.getStore('observability'))!;
+        const span = tracing.startSpan({ type: SpanType.TOOL_CALL, name: 'tool' });
+        await tracing.flush();
+
+        vi.spyOn(observabilityStore, 'batchUpdateUnendedSpans').mockRejectedValueOnce(new Error('storage is busy'));
+        span.update({ metadata: { attempt: 2 } });
+        span.end();
+
+        await vi.waitFor(async () => {
+          await tracing.flush();
+          const stored = (await observabilityStore.getSpan({ traceId: span.traceId, spanId: span.id }))?.span;
+          expect(stored?.endedAt).toEqual(span.endTime);
+          expect(stored?.metadata).toMatchObject({ attempt: 2 });
+        });
+      } finally {
+        await mastra.shutdown();
+      }
+    });
+  },
+);
+
+describe('MastraStorageExporter span end dropped by spanFilter while a flush runs', () => {
+  it('keeps an update that another flush still writes', async () => {
+    const storage = new InMemoryStore();
+    const observability = new Observability({
+      configs: {
+        default: {
+          serviceName: 'filtered-end',
+          exporters: [
+            new MastraStorageExporter({ strategy: 'batch-with-updates', maxBatchSize: 2, maxBatchWaitMs: 60_000 }),
+          ],
+          spanFilter: span => !(span.type === SpanType.TOOL_CALL && span.endTime),
+        },
+      },
+    });
+    const mastra = new Mastra({ storage, observability, logger: false });
+    let finishCreate: (() => void) | undefined;
+    try {
+      const tracing = observability.getDefaultInstance()!;
+      const observabilityStore = (await storage.getStore('observability'))!;
+      const tool = tracing.startSpan({ type: SpanType.TOOL_CALL, name: 'tool' });
+      await tracing.flush();
+
+      // The first flush carries the update and waits on a slow span create.
+      const batchCreateSpans = observabilityStore.batchCreateSpans.bind(observabilityStore);
+      const slowCreate = new Promise<void>(resolve => (finishCreate = resolve));
+      const createSpans = vi.spyOn(observabilityStore, 'batchCreateSpans').mockImplementationOnce(async args => {
+        await slowCreate;
+        return batchCreateSpans(args);
+      });
+      tool.update({ metadata: { attempt: 2 } });
+      tracing.startSpan({ type: SpanType.GENERIC, name: 'fills the first batch' });
+      await vi.waitFor(() => expect(createSpans).toHaveBeenCalledTimes(1));
+
+      // The next flush carries the dropped end of the tool call. More flushes follow
+      // than a held event has retries, while the first flush still runs.
+      tool.end();
+      for (let i = 0; i < 12; i++) {
+        tracing.startSpan({ type: SpanType.GENERIC, name: 'fills a later batch' });
+        await new Promise(resolve => setTimeout(resolve));
+      }
+
+      finishCreate?.();
+      await tracing.flush();
+
+      const stored = (await observabilityStore.getSpan({ traceId: tool.traceId, spanId: tool.id }))?.span;
+      expect(stored?.metadata).toMatchObject({ attempt: 2 });
+      expect(stored?.endedAt).toEqual(tool.endTime);
+    } finally {
+      finishCreate?.();
+      await mastra.shutdown();
+    }
+  });
+});
 
 describe('MastraStorageExporter service name', () => {
   it('stores the configured service name on spans whose metadata does not set one', async () => {

@@ -62,9 +62,7 @@
  * finished steps (see `#finishedCheckStore` in the processor: the store
  * supports run fencing, and the workflow is not a processor workflow and
  * keeps `autoRestartActiveRuns`). Otherwise, as for durable agent workflows,
- * it re-executes the step (F4, COR-1307): only the id-keyed step fence
- * (`STEP_FENCE_TTL_MS`) drops a duplicate there, which covers an immediate
- * redelivery but not a late one.
+ * it re-executes the step (F4, COR-1307), whatever its id.
  */
 import EventEmitter from 'node:events';
 import { vi } from 'vitest';
@@ -238,6 +236,16 @@ export class RedeliveryDriver {
   stepRuns(match: RedeliveryMatch): Event[] {
     const parsed = parseSpec(match.spec);
     return this.events.filter(e => e.type === 'workflow.step.run' && matches(e, parsed, match.runId));
+  }
+
+  /**
+   * Captured original (`deliveryAttempt` 1) events of `type` for `workflowId`, such as a nested
+   * run's `workflow.start` or `workflow.end`, to hand to `redeliverEvent`.
+   */
+  workflowEvents(type: string, workflowId: string): Event[] {
+    return this.events.filter(
+      e => e.type === type && e.deliveryAttempt === 1 && (e.data as { workflowId?: string })?.workflowId === workflowId,
+    );
   }
 
   /** How many times a matching `workflow.step.run` was delivered, including redeliveries. */

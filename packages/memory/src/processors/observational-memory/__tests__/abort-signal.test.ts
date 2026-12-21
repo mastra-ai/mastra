@@ -11,6 +11,8 @@ import type { LanguageModelV2StreamPart } from '@internal/ai-sdk-v5';
 import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import type { MastraDBMessage } from '@mastra/core/agent';
 import { Agent, MessageList } from '@mastra/core/agent';
+import { createDurableAgent } from '@mastra/core/agent/durable';
+import { Mastra } from '@mastra/core/mastra';
 import { InMemoryStore, InMemoryMemory, InMemoryDB } from '@mastra/core/storage';
 import { describe, it, expect } from 'vitest';
 
@@ -371,6 +373,62 @@ describe('Cancellation of in-flight Observational Memory (#27792)', () => {
   });
 });
 
+describe('Cancellation of an observation chained after another input-step processor (#29208)', () => {
+  // Observational Memory listed after a processor that runs its own input step (workspace
+  // instructions, skills, a user processor) is reached through the chain's passThrough.
+  it.each(['agent', 'durable'] as const)('cancels a sync observation in a %s run', async engine => {
+    const controller = new AbortController();
+    const observer = createLatchedModel('<observations>\n- Late observation\n</observations>', true);
+    const actor = createLatchedModel('Actor finished', false);
+    const store = new InMemoryStore();
+    const memory = new Memory({
+      storage: store,
+      options: {
+        generateTitle: false,
+        observationalMemory: {
+          enabled: true,
+          scope: 'thread',
+          observation: { model: observer.model, messageTokens: 1, bufferTokens: false, bufferOnIdle: false },
+          reflection: { model: observer.model, observationTokens: 100_000 },
+        },
+      },
+    });
+    const omEngine = await memory.omEngine;
+    const agent = new Agent({
+      id: `om-chained-${engine}`,
+      name: `om-chained-${engine}`,
+      instructions: 'Help the user.',
+      model: actor.model,
+      memory,
+      inputProcessors: [
+        { id: 'step-passthrough', processInputStep: async ({ messageList }) => messageList },
+        new ObservationalMemoryProcessor(omEngine!, memory),
+      ],
+    });
+    const runningAgent = engine === 'durable' ? createDurableAgent({ agent }) : agent;
+    const mastra = new Mastra({ agents: { agent: runningAgent }, storage: store, logger: false });
+    const run = runningAgent
+      .stream('Remember the accepted user request. '.repeat(20), {
+        abortSignal: controller.signal,
+        memory: { thread: `om-chained-${engine}`, resource: `om-chained-${engine}` },
+      })
+      .then(result => result.consumeStream())
+      .catch(() => undefined);
+    try {
+      const providerSignal = await observer.started;
+      controller.abort();
+      expect(providerSignal?.aborted).toBe(true);
+      expect(observer.cancelled).toBe(true);
+    } finally {
+      controller.abort();
+      observer.release();
+      actor.release();
+      await run;
+      await mastra.stopWorkers();
+    }
+  });
+});
+
 it("names the abort's reason when a sync observation is cancelled", async () => {
   const observer = createLatchedModel('<observations>\n- Observed later\n</observations>');
   const actor = createLatchedModel('Actor', false);
@@ -392,12 +450,17 @@ it("names the abort's reason when a sync observation is cancelled", async () => 
     abortSignal: controller.signal,
     memory: { thread: threadId, resource: 'lease-lost-resource' },
   });
-  const consumed = result.consumeStream().catch(() => undefined);
+  const chunks: { type: string; payload?: { reason?: string } }[] = [];
+  const consumed = (async () => {
+    for await (const chunk of result.fullStream) chunks.push(chunk as (typeof chunks)[number]);
+  })().catch(() => undefined);
   try {
     await observer.started;
     controller.abort(new Error('Thread run run-1 lost its lease before publishing a terminal event'));
     await consumed;
-    expect(result.tripwire?.reason).toBe(
+    // The run ends aborted, not as a tripwire (#32324); the abort chunk carries the reason.
+    expect(result.tripwire).toBeUndefined();
+    expect(chunks.find(chunk => chunk.type === 'abort')?.payload?.reason).toBe(
       'Agent execution was aborted: Thread run run-1 lost its lease before publishing a terminal event',
     );
   } finally {
@@ -1096,6 +1159,38 @@ it.each(['sync', 'async'] as const)(
   },
 );
 
+it('does not write sync reflection values when the run aborts during the thread read (#27792)', async () => {
+  const { storage, provider, engine, threadId, record } = await createReflectionFixture(
+    'sync',
+    '<observations>\n- Late reflection\n</observations>\n<extracted-values>\n{"priority":"Late priority"}\n</extracted-values>',
+  );
+  const controller = new AbortController();
+  const reflection = engine.reflector.maybeReflect({
+    record,
+    observationTokens: 1000,
+    threadId,
+    abortSignal: controller.signal,
+  });
+  try {
+    await provider.started;
+    // The next thread read is the metadata write's own, after the reflection commits.
+    storage.pause = true;
+    provider.release();
+    await storage.readStarted.promise;
+    controller.abort();
+    storage.releaseRead.resolve();
+    await reflection.catch(() => undefined);
+    const thread = await storage.getThreadById({ threadId });
+    expect(JSON.stringify(thread?.metadata ?? {})).not.toContain('Late priority');
+  } finally {
+    controller.abort();
+    storage.releaseRead.resolve();
+    provider.release();
+    await reflection.catch(() => undefined);
+    await engine.settled();
+  }
+});
+
 it('stores a background reflection and its extracted values after its run aborts mid-commit (#27792)', async () => {
   const { storage, provider, engine, threadId, resourceId, record } = await createReflectionFixture(
     'async',
@@ -1222,14 +1317,19 @@ it.each(['stale boundary reset', 'post-commit buffering reset'] as const)(
       createdAt: new Date(),
       content: { format: 2, parts: [{ type: 'text', text: 'Short request.' }] },
     };
-    const key = engine.buffering.getLockKey(threadId, resourceId);
+    // An earlier reset whose write hangs in storage, as behind another process's row lock, holds
+    // the queue the reset under test waits on.
     const release = Promise.withResolvers<void>();
-    const entered = Promise.withResolvers<void>();
-    const blocker = runOMCommit(key, async () => {
-      entered.resolve();
-      await release.promise;
-    });
-    await entered.promise;
+    const setFlag = storage.setBufferingObservationFlag.bind(storage);
+    const written: unknown[][] = [];
+    let flagWrites = 0;
+    storage.setBufferingObservationFlag = async (...args) => {
+      if (flagWrites++ === 0) await release.promise;
+      written.push(args);
+      return setFlag(...args);
+    };
+    const blocker = engine.resetBufferingState({ threadId, resourceId, recordId: record.id });
+    while (flagWrites === 0) await new Promise<void>(resolve => setImmediate(resolve));
     const controller = new AbortController();
     let settled = false;
     const operation = (
@@ -1252,7 +1352,8 @@ it.each(['stale boundary reset', 'post-commit buffering reset'] as const)(
     );
     try {
       await new Promise<void>(resolve => setImmediate(resolve));
-      expect(waitingOMCommits(key).normal).toBeGreaterThan(0);
+      expect(settled).toBe(false);
+      expect(flagWrites).toBe(1);
       controller.abort();
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(settled).toBe(true);
@@ -1263,9 +1364,8 @@ it.each(['stale boundary reset', 'post-commit buffering reset'] as const)(
       await operation;
       await engine.settled();
     }
-    const after = await engine.getRecord(threadId, resourceId);
-    // Only the post-commit reset belongs to work that already committed, so only it still applies.
-    expect(after?.lastBufferedAtTokens).toBe(mode === 'stale boundary reset' ? 50_000 : 0);
-    expect(after?.isBufferingObservation).toBe(mode === 'stale boundary reset');
+    // Only the post-commit reset belongs to work that already committed, so only it still writes.
+    const reset = [record.id, false, 0];
+    expect(written).toEqual(mode === 'stale boundary reset' ? [reset] : [reset, reset]);
   },
 );

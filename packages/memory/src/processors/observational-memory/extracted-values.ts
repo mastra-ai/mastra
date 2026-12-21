@@ -1,7 +1,8 @@
+import { getThreadOMMetadata, setThreadOMMetadata } from '@mastra/core/memory';
 import type { ProcessorContext, ProcessorStreamWriter } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
 
-import type { Memory } from '../..';
+import type { Memory } from '../../index';
 import type { BuiltInExtractorSlug, Extractor, ExtractorSource } from './extractor';
 import { BUILT_IN_EXTRACTOR_SLUGS, isBuiltInExtractorSlug } from './extractor';
 
@@ -231,6 +232,25 @@ export function buildThreadMetadataFromExtractedValues(
   return metadata;
 }
 
+/**
+ * Pass the thread `updateThreadMetadata` reads: a copy read before the Reflector ran would drop
+ * what other writers saved meanwhile. A value the Reflector did not extract keeps the thread's.
+ */
+export function applyReflectionValuesToThreadMetadata(
+  threadMetadata: Record<string, unknown> | undefined,
+  extractors: readonly Extractor<any>[],
+  values: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const update = buildThreadMetadataFromExtractedValues(extractors, values);
+  const current = getThreadOMMetadata(threadMetadata);
+  return setThreadOMMetadata(threadMetadata, {
+    currentTask: update.currentTask ?? current?.currentTask,
+    suggestedResponse: update.suggestedResponse ?? current?.suggestedResponse,
+    threadTitle: update.threadTitle ?? current?.threadTitle,
+    extracted: { ...current?.extracted, ...update.extracted },
+  });
+}
+
 export async function applyExtractorHooks(opts: {
   source: ExtractorSource;
   extractors: readonly Extractor<any>[];
@@ -238,7 +258,11 @@ export async function applyExtractorHooks(opts: {
   failures?: ExtractionFailure[];
   previousValues?: Record<string, unknown>;
   rawObservations?: string;
-  recentMessages?: string;
+  /**
+   * Rendered recent conversation for hooks. Pass a function to defer rendering: it only runs
+   * (once) when a non-internal `onExtracted` hook is about to receive it.
+   */
+  recentMessages?: string | (() => string);
   threadId: string;
   resourceId?: string;
   mainAgent?: ProcessorContext['agent'];
@@ -252,6 +276,15 @@ export async function applyExtractorHooks(opts: {
 }): Promise<{ values?: Record<string, unknown>; failures?: ExtractionFailure[] }> {
   const values = normalizeExtractedValues(opts.values) ?? {};
   const failures: ExtractionFailure[] = [...(opts.failures ?? [])];
+  let recentMessages: string | undefined;
+  let recentMessagesResolved = false;
+  const resolveRecentMessages = () => {
+    if (!recentMessagesResolved) {
+      recentMessages = typeof opts.recentMessages === 'function' ? opts.recentMessages() : opts.recentMessages;
+      recentMessagesResolved = true;
+    }
+    return recentMessages;
+  };
 
   for (const extractor of opts.extractors) {
     const isHook = extractor.mode === 'hook';
@@ -279,7 +312,9 @@ export async function applyExtractorHooks(opts: {
         previous: isHook ? undefined : opts.previousValues?.[extractor.slug],
         current,
         rawObservations: opts.rawObservations,
-        recentMessages: opts.recentMessages,
+        get recentMessages() {
+          return resolveRecentMessages();
+        },
         mainAgent: opts.mainAgent,
         memory: opts.memory,
         sendSignal: opts.sendSignal,

@@ -3,7 +3,7 @@ import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { MockStore } from '../../storage/mock';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 describe('evented workflow subscriber isolation', () => {
   it('completes once when a workflows subscriber throws synchronously', async () => {

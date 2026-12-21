@@ -2,12 +2,17 @@ import type { MastraDBMessage } from '@mastra/core/agent-controller';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
+import { RouterSessionHost } from '../../context/RouterSessionHost';
 import { describe, expect, it } from 'vitest';
 
 import { renderWithProviders } from '../../../../../../e2e/ui/render';
-import { createInitialTranscript, initialTranscript, transcriptReducer } from '../../services/transcript';
-import type { TimelineEntry } from '../../services/transcript';
-import { TranscriptEntries } from '../Transcript';
+import {
+  createInitialTranscript,
+  initialTranscript,
+  transcriptReducer,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
+import type { TimelineEntry } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
+import { TranscriptEntries } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/Transcript';
 import { runningTools, settledTools } from './fixtures/tool-outcomes';
 
 const CREATED_AT = new Date('2026-09-16T10:00:00.000Z');
@@ -40,7 +45,9 @@ const gitStatusExit = exited('git', { exitCode: 128, success: false });
 function renderEntries(entries: TimelineEntry[]) {
   renderWithProviders(
     <MemoryRouter>
-      <TranscriptEntries entries={entries} onApprove={() => {}} onRespond={() => {}} />
+      <RouterSessionHost>
+        <TranscriptEntries entries={entries} onApprove={() => {}} onRespond={() => {}} />
+      </RouterSessionHost>
     </MemoryRouter>,
   );
 }
@@ -50,7 +57,9 @@ describe('Transcript tool outcomes', () => {
     it('counts empty and false results as successful and keeps denied calls failed', async () => {
       renderWithProviders(
         <MemoryRouter>
-          <TranscriptEntries entries={[settledTools]} onApprove={() => {}} onRespond={() => {}} />
+          <RouterSessionHost>
+            <TranscriptEntries entries={[settledTools]} onApprove={() => {}} onRespond={() => {}} />
+          </RouterSessionHost>
         </MemoryRouter>,
       );
 
@@ -67,7 +76,9 @@ describe('Transcript tool outcomes', () => {
     it('keeps the line busy, with no outcome, until the call settles', () => {
       renderWithProviders(
         <MemoryRouter>
-          <TranscriptEntries entries={[runningTools]} running onApprove={() => {}} onRespond={() => {}} />
+          <RouterSessionHost>
+            <TranscriptEntries entries={[runningTools]} running onApprove={() => {}} onRespond={() => {}} />
+          </RouterSessionHost>
         </MemoryRouter>,
       );
 

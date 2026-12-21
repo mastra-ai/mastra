@@ -748,7 +748,20 @@ export class DatasetsMySQL extends DatasetsStorage {
     }
   }
 
+  protected override supportsItemVersionCheck(): boolean {
+    return true;
+  }
+
   protected async _doUpdateItem(args: UpdateDatasetItemInput): Promise<DatasetItem> {
+    if (args.expectedItemVersion !== undefined && typeof this.assertItemVersion !== 'function') {
+      throw new MastraError({
+        id: 'DATASET_ITEM_VERSION_UNSUPPORTED',
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        text: 'Upgrade @mastra/core to check for newer edits to this dataset item.',
+      });
+    }
+
     this.#rejectToolMocks(args.toolMocks);
     const connection = await this.pool.getConnection();
     try {
@@ -791,6 +804,10 @@ export class DatasetsMySQL extends DatasetsStorage {
           details: { datasetId: args.datasetId, itemId: args.id },
           text: `Purged dataset item cannot be updated: ${args.id}`,
         });
+      }
+
+      if (args.expectedItemVersion !== undefined) {
+        this.assertItemVersion(args, existing.datasetVersion);
       }
 
       const mergedInput = args.input !== undefined ? args.input : existing.input;
@@ -1170,6 +1187,11 @@ export class DatasetsMySQL extends DatasetsStorage {
 
       const perPage = normalizePerPage(perPageInput, 100);
       const { offset, perPage: perPageForResponse } = calculatePagination(page, perPageInput, perPage);
+
+      if (perPage === 0) {
+        return { items: [], pagination: { total, page, perPage: perPageForResponse, hasMore: true } };
+      }
+
       const limitValue = perPageInput === false ? total : perPage;
 
       const [rows] = await this.pool.execute<RowDataPacket[]>(

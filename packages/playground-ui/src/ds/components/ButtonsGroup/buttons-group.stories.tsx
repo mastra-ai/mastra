@@ -14,7 +14,7 @@ import { IconScissors1 } from '@/ds/icons/central/IconScissors1';
 import { IconSquareBehindSquare1 } from '@/ds/icons/central/IconSquareBehindSquare1';
 
 const meta: Meta<typeof ButtonsGroup> = {
-  title: 'Composite/ButtonsGroup',
+  title: 'Design System/Composite/ButtonsGroup',
   component: ButtonsGroup,
   parameters: {
     layout: 'centered',
@@ -131,20 +131,35 @@ export const Vertical: Story = {
 export const VerticalWithIcons: Story = {
   render: () => (
     <ButtonsGroup orientation="vertical">
-      <Button>
-        <IconSquareBehindSquare1 />
-        Copy
-      </Button>
-      <Button>
-        <IconScissors1 />
-        Cut
-      </Button>
-      <Button>
-        <IconClipboard2 />
-        Paste
-      </Button>
+      <Button icon={<IconSquareBehindSquare1 />}>Copy</Button>
+      <Button icon={<IconScissors1 />}>Cut</Button>
+      <Button icon={<IconClipboard2 />}>Paste</Button>
     </ButtonsGroup>
   ),
+};
+
+function ToggleSegments() {
+  const [on, setOn] = useState({ copy: true, cut: false, paste: true });
+  const toggle = (key: keyof typeof on) => setOn(current => ({ ...current, [key]: !current[key] }));
+
+  return (
+    <ButtonsGroup orientation="vertical" size="sm" aria-label="Clipboard options">
+      <Button size="icon-sm" aria-label="Copy" aria-pressed={on.copy} onClick={() => toggle('copy')}>
+        <IconSquareBehindSquare1 />
+      </Button>
+      <Button size="icon-sm" aria-label="Cut" aria-pressed={on.cut} onClick={() => toggle('cut')}>
+        <IconScissors1 />
+      </Button>
+      <Button size="icon-sm" aria-label="Paste" aria-pressed={on.paste} onClick={() => toggle('paste')}>
+        <IconClipboard2 />
+      </Button>
+    </ButtonsGroup>
+  );
+}
+
+/** Raised toggles: a pressed segment (`aria-pressed`) holds the tint and a full-ink glyph. */
+export const Toggles: Story = {
+  render: () => <ToggleSegments />,
 };
 
 /**
@@ -185,9 +200,8 @@ export const WithText: Story = {
  * Neither segment names a size. They cannot: the group puts every segment on its own rung, so
  * the pill is flat by construction (see `Sizes`).
  *
- * Only one class is passed: `rounded-full` on the `SelectTrigger`, an intentional shape choice
- * so its outer corner matches the InputGroup pill (the trigger's standalone default is
- * `rounded-lg`). The `w-105` on the group is just the demo container width.
+ * The `SelectTrigger` is a pill on its own, so its outer corner already matches the InputGroup
+ * pill. The `w-105` on the group is just the demo container width.
  */
 export const SearchWithDropdown: Story = {
   render: () => {
@@ -208,7 +222,7 @@ export const SearchWithDropdown: Story = {
           />
         </InputGroup>
         <Select value={sort} onValueChange={setSort}>
-          <SelectTrigger aria-label="Sort by" className="rounded-full">
+          <SelectTrigger aria-label="Sort by">
             <SelectValue />
           </SelectTrigger>
           <SelectContent align="end">

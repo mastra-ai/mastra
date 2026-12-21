@@ -8,7 +8,6 @@ import { server } from '../../../../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
 import type { ProviderInfo } from '../../../../../api/types';
 import { datedModels } from '../../../settings/components/__tests__/fixtures/models';
-import { CreateFactoryModelStep } from '../create-factory/CreateFactoryModelStep';
 import {
   chooseProvider,
   chooseSubscription,
@@ -41,6 +40,99 @@ function registerPersistenceHandlers(onFactoryModel: (body: unknown) => void, on
 const openaiModels = [{ id: 'openai/gpt-5.6-sol', provider: 'openai', modelName: 'gpt-5.6-sol', hasApiKey: true }];
 
 describe('Model provider onboarding', () => {
+  it.each([
+    ['OpenAI', 'openai', 'openai/gpt-6.3-astra'],
+    ['Anthropic', 'anthropic', 'anthropic/claude-fable-5-2'],
+    ['Mastra Gateway', 'mastra', 'mastra/anthropic/claude-opus-5.5'],
+    ['xAI', 'xai', 'xai/grok-4.7'],
+    ['OpenAI', 'openai', undefined],
+  ])('submits the available build recommendation for %s (%s, %s)', async (name, provider, buildModelId) => {
+    registerAuthHandler();
+    const providers: ProviderInfo[] = [{ provider, source: 'stored-org', orgCredential: 'api_key', orgKey: true }];
+    const alternative = `${provider}/alternative`;
+    const models = [alternative, ...(buildModelId ? [buildModelId] : [])].map(id => ({
+      id,
+      provider,
+      modelName: id.slice(provider.length + 1),
+      hasApiKey: true,
+    }));
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/config/providers`, () => HttpResponse.json({ providers })),
+      http.get(`${TEST_BASE_URL}/web/config/models`, () => HttpResponse.json({ models })),
+    );
+    const user = userEvent.setup();
+    const { onCreate } = renderModelSection();
+
+    await chooseProvider(user, name);
+    const create = screen.getByRole('button', { name: 'Create factory' });
+    await waitFor(() => expect(create).toBeEnabled());
+    await user.click(create);
+
+    expect(onCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: { providerId: provider, modelId: buildModelId ?? alternative, method: 'api_key' },
+      }),
+    );
+  });
+
+  it('keeps a saved OpenAI model when the newer recommendation is available', async () => {
+    registerAuthHandler();
+    const savedModel = { providerId: 'openai', modelId: 'openai/gpt-5.6-sol', method: 'api_key' as const };
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/config/providers`, () =>
+        HttpResponse.json({
+          providers: [{ provider: 'openai', source: 'stored-org', orgCredential: 'api_key', orgKey: true }],
+        }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/config/models`, () =>
+        HttpResponse.json({
+          models: [
+            { id: 'openai/gpt-6.3-astra', provider: 'openai', modelName: 'gpt-6.3-astra', hasApiKey: true },
+            ...openaiModels,
+          ],
+        }),
+      ),
+    );
+    const user = userEvent.setup();
+    const { onCreate } = renderModelSection({ draft: { modelScope: 'factory', model: savedModel } });
+    const create = screen.getByRole('button', { name: 'Create factory' });
+    await waitFor(() => expect(create).toBeEnabled());
+    await user.click(create);
+    expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ model: savedModel }));
+  });
+
+  it('falls back to the first OpenAI catalog model when GPT-6.3 Astra is not offered', async () => {
+    registerAuthHandler();
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/config/providers`, () =>
+        HttpResponse.json({
+          providers: [{ provider: 'openai', source: 'stored-org', orgCredential: 'api_key', orgKey: true }],
+        }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/config/models`, () =>
+        HttpResponse.json({
+          models: [
+            ...openaiModels,
+            { id: 'openai/gpt-6.1-sol', provider: 'openai', modelName: 'gpt-6.1-sol', hasApiKey: true },
+          ],
+        }),
+      ),
+    );
+    const user = userEvent.setup();
+    const { onCreate } = renderModelSection();
+
+    await chooseProvider(user, 'OpenAI');
+    const create = screen.getByRole('button', { name: 'Create factory' });
+    await waitFor(() => expect(create).toBeEnabled());
+    await user.click(create);
+
+    expect(onCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: { providerId: 'openai', modelId: 'openai/gpt-5.6-sol', method: 'api_key' },
+      }),
+    );
+  });
+
   describe('when the provider catalog cannot be loaded', () => {
     it('shows the request error instead of an empty provider result', async () => {
       registerAuthHandler();
@@ -126,7 +218,7 @@ describe('Model provider onboarding', () => {
             }),
           ),
           http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
-            HttpResponse.json({ modelId: null, thinkingLevel: null }),
+            HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
           ),
           http.post(`${TEST_BASE_URL}/web/config/providers/mastra/connect`, () => {
             connect();
@@ -144,7 +236,7 @@ describe('Model provider onboarding', () => {
         await waitFor(() => expect(screen.getByRole('button', { name: 'Create factory' })).toBeEnabled());
         await user.click(screen.getByRole('button', { name: 'Create factory' }));
         expect(onCreate).toHaveBeenCalledWith({
-          repository: modelSectionRepository,
+          repositories: [modelSectionRepository],
           modelScope,
           [modelScope === 'user' ? 'personal' : 'model']: {
             providerId: 'mastra',
@@ -231,7 +323,7 @@ describe('Model provider onboarding', () => {
       await user.click(screen.getByRole('button', { name: 'Create factory' }));
       expect(connectBodies).toEqual([{ scope: 'org' }]);
       expect(onCreate).toHaveBeenCalledWith({
-        repository: modelSectionRepository,
+        repositories: [modelSectionRepository],
         modelScope: 'factory',
         model: { providerId: 'mastra', method: 'api_key', modelId: 'mastra/anthropic/claude-opus-5.5' },
       });
@@ -256,7 +348,7 @@ describe('Model provider onboarding', () => {
       expect(screen.getByRole('radio', { name: 'Mastra Gateway' })).toBeChecked();
       await user.click(screen.getByRole('button', { name: 'Create factory' }));
       expect(onCreate).toHaveBeenCalledWith({
-        repository: modelSectionRepository,
+        repositories: [modelSectionRepository],
         modelScope: 'factory',
         model: { providerId: 'mastra', method: 'api_key', modelId: 'mastra/anthropic/claude-opus-5.5' },
       });
@@ -447,8 +539,11 @@ describe('Model provider onboarding', () => {
             name: 'my-llm',
             url: 'https://api.example.com/v1',
             apiKey: 'sk-test',
+            authScheme: 'bearer',
+            headers: [],
             models: ['model-a'],
             scope,
+            check: true,
           });
           created = true;
           return HttpResponse.json({ ok: true, provider });
@@ -459,7 +554,7 @@ describe('Model provider onboarding', () => {
     function registerNoPersonalDefault() {
       server.use(
         http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
-          HttpResponse.json({ modelId: null, thinkingLevel: null }),
+          HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
         ),
       );
     }
@@ -471,8 +566,8 @@ describe('Model provider onboarding', () => {
       await user.type(screen.getByPlaceholderText('e.g. my-llm'), 'my-llm');
       await user.type(screen.getByPlaceholderText('https://api.example.com/v1'), 'https://api.example.com/v1');
       await user.type(screen.getByPlaceholderText('Paste API key'), 'sk-test');
-      await user.type(screen.getByPlaceholderText('model-a, model-b'), 'model-a');
-      await user.click(screen.getByRole('button', { name: 'Add' }));
+      await user.type(screen.getByRole('combobox', { name: 'Models' }), 'model-a{Enter}');
+      await user.click(screen.getByRole('button', { name: 'Test & save' }));
       return user;
     }
 
@@ -486,7 +581,7 @@ describe('Model provider onboarding', () => {
       await user.click(screen.getByRole('button', { name: 'Add a custom provider' }));
       await user.type(screen.getByPlaceholderText('e.g. my-llm'), 'my-llm');
       await user.type(screen.getByPlaceholderText('https://api.example.com/v1'), 'https://api.example.com/v1');
-      await user.click(screen.getByRole('button', { name: 'Add' }));
+      await user.click(screen.getByRole('button', { name: 'Test & save' }));
 
       expect(await screen.findByText('At least one model is required.')).toBeVisible();
     });
@@ -502,7 +597,7 @@ describe('Model provider onboarding', () => {
       expect(await screen.findByRole('combobox')).toHaveValue('Model A');
       await user.click(screen.getByRole('button', { name: 'Create factory' }));
       expect(onCreate).toHaveBeenCalledWith({
-        repository: modelSectionRepository,
+        repositories: [modelSectionRepository],
         modelScope: 'factory',
         model: { providerId: 'my-llm', modelId: 'my-llm/model-a', method: 'api_key' },
       });
@@ -520,7 +615,7 @@ describe('Model provider onboarding', () => {
       expect(await screen.findByRole('combobox')).toHaveValue('Model A');
       await user.click(screen.getByRole('button', { name: 'Create factory' }));
       expect(onCreate).toHaveBeenCalledWith({
-        repository: modelSectionRepository,
+        repositories: [modelSectionRepository],
         modelScope: 'user',
         personal: { providerId: 'my-llm', method: 'api_key', modelId: 'my-llm/model-a' },
       });
@@ -542,7 +637,7 @@ describe('Model provider onboarding', () => {
       );
       await user.click(screen.getByRole('button', { name: 'Create factory' }));
       expect(onCreate).toHaveBeenCalledWith({
-        repository: modelSectionRepository,
+        repositories: [modelSectionRepository],
         modelScope: 'user',
         personal: { providerId: 'my-llm', method: 'api_key', modelId: 'my-llm/model-a' },
       });
@@ -638,7 +733,7 @@ describe('Model provider onboarding', () => {
       expect(onFactoryModel).not.toHaveBeenCalled();
       expect(onOMDefaults).not.toHaveBeenCalled();
       expect(onCreate).toHaveBeenCalledWith({
-        repository: modelSectionRepository,
+        repositories: [modelSectionRepository],
         modelScope: 'factory',
         model: { providerId: 'openai', modelId: 'openai/gpt-5.6-sol', method: 'api_key' },
       });
@@ -829,7 +924,7 @@ describe('Model provider onboarding', () => {
       expect(onFactoryModel).not.toHaveBeenCalled();
       expect(onOMDefaults).not.toHaveBeenCalled();
       expect(onCreate).toHaveBeenCalledWith({
-        repository: modelSectionRepository,
+        repositories: [modelSectionRepository],
         modelScope: 'factory',
         model: { providerId: 'openai', modelId: 'openai/gpt-5.6-sol', method: 'api_key' },
       });
@@ -1058,67 +1153,6 @@ describe('Model provider onboarding', () => {
     });
   });
 
-  describe('when creating a later Factory', () => {
-    it('keeps personal credentials connected under the existing default semantics', async () => {
-      registerAuthHandler();
-      server.use(
-        http.get(`${TEST_BASE_URL}/web/config/providers`, () =>
-          HttpResponse.json({
-            orgKeyAdmin: false,
-            providers: [{ provider: 'openai', source: 'stored-user', userCredential: 'api_key' }],
-          }),
-        ),
-        http.get(`${TEST_BASE_URL}/web/config/models`, () =>
-          HttpResponse.json({
-            models: [{ id: 'openai/gpt-5.6-sol', provider: 'openai', modelName: 'gpt-5.6-sol', hasApiKey: true }],
-          }),
-        ),
-      );
-      const user = userEvent.setup();
-
-      renderWithProviders(
-        <Command>
-          <CreateFactoryModelStep query="" onPick={vi.fn()} />
-        </Command>,
-      );
-
-      await user.click(await screen.findByText('OpenAI'));
-
-      expect(await screen.findByText('openai/gpt-5.6-sol')).toBeInTheDocument();
-      expect(screen.queryByRole('dialog', { name: 'Connect OpenAI' })).not.toBeInTheDocument();
-    });
-
-    it('offers newer models first', async () => {
-      registerAuthHandler();
-      server.use(
-        http.get(`${TEST_BASE_URL}/web/config/providers`, () =>
-          HttpResponse.json({
-            orgKeyAdmin: false,
-            providers: [{ provider: 'openai', source: 'stored-user', userCredential: 'api_key' }],
-          }),
-        ),
-        http.get(`${TEST_BASE_URL}/web/config/models`, () => HttpResponse.json({ models: datedModels })),
-      );
-      const user = userEvent.setup();
-
-      renderWithProviders(
-        <Command>
-          <CreateFactoryModelStep query="" onPick={vi.fn()} />
-        </Command>,
-      );
-
-      await user.click(await screen.findByText('OpenAI'));
-      await screen.findByText('openai/gpt-5');
-
-      expect(screen.getAllByRole('option').map(option => option.getAttribute('data-value'))).toEqual([
-        'openai/gpt-5',
-        'openai/gpt-4.1',
-        'openai/gpt-4o',
-        'change-provider',
-      ]);
-    });
-  });
-
   describe('when authentication is disabled', () => {
     it('keeps local credentials on the existing unscoped behavior', async () => {
       server.use(
@@ -1135,7 +1169,7 @@ describe('Model provider onboarding', () => {
       expect(await screen.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
       await user.click(screen.getByRole('button', { name: 'Create factory' }));
       expect(onCreate).toHaveBeenCalledWith({
-        repository: modelSectionRepository,
+        repositories: [modelSectionRepository],
         modelScope: 'factory',
         model: { providerId: 'openai', method: 'api_key', modelId: 'openai/gpt-5.6-sol' },
       });

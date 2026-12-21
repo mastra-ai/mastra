@@ -290,6 +290,77 @@ describe('InMemoryAgentsStorage - Stored Agents Feature', () => {
     });
   });
 
+  describe('getLatestVersions and listResolved({ resolveLatest })', () => {
+    async function seedAgent(id: string, name: string) {
+      await storage.create({
+        agent: { id, name, instructions: `${name} instructions`, model: { provider: 'openai', name: 'gpt-4' } },
+      });
+      return id;
+    }
+
+    async function addVersion(agentId: string, versionNumber: number, name: string) {
+      const id = `${agentId}-v${versionNumber}`;
+      await storage.createVersion({
+        id,
+        agentId,
+        versionNumber,
+        name,
+        instructions: `${name} instructions`,
+        model: { provider: 'openai', name: 'gpt-4' },
+      });
+      return id;
+    }
+
+    /** A published agent whose newest version was never published. */
+    async function publishedThenEdited(agentId: string) {
+      await seedAgent(agentId, `${agentId} published name`);
+      const publishedVersionId = await addVersion(agentId, 2, `${agentId} published name`);
+      await addVersion(agentId, 3, `${agentId} draft name`);
+      await storage.update({ id: agentId, status: 'published', activeVersionId: publishedVersionId });
+      return publishedVersionId;
+    }
+
+    it('returns the latest version of each agent in one map, and nothing for an agent with no version', async () => {
+      await publishedThenEdited('kit');
+      await seedAgent('drafty', 'drafty v1 name');
+      await addVersion('drafty', 2, 'drafty v2 name');
+
+      const latest = await storage.getLatestVersions(['kit', 'drafty', 'missing', 'kit']);
+
+      expect([...latest.keys()].sort()).toEqual(['drafty', 'kit']);
+      expect(latest.get('kit')?.versionNumber).toBe(3);
+      expect(latest.get('kit')?.name).toBe('kit draft name');
+      expect(latest.get('drafty')?.versionNumber).toBe(2);
+      expect(latest.get('missing')).toBeUndefined();
+    });
+
+    it('resolves a listed agent with its latest version even when it is published from an older one', async () => {
+      await publishedThenEdited('kit');
+
+      // The version it resolves with by default is the one it was published from.
+      const byActive = await storage.getByIdResolved('kit');
+      expect(byActive?.name).toBe('kit published name');
+
+      const resolved = await storage.listResolved({ perPage: false, resolveLatest: true });
+      expect(resolved.agents.map(agent => [agent.id, agent.name])).toEqual([['kit', 'kit draft name']]);
+    });
+
+    it('leaves status filtering the rows alone, resolving each row it keeps with its latest version', async () => {
+      await publishedThenEdited('kit');
+      await seedAgent('drafty', 'drafty v1 name');
+
+      const published = await storage.listResolved({ perPage: false, resolveLatest: true, status: 'published' });
+      expect(published.agents.map(agent => [agent.id, agent.name])).toEqual([['kit', 'kit draft name']]);
+    });
+
+    it('keeps resolving the active version when resolveLatest is not asked for', async () => {
+      await publishedThenEdited('kit');
+
+      const resolved = await storage.listResolved({ perPage: false });
+      expect(resolved.agents.map(agent => [agent.id, agent.name])).toEqual([['kit', 'kit published name']]);
+    });
+  });
+
   describe('requestContextSchema persistence', () => {
     it('should persist requestContextSchema through create and resolve', async () => {
       const agentId = 'test-rcs-create';

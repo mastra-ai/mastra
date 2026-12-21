@@ -509,6 +509,8 @@ describe('ConnectClient sessions and links', () => {
     integrationId: 'jira',
     connectUrl: 'https://connect.nango.dev/x',
     sessionToken: 'st',
+    // Self-hosted Nango: callers need this host for the connect SDK.
+    apiBaseUrl: 'https://nango.example.test',
     expiresAt: '2026-11-13T12:00:00.000Z',
   };
 
@@ -528,6 +530,19 @@ describe('ConnectClient sessions and links', () => {
       'POST /v2/projects/proj_1/integrations/jira/connect-sessions',
       'POST /v2/connections/c_new/reconnect-session',
       'POST /v2/projects/proj_1/connections/c_old',
+    ]);
+  });
+
+  it('sends the connection settings a self-hosted provider needs with the connect session request', async () => {
+    const { fetchMock, calls } = recordingFetch(() => Response.json(SESSION, { status: 201 }));
+    const client = makeClient(fetchMock);
+
+    await client.createConnectSession('gitlab-self-hosted', { connectionConfig: { hostname: 'gitlab.example.com' } });
+    await client.withResource('user_42').createConnectSession('jira');
+
+    expect(calls.map(c => JSON.parse(c.body!))).toEqual([
+      { connectionConfig: { hostname: 'gitlab.example.com' } },
+      { resourceId: 'user_42' },
     ]);
   });
 

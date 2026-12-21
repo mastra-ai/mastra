@@ -7,7 +7,7 @@ description: "Browse Regolo AI model IDs, capabilities, context windows, and pri
 
 # <img src="https://models.dev/logos/regolo-ai.svg" alt="Regolo AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Regolo AI
 
-Access 18 Regolo AI models through Mastra's model router. Authentication is handled automatically using the `REGOLO_API_KEY` environment variable.
+Access 17 Regolo AI models through Mastra's model router. Authentication is handled automatically using the `REGOLO_API_KEY` environment variable.
 
 Learn more in the [Regolo AI documentation](https://docs.regolo.ai/).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -54,20 +54,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": false,
     "contextWindow": 30000,
     "maxOutput": 30000,
-    "inputCost": 0.46,
-    "outputCost": 2.42
-  },
-  {
-    "model": "regolo-ai/brick-complexity-pro",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 100000,
-    "maxOutput": 15000,
-    "inputCost": 0.12,
-    "outputCost": 0.46
+    "inputCost": 1.08,
+    "outputCost": 3.68
   },
   {
     "model": "regolo-ai/brick-v1-beta",
@@ -78,8 +66,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": false,
     "contextWindow": 100000,
     "maxOutput": 15000,
-    "inputCost": null,
-    "outputCost": null
+    "inputCost": 0.11,
+    "outputCost": 0.22
   },
   {
     "model": "regolo-ai/deepseek-ocr-2",
@@ -92,6 +80,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 4000,
     "inputCost": null,
     "outputCost": null
+  },
+  {
+    "model": "regolo-ai/deepseek-v4.1-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 750000,
+    "maxOutput": 96000,
+    "inputCost": 0.49,
+    "outputCost": 1.95
   },
   {
     "model": "regolo-ai/faster-whisper-large-v3",
@@ -114,20 +114,20 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 100000,
     "maxOutput": 100000,
-    "inputCost": 0.46,
-    "outputCost": 2.42
+    "inputCost": 0.43,
+    "outputCost": 0.65
   },
   {
-    "model": "regolo-ai/glm5.2",
+    "model": "regolo-ai/glm5.3",
     "imageInput": false,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 96000,
+    "contextWindow": 750000,
     "maxOutput": 96000,
-    "inputCost": 2.31,
-    "outputCost": 6
+    "inputCost": 2.49,
+    "outputCost": 7.47
   },
   {
     "model": "regolo-ai/gpt-oss-120b",
@@ -138,8 +138,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 128000,
     "maxOutput": 16384,
-    "inputCost": 1.1215,
-    "outputCost": 4.7103
+    "inputCost": 0.22,
+    "outputCost": 0.76
   },
   {
     "model": "regolo-ai/gpt-oss-20b",
@@ -150,8 +150,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 128000,
     "maxOutput": 16384,
-    "inputCost": 0.11215,
-    "outputCost": 0.47103
+    "inputCost": 0.11,
+    "outputCost": 0.22
   },
   {
     "model": "regolo-ai/mistral-small-4-119b",
@@ -162,8 +162,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 256000,
     "maxOutput": 16384,
-    "inputCost": 0.56075,
-    "outputCost": 2.35515
+    "inputCost": 0.22,
+    "outputCost": 0.76
   },
   {
     "model": "regolo-ai/qwen-image",
@@ -210,8 +210,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 16384,
-    "inputCost": 1.1215,
-    "outputCost": 4.7103
+    "inputCost": 0.65,
+    "outputCost": 3.68
   },
   {
     "model": "regolo-ai/qwen3.5-9b",
@@ -222,8 +222,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 8192,
-    "inputCost": 0.078505,
-    "outputCost": 0.392525
+    "inputCost": 0.11,
+    "outputCost": 0.22
   },
   {
     "model": "regolo-ai/qwen3.8-27b",
@@ -234,8 +234,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 120000,
     "maxOutput": 120000,
-    "inputCost": 0.58,
-    "outputCost": 2.42
+    "inputCost": 0.54,
+    "outputCost": 3.68
   }
 ]}
 />
@@ -252,6 +252,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.regolo.ai/v1",
     id: "regolo-ai/apertus-70b",
@@ -271,8 +272,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "regolo-ai/qwen3.8-27b"
       : "regolo-ai/apertus-70b";

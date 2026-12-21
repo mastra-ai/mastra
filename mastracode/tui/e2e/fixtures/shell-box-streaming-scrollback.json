@@ -1,0 +1,39 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "userMessage": "Run the streaming command.",
+        "hasToolResult": false
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "id": "call_stream",
+            "name": "execute_command",
+            "arguments": {
+              "command": "for i in $(seq 1 40); do echo streaming line $i; sleep 0.1; done",
+              "description": "Streaming forty lines",
+              "timeout": 60,
+              "cwd": null,
+              "tail": 40,
+              "background": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "hasToolResult": true,
+        "toolCallId": "call_stream"
+      },
+      "response": {
+        "content": "Streaming complete."
+      }
+    }
+  ]
+}

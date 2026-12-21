@@ -6,6 +6,7 @@ import {
   KnowledgePageDepthError,
   KnowledgePageHasChildrenError,
   KnowledgePageKeyConflictError,
+  KnowledgeScopeDeleteTooLargeError,
 } from '@mastra/core/storage';
 import { afterEach, expect, it } from 'vitest';
 
@@ -23,6 +24,7 @@ it.each([
   { status: 409, name: 'KnowledgePageHasChildrenError', type: KnowledgePageHasChildrenError },
   { status: 400, name: 'KnowledgePageDepthError', type: KnowledgePageDepthError },
   { status: 400, name: 'KnowledgeMoveTooLargeError', type: KnowledgeMoveTooLargeError },
+  { status: 400, name: 'KnowledgeScopeDeleteTooLargeError', type: KnowledgeScopeDeleteTooLargeError },
 ])('preserves $name from problem+json responses', async ({ status, name, type }) => {
   const server = createServer((_req, res) => {
     res.writeHead(status, { 'content-type': 'application/problem+json' });

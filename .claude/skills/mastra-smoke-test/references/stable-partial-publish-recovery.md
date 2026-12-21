@@ -17,7 +17,7 @@ Treat it as a partial release. Do not create a new versioning PR or bump version
 The `Add tags` step runs after publish:
 
 ```bash
-pnpm changeset-cli tag
+pnpm changeset git-tag
 git push origin --tags
 ```
 

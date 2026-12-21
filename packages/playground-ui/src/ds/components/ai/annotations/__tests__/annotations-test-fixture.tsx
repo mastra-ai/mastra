@@ -42,14 +42,15 @@ export interface RenderedChat {
   editReply: (reply: string) => void;
 }
 
-export const renderChat = (): RenderedChat => {
+export const renderChat = ({ quotes }: { quotes?: boolean } = {}): RenderedChat => {
   const sent: string[] = [];
   const onSend = (message: string) => sent.push(message);
-  const view = render(<ProvidedChat onSend={onSend} showReply />);
+  const view = render(<ProvidedChat onSend={onSend} showReply quotes={quotes} />);
   return {
     sent,
-    hideReply: () => view.rerender(<ProvidedChat onSend={onSend} showReply={false} />),
-    editReply: (reply: string) => view.rerender(<ProvidedChat onSend={onSend} showReply reply={reply} />),
+    hideReply: () => view.rerender(<ProvidedChat onSend={onSend} showReply={false} quotes={quotes} />),
+    editReply: (reply: string) =>
+      view.rerender(<ProvidedChat onSend={onSend} showReply reply={reply} quotes={quotes} />),
   };
 };
 

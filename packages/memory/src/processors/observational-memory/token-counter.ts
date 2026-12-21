@@ -4,6 +4,7 @@ import type { MastraDBMessage } from '@mastra/core/agent';
 import type { MastraToolInvocation } from '@mastra/core/agent/message-list';
 import { estimateTokenCount } from 'tokenx';
 
+import { countPdfPages } from './count-pdf-pages';
 import { measureImageBuffer } from './measure-image-buffer';
 import {
   resolveToolResultValue,
@@ -23,8 +24,16 @@ export type TokenCounterModelContext = {
   modelId?: string;
 };
 
+export type TokenCountingApiKeys = {
+  openai?: string;
+  anthropic?: string;
+  google?: string;
+};
+
 type TokenCounterOptions = {
   model?: string | TokenCounterModelContext;
+  /** Keys for provider token-count endpoints. A key set here is used instead of the provider's env var. */
+  apiKeys?: TokenCountingApiKeys;
 };
 
 type ImageTokenDetail = 'low' | 'high' | 'auto';
@@ -56,7 +65,7 @@ const IMAGE_FILE_EXTENSIONS = new Set([
   'avif',
 ]);
 
-const TOKEN_ESTIMATE_CACHE_VERSION = 8;
+const TOKEN_ESTIMATE_CACHE_VERSION = 9;
 
 /**
  * Cache `source` marker for token estimates supplied by the caller via
@@ -109,6 +118,7 @@ type MastraTokenEstimateMetadata = {
   mastra?: {
     tokenEstimate?: unknown;
     imageDimensions?: { width?: number; height?: number };
+    pdfPageCount?: number | null;
   };
 };
 
@@ -234,9 +244,31 @@ function getPartCacheEntry(part: CacheablePart, key: string): TokenEstimateCache
   return getCacheEntry(getPartMastraMetadata(part)?.tokenEstimate, key);
 }
 
+/**
+ * Parts this process gave a new stored count. A part loaded from storage with its count is never in here,
+ * so a message holding one of these parts has a count storage does not have yet.
+ */
+const partsWithUnsavedCount = new WeakSet<object>();
+
+/** Whether `part` gained a stored count in this process that has not been handed to a save yet. */
+export function hasUnsavedTokenEstimate(part: unknown): boolean {
+  return typeof part === 'object' && part !== null && partsWithUnsavedCount.has(part);
+}
+
+/** Note that `part`'s count is on its way to storage, so later steps do not save it again. */
+export function markTokenEstimateSaved(part: unknown): void {
+  if (typeof part === 'object' && part !== null) partsWithUnsavedCount.delete(part);
+}
+
+const partCountMemo = new WeakMap<
+  object,
+  Map<string, { owner: TokenCounter; refs: readonly unknown[]; tokens: number }>
+>();
+
 function setPartCacheEntry(part: CacheablePart, key: string, entry: TokenEstimateCacheEntry): void {
   const mastraMetadata = ensurePartMastraMetadata(part);
   mastraMetadata.tokenEstimate = mergeCacheEntry(mastraMetadata.tokenEstimate, key, entry);
+  partsWithUnsavedCount.add(part);
 }
 
 /**
@@ -366,12 +398,82 @@ function isValidCacheEntry(
 // Shared across all TokenCounter instances on purpose: on async_hooks-based ALS (Node < 24), every
 // AsyncLocalStorage that has run() is registered process-wide forever and taxes every async resource
 // creation. A per-instance ALS therefore degrades CPU linearly when Memory/OM is constructed per request.
-const modelContextStorage = new AsyncLocalStorage<ReadonlyMap<TokenCounter, TokenCounterModelContext | undefined>>();
+const modelContextStorage = new AsyncLocalStorage<ReadonlyMap<TokenCounter, ParsedModelContext | undefined>>();
 
-function parseModelContext(model?: string | TokenCounterModelContext): TokenCounterModelContext | undefined {
+// Gateways whose model IDs carry the real provider as the next segment, e.g. mastra/openai/gpt-5.
+const PROVIDER_PREFIXED_GATEWAYS = new Set(['mastra', 'openrouter']);
+
+/**
+ * `gateway` is set when the model does not call its provider's own API: it was read from behind a
+ * gateway prefix, routes through a gateway, or uses a custom endpoint. Local estimates use the real
+ * provider; provider count endpoints are never called, since the user routed elsewhere.
+ */
+type ParsedModelContext = TokenCounterModelContext & { gateway?: string; model?: object };
+
+function unwrapGatewayProvider(context: TokenCounterModelContext): ParsedModelContext {
+  const { provider, modelId } = context;
+  if (!provider || !modelId || !PROVIDER_PREFIXED_GATEWAYS.has(provider.toLowerCase())) return context;
+  const slashIndex = modelId.indexOf('/');
+  if (slashIndex <= 0 || slashIndex === modelId.length - 1) return context;
+  return {
+    provider: modelId.slice(0, slashIndex),
+    modelId: modelId.slice(slashIndex + 1),
+    gateway: provider.toLowerCase(),
+  };
+}
+
+// Gateway ID of models that the model router sends straight to their provider.
+const DIRECT_PROVIDER_GATEWAY_ID = 'models.dev';
+
+/**
+ * A model router instance (or OM's actor context holding one under `model`) names the gateway it
+ * routes through. Any gateway other than direct provider routing must not reach provider count endpoints.
+ */
+function readRouterGatewayId(model: object): string | undefined {
+  const routed = (model as { model?: unknown }).model;
+  for (const candidate of [model, routed]) {
+    if (typeof candidate !== 'object' || candidate === null) continue;
+    const gatewayId = (candidate as { gatewayId?: unknown }).gatewayId;
+    if (typeof gatewayId === 'string' && gatewayId) return gatewayId;
+  }
+  return undefined;
+}
+
+/**
+ * A model router instance (or OM's actor context holding one under `model`) reports whether it calls
+ * its provider's own API. False for a custom `url`, a `<PROVIDER>_BASE_URL` or a custom gateway.
+ */
+function readRouterCallsProviderDirectly(model: object): boolean | undefined {
+  for (const candidate of [model, (model as { model?: unknown }).model]) {
+    if (typeof candidate !== 'object' || candidate === null) continue;
+    const callsDirectly = (candidate as { _callsProviderDirectly?: unknown })._callsProviderDirectly;
+    if (typeof callsDirectly === 'function') return Boolean(callsDirectly.call(candidate));
+  }
+  return undefined;
+}
+
+// Marks a model routed to a custom endpoint, so no provider count endpoint is called for it.
+const CUSTOM_ENDPOINT_GATEWAY = 'custom-endpoint';
+
+/** The `<PROVIDER>_BASE_URL` override the model router would send this provider's calls to. */
+function readProviderBaseUrlOverride(provider: string): string | undefined {
+  return process.env[`${provider.toUpperCase().replace(/-/g, '_')}_BASE_URL`] || undefined;
+}
+
+function parseModelContext(model?: string | TokenCounterModelContext): ParsedModelContext | undefined {
   if (!model) return undefined;
   if (typeof model === 'object') {
-    return model.provider || model.modelId ? { provider: model.provider, modelId: model.modelId } : undefined;
+    if (!model.provider && !model.modelId) return undefined;
+    const context = unwrapGatewayProvider({ provider: model.provider, modelId: model.modelId });
+    if (context.gateway) return context;
+    const gatewayId = readRouterGatewayId(model)?.toLowerCase();
+    if (gatewayId && gatewayId !== DIRECT_PROVIDER_GATEWAY_ID) {
+      return { ...context, gateway: gatewayId };
+    }
+    if (readRouterCallsProviderDirectly(model) === false) {
+      return { ...context, gateway: CUSTOM_ENDPOINT_GATEWAY };
+    }
+    return findProviderApiKeyResolver(model) ? { ...context, model } : context;
   }
 
   const slashIndex = model.indexOf('/');
@@ -379,10 +481,10 @@ function parseModelContext(model?: string | TokenCounterModelContext): TokenCoun
     return { modelId: model };
   }
 
-  return {
+  return unwrapGatewayProvider({
     provider: model.slice(0, slashIndex),
     modelId: model.slice(slashIndex + 1),
-  };
+  });
 }
 
 function normalizeImageDetail(detail: unknown): ImageTokenDetail {
@@ -451,11 +553,29 @@ function isLikelyFilesystemPath(value: string): boolean {
 }
 
 function isLikelyBase64Content(value: string): boolean {
-  if (value.length < 16 || value.length % 4 !== 0 || /\s/.test(value) || isLikelyFilesystemPath(value)) {
+  if (value.length < 16 || value.length % 4 !== 0 || isLikelyFilesystemPath(value)) {
     return false;
   }
 
-  return /^[A-Za-z0-9+/]+={0,2}$/.test(value);
+  // A character loop instead of a regex: unoptimized regex code (which V8 can fall back to in
+  // long-running processes) runs out of stack on multi-megabyte payloads such as screenshots.
+  let end = value.length;
+  if (value.charCodeAt(end - 1) === 61 /* = */) end--;
+  if (value.charCodeAt(end - 1) === 61 /* = */) end--;
+  for (let i = 0; i < end; i++) {
+    if (!isBase64Char(value.charCodeAt(i))) return false;
+  }
+  return end > 0;
+}
+
+function isBase64Char(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    (code >= 48 && code <= 57) || // 0-9
+    code === 43 || // +
+    code === 47 // /
+  );
 }
 
 /**
@@ -832,43 +952,81 @@ function estimateAnthropicImageTokens(
 }
 
 /**
- * Maps a non-image file part's byte size to a token estimate, using a
- * provider-aware heuristic. This is the non-image-file equivalent of
- * {@link estimateAnthropicImageTokens} / {@link estimateOpenAIHighDetailTiles}:
- * it doesn't try to be exact, just close enough that the Observational Memory
- * threshold check trips on large attachments.
+ * Per-page PDF token costs by provider. Providers bill PDFs per page (rendered page image plus
+ * extracted text), so the byte size says little: a one-page vector drawing can be 6 MB.
  *
- * - Anthropic PDFs: ~1500–3000 tokens/page, ~5KB/page average → `bytes / 3`.
- * - Google PDFs: 258 tokens/page (Gemini docs), ~5KB/page → `bytes / 20`.
- * - OpenAI / unknown provider PDFs: `bytes / 4` (conservative).
- * - Text-ish mime types (`text/*`, JSON, XML, YAML): `bytes / 4`.
- * - Unknown binary: `bytes / 4` — conservative-upward so OM still fires.
- *
- * Floors guarantee a one-page file still produces a meaningful count even when
- * the underlying bytes are heavily compressed.
+ * - OpenAI / unknown: measured with `responses/input_tokens` on gpt-5, an image-only page
+ *   (scan or drawing, any file size) is ~670 and text adds its own tokens: 250–800 for plain
+ *   text and slides, up to ~2,800 for dense forms. 1,300 sits between, erring high.
+ * - Anthropic: 1,500–3,000 tokens per page; the documented low end.
+ * - Google: 560 tokens per page, measured with Gemini `countTokens` on 2.5 and 3 for every
+ *   page kind.
  */
-function estimateFileTokensFromBytes(provider: string | undefined, mimeType: string, sizeBytes: number): number {
+const PDF_TOKENS_PER_PAGE = { openai: 1300, anthropic: 1500, google: 560 } as const;
+
+/**
+ * Bytes per page to assume when a PDF's page count can't be read. Text pages run ~5–50 KB and
+ * scans or drawings 100 KB to several MB, so this sits between them; it only applies to PDFs
+ * whose page tree is unreadable.
+ */
+const PDF_FALLBACK_BYTES_PER_PAGE = 100_000;
+
+function getPdfTokensPerPage(provider: string | undefined): number {
+  if (provider === 'google') return PDF_TOKENS_PER_PAGE.google;
+  if (provider === 'anthropic') return PDF_TOKENS_PER_PAGE.anthropic;
+  return PDF_TOKENS_PER_PAGE.openai;
+}
+
+function normalizeMimeType(mimeType: string): string {
   // MIME types are case-insensitive (RFC 2045) and may carry parameters like
   // `application/pdf; charset=binary` — normalize before branching.
-  const normalizedMime = (mimeType ?? '').toLowerCase().split(';', 1)[0]!.trim();
-  const isPdf = normalizedMime === 'application/pdf';
-  const isTextish =
-    normalizedMime.startsWith('text/') ||
-    ['application/json', 'application/xml', 'application/x-yaml', 'application/yaml'].includes(normalizedMime);
+  return (mimeType ?? '').toLowerCase().split(';', 1)[0]!.trim();
+}
 
-  if (isPdf) {
-    if (provider === 'google') return Math.max(258, Math.ceil(sizeBytes / 20));
-    if (provider === 'anthropic') return Math.max(1500, Math.ceil(sizeBytes / 3));
-    return Math.max(500, Math.ceil(sizeBytes / 4));
+/**
+ * Reads a PDF part's page count, persisting it on the part (like image dimensions) so the
+ * bytes are parsed once. Persists `null` when the PDF can't be read, so that isn't retried.
+ */
+function resolvePdfPageCount(part: CacheablePart): number | undefined {
+  const mastraMetadata = getPartMastraMetadata(part);
+  if (mastraMetadata && 'pdfPageCount' in mastraMetadata) {
+    return getFiniteNumber(mastraMetadata.pdfPageCount);
   }
 
-  if (isTextish) return Math.max(1, Math.ceil(sizeBytes / 4));
+  const buffer = decodeImageBuffer(getObjectValue(part, 'data'));
+  if (!buffer) return undefined;
+
+  const pageCount = countPdfPages(buffer);
+  ensurePartMastraMetadata(part).pdfPageCount = pageCount ?? null;
+  return pageCount;
+}
+
+/**
+ * Maps a non-image file part to a token estimate, using a provider-aware heuristic. This is the
+ * non-image-file equivalent of {@link estimateAnthropicImageTokens} /
+ * {@link estimateOpenAIHighDetailTiles}: it doesn't try to be exact, just close enough that the
+ * Observational Memory threshold check trips on large attachments and not on small ones.
+ *
+ * - PDFs: page count × {@link PDF_TOKENS_PER_PAGE}. When the page count can't be read, pages are
+ *   assumed from {@link PDF_FALLBACK_BYTES_PER_PAGE}.
+ * - Text-ish mime types (`text/*`, JSON, XML, YAML) and unknown binary: `bytes / 4`.
+ */
+function estimateFileTokensFromBytes(
+  provider: string | undefined,
+  mimeType: string,
+  sizeBytes: number,
+  pdfPageCount: number | undefined,
+): number {
+  if (normalizeMimeType(mimeType) === 'application/pdf') {
+    const pages = pdfPageCount ?? Math.max(1, Math.ceil(sizeBytes / PDF_FALLBACK_BYTES_PER_PAGE));
+    return pages * getPdfTokensPerPage(provider);
+  }
 
   return Math.max(1, Math.ceil(sizeBytes / 4));
 }
 
 /**
- * Builds a fixed token estimate for a non-image file part from its byte size.
+ * Builds a fixed token estimate for a non-image file part from its contents.
  * Returns `undefined` when the part has no measurable body (e.g. a remote URL
  * with no fetched content) — in that case the caller falls back to the
  * descriptor-only estimate, which preserves prior behavior for URL-only parts.
@@ -890,7 +1048,9 @@ function estimateNonImageFileTokens(
   const modelId = modelContext?.modelId ?? null;
   const mimeType = getAttachmentMimeType(part, 'application/octet-stream');
   const filename = getAttachmentFilename(part) ?? null;
-  const tokens = estimateFileTokensFromBytes(provider, mimeType, sourceStats.sizeBytes);
+  const isPdf = normalizeMimeType(mimeType) === 'application/pdf';
+  const pdfPageCount = isPdf ? resolvePdfPageCount(part) : undefined;
+  const tokens = estimateFileTokensFromBytes(provider, mimeType, sourceStats.sizeBytes, pdfPageCount);
 
   return {
     tokens,
@@ -898,7 +1058,10 @@ function estimateNonImageFileTokens(
       kind: 'non-image-file',
       provider: provider ?? 'fallback',
       modelId,
-      estimator: 'bytes',
+      // A distinct estimator id for PDFs keys their cache entries apart from the old
+      // bytes-based ones, so counts stored before page-based estimates are recomputed.
+      estimator: isPdf ? 'pdf-pages' : 'bytes',
+      ...(isPdf ? { pdfPageCount: pdfPageCount ?? null } : {}),
       source: sourceStats.source,
       sizeBytes: sourceStats.sizeBytes,
       mimeType,
@@ -924,6 +1087,45 @@ function estimateGoogleImageTokens(
     tokens: estimateLegacyGoogleImageTiles(dimensions) * GOOGLE_LEGACY_IMAGE_TOKENS_PER_TILE,
     mediaResolution: 'unspecified',
   };
+}
+
+function nonBlank(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+type ProviderApiKeyResolver = { _resolveProviderApiKey(): Promise<string | undefined> };
+
+/** The Mastra router model behind `model` (itself, or the one it wraps), when it can report its provider key. */
+function findProviderApiKeyResolver(model: object): ProviderApiKeyResolver | undefined {
+  for (const candidate of [model, (model as { model?: unknown }).model]) {
+    if (
+      typeof candidate === 'object' &&
+      candidate !== null &&
+      typeof (candidate as Partial<ProviderApiKeyResolver>)._resolveProviderApiKey === 'function'
+    ) {
+      return candidate as ProviderApiKeyResolver;
+    }
+  }
+  return undefined;
+}
+
+/** The key the main model calls its provider with, when it is a Mastra router model. */
+async function resolveModelApiKey(model: object | undefined): Promise<string | undefined> {
+  const resolver = model ? findProviderApiKeyResolver(model) : undefined;
+  return resolver ? nonBlank(await resolver._resolveProviderApiKey()) : undefined;
+}
+
+/** Configured key, then the main model's own key, then the provider's env var. */
+async function resolveCountApiKey(
+  provider: string,
+  apiKeys: TokenCountingApiKeys | undefined,
+  model: object | undefined,
+): Promise<string | undefined> {
+  return (
+    nonBlank(apiKeys?.[provider as keyof TokenCountingApiKeys]) ??
+    (await resolveModelApiKey(model)) ??
+    getProviderApiKey(provider)
+  );
 }
 
 function getProviderApiKey(provider: string): string | undefined {
@@ -1141,8 +1343,11 @@ function toGooglePart(part: CacheablePart): Record<string, unknown> | undefined 
   return { inlineData: { mimeType, data: base64 } };
 }
 
-async function fetchOpenAIAttachmentTokenEstimate(modelId: string, part: CacheablePart): Promise<number | undefined> {
-  const apiKey = getProviderApiKey('openai');
+async function fetchOpenAIAttachmentTokenEstimate(
+  modelId: string,
+  part: CacheablePart,
+  apiKey: string | undefined,
+): Promise<number | undefined> {
   const inputPart = toOpenAIInputPart(part);
   if (!apiKey || !inputPart) return undefined;
 
@@ -1177,8 +1382,8 @@ async function fetchOpenAIAttachmentTokenEstimate(modelId: string, part: Cacheab
 async function fetchAnthropicAttachmentTokenEstimate(
   modelId: string,
   part: CacheablePart,
+  apiKey: string | undefined,
 ): Promise<number | undefined> {
-  const apiKey = getProviderApiKey('anthropic');
   const contentPart = toAnthropicContentPart(part);
   if (!apiKey || !contentPart) return undefined;
 
@@ -1206,8 +1411,11 @@ async function fetchAnthropicAttachmentTokenEstimate(
   }
 }
 
-async function fetchGoogleAttachmentTokenEstimate(modelId: string, part: CacheablePart): Promise<number | undefined> {
-  const apiKey = getProviderApiKey('google');
+async function fetchGoogleAttachmentTokenEstimate(
+  modelId: string,
+  part: CacheablePart,
+  apiKey: string | undefined,
+): Promise<number | undefined> {
   const googlePart = toGooglePart(part);
   if (!apiKey || !googlePart) return undefined;
 
@@ -1239,8 +1447,17 @@ async function fetchGoogleAttachmentTokenEstimate(modelId: string, part: Cacheab
  * undercounted as generic JSON blobs.
  */
 export class TokenCounter {
-  private readonly cacheSource: string;
-  private readonly defaultModelContext?: TokenCounterModelContext;
+  /**
+   * Stored counts belong to the stock estimator. A subclass or instance that overrides `countString`
+   * reads and writes its own namespace, so it never reuses a count the stock estimator saved.
+   */
+  private get cacheSource(): string {
+    return this.countString === TokenCounter.prototype.countString
+      ? `v${TOKEN_ESTIMATE_CACHE_VERSION}:${resolveEstimatorId()}`
+      : `v${TOKEN_ESTIMATE_CACHE_VERSION}:custom`;
+  }
+  private readonly defaultModelContext?: ParsedModelContext;
+  private readonly apiKeys?: TokenCountingApiKeys;
   private readonly inFlightAttachmentCounts = new Map<string, Promise<number | undefined>>();
   private readonly multimodalToolResultCounts = new WeakMap<object, { resultKey: string; tokens: number }>();
 
@@ -1251,8 +1468,8 @@ export class TokenCounter {
   private static readonly TOKENS_PER_CONVERSATION = 24;
 
   constructor(options?: TokenCounterOptions) {
-    this.cacheSource = `v${TOKEN_ESTIMATE_CACHE_VERSION}:${resolveEstimatorId()}`;
     this.defaultModelContext = parseModelContext(options?.model);
+    this.apiKeys = options?.apiKeys;
   }
 
   runWithModelContext<T>(model: string | TokenCounterModelContext | undefined, fn: () => T): T {
@@ -1261,7 +1478,7 @@ export class TokenCounter {
     return modelContextStorage.run(contexts, fn);
   }
 
-  private getModelContext(): TokenCounterModelContext | undefined {
+  private getModelContext(): ParsedModelContext | undefined {
     return modelContextStorage.getStore()?.get(this) ?? this.defaultModelContext;
   }
 
@@ -1288,6 +1505,38 @@ export class TokenCounter {
       tokens,
     });
 
+    return tokens;
+  }
+
+  /**
+   * Count one content-only piece of a part (its text, a tool's args or result) the same way as
+   * {@link readOrPersistPartEstimate}: a stored count is reused only when its content hash matches.
+   * `refs` are the values the payload is built from. While the same part object still holds the same
+   * refs, the count from the last call is returned without serializing or hashing again, so a part
+   * counted by `getStatus` and then by the next step is hashed once per process.
+   * Only string refs are memoized (object payloads are hashed every time, since they can change in place).
+   */
+  private readOrPersistMemoizedPartEstimate(
+    part: CacheablePart,
+    kind: string,
+    refs: readonly unknown[],
+    getPayload: () => string,
+  ): number {
+    // Only string refs are safe to compare by identity: an object payload can change in place.
+    if (!refs.every(ref => typeof ref === 'string')) return this.readOrPersistPartEstimate(part, kind, getPayload());
+    let byKind = partCountMemo.get(part);
+    const memo = byKind?.get(kind);
+    if (
+      memo &&
+      memo.owner === this &&
+      memo.refs.length === refs.length &&
+      memo.refs.every((ref, i) => ref === refs[i])
+    ) {
+      return memo.tokens;
+    }
+    const tokens = this.readOrPersistPartEstimate(part, kind, getPayload());
+    if (!byKind) partCountMemo.set(part, (byKind = new Map()));
+    byKind.set(kind, { owner: this, refs, tokens });
     return tokens;
   }
 
@@ -1352,13 +1601,24 @@ export class TokenCounter {
       return cached.tokens;
     }
 
+    // Keyed by the raw result and the model, and checked before any attachment is decoded, so a
+    // message reloaded from storage reuses its estimate instead of decoding every image again.
+    const modelContext = this.getModelContext();
+    const persistedKey = buildEstimateKey(
+      'tool-result-multimodal-content',
+      JSON.stringify({ resultKey, provider: modelContext?.provider, modelId: modelContext?.modelId }),
+    );
+    const persisted = getPartCacheEntry(part, persistedKey);
+    if (isValidCacheEntry(persisted, persistedKey, this.cacheSource)) {
+      this.multimodalToolResultCounts.set(part, { resultKey, tokens: persisted.tokens });
+      return persisted.tokens;
+    }
+
     let hasAttachment = false;
     let tokens = 0;
-    const cacheParts: unknown[] = [];
     const countJsonContentPart = (contentPart: Record<string, unknown>) => {
       const formatted = serializeToolResultForTokenCounting(contentPart);
       tokens += this.countString(formatted);
-      cacheParts.push({ type: 'json', valueHash: createHash('sha256').update(formatted).digest('hex') });
     };
 
     for (const item of content) {
@@ -1372,7 +1632,6 @@ export class TokenCounter {
       if (partType === 'text') {
         const text = typeof contentPart.text === 'string' ? contentPart.text : String(contentPart.value ?? '');
         tokens += this.countString(text);
-        cacheParts.push({ type: 'text', textHash: createHash('sha256').update(text).digest('hex') });
         continue;
       }
 
@@ -1396,17 +1655,11 @@ export class TokenCounter {
         const clientEstimate = getClientPartTokenEstimate(imagePart);
         if (clientEstimate) {
           tokens += clientEstimate.tokens;
-          cacheParts.push({
-            type: 'image-data-client-estimate',
-            key: clientEstimate.key,
-            tokens: clientEstimate.tokens,
-          });
           continue;
         }
 
         const estimate = this.estimateImageTokens(imagePart);
         tokens += estimate.tokens;
-        cacheParts.push({ type: 'image-data', estimate: JSON.parse(estimate.cachePayload) });
         continue;
       }
 
@@ -1428,31 +1681,23 @@ export class TokenCounter {
         const clientEstimate = getClientPartTokenEstimate(filePart);
         if (clientEstimate) {
           tokens += clientEstimate.tokens;
-          cacheParts.push({
-            type: 'file-data-client-estimate',
-            key: clientEstimate.key,
-            tokens: clientEstimate.tokens,
-          });
           continue;
         }
 
         if (isImageLikeFilePart(filePart)) {
           const estimate = this.estimateImageLikeFileTokens(filePart);
           tokens += estimate.tokens;
-          cacheParts.push({ type: 'image-like-file-data', estimate: JSON.parse(estimate.cachePayload) });
           continue;
         }
 
         const byteEstimate = estimateNonImageFileTokens(this.getModelContext(), filePart);
         if (byteEstimate) {
           tokens += byteEstimate.tokens;
-          cacheParts.push({ type: 'file-data', estimate: JSON.parse(byteEstimate.cachePayload) });
           continue;
         }
 
         const descriptor = serializeNonImageFilePartForTokenCounting(filePart);
         tokens += this.countString(descriptor);
-        cacheParts.push({ type: 'file-data-descriptor', descriptor });
         continue;
       }
 
@@ -1463,14 +1708,14 @@ export class TokenCounter {
       return undefined;
     }
 
-    const estimate = this.readOrPersistFixedPartEstimate(
-      part,
-      'tool-result-multimodal-content',
-      JSON.stringify({ type: 'content', value: cacheParts }),
+    setPartCacheEntry(part, persistedKey, {
+      v: TOKEN_ESTIMATE_CACHE_VERSION,
+      source: this.cacheSource,
+      key: persistedKey,
       tokens,
-    );
-    this.multimodalToolResultCounts.set(part, { resultKey, tokens: estimate });
-    return estimate;
+    });
+    this.multimodalToolResultCounts.set(part, { resultKey, tokens });
+    return tokens;
   }
 
   private estimateImageAssetTokens(part: CacheablePart, asset: unknown, kind: 'image' | 'file'): ImageTokenEstimate {
@@ -1595,7 +1840,7 @@ export class TokenCounter {
     const modelContext = this.getModelContext();
     const provider = resolveProviderId(modelContext);
     const modelId = modelContext?.modelId ?? null;
-    if (!provider || !modelId || !['openai', 'google', 'anthropic'].includes(provider)) {
+    if (modelContext?.gateway || !provider || !modelId || !['openai', 'google', 'anthropic'].includes(provider)) {
       return undefined;
     }
 
@@ -1622,19 +1867,23 @@ export class TokenCounter {
     const modelContext = this.getModelContext();
     const provider = resolveProviderId(modelContext);
     const modelId = modelContext?.modelId;
-    if (!provider || !modelId) return undefined;
+    if (modelContext?.gateway || !provider || !modelId) return undefined;
+    // A router model answers this itself (parseModelContext); string IDs and plain
+    // { provider, modelId } contexts carry no router, so read the override here, at count time.
+    if (!modelContext.model && readProviderBaseUrlOverride(provider)) return undefined;
 
     try {
+      const apiKey = await resolveCountApiKey(provider, this.apiKeys, modelContext?.model);
       if (provider === 'openai') {
-        return await fetchOpenAIAttachmentTokenEstimate(modelId, part);
+        return await fetchOpenAIAttachmentTokenEstimate(modelId, part, apiKey);
       }
 
       if (provider === 'google') {
-        return await fetchGoogleAttachmentTokenEstimate(modelId, part);
+        return await fetchGoogleAttachmentTokenEstimate(modelId, part, apiKey);
       }
 
       if (provider === 'anthropic') {
-        return await fetchAnthropicAttachmentTokenEstimate(modelId, part);
+        return await fetchAnthropicAttachmentTokenEstimate(modelId, part, apiKey);
       }
     } catch {
       return undefined;
@@ -1735,8 +1984,8 @@ export class TokenCounter {
   /**
    * Count the name and the arguments of a tool call. Every state before the tool produces an
    * output holds the same call signature in the context window, so all of those states share
-   * these cache kinds. `buildEstimateKey` hashes the text, so a shared kind stays correct and
-   * keeps the estimate warm while the invocation moves from one state to the next.
+   * these cache kinds, and the estimate stays warm while the invocation moves from one state to
+   * the next. Name and args don't change across those states once the call stops streaming.
    */
   private countToolCallSignature(
     part: CacheablePart,
@@ -1744,16 +1993,23 @@ export class TokenCounter {
   ): { tokens: number; overheadDelta: number } {
     let tokens = 0;
     let overheadDelta = 0;
+    // Args of a call that is still streaming grow in place, so they keep the payload-keyed count.
+    const storable = invocation.state !== 'partial-call';
+    const count = (kind: string, ref: unknown, getPayload: () => string) =>
+      storable
+        ? this.readOrPersistMemoizedPartEstimate(part, kind, [ref], getPayload)
+        : this.readOrPersistPartEstimate(part, kind, getPayload());
 
     if (invocation.toolName) {
-      tokens += this.readOrPersistPartEstimate(part, 'tool-call-name', invocation.toolName);
+      const toolName = invocation.toolName;
+      tokens += count('tool-call-name', toolName, () => toolName);
     }
     if (invocation.args !== undefined) {
-      if (typeof invocation.args === 'string') {
-        tokens += this.readOrPersistPartEstimate(part, 'tool-call-args', invocation.args);
+      const args = invocation.args;
+      if (typeof args === 'string') {
+        tokens += count('tool-call-args', args, () => args);
       } else {
-        const argsJson = JSON.stringify(invocation.args);
-        tokens += this.readOrPersistPartEstimate(part, 'tool-call-args-json', argsJson);
+        tokens += count('tool-call-args-json', args, () => JSON.stringify(args));
         overheadDelta -= 12;
       }
     }
@@ -1771,7 +2027,12 @@ export class TokenCounter {
     let extraMessageDelta = 0;
 
     if (part.type === 'text') {
-      return { tokens: this.readOrPersistPartEstimate(part, 'text', part.text), overheadDelta, extraMessageDelta };
+      const text = part.text;
+      return {
+        tokens: this.readOrPersistMemoizedPartEstimate(part, 'text', [text], () => text),
+        overheadDelta,
+        extraMessageDelta,
+      };
     }
 
     if (part.type === 'tool-invocation') {
@@ -1797,7 +2058,7 @@ export class TokenCounter {
         overheadDelta += signature.overheadDelta;
         const reason = invocation.approval?.reason;
         if (reason) {
-          tokens += this.readOrPersistPartEstimate(part, 'tool-approval-reason', reason);
+          tokens += this.readOrPersistMemoizedPartEstimate(part, 'tool-approval-reason', [reason], () => reason);
         }
         return { tokens, overheadDelta, extraMessageDelta };
       }
@@ -1821,11 +2082,11 @@ export class TokenCounter {
           if (contentTokens !== undefined) {
             tokens += contentTokens;
           } else {
-            const formattedResult = serializeToolResultForTokenCounting(resultForCounting);
-            tokens += this.readOrPersistPartEstimate(
+            tokens += this.readOrPersistMemoizedPartEstimate(
               part,
               usingStoredModelOutput ? 'tool-result-model-output-json' : 'tool-result-json',
-              formattedResult,
+              [resultForCounting],
+              () => serializeToolResultForTokenCounting(resultForCounting),
             );
           }
 
@@ -1839,10 +2100,11 @@ export class TokenCounter {
               ? errorText
               : 'Tool execution failed'
             : '[empty result]';
-          tokens += this.readOrPersistPartEstimate(
+          tokens += this.readOrPersistMemoizedPartEstimate(
             part,
             invocation.isError ? 'tool-result-error' : 'tool-result-json',
-            fallback,
+            [fallback],
+            () => fallback,
           );
         }
 
@@ -1859,7 +2121,7 @@ export class TokenCounter {
         const reason = invocation.approval?.reason?.trim()
           ? invocation.approval.reason
           : 'Tool call was not approved by the user';
-        tokens += this.readOrPersistPartEstimate(part, 'tool-result-denied', reason);
+        tokens += this.readOrPersistMemoizedPartEstimate(part, 'tool-result-denied', [reason], () => reason);
         return { tokens, overheadDelta, extraMessageDelta };
       }
 
@@ -1870,7 +2132,7 @@ export class TokenCounter {
         overheadDelta += signature.overheadDelta;
         const errorText = toolErrorTextToString(invocation.errorText);
         const errorMessage = errorText.trim() ? errorText : 'Tool execution failed';
-        tokens += this.readOrPersistPartEstimate(part, 'tool-result-error', errorMessage);
+        tokens += this.readOrPersistMemoizedPartEstimate(part, 'tool-result-error', [errorMessage], () => errorMessage);
         return { tokens, overheadDelta, extraMessageDelta };
       }
 
@@ -1882,6 +2144,11 @@ export class TokenCounter {
     }
 
     if (typeof part.type === 'string' && part.type.startsWith('data-')) {
+      return { tokens: 0, overheadDelta, extraMessageDelta };
+    }
+
+    // step-start is a step boundary marker; it carries no model tokens.
+    if (part.type === 'step-start') {
       return { tokens: 0, overheadDelta, extraMessageDelta };
     }
 

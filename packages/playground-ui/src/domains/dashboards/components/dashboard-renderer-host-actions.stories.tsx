@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 import { dashboardStoryFetch, STORY_BASE_URL } from '../../../../.storybook/fixtures/dashboards';
 import { MetricsProvider } from '../../metrics/hooks/use-metrics';
+import { DashboardHostWidget } from '../__tests__/fixtures/dashboard-host-widget';
 import { METRICS_DASHBOARD } from '../metrics-dashboard';
 import { DashboardRenderer } from './dashboard-renderer';
 import { MetricsCard, onCardHover } from '@/ds/components/MetricsCard';
@@ -47,7 +48,7 @@ function HostActionsHost({ pin, share, favorite }: Args) {
             onClick={() => setFavorites(ids => (isFavorite ? ids.filter(id => id !== widget.id) : [...ids, widget.id]))}
             className={isFavorite ? undefined : onCardHover}
           >
-            <IconStar className={isFavorite ? 'fill-current' : undefined} />
+            <IconStar filled={isFavorite} />
           </MetricsCard.Action>
         )}
         {pin && (
@@ -72,6 +73,7 @@ function HostActionsHost({ pin, share, favorite }: Args) {
               {last ?? 'Hover a card for the host’s buttons. Pinned or starred cards keep theirs in view.'}
             </p>
             <DashboardRenderer
+              renderWidget={widget => <DashboardHostWidget {...widget} />}
               definition={METRICS_DASHBOARD}
               scope="project"
               onDrilldown={() => {}}

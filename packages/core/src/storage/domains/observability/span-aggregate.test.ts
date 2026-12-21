@@ -61,6 +61,17 @@ describe('planSpanAggregate', () => {
     expectIssue({ ...base, where: eq(field, 'x') }, 'field_not_allowed', ['where', 'left', 'path']);
   });
 
+  it('filters on metadata when the host opts in', () => {
+    const where = eq('metadata.tenant', 'acme');
+    expect(planSpanAggregate({ ...base, where }, { allowMetadataPredicates: true }).where).toEqual({
+      type: 'comparison',
+      field: 'metadata.tenant',
+      operator: 'eq',
+      value: 'acme',
+    });
+    expectIssue({ ...base, groupBy: ['metadata.tenant'] }, 'field_not_allowed', ['groupBy', 0]);
+  });
+
   it.each(Object.keys(SPAN_AGGREGATE_DIMENSION_REGISTRY))('groups by %s', dimension => {
     expect(planSpanAggregate({ ...base, groupBy: [dimension] }).dimensions).toEqual([dimension]);
   });

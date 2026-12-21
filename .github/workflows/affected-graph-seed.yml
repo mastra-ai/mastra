@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      id-token: write
     steps:
       - name: Checkout repo
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
@@ -30,6 +31,12 @@ jobs:
           persist-credentials: false
           # Detection lists test files with git ls-files; it needs no history.
           fetch-depth: 1
+
+      # Read before any step runs: keep the checkout above as the first step, and this step without if:.
+      - name: Speed up checkout with the StarSling git mirror
+        uses: starslingdev/disks@de780d2849eb11f317f7e393de0949f100dd4eb2 # v0.2.0
+        with:
+          git-mirror: true
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
@@ -47,12 +54,13 @@ jobs:
           key: affected-graph-v1-${{ runner.os }}-${{ github.sha }}
           restore-keys: affected-graph-v1-${{ runner.os }}-
 
-      # Detection walks the graph of every test file whatever the input, so any
-      # one source file fills the whole cache.
+      # Detection walks the graph of every test file whatever the input, and
+      # --warm-cache populates every node's symbol record too so PR runs hit warm
+      # records even with lazy parsing.
       - name: Build the extraction cache
         env:
           AFFECTED_TESTS_CACHE: ${{ runner.temp }}/affected-graph.json
-        run: node scripts/affected-tests.mjs --json packages/core/src/index.ts > /dev/null
+        run: node scripts/affected-tests.mjs --warm-cache --json packages/core/src/index.ts > /dev/null
 
       - name: Save seed
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6

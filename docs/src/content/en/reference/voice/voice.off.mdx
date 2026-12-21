@@ -17,10 +17,8 @@ import chalk from 'chalk'
 
 // Initialize a real-time voice provider
 const voice = new OpenAIRealtimeVoice({
-  realtimeConfig: {
-    model: 'gpt-5.1-realtime',
-    apiKey: process.env.OPENAI_API_KEY,
-  },
+  model: '__AI_SDK_OPENAI_MODEL_REALTIME__',
+  apiKey: process.env.OPENAI_API_KEY,
 })
 
 // Connect to the real-time service
@@ -48,19 +46,19 @@ voice.off('writing', writingCallback)
 
 <PropertiesTable
   content={[
-  {
-    name: 'event',
-    type: 'string',
-    description: "Name of the event to stop listening for (e.g., 'speaking', 'writing', 'error')",
-    isOptional: false,
-  },
-  {
-    name: 'callback',
-    type: 'function',
-    description: 'The same callback function that was passed to on()',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'event',
+      type: 'string',
+      description: "Name of the event to stop listening for (e.g., 'speaking', 'writing', 'error')",
+      isOptional: false,
+    },
+    {
+      name: 'callback',
+      type: 'function',
+      description: 'The same callback function that was passed to on()',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Return value

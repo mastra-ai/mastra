@@ -26,7 +26,9 @@ export function AgentPageConfig({ dock, shortcut, children, renderPage }: AgentP
   const Mount = dock.Mount;
 
   return (
-    <Drawer side="right" open={mobile && drawerOpen} onOpenChange={setDrawerOpen}>
+    // The page stays outside the drawer: inside its root, Base UI treats every dialog the page opens as nested in the
+    // drawer and draws it no backdrop.
+    <>
       {renderPage(
         <Button
           variant="ghost"
@@ -47,18 +49,20 @@ export function AgentPageConfig({ dock, shortcut, children, renderPage }: AgentP
         </Button>,
       )}
       {mobile ? (
-        <DrawerPortal>
-          <DrawerBackdrop />
-          <DrawerViewport>
-            <DrawerPopup className="w-[calc(100vw-2.5rem)] max-w-md">
-              <DrawerTitle className="sr-only">Config</DrawerTitle>
-              <div className="flex min-h-0 flex-1 flex-col">{panel}</div>
-            </DrawerPopup>
-          </DrawerViewport>
-        </DrawerPortal>
+        <Drawer side="right" open={drawerOpen} onOpenChange={setDrawerOpen}>
+          <DrawerPortal>
+            <DrawerBackdrop />
+            <DrawerViewport>
+              <DrawerPopup className="w-[calc(100vw-2.5rem)] max-w-md">
+                <DrawerTitle className="sr-only">Config</DrawerTitle>
+                <div className="flex min-h-0 flex-1 flex-col">{panel}</div>
+              </DrawerPopup>
+            </DrawerViewport>
+          </DrawerPortal>
+        </Drawer>
       ) : (
         <Mount>{panel}</Mount>
       )}
-    </Drawer>
+    </>
   );
 }

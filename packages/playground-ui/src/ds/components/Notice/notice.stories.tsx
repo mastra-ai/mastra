@@ -14,7 +14,7 @@ import { IconTrophy } from '@/ds/icons/central/IconTrophy';
 const previewClassName = 'mx-auto w-full max-w-200 rounded-lg bg-background p-6';
 
 const meta: Meta<typeof Notice> = {
-  title: 'Elements/Notice',
+  title: 'Design System/Elements/Notice',
   component: Notice,
   parameters: {
     layout: 'padded',
@@ -175,6 +175,36 @@ export const TitledWithUnbreakableToken: Story = {
       <Notice.Message>We couldn't prepare the workspace.</Notice.Message>
       <CodeBlock code={gitRemoteFailure} />
     </Notice>
+  ),
+};
+
+/** `floating` for a notice over a canvas beside other floating controls: the card fill and the overlay shadow. */
+export const Floating: Story = {
+  render: () => (
+    <div className="flex flex-col gap-2">
+      <Notice variant="warning" title="Someone else changed this board" floating>
+        <Notice.Message>Reload to see their version. Your unsaved changes will be lost.</Notice.Message>
+      </Notice>
+      <Notice variant="destructive" floating>
+        <Notice.Message>The board was not saved. The phase “Review” has no owner.</Notice.Message>
+      </Notice>
+    </div>
+  ),
+};
+
+/** `lines` cuts a long message; `wrap="pre"` keeps the line breaks it was written with. */
+export const MessageLinesAndBreaks: Story = {
+  render: () => (
+    <div className="flex flex-col gap-2">
+      <Notice variant="destructive" title="TypeError">
+        <Notice.Message lines={3}>{'Cannot read properties of undefined (reading "map"). '.repeat(12)}</Notice.Message>
+      </Notice>
+      <Notice variant="warning" title="Content Blocked">
+        <Notice.Message wrap="pre">
+          {'The reply mentions a customer email.\nRetry without personal data.'}
+        </Notice.Message>
+      </Notice>
+    </div>
   ),
 };
 

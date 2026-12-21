@@ -1,9 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 
 import { Logo } from './logo';
+import { LogoWithText } from './MastraLogo';
 
 const meta: Meta<typeof Logo> = {
-  title: 'Elements/Logo',
+  title: 'Design System/Elements/Logo',
   component: Logo,
   parameters: {
     layout: 'centered',
@@ -45,4 +46,8 @@ export const OnSurface: Story = {
       <Logo size="md" animateOnHover />
     </div>
   ),
+};
+
+export const WithText: Story = {
+  render: () => <LogoWithText />,
 };

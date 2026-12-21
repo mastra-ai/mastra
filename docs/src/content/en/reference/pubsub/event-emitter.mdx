@@ -13,6 +13,8 @@ Use it for single-process applications. For delivery across processes on one hos
 
 Because it's in-process, events aren't persisted and aren't shared with other processes. Wrap it in [`CachingPubSub`](/reference/pubsub/caching-pubsub) when you need replay for resumable streams.
 
+Evented workflows and agents run on `EventEmitterPubSub` in one process, which suits local development and tests. To run them on several instances, use a backend that redelivers unacknowledged events. See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents).
+
 ## Usage example
 
 `EventEmitterPubSub` is used automatically when you don't configure a `pubsub` option, so most applications never construct it directly. Create one explicitly only when you want to configure or share it.
@@ -48,51 +50,51 @@ const pubsub = new EventEmitterPubSub(undefined, { logger })
 
 <PropertiesTable
   content={[
-  {
-    name: 'existingEmitter',
-    type: 'EventEmitter',
-    description: 'An existing Node.js EventEmitter to use for delivery. When omitted, a new EventEmitter is created.',
-    isOptional: true,
-  },
-  {
-    name: 'options',
-    type: 'EventEmitterPubSubOptions',
-    description: 'Optional configuration.',
-    isOptional: true,
-    properties: [
-      {
-        name: 'logger',
-        type: 'IMastraLogger',
-        description:
-          'Logger used to surface errors from batched delivery, such as a throwing `coalesce`. Falls back to `console.error` when omitted.',
-        isOptional: true,
-      },
-    ],
-  },
-]}
+    {
+      name: 'existingEmitter',
+      type: 'EventEmitter',
+      description: 'An existing Node.js EventEmitter to use for delivery. When omitted, a new EventEmitter is created.',
+      isOptional: true,
+    },
+    {
+      name: 'options',
+      type: 'EventEmitterPubSubOptions',
+      description: 'Optional configuration.',
+      isOptional: true,
+      properties: [
+        {
+          name: 'logger',
+          type: 'IMastraLogger',
+          description:
+            'Logger used to surface errors from batched delivery, such as a throwing `coalesce`. Falls back to `console.error` when omitted.',
+          isOptional: true,
+        },
+      ],
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'supportedModes',
-    type: 'ReadonlyArray<"pull" | "push">',
-    description:
-      'Returns `["pull", "push"]`. The emitter can serve a pull-style worker or push events directly to listeners.',
-  },
-  {
-    name: 'supportsNativeBatching',
-    type: 'boolean',
-    description: 'Returns `true`. Subscribers can opt in to batched delivery with `options.batch`.',
-  },
-  {
-    name: 'supportsOffsets',
-    type: 'boolean',
-    description: 'Returns `false`. The in-memory emitter does not retain indexed event history.',
-  },
-]}
+    {
+      name: 'supportedModes',
+      type: 'ReadonlyArray<"pull" | "push">',
+      description:
+        'Returns `["pull", "push"]`. The emitter can serve a pull-style worker or push events directly to listeners.',
+    },
+    {
+      name: 'supportsNativeBatching',
+      type: 'boolean',
+      description: 'Returns `true`. Subscribers can opt in to batched delivery with `options.batch`.',
+    },
+    {
+      name: 'supportsOffsets',
+      type: 'boolean',
+      description: 'Returns `false`. The in-memory emitter does not retain indexed event history.',
+    },
+  ]}
 />
 
 ## Methods
