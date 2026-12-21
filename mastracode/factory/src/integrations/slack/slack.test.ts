@@ -23,10 +23,12 @@ const primeTenant = vi.fn(async (_tenant: unknown) => undefined);
 const providerDefault = vi.fn(
   async (_tenant: unknown, _current: string | undefined): Promise<string | undefined> => undefined,
 );
+const canUseModel = vi.fn(async () => true);
 vi.mock('../../routes/tenant-credentials.js', () => ({
   primeTenantCredentialsForRequestContext: (context: RequestContext) => prime(context),
   primeTenantCredentialsForTenant: (tenant: unknown) => primeTenant(tenant),
   resolveTenantProviderDefaultModel: (tenant: unknown, current: string | undefined) => providerDefault(tenant, current),
+  tenantCanUseModel: () => canUseModel(),
 }));
 
 import {
@@ -2548,6 +2550,26 @@ describe('session start (onSessionStart)', () => {
     await createChannelSessionStartHook(deps as any)(startArgs(session) as any);
 
     expect(session.model.switch).toHaveBeenCalledExactlyOnceWith('openai/gpt-5.5');
+    expect(session.restoredModel()).toBe('openai/gpt-5.5');
+  });
+
+  // The channel catches this and still answers on the session's defaults. Nothing is saved to the
+  // thread, so it picks up a provider connected later.
+  it('saves no model to the thread when the SDK mode default has no credential and no provider is connected', async () => {
+    canUseModel.mockResolvedValueOnce(false);
+    const deps = makeStartDeps({ defaultModelId: null });
+    const session = makeSession({ currentModel: 'openai/gpt-5.5' });
+
+    await expect(createChannelSessionStartHook(deps as any)(startArgs(session) as any)).rejects.toMatchObject({
+      code: 'run_model_missing',
+    });
+
+    expect(session.model.switch).not.toHaveBeenCalled();
+    for (const agentType of ['explore', 'plan', 'execute']) {
+      await expect(session.thread.getSetting({ key: `slackSubagentModelId_${agentType}` })).resolves.toBeNull();
+    }
+
+    await createChannelSessionStartHook(deps as any)(startArgs(session) as any);
     expect(session.restoredModel()).toBe('openai/gpt-5.5');
   });
 
