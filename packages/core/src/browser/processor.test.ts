@@ -37,6 +37,13 @@ describe('BrowserContextProcessor', () => {
     ...overrides,
   });
 
+  // A thread and resource in the request context let the state signal carry per-process values.
+  const threadContext = () => {
+    const requestContext = new RequestContext();
+    requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+    return requestContext;
+  };
+
   // Helper to create a mock messageList
   const createMockMessageList = (existingMessages: MastraDBMessage[] = []) => {
     const messages = [...existingMessages];
@@ -61,7 +68,7 @@ describe('BrowserContextProcessor', () => {
     });
 
     it('should add system message with browser info', () => {
-      const requestContext = new RequestContext();
+      const requestContext = threadContext();
       const browserCtx: BrowserContext = {
         provider: 'agent-browser',
         sessionId: 'test-session-123',
@@ -77,7 +84,54 @@ describe('BrowserContextProcessor', () => {
       expect(systemMessages[0].role).toBe('system');
       expect(systemMessages[0].content).toContain('agent-browser');
       expect(systemMessages[0].content).toContain('not headless');
-      expect(systemMessages[0].content).toContain('test-session-123');
+      expect(systemMessages[0].content).not.toContain('test-session-123');
+    });
+
+    it('keeps the system text identical when the session id changes', () => {
+      const contentFor = (sessionId: string) => {
+        const requestContext = threadContext();
+        requestContext.set('browser', {
+          provider: 'agent-browser',
+          providerType: 'cli',
+          sessionId,
+          cdpUrl: 'ws://127.0.0.1:9222/a',
+          headless: false,
+        });
+        return (processor.processInput(createInputArgs({ requestContext })) as any).systemMessages[0].content;
+      };
+
+      const first = contentFor('agent-browser-1');
+      const second = contentFor('agent-browser-2');
+      expect(first === second, 'browser system text changed with the session id').toBe(true);
+      // The CDP URL can carry credentials, so it never moves into persisted, client-visible state.
+      expect(first.includes('CDP WebSocket URL: ws://127.0.0.1:9222/a'), 'CDP URL missing from system text').toBe(true);
+    });
+
+    it('keeps the session id and CDP URL in system text when no thread can carry the state', () => {
+      const requestContext = new RequestContext();
+      requestContext.set('browser', {
+        provider: 'agent-browser',
+        providerType: 'cli',
+        sessionId: 'agent-browser-1',
+        cdpUrl: 'ws://127.0.0.1:9222/a',
+      });
+      const content = (processor.processInput(createInputArgs({ requestContext })) as any).systemMessages[0].content;
+      expect(content).toContain('Session ID: agent-browser-1');
+      expect(content).toContain('CDP WebSocket URL: ws://127.0.0.1:9222/a');
+    });
+
+    it('keeps the session id and CDP URL in system text when there is no state signal', () => {
+      const stateless = new BrowserContextProcessor({ stateSignal: false });
+      const requestContext = new RequestContext();
+      requestContext.set('browser', {
+        provider: 'agent-browser',
+        providerType: 'cli',
+        sessionId: 'agent-browser-1',
+        cdpUrl: 'ws://127.0.0.1:9222/a',
+      });
+      const content = (stateless.processInput(createInputArgs({ requestContext })) as any).systemMessages[0].content;
+      expect(content).toContain('Session ID: agent-browser-1');
+      expect(content).toContain('CDP WebSocket URL: ws://127.0.0.1:9222/a');
     });
 
     it('should not mention headless mode when headless is true', () => {
@@ -194,6 +248,176 @@ describe('BrowserContextProcessor', () => {
           }),
         }),
       );
+    });
+
+    it('names the session id in the open browser snapshot and keeps the CDP URL out of the state', async () => {
+      const result = await processor.computeStateSignal(
+        createStateArgs({
+          provider: 'agent-browser',
+          providerType: 'cli',
+          sessionId: 'agent-browser-1',
+          cdpUrl: 'wss://connect.example.test/?apiKey=secret-token',
+          isOpen: true,
+        }),
+      );
+
+      expect(result?.contents).toContain('Session ID: agent-browser-1.');
+      expect(result?.value).toEqual(expect.objectContaining({ sessionId: 'agent-browser-1' }));
+      const serialized = JSON.stringify(result);
+      expect(serialized.includes('secret-token'), 'CDP URL reached the persisted state signal').toBe(false);
+      expect(serialized.includes('connect.example.test'), 'CDP URL reached the persisted state signal').toBe(false);
+    });
+
+    it('does not emit again while the session id and CDP URL stay the same', async () => {
+      const ctx: BrowserContext = {
+        provider: 'agent-browser',
+        providerType: 'cli',
+        sessionId: 'agent-browser-1',
+        cdpUrl: 'ws://127.0.0.1:9222/a',
+        isOpen: true,
+      };
+      const first = await processor.computeStateSignal(createStateArgs(ctx));
+      const active = createSignal({
+        type: 'state',
+        contents: first!.contents as string,
+        metadata: {
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: first!.cacheKey, version: 1 },
+          browser: first!.value,
+        },
+      });
+
+      expect(await processor.computeStateSignal(createStateArgs(ctx, [active as any]))).toBeUndefined();
+    });
+
+    it('sends no update when only the CDP URL changes', async () => {
+      const ctx = (cdpUrl: string): BrowserContext => ({
+        provider: 'agent-browser',
+        providerType: 'cli',
+        sessionId: 'agent-browser-1',
+        cdpUrl,
+        isOpen: true,
+      });
+      const first = await processor.computeStateSignal(createStateArgs(ctx('ws://127.0.0.1:9222/a')));
+      const active = createSignal({
+        type: 'state',
+        contents: first!.contents as string,
+        metadata: {
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: first!.cacheKey, version: 1 },
+          browser: first!.value,
+        },
+      });
+
+      expect(
+        await processor.computeStateSignal(createStateArgs(ctx('ws://127.0.0.1:9333/b'), [active as any])),
+      ).toBeUndefined();
+    });
+
+    it('sends a delta when the session id changes', async () => {
+      const active = createSignal({
+        type: 'state',
+        contents: 'Browser is open.',
+        metadata: {
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          browser: { open: true, sessionId: 'agent-browser-1' },
+        },
+      });
+
+      const result = await processor.computeStateSignal(
+        createStateArgs({ provider: 'agent-browser', sessionId: 'agent-browser-2', isOpen: true }, [active as any]),
+      );
+
+      expect(result).toEqual(
+        expect.objectContaining({ mode: 'delta', contents: 'changed: session ID changed to agent-browser-2' }),
+      );
+    });
+
+    it('says the session id is gone when an open browser loses it', async () => {
+      const active = createSignal({
+        type: 'state',
+        contents: 'Browser is open.',
+        metadata: {
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          browser: { open: true, sessionId: 'agent-browser-1' },
+        },
+      });
+
+      const result = await processor.computeStateSignal(
+        createStateArgs({ provider: 'agent-browser', isOpen: true }, [active as any]),
+      );
+
+      expect(result).toEqual(
+        expect.objectContaining({ mode: 'delta', contents: 'changed: session ID is no longer available' }),
+      );
+    });
+
+    it('withdraws the session id when the browser closes, so a reopen without one leaves no stale id', async () => {
+      const open = createSignal({
+        type: 'state',
+        contents: 'Browser is open. Session ID: agent-browser-1.',
+        metadata: {
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'open', version: 1 },
+          browser: { open: true, sessionId: 'agent-browser-1' },
+        },
+      });
+
+      const closed = await processor.computeStateSignal(
+        createStateArgs({ provider: 'agent-browser', isOpen: false, closeReason: 'agent' }, [open as any]),
+      );
+      expect(closed).toEqual(
+        expect.objectContaining({
+          mode: 'delta',
+          contents: 'changed: browser closed; session ID is no longer available',
+        }),
+      );
+
+      const closedSignal = createSignal({
+        type: 'state',
+        contents: closed!.contents as string,
+        metadata: {
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: closed!.cacheKey, version: 2 },
+          browser: closed!.value,
+        },
+      });
+      const reopened = await processor.computeStateSignal(
+        createStateArgs({ provider: 'agent-browser', isOpen: true }, [open as any, closedSignal as any]),
+      );
+      expect(reopened).toEqual(expect.objectContaining({ mode: 'delta', contents: 'changed: browser opened' }));
+      expect((reopened!.value as { sessionId?: string }).sessionId).toBeUndefined();
+    });
+
+    it('leaves the session id out of a closed browser state', async () => {
+      const closed = createSignal({
+        type: 'state',
+        contents: 'The browser was closed because the chat process restarted.',
+        metadata: {
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          browser: { processId: 'old-process', open: false, closeReason: 'process_restart' },
+        },
+      });
+
+      const result = await processor.computeStateSignal(
+        createStateArgs(
+          { provider: 'agent-browser', sessionId: 'agent-browser-2', isOpen: false, closeReason: 'process_restart' },
+          [closed as any],
+        ),
+      );
+      expect(result).toBeUndefined();
+    });
+
+    it('names the session id when the browser opens from a closed state', async () => {
+      const closed = createSignal({
+        type: 'state',
+        contents: 'Browser is closed.',
+        metadata: {
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          browser: { open: false, closeReason: 'agent' },
+        },
+      });
+
+      const result = await processor.computeStateSignal(
+        createStateArgs({ provider: 'agent-browser', sessionId: 'agent-browser-2', isOpen: true }, [closed as any]),
+      );
+      expect(result?.contents).toBe('changed: browser opened; session ID changed to agent-browser-2');
     });
 
     it('refreshes browser state before computing the signal', async () => {
@@ -476,7 +700,15 @@ describe('BrowserContextProcessor', () => {
       );
     });
 
-    it('includes process_restart close reason in delta', async () => {
+    it.each([
+      [
+        'includes process_restart close reason in delta',
+        'process_restart',
+        'browser was closed because the chat process restarted',
+      ],
+      ['includes user close reason in delta', 'user', 'browser was closed externally, maybe by the user'],
+      ['includes error close reason in delta', 'error', 'closed unexpectedly due to an error'],
+    ] as const)('%s', async (_title, closeReason, input) => {
       const activeSignal = createSignal({
         type: 'state',
         contents: 'Browser is open.',
@@ -487,62 +719,14 @@ describe('BrowserContextProcessor', () => {
       });
 
       const result = await processor.computeStateSignal(
-        createStateArgs({ provider: 'agent-browser', isOpen: false, closeReason: 'process_restart' }, [
-          activeSignal as any,
-        ]),
+        createStateArgs({ provider: 'agent-browser', isOpen: false, closeReason }, [activeSignal as any]),
       );
 
       expect(result).toBeDefined();
       expect(result).toEqual(
         expect.objectContaining({
           mode: 'delta',
-          contents: expect.stringContaining('browser was closed because the chat process restarted'),
-        }),
-      );
-    });
-
-    it('includes user close reason in delta', async () => {
-      const activeSignal = createSignal({
-        type: 'state',
-        contents: 'Browser is open.',
-        metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
-          browser: { open: true },
-        },
-      });
-
-      const result = await processor.computeStateSignal(
-        createStateArgs({ provider: 'agent-browser', isOpen: false, closeReason: 'user' }, [activeSignal as any]),
-      );
-
-      expect(result).toBeDefined();
-      expect(result).toEqual(
-        expect.objectContaining({
-          mode: 'delta',
-          contents: expect.stringContaining('browser was closed externally, maybe by the user'),
-        }),
-      );
-    });
-
-    it('includes error close reason in delta', async () => {
-      const activeSignal = createSignal({
-        type: 'state',
-        contents: 'Browser is open.',
-        metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
-          browser: { open: true },
-        },
-      });
-
-      const result = await processor.computeStateSignal(
-        createStateArgs({ provider: 'agent-browser', isOpen: false, closeReason: 'error' }, [activeSignal as any]),
-      );
-
-      expect(result).toBeDefined();
-      expect(result).toEqual(
-        expect.objectContaining({
-          mode: 'delta',
-          contents: expect.stringContaining('closed unexpectedly due to an error'),
+          contents: expect.stringContaining(input),
         }),
       );
     });

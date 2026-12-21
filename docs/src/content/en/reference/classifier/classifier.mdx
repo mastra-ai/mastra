@@ -80,6 +80,8 @@ const model = createTypeSafeAi({ apiKey: process.env.TYPESAFE_AI_API_KEY }).deci
 )
 ```
 
+To send requests to a different endpoint, set `baseURL` on the provider factory as described in [Custom base URL](/models#custom-base-url), then call `.decisionModel()` on the provider.
+
 ## Constructor
 
 ```typescript
@@ -88,27 +90,27 @@ new Classifier(options)
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'A non-empty identifier used in tracing and error context.',
-    isOptional: false,
-  },
-  {
-    name: 'model',
-    type: 'DecisionModelV4 | EvaluationModelV4 | MastraDecisionModel',
-    description:
-      'An AI SDK decision model or a Mastra decision model wrapper. The model declares which question types it supports.',
-    isOptional: false,
-  },
-  {
-    name: 'questions',
-    type: 'ClassifierQuestions',
-    description:
-      'A non-empty record of named questions. Omit this field to supply the questions to each decide() call instead.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'A non-empty identifier used in tracing and error context.',
+      isOptional: false,
+    },
+    {
+      name: 'model',
+      type: 'DecisionModelV4 | EvaluationModelV4 | MastraDecisionModel',
+      description:
+        'An AI SDK decision model or a Mastra decision model wrapper. The model declares which question types it supports.',
+      isOptional: false,
+    },
+    {
+      name: 'questions',
+      type: 'ClassifierQuestions',
+      description:
+        'A non-empty record of named questions. Omit this field to supply the questions to each decide() call instead.',
+      isOptional: true,
+    },
+  ]}
 />
 
 Constructor questions and per-call questions are mutually exclusive. If the constructor includes `questions`, `decide()` rejects a `questions` option at compile time. If the constructor omits them, every `decide()` call must provide them. A processor, workflow step, or scorer classifies through a configured classifier, which requires constructor questions.
@@ -245,38 +247,38 @@ Answers all questions against the supplied state.
 
 <PropertiesTable
   content={[
-  {
-    name: 'state',
-    type: 'ClassifierState',
-    description: 'The JSON-compatible state evaluated by every question.',
-    isOptional: false,
-  },
-  {
-    name: 'questions',
-    type: 'ClassifierQuestions',
-    description: 'The questions to evaluate. Required when the constructor omitted questions.',
-    isOptional: true,
-  },
-  {
-    name: 'abortSignal',
-    type: 'AbortSignal',
-    description: 'Cancels the active provider request and any wait between retry attempts.',
-    isOptional: true,
-  },
-  {
-    name: 'providerOptions',
-    type: 'SharedV4ProviderOptions',
-    description: 'Provider-specific options forwarded unchanged to the decision model.',
-    isOptional: true,
-  },
-  {
-    name: 'maxRetries',
-    type: 'number',
-    description: 'The number of retries allowed after retryable provider API errors. Must be a non-negative integer.',
-    isOptional: true,
-    defaultValue: '2',
-  },
-]}
+    {
+      name: 'state',
+      type: 'ClassifierState',
+      description: 'The JSON-compatible state evaluated by every question.',
+      isOptional: false,
+    },
+    {
+      name: 'questions',
+      type: 'ClassifierQuestions',
+      description: 'The questions to evaluate. Required when the constructor omitted questions.',
+      isOptional: true,
+    },
+    {
+      name: 'abortSignal',
+      type: 'AbortSignal',
+      description: 'Cancels the active provider request and any wait between retry attempts.',
+      isOptional: true,
+    },
+    {
+      name: 'providerOptions',
+      type: 'SharedV4ProviderOptions',
+      description: 'Provider-specific options forwarded unchanged to the decision model.',
+      isOptional: true,
+    },
+    {
+      name: 'maxRetries',
+      type: 'number',
+      description: 'The number of retries allowed after retryable provider API errors. Must be a non-negative integer.',
+      isOptional: true,
+      defaultValue: '2',
+    },
+  ]}
 />
 
 ### Per-call questions
@@ -314,45 +316,45 @@ result.answers.tone.choice // 'empathetic' | 'neutral' | undefined
 
 <PropertiesTable
   content={[
-  {
-    name: 'answers',
-    type: 'ClassifierAnswers<QUESTIONS>',
-    description: 'One typed answer for each configured question.',
-    isOptional: false,
-  },
-  {
-    name: 'usage',
-    type: 'ClassifierUsage',
-    description:
-      'Token usage reported by the provider. totalTokens is the sum of inputTokens and outputTokens, with missing values counted as zero.',
-    isOptional: false,
-  },
-  {
-    name: 'warnings',
-    type: 'SharedV4Warning[]',
-    description: 'Warnings returned by the decision model.',
-    isOptional: false,
-  },
-  {
-    name: 'rounding',
-    type: '{ probabilityDecimals?: number; scoreDecimals?: number }',
-    description: 'The precision the provider used for probabilities and scores.',
-    isOptional: true,
-  },
-  {
-    name: 'providerMetadata',
-    type: 'SharedV4ProviderMetadata',
-    description: 'Provider-specific metadata returned by the decision model.',
-    isOptional: true,
-  },
-  {
-    name: 'response',
-    type: 'ClassifierResult["response"]',
-    description:
-      'Provider response metadata. Mastra supplies the current time and configured model ID when the provider omits them.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'answers',
+      type: 'ClassifierAnswers<QUESTIONS>',
+      description: 'One typed answer for each configured question.',
+      isOptional: false,
+    },
+    {
+      name: 'usage',
+      type: 'ClassifierUsage',
+      description:
+        'Token usage reported by the provider. totalTokens is the sum of inputTokens and outputTokens, with missing values counted as zero.',
+      isOptional: false,
+    },
+    {
+      name: 'warnings',
+      type: 'SharedV4Warning[]',
+      description: 'Warnings returned by the decision model.',
+      isOptional: false,
+    },
+    {
+      name: 'rounding',
+      type: '{ probabilityDecimals?: number; scoreDecimals?: number }',
+      description: 'The precision the provider used for probabilities and scores.',
+      isOptional: true,
+    },
+    {
+      name: 'providerMetadata',
+      type: 'SharedV4ProviderMetadata',
+      description: 'Provider-specific metadata returned by the decision model.',
+      isOptional: true,
+    },
+    {
+      name: 'response',
+      type: 'ClassifierResult["response"]',
+      description:
+        'Provider response metadata. Mastra supplies the current time and configured model ID when the provider omits them.',
+      isOptional: false,
+    },
+  ]}
 />
 
 ```typescript

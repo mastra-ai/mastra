@@ -43,6 +43,8 @@ export type DataListVariant = 'default' | 'light';
 export type DataListRootProps = Omit<ScrollAreaProps, 'children' | 'orientation' | 'mask'> & {
   children: ReactNode;
   columns: string;
+  /** The list's `TablePagination`, which always sits 16px under the list. */
+  footer?: ReactNode;
   /** Grid width behavior; defaults to `content` (existing horizontal-scroll sizing). */
   fit?: DataListFit;
   /** Surface treatment; defaults to `default` (rows on a raised card panel). */
@@ -139,7 +141,7 @@ const dataListGridStyles = [
   '[&_.data-list-top]:bg-(--data-list-background)',
   // Sticky cells stay opaque over horizontally scrolled cells, the header's included.
   '[&_.data-list-top>.data-list-sticky-start]:bg-(--data-list-background)',
-  '[&_.data-list-row>.data-list-sticky-start]:bg-background',
+  '[&_.data-list-row>.data-list-sticky-start]:bg-row',
   // A sticky cell cannot show the hover layer through; it takes the opaque twin
   // of a fill rung over the row well instead, the same level a selected row rests on.
   '[&_.data-list-row-interactive:not(:disabled):hover>.data-list-sticky-start]:bg-surface-panel',
@@ -164,7 +166,7 @@ const dataListTopFadeStyles = [
  * it never scrolls. `top-11` clears the root's inset plus the `h-10` header.
  */
 const dataListWellStyles =
-  "before:pointer-events-none before:absolute before:inset-1 before:rounded-lg before:bg-background before:content-[''] has-[.data-list-top]:before:top-11";
+  "before:pointer-events-none before:absolute before:inset-1 before:rounded-lg before:bg-row before:content-[''] has-[.data-list-top]:before:top-11";
 
 /**
  * Scrollbars sit beside the rows: below the header and clear of the rounded corners, instead of
@@ -177,7 +179,8 @@ const dataListScrollbarStyles = [
 
 const dataListVariantClasses: Record<DataListVariant, string> = {
   default: raisedSurfaceStyle,
-  light: '',
+  // No panel, so rows rest on the page and only show on hover. Nor its inset: the rows line up with the page.
+  light: '[--row:var(--background)] p-0',
 };
 
 // The sticky header reads this so it stays opaque while scrolling: the panel
@@ -194,7 +197,17 @@ const dataListFitClasses: Record<DataListFit, string> = {
 
 const disabledReorder: DataListReorderContextValue = { reorderable: false, order: [], move: () => {} };
 
-export function DataListRoot({ reorderable, id, columns, columnKeys, ...props }: DataListRootProps) {
+export function DataListRoot({ footer, ...props }: DataListRootProps) {
+  if (!footer) return <DataListRows {...props} />;
+  return (
+    <div className="flex max-h-full min-h-0 min-w-0 flex-col gap-4 *:min-h-0 *:not-first:shrink-0">
+      <DataListRows {...props} />
+      {footer}
+    </div>
+  );
+}
+
+function DataListRows({ reorderable, id, columns, columnKeys, ...props }: Omit<DataListRootProps, 'footer'>) {
   const tracks = reorderable && id ? splitGridTracks(columns) : null;
   if (id && tracks && columnKeys && columnKeys.length === tracks.length) {
     return (

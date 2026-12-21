@@ -65,7 +65,7 @@ Only support **AI SDK v4** models (`specificationVersion: 'v1'`)
 - `.generate()`
 - `.stream()`
 
-Only support **AI SDK v5** models (`specificationVersion: 'v2'`)
+Support **AI SDK v5** and later models (`specificationVersion: 'v2'`, `'v3'`, or `'v4'`)
 
 > This is enforced at runtime with clear error messages.
 
@@ -161,7 +161,7 @@ The following options are available in the standard `.stream()` and `generate()`
           name: z.string(),
           age: z.number(),
         }),
-        model: '__GATEWAY_OPENAI_MODEL__', // Optional model override for structuring
+        model: '__ROUTER_OPENAI_MODEL__', // Optional model override for structuring
         errorStrategy: 'fallback',
         fallbackValue: { name: 'unknown', age: 0 },
         instructions: 'Extract user information', // Override default structuring instructions
@@ -299,7 +299,7 @@ The following options are available in the standard `.stream()` and `generate()`
       schema: z.object({
         summary: z.string(),
       }),
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
     },
   })
   ```

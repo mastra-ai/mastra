@@ -289,7 +289,7 @@ export function SankeySignals({
 
   if (isFlowPending) {
     return (
-      <div className="min-w-0 space-y-5 p-4 lg:p-6">
+      <div className="min-w-0 space-y-6 p-4 lg:p-6">
         {dateRangePicker && <div className="flex justify-end">{dateRangePicker}</div>}
         <SnapshotTimeline
           snapshots={snapshots}
@@ -368,7 +368,7 @@ export function SankeySignals({
 
   return (
     <TraceIntelligenceContext.Provider value={traceIntelligenceContext}>
-      <div className="min-w-0 space-y-5 p-4 lg:p-6">
+      <div className="min-w-0 space-y-6 p-4 lg:p-6">
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 flex-wrap items-center gap-4">
             <Tabs<SignalsViewMode>
@@ -450,14 +450,14 @@ export function SankeySignals({
               />
             ) : null}
             {isDrilledEmpty ? (
-              <section className="rounded-lg border border-border bg-background p-6 text-muted-foreground">
+              <section className="rounded-lg bg-nested p-6 text-muted-foreground">
                 <Txt as="span" variant="body" className="block">
                   This theme is not present in the selected snapshot. Use the clear filter action above to return to the
                   full flow.
                 </Txt>
               </section>
             ) : graphSummary.records.length === 0 ? (
-              <section className="rounded-lg border border-border bg-background p-6 text-muted-foreground">
+              <section className="rounded-lg bg-nested p-6 text-muted-foreground">
                 <Txt as="span" variant="body" className="block">
                   No cross-signal flow for this snapshot. Its trace signals have not overlapped on shared traces yet.
                   Pick another snapshot from the timeline below.
@@ -483,7 +483,7 @@ export function SankeySignals({
               </Txt>
             ) : null}
             {perspectiveMutation.isError ? (
-              <Txt variant="caption" className="text-destructive-foreground" role="alert">
+              <Txt variant="caption" tone="destructive" role="alert">
                 Unable to load that trace signal perspective. Try reordering the columns again.
               </Txt>
             ) : null}

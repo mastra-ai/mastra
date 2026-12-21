@@ -4,6 +4,7 @@ import * as p from '@clack/prompts';
 import { config as loadDotenv } from 'dotenv';
 import pc from 'picocolors';
 
+import { isInteractive } from '../../utils/interactive.js';
 import { getToken, openBrowser } from '../auth/credentials.js';
 import { resolveCurrentOrg } from '../auth/orgs.js';
 import { resolveProject } from '../env/resolve-project.js';
@@ -78,10 +79,6 @@ async function resolveConnectContext(projectArg?: string): Promise<ConnectContex
   const { orgId } = await resolveCurrentOrg(token);
   const project = await resolveProject(token, orgId, projectArg);
   return { token, orgId, projectId: project.id, projectName: project.name };
-}
-
-function isInteractive(): boolean {
-  return Boolean(process.stdin.isTTY && process.stdout.isTTY) && !process.env.CI;
 }
 
 /**
@@ -331,6 +328,7 @@ export async function connectProviderAction(
         integrationId: integration.id,
         authType: integration.authType,
         sessionToken: session.sessionToken,
+        apiBaseUrl: session.apiBaseUrl,
         credentials,
         params,
       });
@@ -346,9 +344,16 @@ export async function connectProviderAction(
     // OAuth goes straight to the provider's consent screen; any other auth
     // type falls back to Nango's hosted Connect UI, which renders the
     // provider-specific forms and setup guides.
-    const url = isOAuthAuthType(integration.authType)
-      ? oauthConnectUrl(integration.id, session.sessionToken, params)
-      : session.connectUrl;
+    let url: string;
+    try {
+      url = isOAuthAuthType(integration.authType)
+        ? oauthConnectUrl(integration.id, session.sessionToken, params, session.apiBaseUrl)
+        : session.connectUrl;
+    } catch (error) {
+      // An insecure session host is rejected here; unlink the pending connection.
+      await removeProjectConnection(ctx.token, ctx.orgId, ctx.projectId, session.connectionId).catch(() => {});
+      throw error;
+    }
     console.info(`\nOpening your browser to authorize ${pc.bold(integration.displayName)}…`);
     console.info(pc.dim(`If it doesn't open, visit:\n  ${url}\n`));
     try {

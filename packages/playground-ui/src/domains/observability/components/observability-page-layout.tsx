@@ -1,51 +1,35 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import type { ObservabilityViewsState } from '../hooks/use-observability-views';
-import { useSavedViewsSource } from '../saved-views/saved-views-source';
+import { useSavedViewsSettings } from '../saved-views/saved-views-settings';
 import { ObservabilityHeaderSlotContext } from './observability-header-slot';
-import { TracesSpansSwitch, TracesSpansSwitchSkeleton } from '@/domains/traces/components/traces-spans-switch';
-import type { ObservabilityView } from '@/domains/traces/components/traces-spans-switch';
 import { PageLayout } from '@/ds/components/PageLayout';
 
-export type ObservabilityBreadcrumbsState = Pick<ObservabilityViewsState, 'isLoading' | 'showSwitch'> & {
-  current: ObservabilityView;
-};
-
 export type ObservabilityPageLayoutProps = {
-  current: ObservabilityView;
-  /** The views to offer and whether the switch shows. The layout never fetches (Studio: `useObservabilityViews`). */
-  views: ObservabilityViewsState;
-  onViewChange: (view: ObservabilityView) => void;
-  /** The host's breadcrumbs. They can name the current view when the switch does not show it. */
-  breadcrumbs: (state: ObservabilityBreadcrumbsState) => ReactNode;
+  /** The host's breadcrumbs (see `observabilityViewCrumbLabel` for the crumb naming the current view). */
+  breadcrumbs: ReactNode;
+  /**
+   * Pinned under the breadcrumbs: a `TracesSpansSwitch` over the views the host offers,
+   * `TracesSpansSwitchSkeleton` while it resolves them (so the page does not move when the switch
+   * lands), or nothing when there is a single view.
+   */
+  viewSwitch?: ReactNode;
   children: ReactNode;
 };
 
 /**
  * The header shared by the traces, spans and threads pages: breadcrumbs plus the view switch pinned
- * under them. Router-agnostic and data-agnostic: the host passes the current view, the views it offers,
- * navigation and its page body.
+ * under them. Router-agnostic and data-agnostic: the host passes its breadcrumbs, its switch and its
+ * page body. Saved views rendered in the body portal into the end of the switch row.
  */
-export function ObservabilityPageLayout({
-  current,
-  views: { views, isLoading, showSwitch },
-  onViewChange,
-  breadcrumbs,
-  children,
-}: ObservabilityPageLayoutProps) {
+export function ObservabilityPageLayout({ breadcrumbs, viewSwitch, children }: ObservabilityPageLayoutProps) {
   const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
-  // Saved views portal into the end of this row, so it exists whenever the host stores them.
-  const savedViews = useSavedViewsSource();
-
-  // While loading, hold the switch's place so it does not push the page down when it lands.
-  let viewSwitch: ReactNode;
-  if (isLoading) viewSwitch = <TracesSpansSwitchSkeleton />;
-  else if (showSwitch) viewSwitch = <TracesSpansSwitch current={current} views={views} onViewChange={onViewChange} />;
+  // Saved views portal into the end of this row, so it exists whenever the host turns them on.
+  const savedViews = useSavedViewsSettings();
 
   return (
     <PageLayout
       variant="page"
-      breadcrumbs={breadcrumbs({ current, isLoading, showSwitch })}
+      breadcrumbs={breadcrumbs}
       actionRow={
         (viewSwitch || savedViews) && (
           // Wraps on narrow screens so the saved-views picker drops to its own line instead of shrinking.

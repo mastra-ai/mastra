@@ -110,6 +110,23 @@ describe('MCP manager with a stalled server', () => {
   };
   const stalledPids = () => pidsIn('stalled.pids');
 
+  it('leaves process signals to the host when process hooks are off', async () => {
+    const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+    const listeners = () => signals.map(signal => process.listenerCount(signal));
+    const before = listeners();
+    manager = createMcpManager(
+      join(dir, 'project'),
+      undefined,
+      { healthy: { command: process.execPath, args: [join(dir, 'healthy.mjs')] } },
+      undefined,
+      { registerProcessHooks: false },
+    );
+    await manager.init();
+    expect(statusOf(manager, 'healthy')?.connected).toBe(true);
+    // MCP's own handlers would end the process (exit 130 on SIGINT) before the host finished shutting down.
+    expect(listeners()).toEqual(before);
+  });
+
   it('does not restart a failed server when a sibling times out or is reconnected', async () => {
     manager = createManager(1_000, {
       healthy: { command: process.execPath, args: [join(dir, 'healthy.mjs')] },

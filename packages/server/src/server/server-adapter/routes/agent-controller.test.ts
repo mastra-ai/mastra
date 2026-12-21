@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { AGENT_CONTROLLER_ROUTES } from './agent-controller';
-import { SERVER_ROUTES } from '.';
+import { SERVER_ROUTES } from './index';
 
 describe('agent-controller routes', () => {
   it('serves every route under /agent-controller with AgentController tags and agent-controller permissions', () => {

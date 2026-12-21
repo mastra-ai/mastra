@@ -1,5 +1,22 @@
 import type { Client, Transaction, TransactionMode } from '@libsql/client';
 
+const readsGated = new WeakSet<object>();
+
+/**
+ * Records that a client's reads never fail while one of its own transactions is open: it either
+ * queues them behind the transaction (the gates in this package) or runs transactions on their
+ * own connection (remote clients). Returns `client`.
+ */
+export function markReadsGated<T extends object>(client: T): T {
+  readsGated.add(client);
+  return client;
+}
+
+/** Whether {@link markReadsGated} recorded `client`. A caller-supplied raw client is not. */
+export function readsAreGated(client: object): boolean {
+  return readsGated.has(client);
+}
+
 /**
  * Whether `@libsql/client` backs this database with exactly one connection.
  *
@@ -10,7 +27,28 @@ import type { Client, Transaction, TransactionMode } from '@libsql/client';
  * with `TRANSACTION_ACTIVE` instead of waiting for the transaction to settle.
  */
 export function isSingleConnectionDatabase({ url, syncUrl }: { url: string; syncUrl?: string }): boolean {
-  return url.includes(':memory:') || Boolean(syncUrl);
+  return isInMemoryDatabaseUrl(url) || Boolean(syncUrl);
+}
+
+const URL_PARTS = /^(?<scheme>[A-Za-z][A-Za-z.+-]*):(?<authority>\/\/[^/?#]*)?(?<path>[^?#]*)/su;
+
+/**
+ * Whether `@libsql/client` opens `url` as an in-memory database: the url is `:memory:`, or a
+ * `file:` url without an authority whose percent-decoded path, before any query, is `:memory:` or
+ * starts with `:memory:?`. `file::memory:?cache=shared`, `file:%3Amemory%3A` and
+ * `file::memory:%3Fcache=shared` are in memory; `file:my%3Amemory%3A.db` is a file.
+ */
+export function isInMemoryDatabaseUrl(url: string): boolean {
+  if (url === ':memory:') return true;
+  const parts = URL_PARTS.exec(url)?.groups;
+  if (!parts || parts.scheme!.toLowerCase() !== 'file' || parts.authority !== undefined) return false;
+  let path = parts.path!;
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // A malformed escape sequence: compare the path as written.
+  }
+  return path === ':memory:' || path.startsWith(':memory:?');
 }
 
 /**
@@ -80,23 +118,25 @@ export function gateSingleConnectionClient(client: Client): Client {
     });
   };
 
-  return new Proxy(client, {
-    get(target, prop) {
-      switch (prop) {
-        case 'transaction':
-          return transaction;
-        case 'execute':
-        case 'batch':
-        case 'executeMultiple':
-        case 'migrate':
-        case 'sync':
-          return (...args: unknown[]) =>
-            waitForGate(() => (target[prop] as (...a: unknown[]) => Promise<unknown>).apply(target, args));
-        default: {
-          const value = Reflect.get(target, prop);
-          return typeof value === 'function' ? value.bind(target) : value;
+  return markReadsGated(
+    new Proxy(client, {
+      get(target, prop) {
+        switch (prop) {
+          case 'transaction':
+            return transaction;
+          case 'execute':
+          case 'batch':
+          case 'executeMultiple':
+          case 'migrate':
+          case 'sync':
+            return (...args: unknown[]) =>
+              waitForGate(() => (target[prop] as (...a: unknown[]) => Promise<unknown>).apply(target, args));
+          default: {
+            const value = Reflect.get(target, prop);
+            return typeof value === 'function' ? value.bind(target) : value;
+          }
         }
-      }
-    },
-  });
+      },
+    }),
+  );
 }

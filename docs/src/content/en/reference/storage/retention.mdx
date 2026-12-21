@@ -21,7 +21,7 @@ Storage adapters use the shared core retention contract for `prune()`, or a data
 | PostgreSQL | `prune()` | All supported growth domains. vNext observability drops expired partitions or chunks |
 | MongoDB | `prune()` or native TTL | All supported growth domains. Native TTL indexes are also available |
 | DuckDB | `prune()` | Observability spans, metrics, logs, scores, and feedback |
-| MySQL | `prune()` | Observability spans, durable agent run fencing (`runOwnership`, `runFences`) |
+| MySQL | `prune()` | Observability spans, memory (`threads`, `messages`, `resources`), workflows (`workflowSnapshot`), durable agent run fencing (`runOwnership`, `runFences`) |
 | Microsoft SQL Server | `prune()` | Observability spans, durable agent run fencing (`runOwnership`, `runFences`) |
 | Oracle Database | `prune()` | Observability spans and logs, durable agent run fencing (`runOwnership`, `runFences`) |
 | Amazon Aurora DSQL | `prune()` | Observability spans, durable agent run fencing (`runOwnership`, `runFences`) |
@@ -89,53 +89,53 @@ Set the `retention` field on the store config.
 
 <PropertiesTable
   content={[
-  {
-    name: 'retention',
-    type: 'RetentionConfig',
-    isOptional: true,
-    description: 'Per-domain, per-table age policies. Unset domains and tables are kept forever.',
-    properties: [
-      {
-        type: 'RetentionConfig',
-        parameters: [
-          {
-            name: '[domain]',
-            type: 'Record<TableKey, TableRetentionPolicy>',
-            isOptional: true,
-            description:
-              "A real storage domain key (e.g. `memory`, `observability`). Maps that domain's retention-eligible table keys to their policies.",
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'retention',
+      type: 'RetentionConfig',
+      isOptional: true,
+      description: 'Per-domain, per-table age policies. Unset domains and tables are kept forever.',
+      properties: [
+        {
+          type: 'RetentionConfig',
+          parameters: [
+            {
+              name: '[domain]',
+              type: 'Record<TableKey, TableRetentionPolicy>',
+              isOptional: true,
+              description:
+                "A real storage domain key (e.g. `memory`, `observability`). Maps that domain's retention-eligible table keys to their policies.",
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ### TableRetentionPolicy
 
 <PropertiesTable
   content={[
-  {
-    name: 'maxAge',
-    type: 'Duration',
-    description:
-      "Maximum age to keep rows. Rows whose anchor timestamp is strictly older than `Date.now() - maxAge` are eligible for deletion. A number is milliseconds, or a string with a unit suffix: `ms`, `s`, `m`, `h`, `d`, `w` (e.g. `'30d'`, `'12h'`).",
-  },
-  {
-    name: 'batchSize',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '1000',
-    description:
-      'Rows deleted per batch. Each batch is its own transaction, which bounds lock duration and WAL growth on large tables.',
-  },
-]}
+    {
+      name: 'maxAge',
+      type: 'Duration',
+      description:
+        "Maximum age to keep rows. Rows whose anchor timestamp is strictly older than `Date.now() - maxAge` are eligible for deletion. A number is milliseconds, or a string with a unit suffix: `ms`, `s`, `m`, `h`, `d`, `w` (e.g. `'30d'`, `'12h'`).",
+    },
+    {
+      name: 'batchSize',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '1000',
+      description:
+        'Rows deleted per batch. Each batch is its own transaction, which bounds lock duration and WAL growth on large tables.',
+    },
+  ]}
 />
 
 ### Retention-eligible tables
 
-Each domain specifies its age-prunable tables and the timestamp column that anchors comparison, chosen so `maxAge` matches the meaning of the data. Append-only logs use creation time, live state uses last activity, and jobs or runs use completion time so in-flight work isn't pruned.
+Each domain specifies its age-prunable tables and the timestamp column that anchors comparison, chosen so `maxAge` matches the meaning of the data. Append-only logs use creation time, live state uses last activity, and background tasks and experiments use completion time so in-flight work isn't pruned. Workflow snapshots anchor on their last update, so an in-flight or suspended run that hasn't been updated within `maxAge` can be pruned.
 
 | Domain | Table key | Anchor column | `maxAge` measures |
 | - | - | - | - |
@@ -150,8 +150,8 @@ Each domain specifies its age-prunable tables and the timestamp column that anch
 | `observability` | `scores` | `timestamp` | Score event age (vNext only) |
 | `observability` | `feedback` | `timestamp` | Feedback event age (vNext only) |
 | `scores` | `scorers` | `createdAt` | Score record age |
-| `workflows` | `workflowSnapshot` | `updatedAt` | Inactivity, suspended or long-running workflows survive |
-| `workflows` | `runOwnership` | `updatedAt` | Inactivity. A running durable agent execution renews its claim every 10 seconds, so keep `maxAge` well above its 30-second lease |
+| `workflows` | `workflowSnapshot` | `updatedAt` | Inactivity since the last update, regardless of status. A suspended run whose snapshot is older than `maxAge` is deleted and can no longer resume, so set `maxAge` longer than the longest a run may wait before it's resumed |
+| `workflows` | `runOwnership` | `updatedAt` | Inactivity. A running durable agent execution renews its claim every 5 seconds by default, so keep `maxAge` well above its 15-second default lease. Configure these with `MASTRA_AGENT_THREAD_LEASE_RENEW_INTERVAL_MS` and `MASTRA_AGENT_THREAD_LEASE_TTL_MS` |
 | `backgroundTasks` | `backgroundTasks` | `completedAt` | Time since completion, in-flight tasks (`NULL`) are never pruned |
 | `experiments` | `experiments` | `completedAt` | Time since completion, running experiments are never pruned |
 | `notifications` | `notifications` | `createdAt` | Notification age |
@@ -166,7 +166,7 @@ Each domain specifies its age-prunable tables and the timestamp column that anch
 - For `schedules`, the growth table is the fire history (`schedule_triggers`, one row per fire): schedule definitions are config and aren't pruned.
 - On PostgreSQL, timestamp anchors use the timezone-aware mirror columns (for example `createdAtZ`, `completedAtZ`).
 - DuckDB observability stores append-only events for all five signals. Its `spans` policy uses the event `timestamp` column rather than `startedAt`.
-- LibSQL and PostgreSQL support all domains above except `harness`, which PostgreSQL doesn't implement. MongoDB supports all except `threadState` and `harness`. DuckDB, MySQL, Microsoft SQL Server, Oracle Database, Amazon Aurora DSQL, and Google Cloud Spanner currently support retention only in their `observability` domains, with the signal coverage shown in the support matrix.
+- LibSQL and PostgreSQL support all domains above except `harness`, which PostgreSQL doesn't implement. MongoDB supports all except `threadState` and `harness`. MySQL supports `observability`, `workflowSnapshot`, and the `memory` tables listed in the support matrix. DuckDB, Microsoft SQL Server, Oracle Database, Amazon Aurora DSQL, and Google Cloud Spanner currently support retention only in their `observability` domains, with the signal coverage shown in the support matrix.
 - The vNext PostgreSQL observability domain stores signal events in day-partitioned tables (`spans`, `metrics`, `logs`, `scores`, `feedback`). For it, `prune()` drops whole day partitions (or TimescaleDB chunks) that are entirely older than the cutoff instead of deleting rows: effective level of detail is one day, and a partition is only dropped once its entire day is past `maxAge`. `PruneResult.deleted` reports the number of rows in the dropped partitions.
 
 :::
@@ -209,41 +209,41 @@ Returns: `Promise<PruneResult[]>`
 
 <PropertiesTable
   content={[
-  {
-    name: 'maxBatches',
-    type: 'number',
-    isOptional: true,
-    description:
-      "Maximum delete batches per table per call. When reached, that table's result is returned with `done: false`.",
-  },
-  {
-    name: 'maxRows',
-    type: 'number',
-    isOptional: true,
-    description:
-      "Maximum rows deleted per table per call. When reached, that table's result is returned with `done: false`.",
-  },
-  {
-    name: 'pauseMs',
-    type: 'number',
-    isOptional: true,
-    description: 'Delay in milliseconds between batches, to avoid starving live traffic.',
-  },
-  {
-    name: 'signal',
-    type: 'AbortSignal',
-    isOptional: true,
-    description:
-      'Cooperative cancellation. The batch loop checks it between batches and stops cleanly, returning partial results with `done: false`.',
-  },
-  {
-    name: 'retention',
-    type: 'RetentionConfig',
-    isOptional: true,
-    description:
-      "Replaces the store's configured retention policies for this call only — e.g. to skip a domain or prune more aggressively. The configured `retention` is unchanged.",
-  },
-]}
+    {
+      name: 'maxBatches',
+      type: 'number',
+      isOptional: true,
+      description:
+        "Maximum delete batches per table per call. When reached, that table's result is returned with `done: false`.",
+    },
+    {
+      name: 'maxRows',
+      type: 'number',
+      isOptional: true,
+      description:
+        "Maximum rows deleted per table per call. When reached, that table's result is returned with `done: false`.",
+    },
+    {
+      name: 'pauseMs',
+      type: 'number',
+      isOptional: true,
+      description: 'Delay in milliseconds between batches, to avoid starving live traffic.',
+    },
+    {
+      name: 'signal',
+      type: 'AbortSignal',
+      isOptional: true,
+      description:
+        'Cooperative cancellation. The batch loop checks it between batches and stops cleanly, returning partial results with `done: false`.',
+    },
+    {
+      name: 'retention',
+      type: 'RetentionConfig',
+      isOptional: true,
+      description:
+        "Replaces the store's configured retention policies for this call only — e.g. to skip a domain or prune more aggressively. The configured `retention` is unchanged.",
+    },
+  ]}
 />
 
 ##### PruneResult

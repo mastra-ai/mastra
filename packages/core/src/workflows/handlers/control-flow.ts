@@ -13,6 +13,7 @@ import type { DefaultExecutionEngine } from '../default';
 import { workflowChildTermination as workflowTermination } from '../execution-outcome';
 import { isFrameworkCondition } from '../framework-condition';
 import { buildStepResultAccessors } from '../run-journal';
+import { isOwnRunFenceConflict } from '../run-ownership';
 import type { ConditionFunction, InnerOutput, LoopConditionFunction } from '../step';
 import { getEntryId } from '../step-entry';
 import type {
@@ -472,7 +473,7 @@ export async function executeConditional(
                 getInitData: () => stepResults?.input as any,
                 ...buildStepResultAccessors(engine, runId, stepResults),
                 bail: (() => {}) as () => InnerOutput,
-                abort: () => {
+                abort: (): InnerOutput => {
                   abortController?.abort(WORKFLOW_CANCELLED_SYMBOL);
                 },
                 [PUBSUB_SYMBOL]: pubsub,
@@ -921,7 +922,7 @@ export async function executeLoop(
                 getInitData: () => stepResults?.input as any,
                 ...buildStepResultAccessors(engine, runId, stepResults),
                 bail: (() => {}) as () => InnerOutput,
-                abort: () => {
+                abort: (): InnerOutput => {
                   abortController?.abort(WORKFLOW_CANCELLED_SYMBOL);
                 },
                 [PUBSUB_SYMBOL]: pubsub,
@@ -1268,7 +1269,16 @@ export async function executeForeach(
           });
         } catch (err) {
           checkpointError = err instanceof Error ? err : new Error(String(err));
-          engine.getLogger()?.error('Failed to checkpoint foreach progress', { stepId, runId, error: checkpointError });
+          // A refused checkpoint means another process took the run over; its claim logged that.
+          if (isOwnRunFenceConflict(err)) {
+            // Start no more items: their results can never be stored, and the new owner runs them.
+            killQueue();
+            if (inFlight === 0) resolveCompletion?.();
+          } else {
+            engine
+              .getLogger()
+              ?.error('Failed to checkpoint foreach progress', { stepId, runId, error: checkpointError });
+          }
           checkpointClosed = true;
         }
       }

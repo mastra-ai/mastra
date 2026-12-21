@@ -36,6 +36,12 @@ export { computerPressKeyTool } from './computer-press-key';
 export { computerScrollTool } from './computer-scroll';
 export { computerGetScreenInfoTool } from './computer-get-screen-info';
 export { computerWaitTool } from './computer-wait';
+export {
+  createRecreateSandboxTool,
+  RECREATE_SANDBOX_TOOL_ID,
+  type RecreateSandboxToolOptions,
+} from './recreate-sandbox';
+export { createRestartSandboxTool, RESTART_SANDBOX_TOOL_ID, type RestartSandboxToolOptions } from './restart-sandbox';
 
 // Helpers
 export { requireWorkspace, requireFilesystem, requireSandbox, emitWorkspaceMetadata } from './helpers';

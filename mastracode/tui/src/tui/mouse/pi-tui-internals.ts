@@ -11,8 +11,6 @@ import type {
   OverlayOptions,
   SelectItem,
   SelectList,
-  SettingItem,
-  SettingsList,
   TUI,
 } from '@earendil-works/pi-tui';
 
@@ -45,17 +43,6 @@ interface SelectListInternals {
   filteredItems: SelectItem[];
   selectedIndex: number;
   maxVisible: number;
-}
-
-interface SettingsListInternals {
-  items: SettingItem[];
-  filteredItems: SettingItem[];
-  selectedIndex: number;
-  maxVisible: number;
-  searchEnabled: boolean;
-  searchInput: Input | undefined;
-  submenuComponent: Component | null;
-  activateItem(): void;
 }
 
 /** One wrapped row of the editor's layout: a slice of a logical line. */
@@ -99,10 +86,6 @@ export function boxPadding(box: Box): BoxInternals {
 
 export function selectListInternals(list: SelectList): SelectListInternals {
   return list as unknown as SelectListInternals;
-}
-
-export function settingsListInternals(list: SettingsList): SettingsListInternals {
-  return list as unknown as SettingsListInternals;
 }
 
 export function editorInternals(editor: Editor): EditorInternals {

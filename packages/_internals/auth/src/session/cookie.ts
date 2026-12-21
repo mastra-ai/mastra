@@ -6,7 +6,7 @@
 
 import { createHmac } from 'node:crypto';
 
-import type { Session, ISessionProvider } from '..';
+import type { Session, ISessionProvider } from '../index';
 
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

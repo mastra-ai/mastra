@@ -7,9 +7,9 @@ description: "Browse MiniMax Token Plan (minimax.io) model IDs, capabilities, an
 
 # <img src="https://models.dev/logos/minimax-coding-plan.svg" alt="MiniMax Token Plan (minimax.io) logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />MiniMax Token Plan (minimax.io)
 
-Access 9 MiniMax Token Plan (minimax.io) models through Mastra's model router. Authentication is handled automatically using the `MINIMAX_API_KEY` environment variable.
+Access 11 MiniMax Token Plan (minimax.io) models through Mastra's model router. Authentication is handled automatically using the `MINIMAX_API_KEY` environment variable.
 
-Learn more in the [MiniMax Token Plan (minimax.io) documentation](https://platform.minimax.io/docs/token-plan/intro).
+Learn more in the [MiniMax Token Plan (minimax.io) documentation](https://platform.minimax.io/docs/m-plan/intro).
 
 ```bash title=".env"
 MINIMAX_API_KEY=your-api-key
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "minimax-coding-plan/MiniMax-M2"
+  model: "minimax-coding-plan/DeepSeek-Flash"
 });
 
 // Generate a response
@@ -30,14 +30,14 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
 
 :::note
 
-Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-specific features may not be available. Check the [MiniMax Token Plan (minimax.io) documentation](https://platform.minimax.io/docs/token-plan/intro) for details.
+Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-specific features may not be available. Check the [MiniMax Token Plan (minimax.io) documentation](https://platform.minimax.io/docs/m-plan/intro) for details.
 
 :::
 
@@ -46,14 +46,14 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 <ProviderModelsTable
   models={[
   {
-    "model": "minimax-coding-plan/MiniMax-M3",
+    "model": "minimax-coding-plan/DeepSeek-Flash",
     "imageInput": true,
     "audioInput": false,
-    "videoInput": true,
+    "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 524288,
+    "maxOutput": 393216,
     "inputCost": null,
     "outputCost": null
   },
@@ -66,6 +66,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 524288,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
+    "model": "minimax-coding-plan/MiniMax-M4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 262144,
     "inputCost": null,
     "outputCost": null
   }
@@ -84,9 +96,10 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.minimax.io/anthropic/v1",
-    id: "minimax-coding-plan/MiniMax-M2",
+    id: "minimax-coding-plan/DeepSeek-Flash",
     apiKey: process.env.MINIMAX_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -103,11 +116,12 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "minimax-coding-plan/MiniMax-M3.1-Flash-Preview"
-      : "minimax-coding-plan/MiniMax-M2";
+      ? "minimax-coding-plan/MiniMax-M4"
+      : "minimax-coding-plan/DeepSeek-Flash";
   }
 });
 ```

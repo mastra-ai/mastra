@@ -670,6 +670,13 @@ describe('openaiCodexOAuthProvider auth modes', () => {
 });
 
 describe('openaiCodexOAuthProvider.getAccountLabel', () => {
+  it('names the persisted email as the owner', async () => {
+    const { openaiCodexOAuthProvider } = await import('./openai-codex.js');
+    expect(
+      openaiCodexOAuthProvider.getAccountOwner?.({ access: 'at', refresh: 'rt', expires: 0, email: 'dev@openai.com' }),
+    ).toBe('dev@openai.com');
+  });
+
   it('returns the persisted email claim', async () => {
     const { openaiCodexOAuthProvider } = await import('./openai-codex.js');
     await expect(

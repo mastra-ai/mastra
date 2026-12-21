@@ -1,6 +1,6 @@
+import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { MarkdownRenderer } from '@mastra/playground-ui/components/MarkdownRenderer';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconArrowLeft } from '@mastra/playground-ui/icons/central/IconArrowLeft';
 import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
@@ -38,11 +38,7 @@ export default function AgentBuilderSkillsView() {
   return <AgentBuilderSkillViewPage skill={storedSkill} />;
 }
 
-const AgentBuilderSkillViewSkeleton = () => (
-  <div className="flex h-screen w-screen items-center justify-center">
-    <Spinner />
-  </div>
-);
+const AgentBuilderSkillViewSkeleton = () => <BrandLoader fill />;
 
 interface PageProps {
   skill: NonNullable<ReturnType<typeof useStoredSkill>['data']>;
@@ -73,7 +69,7 @@ const AgentBuilderSkillViewPage = ({ skill }: PageProps) => {
           <IconArrowLeft />
         </Button>
         <div className="flex min-w-0 flex-1 items-center gap-3">
-          <Txt as="p" variant="body" tone="ink" data-testid="skill-view-title" className="min-w-0 truncate">
+          <Txt as="p" variant="body" tone="ink" data-testid="skill-view-title" truncate className="min-w-0">
             {skill.name}
           </Txt>
         </div>
@@ -96,7 +92,7 @@ const AgentBuilderSkillViewPage = ({ skill }: PageProps) => {
 
       {/* Body */}
       <div className="min-h-0 flex-1 overflow-y-auto bg-sidebar">
-        <div className="mx-auto w-full max-w-[80ch] px-4 pt-4 pb-10 md:px-10">
+        <div className="mx-auto w-full max-w-[80ch] px-4 pt-4 pb-12 md:px-8">
           <Txt as="h1" variant="heading" tone="ink">
             {skill.name}
           </Txt>

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MemoryMSSQL } from '.';
+import { MemoryMSSQL } from './index';
 
 describe('MemoryMSSQL.listMessages', () => {
   it('keeps the WHERE prefix returned by prepareWhereClause', async () => {

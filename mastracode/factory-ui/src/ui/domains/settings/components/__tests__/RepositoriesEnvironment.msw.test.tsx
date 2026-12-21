@@ -2,7 +2,7 @@ import { Toaster } from '@mastra/playground-ui/components/Toaster';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { describe, expect, it } from 'vitest';
 
 import { listedRepository } from '../../../../../../e2e/ui/factory-projects';
@@ -54,11 +54,18 @@ function recordPatches(environment: FactoryEnvironmentPayload) {
   return patches;
 }
 
+/** Stands in for the environment page, showing where a link landed. */
+function LocationProbe() {
+  const location = useLocation();
+  return <p>{`At ${location.pathname}${location.search}`}</p>;
+}
+
 function renderRepositoriesSettings() {
   renderWithProviders(
     <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/settings/repositories`]}>
       <Routes>
         <Route path="/factories/:factoryId/settings/repositories" element={<RepositoriesSection />} />
+        <Route path="/factories/:factoryId/settings/factory" element={<LocationProbe />} />
       </Routes>
       <Toaster position="bottom-right" />
     </MemoryRouter>,
@@ -119,6 +126,31 @@ describe('Repository environment settings', () => {
     expect(screen.getByRole('switch', { name: 'Clone acme/link-api into every session' })).not.toBeChecked();
     expect(screen.getByText('pnpm build exited with 1')).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'Setup command for acme/link-api' })).toHaveValue('pnpm build');
+
+    await user.click(screen.getByRole('link', { name: 'View in build log' }));
+    expect(await screen.findByText(`At /factories/${FACTORY_ID}/settings/factory?repo=link-api`)).toBeInTheDocument();
+  });
+
+  it("shows a repository's failure without a build log link when the sandbox doesn't build", async () => {
+    const payload = environmentPayload({
+      repositories: [
+        environmentRepository({
+          projectRepositoryId: 'link-api',
+          lastBuildStatus: 'failed',
+          lastBuildError: 'pnpm build exited with 1',
+        }),
+      ],
+    });
+    useEnvironment({
+      ...payload,
+      sandbox: { ...payload.sandbox, capabilities: { template: false, builds: { available: false, history: false } } },
+    });
+
+    renderRepositoriesSettings();
+
+    await userEvent.setup().click(await screen.findByText('acme/link-api'));
+    expect(screen.getByText('pnpm build exited with 1')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'View in build log' })).not.toBeInTheDocument();
   });
 
   it('offers a drag handle per live repository and none for a dead link', async () => {

@@ -3,5 +3,5 @@ import rootConfig from '../../oxlint.config.ts';
 
 export default defineConfig({
   extends: [rootConfig],
-  ignorePatterns: ['./*.d.ts', '**/*.d.ts', '!src/**/*.d.ts', '**/test-utils/**'],
+  ignorePatterns: ['./*.d.ts', '**/*.d.ts', '!src/**/*.d.ts', '**/test-utils/**', 'skills/**'],
 });

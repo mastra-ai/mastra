@@ -7,7 +7,7 @@ description: "Browse TheRouter model IDs, capabilities, context windows, and pri
 
 # <img src="https://models.dev/logos/therouter.svg" alt="TheRouter logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />TheRouter
 
-Access 1 TheRouter model through Mastra's model router. Authentication is handled automatically using the `THEROUTER_API_KEY` environment variable.
+Access 2 TheRouter models through Mastra's model router. Authentication is handled automatically using the `THEROUTER_API_KEY` environment variable.
 
 Learn more in the [TheRouter documentation](https://therouter.ai/docs/quickstart/).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "therouter/openai/gpt-4o-mini"
+  model: "therouter/anthropic/claude-haiku-4.5"
 });
 
 // Generate a response
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -46,6 +46,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 <ProviderModelsTable
   models={[
   {
+    "model": "therouter/anthropic/claude-haiku-4.5",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 200000,
+    "maxOutput": 8192,
+    "inputCost": 1.15,
+    "outputCost": 5.75
+  },
+  {
     "model": "therouter/openai/gpt-4o-mini",
     "imageInput": true,
     "audioInput": false,
@@ -54,8 +66,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": false,
     "contextWindow": 128000,
     "maxOutput": 16384,
-    "inputCost": 0.162,
-    "outputCost": 0.648
+    "inputCost": 0.1725,
+    "outputCost": 0.69
   }
 ]}
 />
@@ -72,9 +84,10 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.therouter.ai/v1",
-    id: "therouter/openai/gpt-4o-mini",
+    id: "therouter/anthropic/claude-haiku-4.5",
     apiKey: process.env.THEROUTER_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -91,11 +104,12 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "therouter/openai/gpt-4o-mini"
-      : "therouter/openai/gpt-4o-mini";
+      : "therouter/anthropic/claude-haiku-4.5";
   }
 });
 ```

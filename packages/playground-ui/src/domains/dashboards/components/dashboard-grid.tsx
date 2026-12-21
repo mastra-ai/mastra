@@ -28,7 +28,7 @@ export function DashboardGridRow({ children }: { children: ReactNode }) {
  */
 export function DashboardGridCell({ span, id, children }: { span: DashboardSpan; id?: string; children: ReactNode }) {
   return (
-    <div data-widget-id={id} data-span={span} className={cn('min-w-0 *:size-full *:min-w-0!', SPAN_CLASSES[span])}>
+    <div data-widget-id={id} data-span={span} className={cn('min-w-0 *:size-full *:min-w-0', SPAN_CLASSES[span])}>
       {children}
     </div>
   );

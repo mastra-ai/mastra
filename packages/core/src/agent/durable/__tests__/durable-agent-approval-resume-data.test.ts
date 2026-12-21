@@ -8,8 +8,11 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { z } from 'zod';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
+import { Knowledge, knowledgeMemoryScopes, knowledgePersonaScopes } from '../../../knowledge';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
+import { RequestContext } from '../../../request-context';
+import { InMemoryStore } from '../../../storage';
 import { MockStore } from '../../../storage/mock';
 import { createTool } from '../../../tools';
 import { Workflow } from '../../../workflows/workflow';
@@ -23,10 +26,12 @@ function createToolCallThenTextModel(
   tool: { name: string; args: object },
   abortOnResume = false,
   onResumeCall?: (abortSignal?: AbortSignal) => void,
+  onPrompt?: (prompt: unknown) => void,
 ) {
   let callCount = 0;
   return new MockLanguageModelV2({
-    doStream: async ({ abortSignal }) => {
+    doStream: async ({ abortSignal, prompt }) => {
+      onPrompt?.(prompt);
       callCount++;
       if (callCount > 1 && abortOnResume) {
         onResumeCall?.(abortSignal);
@@ -175,6 +180,70 @@ describe('DurableAgent approval resume data', () => {
     expect([...globalRunRegistry.keys()]).not.toContain(initial.runId);
   });
 
+  it('delivers the resumed persona pins after a warm durable approval resume', async () => {
+    const knowledge = new Knowledge({
+      storage: new InMemoryStore(),
+      pinnedContext: true,
+      scopes: { ...knowledgeMemoryScopes(), ...knowledgePersonaScopes() },
+    });
+    for (const role of ['support', 'sales']) {
+      await knowledge.upsertPage({
+        scope: `agent:persona:role:${role}`,
+        path: 'rules',
+        name: 'Rules',
+        body: `${role} guidance for this run`,
+      });
+    }
+    const prompts: string[] = [];
+    const approvalTool = createTool({
+      id: 'approvalTool',
+      description: 'approval-gated tool',
+      inputSchema: z.object({ value: z.string() }),
+      requireApproval: true,
+      execute: async () => 'ok',
+    });
+    const baseAgent = new Agent({
+      id: 'persona-resume-agent',
+      name: 'Persona Resume Agent',
+      instructions: 'Use the approval tool.',
+      model: createToolCallThenTextModel({ name: 'approvalTool', args: { value: 'test' } }, false, undefined, prompt =>
+        prompts.push(JSON.stringify(prompt)),
+      ) as LanguageModelV2,
+      tools: { approvalTool },
+      memory: new MockMemory(),
+      knowledge,
+      scopes: ['org:acme'],
+      metadata: ({ requestContext }) => ({ persona: { role: requestContext.get('role') } }),
+    });
+    const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
+    new Mastra({ logger: false, storage: new MockStore(), agents: { personaResumeAgent: durableAgent } });
+    const initialContext = new RequestContext();
+    initialContext.set('role', 'support');
+    let suspendedData: unknown;
+    const initial = await durableAgent.stream('Run the approval tool', {
+      requestContext: initialContext,
+      memory: { thread: 'persona-resume-thread', resource: 'persona-resume-resource' },
+      onSuspended: data => {
+        suspendedData = data;
+      },
+    });
+    await vi.waitFor(() => expect(suspendedData).toBeDefined());
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain('support guidance for this run');
+    const resumedContext = new RequestContext();
+    resumedContext.set('role', 'sales');
+    const resumed = await durableAgent.resume(initial.runId, { approved: true }, { requestContext: resumedContext });
+    await resumed.output.consumeStream();
+    expect(prompts).toHaveLength(2);
+    const resumedPinSignal = JSON.stringify(JSON.parse(prompts[1]!).at(-1));
+    expect(resumedPinSignal).toContain('pinned-knowledge-update');
+    expect(resumedPinSignal).toContain('- removed');
+    expect(resumedPinSignal).toContain('sales guidance for this run');
+    expect(resumedPinSignal).not.toContain('support guidance for this run');
+    resumed.cleanup();
+    initial.cleanup();
+  });
+
   it('releases settled workflow handles and the external resume abort listener', async () => {
     const createRunSpy = vi.spyOn(Workflow.prototype, 'createRun');
     const approvalTool = createTool({
@@ -203,8 +272,10 @@ describe('DurableAgent approval resume data', () => {
     await vi.waitFor(() => expect(suspendedData).toBeDefined());
     const childWorkflow = createRunSpy.mock.contexts.find(workflow => workflow.id === 'durable-agentic-execution');
     expect(childWorkflow).toBeDefined();
-    expect(durableAgent.getWorkflow().runs.has(initial.runId)).toBe(true);
-    expect(childWorkflow!.runs.has(initial.runId)).toBe(true);
+    // The suspension is persisted, so neither workflow keeps the parked run in memory (#30774);
+    // resume() rebuilds it from the snapshot.
+    await vi.waitFor(() => expect(durableAgent.getWorkflow().runs.has(initial.runId)).toBe(false));
+    expect(childWorkflow!.runs.has(initial.runId)).toBe(false);
 
     const controller = new AbortController();
     const addListener = vi.spyOn(controller.signal, 'addEventListener');
@@ -365,6 +436,87 @@ describe('DurableAgent approval resume data', () => {
     await resumed.output.consumeStream().catch(() => undefined);
     resumed.cleanup();
     await vi.waitFor(() => expect(globalRunRegistry.get(initial.runId)).toBeUndefined());
+  });
+
+  // cleanup() on a resume() handle while the resumed run is still going used to release the
+  // reader at once, so the run's FINISH never reached the output: onFinish and title
+  // generation were skipped and the global registry key stayed until its TTL. It must wait
+  // for the run to settle, as stream()'s cleanup() does. (COR-1422)
+  describe.each([
+    ['durable', createDurableAgent],
+    ['evented', createEventedAgent],
+  ] as const)('%s', (_engine, createAgent) => {
+    it('finishes the resumed run when its handle is cleaned up mid-run', async () => {
+      const memory = new MockMemory();
+      memory.getMergedThreadConfig = () => ({ generateTitle: true });
+
+      let releaseResumedModel!: () => void;
+      const resumedModelGate = new Promise<void>(resolve => {
+        releaseResumedModel = resolve;
+      });
+      let resumedModelStarted!: () => void;
+      const resumedModelStartedPromise = new Promise<void>(resolve => {
+        resumedModelStarted = resolve;
+      });
+      const textModel = createToolCallThenTextModel({ name: 'approvalTool', args: { value: 'test' } });
+      let calls = 0;
+      const model = new MockLanguageModelV2({
+        doStream: async options => {
+          if (++calls > 1) {
+            resumedModelStarted();
+            await resumedModelGate;
+          }
+          return textModel.doStream(options);
+        },
+      });
+
+      const approvalTool = createTool({
+        id: 'approvalTool',
+        description: 'approval-gated tool',
+        inputSchema: z.object({ value: z.string() }),
+        requireApproval: true,
+        execute: async () => 'ok',
+      });
+      const baseAgent = new Agent({
+        id: 'resume-cleanup-midrun-agent',
+        name: 'Resume Cleanup Midrun Agent',
+        instructions: 'Use the approval tool.',
+        model: model as LanguageModelV2,
+        memory,
+        tools: { approvalTool },
+      });
+      const generateTitle = vi.spyOn(baseAgent, 'genTitle').mockResolvedValue('Generated title');
+      const agent = createAgent({ agent: baseAgent, pubsub });
+      new Mastra({ logger: false, storage: new MockStore(), agents: { resumeCleanupMidrunAgent: agent } });
+
+      let suspendedData: unknown;
+      const initial = await agent.stream('Run the approval tool', {
+        memory: { thread: 'resume-cleanup-midrun-thread', resource: 'resume-cleanup-midrun-resource' },
+        onSuspended: data => {
+          suspendedData = data;
+        },
+      });
+      await vi.waitFor(() => expect(suspendedData).toMatchObject({ type: 'approval', toolCallId: 'call-1' }));
+      expect(generateTitle).not.toHaveBeenCalled();
+
+      const onFinish = vi.fn();
+      const resumed = await agent.resume(initial.runId, { approved: true }, { onFinish });
+      await resumedModelStartedPromise;
+      const workflowExecution = globalRunRegistry.get(initial.runId)?.workflowExecution;
+      expect(workflowExecution).toBeDefined();
+
+      resumed.cleanup();
+      releaseResumedModel();
+      await workflowExecution;
+
+      await vi.waitFor(() => expect(onFinish).toHaveBeenCalledTimes(1));
+      expect(onFinish.mock.calls[0]![0]).toMatchObject({ text: 'done' });
+      await vi.waitFor(() => expect(generateTitle).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(globalRunRegistry.has(initial.runId)).toBe(false));
+      expect(agent.runRegistry.has(initial.runId)).toBe(false);
+
+      initial.cleanup();
+    });
   });
 
   it('releases the run when resume setup fails', async () => {

@@ -1,4 +1,4 @@
-import { MODEL_FALLBACK_STATE_KEY } from '@mastra/code-sdk/auth/account-rotation-processor';
+import { MODEL_FALLBACK_STATE_KEY } from '@mastra/code-sdk/model-fallback';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -189,7 +189,15 @@ function createStartupTui(stopAt: string) {
     },
     assistantRenderRegistry: new AssistantRenderRegistry(),
     editor: {},
-    ui: { start: vi.fn(), stop: vi.fn(), requestRender: vi.fn() },
+    ui: {
+      start: vi.fn(),
+      stop: vi.fn(),
+      requestRender: vi.fn(),
+      onTerminalColorSchemeChange: vi.fn(() => () => {}),
+      setTerminalColorSchemeNotifications: vi.fn(),
+      addInputListener: vi.fn(() => () => {}),
+      terminal: { write: vi.fn() },
+    },
     session: {
       mode: { get: () => 'build' },
       thread: {

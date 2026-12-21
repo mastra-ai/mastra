@@ -1,8 +1,11 @@
-import { Button } from '@mastra/playground-ui/components/Button';
-import { SettingsContainer, SettingsRow, SettingsSkeleton } from '@mastra/playground-ui/new/settings';
+import {
+  FactorySettingsHostContext,
+  IntakeSection as SharedIntakeSection,
+  intakeSourceListing as sourceListing,
+} from '@mastra/playground-ui/domains/factory';
+import type { IntakeSettingsSource, IntakeSettingsSources } from '@mastra/playground-ui/domains/factory';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { IconArrowRotateCounterClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateCounterClockwise';
-import { Fragment } from 'react';
+import type { AnchorHTMLAttributes } from 'react';
 import { Link, useParams } from 'react-router';
 import { useGithubStatusQuery } from '../../../../hooks/useGithubStatus';
 import { useGitLabStatusQuery } from '../../../../hooks/useGitLabData';
@@ -10,6 +13,7 @@ import { useIncidentioStatusQuery } from '../../../../hooks/useIncidentioData';
 import { useIntakeBindingsQuery, useIntakeConfigQuery } from '../../../../hooks/useIntakeConfig';
 import { useJiraStatusQuery } from '../../../../hooks/useJiraData';
 import { useLinearStatusQuery } from '../../../../hooks/useLinearData';
+import { useOrgKeyAdminQuery } from '../../../../hooks/use-providers';
 import { usePlatformConnectionsQuery } from '../../../../hooks/usePlatformConnections';
 import { boardIntakePath } from '../../boardConfig/boardConfigPaths';
 import { isPlatformConnectUnavailableError } from '../../factory/services/platformConnect';
@@ -18,27 +22,38 @@ import { GitLabIntakeSection } from './GitLabIntakeSection';
 import { IncidentioIntakeSection, isIncidentioDirectConfigured } from './IncidentioIntakeSection';
 import { JiraIntakeSection } from './JiraIntakeSection';
 import { LinearIntakeSection } from './LinearIntakeSection';
-import { SettingsSubsection } from './SettingsSubsection';
 import { useVantaStatusQuery, VantaIntakeSection } from './VantaIntakeSection';
 
-type SourceListing = 'connected' | 'unavailable' | 'available';
-
-function sourceListing(connected: boolean, unavailable: boolean): SourceListing {
-  if (connected) return 'connected';
-  if (unavailable) return 'unavailable';
-  return 'available';
-}
-
-function IntakeSkeleton() {
-  return (
-    <SettingsContainer>
-      <SettingsSkeleton label="Loading intake sources" variant="item" rows={4} />
-    </SettingsContainer>
-  );
+function RouterLink({ href = '', ...props }: AnchorHTMLAttributes<HTMLAnchorElement>) {
+  return <Link to={href} {...props} />;
 }
 
 export function IntakeSection() {
   const { factoryId } = useParams<{ factoryId: string }>();
+  const member = useOrgKeyAdminQuery().data === false;
+  return (
+    <>
+      {member && (
+        <Txt as="p" variant="caption" tone="muted">
+          Only organization admins can change intake settings. You can see what each source brings in.
+        </Txt>
+      )}
+      <FactorySettingsHostContext.Provider
+        value={{
+          intake: {
+            sources: useFactoryIntakeSources(),
+            rulesHref: factoryId ? boardIntakePath(factoryId, 'work') : undefined,
+            LinkComponent: RouterLink,
+          },
+        }}
+      >
+        <SharedIntakeSection />
+      </FactorySettingsHostContext.Provider>
+    </>
+  );
+}
+
+function useFactoryIntakeSources(): IntakeSettingsSources {
   const configQuery = useIntakeConfigQuery();
   useIntakeBindingsQuery();
   const github = useGithubStatusQuery();
@@ -50,23 +65,8 @@ export function IntakeSection() {
   const vanta = useVantaStatusQuery();
   const vantaConnections = usePlatformConnectionsQuery('vanta', Boolean(vanta.data));
 
-  if (configQuery.isPending) return <IntakeSkeleton />;
-  if (!configQuery.data) {
-    return (
-      <SettingsContainer>
-        <SettingsRow label="Intake configuration is unavailable" description="Your sources could not be loaded.">
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={<IconArrowRotateCounterClockwise />}
-            onClick={() => void configQuery.refetch()}
-          >
-            Retry
-          </Button>
-        </SettingsRow>
-      </SettingsContainer>
-    );
-  }
+  if (configQuery.isPending) return { status: 'pending' };
+  if (!configQuery.data) return { status: 'error', onRetry: () => void configQuery.refetch() };
 
   if (
     github.isPending ||
@@ -76,7 +76,7 @@ export function IntakeSection() {
     incidentio.isPending ||
     incidentioConnections.isPending
   ) {
-    return <IntakeSkeleton />;
+    return { status: 'pending' };
   }
 
   const props = { config: configQuery.data };
@@ -94,7 +94,12 @@ export function IntakeSection() {
   const linearListing = sourceListing(
     Boolean(
       linear.data?.enabled &&
-      (linear.data.connected || linear.data.workspaces?.length || props.config.linear.sourceIds?.length),
+      (linear.data.connected ||
+        linear.data.workspaces?.length ||
+        props.config.linear.sourceIds?.length ||
+        linear.data.migration?.required ||
+        linear.data.requiresFreshConnect?.length ||
+        linear.data.unidentified?.length),
     ),
     linear.isError || linear.data?.reason === 'unavailable',
   );
@@ -163,34 +168,10 @@ export function IntakeSection() {
       : []),
   ];
 
-  return (
-    <SettingsSubsection
-      scope="org"
-      title="Sources"
-      description="The services that bring work into your organization's boards, and what each one brings in. A service with nothing selected brings in nothing."
-    >
-      <div className="flex flex-col gap-3">
-        {sources.flatMap(source =>
-          source.listing === undefined
-            ? []
-            : [
-                source.listing === 'available' ? (
-                  <SettingsContainer key={source.id}>{source.content}</SettingsContainer>
-                ) : (
-                  <Fragment key={source.id}>{source.content}</Fragment>
-                ),
-              ],
-        )}
-      </div>
-      {factoryId && (
-        <Txt as="p" variant="caption" tone="muted">
-          Which board takes each item is set in each board's Rules, in the{' '}
-          <Link to={boardIntakePath(factoryId, 'work')} className="underline">
-            intake order
-          </Link>
-          .
-        </Txt>
-      )}
-    </SettingsSubsection>
-  );
+  return {
+    status: 'success',
+    sources: sources.flatMap(({ listing, ...source }): IntakeSettingsSource[] =>
+      listing === undefined ? [] : [{ ...source, listing }],
+    ),
+  };
 }

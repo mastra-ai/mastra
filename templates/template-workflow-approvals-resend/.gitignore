@@ -1,0 +1,11 @@
+node_modules/
+.mastra/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+*.db
+*.db-journal
+*.db-shm
+*.db-wal

@@ -1,15 +1,15 @@
+import { DurableStepIds } from '../../agent/durable/constants';
 import { isExecutionFenceError, isStorageFencedExecution } from '../../agent/durable/execution-fence';
-import { AGENT_STREAM_TOPIC } from '../../agent/streams/constants';
 import { TripWire } from '../../agent/trip-wire';
+import { CONTROLLER_RUN_BINDING_KEY, controllerRunBindingSchema } from '../../agent-controller/worker-run-binding';
 import type { ActorSignal } from '../../auth/ee';
 import { MastraBase } from '../../base';
-import { InMemoryServerCache } from '../../cache/inmemory';
 import type { RequestContext } from '../../di';
 import { MastraError, MastraNonRetryableError, ErrorDomain, ErrorCategory } from '../../error';
 import { getErrorFromUnknown } from '../../error/utils.js';
 import { CachingPubSub } from '../../events/caching-pubsub';
-import { EventEmitterPubSub } from '../../events/event-emitter';
 import type { PubSub } from '../../events/pubsub';
+import { reachesOtherProcesses } from '../../events/reach';
 import { isRunLocalTopic } from '../../events/topics';
 import { RegisteredLogger } from '../../logger';
 import type { Mastra } from '../../mastra';
@@ -31,18 +31,20 @@ import {
   validateStepInput,
   validateStepStateData,
   applyStateDelta,
+  toPortableStateDelta,
   createDeprecationProxy,
   omitPriorSuspensionFields,
   runCountDeprecationMessage,
   validateStepSuspendData,
   defineStateAccessors,
 } from '../utils';
+import type { PortableStateDelta } from '../utils';
+import { keepsRunLogsInProcess } from './setup-warning';
 import { currentStorageVersion } from './workflow-event-processor/storage-scope';
 
 export class StepExecutor extends MastraBase {
   protected mastra?: Mastra;
   #stepPubsub?: PubSub;
-  #warnedUnnumbered = false;
   constructor({ mastra }: { mastra?: Mastra }) {
     super({ name: 'StepExecutor', component: RegisteredLogger.WORKFLOW });
     this.mastra = mastra;
@@ -80,40 +82,29 @@ export class StepExecutor extends MastraBase {
    * numbering the same run from 0 in its own cache would have observers drop
    * its frames as late duplicates. So with a process-local cache behind a
    * cross-process transport, steps only append to logs this process already
-   * holds — the caller writes the run's `start` frame before any step runs, so
+   * holds. The caller writes the run's `start` frame before any step runs, so
    * steps in the caller's process are numbered (#28324) and steps on other
-   * workers publish unnumbered (live-only).
+   * workers publish unnumbered (live-only). Mastra warns about that setup when
+   * the evented agent is registered (`warnProcessLocalServerCache`).
    */
-  #getStepPubsub(): PubSub {
+  getStepPubsub(): PubSub {
     if (this.#stepPubsub) return this.#stepPubsub;
     const inner = this.mastra!.pubsub;
     const cache = this.mastra?.serverCache;
     if (inner instanceof CachingPubSub) {
       this.#stepPubsub = inner;
     } else if (cache) {
-      const processLocalLogs =
-        cache instanceof InMemoryServerCache && !(inner.__rawBus() instanceof EventEmitterPubSub);
       this.#stepPubsub = new CachingPubSub(inner, cache, {
         // Run-local watch events are per-process fan-out (often megabytes of
         // cumulative step results) and must never land in a shared cache.
         shouldCache: topic => !isRunLocalTopic(topic),
-        extendExistingLogsOnly: processLocalLogs,
-        onUnlogged: topic => this.#warnUnnumberedAgentStream(topic),
+        extendExistingLogsOnly: keepsRunLogsInProcess(inner, cache),
         logger: this.logger,
       });
     } else {
       this.#stepPubsub = inner;
     }
     return this.#stepPubsub;
-  }
-
-  #warnUnnumberedAgentStream(topic: string): void {
-    if (this.#warnedUnnumbered || !topic.startsWith(AGENT_STREAM_TOPIC(''))) return;
-    this.#warnedUnnumbered = true;
-    this.logger.warn(
-      `Agent stream frames published from this process are not numbered: the run started in another process and the in-memory server cache is process-local, so observe(runId, { offset }) cannot skip these frames. Configure a shared server cache (e.g. RedisServerCache) on Mastra.`,
-      { topic },
-    );
   }
 
   /**
@@ -186,7 +177,8 @@ export class StepExecutor extends MastraBase {
     /** The run's storage version. Defaults to the dispatch's. */
     storageVersion?: 1 | 2;
   }): Promise<StepResult<any, any, any, any>> {
-    const { entry, stepResults, runId, requestContext, retryCount = 0, perStep } = params;
+    const { entry, stepResults, runId, retryCount = 0, perStep } = params;
+    let { requestContext } = params;
     const stepId = getEntryId(entry);
     const errorAttemptId = `${runId}:${stepId}:${params.foreachIdx ?? ''}:attempt:${retryCount}`;
     const schemas = getEntrySchemas(entry, this.mastra);
@@ -290,6 +282,12 @@ export class StepExecutor extends MastraBase {
       if (validationError) {
         throw validationError;
       }
+      requestContext = await this.#restoreController(
+        params.workflowId,
+        stepResults,
+        requestContext,
+        abortController.signal,
+      );
 
       const callId = globalThis.crypto.randomUUID();
       const outputWriter = this.createOutputWriter(runId);
@@ -333,7 +331,9 @@ export class StepExecutor extends MastraBase {
                       if (value === undefined) written[key] = undefined;
                       else if (Object.prototype.hasOwnProperty.call(stateData, key)) written[key] = stateData[key];
                     }
-                    stateUpdate = { ...(stateUpdate ?? params.state), ...written };
+                    // The view drops deleted keys; the delta keeps them as `undefined` so branch merges delete them too.
+                    stateUpdate = { ...(stateUpdate ?? params.state) };
+                    applyStateDelta(stateUpdate, written);
                     stateDelta = { ...stateDelta, ...written };
                   },
                   retryCount,
@@ -387,10 +387,10 @@ export class StepExecutor extends MastraBase {
                     },
                     outputWriter,
                   ),
-                  abort: () => {
+                  abort: (): InnerOutput => {
                     abortController?.abort();
                   },
-                  [PUBSUB_SYMBOL]: this.#getStepPubsub(),
+                  [PUBSUB_SYMBOL]: this.getStepPubsub(),
                   [STREAM_FORMAT_SYMBOL]: params.format,
                   engine: {},
                   abortSignal: abortController?.signal,
@@ -430,7 +430,7 @@ export class StepExecutor extends MastraBase {
       const baseStepInfo = omitPriorSuspensionFields(stepInfo) as typeof stepInfo;
       let finalResult: StepResult<any, any, any, any> & {
         __state?: Record<string, any>;
-        __stateDelta?: Record<string, any>;
+        __stateDelta?: PortableStateDelta;
       };
       if (suspended) {
         finalResult = {
@@ -470,7 +470,7 @@ export class StepExecutor extends MastraBase {
       }
 
       if (stateDelta) {
-        finalResult.__stateDelta = stateDelta;
+        finalResult.__stateDelta = toPortableStateDelta(stateDelta);
       }
 
       completeWorkflowSpan(workflowStepSpan, {
@@ -505,11 +505,7 @@ export class StepExecutor extends MastraBase {
         },
       });
 
-      if (
-        isExecutionFenceError(error) &&
-        this.mastra &&
-        !(this.mastra.pubsub.__rawBus() instanceof EventEmitterPubSub)
-      ) {
+      if (isExecutionFenceError(error) && this.mastra && reachesOtherProcesses(this.mastra.pubsub)) {
         if (isStorageFencedExecution(requestContext, runId, params.parentWorkflow)) throw error;
       }
 
@@ -622,6 +618,43 @@ export class StepExecutor extends MastraBase {
     return idxs;
   }
 
+  /**
+   * After a handoff, the run's controller can arrive without its methods. Restores it from the binding captured
+   * at run preparation, not the incoming context, for the same agent and thread.
+   */
+  async #restoreController(
+    workflowId: string,
+    stepResults: Record<string, StepResult<any, any, any, any>>,
+    requestContext: RequestContext,
+    signal: AbortSignal,
+  ): Promise<RequestContext> {
+    if (workflowId !== DurableStepIds.AGENTIC_LOOP && workflowId !== DurableStepIds.AGENTIC_EXECUTION) {
+      return requestContext;
+    }
+    const live = requestContext.get('controller') as { getState?: unknown } | undefined;
+    const initial = stepResults.input as
+      | {
+          agentId?: string;
+          runId?: string;
+          state?: { threadId?: string; resourceId?: string };
+          requestContextEntries?: Record<string, unknown>;
+        }
+      | undefined;
+    const binding = initial?.requestContextEntries?.[CONTROLLER_RUN_BINDING_KEY];
+    if (!initial || binding === undefined || typeof live?.getState === 'function') return requestContext;
+    const parsed = controllerRunBindingSchema.parse(binding);
+    if (
+      initial.agentId !== parsed.agentId ||
+      initial.state?.threadId !== parsed.threadId ||
+      initial.state.resourceId !== parsed.resourceId
+    ) {
+      throw new Error('Controller binding does not match this durable run');
+    }
+    const controller = this.mastra?.getAgentControllerById(parsed.controllerId);
+    if (!controller) throw new Error('Controller is not registered on this worker');
+    return controller.__restoreWorkerRequestContext(requestContext, parsed, signal, initial.runId);
+  }
+
   async evaluateCondition({
     workflowId,
     condition,
@@ -652,6 +685,8 @@ export class StepExecutor extends MastraBase {
     /** The run's storage version. Defaults to the dispatch's. */
     storageVersion?: 1 | 2;
   }): Promise<boolean> {
+    // The condition can run on a worker that ran no step of the run, so restore the controller here too.
+    requestContext = await this.#restoreController(workflowId, stepResults, requestContext, abortController.signal);
     const callId = globalThis.crypto.randomUUID();
     const outputWriter = this.createOutputWriter(runId);
 
@@ -680,10 +715,10 @@ export class StepExecutor extends MastraBase {
               },
               outputWriter,
             ),
-            abort: () => {
+            abort: (): InnerOutput => {
               abortController?.abort();
             },
-            [PUBSUB_SYMBOL]: this.#getStepPubsub(),
+            [PUBSUB_SYMBOL]: this.getStepPubsub(),
             [STREAM_FORMAT_SYMBOL]: undefined, // TODO
             engine: {},
             abortSignal: abortController?.signal,
@@ -763,7 +798,7 @@ export class StepExecutor extends MastraBase {
               bail: (_result: any) => {
                 throw new Error('Not implemented');
               },
-              abort: () => {
+              abort: (): InnerOutput => {
                 abortController?.abort();
               },
               writer: new ToolStream(
@@ -775,7 +810,7 @@ export class StepExecutor extends MastraBase {
                 },
                 outputWriter,
               ),
-              [PUBSUB_SYMBOL]: this.#getStepPubsub(),
+              [PUBSUB_SYMBOL]: this.getStepPubsub(),
               [STREAM_FORMAT_SYMBOL]: undefined, // TODO
               engine: {},
               abortSignal: abortController?.signal,
@@ -858,7 +893,7 @@ export class StepExecutor extends MastraBase {
               bail: (_result: any) => {
                 throw new Error('Not implemented');
               },
-              abort: () => {
+              abort: (): InnerOutput => {
                 abortController?.abort();
               },
               writer: new ToolStream(
@@ -870,7 +905,7 @@ export class StepExecutor extends MastraBase {
                 },
                 outputWriter,
               ),
-              [PUBSUB_SYMBOL]: this.#getStepPubsub(),
+              [PUBSUB_SYMBOL]: this.getStepPubsub(),
               [STREAM_FORMAT_SYMBOL]: undefined, // TODO
               engine: {},
               abortSignal: abortController?.signal,

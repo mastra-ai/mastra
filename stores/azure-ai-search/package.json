@@ -1,6 +1,6 @@
 {
   "name": "@mastra/azure-ai-search",
-  "version": "0.1.3-alpha.0",
+  "version": "0.1.3",
   "description": "Azure AI Search vector store provider for Mastra",
   "type": "module",
   "main": "dist/index.js",
@@ -39,11 +39,11 @@
     "@internal/storage-test-utils": "workspace:*",
     "@internal/types-builder": "workspace:*",
     "@mastra/core": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
-    "dotenv": "^18.0.9",
-    "tsdown": "0.23.1",
+    "dotenv": "^18.0.10",
+    "tsdown": "0.23.10",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

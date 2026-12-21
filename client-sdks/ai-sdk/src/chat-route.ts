@@ -14,6 +14,7 @@ import {
   createUIMessageStreamResponse as createUIMessageStreamResponseV7,
 } from '@internal/ai-v7';
 import type { UIMessageStreamOptions as UIMessageStreamOptionsV7 } from '@internal/ai-v7';
+import { isDurableAgentLike } from '@mastra/core/agent';
 import type { AgentExecutionOptions, AgentExecutionOptionsBase } from '@mastra/core/agent';
 import type { Mastra } from '@mastra/core/mastra';
 import { MastraMemory } from '@mastra/core/memory';
@@ -27,7 +28,10 @@ import type {
   V5UIMessageStream,
   V6UIMessage,
   V6UIMessageStream,
+  V7CheckedMessages,
+  V7StreamMessage,
   V7UIMessage,
+  V7UIMessageInput,
   V7UIMessageStream,
   WithTraceId,
 } from './public-types';
@@ -246,6 +250,33 @@ function resolveAgentVersionFromQuery(
   return versionId ? { versionId } : status ? { status: status as 'draft' | 'published' } : fallback;
 }
 
+// Same message as the agent API's 400 in @mastra/server (requireEffectiveResourceId).
+const MEMORY_RESOURCE_REQUIRED_MESSAGE =
+  'A resource ID is required when using memory. Provide memory.resource in the request body, or configure server auth with mapUserToResourceId to derive it from the authenticated user.';
+
+/**
+ * The agent resolves the resource ID itself (request context, memory.resource, agent defaults)
+ * and fails with AGENT_MEMORY_MISSING_RESOURCE_ID when memory is on but none resolves. Matching that
+ * error keeps chatRoute's check identical to the agent's. The agent wraps it in AGENT_STREAM_FAILED,
+ * and the original arrives as a deserialized cause carrying `code`, so walk the cause chain.
+ * A missing thread with a resource present is a different problem and is left alone.
+ */
+function isMissingMemoryResourceError(error: unknown): boolean {
+  for (let current = error, depth = 0; current && depth < 5; depth++) {
+    const { id, code, details, cause } = current as {
+      id?: unknown;
+      code?: unknown;
+      details?: Record<string, unknown>;
+      cause?: unknown;
+    };
+    if (id === 'AGENT_MEMORY_MISSING_RESOURCE_ID' || code === 'AGENT_MEMORY_MISSING_RESOURCE_ID') {
+      return !details?.resourceId && !!details?.threadId;
+    }
+    current = cause;
+  }
+  return false;
+}
+
 /** Wraps a UI message stream in the response implementation for its AI SDK version. */
 function createChatUIMessageStreamResponse(stream: ReadableStream<any>, version: 'v5' | 'v6' | 'v7'): Response {
   if (version === 'v7') return createUIMessageStreamResponseV7({ stream });
@@ -296,12 +327,15 @@ type ChatStreamHandlerOptionsV6<UI_MESSAGE extends V6UIMessage = V6UIMessage, OU
   messageMetadata?: WithTraceId<UIMessageStreamOptionsV6<UI_MESSAGE>['messageMetadata']>;
 };
 
-type ChatStreamHandlerOptionsV7<UI_MESSAGE extends V7UIMessage = V7UIMessage, OUTPUT = undefined> = Omit<
-  ChatStreamHandlerOptions<UI_MESSAGE, OUTPUT>,
-  'version' | 'messageMetadata'
+type ChatStreamHandlerOptionsV7<UI_MESSAGE extends V7UIMessageInput, OUTPUT> = Omit<
+  ChatStreamHandlerOptions<V7StreamMessage<UI_MESSAGE>, OUTPUT>,
+  'version' | 'params' | 'messageMetadata'
 > & {
   version: 'v7';
-  messageMetadata?: WithTraceId<UIMessageStreamOptionsV7<UI_MESSAGE>['messageMetadata']>;
+  params: Omit<ChatStreamHandlerParams<V7StreamMessage<UI_MESSAGE>, OUTPUT>, 'messages'> & {
+    messages: UI_MESSAGE[];
+  };
+  messageMetadata?: WithTraceId<UIMessageStreamOptionsV7<V7StreamMessage<UI_MESSAGE>>['messageMetadata']>;
 };
 
 /** Resolves the configured agent, including Editor-stored overrides and explicit version selectors. */
@@ -337,6 +371,8 @@ async function resolveChatAgent({
 }
 
 const MASTRA_AUTH_MODE_KEY = 'mastra__authMode';
+
+const isReservedBodyContextKey = (key: string) => key.startsWith('mastra__') || key === 'organizationId';
 
 type ChatFGAProvider = NonNullable<NonNullable<ReturnType<Mastra['getServer']>>['fga']>;
 
@@ -512,6 +548,9 @@ export function handleChatStream<UI_MESSAGE extends V6UIMessage = V6UIMessage, O
 export function handleChatStream<UI_MESSAGE extends V7UIMessage = V7UIMessage, OUTPUT = undefined>(
   options: ChatStreamHandlerOptionsV7<UI_MESSAGE, OUTPUT>,
 ): Promise<V7UIMessageStream<UI_MESSAGE>>;
+export function handleChatStream<UI_MESSAGE extends V7UIMessageInput = V7UIMessage, OUTPUT = undefined>(
+  options: ChatStreamHandlerOptionsV7<UI_MESSAGE, OUTPUT> & { params: { messages: V7CheckedMessages<UI_MESSAGE> } },
+): Promise<V7UIMessageStream<V7StreamMessage<UI_MESSAGE>>>;
 export async function handleChatStream<OUTPUT = undefined>({
   mastra,
   agentId,
@@ -527,8 +566,11 @@ export async function handleChatStream<OUTPUT = undefined>({
   includeSubAgentMetadata = true,
   onError,
   messageMetadata,
+  detachDurableOnDisconnect = false,
 }: Omit<ChatStreamHandlerOptions<any, OUTPUT>, 'messageMetadata'> & {
   messageMetadata?: any;
+  /** @internal Set by chatRoute(): its abort signal is the HTTP connection, not a caller's cancel. */
+  detachDurableOnDisconnect?: boolean;
 }): Promise<ReadableStream<any>> {
   const { messages, resumeData, runId, requestContext, trigger, ...rest } = params;
 
@@ -589,9 +631,17 @@ export async function handleChatStream<OUTPUT = undefined>({
     ...restOptions.providerOptions,
   };
 
+  // Durable runs outlive the connection, like on the built-in agent stream routes: a client disconnect
+  // detaches the observer instead of aborting the run. Only the route's connection signal is dropped;
+  // a signal a direct caller passes is an explicit cancel and is kept.
+  const durableAgent =
+    detachDurableOnDisconnect &&
+    (isDurableAgentLike(agentObj) ||
+      (agentObj as { __hasDurableExecution?: () => boolean }).__hasDurableExecution?.() === true);
   const baseOptions = {
     ...defaultOptionsRest,
     ...restOptions,
+    ...(durableAgent && { abortSignal: undefined, _detachObserverOnCancel: true }),
     ...(runId && { runId }),
     requestContext: requestContext || defaultOptions?.requestContext,
     ...(Object.keys(mergedProviderOptions).length > 0 && { providerOptions: mergedProviderOptions }),
@@ -701,7 +751,7 @@ export type chatRouteOptions<OUTPUT = undefined, UI_MESSAGE extends SupportedUIM
  * @param {boolean} [options.sendSources=false] - Whether to include source citations in the stream
  * @param {boolean} [options.includeSubAgentMetadata=true] - Whether to emit `data-tool-agent` / `data-tool-agent-step` parts with sub-agent progress
  * @param {number} [options.heartbeatMs] - Target interval for periodic SSE comment heartbeats. Already-buffered source events and stream lifecycle signals take priority. Values up to 0 disable heartbeats. `NaN`, positive infinity, and values above 2,147,483,647 throw a `RangeError`.
- * @param {(error: unknown) => string} [options.onError] - Custom error serializer streamed to the client. When omitted, errors are passed through a default serializer that strips sensitive fields (e.g. `APICallError.requestBodyValues`, which holds the system prompt) before they reach the client.
+ * @param {(error: unknown) => string} [options.onError] - Custom error serializer streamed to the client. When omitted, the client receives only the error `name` and `message` plus safe fields (`code`, `id`, `domain`, `category`, `statusCode`, `isRetryable`, the provider error `type`, `status` and `param`, and a redacted `cause` or nested `error`); all other properties, including `stack`, `url`, and provider request/response payloads, are dropped. Values are not sanitized, so a `message` or nested `error` string can still contain a path or URL. A custom `onError` receives the full error.
  * @param {Function} [options.messageMetadata] - Maps stream parts to metadata attached to AI SDK start and finish message parts. Receives `{ part, traceId }`.
  *
  * @returns A POST route, or `[postRoute, reconnectRoute]` when `resumable: true`
@@ -894,6 +944,27 @@ export function chatRoute<OUTPUT = undefined, UI_MESSAGE extends SupportedUIMess
     },
     handler: async c => {
       const params = (await c.req.json()) as ChatStreamHandlerParams<SupportedUIMessage, OUTPUT>;
+      // Trusted server-side fields are never taken from a browser body, matching /agents/:agentId/stream.
+      for (const key of ['tools', 'actor', 'scopes']) delete (params as Record<string, unknown>)[key];
+      // A JSON body carries requestContext as a plain object, not a RequestContext.
+      // Keys only trusted server code may set are dropped, matching the server's reserved-key policy.
+      const bodyRequestContext: unknown = params.requestContext;
+      let bodyRequestContextResourceId: string | undefined;
+      if (
+        bodyRequestContext &&
+        typeof bodyRequestContext === 'object' &&
+        !(bodyRequestContext instanceof RequestContext)
+      ) {
+        const entries = Object.entries(bodyRequestContext);
+        bodyRequestContextResourceId = entries.find(([key]) => key === MASTRA_RESOURCE_ID_KEY)?.[1] as
+          | string
+          | undefined;
+        params.requestContext = new RequestContext(entries.filter(([key]) => !isReservedBodyContextKey(key)));
+      } else {
+        bodyRequestContextResourceId = (params.requestContext as RequestContext | undefined)?.get(
+          MASTRA_RESOURCE_ID_KEY,
+        ) as string | undefined;
+      }
       const mastra = c.get('mastra');
       const contextRequestContext = (c as any).get('requestContext') as RequestContext | undefined;
 
@@ -941,9 +1012,6 @@ export function chatRoute<OUTPUT = undefined, UI_MESSAGE extends SupportedUIMess
         | undefined;
       const resumableResourceId = trustedRequestContext?.get<string>(MASTRA_RESOURCE_ID_KEY);
       const bodyResourceId = typeof params.memory === 'object' ? params.memory?.resource : undefined;
-      const bodyRequestContextResourceId = (params.requestContext as RequestContext | undefined)?.get<string>(
-        MASTRA_RESOURCE_ID_KEY,
-      );
       if (resumable && (bodyResourceId || bodyRequestContextResourceId) && !resumableResourceId) {
         return c.json(
           {
@@ -974,6 +1042,7 @@ export function chatRoute<OUTPUT = undefined, UI_MESSAGE extends SupportedUIMess
         } as any,
         defaultOptions,
         experimentalTransform,
+        detachDurableOnDisconnect: !resumable,
         sendStart,
         sendFinish,
         sendReasoning,
@@ -982,23 +1051,31 @@ export function chatRoute<OUTPUT = undefined, UI_MESSAGE extends SupportedUIMess
         onError,
       };
 
-      const uiMessageStream =
-        version === 'v7'
-          ? await handleChatStream({
-              ...handlerOptions,
-              version: 'v7',
-              messageMetadata: messageMetadata as UIMessageStreamOptionsV7<V7UIMessage>['messageMetadata'],
-            })
-          : version === 'v6'
+      let uiMessageStream: ReadableStream<any>;
+      try {
+        uiMessageStream =
+          version === 'v7'
             ? await handleChatStream({
                 ...handlerOptions,
-                version: 'v6',
-                messageMetadata: messageMetadata as UIMessageStreamOptionsV6<V6UIMessage>['messageMetadata'],
+                version: 'v7',
+                messageMetadata: messageMetadata as UIMessageStreamOptionsV7<V7UIMessage>['messageMetadata'],
               })
-            : await handleChatStream({
-                ...handlerOptions,
-                messageMetadata: messageMetadata as UIMessageStreamOptionsV5<V5UIMessage>['messageMetadata'],
-              });
+            : version === 'v6'
+              ? await handleChatStream({
+                  ...handlerOptions,
+                  version: 'v6',
+                  messageMetadata: messageMetadata as UIMessageStreamOptionsV6<V6UIMessage>['messageMetadata'],
+                })
+              : await handleChatStream({
+                  ...handlerOptions,
+                  messageMetadata: messageMetadata as UIMessageStreamOptionsV5<V5UIMessage>['messageMetadata'],
+                });
+      } catch (error) {
+        if (isMissingMemoryResourceError(error)) {
+          return c.json({ error: MEMORY_RESOURCE_REQUIRED_MESSAGE }, 400);
+        }
+        throw error;
+      }
 
       return withSseHeartbeat(createChatUIMessageStreamResponse(uiMessageStream, version), heartbeatMs);
     },

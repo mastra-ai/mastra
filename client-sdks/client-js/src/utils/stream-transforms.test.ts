@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createRecordSeparatorJsonTransform, createSseJsonTransform } from './stream-transforms';
+import { createRecordSeparatorJsonTransform, createSseJsonTransform, createSseTransform } from './stream-transforms';
 
 const encoder = new TextEncoder();
 
@@ -92,6 +92,45 @@ describe('createSseJsonTransform', () => {
   it('ignores the SSE data: [DONE] terminator instead of JSON.parse-ing it', async () => {
     await expect(readAll(createSseJsonTransform(), [bytes('data: {"id":1}\n\ndata: [DONE]\n\n')])).resolves.toEqual([
       { id: 1 },
+    ]);
+  });
+});
+
+describe('createSseTransform', () => {
+  const frames = (chunks: string[]) =>
+    readAll(
+      createSseTransform(frame => frame),
+      chunks.map(bytes),
+    );
+
+  it('reads a frame split across reads, whatever the line ending', async () => {
+    await expect(frames(['event: feed\ndata: {"a":1}', '\n\n'])).resolves.toEqual([{ event: 'feed', data: '{"a":1}' }]);
+    await expect(frames(['event: feed\r\ndata: {"a":1}\r\n\r\n'])).resolves.toEqual([
+      { event: 'feed', data: '{"a":1}' },
+    ]);
+  });
+
+  it('keeps a CRLF frame whole when the read boundary lands between \\r and \\n', async () => {
+    await expect(frames(['event: feed\r', '\ndata: {"a":1}\r\n\r\n'])).resolves.toEqual([
+      { event: 'feed', data: '{"a":1}' },
+    ]);
+  });
+
+  it('reads a CR-only frame that closes on the last byte of the stream', async () => {
+    await expect(frames(['event: feed\rdata: {"a":1}\r\r'])).resolves.toEqual([{ event: 'feed', data: '{"a":1}' }]);
+  });
+
+  it('names an unnamed frame `message` and passes a comment on as a frame without data', async () => {
+    await expect(frames(['data: hello\n\n', ': ping\n\n'])).resolves.toEqual([
+      { event: 'message', data: 'hello' },
+      { event: 'message', data: undefined },
+    ]);
+  });
+
+  it('drops the frames its reader answers nothing for', async () => {
+    const named = createSseTransform(({ event }) => (event === 'keep' ? event : undefined));
+    await expect(readAll(named, [bytes('event: skip\ndata: 1\n\nevent: keep\ndata: 2\n\n')])).resolves.toEqual([
+      'keep',
     ]);
   });
 });

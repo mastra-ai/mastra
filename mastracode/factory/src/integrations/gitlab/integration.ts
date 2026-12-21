@@ -1,8 +1,8 @@
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
 import type { MastraWorker } from '@mastra/core/worker';
-
 import type { IntakeItemLookup } from '../../boards/intake-lookup.js';
+
 import type { IntegrationConnection } from '../../capabilities/connection.js';
 import type {
   CreateIntakeCommentInput,
@@ -20,6 +20,7 @@ import type {
   UpdateIntakeIssueInput,
 } from '../../capabilities/intake.js';
 import type { RouteAuth } from '../../routes/route.js';
+import { assertNoRuleOverrides } from '../../rules/event-rules.js';
 import type { IntegrationStorageHandle } from '../../storage/domains/integrations/base.js';
 import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
 import type { SourceControlStorageHandle } from '../../storage/domains/source-control/base.js';
@@ -34,8 +35,8 @@ import {
   GitLabApiError,
 } from './api.js';
 import type { GitLabIssue, GitLabMergeRequest, GitLabNote, GitLabProject } from './api.js';
-import { resolveGitLabRules } from './default-rules.js';
-import type { GitLabEventRules, GitLabRuleOverrides } from './default-rules.js';
+import { defaultGitLabRules } from './default-rules.js';
+import type { GitLabEventRules } from './default-rules.js';
 import { gitlabIntakeLookup } from './intake-lookup.js';
 import { trimEdgeSlashes } from './path-slashes.js';
 import { attachGitLabReconciler } from './reconciler.js';
@@ -122,8 +123,8 @@ export abstract class GitLabIntegrationBase implements FactoryIntegration {
   readonly #currentUsernames = new Map<string, Promise<string>>();
   readonly rules: GitLabEventRules;
 
-  constructor(rules?: GitLabRuleOverrides) {
-    this.rules = resolveGitLabRules(rules);
+  constructor() {
+    this.rules = defaultGitLabRules;
   }
 
   readonly intake: Intake = {
@@ -448,7 +449,14 @@ export abstract class GitLabIntegrationBase implements FactoryIntegration {
       const [direct] = await this.activeContexts();
       if (direct && normalizeGitLabHost(host) === normalizeGitLabHost(direct.host)) return direct;
     }
+    const connectionId = connectionIdFromConnection(connection);
+    if (connectionId && host) return this.contextByIdForLinkedHost(connectionId, host);
     return this.#versionControlContext(connection);
+  }
+
+  /** The context for a connection a stored repository link says belongs to `host`. */
+  protected contextByIdForLinkedHost(connectionId: string, _host: string): Promise<GitLabConnectionContext> {
+    return this.contextById(connectionId);
   }
   async #contextForReference(reference: GitLabSourceReference): Promise<GitLabConnectionContext> {
     if (reference.connectionId) return this.contextById(reference.connectionId);
@@ -514,13 +522,21 @@ export abstract class GitLabIntegrationBase implements FactoryIntegration {
   async #listSources(): Promise<IntakeSource[]> {
     const sources = new Map<string, IntakeSource>();
     for (const context of await this.activeContexts()) {
-      for (let page = 1; ; page++) {
-        const projects = await context.api.listProjects({ page });
-        for (const project of projects) {
-          const source = this.#toIntakeSource(context, project);
-          if (!sources.has(source.id)) sources.set(source.id, source);
+      const listed: IntakeSource[] = [];
+      try {
+        for (let page = 1; ; page++) {
+          const projects = await context.api.listProjects({ page });
+          listed.push(...projects.map(project => this.#toIntakeSource(context, project)));
+          if (projects.length < GITLAB_PROJECTS_PAGE_SIZE) break;
         }
-        if (projects.length < GITLAB_PROJECTS_PAGE_SIZE) break;
+      } catch (error) {
+        // A connection that moved to another instance mid-listing is left out,
+        // as it is once the connection list refreshes; its pages so far are discarded.
+        if (error instanceof GitLabApiError && error.status === 409) continue;
+        throw error;
+      }
+      for (const source of listed) {
+        if (!sources.has(source.id)) sources.set(source.id, source);
       }
     }
     return [...sources.values()];
@@ -731,7 +747,6 @@ export abstract class GitLabIntegrationBase implements FactoryIntegration {
 export type GitLabAccessTokenType = 'personal' | 'group';
 
 export interface GitLabIntegrationConfig {
-  rules?: GitLabRuleOverrides;
   accessToken?: string;
   /** Defaults to `personal`; both token types authenticate identically but have different resource reach. */
   accessTokenType?: GitLabAccessTokenType;
@@ -750,7 +765,8 @@ export class GitLabIntegration extends GitLabIntegrationBase {
   readonly #context: GitLabConnectionContext;
 
   constructor(config: GitLabIntegrationConfig = {}) {
-    super(config.rules);
+    assertNoRuleOverrides('GitLabIntegration', config);
+    super();
     const accessToken = config.accessToken?.trim() || process.env.GITLAB_ACCESS_TOKEN?.trim();
     if (!accessToken) {
       throw new Error('GitLabIntegration: missing required GITLAB_ACCESS_TOKEN.');

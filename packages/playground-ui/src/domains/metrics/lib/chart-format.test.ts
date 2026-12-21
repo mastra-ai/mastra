@@ -11,6 +11,15 @@ describe('formatCount', () => {
   ])('formats %d as %s', (value, text) => {
     expect(formatCount(value)).toBe(text);
   });
+
+  it.each([
+    [0.85, '0.85'],
+    [12.5, '12.5'],
+    [3.333, '3.33'],
+    [0.004, '0'],
+  ])('keeps the decimals of %d under a thousand: %s', (value, text) => {
+    expect(formatCount(value)).toBe(text);
+  });
 });
 
 describe('formatAxisCount', () => {
@@ -21,6 +30,10 @@ describe('formatAxisCount', () => {
     [13_000_000_000, '13B'],
   ])('formats %d as %s', (value, text) => {
     expect(formatAxisCount(value)).toBe(text);
+  });
+
+  it('keeps the decimals of ticks under one', () => {
+    expect([0, 0.25, 0.5, 1].map(formatAxisCount)).toEqual(['0', '0.25', '0.5', '1']);
   });
 });
 

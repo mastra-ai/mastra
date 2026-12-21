@@ -35,11 +35,8 @@ export const AgentProfileLibraryStep = ({ agentId }: AgentProfileLibraryStepProp
       title="Add to your library"
       description="Adding your agent to the library makes it visible to everyone in your workspace, so teammates can discover it, try it out, and copy it as a starting point for their own agents."
       cta={
-        <Button onClick={handleContinue} disabled={isStreaming}>
-          Continue{' '}
-          <Icon>
-            <IconArrowRight />
-          </Icon>
+        <Button iconEnd={<IconArrowRight />} onClick={handleContinue} disabled={isStreaming}>
+          Continue
         </Button>
       }
     >
@@ -47,11 +44,11 @@ export const AgentProfileLibraryStep = ({ agentId }: AgentProfileLibraryStepProp
         className="relative flex h-full w-full flex-col items-center justify-center gap-4 px-4 py-4 text-center"
         data-testid="agent-builder-library-step"
       >
-        <Icon size="lg" className="text-muted-foreground">
+        <Icon size="lg" tone="muted">
           <IconLibrary />
         </Icon>
         {isInLibrary ? (
-          <p className="flex items-center gap-2 text-placeholder" data-testid="agent-builder-library-added">
+          <p className="flex items-center gap-2 text-subtle-foreground" data-testid="agent-builder-library-added">
             <Icon>
               <IconCheckmark2Medium />
             </Icon>

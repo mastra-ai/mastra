@@ -66,6 +66,11 @@ async function deleteOrgApiKey(token: string, orgId: string, tokenId: string): P
   }
 }
 
+// What the dev server does with its key: every org route needs `org:read`, any non-GET
+// (sandboxes, GitHub installation tokens) needs `org:write`, and minting a GitHub token
+// also needs `integrations:write`.
+const DEV_KEY_PERMISSIONS = ['org:read', 'org:write', 'integrations:write'];
+
 async function mintOrgApiKey(
   token: string,
   orgId: string,
@@ -75,11 +80,18 @@ async function mintOrgApiKey(
   const response = await platformFetch(`${MASTRA_PLATFORM_API_URL}/v1/auth/tokens`, {
     method: 'POST',
     headers: { ...authHeaders(token, orgId), 'content-type': 'application/json' },
-    body: JSON.stringify({ name }),
+    body: JSON.stringify({ name, permissions: DEV_KEY_PERMISSIONS }),
   });
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new Error(extractApiErrorDetail(body) || `Failed to create platform API key (${response.status})`);
+    const detail = extractApiErrorDetail(body) || `Failed to create platform API key (${response.status})`;
+    if (response.status === 403) {
+      throw new Error(
+        `Your role in this organization can't create the Factory dev key (${DEV_KEY_PERMISSIONS.join(', ')}). ` +
+          `Ask an organization admin for member access. Platform said: ${detail}`,
+      );
+    }
+    throw new Error(detail);
   }
   const body = (await response.json()) as { token?: { id?: string }; secret?: string };
   if (!body.token?.id || !body.secret) throw new Error('Platform did not return the new API key.');

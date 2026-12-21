@@ -43,7 +43,15 @@ vi.mock('../../overlay.js', () => ({
   showModalOverlay: vi.fn(),
 }));
 
-import { handleThemeCommand, normalizeThemePreference } from '../theme.js';
+import { showModalOverlay } from '../../overlay.js';
+import {
+  activeThemePreference,
+  applyThemePreference,
+  applyThemePreferenceWithDetection,
+  handleThemeCommand,
+  isDetectionDependentPreference,
+  normalizeThemePreference,
+} from '../theme.js';
 
 function createCtx() {
   return {
@@ -69,6 +77,41 @@ describe('handleThemeCommand', () => {
     mocks.listCustomThemes.mockReturnValue([]);
     mocks.listBundledThemes.mockReturnValue(['dracula', 'nord']);
     mocks.getThemesDir.mockReturnValue('/home/user/.mastracode/themes');
+  });
+
+  it('saves a /theme choice in the same step that applies it, so a theme sync never sees one without the other', async () => {
+    const savedWhenApplied: boolean[] = [];
+    mocks.applyThemeMode.mockImplementationOnce(() => {
+      queueMicrotask(() => savedWhenApplied.push(mocks.saveSettings.mock.calls.length > 0));
+    });
+
+    await handleThemeCommand(createCtx(), ['auto']);
+
+    expect(savedWhenApplied).toEqual([true]);
+  });
+
+  it('keeps a /theme choice for the session when saving it fails', async () => {
+    mocks.saveSettings.mockImplementationOnce(() => {
+      throw new Error('read-only');
+    });
+    const ctx = createCtx();
+
+    await handleThemeCommand(ctx, ['light']);
+
+    expect(activeThemePreference(ctx.state)).toBe('light');
+  });
+
+  it('flags the picker as open until it closes, so a theme sync leaves the preview alone', async () => {
+    const ctx = createCtx();
+
+    const picker = handleThemeCommand(ctx, []);
+    await vi.waitFor(() => expect(showModalOverlay).toHaveBeenCalled());
+    expect(ctx.state.themePickerOpen).toBe(true);
+
+    const menu = vi.mocked(showModalOverlay).mock.calls.at(-1)![1].children[0] as { onCancel: () => void };
+    menu.onCancel();
+    await picker;
+    expect(ctx.state.themePickerOpen).toBe(false);
   });
 
   it('lists built-in, bundled, and custom themes via /theme list', async () => {
@@ -254,5 +297,46 @@ describe('normalizeThemePreference', () => {
   it('keeps custom theme names as typed', () => {
     expect(normalizeThemePreference('MyTheme')).toBe('MyTheme');
     expect(normalizeThemePreference('MyLight/MyDark')).toBe('MyLight/MyDark');
+  });
+});
+
+describe('isDetectionDependentPreference', () => {
+  it('pins dark, light, and custom themes with their own background', () => {
+    mocks.loadCustomTheme.mockReturnValue({ ok: true, theme: { name: 'night', appearance: 'dark', bg: '#101010' } });
+    expect(isDetectionDependentPreference('dark')).toBe(false);
+    expect(isDetectionDependentPreference('light')).toBe(false);
+    expect(isDetectionDependentPreference('night')).toBe(false);
+  });
+
+  it('follows the terminal for auto, pairs, custom themes without bg, and broken themes', () => {
+    expect(isDetectionDependentPreference('auto')).toBe(true);
+    expect(isDetectionDependentPreference('catppuccin-latte/catppuccin-mocha')).toBe(true);
+    mocks.loadCustomTheme.mockReturnValue({ ok: true, theme: { name: 'neon', appearance: 'light' } });
+    expect(isDetectionDependentPreference('neon')).toBe(true);
+    mocks.loadCustomTheme.mockReturnValue({ ok: false, error: 'not found' });
+    expect(isDetectionDependentPreference('missing')).toBe(true);
+  });
+});
+
+describe('applyThemePreferenceWithDetection', () => {
+  it('applies a detection made by the caller right away, without querying the terminal', () => {
+    const result = applyThemePreferenceWithDetection('auto', { mode: 'light', detectedBgHex: '#fafafa' });
+
+    expect(result).toEqual({ applied: 'auto (detected: light)' });
+    expect(mocks.detectTerminalTheme).not.toHaveBeenCalled();
+    expect(mocks.applyThemeMode).toHaveBeenCalledWith('light', '#fafafa');
+  });
+
+  it('lets a theme command still detecting win over a detection applied meanwhile', async () => {
+    let finishDetection: (detection: { mode: 'dark'; detectedBgHex: string }) => void = () => {};
+    mocks.detectTerminalTheme.mockReturnValue(new Promise(resolve => (finishDetection = resolve)));
+    mocks.loadCustomTheme.mockReturnValue({ ok: true, theme: { name: 'Catppuccin Mocha', appearance: 'dark' } });
+
+    const command = applyThemePreference('catppuccin-latte/catppuccin-mocha');
+    applyThemePreferenceWithDetection('auto', { mode: 'light', detectedBgHex: '#fafafa' });
+    finishDetection({ mode: 'dark', detectedBgHex: '#101010' });
+
+    expect(await command).toEqual({ applied: 'Catppuccin Mocha (dark)' });
+    expect(mocks.applyThemeMode).toHaveBeenLastCalledWith('dark', '#101010', undefined);
   });
 });

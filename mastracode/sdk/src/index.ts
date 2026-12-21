@@ -5,6 +5,7 @@ import { homedir, hostname } from 'node:os';
 import path from 'node:path';
 
 import type { Agent } from '@mastra/core/agent';
+import { createDurableAgent } from '@mastra/core/agent/durable';
 import { AgentController, migratePersistedModelSelection } from '@mastra/core/agent-controller';
 import type {
   IntervalHandler,
@@ -14,6 +15,7 @@ import type {
   AgentControllerSubagent,
   AgentControllerRequestContext,
   BuiltinToolId,
+  ControllerRunBinding,
   Session,
 } from '@mastra/core/agent-controller';
 import { createCodingAgent } from '@mastra/core/coding-agent';
@@ -30,7 +32,6 @@ import {
   CyberRefusalHandler,
   isBadRequestError,
   ProviderHistoryCompat,
-  StreamErrorRetryProcessor,
 } from '@mastra/core/processors';
 import type { InputProcessor, OutputProcessor, Processor } from '@mastra/core/processors';
 import { RequestContext } from '@mastra/core/request-context';
@@ -70,11 +71,17 @@ import {
   createMastraCodeGateway,
   getDynamicModel,
   getGoalJudgeModel,
+  pinnedRunThinkingLevel,
+  prepareProviderWebSearchRoute,
   resolveModel,
+  resolveProviderWebSearchRoute,
+  resolveRunHostModelRoute,
+  runStartThinkingState,
 } from './agents/model.js';
 import { buildMode } from './agents/modes/build.js';
 import { fastMode } from './agents/modes/explore.js';
 import { createPlanMode } from './agents/modes/plan.js';
+import { pluginSkillRootsOf } from './agents/plugin-skill-roots.js';
 import {
   createGitRefReminderReader,
   createGitRefReminderReaderAsync,
@@ -88,27 +95,28 @@ import { attachOMThreadStatePersistence, restoreOMThreadStateForCurrentThread } 
 import { createDynamicTools, createToolHooks } from './agents/tools.js';
 import type { PostToolObserver, ToolLike } from './agents/tools.js';
 
-import { getDynamicWorkspace, getGoalJudgeTools } from './agents/workspace.js';
+import { getDynamicWorkspace, getGoalJudgeTools, mastraCodeSkillsProcessor } from './agents/workspace.js';
 import {
   AccountRotationProcessor,
   AccountStartNoticeProcessor,
   isStreamCutAfterResponse,
-  MODEL_FALLBACK_STATE_KEY,
 } from './auth/account-rotation-processor.js';
 import { isKimiCodingDeviceId } from './auth/providers/kimi-coding.js';
 import { AuthStorage } from './auth/storage.js';
 import { CODE_AGENT_ID, DEFAULT_CONFIG_DIR, DEFAULT_OM_MODEL_ID, validateConfigDirName } from './constants.js';
 import {
   resolveAgentStreamsOff,
+  resolveEventedStorageVersion,
   resolveExperimentalAgent,
   validateExperimentalAgent,
-  wrapExperimentalAgent,
 } from './experimental-agent.js';
 import { HookManager } from './hooks/index.js';
 import { createKnowledgeInspector as createScopedKnowledgeInspector } from './knowledge-inspector.js';
 import { LOCAL_KNOWLEDGE_ORG_ID, resolveKnowledgeSessionScopes } from './knowledge-scope.js';
 import { createMcpManager } from './mcp/index.js';
 import type { McpServerConfig } from './mcp/index.js';
+import { MODEL_FALLBACK_STATE_KEY } from './model-fallback.js';
+import type { ModelFallback } from './model-fallback.js';
 import type { ProviderAccess } from './onboarding/packs.js';
 import { getAvailableOmPacks, resolveAutoOMModelId } from './onboarding/packs.js';
 import {
@@ -123,7 +131,9 @@ import { PluginManager } from './plugins/manager.js';
 import { PluginSignalLane } from './plugins/signal-lane.js';
 import type { PluginProcessorEntries } from './plugins/types.js';
 import { PlanRejectionAbortProcessor } from './processors/plan-rejection-abort.js';
+import { RouteAwareStreamErrorRetryProcessor } from './processors/route-aware-stream-error-retry.js';
 import { createAmazonBedrockGateway } from './providers/amazon-bedrock-gateway.js';
+import { createAnthropicCacheProcessor } from './providers/anthropic-prompt-cache.js';
 import { setAuthStorage } from './providers/claude-max.js';
 import { createGitHubCopilotGateway } from './providers/github-copilot-gateway.js';
 import { setAuthStorage as setGitHubCopilotAuthStorage } from './providers/github-copilot.js';
@@ -147,11 +157,13 @@ import type { MastraCodeState } from './schema.js';
 import { mastraBrand } from './theme-palette.js';
 import { isThinkingLevelSetting } from './thinking.js';
 import type { ThinkingLevelSetting } from './thinking.js';
+import { createSubmitPlanTool } from './tools/index.js';
 import { DiscardingScoresStorage } from './utils/discarding-scores-storage.js';
 import { syncGateways } from './utils/gateway-sync.js';
 import { openLocalObservabilityStore } from './utils/local-observability.js';
 import { registerSessionAndWaitForMaintenance, UNKNOWN_OWNER, unregisterSession } from './utils/maintenance-lock.js';
 import { createResourceNotificationDispatcher, shouldHoldNotificationDelivery } from './utils/notification-dispatch.js';
+import { readNotificationNotBefore } from './utils/notification-not-before.js';
 import {
   detectProject,
   getObservabilityDatabasePath,
@@ -160,6 +172,7 @@ import {
 } from './utils/project.js';
 import type { StorageConfig } from './utils/project.js';
 import { createSignalsPubSub } from './utils/signals-pubsub.js';
+import { resolveSignalsSocketRoot } from './utils/signals-socket-root.js';
 import { createStorage, createVectorStore } from './utils/storage-factory.js';
 import type { StorageResult } from './utils/storage-factory.js';
 import { createStorageMaintenance, DEFAULT_RETENTION, resolveLocalDbFiles } from './utils/storage-maintenance.js';
@@ -168,6 +181,8 @@ import { acquireThreadLock, releaseThreadLock } from './utils/thread-lock.js';
 import { FOREIGN_THREAD, findWakeSession, sessionLeaseScopes } from './utils/wake-session.js';
 import type { WakeSession } from './utils/wake-session.js';
 import { registerWorkflowBuilderPrimitives } from './workflows/register-primitives.js';
+
+import { resolveWorkspaceTrust, workspaceSources } from './workspace-trust.js';
 
 // Global retry policy for transient provider failures (e.g. dropped sockets and server errors).
 // Applied centrally to every model call via StreamErrorRetryProcessor, independent of model-pack
@@ -363,6 +378,12 @@ export interface MastraCodeConfig {
    * LibSQL fallback — if the injected store fails, that's a hard error.
    */
   storage?: StorageConfig | MastraCompositeStore;
+  /**
+   * Experimental. Give the code agent Code Mode: an `execute` tool that runs a program calling its
+   * tools, each nested call gated by the same approval rules as a direct call. Defaults to the
+   * `experimentalCodeMode` global setting (off).
+   */
+  experimentalCodeMode?: boolean;
   /** Scorers for the code agent. None run by default. */
   scorers?: Parameters<typeof createCodingAgent>[0]['scorers'];
   /** Disable persistence of rich scorer results. Default: true. */
@@ -404,14 +425,24 @@ export interface MastraCodeConfig {
   /**
    * Host-owned thinking default for a request without its own level. When set,
    * it replaces the settings.json defaults (`preferences.thinkingLevel` and the
-   * per-mode defaults); a session's own level still wins. Called on every model
-   * resolution, so a changed default applies to the next request.
+   * per-mode defaults); a session's own level still wins. Resolved once per
+   * run: a changed default applies to the next run, and a run in progress
+   * keeps the level it started with.
    */
   resolveDefaultThinkingLevel?: (ctx: {
     requestContext: RequestContext;
   }) => ThinkingLevelSetting | Promise<ThinkingLevelSetting>;
+  /**
+   * Host-owned model route for the current request. Resolved once per run: a
+   * server that runs a later step of the run or resumes it reuses that route.
+   */
+  resolveModelRoute?: (ctx: {
+    requestContext: RequestContext;
+  }) => readonly ModelFallback[] | Promise<readonly ModelFallback[]>;
   /** Create a thread during local boot when no existing thread matches. Default: true */
   createInitialThread?: boolean;
+  /** Bind the latest thread for this project during local boot. Set false to start a new conversation. Default: true */
+  resumeLatestThread?: boolean;
   /** Trusted host instructions resolved outside mutable session state. */
   hostInstructions?:
     | string
@@ -428,10 +459,18 @@ export interface MastraCodeConfig {
   workspace?: AgentControllerConfig<MastraCodeState>['workspace'];
   /** Override the config directory name. Default: '.mastracode'. Replaces '.mastracode' in all project-level and global config paths (MCP, hooks, commands, database, skills, agent instructions). */
   configDir?: string;
+  /** Allow repository hooks, MCP servers and plugins. Defaults to false. Interactive hosts can ask once before loading. */
+  trustWorkspace?: boolean | ((projectRoot: string, sources: readonly string[]) => Promise<boolean>);
   /** Programmatic MCP server configurations, merged with (and overriding) file-based configs. */
   mcpServers?: Record<string, McpServerConfig>;
   /** Disable MCP server discovery. Default: false */
   disableMcp?: boolean;
+  /**
+   * Let MCP clients install their own exit and signal handlers. Default: true.
+   * Set false when the host handles SIGINT/SIGTERM and disconnects `mcpManager` itself;
+   * otherwise those handlers race the host's shutdown and can end the process first.
+   */
+  mcpProcessHooks?: boolean;
   /** Disable hooks. Default: false */
   disableHooks?: boolean;
   /** Skip loading cwd/.env into the process environment. Useful for multi-session hosts. */
@@ -467,6 +506,14 @@ export interface MastraCodeConfig {
   unixSocketPubSub?: boolean;
   /** Marks the configured PubSub as cross-process-safe, allowing Mastra Code to skip file thread locks. */
   crossProcessPubSub?: boolean;
+  /**
+   * Runs the coding agent on the evented workflow engine, whatever
+   * `MASTRACODE_EXPERIMENTAL_AGENT` or the `experimentalAgent` setting say. Each agent step
+   * becomes a pubsub message, so on a pubsub that redelivers unacked messages a run whose
+   * worker dies continues on another worker. The workflow storage version still comes from
+   * `MASTRACODE_EVENTED_STORAGE_VERSION`.
+   */
+  agentEngine?: 'evented';
   /** Agent connection state and discovery options. */
   agentConnections?: AgentConnectionsSignalProviderOptions;
   /**
@@ -634,6 +681,9 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     validateConfigDirName(configDir);
   }
 
+  const project = detectProject(cwd);
+  let trustWorkspace = await resolveWorkspaceTrust(project.rootPath, configDir, homeDir, config);
+
   // Load .env file from cwd if present (for observability API keys, etc.)
   if (!config?.disableEnvFile) {
     try {
@@ -646,9 +696,11 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // Auth storage (shared with Claude Max / OpenAI providers and AgentController)
   const authStorage = createAuthStorage();
   const globalSettings = loadSettings(config?.settingsPath);
-  const experimentalAgent = resolveExperimentalAgent(globalSettings);
+  const experimentalAgent = resolveExperimentalAgent(globalSettings, process.env, config?.agentEngine);
+  const eventedStorageVersion = experimentalAgent === 'evented' ? resolveEventedStorageVersion() : undefined;
   const agentStreamsOff = resolveAgentStreamsOff();
   const backgroundToolsEnabled = globalSettings.backgroundTools?.enabled ?? false;
+  const codeMode = config?.experimentalCodeMode ?? globalSettings.experimentalCodeMode ?? false;
   const storedGatewayKey = authStorage.getStoredApiKey(MASTRA_GATEWAY_PROVIDER);
   const storedGatewayUrl = globalSettings.memoryGateway?.baseUrl;
 
@@ -715,9 +767,6 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       ? new ModelRouterEmbeddingModel(config.embedder)
       : config?.embedder;
 
-  // Project detection
-  const project = detectProject(cwd);
-
   const resourceIdOverride = getResourceIdOverride(project.rootPath, configDir);
   if (resourceIdOverride) {
     project.resourceId = resourceIdOverride;
@@ -742,9 +791,27 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   const configuredPubSub = config?.pubsub;
   const useUnixSocketPubSub =
     (config?.unixSocketPubSub ?? globalSettings.signals?.unixSocketPubSub ?? false) && process.platform !== 'win32';
+  // The socket root backs both the signals pubsub and the notification
+  // dispatch lease below. If it is unsafe (for example another user owns it),
+  // run without cross-process coordination rather than trust it. Without the
+  // lease, each process delivers its resources' due notifications unleased, as
+  // on Windows, so two instances of one project can both deliver one.
+  let signalsSocketRoot: string | undefined;
+  if (!configuredPubSub && process.platform !== 'win32') {
+    try {
+      signalsSocketRoot = resolveSignalsSocketRoot();
+    } catch (error) {
+      console.warn(
+        `Signals between Mastra Code instances are disabled, and instances of one project may each deliver the same scheduled notification: ${(error as Error).message}`,
+      );
+    }
+  }
   const ownSignalsPubSub =
-    !configuredPubSub && useUnixSocketPubSub
-      ? createSignalsPubSub(project.resourceId, { sharedAgentDiscovery: useCrossAgentSignals })
+    signalsSocketRoot && useUnixSocketPubSub
+      ? createSignalsPubSub(project.resourceId, {
+          sharedAgentDiscovery: useCrossAgentSignals,
+          rootDir: signalsSocketRoot,
+        })
       : undefined;
   const signalsPubSub = configuredPubSub ?? ownSignalsPubSub;
   const crossProcessPubSub = config?.crossProcessPubSub ?? Boolean(ownSignalsPubSub);
@@ -813,9 +880,12 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     id: 'mastra-code-storage',
     default: storageResult.storage,
     domains: {
-      // When local tracing is off, disable the observability domain entirely so
-      // trace/score/feedback writes never fall through to the default libsql store.
-      observability: observabilityDomain ?? false,
+      // A configured local observability domain always wins. When local tracing
+      // is off, leave the domain undefined for host-injected storage so the
+      // composite falls through to that store's own observability domain, while
+      // SDK-managed storage stays disabled so trace/score/feedback writes never
+      // fall through to the default libsql store.
+      observability: observabilityDomain ?? (injectedStorage ? undefined : false),
       // Rich scorer results can retain large prompts, messages, inputs, and outputs.
       // Discard them by default; hosts may opt into persistence for Studio access.
       ...((config?.disableScoreStorage ?? true) ? { scores: new DiscardingScoresStorage() } : {}),
@@ -945,7 +1015,10 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // MCP
   const mcpManager = config?.disableMcp
     ? undefined
-    : createMcpManager(project.rootPath, configDir, config?.mcpServers, globalSettings.mcp);
+    : createMcpManager(project.rootPath, configDir, config?.mcpServers, globalSettings.mcp, {
+        registerProcessHooks: config?.mcpProcessHooks,
+        trustWorkspace,
+      });
 
   // Hooks
   const hookManager = config?.disableHooks
@@ -958,6 +1031,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
         project.isWorktree
           ? { path: project.rootPath, branch: project.gitBranch, mainRepoPath: project.mainRepoPath }
           : undefined,
+        trustWorkspace,
       );
 
   const pluginManager = config?.disablePlugins
@@ -972,11 +1046,14 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // injected one, which would otherwise hand plugins `undefined` for
   // `getController`/`getActiveSession`. Lazy closures: both locals are assigned
   // after the controller is constructed below.
-  pluginManager?.setRuntime({
-    getController: () => pluginRuntimeController,
-    getActiveSession: () => activeSession,
-    getStorage: () => ({ storage, storageBackend: storageResult.backend, vector }),
-  });
+  pluginManager?.setRuntime(
+    {
+      getController: () => pluginRuntimeController,
+      getActiveSession: () => activeSession,
+      getStorage: () => ({ storage, storageBackend: storageResult.backend, vector }),
+    },
+    trustWorkspace,
+  );
   const loadedPlugins = pluginManager ? await pluginManager.reload() : [];
   const pluginTools = pluginManager?.getPluginTools() ?? {};
 
@@ -990,8 +1067,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // too; on Windows there is none, and each process dispatches unleased.
   const ownsNotificationDispatch = !configuredPubSub;
   const dispatchLeasePubSub =
-    ownsNotificationDispatch && !ownSignalsPubSub && process.platform !== 'win32'
-      ? createSignalsPubSub(project.resourceId)
+    ownsNotificationDispatch && !ownSignalsPubSub && signalsSocketRoot
+      ? createSignalsPubSub(project.resourceId, { rootDir: signalsSocketRoot })
       : undefined;
   const notificationDispatchLeases = ownsNotificationDispatch
     ? (ownSignalsPubSub ?? dispatchLeasePubSub)?.getLeaseProvider()
@@ -1110,6 +1187,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     if (session.thread.getId() !== threadId) {
       baseState.permissionRules = (metadata?.permissionRules as MastraCodeState['permissionRules'] | undefined) ??
         config?.initialState?.permissionRules ?? { categories: {}, tools: {} };
+      // Its "Always allow" grants too, which a rebuilt session has not loaded.
+      session.__restoreCategoryGrants(threadId, metadata);
     }
     let notificationState = baseState;
     const getNotificationState = () => ({ ...notificationState });
@@ -1165,9 +1244,45 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     requestContext.set('controller', agentControllerContext);
     await config?.prepareWakeRequestContext?.({ requestContext, resourceId, threadId });
 
+    // A wake must send the model the same tools and system text as a normal
+    // turn (`buildAgentMessageStreamOptions` in core). Any difference rewrites
+    // the cached prompt prefix for the wake and again for the next turn.
+    const toolsets = await session.machinery.buildToolsets(requestContext);
+    // `ask_user` and `submit_plan` reach the run as call-time toolsets, which the
+    // run input records only by name. A step on another process rebuilds them
+    // from this binding, as it does for a normal turn; without it the step fails.
+    // `runId` is claimed when the run starts.
+    const binding: ControllerRunBinding = {
+      controllerId: controller.id,
+      agentId: codeAgent.id,
+      sessionId: session.identity.getId(),
+      ownerId: session.identity.getOwnerId(),
+      resourceId,
+      threadId,
+      modeId,
+      ...(modelId && { modelId }),
+      pins: {},
+    };
+    // Core's `CONTROLLER_RUN_BINDING_KEY` value. Every core in the peer range
+    // reads this key, but only newer ones export the constant.
+    requestContext.setRaw('mastra__controllerRunBinding', binding);
+    const activeTools = session.machinery.resolveModeActiveTools(modeId, requestContext);
+    const modeInstructions = modes.find(mode => mode.id === modeId)?.instructions;
+    let instructions: string | undefined;
+    if (modeInstructions) {
+      // Mastra Code's agent instructions are one string (`getDynamicInstructions`).
+      const agentInstructions = await controller.getCurrentAgent(session).getInstructions({ requestContext });
+      if (typeof agentInstructions === 'string') {
+        instructions = [agentInstructions, modeInstructions].filter(Boolean).join('\n');
+      }
+    }
+
     return {
       memory: { thread: threadId, resource: resourceId },
       requestContext,
+      toolsets,
+      ...(activeTools !== undefined && { activeTools }),
+      ...(instructions && { instructions }),
       maxSteps: 1000,
       savePerStep: false,
       // Same policy as a turn the controller starts: only calls the thread's
@@ -1263,6 +1378,10 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // the resolver below: the resolver runs before every LLM call, and rebuilding
   // stateful processors per request would reset them.
   const staticConfiguredInputProcessors = Array.isArray(config?.inputProcessors) ? config.inputProcessors : [];
+  // Imported only when on, so Mastra Code without Code Mode never loads the interpreter.
+  const codeModeProcessor = codeMode
+    ? new (await import('@mastra/psychoscript')).PsychoscriptCodeModeProcessor()
+    : undefined;
   const mastraCodeInputProcessors: InputProcessor[] = [
     ...staticConfiguredInputProcessors,
     new PlanRejectionAbortProcessor(),
@@ -1393,20 +1512,32 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   };
 
   const resolveTenantSessionModel = withCredentialTenantPreparation(async (ctx: { requestContext: RequestContext }) => {
-    // A session's own level wins, so skip the host lookup (and its failure modes) when one is set.
+    // A session's own level wins, and so does the level a run already started with, so skip the
+    // host lookup (and its failure modes) when either is set.
     const controller = ctx.requestContext.get('controller') as
       | AgentControllerRequestContext<{ thinkingLevel?: unknown }>
       | undefined;
-    const hasSessionLevel = isThinkingLevelSetting(controller?.state?.thinkingLevel);
+    // Read once: the level is resolved from this same state after the awaits below.
+    const thinkingState = runStartThinkingState(controller);
+    const hasLevel = isThinkingLevelSetting(thinkingState?.thinkingLevel) || !!pinnedRunThinkingLevel(controller);
+    await resolveRunHostModelRoute(ctx.requestContext, () => config?.resolveModelRoute?.(ctx));
     return getDynamicModel(ctx, config?.settingsPath, {
       modeless,
-      defaultThinkingLevel: hasSessionLevel ? undefined : await config?.resolveDefaultThinkingLevel?.(ctx),
+      defaultThinkingLevel: hasLevel ? undefined : await config?.resolveDefaultThinkingLevel?.(ctx),
+      pinThinkingLevel: true,
+      thinkingState,
     });
   });
+  // One processor serves the main agent, its subagents and the goal judge; it keeps no state between requests.
+  const cacheProcessor = createAnthropicCacheProcessor();
   const baseCodeAgent: Agent = createCodingAgent({
     id: CODE_AGENT_ID,
     name: 'Code Agent',
-    ...(agentStreamsOff ? { durable: false } : {}),
+    ...(experimentalAgent === 'evented'
+      ? { durable: { executionEngine: 'evented', storageVersion: eventedStorageVersion } }
+      : agentStreamsOff
+        ? { durable: false }
+        : {}),
     // Workspace is wired per-request at the AgentController level (see
     // `config.workspace` below), so opt out of the factory's default local
     // workspace. An explicit `undefined` is required: the factory only builds a
@@ -1461,6 +1592,13 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     notifications: {
       deliveryPolicy: {
         decide: async input => {
+          // Checked first: the no-owner branch below would move the delivery
+          // to now, and resuming an owner for a notification that is not due
+          // yet starts a session for nothing. Once due, the policy runs as usual.
+          const notBefore = readNotificationNotBefore(input.record.metadata);
+          if (notBefore && notBefore.getTime() > input.now.getTime()) {
+            return { action: 'defer', deliverAt: notBefore, reason: 'not-before' };
+          }
           const decision = defaultNotificationDeliveryDecision(input);
           // Without a resourceId there is no session to resolve options from —
           // don't fall through to the active session and wake it under an
@@ -1549,21 +1687,41 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       // restoring the original MastraCode judge's verification ability. Resolved
       // per-request from the active workspace (mirrors `judge`).
       tools: getGoalJudgeTools,
+      ...(cacheProcessor && { inputProcessors: [cacheProcessor] }),
     },
-    inputProcessors: ({ requestContext }) => {
-      const resolveProcessors = (configured: InputProcessor[]) => [
-        ...configured,
-        ...mastraCodeInputProcessors,
-        // Input-lane notice ONLY (no processAPIError — see the class doc): the
-        // runner walks input processors first in runProcessAPIError, so an
-        // input-lane processAPIError would rotate before transient retries run.
-        new AccountStartNoticeProcessor({ credentialStore: authStorage }),
-        ...readPluginProcessors().input.map(entry => entry.value),
-        ...(pluginSignalLane?.getInputProcessors() ?? []),
-      ];
-      if (typeof config?.inputProcessors !== 'function') return resolveProcessors([]);
-      const configured = config.inputProcessors({ requestContext });
-      return configured instanceof Promise ? configured.then(resolveProcessors) : resolveProcessors(configured);
+    inputProcessors: async ({ requestContext }) => {
+      // The Agent skips its own skills processor when one is configured, so this one is the only catalog.
+      // An embedder that configures its own catalog or on-demand skill discovery keeps it alone.
+      // The lane also runs outside requests, where a throw drops every processor: without a workspace,
+      // leave the catalog to the Agent's default processor.
+      const resolveProcessors = async (configured: InputProcessor[]) => {
+        const rest = [
+          ...configured,
+          ...mastraCodeInputProcessors,
+          // Input-lane notice ONLY (no processAPIError — see the class doc): the
+          // runner walks input processors first in runProcessAPIError, so an
+          // input-lane processAPIError would rotate before transient retries run.
+          new AccountStartNoticeProcessor({ credentialStore: authStorage }),
+          ...readPluginProcessors().input.map(entry => entry.value),
+          ...(pluginSignalLane?.getInputProcessors() ?? []),
+          // Last, so its cache marks see the prompt every other processor built.
+          ...(cacheProcessor ? [cacheProcessor] : []),
+        ];
+        const providesSkills = (p: (typeof rest)[number]) =>
+          p.id === 'skills-processor' || ('providesSkillDiscovery' in p && p.providesSkillDiscovery === 'on-demand');
+        if (rest.some(providesSkills)) return rest;
+        const workspace = await Promise.resolve()
+          .then(() => baseCodeAgent.getWorkspace({ requestContext }))
+          .catch(() => undefined);
+        const skills = mastraCodeSkillsProcessor({ workspace, requestContext });
+        return skills ? [skills, ...rest] : rest;
+      };
+      // Code Mode wraps every tool the step resolved, including tools other processors add, so it
+      // runs last. The Agent puts this lane after its own derived processors.
+      const withCodeMode = (processors: Awaited<ReturnType<typeof resolveProcessors>>) =>
+        codeModeProcessor ? [...processors, codeModeProcessor] : processors;
+      if (typeof config?.inputProcessors !== 'function') return withCodeMode(await resolveProcessors([]));
+      return withCodeMode(await resolveProcessors(await config.inputProcessors({ requestContext })));
     },
     // Like the input lane, plugin processors sit last — after the layers they
     // customize, before the channel and memory layers the Agent appends.
@@ -1596,7 +1754,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       // 5xx errors, and a blind retry would resend the request without the
       // `continue` nudge and spend the one retry this handler allows.
       new CyberRefusalHandler(),
-      new StreamErrorRetryProcessor({
+      new RouteAwareStreamErrorRetryProcessor({
+        credentialStore: authStorage,
         matchers: [
           // Account rotation owns a stream the provider cut after accepting the
           // request, with its own per-step budget. The matcher walk stops at the
@@ -1639,7 +1798,10 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     // ceiling for custom/plugin processors that might retry indefinitely.
     maxProcessorRetries: MASTRACODE_MAX_PROCESSOR_RETRIES,
   });
-  const codeAgent = wrapExperimentalAgent(baseCodeAgent, experimentalAgent);
+  const codeAgent =
+    experimentalAgent === 'durable'
+      ? (createDurableAgent({ agent: baseCodeAgent }) as unknown as Agent)
+      : baseCodeAgent;
 
   const planMode = createPlanMode(!disabledBuiltinTools.has('submit_plan'));
   const defaultModes: AgentControllerMode[] = [
@@ -1768,6 +1930,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     ...(definition.tools && {
       tools: Object.fromEntries(Object.entries(definition.tools).filter(([name]) => !disabledTools.has(name))),
     }),
+    // Last, so its cache marks see the prompt the subagent's own processors built.
+    ...(cacheProcessor && { inputProcessors: [...(definition.inputProcessors ?? []), cacheProcessor] }),
   }));
 
   // Build initial state with global preferences. OM knobs are skipped when the
@@ -1829,6 +1993,17 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // allow the same plans directory the prompts tell the agent to write to.
   const defaultWorkspace = (args: { requestContext: RequestContext; mastra?: Mastra }) =>
     getDynamicWorkspace({ ...args, backgroundToolsEnabled, plansDir: config?.plansDir });
+  // `submit_plan` ships as a filesystem-free builtin: it only knows the plan file path and
+  // expects the host to read the plan and fill `title`/`plan` on the suspension. The host tool
+  // below does that, so approval cards render the plan inline instead of re-reading a file that
+  // a sandbox restart, a plans-directory move or a later edit can break. Registering it also
+  // disables the builtin outright, instead of leaving both registered for the toolset merge to
+  // drop by name. The session's own `disabledBuiltinTools` set is left alone: plan mode and the
+  // plan-file prompt guidance read that one, not the controller's list.
+  const registersSubmitPlanTool = !disabledBuiltinTools.has('submit_plan');
+  const controllerDisabledBuiltinTools: BuiltinToolId[] | undefined = registersSubmitPlanTool
+    ? [...(config?.disableBuiltinTools ?? []), 'submit_plan']
+    : config?.disableBuiltinTools;
   let controller: AgentController<MastraCodeState>;
   controller = new AgentController<MastraCodeState>({
     id: 'mastra-code',
@@ -1858,7 +2033,10 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     },
     agent: codeAgent,
     subagents,
-    ...(config?.disableBuiltinTools?.length ? { disableBuiltinTools: config.disableBuiltinTools } : {}),
+    ...(controllerDisabledBuiltinTools?.length ? { disableBuiltinTools: controllerDisabledBuiltinTools } : {}),
+    ...(registersSubmitPlanTool
+      ? { tools: { submit_plan: createSubmitPlanTool({ plansDir: config?.plansDir }) } }
+      : {}),
     // Subagents resolve like the main agent: tenant credentials and
     // request-scoped custom providers come from the calling run's context.
     // Ids the model router would hand to another registered gateway (by
@@ -1887,6 +2065,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       projectName: project.name,
       gitBranch: project.gitBranch,
       pluginSkillPaths: loadedPlugins.flatMap(plugin => (plugin.status === 'active' ? (plugin.skillPaths ?? []) : [])),
+      pluginSkillRoots: pluginSkillRootsOf(loadedPlugins),
       pluginCommandPaths: loadedPlugins.flatMap(plugin =>
         plugin.status === 'active' ? (plugin.commandPaths ?? []) : [],
       ),
@@ -1923,6 +2102,10 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
 
   controller.onSessionCreated(session => {
     liveSessions.add(session);
+    // Code Mode's `execute` program can act only through nested tool calls, and each of those is
+    // judged by the approval rules under its own name. An in-memory grant, rather than a saved rule,
+    // keeps it out of the user's rules and below any rule they set for `execute`.
+    if (codeMode) session.grantTool('execute');
   });
   controller.onSessionDeleted(session => {
     liveSessions.delete(session);
@@ -2010,6 +2193,22 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     memory,
     knowledge,
     knowledgeKey,
+    workspaceTrust: {
+      projectRoot: project.rootPath,
+      configDir,
+      homeDir,
+      get sources() {
+        return workspaceSources(project.rootPath, configDir, homeDir, config);
+      },
+      get trusted() {
+        return trustWorkspace;
+      },
+      async setTrusted(trusted: boolean) {
+        trustWorkspace = trusted;
+        hookManager?.reload(trusted);
+        await Promise.all([mcpManager?.reload(trusted), pluginManager?.reload(trusted)]);
+      },
+    },
     mcpManager,
     hookManager,
     pluginManager,
@@ -2217,6 +2416,7 @@ export async function bootLocalAgentController(config?: MastraCodeConfig) {
     id: sessionId,
     ownerId,
     createInitialThread: config?.createInitialThread,
+    resumeLatestThread: config?.resumeLatestThread,
   });
   await wireSessionConcerns(base, session);
   // Knowledge is opt-in: only touch Knowledge storage when a runtime is configured, and never let
@@ -2416,6 +2616,7 @@ export const createMastraCode = bootLocalAgentController;
 export { builtinSubagents, resolveSubagentsSetting } from './agents/subagents/index.js';
 export * from './knowledge-inspector.js';
 export { LOCAL_KNOWLEDGE_ORG_ID } from './knowledge-scope.js';
+export { NOTIFICATION_NOT_BEFORE_METADATA_KEY } from './utils/notification-not-before.js';
 
 /**
  * Programmatic headless API. `runMC` runs an already-built controller/session

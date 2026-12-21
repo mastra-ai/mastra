@@ -34,6 +34,7 @@ interface DatadogExporterConfig extends BaseExporterConfig {
   agentless?: boolean
   integrationsEnabled?: boolean
   flushGraceMs?: number
+  requestContextKeys?: string[]
 }
 ```
 
@@ -44,57 +45,64 @@ Extends `BaseExporterConfig`, which includes:
 
 <PropertiesTable
   props={[
-  {
-    name: 'apiKey',
-    type: 'string',
-    description: 'Datadog API key. Required for agentless mode. Falls back to DD_API_KEY env var.',
-    required: false,
-  },
-  {
-    name: 'mlApp',
-    type: 'string',
-    description: 'ML application name for grouping traces. Required. Falls back to DD_LLMOBS_ML_APP env var.',
-    required: false,
-  },
-  {
-    name: 'site',
-    type: 'string',
-    description:
-      "Datadog site (e.g., 'datadoghq.com', 'datadoghq.eu', 'us3.datadoghq.com'). Falls back to DD_SITE env var. Default: 'datadoghq.com'.",
-    required: false,
-  },
-  {
-    name: 'service',
-    type: 'string',
-    description: 'Service name for the application. Defaults to mlApp value.',
-    required: false,
-  },
-  {
-    name: 'env',
-    type: 'string',
-    description: "Environment name (e.g., 'production', 'staging'). Falls back to DD_ENV env var.",
-    required: false,
-  },
-  {
-    name: 'agentless',
-    type: 'boolean',
-    description: 'Use direct HTTPS intake (true) or local Datadog Agent (false). Default: true.',
-    required: false,
-  },
-  {
-    name: 'integrationsEnabled',
-    type: 'boolean',
-    description: 'Enable dd-trace automatic integrations. Default: false.',
-    required: false,
-  },
-  {
-    name: 'flushGraceMs',
-    type: 'number',
-    description:
-      'How long flush() waits, in milliseconds, after handing data to dd-trace. dd-trace sends LLM Observability data in the background and gives no way to await the request, so the wait keeps a process that exits right after flush() from cutting it off. Only waits when something was sent since the last flush. Set to 0 to disable. Default: 2000.',
-    required: false,
-  },
-]}
+    {
+      name: 'apiKey',
+      type: 'string',
+      description: 'Datadog API key. Required for agentless mode. Falls back to DD_API_KEY env var.',
+      required: false,
+    },
+    {
+      name: 'mlApp',
+      type: 'string',
+      description: 'ML application name for grouping traces. Required. Falls back to DD_LLMOBS_ML_APP env var.',
+      required: false,
+    },
+    {
+      name: 'site',
+      type: 'string',
+      description:
+        "Datadog site (e.g., 'datadoghq.com', 'datadoghq.eu', 'us3.datadoghq.com'). Falls back to DD_SITE env var. Default: 'datadoghq.com'.",
+      required: false,
+    },
+    {
+      name: 'service',
+      type: 'string',
+      description: 'Service name for the application. Defaults to mlApp value.',
+      required: false,
+    },
+    {
+      name: 'env',
+      type: 'string',
+      description: "Environment name (e.g., 'production', 'staging'). Falls back to DD_ENV env var.",
+      required: false,
+    },
+    {
+      name: 'agentless',
+      type: 'boolean',
+      description: 'Use direct HTTPS intake (true) or local Datadog Agent (false). Default: true.',
+      required: false,
+    },
+    {
+      name: 'integrationsEnabled',
+      type: 'boolean',
+      description: 'Enable dd-trace automatic integrations. Default: false.',
+      required: false,
+    },
+    {
+      name: 'flushGraceMs',
+      type: 'number',
+      description:
+        'How long flush() waits, in milliseconds, after handing data to dd-trace. dd-trace sends LLM Observability data in the background and gives no way to await the request, so the wait keeps a process that exits right after flush() from cutting it off. Only waits when something was sent since the last flush. Set to 0 to disable. Default: 2000.',
+      required: false,
+    },
+    {
+      name: 'requestContextKeys',
+      type: 'string[]',
+      description:
+        'Request context keys (set via `requestContextKeys` in the Mastra Observability config) to promote to flat Datadog LLM Observability tags instead of nesting them in `annotations.metadata`. Flat tags are indexable and filterable, which suits multi-tenant filtering, for example `tenantId` or `agentId`.',
+      required: false,
+    },
+  ]}
 />
 
 ## Methods
@@ -169,13 +177,14 @@ const exporter = new DatadogExporter({
 
 ## Span mapping
 
-Mastra span types are mapped to Datadog LLM Observability span kinds:
+Mastra span types are mapped to Datadog LLM Observability span kinds. When your `@mastra/core` and `@mastra/observability` versions emit `MODEL_INFERENCE` spans (the `model-inference-span` feature), `MODEL_INFERENCE` is the `llm` span and `MODEL_STEP` becomes a `workflow` span that wraps it:
 
 | Mastra SpanType | Datadog Kind |
 | - | - |
 | `AGENT_RUN` | `agent` |
 | `MODEL_GENERATION` | `workflow` |
-| `MODEL_STEP` | `llm` |
+| `MODEL_STEP` | `llm`, or `workflow` when `MODEL_INFERENCE` spans are emitted |
+| `MODEL_INFERENCE` | `llm` |
 | `TOOL_CALL` | `tool` |
 | `MCP_TOOL_CALL` | `tool` |
 | `PROVIDER_TOOL_CALL` | `tool` |

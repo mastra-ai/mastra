@@ -60,7 +60,7 @@ export const onboardingOmFollowsLoginScenario = {
     terminal.write('\r');
 
     await runtime.waitForScreenText(/Model Packs/i, terminal, 8_000);
-    await runtime.waitForScreenText(/Anthropic\s+All Anthropic models via Max subscription/i, terminal, 8_000);
+    await runtime.waitForScreenText(/Anthropic\s+Available models via Max subscription/i, terminal, 8_000);
     terminal.write('\r');
 
     await runtime.waitForScreenText(/Tool Approval/i, terminal, 8_000);
@@ -70,8 +70,8 @@ export const onboardingOmFollowsLoginScenario = {
 
     terminal.submit('/memory');
     await runtime.waitForScreenText(/Observational Memory Settings/i, terminal, 8_000);
-    await runtime.waitForScreenText(/Observer model\s+Auto \(claude-haiku-4-5\)/i, terminal, 8_000);
-    await runtime.waitForScreenText(/Reflector model\s+Auto \(claude-haiku-4-5\)/i, terminal, 8_000);
+    await runtime.waitForScreenText(/Observer model\s+Auto \(claude-haiku-5-5\)/i, terminal, 8_000);
+    await runtime.waitForScreenText(/Reflector model\s+Auto \(claude-haiku-5-5\)/i, terminal, 8_000);
     terminal.write('\x1b');
     await runtime.waitForScreenTextAbsent(/Observational Memory Settings/i, terminal, 8_000);
 

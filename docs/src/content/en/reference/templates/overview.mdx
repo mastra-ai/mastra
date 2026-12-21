@@ -79,3 +79,13 @@ your-template/
 ├── tsconfig.json
 └── README.md
 ```
+
+### Publishing a template
+
+Publish a template as its own public GitHub repository, or as a folder inside a larger one. Users install a repository with its URL and a folder with its degit path, `<owner>/<repository>[/<path>][#<ref>]`:
+
+```sh npm2yarn
+npx create-mastra@latest my-project --template mastra-ai/mastra/templates/template-agent-harness
+```
+
+The folder must be a standalone Mastra project that follows the structure above. Its `package.json` can't use `workspace:`, `catalog:`, `link:`, or `file:` dependency specifiers, because the folder is installed outside your repository.

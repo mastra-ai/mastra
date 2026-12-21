@@ -1,6 +1,6 @@
 import type { FilterBarField } from '@/ds/components/FilterBar';
 
-/** Target fields as a host builds them (e.g. with `useTargetFilterFields`) for an agent target. */
+/** Target fields as a host builds them (e.g. with `targetFilterFields`) for an agent target. */
 export const agentTargetFields: FilterBarField[] = [
   {
     id: 'targetType',

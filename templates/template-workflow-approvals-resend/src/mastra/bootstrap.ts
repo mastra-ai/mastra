@@ -1,0 +1,50 @@
+import { Mastra, type Config } from '@mastra/core/mastra';
+import { createApprovalRoutes } from './approvals/routes.ts';
+import { approvalRuntimeOptions, createApprovalServices, type ApprovalRuntimeOptions } from './runtime.ts';
+import { isMastraPlatform } from './storage.ts';
+import { OpenAIProposalProvider } from './workflows/proposals.ts';
+import {
+  createSimulationWorkflow,
+  SIMULATION_WORKFLOW_ID,
+  SIMULATION_APPROVAL_STEP_ID,
+} from './workflows/simulation.ts';
+import { createUseCaseWorkflows, useCaseConfiguration, USE_CASE_SIMULATED_PROFILES } from './workflows/use-cases.ts';
+
+export function composeApprovalRuntime(getMastra: () => Mastra, options = approvalRuntimeOptions()) {
+  const { getApprovals, recoveryWorker } = createApprovalServices(options, getMastra, [
+    { workflowId: SIMULATION_WORKFLOW_ID, stepId: SIMULATION_APPROVAL_STEP_ID },
+    ...USE_CASE_SIMULATED_PROFILES,
+  ]);
+  const workflow = createSimulationWorkflow(() => getApprovals().service);
+  const useCases = createUseCaseWorkflows({
+    service: () => getApprovals().service,
+    provider: options.proposalProvider ?? new OpenAIProposalProvider(),
+    configuration: options.useCaseConfiguration ?? useCaseConfiguration,
+  });
+  return {
+    configuration: {
+      storage: options.storage.getMastraStorage(),
+      logger: options.logger ?? false,
+      workflows: { simulation: workflow, ...useCases, ...options.additionalWorkflows?.(() => getApprovals().service) },
+      workers: [recoveryWorker],
+      recovery: { workflows: 'off' },
+    } satisfies Config,
+    server: {
+      host: isMastraPlatform() ? '0.0.0.0' : '127.0.0.1',
+      build: { apiReqLogs: false },
+      apiRoutes: createApprovalRoutes(getApprovals),
+    },
+    storage: options.storage,
+    workflow,
+    ...useCases,
+    recoveryWorker,
+    getApprovals,
+  };
+}
+
+/** Use the production composition with injectable boundaries for deterministic tests. */
+export function createApprovalRuntime(options: ApprovalRuntimeOptions) {
+  const { configuration, server, ...runtime } = composeApprovalRuntime(() => instance, options);
+  const instance = new Mastra({ ...configuration, server });
+  return { mastra: instance, ...runtime };
+}

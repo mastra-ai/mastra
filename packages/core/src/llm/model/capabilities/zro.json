@@ -9,12 +9,6 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "dolly1-security": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "deepseek-v4.1-flash": [
       {
         "type": "effort",
@@ -28,6 +22,12 @@
       }
     ],
     "dolly2-security": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "dolly1-security": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

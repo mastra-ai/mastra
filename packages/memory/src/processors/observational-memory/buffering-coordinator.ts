@@ -1,10 +1,21 @@
 import type { ObservationalMemoryRecord } from '@mastra/core/storage';
 
-import { getOMLockKey, runOMCommit } from './commit-queue';
+import { getOMLockKey, runOMFlagWrite } from './commit-queue';
 import { omDebug } from './debug';
 import { isOpActiveInProcess } from './operation-registry';
 import type { ResolvedObservationConfig, ResolvedReflectionConfig } from './types';
 import { waitWithAbort } from './wait-with-abort';
+
+/** Ids of records whose stale buffering flag has a clear queued and not yet settled. */
+const staleFlagClears = new Set<string>();
+
+/** The buffered-reflection op that owns a reflection boundary and cycle. */
+export interface ReflectionBufferOwner {
+  /** The generation the op buffers for. */
+  recordId: string;
+  /** Another writer retired `recordId` while the op was still running. */
+  retired: boolean;
+}
 
 /**
  * Manages the static buffering state machine for async observation and reflection.
@@ -72,6 +83,94 @@ export class BufferingCoordinator {
    * Key format: "refl:{lockKey}"
    */
   static reflectionBufferCycleIds = new Map<string, string>();
+
+  /**
+   * The buffered-reflection op that set the reflection boundary and cycle, and the generation
+   * it buffers for. Key format: "refl:{lockKey}"
+   */
+  static reflectionBufferOwners = new Map<string, ReflectionBufferOwner>();
+
+  /** Set the reflection boundary for a new buffered-reflection op on generation `recordId`. */
+  static startReflectionBuffer(bufferKey: string, tokens: number, recordId: string): ReflectionBufferOwner {
+    const owner: ReflectionBufferOwner = { recordId, retired: false };
+    BufferingCoordinator.lastBufferedBoundary.set(bufferKey, tokens);
+    BufferingCoordinator.reflectionBufferOwners.set(bufferKey, owner);
+    return owner;
+  }
+
+  /** Drop this process's reflection boundary, cycle, and owner. */
+  static clearReflectionBuffer(bufferKey: string): void {
+    BufferingCoordinator.lastBufferedBoundary.delete(bufferKey);
+    BufferingCoordinator.reflectionBufferCycleIds.delete(bufferKey);
+    BufferingCoordinator.reflectionBufferOwners.delete(bufferKey);
+  }
+
+  /**
+   * Another writer retired generation `recordId`, so a buffer this process prepared for it can
+   * never activate. Its boundary and cycle are dropped now, or, while the op that set them is
+   * still running (it may be awaiting its `onReflectionEnd` hook), when that op finishes. State
+   * owned by a newer generation is kept.
+   */
+  static retireReflectionBuffer(bufferKey: string, recordId: string): void {
+    const owner = BufferingCoordinator.reflectionBufferOwners.get(bufferKey);
+    if (owner && owner.recordId !== recordId) return;
+    if (owner && BufferingCoordinator.asyncBufferingOps.has(bufferKey)) {
+      owner.retired = true;
+      return;
+    }
+    BufferingCoordinator.clearReflectionBuffer(bufferKey);
+  }
+
+  /**
+   * Reconcile this process's reflection buffer state against an observed head record.
+   * Whenever `head.id` differs from `owner.recordId`, confirm against a fresh storage read started
+   * after `owner` existed (never trusting `generationCount`, which resets to 0 after `clear()`):
+   * only retire/clear when storage's live head is no longer `owner.recordId`.
+   */
+  static async reconcileReflectionBufferHead(
+    bufferKey: string,
+    headId: string,
+    readLiveHead: () => Promise<ObservationalMemoryRecord | null>,
+  ): Promise<void> {
+    const owner = BufferingCoordinator.reflectionBufferOwners.get(bufferKey);
+    if (!owner || owner.recordId === headId) return;
+
+    const ownerRecordId = owner.recordId;
+    const live = await readLiveHead();
+    // Re-check ownership after awaiting: a newer op may have replaced `owner` meanwhile.
+    if (BufferingCoordinator.reflectionBufferOwners.get(bufferKey) !== owner || owner.recordId !== ownerRecordId) {
+      return;
+    }
+    if (live?.id === ownerRecordId) return;
+    if (BufferingCoordinator.asyncBufferingOps.has(bufferKey)) {
+      owner.retired = true;
+      return;
+    }
+    BufferingCoordinator.clearReflectionBuffer(bufferKey);
+  }
+
+  /**
+   * Take the buffered-reflection cycle id for generation `recordId` and release its
+   * coordinator state after its buffer activates. State owned by another generation
+   * is left untouched.
+   */
+  static consumeReflectionBuffer(bufferKey: string, recordId: string): string | undefined {
+    const owner = BufferingCoordinator.reflectionBufferOwners.get(bufferKey);
+    if (owner && owner.recordId !== recordId) return undefined;
+    const cycleId = BufferingCoordinator.reflectionBufferCycleIds.get(bufferKey);
+    if (owner && BufferingCoordinator.asyncBufferingOps.has(bufferKey)) {
+      owner.retired = true;
+    } else {
+      BufferingCoordinator.clearReflectionBuffer(bufferKey);
+    }
+    return cycleId;
+  }
+
+  /** Called when the op that started as `owner` finishes; completes a deferred retirement. */
+  static finishReflectionBuffer(bufferKey: string, owner: ReflectionBufferOwner): void {
+    if (BufferingCoordinator.reflectionBufferOwners.get(bufferKey) !== owner) return;
+    if (owner.retired) BufferingCoordinator.clearReflectionBuffer(bufferKey);
+  }
 
   constructor(opts: {
     observationConfig: ResolvedObservationConfig;
@@ -146,6 +245,7 @@ export class BufferingCoordinator {
       BufferingCoordinator.asyncBufferingOps.delete(obsBufKey);
       BufferingCoordinator.asyncBufferingOps.delete(reflBufKey);
       BufferingCoordinator.reflectionBufferCycleIds.delete(reflBufKey);
+      BufferingCoordinator.reflectionBufferOwners.delete(reflBufKey);
     }
   }
 
@@ -164,8 +264,18 @@ export class BufferingCoordinator {
     if (record.isBufferingObservation) {
       if (isOpActiveInProcess(record.id, 'bufferingObservation')) return false;
       omDebug(`[OM:shouldTriggerAsyncObs] isBufferingObservation=true but stale, clearing`);
-      if (storage) {
-        void runOMCommit(lockKey, () => storage.setBufferingObservationFlag(record.id, false)).catch(() => {});
+      // One clear per record at a time: later checks while it is queued must not queue another. The
+      // record only shows the flag cleared once the write lands; a failed clear is retried next check.
+      if (storage && !staleFlagClears.has(record.id)) {
+        staleFlagClears.add(record.id);
+        void runOMFlagWrite(lockKey, () => storage.setBufferingObservationFlag(record.id, false))
+          .then(
+            () => {
+              if (!isOpActiveInProcess(record.id, 'bufferingObservation')) record.isBufferingObservation = false;
+            },
+            () => {},
+          )
+          .finally(() => staleFlagClears.delete(record.id));
       }
     }
 

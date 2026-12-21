@@ -211,6 +211,23 @@ throw new Error('@opentelemetry/api is not installed');
       await writeFile(join(outputDirectory, this.outputDir, otelApiStubPath), otelApiStub);
     }
 
+    // Stub files written above, keyed by the import they replace. Paths are relative to the output directory.
+    const stubAliases: Record<string, string> = {
+      typescript: typescriptStubPath,
+      execa: execaStubPath,
+      'readable-stream': readableStreamStubPath,
+      module: moduleStubPath,
+      'node:module': moduleStubPath,
+      ...(stubOtelApi ? { '@opentelemetry/api': otelApiStubPath } : {}),
+    };
+    const stubAliasesFrom = (directory: string) =>
+      Object.fromEntries(
+        Object.entries(stubAliases).map(([name, stubPath]) => [
+          name,
+          `./${relative(directory, join(outputDirectory, this.outputDir, stubPath))}`,
+        ]),
+      );
+
     const wranglerConfig: Unstable_RawConfig = {
       name: 'mastra',
       // WeakRef and FinalizationRegistry are available from this date.
@@ -221,17 +238,16 @@ throw new Error('@opentelemetry/api is not installed');
           enabled: true,
         },
       },
+      // The Worker's source text is held in the V8 heap, so minifying lowers memory use as well as upload size.
+      // Wrangler keeps function and class names (`keep_names` defaults to true) and uploads source maps by default,
+      // so Cloudflare can map minified stack traces in Workers Logs back to readable files and lines.
+      minify: true,
       ...userConfig,
       main: './index.mjs',
       vars: envsAsObject,
       // Alias stubs to prevent wrangler from bundling unavailable libraries
       alias: {
-        typescript: `./${typescriptStubPath}`,
-        execa: `./${execaStubPath}`,
-        'readable-stream': `./${readableStreamStubPath}`,
-        module: `./${moduleStubPath}`,
-        'node:module': `./${moduleStubPath}`,
-        ...(stubOtelApi ? { '@opentelemetry/api': `./${otelApiStubPath}` } : {}),
+        ...stubAliasesFrom(join(outputDirectory, this.outputDir)),
         ...userAlias,
       },
     };
@@ -242,9 +258,6 @@ throw new Error('@opentelemetry/api is not installed');
     const projectRoot = join(outputDirectory, '../');
     const jsoncFilePath = join(projectRoot, 'wrangler.jsonc');
     const mainFilePath = join(outputDirectory, this.outputDir, 'index.mjs');
-    const tsStubFilePath = join(outputDirectory, this.outputDir, typescriptStubPath);
-    const moduleStubFilePath = join(outputDirectory, this.outputDir, moduleStubPath);
-    const otelApiStubFilePath = join(outputDirectory, this.outputDir, otelApiStubPath);
 
     const wranglerJsoncConfig: Unstable_RawConfig & { placeholder: string } = {
       placeholder: 'PLACEHOLDER',
@@ -252,11 +265,8 @@ throw new Error('@opentelemetry/api is not installed');
       ...wranglerConfig,
       main: `./${relative(projectRoot, mainFilePath)}`,
       alias: {
-        ...wranglerConfig.alias,
-        typescript: `./${relative(projectRoot, tsStubFilePath)}`,
-        module: `./${relative(projectRoot, moduleStubFilePath)}`,
-        'node:module': `./${relative(projectRoot, moduleStubFilePath)}`,
-        ...(stubOtelApi ? { '@opentelemetry/api': `./${relative(projectRoot, otelApiStubFilePath)}` } : {}),
+        ...stubAliasesFrom(projectRoot),
+        ...userAlias,
       },
     };
 
@@ -350,7 +360,21 @@ try {
     outputDirectory: string,
     { toolsPaths, projectRoot }: { toolsPaths: (string | string[])[]; projectRoot: string },
   ): Promise<void> {
-    return this._bundle(this.getEntry(), entryFile, { outputDirectory, projectRoot, enableEsmShim: false }, toolsPaths);
+    return this._bundle(
+      this.getEntry(),
+      entryFile,
+      {
+        outputDirectory,
+        projectRoot,
+        enableEsmShim: false,
+        // Workers forbid the code generation Ajv compiles schemas with. `@mastra/schema-compat` ships an
+        // interpreter-based runtime under the `workerd` export condition, which Wrangler resolves on its own.
+        // This build cannot enable that condition for every package (some `workerd` builds import `.wasm`
+        // files it does not load), so point at the runtime explicitly.
+        alias: { '@mastra/schema-compat/validation-runtime': '@mastra/schema-compat/validation-runtime/workerd' },
+      },
+      toolsPaths,
+    );
   }
 
   async deploy(): Promise<void> {
