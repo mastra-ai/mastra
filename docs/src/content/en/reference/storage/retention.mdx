@@ -135,7 +135,7 @@ Set the `retention` field on the store config.
 
 ### Retention-eligible tables
 
-Each domain specifies its age-prunable tables and the timestamp column that anchors comparison, chosen so `maxAge` matches the meaning of the data. Append-only logs use creation time, live state uses last activity, and jobs or runs use completion time so in-flight work isn't pruned.
+Each domain specifies its age-prunable tables and the timestamp column that anchors comparison, chosen so `maxAge` matches the meaning of the data. Append-only logs use creation time, live state uses last activity, and background tasks and experiments use completion time so in-flight work isn't pruned. Workflow snapshots anchor on their last update, so an in-flight or suspended run that hasn't been updated within `maxAge` can be pruned.
 
 | Domain | Table key | Anchor column | `maxAge` measures |
 | - | - | - | - |

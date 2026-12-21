@@ -215,6 +215,14 @@ describe('retention', () => {
     });
     try {
       await retentionStore.init();
+      // Start without the index so the assertion below proves prune created it.
+      const [existing] = await pool.query(
+        `SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE()
+           AND TABLE_NAME = 'mastra_workflow_snapshot' AND INDEX_NAME = 'mastra_workflowSnapshot_retention_idx'`,
+      );
+      if ((existing as unknown[]).length > 0) {
+        await pool.query('DROP INDEX `mastra_workflowSnapshot_retention_idx` ON `mastra_workflow_snapshot`');
+      }
       const workflows = (await retentionStore.getStore('workflows'))!;
       await workflows.dangerouslyClearAll();
       await workflows.persistWorkflowSnapshot({
@@ -231,6 +239,15 @@ describe('retention', () => {
         new Date(Date.now() - 30 * 86_400_000),
         new Date(Date.now() - 30 * 86_400_000),
       ]);
+      // Created long ago but updated recently: retention anchors on updatedAt, so it stays.
+      await workflows.persistWorkflowSnapshot({
+        workflowName: 'wf',
+        runId: 'run-old-but-active',
+        snapshot: { status: 'suspended' } as any,
+      });
+      await pool.query(`UPDATE mastra_workflow_snapshot SET createdAt = ? WHERE run_id = 'run-old-but-active'`, [
+        new Date(Date.now() - 30 * 86_400_000),
+      ]);
 
       const results = await retentionStore.prune();
       expect(results).toContainEqual({
@@ -241,6 +258,9 @@ describe('retention', () => {
       });
       await expect(workflows.getWorkflowRunById({ runId: 'run-old', workflowName: 'wf' })).resolves.toBeNull();
       await expect(workflows.getWorkflowRunById({ runId: 'run-recent', workflowName: 'wf' })).resolves.not.toBeNull();
+      await expect(
+        workflows.getWorkflowRunById({ runId: 'run-old-but-active', workflowName: 'wf' }),
+      ).resolves.not.toBeNull();
 
       const [rows] = await pool.query(
         `SELECT DISTINCT INDEX_NAME AS name FROM information_schema.STATISTICS
