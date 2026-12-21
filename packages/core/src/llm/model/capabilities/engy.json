@@ -37,40 +37,9 @@
     "qwen4-35b-a3b"
   ],
   "reasoning": {
-    "ergo-1.0": [
+    "qwen3.6-35b-a3b": [
       {
         "type": "toggle"
-      }
-    ],
-    "kimi-k3.1-pro": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "glm-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "kimi-k3": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "deepseek-v4.1-flash-1214": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ],
     "qwen3.8-27b": [
@@ -82,18 +51,28 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "qwen4-35b-a3b": [
+    "glm-5.2": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
-        "values": ["low", "high", "xhigh"]
+        "values": ["high", "max"]
       }
     ],
-    "qwen3.6-35b-a3b": [
+    "glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "deepseek-v4.1-flash-1017": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "deepseek-v4.1-flash": [
@@ -105,6 +84,11 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "kimi-k3.1-pro": [
+      {
+        "type": "toggle"
+      }
+    ],
     "deepseek-v4-flash-0731": [
       {
         "type": "toggle"
@@ -114,19 +98,35 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5.2": [
+    "deepseek-v4.1-flash-1214": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
-        "values": ["high", "max"]
+        "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-v4.1-flash-1017": [
+    "ergo-1.0": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "kimi-k3": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "qwen4-35b-a3b": [
       {
         "type": "toggle"
       },
+      {
+        "type": "effort",
+        "values": ["low", "high", "xhigh"]
+      }
+    ],
+    "glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

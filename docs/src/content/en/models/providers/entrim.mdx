@@ -7,7 +7,7 @@ description: "Browse Entrim model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/entrim.svg" alt="Entrim logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Entrim
 
-Access 9 Entrim models through Mastra's model router. Authentication is handled automatically using the `ENTRIM_API_KEY` environment variable.
+Access 8 Entrim models through Mastra's model router. Authentication is handled automatically using the `ENTRIM_API_KEY` environment variable.
 
 Learn more in the [Entrim documentation](https://docs.entrim.ai/model-api/).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "entrim/Qwen/Qwen3.8-27B"
+  model: "entrim/deepseek-ai/DeepSeek-V4.1-Flash-1017"
 });
 
 // Generate a response
@@ -135,7 +135,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://api.entrim.ai/v1",
-    id: "entrim/Qwen/Qwen3.8-27B",
+    id: "entrim/deepseek-ai/DeepSeek-V4.1-Flash-1017",
     apiKey: process.env.ENTRIM_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -157,7 +157,7 @@ const agent = new Agent({
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "entrim/zai-org/GLM-5.3-Uncensored"
-      : "entrim/Qwen/Qwen3.8-27B";
+      : "entrim/deepseek-ai/DeepSeek-V4.1-Flash-1017";
   }
 });
 ```

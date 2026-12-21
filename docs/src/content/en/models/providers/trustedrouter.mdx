@@ -7,7 +7,7 @@ description: "Browse TrustedRouter model IDs, capabilities, context windows, and
 
 # <img src="https://models.dev/logos/trustedrouter.svg" alt="TrustedRouter logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />TrustedRouter
 
-Access 214 TrustedRouter models through Mastra's model router. Authentication is handled automatically using the `TRUSTEDROUTER_API_KEY` environment variable.
+Access 246 TrustedRouter models through Mastra's model router. Authentication is handled automatically using the `TRUSTEDROUTER_API_KEY` environment variable.
 
 Learn more in the [TrustedRouter documentation](https://trustedrouter.com/docs).
 
@@ -274,6 +274,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 2.26825
   },
   {
+    "model": "trustedrouter/deepseek/deepseek-r1-distill-llama-70b",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 32768,
+    "maxOutput": 32768,
+    "inputCost": 2.743,
+    "outputCost": 3.165
+  },
+  {
+    "model": "trustedrouter/deepseek/deepseek-r1-distill-qwen-32b",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 32768,
+    "maxOutput": 32768,
+    "inputCost": 2.8696,
+    "outputCost": 5.064
+  },
+  {
     "model": "trustedrouter/deepseek/deepseek-v3",
     "imageInput": false,
     "audioInput": false,
@@ -478,6 +502,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.2532
   },
   {
+    "model": "trustedrouter/deepseek/deepseek-v4.1-flash-1214-fast",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
+    "inputCost": 0.26375,
+    "outputCost": 1.055
+  },
+  {
     "model": "trustedrouter/deepseek/deepseek-v4.1-flash-fast",
     "imageInput": true,
     "audioInput": false,
@@ -512,6 +548,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 3.165,
     "outputCost": 15.825
+  },
+  {
+    "model": "trustedrouter/google/gemini-2.5-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.3165,
+    "outputCost": 2.6375
+  },
+  {
+    "model": "trustedrouter/google/gemini-2.5-flash-lite",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.1055,
+    "outputCost": 0.422
   },
   {
     "model": "trustedrouter/google/gemini-2.5-pro",
@@ -754,6 +814,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.3587
   },
   {
+    "model": "trustedrouter/google/gemma-4-e2b-it",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 32768,
+    "maxOutput": 32768,
+    "inputCost": 0.0844,
+    "outputCost": 0.422
+  },
+  {
+    "model": "trustedrouter/google/gemma-4-e4b-it",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 32768,
+    "maxOutput": 32768,
+    "inputCost": 0.1055,
+    "outputCost": 0.211
+  },
+  {
     "model": "trustedrouter/ibm-granite/granite-4.2-8b",
     "imageInput": false,
     "audioInput": false,
@@ -788,6 +872,42 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 32768,
     "inputCost": 0.0633,
     "outputCost": 0.1899
+  },
+  {
+    "model": "trustedrouter/inclusionai/ling-3.0-flash-fin",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 32768,
+    "inputCost": 0.079125,
+    "outputCost": 0.2321
+  },
+  {
+    "model": "trustedrouter/inclusionai/ling-3.0-flash-sante",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 32768,
+    "inputCost": 0.079125,
+    "outputCost": 0.2321
+  },
+  {
+    "model": "trustedrouter/inclusionai/ling-3.0-flash-vl",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 32768,
+    "inputCost": 0.079125,
+    "outputCost": 0.2321
   },
   {
     "model": "trustedrouter/inclusionai/ling-3.1-flash",
@@ -970,6 +1090,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.266
   },
   {
+    "model": "trustedrouter/minimax/minimax-m2.7",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 196608,
+    "maxOutput": 32768,
+    "inputCost": 0.3165,
+    "outputCost": 1.266
+  },
+  {
     "model": "trustedrouter/minimax/minimax-m3",
     "imageInput": true,
     "audioInput": false,
@@ -1014,6 +1146,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": false,
     "contextWindow": 32768,
     "maxOutput": 32768,
+    "inputCost": 0.7385,
+    "outputCost": 1.2238
+  },
+  {
+    "model": "trustedrouter/mistralai/magistral-small-2506",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 32768,
+    "maxOutput": 8192,
     "inputCost": 0.7385,
     "outputCost": 1.2238
   },
@@ -1198,6 +1342,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 8.44
   },
   {
+    "model": "trustedrouter/moonshotai/kimi-k2.8-preview",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 1.055,
+    "outputCost": 4.22
+  },
+  {
     "model": "trustedrouter/moonshotai/kimi-k3",
     "imageInput": true,
     "audioInput": false,
@@ -1232,6 +1388,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 1048576,
     "inputCost": 0.199395,
     "outputCost": 4.1567
+  },
+  {
+    "model": "trustedrouter/moonshotai/kimi-k3.1-pro-highspeed",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 4.22,
+    "outputCost": 21.1
   },
   {
     "model": "trustedrouter/nousresearch/hermes-2-pro-llama-3-8b",
@@ -1426,6 +1594,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 14.77
   },
   {
+    "model": "trustedrouter/openai/gpt-5.2-pro",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 400000,
+    "maxOutput": 128000,
+    "inputCost": 22.155,
+    "outputCost": 177.24
+  },
+  {
     "model": "trustedrouter/openai/gpt-5.3-codex",
     "imageInput": true,
     "audioInput": false,
@@ -1474,6 +1654,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.31875
   },
   {
+    "model": "trustedrouter/openai/gpt-5.4-pro",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 31.65,
+    "outputCost": 189.9
+  },
+  {
     "model": "trustedrouter/openai/gpt-5.5",
     "imageInput": true,
     "audioInput": false,
@@ -1484,6 +1676,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": 5.275,
     "outputCost": 31.65
+  },
+  {
+    "model": "trustedrouter/openai/gpt-5.5-pro",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 31.65,
+    "outputCost": 189.9
   },
   {
     "model": "trustedrouter/openai/gpt-5.6-luna",
@@ -1606,6 +1810,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 10.55
   },
   {
+    "model": "trustedrouter/openai/gpt-6.3-astra",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 8.44,
+    "outputCost": 42.2
+  },
+  {
     "model": "trustedrouter/openai/gpt-oss-120b",
     "imageInput": false,
     "audioInput": false,
@@ -1640,6 +1856,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 16000,
     "inputCost": 0.15825,
     "outputCost": 0.633
+  },
+  {
+    "model": "trustedrouter/qwen/qwen-flash",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 32768,
+    "inputCost": 0.05275,
+    "outputCost": 0.422
+  },
+  {
+    "model": "trustedrouter/qwen/qwen-plus",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 32768,
+    "inputCost": 0.422,
+    "outputCost": 4.22
   },
   {
     "model": "trustedrouter/qwen/qwen2.5-72b-instruct",
@@ -1748,6 +1988,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 16384,
     "inputCost": 0.100225,
     "outputCost": 0.300675
+  },
+  {
+    "model": "trustedrouter/qwen/qwen3-8b",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 41000,
+    "maxOutput": 32768,
+    "inputCost": 0.0633,
+    "outputCost": 0.0633
   },
   {
     "model": "trustedrouter/qwen/qwen3-coder-30b-a3b-instruct",
@@ -1882,6 +2134,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 2.11
   },
   {
+    "model": "trustedrouter/qwen/qwen3.5-2b",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 32768,
+    "maxOutput": 32768,
+    "inputCost": 0.0844,
+    "outputCost": 0.422
+  },
+  {
     "model": "trustedrouter/qwen/qwen3.5-35b-a3b",
     "imageInput": true,
     "audioInput": false,
@@ -1904,6 +2168,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 81920,
     "inputCost": 0.47475,
     "outputCost": 3.165
+  },
+  {
+    "model": "trustedrouter/qwen/qwen3.5-4b",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 32768,
+    "maxOutput": 32768,
+    "inputCost": 0.1055,
+    "outputCost": 0.211
   },
   {
     "model": "trustedrouter/qwen/qwen3.5-9b",
@@ -2002,6 +2278,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.13715
   },
   {
+    "model": "trustedrouter/qwen/qwen3.7-max",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 256000,
+    "maxOutput": 67072,
+    "inputCost": 2.6375,
+    "outputCost": 7.9125
+  },
+  {
     "model": "trustedrouter/qwen/qwen3.7-plus",
     "imageInput": true,
     "audioInput": false,
@@ -2050,6 +2338,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.40301
   },
   {
+    "model": "trustedrouter/qwen/qwen3.8-flash-next",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 32768,
+    "inputCost": 0.15825,
+    "outputCost": 0.5275
+  },
+  {
+    "model": "trustedrouter/qwen/qwen3.8-max",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 131072,
+    "inputCost": 1.477,
+    "outputCost": 4.431
+  },
+  {
     "model": "trustedrouter/qwen/qwen4-35b-a3b",
     "imageInput": true,
     "audioInput": false,
@@ -2072,6 +2384,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 1.490715,
     "outputCost": 4.4732
+  },
+  {
+    "model": "trustedrouter/qwen/qwq-32b",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 32768,
+    "maxOutput": 8192,
+    "inputCost": 2.8696,
+    "outputCost": 5.064
   },
   {
     "model": "trustedrouter/radixark/daisyrose-27b",
@@ -2122,6 +2446,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.100225
   },
   {
+    "model": "trustedrouter/stepfun/step-3.5-flash",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 256000,
+    "inputCost": 0.1055,
+    "outputCost": 0.3165
+  },
+  {
     "model": "trustedrouter/stepfun/step-3.5-flash-2603",
     "imageInput": false,
     "audioInput": false,
@@ -2156,6 +2492,42 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 64000,
     "inputCost": 1.055,
     "outputCost": 2.8485
+  },
+  {
+    "model": "trustedrouter/stepfun/step-5-preview",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 65536,
+    "inputCost": 1.055,
+    "outputCost": 2.8485
+  },
+  {
+    "model": "trustedrouter/tencent/hy3",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 131072,
+    "inputCost": 0.13926,
+    "outputCost": 0.55704
+  },
+  {
+    "model": "trustedrouter/tencent/hy3-preview",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 64000,
+    "inputCost": 0.1899,
+    "outputCost": 0.633
   },
   {
     "model": "trustedrouter/tencent/hy4",
@@ -2216,6 +2588,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 262144,
     "inputCost": 0.3165,
     "outputCost": 1.055
+  },
+  {
+    "model": "trustedrouter/tngtech/deepseek-r1t2-chimera",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 131072,
+    "maxOutput": 32768,
+    "inputCost": 1.055,
+    "outputCost": 2.769375
   },
   {
     "model": "trustedrouter/trustedrouter/auto",

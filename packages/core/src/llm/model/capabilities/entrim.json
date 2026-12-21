@@ -1,6 +1,5 @@
 {
   "attachment": [
-    "Qwen/Qwen3.8-27B",
     "deepseek-ai/DeepSeek-V4.1-Flash-1017",
     "deepseek-ai/DeepSeek-V4.1-Flash-1017-Uncensored",
     "deepseek-ai/DeepSeek-V4.1-Flash-1214",
@@ -9,7 +8,6 @@
     "zai-org/GLM-5.3-Flash-Uncensored"
   ],
   "temperature": [
-    "Qwen/Qwen3.8-27B",
     "deepseek-ai/DeepSeek-V4.1-Flash-1017",
     "deepseek-ai/DeepSeek-V4.1-Flash-1017-Uncensored",
     "deepseek-ai/DeepSeek-V4.1-Flash-1214",
@@ -20,7 +18,6 @@
     "zai-org/GLM-5.3-Uncensored"
   ],
   "structuredOutput": [
-    "Qwen/Qwen3.8-27B",
     "deepseek-ai/DeepSeek-V4.1-Flash-1017",
     "deepseek-ai/DeepSeek-V4.1-Flash-1017-Uncensored",
     "deepseek-ai/DeepSeek-V4.1-Flash-1214",
@@ -31,10 +28,28 @@
     "zai-org/GLM-5.3-Uncensored"
   ],
   "reasoning": {
-    "zai-org/GLM-5.3-Flash-Uncensored": [
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017-Uncensored": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214-Uncensored": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "zai-org/GLM-5.3-Flash": [
@@ -55,34 +70,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "Qwen/Qwen3.8-27B": [
+    "zai-org/GLM-5.3-Flash-Uncensored": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
-      }
-    ],
-    "deepseek-ai/DeepSeek-V4.1-Flash-1214-Uncensored": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017-Uncensored": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "deepseek-ai/DeepSeek-V4.1-Flash-1214": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["low", "high", "max"]
       }
     ]
   }
