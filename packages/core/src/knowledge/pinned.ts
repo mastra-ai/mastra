@@ -14,6 +14,7 @@ export const PINNED_DELTA_TAG = 'pinned-knowledge-update';
 
 export const DEFAULT_MAX_PINS = 20;
 export const DEFAULT_PINNED_MAX_TOKENS = 500;
+export const MIN_PIN_EXCERPT_TOKENS = 50;
 
 export const PIN_TRUNCATION_MARKER = '[truncated — knowledge_read for the rest]';
 /** The marker for runs without `knowledge_read`, which can't open the rest. */
@@ -132,11 +133,17 @@ function render(page: KnowledgePage, label: PinLabel, maxTokens: number, read: b
         : label.notes === 1
           ? ', 1 note'
           : `, ${label.notes} notes`;
-  const text = `${page.name} (${label.ref}, v${page.version}${notes}): ${page.body!.trim()}`;
+  const header = `${page.name} (${label.ref}, v${page.version}${notes}): `;
+  const text = header + page.body!.trim();
   if (estimateTokenCount(text) <= maxTokens) return text;
   const marker = read ? PIN_TRUNCATION_MARKER : PIN_EXCERPT_MARKER;
   const room = Math.max(maxTokens - estimateTokenCount(marker) - 1, 1);
-  return `${sliceByTokens(text, 0, room).trimEnd()} ${marker}`;
+  // A long name or key path must not turn the excerpt into a label with no body.
+  const excerpt =
+    estimateTokenCount(header) + 8 <= room
+      ? text
+      : `${sliceByTokens(page.name, 0, Math.floor(room / 3))}: ${page.body!.trim()}`;
+  return `${sliceByTokens(excerpt, 0, room).trimEnd()} ${marker}`;
 }
 
 /** The run's principals grouped by `pinnedContextPriority`, highest first. */
@@ -255,8 +262,8 @@ function overflowLine(names: string[], more: number, read: boolean): string {
 }
 
 /**
- * The pinned pages a run receives, rendered: config pins first (always delivered; an equal share each
- * when they alone exceed the token budget), then stored pins by `pinnedContextPriority` and recency while the
+ * The pinned pages a run receives, rendered: config pins first (always delivered), then
+ * stored pins by `pinnedContextPriority` and recency while the
  * pin and token budgets last, then one line naming up to ten stored pins that didn't fit and counting
  * the rest. The line counts against the token budget. Only pages the run can read and that have a body
  * are delivered. A run costs a fixed handful of store calls however many pins exist.
@@ -321,56 +328,74 @@ export async function knowledgeDeliveredPins(run: KnowledgeRun, budget: PinBudge
   }
   const listingRef = (listing: PinnedListing) => listingRefs.get(listing.origin.id) ?? listing.origin.id;
 
-  // Config pages and listings are always delivered: whole when they fit together, else an equal share each.
+  const pagePin = (page: KnowledgePage) => ({
+    id: page.id,
+    render: (room: number) => render(page, labelOf(page), room, read),
+  });
+  const listPin = (listing: PinnedListing) => ({
+    id: `${PIN_LIST_ID_PREFIX}${listing.origin.id}`,
+    render: (room: number) => renderListing(listing, listingRef(listing), room, read),
+  });
+  const candidates = [...configured.map(pagePin), ...listings.map(listPin)];
+  const selected: KnowledgeListedPin[] = [];
+  for (const pin of slotPins) {
+    const page = pages.get(pin.pageId);
+    const listing = storedListings.get(pin.id);
+    if (!page || (pin.kind === 'list' && !listing)) continue;
+    selected.push(pin);
+    candidates.push(listing ? listPin(listing) : pagePin(page));
+  }
+
+  // Admit a ranked prefix at excerpt size. Reserve the count first, then name as many
+  // omitted pins as fit. A summary must never evict the last useful excerpt.
+  const sizes = candidates.map(pin => estimateTokenCount(pin.render(Infinity)));
+  // Use the same useful excerpt size as the config overcommit warning.
+  const minimum = (size: number) => Math.min(size, MIN_PIN_EXCERPT_TOKENS);
+  let reserved = sizes.reduce((sum, size) => sum + minimum(size), 0);
+  const omitted = () => total - selected.length;
+  // When listings rank ahead of all page pins, keep room for the first body too.
+  const firstBody = selected.find(pin => pin.kind !== 'list');
+  while (
+    selected.length > 1 &&
+    reserved + (omitted() ? estimateTokenCount(overflowLine([], omitted(), read)) : 0) > budget.maxTokens
+  ) {
+    const index = selected.length - (selected.at(-1) === firstBody ? 2 : 1);
+    const offset = candidates.length - selected.length + index;
+    reserved -= minimum(sizes.splice(offset, 1)[0]!);
+    candidates.splice(offset, 1);
+    selected.splice(index, 1);
+  }
+  let remaining = Math.max(0, budget.maxTokens);
+  let overflow = '';
+  if (omitted()) {
+    const delivered = new Set(selected);
+    const names = pins
+      .filter(pin => !delivered.has(pin))
+      .slice(0, OVERFLOW_NAMES)
+      .map(pin => (pin.kind === 'list' ? `${pin.pageName} (listing)` : pin.pageName));
+    do {
+      const line = overflowLine(names, omitted() - names.length, read);
+      if (estimateTokenCount(line) <= remaining - reserved) {
+        overflow = line;
+        remaining -= estimateTokenCount(line);
+        break;
+      }
+    } while (names.pop() !== undefined);
+  }
+
+  // Fit short entries whole first, then split what's left between long ones.
+  // Write back in delivery order, not size order.
   const entries: PinEntry[] = [];
-  const configCount = configured.length + listings.length;
-  const renderConfig = (room: number) => {
-    for (const page of configured) entries.push({ id: page.id, text: render(page, labelOf(page), room, read) });
-    for (const listing of listings) {
-      entries.push({
-        id: `${PIN_LIST_ID_PREFIX}${listing.origin.id}`,
-        text: renderListing(listing, listingRef(listing), room, read),
-      });
-    }
-  };
-  renderConfig(Number.POSITIVE_INFINITY);
-  if (entries.reduce((sum, entry) => sum + estimateTokenCount(entry.text), 0) > budget.maxTokens) {
-    entries.length = 0;
-    renderConfig(Math.max(Math.floor(budget.maxTokens / configCount), 1));
+  const shortestFirst = candidates.map((_, i) => i).sort((a, b) => sizes[a]! - sizes[b]!);
+  for (const [position, i] of shortestFirst.entries()) {
+    const pin = candidates[i]!;
+    const room = Math.floor(remaining / (candidates.length - position));
+    let text = pin.render(room);
+    // Even a single listing line can exceed its share. Recheck token estimates after slicing.
+    for (let cap = room; estimateTokenCount(text) > room; cap--) text = sliceByTokens(text, 0, cap);
+    entries[i] = { id: pin.id, text };
+    remaining -= estimateTokenCount(text);
   }
-
-  const minimum = estimateTokenCount(PIN_TRUNCATION_MARKER) + 8;
-  let used = entries.reduce((sum, entry) => sum + estimateTokenCount(entry.text), 0);
-  const delivered: Array<{ entry: PinEntry; pin: KnowledgeListedPin }> = [];
-  const left: KnowledgeListedPin[] = [];
-  for (const [i, pin] of pins.entries()) {
-    const page = i < slots ? pages.get(pin.pageId) : undefined;
-    const listing = pin.kind === 'list' ? storedListings.get(pin.id) : undefined;
-    const remaining = budget.maxTokens - used;
-    if (!page || (pin.kind === 'list' && !listing) || remaining < minimum) {
-      left.push(pin);
-      continue;
-    }
-    const entry: PinEntry = listing
-      ? { id: `${PIN_LIST_ID_PREFIX}${page.id}`, text: renderListing(listing, listingRef(listing), remaining, read) }
-      : { id: page.id, text: render(page, labelOf(page), remaining, read) };
-    used += estimateTokenCount(entry.text);
-    delivered.push({ entry, pin });
-  }
-
-  // The overflow line must fit too: give back the lowest-ranked delivered pins until it does.
-  const line = () =>
-    overflowLine(
-      left.slice(0, OVERFLOW_NAMES).map(pin => (pin.kind === 'list' ? `${pin.pageName} (listing)` : pin.pageName)),
-      total - delivered.length - Math.min(left.length, OVERFLOW_NAMES),
-      read,
-    );
-  while (total > delivered.length && delivered.length > 0 && used + estimateTokenCount(line()) > budget.maxTokens) {
-    const dropped = delivered.pop()!;
-    used -= estimateTokenCount(dropped.entry.text);
-    left.unshift(dropped.pin);
-  }
-  entries.push(...delivered.map(({ entry }) => entry));
   const byId = new Map([...configured, ...pinnedPages].map(page => [page.id, page]));
   for (const listing of allListings) byId.set(`${PIN_LIST_ID_PREFIX}${listing.origin.id}`, listing.origin);
   for (const entry of entries) {
@@ -379,7 +404,7 @@ export async function knowledgeDeliveredPins(run: KnowledgeRun, budget: PinBudge
     const scope = scopes.get(page.scopeId);
     if (scope) entry.scope = scope;
   }
-  if (total > delivered.length) entries.push({ id: PIN_OVERFLOW_ID, text: line() });
+  if (overflow) entries.push({ id: PIN_OVERFLOW_ID, text: overflow });
   return entries;
 }
 
