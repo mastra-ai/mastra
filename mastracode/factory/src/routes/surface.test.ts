@@ -573,51 +573,61 @@ describe('prepareFactoryRuleBinding', () => {
     });
 
     // The card keeps its session, so its owner is still the Factory after the switch.
-    it('stops a card the Factory started under hybrid with a missing model once runs use personal credentials', async () => {
-      const seed = await seedFactoryWithRepository({ createdBy: 'factory-creator', modelScope: 'hybrid' });
-      registerTenantCredentialResolver(seed.seeded.credentials);
-      try {
-        await addOrganizationKey(seed);
-        const factoryId = `factory-project:${seed.project.id}`;
-        const existing = await sessionOf(seed, factoryId);
-        await seed.seeded.projects.update({ orgId: 'org-1', id: seed.project.id, input: { modelScope: 'user' } });
-        const switchModel = vi.fn(async () => undefined);
-        const createSession = vi.fn(async () => ({
-          state: { get: () => ({}), set: vi.fn(async () => undefined) },
-          mode: { resolve: () => ({ defaultModelId: 'openai/gpt-6.3-astra' }) },
-          model: { switch: switchModel },
-          subagents: { model: { set: vi.fn(async () => undefined) } },
-        }));
-        const coordinator = new FactoryStartCoordinator(
-          { createSession, queryThreadById: async () => null } as never,
-          seed.seeded.workItems,
-          undefined,
-          seed.sourceControl,
-          undefined,
-          { projects: seed.seeded.projects, modelDefaults: seed.seeded.modelDefaults },
-        );
-        const input = bindingInput(seed.project.id);
-        (input.item as { sessions: unknown }).sessions = {
-          triage: {
-            sessionId: existing.sessionId,
-            branch: existing.branch,
-            threadId: existing.sessionId,
-            startedBy: factoryId,
-          },
-        };
+    // Organization keys don't apply to it any more, so having one must not change the answer.
+    it.each([
+      ['with an organization key', true],
+      ['without an organization key', false],
+    ])(
+      'stops a card the Factory started under hybrid with a missing model once runs use personal credentials, %s',
+      async (_name, hasOrganizationKey) => {
+        const seed = await seedFactoryWithRepository({ createdBy: 'factory-creator', modelScope: 'hybrid' });
+        registerTenantCredentialResolver(seed.seeded.credentials);
+        try {
+          if (hasOrganizationKey) await addOrganizationKey(seed);
+          const factoryId = `factory-project:${seed.project.id}`;
+          const existing = await sessionOf(seed, factoryId);
+          await seed.seeded.projects.update({ orgId: 'org-1', id: seed.project.id, input: { modelScope: 'user' } });
+          const switchModel = vi.fn(async () => undefined);
+          const createSession = vi.fn(async () => ({
+            state: { get: () => ({}), set: vi.fn(async () => undefined) },
+            mode: { resolve: () => ({ defaultModelId: 'openai/gpt-6.3-astra' }) },
+            model: { switch: switchModel },
+            subagents: { model: { set: vi.fn(async () => undefined) } },
+          }));
+          const coordinator = new FactoryStartCoordinator(
+            { createSession, queryThreadById: async () => null } as never,
+            seed.seeded.workItems,
+            undefined,
+            seed.sourceControl,
+            undefined,
+            { projects: seed.seeded.projects, modelDefaults: seed.seeded.modelDefaults },
+          );
+          const input = bindingInput(seed.project.id);
+          (input.item as { sessions: unknown }).sessions = {
+            triage: {
+              sessionId: existing.sessionId,
+              branch: existing.branch,
+              threadId: existing.sessionId,
+              startedBy: factoryId,
+            },
+          };
 
-        await expect(
-          prepareFactoryRuleBinding(seed.github, coordinator, seed.seeded.projects, boards, input, undefined, {
-            workItems: seed.seeded.workItems,
-            modelCredentials: seed.seeded.credentials,
-          }),
-        ).rejects.toMatchObject({ code: 'run_model_missing', message: expect.stringContaining('runs as the Factory') });
-        expect(createSession).toHaveBeenCalledOnce();
-        expect(switchModel).not.toHaveBeenCalled();
-      } finally {
-        resetTenantCredentialResolverForTests();
-      }
-    });
+          await expect(
+            prepareFactoryRuleBinding(seed.github, coordinator, seed.seeded.projects, boards, input, undefined, {
+              workItems: seed.seeded.workItems,
+              modelCredentials: seed.seeded.credentials,
+            }),
+          ).rejects.toMatchObject({
+            code: 'run_model_missing',
+            message: expect.stringContaining('runs as the Factory'),
+          });
+          expect(createSession).toHaveBeenCalledOnce();
+          expect(switchModel).not.toHaveBeenCalled();
+        } finally {
+          resetTenantCredentialResolverForTests();
+        }
+      },
+    );
 
     // A Factory on personal credentials has no keys of its own, so a person has to own the run.
     describe('in a Factory on personal credentials', () => {
