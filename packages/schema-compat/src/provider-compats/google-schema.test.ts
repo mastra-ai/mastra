@@ -366,6 +366,19 @@ describe('Gemini schema rules: schema shape', () => {
     expect(sent(root(input))).toEqual(asConverted(root(input)));
   });
 
+  it('describes each pattern only for matching property names', () => {
+    const value = sent(
+      root({
+        type: 'object',
+        patternProperties: { '^x': { type: 'string' }, '^y': { type: 'number' } },
+        additionalProperties: false,
+      }),
+    ).properties.v;
+    expect(value.description).toBe(
+      'For names matching ^x, values must be a string. For names matching ^y, values must be a number. No other properties.',
+    );
+  });
+
   it('merges a root union with a constructor property', () => {
     const result = sent({
       anyOf: [
