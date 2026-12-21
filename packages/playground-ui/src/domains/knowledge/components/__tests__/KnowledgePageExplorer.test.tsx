@@ -89,6 +89,45 @@ describe('KnowledgePageExplorer', () => {
     ).toBeTruthy();
   });
 
+  it('shows the host note under search results and says when nothing matches', () => {
+    const answers: Record<string, { results: Array<{ page: KnowledgePagePayload }>; note?: string }> = {
+      arch: { results: [{ page: archived }], note: 'Ranked by meaning' },
+      zzz: { results: [], note: 'Ranked by meaning' },
+      qq: { results: [] },
+    };
+    renderWithProviders(
+      <KnowledgePageExplorer
+        graph={graph}
+        source={{ ...source, useSearch: query => ({ data: answers[query] }) }}
+        selectedPageId={null}
+        onSelect={() => {}}
+        view="tree"
+        onViewChange={() => {}}
+      />,
+    );
+    const input = screen.getByLabelText('Search knowledge');
+
+    fireEvent.change(input, { target: { value: 'arch' } });
+    const dropdown = screen.getByRole('listbox', { name: 'Search results' }).closest<HTMLElement>('div.absolute');
+    expect(dropdown && within(dropdown).getByText('Ranked by meaning')).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: 'zzz' } });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(screen.getByText('No pages match')).toBeTruthy();
+    expect(screen.getByText('Ranked by meaning')).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: 'qq' } });
+    expect(screen.getByText('No pages match')).toBeTruthy();
+    expect(screen.queryByText('Ranked by meaning')).toBeNull();
+
+    fireEvent.change(input, { target: { value: 'pending' } });
+    expect(screen.queryByText('No pages match')).toBeNull();
+
+    fireEvent.change(input, { target: { value: 'z' } });
+    expect(screen.queryByText('No pages match')).toBeNull();
+    expect(screen.queryByText('Ranked by meaning')).toBeNull();
+  });
+
   it('says when a selected page is gone', () => {
     renderWithProviders(<Host initial="missing" initialView="page" />);
     expect(screen.getByText('Page not found')).toBeTruthy();
