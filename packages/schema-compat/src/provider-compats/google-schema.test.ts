@@ -338,6 +338,25 @@ describe('Gemini schema rules: schema shape', () => {
     expect(sent(root({ type: 'array', items: false })).properties.v.items).toEqual({});
   });
 
+  it('preserves literal references in schema data', () => {
+    const literal = { $ref: '#' };
+    const data = { type: 'object', default: literal, examples: [literal] } as const;
+    expect(sent(root({ ...data, examples: [literal] })).definitions).toBeUndefined();
+    const result = sent({
+      type: 'object',
+      properties: {
+        child: literal,
+        data: { ...data, examples: [literal] },
+        value: { const: literal },
+        choice: { enum: [literal] },
+      },
+    });
+    expect(result.properties.data.default).toEqual(literal);
+    expect(result.properties.data.examples).toEqual([literal]);
+    expect(result.properties.value.description).toContain(JSON.stringify(literal));
+    expect(result.properties.choice.description).toContain(JSON.stringify(literal));
+  });
+
   it('merges a root union with a constructor property', () => {
     const result = sent({
       anyOf: [
