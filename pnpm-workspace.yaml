@@ -434,9 +434,9 @@ overrides:
   # pnpm keeps its deduped 8.7.3 copy on a lockfile refresh.
   express-rate-limit@>=8.0.0 <8.7.5: 8.7.5
   e2b>undici8: npm:undici@8.14.1
-  # Vanta 2026-12-21: GHSA-jc7g-8chq-g2f5 / GHSA-wgvp-m8rf-75vh, fixed in 5.33.35.
-  # Pin 5.33.35: 5.33.38 was published inside the 1-day minimumReleaseAge window.
-  systeminformation@<5.33.35: 5.33.35
+  # Vanta 2026-12-21: security floor raised to 5.33.37 (lowest patched 5.33 release;
+  # 5.33.38 is still inside the 1-day minimumReleaseAge window).
+  systeminformation@<5.33.37: 5.33.37
   # Vanta 2026-12-21: GHSA-773w-m6cf-ww8g (High). 2.x fixed in 2.12.2, 3.x fixed in 3.2.0.
   # Parents pin exact older copies (Sentry 2.12.0, OTel exporters 2.9.0/2.12.0/3.0.0, instrumentations 3.1.1).
   '@opentelemetry/core@>=2.0.0 <2.12.2': 2.12.2

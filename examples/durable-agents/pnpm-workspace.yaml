@@ -33,8 +33,8 @@ overrides:
   '@opentelemetry/resources@>=3.0.0 <3.1.1': 3.1.1
   # Vanta 2026-12-21: GHSA-773w-m6cf-ww8g. 2.x fixed in 2.12.2; parents pin 2.11.0 / 2.12.0 / 2.12.1.
   '@opentelemetry/core@>=2.0.0 <2.12.2': 2.12.2
-  # Vanta 2026-12-21: systeminformation >=5.33.35. Pin 5.33.35; 5.33.38 is inside the 1-day release-age window.
-  systeminformation: 5.33.35
+  # Vanta 2026-12-21: systeminformation >=5.33.37. Pin 5.33.37; 5.33.38 is inside the 1-day release-age window.
+  systeminformation: 5.33.37
   # Vanta 2026-10-02: force fixed majors for findings whose parents have no release on them yet.
   'yargs@<18.1.0': 18.2.0
   'protobufjs@<8.8.0': 8.8.0
