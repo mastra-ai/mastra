@@ -130,6 +130,27 @@ describe('activity transform', () => {
     expect(output).toContain('const fetchWeather = createStep({');
   });
 
+  it('uses a mastra instance that the entry re-exports from another module', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'temporal-activities-transform-'));
+    await writeFile(path.join(directory, 'mastra.mjs'), 'export const mastra = { getAgent() { return null; } };');
+    const inputPath = path.join(directory, 'index.mjs');
+    await writeFile(
+      inputPath,
+      `
+        import { createStep } from '@mastra/core/workflows';
+
+        export { mastra } from './mastra.mjs';
+        export const fetchWeather = createStep({ id: 'fetch-weather', execute: async () => ({ ok: true }) });
+      `,
+    );
+
+    const { outputPath } = await buildTemporalActivitiesModule(inputPath, directory, 'activities.mjs');
+    const output = await readFile(outputPath, 'utf-8');
+
+    expect(output).toMatch(/export \{[^}]*__getTemporalMastra/);
+    expect(output).toContain('mastra: params.mastra ?? mastra');
+  });
+
   it('avoids collisions with source bindings named RequestContext', async () => {
     const output = await transform(`
       import { createStep } from '@mastra/core/workflows';

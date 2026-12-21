@@ -340,8 +340,19 @@ function createPreservedDeclaration(
   );
 }
 
+function isMastraReExport(specifier: t.Node): boolean {
+  return (
+    t.isExportSpecifier(specifier) &&
+    t.isIdentifier(specifier.exported, { name: 'mastra' }) &&
+    t.isIdentifier(specifier.local, { name: 'mastra' })
+  );
+}
+
 function hasLocalMastraBinding(ast: t.File): boolean {
   return ast.program.body.some(statement => {
+    if (t.isExportNamedDeclaration(statement) && statement.source) {
+      return statement.specifiers.some(isMastraReExport);
+    }
     const declaration = t.isExportNamedDeclaration(statement) ? statement.declaration : statement;
     if (!t.isVariableDeclaration(declaration)) {
       return false;
@@ -475,6 +486,8 @@ export async function buildTemporalActivitiesModule(
           const stepFactoryBindings = collectCreateStepFactoryBindings(ast.program);
           const staticFunctionBindings = collectStaticFunctionBindings(ast.program);
           const sourceFilePath = id;
+          // Only the entry's exports become Activities. Other modules keep `mastra` for the entry to import.
+          const isEntry = this.getModuleInfo(id)?.isEntry;
           const hasMastraBinding = hasLocalMastraBinding(ast);
           let helperInserted = false;
 
@@ -687,7 +700,7 @@ export async function buildTemporalActivitiesModule(
                   continue;
                 }
 
-                if (declaration.id.name === 'mastra') {
+                if (declaration.id.name === 'mastra' && isEntry) {
                   localDeclarations.push(createPreservedDeclaration(declaration, strippedNames));
                   continue;
                 }
@@ -745,7 +758,7 @@ export async function buildTemporalActivitiesModule(
                   specifier =>
                     t.isExportSpecifier(specifier) &&
                     t.isIdentifier(specifier.local) &&
-                    specifier.local.name !== 'mastra' &&
+                    (specifier.local.name !== 'mastra' || !isEntry) &&
                     !workflowBindingNames.has(specifier.local.name) &&
                     !seenNames.has(specifier.local.name),
                 );
@@ -757,14 +770,7 @@ export async function buildTemporalActivitiesModule(
               }
 
               if (statement.declaration == null && statement.source) {
-                const mastraSpecifiers = statement.specifiers.filter(
-                  specifier =>
-                    t.isExportSpecifier(specifier) &&
-                    t.isIdentifier(specifier.exported, { name: 'mastra' }) &&
-                    t.isIdentifier(specifier.local, { name: 'mastra' }),
-                );
-
-                if (mastraSpecifiers.length > 0) {
+                if (statement.specifiers.some(isMastraReExport)) {
                   statements.push(
                     t.importDeclaration(
                       [t.importSpecifier(t.identifier('mastra'), t.identifier('mastra'))],
