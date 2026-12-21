@@ -443,7 +443,7 @@ export class MastraServer extends MastraServerBase<Koa, Context, Context> {
           error: error instanceof Error ? { message: error.message, stack: error.stack } : error,
         });
         if (isZodError(error)) {
-          const resolved = this.resolveValidationError(route, error, 'body');
+          const resolved = this.resolveValidationError(route, error, 'body', params.body);
           ctx.status = resolved.status;
           ctx.body = resolved.body;
           return;

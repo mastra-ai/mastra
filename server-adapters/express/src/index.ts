@@ -565,7 +565,7 @@ export class MastraServer extends MastraServerBase<Application, Request, Respons
               error: error instanceof Error ? { message: error.message, stack: error.stack } : error,
             });
             if (isZodError(error)) {
-              const { status, body } = this.resolveValidationError(route, error, 'body');
+              const { status, body } = this.resolveValidationError(route, error, 'body', params.body);
               return res.status(status).json(body);
             }
             return res.status(400).json({

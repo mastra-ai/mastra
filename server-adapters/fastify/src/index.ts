@@ -609,7 +609,7 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
             error: error instanceof Error ? { message: error.message, stack: error.stack } : error,
           });
           if (isZodError(error)) {
-            const { status, body } = this.resolveValidationError(route, error, 'body');
+            const { status, body } = this.resolveValidationError(route, error, 'body', params.body);
             return reply.status(status).send(body);
           }
           return reply.status(400).send({

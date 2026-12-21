@@ -19,6 +19,7 @@ import type { WaitUntilFn } from '@mastra/core/channels';
 import type { IMastraLogger } from '@mastra/core/logger';
 import type { Mastra } from '@mastra/core/mastra';
 import type { RequestContext } from '@mastra/core/request-context';
+import type { ValidationErrorHook } from '@mastra/core/server';
 import { z } from 'zod/v4';
 import { signAgentCard } from '../a2a/agent-card-signing';
 import { createV1AgentCard } from '../a2a/agent-card-v1';
@@ -2707,12 +2708,40 @@ function isV1Method(method: string): method is keyof typeof a2aV1MethodMap {
   return Object.hasOwn(a2aV1MethodMap, method);
 }
 
+// Invalid JSON-RPC requests get a JSON-RPC error response, not the generic 400 body. The hook
+// can't see the request id, so `id` is null as JSON-RPC 2.0 requires when it can't be determined.
+const a2aValidationError: ValidationErrorHook = (error, _context, input) => {
+  // Adapters read an empty or whitespace-only JSON body as no body, but it is still not valid JSON.
+  if (input === undefined) {
+    return { status: 200, body: { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } } };
+  }
+  const body = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+  const id = typeof body.id === 'string' || typeof body.id === 'number' ? body.id : null;
+  const envelopeValid = body.jsonrpc === '2.0' && typeof body.method === 'string' && id !== null;
+  const unknownMethod = envelopeValid && error.issues.some(i => i.path[0] === 'method' && i.code === 'invalid_union');
+  const code = unknownMethod
+    ? -32601
+    : envelopeValid && error.issues.every(i => i.path[0] === 'params')
+      ? -32602
+      : -32600;
+  const message = code === -32601 ? 'Method not found' : code === -32602 ? 'Invalid params' : 'Invalid Request';
+  return {
+    status: 200,
+    body: {
+      jsonrpc: '2.0',
+      id,
+      error: { code, message, data: error.issues.map(i => ({ path: i.path.map(String), message: i.message })) },
+    },
+  };
+};
+
 export const AGENT_EXECUTION_ROUTE = createRoute({
   method: 'POST',
   path: '/a2a/:agentId',
   responseType: 'datastream-response',
   pathParamSchema: a2aAgentIdPathParams,
   bodySchema: agentExecutionBodySchema,
+  onValidationError: a2aValidationError,
   responseSchema: agentExecutionResponseSchema,
   onBodyParseError: error => ({
     status: 200,

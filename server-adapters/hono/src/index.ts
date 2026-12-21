@@ -658,7 +658,7 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
               error: error instanceof Error ? { message: error.message, stack: error.stack } : error,
             });
             if (isZodError(error)) {
-              const { status, body } = this.resolveValidationError(route, error, 'body');
+              const { status, body } = this.resolveValidationError(route, error, 'body', params.body);
               return c.json(body as any, status as any);
             }
             return c.json(

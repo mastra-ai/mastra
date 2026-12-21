@@ -1638,8 +1638,9 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
     route: ServerRoute,
     error: ZodError,
     context: ValidationErrorContext,
+    input?: unknown,
   ): ValidationErrorResponse {
-    return resolveRouteValidationError(this.mastra, route, error, context);
+    return resolveRouteValidationError(this.mastra, route, error, context, input);
   }
 
   protected resolveBodyParseError(route: ServerRoute, error: { message: string }): ValidationErrorResponse {
@@ -1762,12 +1763,13 @@ export function resolveRouteValidationError(
   route: ServerRoute,
   error: ZodError,
   context: ValidationErrorContext,
+  input?: unknown,
 ): ValidationErrorResponse {
   const hook = route.onValidationError ?? mastra.getServer()?.onValidationError;
 
   if (hook) {
     try {
-      const result = hook(error, context);
+      const result = hook(error, context, input);
       if (result) {
         return result;
       }
@@ -2151,7 +2153,13 @@ async function runRoutePipeline(
       return { value: await parse() };
     } catch (error) {
       if (isZodError(error)) {
-        const { status, body } = resolveRouteValidationError(mastra, route, error, kind);
+        const { status, body } = resolveRouteValidationError(
+          mastra,
+          route,
+          error,
+          kind,
+          kind === 'body' ? input.body : undefined,
+        );
         return { error: { ok: false, status, body } };
       }
       if (policy.nonZodParseError === 'throw') {
