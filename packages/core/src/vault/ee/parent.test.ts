@@ -100,8 +100,16 @@ it('lets a binding borrow its principal grant and loses it the moment the parent
   // The link narrowed hosts; the parent's wider hosts do not leak through.
   expect(await check(token, 'logs.example.com')).toMatchObject({ ok: false });
 
+  const expected = [{ grantId: link.id, target: 'sandbox', bindingId: binding.id, ...scope }];
+  expect(await vault.grants.links({ orgId: scope.orgId, grantId: parent.id })).toEqual(expected);
+
   await vault.grants.revoke({ ...scope, userId: 'alice', grantId: parent.id });
   expect(await check(token)).toMatchObject({ ok: false, rejection: 'no_credential' });
+  // The link outlives the parent so the app can still find what the revoked grant backed.
+  expect(await vault.grants.links({ orgId: scope.orgId, grantId: parent.id })).toEqual(expected);
+
+  await binding.grants.revoke({ grantId: link.id });
+  expect(await vault.grants.links({ orgId: scope.orgId, grantId: parent.id })).toEqual([]);
 });
 
 it("lets a user's org-level grant follow them into any project binding, and no one else's", async () => {

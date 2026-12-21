@@ -75,6 +75,7 @@ export class InMemoryVaultStorage extends VaultStorage {
         g =>
           !g.revokedAt && g.orgId === orgId && g.credential.type === 'parent' && g.credential.grantId === parentGrantId,
       )
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
       .map(g => structuredClone(g));
   }
 
