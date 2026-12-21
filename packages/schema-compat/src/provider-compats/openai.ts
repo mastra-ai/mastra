@@ -127,7 +127,8 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     return toOpenAIJSONSchema(jsonSchema, {
       strict: this.strictMode,
       fineTuned: model.modelId?.startsWith('ft:') ?? false,
-      // Groq gets the strict rewrite for its own tool-call checks, but has no OpenAI size limits.
+      // Groq misses fields inside allOf even without strict generation.
+      mergeIntersections: model.provider.includes('groq'),
       enforceLimits: !model.provider.includes('groq'),
       responsesApi: model.provider.endsWith('.responses'),
     });
