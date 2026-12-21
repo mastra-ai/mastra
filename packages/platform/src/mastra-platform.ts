@@ -381,8 +381,9 @@ export class MastraProject {
    * (including `startExperiment`) and local Studio then use the project's rows, and Platform Studio
    * shows them too. Everything else stays in your default store.
    *
-   * Platform failures throw `PlatformDatasetsStorageError`. A large `batchInsertItems` is sent in
-   * chunks of up to 500 items or 4 MiB, each creating one dataset version.
+   * Platform failures throw `PlatformDatasetsStorageError`. A large `batchInsertItems` or
+   * `batchDeleteItems` is sent in chunks of up to 500 items or 4 MiB, each creating one dataset version.
+   * A read of every row (`perPage: false`, `getItemsByVersion`) is sent as requests of 500 rows.
    *
    * @example
    * ```ts
