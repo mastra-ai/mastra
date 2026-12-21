@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createClient, type Client, type InStatement } from '@libsql/client';
+import { createClient } from '@libsql/client';
+import type { Client, InStatement } from '@libsql/client';
 import { SpanType } from '@mastra/core/observability';
 import { TABLE_SPANS, TABLE_WORKFLOW_SNAPSHOT } from '@mastra/core/storage';
 import type { WorkflowRunState } from '@mastra/core/workflows';
