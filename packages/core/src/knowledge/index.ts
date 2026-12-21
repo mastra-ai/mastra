@@ -10,12 +10,14 @@ import type {
   KnowledgeReadScope,
   KnowledgeStorage,
 } from '../storage/domains/knowledge';
+import { KnowledgeConflictError } from '../storage/domains/knowledge/base';
 import type {
   KnowledgePageSearchHit,
   SearchKnowledgePagesInput,
   KnowledgeNote,
   KnowledgePage,
 } from '../storage/domains/knowledge/pages';
+import { KnowledgeWithdrawnError, KnowledgeWithdrawalReadError } from '../storage/domains/knowledge/withdrawal-ledger';
 import { augmentWithInit, getStorageSource } from '../storage/storageWithInit';
 import type { ToolAction } from '../tools';
 import { knowledgeAccessGrants, knowledgeScopeDenials } from './access';
@@ -392,6 +394,12 @@ export class Knowledge extends MastraBase {
               readSemanticPageHit(store, candidate, input.read, input.scopeIds, input.properties),
             )
             .catch(error => {
+              if (
+                error instanceof KnowledgeWithdrawnError ||
+                error instanceof KnowledgeWithdrawalReadError ||
+                error instanceof KnowledgeConflictError
+              )
+                throw error;
               this.logger.warn(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
               return [];
             }),

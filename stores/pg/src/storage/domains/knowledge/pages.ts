@@ -986,8 +986,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
         await this.#requireLivePage(tx, input.parentId, false);
         const rows = await this.#rows(
           tx,
-          `UPDATE ${this.#pages} SET "parentId" = $2 WHERE "id" = $1 AND "parentId" IS NULL RETURNING *`,
-          [scope.id, input.parentId],
+          `UPDATE ${this.#pages} SET "parentId" = $2, "version" = "version" + 1, "updatedAt" = $3, "updatedBy" = $4::jsonb WHERE "id" = $1 AND "parentId" IS NULL RETURNING *`,
+          [scope.id, input.parentId, now, JSON.stringify(input.provenance)],
         );
         scope = toPage(rows[0]!);
       } else if (input.parentId !== undefined && (input.parentId ?? null) !== scope.parentId) {

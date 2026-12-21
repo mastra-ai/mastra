@@ -10,6 +10,15 @@ import type {
 } from '../../storage/domains/knowledge/importers';
 import type { KnowledgePage, KnowledgeReadScope } from '../../storage/domains/knowledge/pages';
 import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
+import {
+  checkImportSources,
+  isCheckedImportTransaction,
+  requiresImportSourceCheck,
+  verifiedImportFlush,
+  verifiedImportCompletion,
+  verifiedRunningImportIds,
+} from '../../storage/domains/knowledge/withdrawal';
+import { KnowledgeWithdrawalReadError } from '../../storage/domains/knowledge/withdrawal-ledger';
 import { unwrapKnowledgeStorage } from '../changes';
 import type { KnowledgeHostWriter } from '../host-writes';
 import { mergeKnowledgeItemLinkTargets } from '../links';
@@ -36,6 +45,7 @@ import type {
 } from './host';
 import { applyKnowledgeImportSequenceOps } from './sequence-sink';
 import type { KnowledgeImportItemEmbedJob } from './sequence-sink';
+import { SETTLE_MAX_TIMEOUTS, SETTLE_TIMEOUTS_KEY, settleTimeouts } from './settle-timeouts';
 import {
   applyKnowledgeImportFlush,
   coalesceKnowledgeImportOps,
@@ -160,10 +170,29 @@ export interface KnowledgeImporterServiceHost extends KnowledgeImporterHost {
 const DEFAULT_FLUSH_BUDGET_MS = 45_000;
 const DEFAULT_STALE_RUN_AFTER_MS = 5 * 60_000;
 const DEFAULT_SETTLE_BUDGET_MS = 10_000;
+async function completionFlags(importers: KnowledgeImportersStorage, run: KnowledgeImporterRunRecord) {
+  const last = run.lastSeq > 0 ? await importers.getFlush(run.id, run.generation, run.lastSeq) : null;
+  const lastReceipt = last?.receipt as KnowledgeImporterFlushReceipt | undefined;
+  const pending = lastReceipt?.pending === true;
+  const linksPending = (lastReceipt?.linksPending ?? 0) > 0;
+  const binding = await importers.getBinding(run.bindingId);
+  const gaveUp = !!binding && settleTimeouts(await importers.getState(binding.id), run.id) >= SETTLE_MAX_TIMEOUTS;
+  return { pending, linksPending, gaveUp };
+}
+
+function checkedImporterView(tx: KnowledgeStorage) {
+  // The emitter wraps the registered view and binds function properties, including the resolver.
+  if (!isCheckedImportTransaction(tx)) {
+    if (!requiresImportSourceCheck(tx)) return undefined;
+    const checked = unwrapKnowledgeStorage(tx);
+    if (!isCheckedImportTransaction(checked)) throw new KnowledgeWithdrawalReadError();
+    tx = checked;
+  }
+  return tx;
+}
+
 const SETTLE_CANDIDATES = 200;
 const SETTLE_MOVES = 50;
-/** Settle flushes in a row that may time out before a run stops settling (O3 §C″). */
-const SETTLE_MAX_TIMEOUTS = 3;
 
 /**
  * Host bookkeeping kept beside the importer's own state, under a prefix the importer can't write:
@@ -172,14 +201,6 @@ const SETTLE_MAX_TIMEOUTS = 3;
  */
 const RESERVED_STATE_PREFIX = 'mastra:';
 const SETTLE_CURSOR_KEY = 'mastra:settle:cursor';
-const SETTLE_TIMEOUTS_KEY = 'mastra:settle:timeouts';
-
-const settleTimeouts = (state: Record<string, string>, runId: string): number => {
-  const value = state[SETTLE_TIMEOUTS_KEY] ?? '';
-  const at = value.lastIndexOf(':');
-  return at > 0 && value.slice(0, at) === runId ? Number(value.slice(at + 1)) || 0 : 0;
-};
-
 const SETTLE_TIMEOUT_RECORD_MS = 5_000;
 
 const timedOut = (error: unknown): boolean => {
@@ -436,7 +457,7 @@ export function createLocalKnowledgeImporterHost(
     return null;
   };
   /** Store time (epoch ms) at which a running run stops being live under `leaseMs`. */
-  const liveUntil = (run: KnowledgeImporterRunRecord) =>
+  const liveUntil = (run: Pick<KnowledgeImporterRunRecord, 'heartbeatAt' | 'startedAt' | 'deadlineAt'>) =>
     Math.min(
       (run.heartbeatAt ?? run.startedAt).getTime() + (leaseMs ?? Infinity),
       run.deadlineAt?.getTime() ?? Infinity,
@@ -603,12 +624,17 @@ export function createLocalKnowledgeImporterHost(
     return true;
   };
   /** Ends the binding's runs that aren't live, returning the ones it ended. */
-  const reclaimStaleRuns = async (importers: KnowledgeImportersStorage, bindingId: string) => {
+  const reclaimStaleRuns = async (tx: KnowledgeStorage, bindingId: string) => {
+    const importers = tx.importers!;
     const ended: string[] = [];
-    for (const candidate of await importers.listRuns(bindingId)) {
-      if (candidate.status !== 'running') continue;
-      const run = await importers.lockRun(candidate.id);
+    const checked = checkedImporterView(tx);
+    const ids = checked
+      ? await verifiedRunningImportIds(checked, bindingId)
+      : (await importers.listRuns(bindingId)).filter(row => row.status === 'running').map(row => row.id);
+    for (const id of ids) {
+      const run = await importers.lockRun(id);
       if (!run || run.status !== 'running') continue;
+      if (run.id !== id || run.bindingId !== bindingId) throw conflict('run_not_active', 'The run binding changed.');
       if (await expireLocked(importers, run)) ended.push(run.id);
     }
     return ended;
@@ -695,7 +721,7 @@ export function createLocalKnowledgeImporterHost(
               throw conflict('stale_generation', 'The claim belongs to another writer generation or write path.');
             }
             await importers.registerBinding({ id: binding.id, importer: binding.importer, target: binding.target });
-            const ended = await reclaimStaleRuns(importers, binding.id);
+            const ended = await reclaimStaleRuns(tx, binding.id);
             // r352 S4: the claim, the scope and the run row commit together or not at all.
             if (start?.admit) {
               try {
@@ -780,8 +806,28 @@ export function createLocalKnowledgeImporterHost(
       // A committed receipt never changes, so its replay must not depend on the run still being live:
       // a lost ack is resent after the run's deadline or after it finished. Look it up first, bounded by
       // the flush budget alone.
-      const replayed = await storage
-        .transaction(tx => tx.importers!.getFlush(flush.runId, flush.generation, flush.seq), { deadlineAt: budgetAt })
+      const checkedFlush = (tx: KnowledgeStorage) => {
+        const checked = checkedImporterView(tx);
+        if (!checked) return undefined;
+        tx = checked;
+        return verifiedImportFlush(tx, flush, async bindingId => {
+          await checkImportSources(tx, body.ops, bindingId);
+          return bindingId;
+        });
+      };
+      const { replayed, verifiedRun } = await storage
+        .transaction(
+          async tx => {
+            const verified = await checkedFlush(tx);
+            if (verified) return { replayed: verified.stored, verifiedRun: verified.peek };
+            if (tx.withdrawals) await checkImportSources(tx, body.ops);
+            return {
+              replayed: await tx.importers!.getFlush(flush.runId, flush.generation, flush.seq),
+              verifiedRun: undefined,
+            };
+          },
+          { deadlineAt: budgetAt },
+        )
         .catch(error => {
           throw hostError(error);
         });
@@ -803,7 +849,7 @@ export function createLocalKnowledgeImporterHost(
       }
       const [peek, peekRun] = await Promise.all([
         rootImporters.readWriterGuard(),
-        rootImporters.getRun(flush.runId),
+        verifiedRun ?? rootImporters.getRun(flush.runId),
       ]).catch(error => {
         throw hostError(error);
       });
@@ -849,7 +895,15 @@ export function createLocalKnowledgeImporterHost(
               // Guard before run (O2 lock order); exclusive only until the first write is marked.
               const guard = await importers.lockWriterGuard(peek.firstWriteAt ? 'share' : 'update');
               const run = await importers.lockRun(flush.runId);
-              const stored = await importers.getFlush(flush.runId, flush.generation, flush.seq);
+              const verified = await checkedFlush(tx);
+              if (
+                verified &&
+                (verified.peek.bindingId !== run?.bindingId || verified.peek.bindingId !== verifiedRun?.bindingId)
+              )
+                throw conflict('run_not_active', 'The run binding changed.');
+              const stored = verified
+                ? verified.stored
+                : await importers.getFlush(flush.runId, flush.generation, flush.seq);
               if (stored) {
                 if (stored.digest !== digest) {
                   throw conflict('digest_mismatch', 'This seq was committed with other content.');
@@ -873,8 +927,11 @@ export function createLocalKnowledgeImporterHost(
                 throw conflict('seq_mismatch', 'The flush seq is not the committed seq + 1.');
 
               if ('error' in resolvedAuthor) throw resolvedAuthor.error;
-              const binding = await importers.getBinding(run.bindingId, { checkRefusals: true });
+              const binding = verified
+                ? verified.binding
+                : await importers.getBinding(run.bindingId, { checkRefusals: true });
               if (!binding) throw conflict('run_not_active', 'The run has no binding.');
+              await checkImportSources(tx, body.ops, binding.id);
               const [scope] = await tx.getScopesByAddress([parseKnowledgeImportTarget(binding.target).scope]);
               if (!scope) throw new KnowledgeImporterHostError('The binding target scope does not exist.', 503);
               const hostState = await importers.getState(binding.id);
@@ -884,7 +941,7 @@ export function createLocalKnowledgeImporterHost(
               const declared = options.propertySchemas?.(binding.importer);
               const applied = await applyKnowledgeImportFlush({
                 schemas: writer.schemas,
-                storage: tx,
+                storage: verified?.storage ?? tx,
                 importers,
                 binding,
                 scope,
@@ -963,8 +1020,9 @@ export function createLocalKnowledgeImporterHost(
               }
               const state = { ...body.state, ...hostUpdates };
               if (Object.keys(state).length) await importers.setState(binding.id, state);
-              if (importers.recordRefusals && (refused.length > 0 || binding.hasRefusals !== false)) {
-                await importers.recordRefusals({
+              const refusalWriter = verified ?? importers;
+              if (refusalWriter.recordRefusals && (refused.length > 0 || binding.hasRefusals !== false)) {
+                await refusalWriter.recordRefusals({
                   bindingId: binding.id,
                   importer: binding.importer,
                   runId: run.id,
@@ -1354,6 +1412,8 @@ export function createLocalKnowledgeImporterHost(
           const guard = await importers.lockWriterGuard('share');
           const run = await importers.lockRun(request.runId);
           if (!run) throw conflict('run_not_active', 'No such run.');
+          const checked = checkedImporterView(tx);
+          if (checked) await checkImportSources(checked, [], run.bindingId);
           if (run.finish !== null) {
             // r352 S3: the app never finished a run the host ended, so no app finish matches it.
             if ((run.finish as StoredFinish).by === 'host') {
@@ -1389,17 +1449,25 @@ export function createLocalKnowledgeImporterHost(
             });
             return runReceipt(canceled);
           }
+          // A failed run has nothing to chain. End its lease even when checked reads refuse the history.
+          if (normalized.outcome === 'failed' && checked) {
+            return runReceipt(
+              await importers.finishRun({
+                runId: run.id,
+                generation: request.generation,
+                lastSeq: request.lastSeq,
+                status: 'failed',
+                finish: { ...normalized, chain: false } satisfies StoredFinish,
+              }),
+            );
+          }
           // Chain on settle work left only when this run's settling made progress and didn't give up,
           // so a parent that never arrives can't chain runs forever (O3 §C′). Linking pages left to
           // re-resolve chain too when the run re-resolved some (each run re-resolves up to 1,000), and
           // only while settling has time: a run that re-resolved none doesn't chain for them.
-          const last = run.lastSeq > 0 ? await importers.getFlush(run.id, run.generation, run.lastSeq) : null;
-          const lastReceipt = last?.receipt as KnowledgeImporterFlushReceipt | undefined;
-          const pending = lastReceipt?.pending === true;
-          const linksPending = (lastReceipt?.linksPending ?? 0) > 0;
-          const binding = await importers.getBinding(run.bindingId);
-          const gaveUp =
-            !!binding && settleTimeouts(await importers.getState(binding.id), run.id) >= SETTLE_MAX_TIMEOUTS;
+          const { pending, linksPending, gaveUp } = checked
+            ? await verifiedImportCompletion(checked, run)
+            : await completionFlags(importers, run);
           const linksRepaired = (run.counts.linksRepaired ?? 0) > 0;
           const chain =
             request.replay !== true &&

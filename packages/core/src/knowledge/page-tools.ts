@@ -39,7 +39,9 @@ import {
   MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER,
   parseKnowledgeSequenceTime,
 } from '../storage/domains/knowledge';
+import { KnowledgeConflictError } from '../storage/domains/knowledge/base';
 import { KNOWLEDGE_SEQUENCE_TIME_PATTERN } from '../storage/domains/knowledge/json';
+import { KnowledgeWithdrawnError, KnowledgeWithdrawalReadError } from '../storage/domains/knowledge/withdrawal-ledger';
 import type { ToolAction } from '../tools';
 import { createTool } from '../tools';
 import { knowledgeRoleOn } from './access';
@@ -1030,6 +1032,12 @@ function searchTool(host: KnowledgePageToolHost) {
           )
           // Keyword results still answer when the embedder or vector store is down.
           .catch(error => {
+            if (
+              error instanceof KnowledgeWithdrawnError ||
+              error instanceof KnowledgeWithdrawalReadError ||
+              error instanceof KnowledgeConflictError
+            )
+              throw error;
             if (error instanceof Error && error.message.includes('knowledge.reembed()'))
               semanticWarning = error.message;
             host.warn?.(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);

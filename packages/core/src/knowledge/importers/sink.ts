@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { estimateTokenCount } from 'tokenx';
 
 import { KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge/base';
+
 import type { KnowledgeStorage } from '../../storage/domains/knowledge/base';
 import type {
   KnowledgeImporterBindingRecord,
@@ -25,6 +26,7 @@ import {
   KnowledgeSequenceItemInvalidError,
   KnowledgeSequenceSchemaInvalidError,
 } from '../../storage/domains/knowledge/schemas';
+import { checkImportSources } from '../../storage/domains/knowledge/withdrawal';
 import type { KnowledgeItemLinkTargets } from '../links';
 import {
   KnowledgeLinkRefreshIncompleteError,
@@ -480,6 +482,7 @@ class RefusedFlush extends Error {
 class StaleAnchor extends Error {}
 
 export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput): Promise<KnowledgeImportSinkResult> {
+  await checkImportSources(input.storage, input.ops, input.binding.id);
   const ops = order(input.ops);
   if (!ops.some(op => op.op !== 'remove')) return applyPageOps({ ...input, ops }, false);
   if (input.binding.anchorPageId) {

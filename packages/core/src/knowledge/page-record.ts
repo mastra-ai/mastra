@@ -131,6 +131,7 @@ export async function pageRecord(
     if (!schemas || (current && !current.schemaBinding))
       throw new PageRecordInvalidError('schema', 'Missing page schema binding.');
     const { resolved, binding } = await schemas.record(schema, type ?? null, {
+      storage,
       protected: parent?.requireStrictPages,
       binding: current?.schemaBinding,
     });
