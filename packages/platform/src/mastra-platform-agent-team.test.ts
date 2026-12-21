@@ -13,16 +13,17 @@ const GUIDANCE_MAX = 16_000;
 const BODY_LIMIT = 64 * 1024;
 
 /**
- * A stand-in for the Platform's agent teams routes (`/v1/server/projects/:projectId/agents/...`).
- * Like the real API, writes need `agents:write`, notes and guidance live in Knowledge (409 without
+ * A stand-in for the Platform's agent team routes (`/v1/server/projects/:projectId/agents/...`).
+ * Like the real API, `GET /teams` lists each connected group as a `teams` entry, writes need `agents:write`, notes and guidance live in Knowledge (409 without
  * it), a note is written only by an existing managed agent about an existing agent, but clearing a
  * note about a missing agent succeeds. Bodies are strict and length-limited.
  */
-function teamsApi() {
+function teamApi() {
   const agents = new Map([
     ['support', { name: 'Support', kind: 'managed' as const, connections: ['billing'] as string[] | null }],
-    ['billing', { name: 'Billing', kind: 'managed' as const, connections: null }],
-    ['deploy:web/triage', { name: 'Triage', kind: 'deployed' as const, connections: null }],
+    ['billing', { name: 'Billing', kind: 'managed' as const, connections: ['support'] as string[] | null }],
+    ['intake', { name: 'Intake', kind: 'managed' as const, connections: ['deploy:env_web:triage'] as string[] | null }],
+    ['deploy:env_web:triage', { name: 'triage', kind: 'deployed' as const, connections: null }],
   ]);
   const state = { knowledge: true, guidance: '', notes: new Map<string, string>() };
   const requests: { method: string; path: string; body: unknown }[] = [];
@@ -55,7 +56,12 @@ function teamsApi() {
       return send(200, {
         teams: [
           { members: ['support', 'billing'].map(id => ({ id, kind: 'managed', name: agents.get(id)!.name })) },
-          { members: [{ id: 'deploy:web/triage', kind: 'deployed', name: 'Triage' }] },
+          {
+            members: [
+              { id: 'intake', kind: 'managed', name: 'Intake' },
+              { id: 'deploy:env_web:triage', kind: 'deployed', name: 'triage' },
+            ],
+          },
         ],
         settings: Object.fromEntries(
           managed.map(([id]) => [id, { editOwnNotes: false, editProjectGuidance: false, teamContextTokens: 4000 }]),
@@ -106,7 +112,7 @@ function teamsApi() {
   };
 }
 
-const api = teamsApi();
+const api = teamApi();
 beforeAll(() => new Promise<void>(resolve => api.server.listen(0, '127.0.0.1', resolve)));
 afterAll(() => new Promise(resolve => api.server.close(resolve)));
 beforeEach(() => {
@@ -116,8 +122,8 @@ beforeEach(() => {
   api.requests.length = 0;
 });
 
-const teams = (accessToken = TOKEN) =>
-  new MastraProject({ accessToken, projectId: PROJECT_ID, apiUrl: api.apiUrl }).agentTeams;
+const team = (accessToken = TOKEN) =>
+  new MastraProject({ accessToken, projectId: PROJECT_ID, apiUrl: api.apiUrl }).agentTeam;
 
 async function failure(promise: Promise<unknown>) {
   const error = await promise.then(
@@ -128,26 +134,24 @@ async function failure(promise: Promise<unknown>) {
   return error as MastraPlatformError;
 }
 
-describe('MastraProject.agentTeams', () => {
-  it('lists teams, each managed agent’s settings and connections, and the guidance', async () => {
-    expect(await teams().get()).toEqual({
-      teams: [
-        {
-          members: [
-            { id: 'support', kind: 'managed', name: 'Support' },
-            { id: 'billing', kind: 'managed', name: 'Billing' },
-          ],
-        },
-        { members: [{ id: 'deploy:web/triage', kind: 'deployed', name: 'Triage' }] },
-      ],
-      settings: {
-        support: { editOwnNotes: false, editProjectGuidance: false, teamContextTokens: 4000 },
-        billing: { editOwnNotes: false, editProjectGuidance: false, teamContextTokens: 4000 },
-      },
-      connections: { support: ['billing'], billing: null },
+describe('MastraProject.agentTeam', () => {
+  it('reads the one project team: guidance, agents with connections and settings, and groups', async () => {
+    await team().setGuidance('Be brief.');
+    api.requests.length = 0;
+    const defaults = { editOwnNotes: false, editProjectGuidance: false, teamContextTokens: 4000 };
+    expect(await team().get()).toEqual({
+      guidance: 'Be brief.',
       knowledge: true,
-      projectScopeId: null,
-      guidance: '',
+      agents: [
+        { id: 'support', kind: 'managed', name: 'Support', connections: ['billing'], settings: defaults },
+        { id: 'billing', kind: 'managed', name: 'Billing', connections: ['support'], settings: defaults },
+        { id: 'intake', kind: 'managed', name: 'Intake', connections: ['deploy:env_web:triage'], settings: defaults },
+        { id: 'deploy:env_web:triage', kind: 'deployed', name: 'triage' },
+      ],
+      components: [
+        ['support', 'billing'],
+        ['intake', 'deploy:env_web:triage'],
+      ],
     });
     expect(api.requests).toEqual([
       { method: 'GET', path: '/v1/server/projects/proj%2F1/agents/teams', body: undefined },
@@ -155,52 +159,52 @@ describe('MastraProject.agentTeams', () => {
   });
 
   it('sets and clears a relationship note, escaping agent IDs in the path', async () => {
-    await teams().setRelationshipNote('support', 'deploy:web/triage', 'Escalate **outages** here.');
-    expect(api.state.notes.get('support#deploy:web/triage')).toBe('Escalate **outages** here.');
+    await team().setRelationshipNote('support', 'deploy:env_web:triage', 'Escalate **outages** here.');
+    expect(api.state.notes.get('support#deploy:env_web:triage')).toBe('Escalate **outages** here.');
     expect(api.requests.at(-1)).toEqual({
       method: 'PUT',
-      path: '/v1/server/projects/proj%2F1/agents/relationships/support/deploy%3Aweb%2Ftriage',
+      path: '/v1/server/projects/proj%2F1/agents/relationships/support/deploy%3Aenv_web%3Atriage',
       body: { note: 'Escalate **outages** here.' },
     });
 
-    await teams().clearRelationshipNote('support', 'deploy:web/triage');
+    await team().clearRelationshipNote('support', 'deploy:env_web:triage');
     expect(api.state.notes.size).toBe(0);
     expect(api.requests.at(-1)?.body).toEqual({ note: null });
 
     // Clearing a note about an agent that is gone still succeeds.
-    await teams().clearRelationshipNote('support', 'agent_deleted');
+    await team().clearRelationshipNote('support', 'agent_deleted');
   });
 
   it('replaces and clears the project guidance', async () => {
-    await teams().setGuidance('# House rules\n\nBe brief.');
-    expect((await teams().get()).guidance).toBe('# House rules\n\nBe brief.');
+    await team().setGuidance('# House rules\n\nBe brief.');
+    expect((await team().get()).guidance).toBe('# House rules\n\nBe brief.');
     expect(api.requests[0]).toEqual({
       method: 'PUT',
       path: '/v1/server/projects/proj%2F1/agents/guidance',
       body: { body: '# House rules\n\nBe brief.' },
     });
 
-    await teams().setGuidance('');
-    expect((await teams().get()).guidance).toBe('');
+    await team().setGuidance('');
+    expect((await team().get()).guidance).toBe('');
   });
 
   it('throws MastraPlatformError with the status and reason of a refused request', async () => {
-    const notFound = await failure(teams().setRelationshipNote('agent_missing', 'support', 'Hi'));
+    const notFound = await failure(team().setRelationshipNote('agent_missing', 'support', 'Hi'));
     expect(notFound.status).toBe(404);
     expect(notFound.message).toContain('Agent not found');
     expect(notFound.body).toEqual({ error: 'Agent not found' });
 
-    expect((await failure(teams('bad-key').get())).status).toBe(401);
-    expect((await failure(teams(READ_ONLY_TOKEN).setGuidance('Be brief.'))).status).toBe(403);
-    expect((await failure(teams(THROTTLED_TOKEN).get())).status).toBe(429);
-    expect((await failure(teams().setGuidance('x'.repeat(BODY_LIMIT + 1)))).status).toBe(413);
+    expect((await failure(team('bad-key').get())).status).toBe(401);
+    expect((await failure(team(READ_ONLY_TOKEN).setGuidance('Be brief.'))).status).toBe(403);
+    expect((await failure(team(THROTTLED_TOKEN).get())).status).toBe(429);
+    expect((await failure(team().setGuidance('x'.repeat(BODY_LIMIT + 1)))).status).toBe(413);
 
-    const tooLong = await failure(teams().setRelationshipNote('support', 'billing', 'x'.repeat(NOTE_MAX + 1)));
+    const tooLong = await failure(team().setRelationshipNote('support', 'billing', 'x'.repeat(NOTE_MAX + 1)));
     expect(tooLong.status).toBe(400);
     expect(api.state.notes.size).toBe(0);
 
     api.state.knowledge = false;
-    const noKnowledge = await failure(teams().setGuidance('Be brief.'));
+    const noKnowledge = await failure(team().setGuidance('Be brief.'));
     expect(noKnowledge.status).toBe(409);
     expect(noKnowledge.message).toContain('Set up Knowledge');
   });

@@ -497,21 +497,28 @@ export async function startPlatformApi() {
     if (rest.startsWith('/agents') && setups.get(projectId) !== 'ready') {
       return send(409, { error: 'Managed agents are not set up for this project' });
     }
-    // —— Agent teams: each agent's `connectionAllowlist` (unset: any agent) links it to others ——
+    // —— Agent team: the Platform lists each group of agents linked by `connectionAllowlist` (unset: any agent) as a `teams` entry ——
     if (rest === '/agents/teams' && method === 'GET') {
       const own = [...agents.values()].filter(a => a.projectId === projectId);
       const allowlist = (a: (typeof own)[number]) => (a.connectionAllowlist as string[] | undefined) ?? null;
-      const team = new Map(own.map(a => [a.id, a.id]));
+      // Nodes are the managed agents plus every `deploy:<environment>:<key>` address an allowlist names.
+      const deployed = own.flatMap(a => allowlist(a) ?? []).filter(id => id.startsWith('deploy:'));
+      const nodes = [...new Set([...own.map(a => a.id), ...deployed])];
+      const team = new Map(nodes.map(id => [id, id]));
       const root = (id: string): string => (team.get(id) === id ? id : root(team.get(id)!));
-      // An agent without an allowlist can message every agent, so it joins them all into one team.
+      // An agent without an allowlist can message every agent, so it joins them all into one group.
       for (const a of own)
-        for (const peer of allowlist(a) ?? own.map(o => o.id))
-          if (root(peer) !== root(a.id)) team.set(root(peer), root(a.id));
-      const groups = new Map<string, typeof own>();
-      for (const a of own) groups.set(root(a.id), [...(groups.get(root(a.id)) ?? []), a]);
+        for (const peer of allowlist(a) ?? nodes)
+          if (team.has(peer) && root(peer) !== root(a.id)) team.set(root(peer), root(a.id));
+      const groups = new Map<string, string[]>();
+      for (const id of nodes) groups.set(root(id), [...(groups.get(root(id)) ?? []), id]);
+      const member = (id: string) =>
+        id.startsWith('deploy:')
+          ? { id, kind: 'deployed', name: id.split(':').slice(2).join(':') }
+          : { id, kind: 'managed', name: agents.get(id)!.name };
       const teams = [...groups.values()]
         .sort((a, b) => b.length - a.length)
-        .map(members => ({ members: members.map(a => ({ id: a.id, kind: 'managed', name: a.name })) }));
+        .map(members => ({ members: members.map(member) }));
       const knowledge = !withoutKnowledge.has(projectId);
       const written = guidance.has(projectId) || [...relationshipNotes.keys()].some(k => k.startsWith(`${projectId}/`));
       return send(200, {

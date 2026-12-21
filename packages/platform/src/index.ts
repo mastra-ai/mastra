@@ -59,13 +59,14 @@ export { PlatformDatasets } from './datasets/platform-datasets';
 export { PlatformDataset } from './datasets/platform-dataset';
 export { PlatformDatasetsStorageBatchError, PlatformDatasetsStorageError } from './datasets/storage/errors';
 export { PlatformAgent } from './agents/platform-agent';
-export { PlatformAgentTeamsClient } from './agents/teams';
+export { PlatformAgentTeamClient } from './agents/team';
 export type {
-  PlatformAgentTeams,
   PlatformAgentTeam,
-  PlatformAgentTeamMember,
+  PlatformAgentTeamAgent,
+  PlatformAgentTeamDeployedAgent,
+  PlatformAgentTeamManagedAgent,
   PlatformAgentTeamSettings,
-} from './agents/teams';
+} from './agents/team';
 export type {
   CreatePlatformAgentInput,
   UpdatePlatformAgentInput,

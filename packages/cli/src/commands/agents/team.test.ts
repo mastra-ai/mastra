@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { stripVTControlCharacters as plain } from 'node:util';
-import type { PlatformAgentTeams } from '@mastra/platform';
+import type { PlatformAgentTeam } from '@mastra/platform';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { mastraCli, startPlatformApi } from '../platform/__fixtures__/platform-api.js';
 
@@ -27,35 +27,79 @@ async function createAgent(name: string, connectionAllowlist?: string[]) {
   return id;
 }
 
-describe('mastra agents teams', () => {
-  it('groups agents into teams by who can message whom', async () => {
+describe('mastra agents team', () => {
+  it('shows the one project team: guidance, agents, and the groups they form', async () => {
     const triage = await createAgent('Triage', []);
     const billing = await createAgent('Billing', []);
     const intake = await createAgent('Intake', []);
-    platform.agents.get(triage)!.connectionAllowlist = [billing];
+    platform.agents.get(triage)!.connectionAllowlist = [billing, 'deploy:env_web:support'];
+    await cli.run(['agents', 'guidance', 'set', '--body', 'Be brief.\nEscalate outages.']);
 
-    const view = await cli.json<PlatformAgentTeams>(['agents', 'teams']);
-    expect(view.teams.map(t => t.members.map(m => m.name))).toEqual([['Triage', 'Billing'], ['Intake']]);
-    expect(view.connections).toEqual({ [triage]: [billing], [billing]: [], [intake]: [] });
-    expect(view).toMatchObject({ knowledge: true, guidance: '', projectScopeId: null });
+    // The Platform lists each group as a `teams` entry; the CLI reshapes it into one team.
+    const team = await cli.json<PlatformAgentTeam>(['agents', 'team']);
+    const settings = { editOwnNotes: false, editProjectGuidance: false, teamContextTokens: 4000 };
+    expect(team).toEqual({
+      guidance: 'Be brief.\nEscalate outages.',
+      knowledge: true,
+      agents: [
+        { id: triage, kind: 'managed', name: 'Triage', connections: [billing, 'deploy:env_web:support'], settings },
+        { id: billing, kind: 'managed', name: 'Billing', connections: [], settings },
+        { id: 'deploy:env_web:support', kind: 'deployed', name: 'support' },
+        { id: intake, kind: 'managed', name: 'Intake', connections: [], settings },
+      ],
+      components: [[triage, billing, 'deploy:env_web:support'], [intake]],
+    });
 
-    const text = await cli.run(['agents', 'teams']);
+    const text = await cli.run(['agents', 'team']);
     expect(text.exitCode, text.stderr).toBe(0);
-    expect(plain(text.stdout)).toContain(`Team 1\n  Triage (${triage}) · messages ${billing}`);
-    expect(plain(text.stdout)).toContain(`Intake (${intake}) · messages no agents`);
+    const out = plain(text.stdout);
+    expect(out).toContain('Guidance\n  Be brief.\n  Escalate outages.\n');
+    expect(out).toContain(`Triage (${triage}) · messages ${billing}, deploy:env_web:support`);
+    expect(out).toContain(`Intake (${intake}) · messages no agents`);
+    expect(out).toContain('support (deploy:env_web:support) · deployed');
+    expect(out).toContain('Groups within the team');
+    expect(out).toContain('Group 1: Triage, Billing, support\n  Group 2: Intake');
+    expect(out).not.toMatch(/\bteams\b|Team \d/);
   }, 120_000);
 
-  it('puts agents without an allowlist in one team with every agent', async () => {
+  it("shows one agent's group, who it can reach and who can reach it", async () => {
+    const triage = await createAgent('Triage', []);
+    const billing = await createAgent('Billing', []);
+    const open = await createAgent('Open');
+    platform.agents.get(triage)!.connectionAllowlist = [billing];
+
+    const text = await cli.run(['agents', 'team', '--agent', billing]);
+    expect(text.exitCode, text.stderr).toBe(0);
+    expect(plain(text.stdout).split('\n')).toEqual([
+      `Billing (${billing})`,
+      '  Group:      1 of 1 (with Triage, Open)',
+      '  Reaches:    no agents',
+      '  Reached by: Triage, Open',
+    ]);
+
+    expect(await cli.json(['agents', 'team', '--agent', open])).toMatchObject({
+      group: [triage, billing, open],
+      reaches: null,
+      reachedBy: [],
+    });
+
+    const missing = await cli.run(['agents', 'team', '--agent', 'agent_x']);
+    expect(missing.exitCode).toBe(1);
+    expect(missing.stderr).toContain('Agent agent_x is not in the project team');
+  }, 120_000);
+
+  it('puts agents without an allowlist in one group with every agent', async () => {
     const triage = await createAgent('Triage');
     const billing = await createAgent('Billing');
     const intake = await createAgent('Intake', []);
 
-    const view = await cli.json<PlatformAgentTeams>(['agents', 'teams']);
-    expect(view.teams.map(t => t.members.map(m => m.id).sort())).toEqual([[triage, billing, intake].sort()]);
-    expect(view.connections).toEqual({ [triage]: null, [billing]: null, [intake]: [] });
+    const team = await cli.json<PlatformAgentTeam>(['agents', 'team']);
+    expect(team.components.map(ids => [...ids].sort())).toEqual([[triage, billing, intake].sort()]);
+    expect(team.agents.map(a => (a.kind === 'managed' ? a.connections : undefined))).toEqual([null, null, []]);
 
-    const text = await cli.run(['agents', 'teams']);
-    expect(plain(text.stdout)).toContain(`Triage (${triage}) · messages any agent`);
+    const text = plain((await cli.run(['agents', 'team'])).stdout);
+    expect(text).toContain(`Triage (${triage}) · messages any agent`);
+    expect(text).toContain('Guidance\n  No guidance set.');
   }, 120_000);
 
   it('sets and clears the note one agent keeps about another', async () => {
@@ -109,7 +153,7 @@ describe('mastra agents teams', () => {
     await writeFile(file, 'Escalate outages to on-call.');
     const set = await cli.run(['agents', 'guidance', 'set', '--file', file]);
     expect(set.exitCode, set.stderr).toBe(0);
-    expect(plain(set.stdout)).toBe('Set the project guidance');
+    expect(plain(set.stdout)).toBe('Set the team guidance');
 
     const shown = await cli.run(['agents', 'guidance', 'get']);
     expect(shown.stdout.trim()).toBe('Escalate outages to on-call.');

@@ -17,7 +17,7 @@ import {
   table,
 } from '../platform/shared.js';
 import { wrapAction } from '../utils.js';
-import { registerAgentTeamsCommands } from './teams.js';
+import { registerAgentTeamCommands } from './team.js';
 
 export function registerAgentsCommand(program: Command) {
   const agents = platformCommand(program, 'agents', 'Create and run managed agents on Mastra Platform');
@@ -250,7 +250,7 @@ export function registerAgentsCommand(program: Command) {
       }),
     );
 
-  registerAgentTeamsCommands(agents);
+  registerAgentTeamCommands(agents);
   return agents;
 }
 
