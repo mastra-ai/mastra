@@ -166,6 +166,8 @@ export async function runStaticDriver({
     const unknownAudience = card !== undefined && card.private === undefined;
     const fallbackPrivately = !!messageId && (privateIds.has(messageId) || unknownAudience);
     const to = privateTo ?? (fallbackPrivately ? requesterId : undefined);
+    // The card's audience, not the message's own visibility, keeps the fallback private.
+    const privateOnly = !privateTo && fallbackPrivately;
     const target = privateEditTarget(messageId, privateTo, privateIds);
     return editOrPostMessage({
       adapter,
@@ -174,6 +176,7 @@ export async function runStaticDriver({
       message: content,
       privateTo: to,
       privateIds,
+      privateOnly,
       logger,
     });
   };

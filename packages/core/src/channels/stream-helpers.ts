@@ -354,9 +354,14 @@ export async function editOrPostMessage(args: {
   privateTo?: string;
   /** Collects the ids of messages that went out privately. */
   privateIds?: Set<string>;
+  /**
+   * The fallback post may only go privately: it replaces a card that is private or whose audience
+   * is unknown. Without a requester, or where the platform has no ephemeral messages, nothing posts.
+   */
+  privateOnly?: boolean;
   logger?: IMastraLogger;
 }): Promise<string | undefined> {
-  const { adapter, chatThread, messageId, message, privateTo, privateIds, logger } = args;
+  const { adapter, chatThread, messageId, message, privateTo, privateIds, privateOnly, logger } = args;
   if (messageId) {
     try {
       await adapter.editMessage(chatThread.id, messageId, message);
@@ -366,6 +371,12 @@ export async function editOrPostMessage(args: {
     }
   }
   try {
+    if (privateOnly) {
+      const sent = privateTo ? await chatThread.postEphemeral(privateTo, message, { fallbackToDM: false }) : null;
+      if (sent) privateIds?.add(sent.id);
+      else logger?.debug?.('[CHANNEL] dropped a replacement for a private card: it can only go privately');
+      return sent?.id;
+    }
     return await postToolMessage(chatThread, message, privateTo, privateIds);
   } catch (e) {
     logger?.debug?.('[CHANNEL] edit-fallback post failed', { error: e });

@@ -2283,6 +2283,31 @@ describe('ChatChannelOutputProcessor', () => {
         },
       );
 
+      it.each([
+        ['the platform has no ephemeral messages', 'U1', true],
+        ['nobody is known to have asked', undefined, false],
+        ['the platform has no ephemeral messages (static)', 'U1', true, false],
+      ] as const)(
+        'never broadcasts a replacement for a card of unknown audience when %s',
+        async (_label, requesterId, noEphemeral, streaming = true) => {
+          const toolDisplay = (event: any) =>
+            event.kind === 'result' ? { kind: 'post', message: 'RESULT' } : undefined;
+          const { channels, calls, chatThread, adapter } = makeChannels({ streaming, toolDisplay });
+          if (noEphemeral) chatThread.postEphemeral = vi.fn(async () => null);
+          adapter.editMessage.mockRejectedValueOnce(new Error('expired'));
+          await drive(
+            channels,
+            [resultChunks[1]],
+            chatThread,
+            { toolCallId: 't1', messageId: 'card-1' },
+            new Map(),
+            requesterId,
+          );
+
+          expect(calls.filter(c => c.kind === 'post')).toEqual([]);
+        },
+      );
+
       it('edits the private card a click came from', async () => {
         const { channels, calls, chatThread } = makeChannels({ streaming: true, toolDisplay: privately });
         // The click stores the card's id that edits it for the clicker (Slack: its response_url).

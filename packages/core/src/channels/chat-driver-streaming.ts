@@ -421,8 +421,19 @@ export async function runStreamingDriver({
     const unknownAudience = card !== undefined && card.private === undefined;
     const fallbackPrivately = !!messageId && (privateIds.has(messageId) || unknownAudience);
     const to = privateTo ?? (fallbackPrivately ? requesterId : undefined);
+    // The card's audience, not the message's own visibility, keeps the fallback private.
+    const privateOnly = !privateTo && fallbackPrivately;
     const target = privateEditTarget(messageId, privateTo, privateIds);
-    await editOrPostMessage({ adapter, chatThread, messageId: target, message, privateTo: to, privateIds, logger });
+    await editOrPostMessage({
+      adapter,
+      chatThread,
+      messageId: target,
+      message,
+      privateTo: to,
+      privateIds,
+      privateOnly,
+      logger,
+    });
   };
 
   for await (const chunk of stream) {
