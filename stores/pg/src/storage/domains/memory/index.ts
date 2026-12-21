@@ -2515,6 +2515,26 @@ export class MemoryPG extends MemoryStorage {
     }
   }
 
+  /** Reads every thread's signal run in one query. */
+  async getSignalRuns({ threadIds }: { threadIds: readonly string[] }): Promise<Map<string, string>> {
+    const ids = [...new Set(threadIds)];
+    for (const threadId of ids) assertNotQueueThreadId(threadId, 'getSignalRuns');
+    const runs = new Map<string, string>();
+    if (ids.length === 0) return runs;
+    const threadsTable = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.#schema) });
+    try {
+      // One array parameter, so the query has no bound-parameter limit to chunk under.
+      const rows = await this.#db.client.manyOrNone<{ id: string; signalRunId: string }>(
+        `SELECT id, "signalRunId" FROM ${threadsTable} WHERE id = ANY($1::text[]) AND "signalRunId" IS NOT NULL`,
+        [ids],
+      );
+      for (const { id, signalRunId } of rows) runs.set(id, signalRunId);
+      return runs;
+    } catch (error) {
+      throw this.#signalError('GET_SIGNAL_RUNS', error, { threadIds: String(ids.length) });
+    }
+  }
+
   async enqueuePendingSignal({
     message,
     toRunId,

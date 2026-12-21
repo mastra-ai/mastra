@@ -31,6 +31,7 @@ import type {
   UpdateObservationalMemoryConfigInput,
 } from '../../types';
 import { StorageDomain } from '../base';
+import { assertNotQueueThreadId } from './queue-thread';
 
 function observationalMemoryNotSupportedError(adapter: string): MastraError {
   return new MastraError({
@@ -55,6 +56,9 @@ function pendingSignalsNotSupportedError(adapterName: string): Error {
 }
 
 // Constants for metadata key validation
+/** How many `getSignalRun` reads the default `getSignalRuns` keeps in flight at once. */
+const SIGNAL_RUN_READ_CONCURRENCY = 8;
+
 const SAFE_METADATA_KEY_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const MAX_METADATA_KEY_LENGTH = 128;
 const DISALLOWED_METADATA_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
@@ -420,6 +424,42 @@ export abstract class MemoryStorage extends StorageDomain {
    */
   async getSignalRun(_args: { threadId: string }): Promise<string | null> {
     throw pendingSignalsNotSupportedError(this.constructor.name);
+  }
+
+  /**
+   * The signal run of each of `threadIds` that has one, by thread id, each as
+   * `getSignalRun` answers it. Threads without a signal run, and threads that
+   * do not exist, are left out of the map. It is a `Map` because thread ids are
+   * caller-chosen strings, such as `__proto__`, that a plain object would
+   * mishandle.
+   *
+   * The default reads each thread separately, at most 8 at once, so every
+   * adapter that implements `getSignalRun` supports it. Adapters with a batch
+   * read override it with one query. The first failed read rejects the call.
+   * @experimental
+   */
+  async getSignalRuns({ threadIds }: { threadIds: readonly string[] }): Promise<Map<string, string>> {
+    const runs = new Map<string, string>();
+    const queue = [...new Set(threadIds)];
+    for (const threadId of queue) assertNotQueueThreadId(threadId, 'getSignalRuns');
+
+    // Each reader takes the next id once its previous read settles, until the queue is empty.
+    const next = async (): Promise<void> => {
+      const threadId = queue.shift();
+      if (threadId === undefined) return;
+      try {
+        const runId = await this.getSignalRun({ threadId });
+        if (runId) runs.set(threadId, runId);
+      } catch (error) {
+        // The call already rejects with this error; stop the other readers from starting new reads.
+        queue.length = 0;
+        throw error;
+      }
+      return next();
+    };
+
+    await Promise.all(Array.from({ length: Math.min(SIGNAL_RUN_READ_CONCURRENCY, queue.length) }, next));
+    return runs;
   }
 
   /**
