@@ -180,6 +180,26 @@ it("lets an agent's project-level grant back a server it binds in any environmen
   expect(await check(token)).toMatchObject({ ok: false, rejection: 'no_credential' });
 });
 
+it("does not let an agent's org-level grant back bindings in a project", async () => {
+  const { vault } = await setup();
+  const parent = await vault.grants.create({
+    orgId: scope.orgId,
+    agentId: 'deployer',
+    label: 'platform',
+    credential: { type: 'source', source: 'sa', secret: 'agent-key' },
+  });
+  const server = await vault.bind({
+    ...scope,
+    agentId: 'deployer',
+    proxyUrl: 'https://vault.example.com',
+    delivery: { type: 'remote' },
+    target: { type: 'server', serverId: 'org-wide' },
+  });
+  await expect(
+    server.grants.add({ label: 'platform', credential: { type: 'parent', grantId: parent.id } }),
+  ).rejects.toThrow('not usable');
+});
+
 it("lets a user's org-level grant cover an environment-only binding", async () => {
   const { vault } = await setup();
   const parent = await vault.grants.create({

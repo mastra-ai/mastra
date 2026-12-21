@@ -284,19 +284,23 @@ export class Vault implements VaultBroker {
         throw new Error('Invalid Vault grant');
     return rows;
   }
-  /** The active, signed user- or agent-owned grant (at the binding's scope or wider) `grantId` that `principal` may use, or `undefined`. */
+  /** The active, signed grant (at the binding's scope, a user's wider scope, or an agent's project scope) `grantId` that `principal` may use, or `undefined`. */
   async #parent(scope: VaultScope, principal: VaultPrincipal, grantId: string) {
     let row = (
       await this.#opts.storage.listActiveGrantsForOwners({ ...scope, owners: ownersFor(scope, principal) })
     ).find(r => r.id === grantId);
     let at: VaultScope = scope;
-    // A user or agent grant scoped to the org, or to the binding's project, covers the binding too.
-    const widerOwners: VaultSubject[] = [
-      ...(principal.agentId ? [{ kind: 'agent' as const, id: principal.agentId }] : []),
-      ...(principal.userId ? [{ kind: 'user' as const, id: principal.userId }] : []),
-    ];
+    // A user grant scoped to the org or the binding's project covers the binding too; an agent grant
+    // only reaches across environments of its own project, never across the org.
     if (!row)
       for (const wider of scopesAbove(scope)) {
+        const widerOwners: VaultSubject[] = [
+          ...(principal.agentId && wider.projectId !== undefined
+            ? [{ kind: 'agent' as const, id: principal.agentId }]
+            : []),
+          ...(principal.userId ? [{ kind: 'user' as const, id: principal.userId }] : []),
+        ];
+        if (!widerOwners.length) continue;
         row = (await this.#opts.storage.listActiveGrantsForOwners({ ...wider, owners: widerOwners })).find(
           r => r.id === grantId,
         );
@@ -311,7 +315,9 @@ export class Vault implements VaultBroker {
       row.orgId !== at.orgId ||
       row.projectId !== at.projectId ||
       row.environmentId !== at.environmentId ||
-      (at !== scope && row.ownerKind !== 'user' && row.ownerKind !== 'agent') ||
+      (at !== scope &&
+        row.ownerKind !== 'user' &&
+        !(row.ownerKind === 'agent' && at.projectId !== undefined && at.projectId === scope.projectId)) ||
       !usableBy(row, principal) ||
       !(await this.#valid('grant', row))
     )

@@ -2,12 +2,12 @@
 '@mastra/core': minor
 ---
 
-Vault bindings can now borrow an agent's project- or org-level grant, not only a user's. An agent can bind a server in any environment of its project to the grant it was given, and revoking that grant cuts the server off on its next request.
+Vault bindings can now borrow an agent's project-level grant, not only a user's. An agent can bind a server in any environment of the same project to the grant it was given, and revoking that grant cuts the server off on its next request. Agent grants never reach across projects: an agent's org-level grant does not back bindings inside a project, while user grants keep inheriting from the project and org as before.
 
 ```ts
 const grant = await vault.grants.create({ orgId, projectId, agentId, label: 'platform', credential });
 
-const server = await vault.bind({
+const server = await vault.getBinding({
   orgId,
   projectId,
   environmentId,
