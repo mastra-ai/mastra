@@ -250,25 +250,29 @@ describe('evented workflow tracing across processes', () => {
     expect(order[0]).toBe('subscribed');
   });
 
-  // The worker that opened the run span hears of the suspend on `workflows-finish`. Here that is held back.
+  // The suspend is held back: on `workflows`, where a worker handles it, or on `workflows-finish`, where the worker
+  // that opened the run span hears of it.
   let suspendHeard: PromiseWithResolvers<void>;
+  let heldOn: 'workflows' | 'workflows-finish';
   class HeldSuspendPubSub extends UnixSocketPubSub {
     subscribe(...[topic, cb, options]: Parameters<UnixSocketPubSub['subscribe']>) {
       const held: EventCallback = async (event, ack) => {
         if (event.type === 'workflow.suspend') await suspendHeard.promise;
         return cb(event, ack);
       };
-      return super.subscribe(topic, topic === 'workflows-finish' ? held : cb, options);
+      return super.subscribe(topic, topic === heldOn ? held : cb, options);
     }
   }
 
   // The run goes on from the API process, or from the worker that holds the run span, whose span it then replaces.
   it.each([
-    ['resumed from the API process', 'api', 'resume'],
-    ['resumed from the worker that opened its span', 'opener', 'resume'],
-    ['time traveled from the API process', 'api', 'timeTravel'],
-  ] as const)('ends the run span of a run %s before its worker hears of the suspend', async (_, from, how) => {
+    ['resumed from the API process', 'workflows-finish', 'api', 'resume'],
+    ['resumed from the worker that opened its span', 'workflows-finish', 'opener', 'resume'],
+    ['time traveled from the API process', 'workflows-finish', 'api', 'timeTravel'],
+    ['resumed from the API process', 'workflows', 'api', 'resume'],
+  ] as const)('ends the run span of a run %s when the suspend is late on %s', async (_, late, from, how) => {
     suspendHeard = Promise.withResolvers();
+    heldOn = late;
     const api = await startProcess(false);
     const workers = [
       await startProcess(true, new HeldSuspendPubSub(socket())),

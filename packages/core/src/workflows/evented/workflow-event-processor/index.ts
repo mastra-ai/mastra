@@ -162,8 +162,9 @@ export type ProcessorArgs = {
    */
   runTracingContext?: WorkflowStateTracingContext;
   /**
-   * Set on each delivery: the id of the run span its execution saved with the run. A resume, time travel or restart
-   * saves its own, so the finish notice of such an execution names another span than the execution before it.
+   * Set on each delivery, and carried on the events it publishes: the id of the run span its execution saved with the
+   * run. A resume, time travel or restart saves its own, so the finish notice of such an execution names another span
+   * than the execution before it.
    */
   runSpanId?: string;
 };
@@ -4915,6 +4916,7 @@ export class WorkflowEventProcessor extends EventProcessor {
     state,
     outputOptions,
     guardedOnlySnapshotId,
+    runSpanId,
   }: {
     workflow: Workflow;
     workflowId: string;
@@ -4939,6 +4941,7 @@ export class WorkflowEventProcessor extends EventProcessor {
     state: Record<string, any>;
     outputOptions?: { includeState?: boolean; includeResumeLabels?: boolean };
     guardedOnlySnapshotId?: string;
+    runSpanId?: string;
   }) {
     const baseState = resolveCurrentState({ stepResults, state });
     // Merge each branch's setState() delta key-by-key on top of the resolved
@@ -5031,6 +5034,7 @@ export class WorkflowEventProcessor extends EventProcessor {
           executionPath: [parentIdx, reportedBranch.idx],
           resumeSteps,
           parentWorkflow,
+          runSpanId,
           stepResults: { ...stepResults, __state: currentState },
           prevResult: {
             ...reportedResult,
@@ -5115,6 +5119,7 @@ export class WorkflowEventProcessor extends EventProcessor {
     guardedOnlySnapshotId,
     forEachIndex,
     nestedRunId,
+    runSpanId,
   }: ProcessorArgs) {
     // Extract state from prevResult if it was updated by the step
     // For nested workflow completion (parentContext present), prefer the passed state
@@ -5617,6 +5622,7 @@ export class WorkflowEventProcessor extends EventProcessor {
               executionPath: [executionPath[0]!],
               resumeSteps,
               parentWorkflow,
+              runSpanId,
               stepResults: { ...stepResults, [getEntryId(step.step)]: foreachSuspendResult },
               prevResult: foreachSuspendResult,
               activeStepsPath,
@@ -5863,6 +5869,7 @@ export class WorkflowEventProcessor extends EventProcessor {
           workflow,
           workflowId,
           runId,
+          runSpanId,
           branchEntry: parentEntry,
           branchExecutionPath: executionPath,
           latestBranchResult: prevResult,
@@ -5925,6 +5932,7 @@ export class WorkflowEventProcessor extends EventProcessor {
           executionPath,
           resumeSteps,
           parentWorkflow,
+          runSpanId,
           stepResults,
           prevResult,
           activeStepsPath,
@@ -6015,6 +6023,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         workflow,
         workflowId,
         runId,
+        runSpanId,
         branchEntry: step,
         branchExecutionPath: executionPath,
         latestBranchResult: prevResult,
@@ -6694,8 +6703,10 @@ export class WorkflowEventProcessor extends EventProcessor {
     // `endWorkflow` publishes `workflow: undefined`. An in-process pubsub hands that key on, and it
     // would override the resolved workflow in the processor's args.
     const { sentStartedBy, workflow: _sentWorkflow, ...eventData } = data as Record<string, any>;
-    // The start of a resume, time travel or restart carries the span it saves with the run.
-    const runSpanId = (eventData.runTracingContext ?? currentState?.tracingContext)?.spanId;
+    // The start of a resume, time travel or restart carries the span it saves with the run. An event that names the
+    // span of its execution keeps it: the run may have saved the span of a later execution since it was published.
+    const runSpanId =
+      eventData.runTracingContext?.spanId ?? eventData.runSpanId ?? currentState?.tracingContext?.spanId;
     const workflowData = { ...(eventData as Omit<ProcessorArgs, 'workflow'>), eventId: event.id, runSpanId };
     // An event of a later execution of a run whose first span this processor holds: the span is not of this
     // execution. It nests none of its steps and ends with none of its ends. It waits for its own finish.
