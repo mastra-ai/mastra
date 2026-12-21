@@ -10,6 +10,9 @@ import { isModelInferenceEnabled } from './features';
 /** Propagated dd-trace tag that dd-trace uses as the LLM Observability trace ID. */
 export const LLMOBS_TRACE_ID_TAG = '_dd.p.llmobs_trace_id';
 
+/** Propagated dd-trace tag that dd-trace uses as the LLM Observability parent of a span with no local parent. */
+export const LLMOBS_PARENT_ID_TAG = '_dd.p.llmobs_parent_id';
+
 export function toLlmObsTraceId(traceId: string): string | undefined {
   return /^[0-9a-f]{1,32}$/i.test(traceId) ? traceId.toLowerCase().padStart(32, '0') : undefined;
 }
