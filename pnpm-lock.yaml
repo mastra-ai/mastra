@@ -235,6 +235,10 @@ overrides:
   '@opentelemetry/configuration>yaml': 2.9.1
   strnum@<2.4.2: 2.4.2
   inline-style-parser@<0.2.9: 0.2.9
+  cmake-js>tar: ^8.1.0
+  node-gyp>tar: ^8.1.0
+  pacote>tar: ^8.1.0
+  inngest-cli>tar: ^8.1.0
 
 packageExtensionsChecksum: sha256-vxyoSfXYOAgwJktwtgvOAiauHf6f2CBc3EplloJjW4E=
 
@@ -31590,6 +31594,10 @@ packages:
     resolution: {integrity: sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==}
     engines: {node: '>=18'}
 
+  tar@8.1.10:
+    resolution: {integrity: sha512-2IlAw0dLp0+kNuJYBrd8mqvIWu7TBJUY3+C0iJW2FvjIKGlzxwVVGN37xrdjvMzCmwxBgDSSYUjJa5LvAvw5Cg==}
+    engines: {node: '>=22'}
+
   tarn@3.1.2:
     resolution: {integrity: sha512-3RTvqKZcK/17jnJ8rMKFXbyNogywTs1z0gVPPwFsJGX46rkmUHOdIaSQ/aVO1rS7nH+soiXiWk7rvUXxndm8Dg==}
     engines: {node: '>=8.0.0'}
@@ -31963,6 +31971,7 @@ packages:
 
   tw-animate-css@1.4.0:
     resolution: {integrity: sha512-7bziOlRqH0hJx80h/3mbicLW7o8qLsH5+RaLR2t+OHM3D0JlWGODQKQ4cxbK7WlvmUxpcj6Kgu6EKqjrGFe3QQ==}
+    deprecated: Versions prior to 1.5.0 are no longer maintained. Please update to version 1.5.0+
 
   tweetnacl@0.14.5:
     resolution: {integrity: sha512-KXXFFdAbFXY4geFIwoyNK+f5Z1b7swfXABfL7HXCmoIWMKU3dmS26672A4EeQtDzLKy7SXmfBu51JolvEKwtGA==}
@@ -45565,7 +45574,7 @@ snapshots:
       '@stryker-mutator/util': 10.0.0
       semver: 7.8.6
       tslib: 2.8.1
-      vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(jsdom@30.1.3(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@22.20.8)(typescript@7.0.2))(vite@8.3.8(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
+      vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(jsdom@30.1.3(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@22.20.8)(typescript@6.0.3))(vite@8.3.8(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
 
   '@supabase/auth-js@2.119.2':
     dependencies:
@@ -48745,7 +48754,7 @@ snapshots:
       node-api-headers: 1.9.0
       rc: 1.2.8
       semver: 7.8.6
-      tar: 7.5.24
+      tar: 8.1.10
       url-join: 4.0.1
       which: 6.0.1
       yargs: 18.2.0
@@ -51984,7 +51993,7 @@ snapshots:
       adm-zip: 0.6.1
       debug: 4.4.3(supports-color@10.2.2)
       node-fetch: 2.7.0(encoding@0.1.14)
-      tar: 7.5.24
+      tar: 8.1.10
     transitivePeerDependencies:
       - encoding
       - supports-color
@@ -54036,7 +54045,7 @@ snapshots:
       nopt: 9.0.0
       proc-log: 6.1.0
       semver: 7.8.6
-      tar: 7.5.24
+      tar: 8.1.10
       tinyglobby: 0.2.17
       undici: 8.14.1
       which: 6.0.1
@@ -54734,7 +54743,7 @@ snapshots:
       proc-log: 6.1.0
       sigstore: 4.1.1(supports-color@10.2.2)
       ssri: 14.0.0
-      tar: 7.5.24
+      tar: 8.1.10
     transitivePeerDependencies:
       - supports-color
 
@@ -58124,6 +58133,8 @@ snapshots:
       minipass: 7.1.3
       minizlib: 3.1.0
       yallist: 5.0.0
+
+  tar@8.1.10: {}
 
   tarn@3.1.2: {}
 

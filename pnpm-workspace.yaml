@@ -586,6 +586,11 @@ overrides:
   '@opentelemetry/configuration>yaml': 2.9.1
   'strnum@<2.4.2': 2.4.2
   'inline-style-parser@<0.2.9': 0.2.9
+  # Remaining tar@7 consumers (e2b and @daytona/sdk are handled in #32541).
+  'cmake-js>tar': ^8.1.0
+  'node-gyp>tar': ^8.1.0
+  'pacote>tar': ^8.1.0
+  'inngest-cli>tar': ^8.1.0
 allowBuilds:
   '@clerk/shared': false
   '@datadog/native-appsec': false
