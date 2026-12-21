@@ -52,7 +52,7 @@ import {
 import { withExecutionStreamProducer } from './execution-stream-publisher';
 import { currentRunFenceScope } from './run-fence-scope';
 import type { ExtendedRunRegistry } from './run-registry';
-import { getRunRegistryEntry } from './run-registry';
+import { getRunRegistryEntry, isRunRegisteredOnBus } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun, readConsumedSignalIds } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
@@ -1053,7 +1053,10 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     if (!admission) return agentThreadStreamRuntime.getThreadLeaseOwnerRunId(pubsub, thread);
     if ((await admission.getThreadById({ threadId: thread.threadId }))?.resourceId !== thread.resourceId)
       return undefined;
-    return (await admission.getSignalRun({ threadId: thread.threadId })) ?? undefined;
+    const runId = (await admission.getSignalRun({ threadId: thread.threadId })) ?? undefined;
+    // A bus that reaches no other process reaches only a run this process holds on that bus.
+    if (!runId || !pubsub || reachesOtherProcesses(pubsub) || isRunRegisteredOnBus(runId, pubsub)) return runId;
+    return agentThreadStreamRuntime.getThreadLeaseOwnerRunId(pubsub, thread);
   }
 
   /**

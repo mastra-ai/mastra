@@ -5134,13 +5134,11 @@ export class AgentThreadStreamRuntime {
     state.activeThreadRunIds.delete(key);
     if (state.activeThreadStreamIds.get(key) === record.streamId) state.activeThreadStreamIds.delete(key);
     this.#stopReadingDisplacedRun(state, runId);
-    // An admitted run holds no lease, and a parked one stays resumable: nothing is handed on.
-    if (record.admitted) {
-      this.#releaseUnusedThreadControlSubscription(state, key);
-      return true;
-    }
     if (this.#hasPendingThreadWork(state, key)) {
       void this.#drainPendingSignals(state, pubsub, key, record);
+    } else if (record.admitted) {
+      // An admitted run holds no lease, and a parked one stays resumable: nothing is handed on.
+      this.#releaseUnusedThreadControlSubscription(state, key);
     } else {
       this.#releaseThreadLease(pubsub, key, runId);
     }

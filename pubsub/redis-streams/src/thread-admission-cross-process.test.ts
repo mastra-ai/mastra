@@ -347,6 +347,31 @@ describe('a thread runs one turn at a time across servers', () => {
       180_000,
     );
 
+    it('a message queued behind an approval on its server runs once after a direct turn from another server ends, and the approval still runs', async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner');
+      owner.send({ cmd: 'park', text: 'pay: the invoice' });
+      const { runId } = await owner.next('parked');
+      owner.send({ cmd: 'queue', text: 'queued: and then?' });
+      expect((await owner.next('queued')).error).toBeUndefined();
+      const other = await d.server('other');
+      other.send({ cmd: 'stream', text: 'direct: hello' });
+      expect(await other.next('done')).toMatchObject({ reply: 'B aPaid=false' });
+
+      await until(
+        async () => (await d.storedTexts()).some(text => text.includes('queued answered')),
+        'the queued reply',
+      );
+      const queued = d.events('model-open', 'Q');
+      expect(queued).toHaveLength(1);
+      expect(queued[0]!.replies).toContain('B aPaid=false');
+      owner.send({ cmd: 'approve', runId });
+      expect(await owner.next('approved')).toMatchObject({ reply: 'A paid' });
+      expect(d.events('pay-executed')).toHaveLength(1);
+      expect((await d.storedTexts()).filter(text => text.includes('queued: and then?'))).toHaveLength(1);
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
+
     // A message woken from a server that never saw the parked run is stored for that run, as on the thread lease, and
     // starts no turn; the approval given from another server takes it.
     it('a message woken from a server that never saw a parked approval is delivered to it, and the approval takes it once and runs once', async () => {
