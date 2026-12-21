@@ -1,5 +1,35 @@
 # @mastra/core
 
+## 1.92.0-alpha.8
+
+### Minor Changes
+
+- Filter Knowledge pages by exact top-level `properties` in `listPages` and `searchPages`. Use an empty query to match properties alone. This search requires both values: ([#34086](https://github.com/mastra-ai/mastra/pull/34086))
+
+  ```ts
+  await knowledge.searchPages({ query: '', read: 'all', properties: { status: 'open', threadId: 't1' } });
+  ```
+
+  The `knowledge_search` tool accepts `pageProperties` separately from its sequence item `properties` filter.
+
+### Patch Changes
+
+- Fixed `run.start({ inputData })` types so callers can omit fields that have a `.default()`. `getInitData()` and steps still see the parsed input, with defaults applied. ([#34037](https://github.com/mastra-ai/mastra/pull/34037))
+
+- Fixed `sendMessage`/`sendSignal` with a `runId` delivering into whichever run is active on the thread. When a different run of the same agent is active, or wins the thread while the signal is waking it, a signal pinned to another run now resolves `{ action: 'discard' }` instead of joining that run. On an idle thread a pinned signal still follows `ifIdle` (default `wake`). ([#34045](https://github.com/mastra-ai/mastra/pull/34045))
+
+  If you passed a `runId` only to reach the thread, drop it to target whatever run is active:
+
+  ```ts
+  // Before: runId pointed at an earlier run but landed in the active one
+  agent.sendMessage('follow-up', { resourceId, threadId, runId: earlierRunId });
+
+  // After: target the thread
+  agent.sendMessage('follow-up', { resourceId, threadId });
+  ```
+
+- `result.object` from `structuredOutput` is now typed with the schema's parsed output, so `.default()` fields are no longer optional. ([#34038](https://github.com/mastra-ai/mastra/pull/34038))
+
 ## 1.92.0-alpha.7
 
 ### Patch Changes

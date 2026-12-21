@@ -1,5 +1,16 @@
 # @mastra/deployer
 
+## 1.92.0-alpha.8
+
+### Patch Changes
+
+- Fixed `mastra build` dropping side-effect imports from your own source files, such as `import './setup'` for env setup, polyfills or OpenTelemetry. Project files now keep their side effects; dependencies are still tree-shaken as before. ([#34099](https://github.com/mastra-ai/mastra/pull/34099))
+
+- Fixed `mastra build` for an app at the workspace root that no workspace glob lists. Its `workspace:*` dependencies are now packaged as local tarballs instead of being written as registry versions, which made `npm install` fail with E404 for unpublished packages. ([#34104](https://github.com/mastra-ai/mastra/pull/34104))
+- Updated dependencies [[`93186c7`](https://github.com/mastra-ai/mastra/commit/93186c79ed2bd08121ae3b597158da1455cb5f16), [`62686bf`](https://github.com/mastra-ai/mastra/commit/62686bfe5d039137f5e3f9306a2d19b16e446730), [`01d1ba5`](https://github.com/mastra-ai/mastra/commit/01d1ba5215eff3bfb6e46f8be9c67c04871ea99d), [`9e629f3`](https://github.com/mastra-ai/mastra/commit/9e629f3bb48fffad98bcdfa81c9267ccda866adb)]:
+  - @mastra/core@1.92.0-alpha.8
+  - @mastra/server@1.92.0-alpha.8
+
 ## 1.92.0-alpha.7
 
 ### Patch Changes
