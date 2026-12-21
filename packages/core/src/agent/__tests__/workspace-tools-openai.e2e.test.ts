@@ -21,6 +21,30 @@ import { Agent } from '../agent';
 
 setupDummyApiKeys(getLLMTestMode(), ['openai']);
 
+function sortJsonKeys(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sortJsonKeys);
+  }
+
+  if (value && typeof value === 'object') {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) {
+      sorted[key] = sortJsonKeys((value as Record<string, unknown>)[key]);
+    }
+    return sorted;
+  }
+
+  return value;
+}
+
+function canonicalizeToolArguments(value: string): string {
+  try {
+    return JSON.stringify(sortJsonKeys(JSON.parse(value)));
+  } catch {
+    return value;
+  }
+}
+
 function removeRequestNoise(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(removeRequestNoise);
@@ -33,7 +57,12 @@ function removeRequestNoise(value: unknown): unknown {
         continue;
       }
 
-      normalized[key] = removeRequestNoise(nestedValue);
+      // #34007 rewrites history tool-call inputs into schema key order. Recordings
+      // still store the earlier argument key order, so compare the parsed objects.
+      normalized[key] =
+        key === 'arguments' && typeof nestedValue === 'string'
+          ? canonicalizeToolArguments(nestedValue)
+          : removeRequestNoise(nestedValue);
     }
 
     return normalized;

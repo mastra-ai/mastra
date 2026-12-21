@@ -801,6 +801,57 @@
                       "retryCount": 0
                     },
                     "output": {
+                      "prompt": [
+                        {
+                          "role": "system",
+                          "content": "You are a test agent"
+                        },
+                        {
+                          "role": "user",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Calculate 5 + 3"
+                            }
+                          ]
+                        },
+                        {
+                          "role": "assistant",
+                          "content": [
+                            {
+                              "type": "tool-call",
+                              "toolCallId": "call-calc-1",
+                              "toolName": "calculator",
+                              "input": {
+                                "operation": "add",
+                                "a": 5,
+                                "b": 3
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "role": "tool",
+                          "content": [
+                            {
+                              "type": "tool-result",
+                              "toolCallId": "call-calc-1",
+                              "toolName": "calculator",
+                              "output": {
+                                "type": "json",
+                                "value": {
+                                  "result": 8
+                                }
+                              },
+                              "input": {
+                                "operation": "add",
+                                "a": 5,
+                                "b": 3
+                              }
+                            }
+                          ]
+                        }
+                      ],
                       "shortCircuited": false
                     }
                   }
