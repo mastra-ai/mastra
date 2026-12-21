@@ -214,9 +214,10 @@ describe('Knowledge pin text under pressure', () => {
     { scenario: 'long then short', sizes: [700, 1] },
     { scenario: 'two long', sizes: [700, 700] },
     { scenario: 'short then long with overflow', sizes: [1, 700, 700], maxPins: 2 },
+    { scenario: 'long labels in a tight budget', sizes: [700, 700, 700], longNames: true, maxTokens: 120 },
     { scenario: 'many long', sizes: Array<number>(30).fill(700) },
     { scenario: 'configured page and listing before stored pins', sizes: [700, 1], config: true },
-  ])('keeps body text in priority order: $scenario', async ({ sizes, maxPins, config }) => {
+  ])('keeps body text in priority order: $scenario', async ({ sizes, maxPins, config, longNames, maxTokens = 500 }) => {
     const storage = new InMemoryStore();
     const knowledge = new Knowledge({
       storage,
@@ -227,7 +228,7 @@ describe('Knowledge pin text under pressure', () => {
           pinnedContext: config ? ['org:$orgId#guide', { list: 'org:$orgId' }] : [],
         },
       },
-      pinnedContext: { maxPins, maxTokens: 500 },
+      pinnedContext: { maxPins, maxTokens },
     });
     const pages = (await storage.getStore('knowledge'))!;
     const { scope } = await pages.materializeScope({
@@ -248,7 +249,7 @@ describe('Knowledge pin text under pressure', () => {
       const page = await pages.createPage({
         parentId: scope.id,
         key: `page${i}`,
-        name: `Page ${i}`,
+        name: `Page ${i}` + (longNames ? ' label'.repeat(40) : ''),
         body: `Instruction ${i}. ` + 'word '.repeat(size),
         provenance: host,
       });
@@ -259,13 +260,13 @@ describe('Knowledge pin text under pressure', () => {
       });
     }
     const pins = await knowledge.getPinnedContext({ principals: ['org:acme', 'role:acme:vip'], read: true });
-    expect(pins.reduce((sum, pin) => sum + estimateTokenCount(pin.text), 0)).toBeLessThanOrEqual(500);
+    expect(pins.reduce((sum, pin) => sum + estimateTokenCount(pin.text), 0)).toBeLessThanOrEqual(maxTokens);
     if (config) {
       expect(pins[0]?.text).toContain('Important guidance');
       expect(pins[1]?.text).toContain('Pages under Org');
     }
     const stored = pins.slice(config ? 2 : 0).filter(pin => pin.id !== PIN_OVERFLOW_ID);
-    expect(stored[0]?.text ?? pins.at(-1)?.text).toContain('Instruction 0.');
+    expect(stored[0]?.text).toContain('Instruction 0.');
     expect(stored.length).toBeGreaterThanOrEqual(2);
     for (const pin of stored) expect(pin.text).toContain('Instruction');
     if (sizes.length === 2) expect(stored[1]?.text).toContain('Instruction 1.');
