@@ -65,7 +65,7 @@ const LayoutStory = ({ reconnecting = false, status = false, singleProvider = fa
     <div className="flex h-[420px] flex-col justify-end gap-1.5">
       <p className="text-body-sm text-muted-foreground">Transcript content stays put when the header opens.</p>
       <Composer aria-label="Message composer">
-        <ComposerHeader placement="overlay" open={reconnecting}>
+        <ComposerHeader open={reconnecting}>
           <ComposerHeaderRow role="status" aria-live="polite">
             <Spinner size="sm" aria-hidden="true" role="presentation" />
             <ComposerHeaderContent>Reconnecting…</ComposerHeaderContent>

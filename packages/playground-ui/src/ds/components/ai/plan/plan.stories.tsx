@@ -9,7 +9,6 @@ import {
   PlanControls,
   PlanCopyButton,
   PlanExpandButton,
-  PlanFile,
   PlanHeader,
   PlanHeaderActions,
   PlanIntro,
@@ -96,7 +95,7 @@ export const Default: Story = {
 
 export const Collapsed: Story = {
   render: () => (
-    <Plan collapsedHeight={160}>
+    <Plan>
       <PlanHeader>
         <PlanLabel />
       </PlanHeader>
@@ -108,28 +107,6 @@ export const Collapsed: Story = {
         <PlanMain>
           <PlanContent>{`## Checklist\n\n${longPlanMarkdown}`}</PlanContent>
           <PlanControls />
-        </PlanMain>
-      </PlanBody>
-    </Plan>
-  ),
-};
-
-export const FileUnavailable: Story = {
-  render: () => (
-    <Plan>
-      <PlanHeader>
-        <PlanLabel />
-        <PlanHeaderActions>
-          <PlanStatus variant="warning">Missing</PlanStatus>
-        </PlanHeaderActions>
-      </PlanHeader>
-      <PlanBody>
-        <PlanIntro>
-          <PlanTitle>Plan file unavailable</PlanTitle>
-          <PlanPath>/workspace/.mastracode/plans/missing.md</PlanPath>
-        </PlanIntro>
-        <PlanMain>
-          <PlanFile>/workspace/.mastracode/plans/missing.md</PlanFile>
         </PlanMain>
       </PlanBody>
     </Plan>
