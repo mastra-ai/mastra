@@ -24,6 +24,12 @@
         "values": ["none", "low", "medium", "high"]
       }
     ],
+    "glm-5.2": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
     "deepseek-flash": [
       {
         "type": "effort",
@@ -39,10 +45,10 @@
         "values": ["high", "max"]
       }
     ],
-    "glm-5.2": [
+    "kimi-k3": [
       {
         "type": "effort",
-        "values": ["none", "high"]
+        "values": ["low", "high", "max"]
       }
     ],
     "deepseek-v4-flash": [
@@ -55,12 +61,6 @@
       {
         "type": "toggle"
       },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "kimi-k3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

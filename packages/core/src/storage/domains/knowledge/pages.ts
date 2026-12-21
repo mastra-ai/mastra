@@ -25,6 +25,7 @@ import {
   MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS,
 } from '@internal/core/knowledge-compat';
 import { estimateTokenCount } from 'tokenx';
+import type { KnowledgeRecordBinding } from '../../../knowledge/schema-runtime';
 
 /**
  * Who changed something, recorded on every page and note change.
@@ -112,6 +113,16 @@ export interface KnowledgeHiddenItemTypes {
   except?: { addresses: string[]; prefixes: string[]; parentIds: string[] };
 }
 
+export interface KnowledgePageFacts {
+  schema?: string;
+  type?: string;
+  properties?: Record<string, unknown>;
+  /** Host-only creation policy for direct children. */
+  requireStrictPages?: boolean;
+  /** @internal Reviewed definition used for this record. */
+  schemaBinding?: KnowledgeRecordBinding & { strict: boolean };
+}
+
 /**
  * A topic or entity. A scope is a page marked as a boundary (`isScope`, with an `address`). Every
  * page belongs to exactly one home scope (`scopeId`, the nearest scope page at or above it); a scope
@@ -119,7 +130,7 @@ export interface KnowledgeHiddenItemTypes {
  *
  * @experimental
  */
-export interface KnowledgePage {
+export interface KnowledgePage extends KnowledgePageFacts {
   id: string;
   /** The home scope's page id. Equal to `id` for a scope page. */
   scopeId: string;
@@ -406,6 +417,26 @@ export const MAX_KNOWLEDGE_PAGE_BODY_LINKS = 1_000;
 
 /** Longest body-link ref key core stores; a longer `[[ref]]` stays plain text. Stores may size the column to it. @experimental */
 export const MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH = 512;
+export const MAX_KNOWLEDGE_PAGE_SEGMENT_LENGTH = 512;
+
+/** @experimental Stores advertise these only after verifying their schema. */
+export interface KnowledgeLimits {
+  readonly pageDepth: number;
+  readonly linkRefLength: number;
+}
+export const EXTENDED_KNOWLEDGE_LIMITS = Object.freeze({ pageDepth: 100, linkRefLength: 8192 });
+const legacyLimits = Object.freeze({
+  pageDepth: MAX_KNOWLEDGE_PAGE_DEPTH,
+  linkRefLength: MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
+});
+export function knowledgeLimits(store: { readonly knowledgeLimits?: KnowledgeLimits }): KnowledgeLimits {
+  const limits = store.knowledgeLimits;
+  if (!limits) return legacyLimits;
+  return {
+    pageDepth: Math.min(limits.pageDepth, EXTENDED_KNOWLEDGE_LIMITS.pageDepth),
+    linkRefLength: Math.min(limits.linkRefLength, EXTENDED_KNOWLEDGE_LIMITS.linkRefLength),
+  };
+}
 
 /**
  * Maximum page description in estimated tokens (tokenx), enforced by every adapter on create and
@@ -488,8 +519,8 @@ export class KnowledgeMoveTooLargeError extends Error {
 
 /** @experimental */
 export class KnowledgePageDepthError extends Error {
-  constructor(pageId: string) {
-    super(`Page ${pageId} would sit more than ${MAX_KNOWLEDGE_PAGE_DEPTH} levels below its home scope.`);
+  constructor(pageId: string, limit: number = MAX_KNOWLEDGE_PAGE_DEPTH) {
+    super(`Page ${pageId} would sit more than ${limit} levels below its home scope.`);
     this.name = 'KnowledgePageDepthError';
   }
 }
@@ -722,6 +753,8 @@ export interface KnowledgeNoteListOutput {
 
 /** @experimental */
 export interface CreateKnowledgePageInput {
+  /** @internal Whole record validated by the Knowledge writer. */
+  record?: KnowledgePageFacts;
   id?: string;
   /** The tree parent: a scope page for a top-level page, or any page in the same scope. */
   parentId: string;
@@ -742,6 +775,8 @@ export interface CreateKnowledgePageInput {
 
 /** @experimental */
 export interface UpdateKnowledgePageInput {
+  /** @internal Whole record validated by the Knowledge writer. */
+  record?: KnowledgePageFacts;
   id: string;
   expectedVersion: number;
   name?: string;
@@ -755,6 +790,8 @@ export interface UpdateKnowledgePageInput {
 
 /** @experimental */
 export interface MoveKnowledgePageInput {
+  /** @internal Whole record validated by the Knowledge writer. */
+  record?: KnowledgePageFacts;
   id: string;
   expectedVersion: number;
   /** New tree parent. A different scope moves the page and its subtree to that scope. */

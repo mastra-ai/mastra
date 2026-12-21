@@ -164,6 +164,285 @@ describe('AISDKV5LanguageModel', () => {
     expect(prepared.tools?.[0]).toEqual(tool);
   });
 
+  describe('native OpenAI strict requests', () => {
+    const openaiModel = () => Object.assign(createMockV2Model(), { provider: 'openai.responses' });
+    const optionalSchema = {
+      type: 'object',
+      properties: { query: { type: 'string' }, limit: { type: 'number' } },
+      required: ['query'],
+    };
+    const strictReadySchema = {
+      type: 'object',
+      properties: { id: { type: 'string', minLength: 3 } },
+      required: ['id'],
+      additionalProperties: false,
+    };
+
+    it('prepares a tool sent with strict: false when another tool makes the request strict', async () => {
+      const model = openaiModel();
+      await new AISDKV5LanguageModel(model).doGenerate({
+        prompt: [],
+        tools: [
+          { type: 'function', name: 'search', strict: false, inputSchema: optionalSchema },
+          { type: 'function', name: 'lookup', strict: true, inputSchema: strictReadySchema },
+        ],
+      } as any);
+
+      const call = (model.doGenerate as ReturnType<typeof vi.fn>).mock.calls[0][0];
+      expect(call.providerOptions.openai.strictJsonSchema).toBe(true);
+      expect(call.tools[0].inputSchema.required).toEqual(['query', 'limit']);
+      expect(call.tools[0].inputSchema.properties.limit).toEqual({ type: ['number', 'null'] });
+      expect(call.tools[0].inputSchema.additionalProperties).toBe(false);
+      expect(call.tools[1].inputSchema).toEqual(strictReadySchema);
+    });
+
+    it('prepares a tool sent with strict: false when strict structured output makes the request strict', async () => {
+      const model = openaiModel();
+      await new AISDKV5LanguageModel(model).doGenerate({
+        prompt: [],
+        providerOptions: { openai: { strictJsonSchema: true } },
+        tools: [{ type: 'function', name: 'search', strict: false, inputSchema: optionalSchema }],
+      } as any);
+
+      const call = (model.doGenerate as ReturnType<typeof vi.fn>).mock.calls[0][0];
+      expect(call.tools[0].inputSchema.required).toEqual(['query', 'limit']);
+    });
+
+    it('sends a tool with strict: false as written when the request is not strict', async () => {
+      const model = openaiModel();
+      await new AISDKV5LanguageModel(model).doGenerate({
+        prompt: [],
+        tools: [{ type: 'function', name: 'search', strict: false, inputSchema: optionalSchema }],
+      } as any);
+
+      const call = (model.doGenerate as ReturnType<typeof vi.fn>).mock.calls[0][0];
+      expect(call.tools[0].inputSchema).toEqual(optionalSchema);
+    });
+
+    // A tool sent without strict keeps its open map, so a strict request must close it like the strict layer does.
+    it.each(['openai.responses', 'azure.responses'])(
+      'sends a record field of a strict: false tool as key/value entries when another tool makes a %s request strict',
+      async provider => {
+        const model = Object.assign(createMockV2Model(), { provider, modelId: 'gpt-5.4-mini' });
+        const recordSchema = {
+          type: 'object',
+          properties: {
+            tags: { type: 'object', propertyNames: { type: 'string' }, additionalProperties: { type: 'string' } },
+            note: { type: 'string' },
+          },
+          required: ['tags'],
+          additionalProperties: false,
+        };
+        await new AISDKV5LanguageModel(model).doGenerate({
+          prompt: [],
+          tools: [
+            { type: 'function', name: 'label', strict: false, inputSchema: recordSchema },
+            { type: 'function', name: 'lookup', strict: true, inputSchema: strictReadySchema },
+          ],
+        } as any);
+
+        const call = (model.doGenerate as ReturnType<typeof vi.fn>).mock.calls[0][0];
+        expect(call.providerOptions.openai.strictJsonSchema).toBe(true);
+        const sent = call.tools[0].inputSchema;
+        expect(sent.required).toEqual(['tags', 'note']);
+        // Strict mode cannot express a map; closing it would leave the model no key to send.
+        expect(sent.properties.tags).toEqual({
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { key: { type: 'string' }, value: { type: 'string' } },
+            required: ['key', 'value'],
+            additionalProperties: false,
+          },
+        });
+        expect(sent.properties.note).toEqual({ type: ['string', 'null'] });
+      },
+    );
+
+    describe('root map tools in a strict request', () => {
+      const rootMapTool = {
+        type: 'function',
+        name: 'set_flags',
+        strict: false,
+        inputSchema: { type: 'object', propertyNames: { type: 'string' }, additionalProperties: { type: 'string' } },
+      };
+      const lookupTool = { type: 'function', name: 'lookup', strict: true, inputSchema: strictReadySchema };
+      const wrapped = JSON.stringify({ entries: [{ key: 'color', value: 'red' }] });
+      const calls = [
+        { type: 'tool-call', toolCallId: 'c1', toolName: 'set_flags', input: wrapped },
+        { type: 'tool-call', toolCallId: 'c2', toolName: 'lookup', input: JSON.stringify({ entries: [] }) },
+      ];
+      const modelReturning = (parts = calls) => {
+        const model = Object.assign(createMockV2Model(), { provider: 'openai.responses', modelId: 'gpt-5.4-mini' });
+        model.doGenerate.mockResolvedValue({
+          content: parts,
+          warnings: [],
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          finishReason: 'tool-calls',
+          request: {},
+          response: { id: 'resp_1', modelId: 'gpt-5.4-mini' },
+        });
+        model.doStream.mockResolvedValue({
+          stream: new ReadableStream({
+            start(controller) {
+              for (const call of parts) controller.enqueue(call);
+              controller.close();
+            },
+          }),
+          request: {},
+          response: { id: 'resp_1', modelId: 'gpt-5.4-mini' },
+        });
+        return model;
+      };
+      const readCalls = async (result: any) => {
+        const parts: any[] = [];
+        const reader = result.stream.getReader();
+        for (let next = await reader.read(); !next.done; next = await reader.read()) parts.push(next.value);
+        return parts.filter(part => part.type === 'tool-call');
+      };
+
+      it.each(['doGenerate', 'doStream'] as const)('decodes only rewritten nested maps in %s', async method => {
+        const schema = {
+          type: 'object',
+          properties: { tags: { type: 'array', items: { $ref: '#/$defs/map' } }, label: { $ref: '#/$defs/map' } },
+          $defs: { map: rootMapTool.inputSchema },
+        };
+        const tool = { ...rootMapTool, inputSchema: schema };
+        const entries = [{ key: 'color', value: 'red' }];
+        for (const provider of ['openai.responses', 'azure.responses']) {
+          for (const input of [
+            { tags: [entries], label: null },
+            { tags: [[...entries, ...entries]], label: null },
+            { tags: [[{ key: 'x' }]], label: null },
+          ]) {
+            const call = { ...calls[0]!, input: JSON.stringify(input) };
+            const model = Object.assign(modelReturning([call]), { provider });
+            const [part] = await readCalls(
+              await new AISDKV5LanguageModel(model)[method]({ prompt: [], tools: [tool, lookupTool] } as any),
+            );
+            if (input.tags[0] === entries)
+              expect(JSON.parse(part.input)).toEqual({ tags: [{ color: 'red' }], label: null });
+            else {
+              expect(part.input).toBe(call.input);
+              expect(part.providerMetadata.mastra.toolInputIssue.type).toBe(
+                input.tags[0]!.length === 2 ? 'repeatedMapKey' : 'invalidMapEntry',
+              );
+            }
+          }
+        }
+      });
+
+      it.each(['doGenerate', 'doStream'] as const)(
+        'rebuilds the map in %s calls of a tool whose whole input it sent as { entries }, and leaves other calls alone',
+        async method => {
+          const model = modelReturning();
+          const result = await new AISDKV5LanguageModel(model)[method]({
+            prompt: [],
+            tools: [rootMapTool, lookupTool],
+          } as any);
+
+          const sent = (model[method] as ReturnType<typeof vi.fn>).mock.calls[0][0].tools[0].inputSchema;
+          expect(sent).toMatchObject({ type: 'object', required: ['entries'], additionalProperties: false });
+          expect(JSON.stringify(sent)).not.toContain('x-root-map');
+          const [setFlags, lookup] = await readCalls(result);
+          expect(JSON.parse(setFlags.input)).toEqual({ color: 'red' });
+          expect(JSON.parse(lookup.input)).toEqual({ entries: [] });
+        },
+      );
+
+      it.each([
+        [
+          'a repeated key',
+          {
+            entries: [
+              { key: 'color', value: 'red' },
+              { key: 'color', value: 'blue' },
+            ],
+          },
+          { type: 'repeatedMapKey', key: 'color' },
+        ],
+        ['an entry that is not { key, value }', { entries: [{ key: 'color' }] }, { type: 'invalidMapEntry' }],
+      ])('marks a call with %s, keeping its input and provider metadata', async (_, input, issue) => {
+        const model = Object.assign(createMockV2Model(), { provider: 'openai.responses', modelId: 'gpt-5.4-mini' });
+        const sentInput = JSON.stringify(input);
+        model.doGenerate.mockResolvedValue({
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: 'c1',
+              toolName: 'set_flags',
+              input: sentInput,
+              providerMetadata: { openai: { itemId: 'fc_1' }, mastra: { kept: true } },
+            },
+          ],
+          warnings: [],
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          finishReason: 'tool-calls',
+          request: {},
+          response: { id: 'resp_1', modelId: 'gpt-5.4-mini' },
+        });
+        const result = await new AISDKV5LanguageModel(model).doGenerate({
+          prompt: [],
+          tools: [rootMapTool, lookupTool],
+        } as any);
+
+        const [setFlags] = await readCalls(result);
+        expect(setFlags.input).toBe(sentInput);
+        expect(setFlags.providerMetadata).toEqual({
+          openai: { itemId: 'fc_1' },
+          mastra: { kept: true, toolInputIssue: issue },
+        });
+      });
+
+      it('leaves the calls alone when the request is not strict, since the map is sent as written', async () => {
+        const model = modelReturning();
+        const result = await new AISDKV5LanguageModel(model).doStream({ prompt: [], tools: [rootMapTool] } as any);
+        const sent = (model.doStream as ReturnType<typeof vi.fn>).mock.calls[0][0].tools[0].inputSchema;
+        expect(sent).toEqual(rootMapTool.inputSchema);
+        const [setFlags] = await readCalls(result);
+        expect(setFlags.input).toBe(wrapped);
+      });
+    });
+
+    describe('strict limits on Chat Completions', () => {
+      const chatModel = () => Object.assign(createMockV2Model(), { provider: 'openai.chat' });
+      const enumTool = (values: number) => ({
+        type: 'function',
+        name: 'pick',
+        strict: false,
+        inputSchema: {
+          type: 'object',
+          properties: { v: { type: 'string', enum: Array.from({ length: values }, (_, i) => `v${i}`) } },
+          required: ['v'],
+        },
+      });
+      const strictCall = (values: number) => ({
+        prompt: [],
+        providerOptions: { openai: { strictJsonSchema: true } },
+        tools: [enumTool(values)],
+      });
+
+      it.each(['doGenerate', 'doStream'] as const)(
+        'throws from %s and never calls the model when a tool has more than 1000 enum values',
+        async method => {
+          const model = chatModel();
+          await expect(new AISDKV5LanguageModel(model)[method](strictCall(1001) as any)).rejects.toThrow(
+            /at most 1000 enum values/,
+          );
+          expect(model.doGenerate).not.toHaveBeenCalled();
+          expect(model.doStream).not.toHaveBeenCalled();
+        },
+      );
+
+      it('sends a tool with exactly 1000 enum values', async () => {
+        const model = chatModel();
+        await new AISDKV5LanguageModel(model).doGenerate(strictCall(1000) as any);
+        const call = (model.doGenerate as ReturnType<typeof vi.fn>).mock.calls[0][0];
+        expect(call.tools[0].inputSchema.properties.v.enum).toHaveLength(1000);
+      });
+    });
+  });
+
   describe('supportsStructuredOutputs', () => {
     it('exposes the wrapped model capability', () => {
       const wrapped = new AISDKV5LanguageModel(Object.assign(createMockV2Model(), { supportsStructuredOutputs: true }));

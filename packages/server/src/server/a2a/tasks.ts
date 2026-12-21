@@ -7,6 +7,9 @@ import { TaskStoreVersionConflictError } from './store';
 import type { InMemoryTaskStore } from './store';
 import { isTerminalTaskState } from './task-state';
 
+// A2A spec error code (not exported from @mastra/core/a2a)
+const ErrorCodeUnsupportedOperation = -32004;
+
 function isTaskStatusUpdate(update: TaskStatus | TaskArtifactUpdateEvent): update is Omit<TaskStatus, 'timestamp'> {
   return 'state' in update && !('parts' in update);
 }
@@ -158,7 +161,8 @@ export async function loadOrCreateTask({
 
     const { status } = data;
     if (isTerminalTaskState(status.state)) {
-      throw MastraA2AError.invalidRequest(
+      throw new MastraA2AError(
+        ErrorCodeUnsupportedOperation,
         `Task ${taskId} is in terminal state ${status.state} and cannot be restarted.`,
       );
     }

@@ -1401,6 +1401,31 @@ describe('TestLangSmithExporter', () => {
       release();
       await shutdown;
     });
+
+    it('should end a run at its end time, with no error, when the end of its span is dropped', async () => {
+      const exportedSpan = createMockSpan({
+        id: 'root-span',
+        name: 'root',
+        type: SpanType.AGENT_RUN,
+        isRoot: true,
+        attributes: {},
+      });
+      await exporter.exportTracingEvent({ type: TracingEventType.SPAN_STARTED, exportedSpan });
+
+      const endTime = new Date('2024-01-15T10:00:01.000Z');
+      await exporter.onSpanFilteredEvent({
+        type: 'span_filtered',
+        traceId: exportedSpan.traceId,
+        spanId: exportedSpan.id,
+        endTime,
+      });
+      await exporter.shutdown();
+
+      expect(mockRunTree.end).toHaveBeenCalledTimes(1);
+      expect(mockRunTree.end).toHaveBeenCalledWith(undefined, undefined, endTime.getTime());
+      expect(mockRunTree.patchRun).toHaveBeenCalledTimes(1);
+      expect(mockRunTree.error).toBeUndefined();
+    });
   });
 
   describe('Out-of-Order Events', () => {

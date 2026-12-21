@@ -4859,7 +4859,7 @@ export class Run<
     // No later event retries a failed read, so a transient storage error would keep the run cached.
     for (let attempt = 0; ; attempt++) {
       try {
-        storedStatus = (await this.runStorage.loadHeader())?.status;
+        storedStatus = (await this.runStorage.loadStatus()) ?? undefined;
         break;
       } catch {
         if (attempt === 2) return;

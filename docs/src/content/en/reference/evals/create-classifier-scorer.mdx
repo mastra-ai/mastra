@@ -160,64 +160,64 @@ Running an ID-backed scorer before registering it with Mastra rejects with an er
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique scorer identifier.',
-    isOptional: false,
-  },
-  {
-    name: 'classifier',
-    type: 'Classifier | string',
-    description: 'A classifier with constructor-configured questions, or its registered Mastra ID.',
-    isOptional: false,
-  },
-  {
-    name: 'question',
-    type: 'keyof classifier.questions',
-    description:
-      'The configured question whose answer is projected into the score. All questions configured on the classifier are evaluated on each scorer run.',
-    isOptional: false,
-  },
-  {
-    name: 'scores',
-    type: 'Record<ChoiceKey, number>',
-    description:
-      'Required exhaustive mapping for choice questions. Each value must be between 0 and 1. Rejected for score and boolean questions.',
-    isOptional: true,
-  },
-  {
-    name: 'type',
-    type: "'agent' | 'trajectory' | { input: ZodSchema; output: ZodSchema }",
-    description: 'Scorer input and output typing. Matches createScorer().',
-    isOptional: true,
-  },
-  {
-    name: 'state',
-    type: '(context) => ClassifierState | Promise<ClassifierState>',
-    description:
-      'Selects JSON-compatible classifier state from the scorer step context, including run.input, run.output, and run.requestContext.',
-    isOptional: false,
-  },
-  {
-    name: 'maxRetries',
-    type: 'number',
-    description: 'Classifier model retry count. This is separate from scorer or batch retry policy.',
-    isOptional: true,
-  },
-  {
-    name: 'providerOptions',
-    type: 'SharedV4ProviderOptions',
-    description: 'Provider-specific options passed to Classifier.decide().',
-    isOptional: true,
-  },
-  {
-    name: 'prepareRun',
-    type: '(run: ScorerRun) => ScorerRun | Promise<ScorerRun>',
-    description: 'Transforms scorer run data before the pipeline executes.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique scorer identifier.',
+      isOptional: false,
+    },
+    {
+      name: 'classifier',
+      type: 'Classifier | string',
+      description: 'A classifier with constructor-configured questions, or its registered Mastra ID.',
+      isOptional: false,
+    },
+    {
+      name: 'question',
+      type: 'keyof classifier.questions',
+      description:
+        'The configured question whose answer is projected into the score. All questions configured on the classifier are evaluated on each scorer run.',
+      isOptional: false,
+    },
+    {
+      name: 'scores',
+      type: 'Record<ChoiceKey, number>',
+      description:
+        'Required exhaustive mapping for choice questions. Each value must be between 0 and 1. Rejected for score and boolean questions.',
+      isOptional: true,
+    },
+    {
+      name: 'type',
+      type: "'agent' | 'trajectory' | { input: ZodSchema; output: ZodSchema }",
+      description: 'Scorer input and output typing. Matches createScorer().',
+      isOptional: true,
+    },
+    {
+      name: 'state',
+      type: '(context) => ClassifierState | Promise<ClassifierState>',
+      description:
+        'Selects JSON-compatible classifier state from the scorer step context, including run.input, run.output, and run.requestContext.',
+      isOptional: false,
+    },
+    {
+      name: 'maxRetries',
+      type: 'number',
+      description: 'Classifier model retry count. This is separate from scorer or batch retry policy.',
+      isOptional: true,
+    },
+    {
+      name: 'providerOptions',
+      type: 'SharedV4ProviderOptions',
+      description: 'Provider-specific options passed to Classifier.decide().',
+      isOptional: true,
+    },
+    {
+      name: 'prepareRun',
+      type: '(run: ScorerRun) => ScorerRun | Promise<ScorerRun>',
+      description: 'Transforms scorer run data before the pipeline executes.',
+      isOptional: true,
+    },
+  ]}
 />
 
 The factory also accepts `name` and `description` from `createScorer()`.

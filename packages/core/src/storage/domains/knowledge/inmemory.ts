@@ -8,6 +8,7 @@ import { checkIndexRequest, matchesIndexVersions } from '@internal/core/knowledg
 import type { InMemoryDB } from '../inmemory-db';
 import { KNOWLEDGE_STORAGE_CONTRACT_VERSION, KNOWLEDGE_STORAGE_SCHEMA_VERSION, KnowledgeStorage } from './base';
 import { InMemoryKnowledgeImportersStorage } from './importers-inmemory';
+import { EXTENDED_KNOWLEDGE_LIMITS } from './pages';
 import type { KnowledgePageStore } from './pages';
 import { InMemoryKnowledgePageStore } from './pages-inmemory';
 import { InMemoryKnowledgeSequencesStorage } from './sequences-inmemory';
@@ -16,6 +17,9 @@ import { InMemoryKnowledgeSequencesStorage } from './sequences-inmemory';
 const READ_ONLY = /^(get|list|search|count|find)[A-Z]/;
 
 export class InMemoryKnowledgeStorage extends KnowledgeStorage {
+  override get knowledgeLimits() {
+    return EXTENDED_KNOWLEDGE_LIMITS;
+  }
   #manifest = new Map<string, KnowledgeIndexRecord>();
   override async readIndexRecords(input: KnowledgeIndexRead) {
     checkIndexRequest(input);
@@ -283,7 +287,19 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   override restoreNote(
     input: Parameters<KnowledgePageStore['restoreNote']>[0],
   ): ReturnType<KnowledgePageStore['restoreNote']> {
-    return this.#pageStore.restoreNote(input);
+    return this.#pageStore.restoreNote(input).then(async note => {
+      await this.commitIndexRecords({
+        namespace: 'knowledgerestores',
+        changes: [
+          {
+            key: 'restore:' + crypto.randomUUID(),
+            expected: null,
+            value: JSON.stringify({ id: note.id, version: note.version }),
+          },
+        ],
+      });
+      return note;
+    });
   }
   override searchPages(
     input: Parameters<KnowledgePageStore['searchPages']>[0],
@@ -362,6 +378,10 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     });
   }
 
+  async lockEmbeddingSource() {
+    // The storage transaction already serializes writers.
+  }
+
   override getCapabilities() {
     return {
       contractVersion: KNOWLEDGE_STORAGE_CONTRACT_VERSION,
@@ -373,7 +393,9 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
       supportsExpectedParent: true,
       supportsTransactions: true,
       supportsActivityDateRange: true,
+      supportsItemSearchOptions: true,
       supportsActivityAscending: true,
+      pageRecordsV1: true,
       supportsPageRekey: true,
       // Transactions run one at a time. A write made on the store outside any transaction runs at
       // once and is seen by an open one (see `transaction`); `lockPages` doesn't hold it off either,

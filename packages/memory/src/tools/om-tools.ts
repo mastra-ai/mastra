@@ -1247,7 +1247,7 @@ export async function recallPart({
   const target = [...allParts].reverse().find(p => p.partIndex === partIndex);
 
   if (!target) {
-    const availableIndices = allParts.map(p => p.partIndex).join(', ');
+    const availableIndices = [...new Set(allParts.map(p => p.partIndex))].join(', ');
     const highestVisiblePartIndex = Math.max(...allParts.map(p => p.partIndex));
 
     if (partIndex > highestVisiblePartIndex) {

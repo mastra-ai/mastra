@@ -1734,6 +1734,8 @@ export interface SpanSnapshot<TType extends SpanType> extends ExportedSpan<TType
   traceState?: TraceState;
   /** Version of the span's own entity, `null` when it has none. Absent in snapshots from older versions. */
   ownEntityVersionId?: string | null;
+  /** @internal Whether the span's start reached exporters. Absent in snapshots from older versions. */
+  startExported?: boolean;
 }
 
 /**
@@ -2345,6 +2347,19 @@ export type TracingEvent =
   | { type: TracingEventType.SPAN_STARTED; exportedSpan: AnyExportedSpan }
   | { type: TracingEventType.SPAN_UPDATED; exportedSpan: AnyExportedSpan }
   | { type: TracingEventType.SPAN_ENDED; exportedSpan: AnyExportedSpan };
+
+/**
+ * Sent to exporters when a span ends and its end is not exported, after its
+ * start was exported. It has no span data. An exporter that opens a span on its
+ * start event uses it to close that span.
+ */
+export interface SpanFilteredEvent {
+  type: 'span_filtered';
+  traceId: string;
+  spanId: string;
+  /** When the span ended */
+  endTime: Date;
+}
 
 /**
  * Interface for span processors

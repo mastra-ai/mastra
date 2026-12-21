@@ -256,6 +256,9 @@ export class PosthogExporter extends TrackingExporter<
     this.recordForConversation(span, traceData);
   }
 
+  /** PostHog gets a span only when it ends, so a span with a dropped end has nothing to close. */
+  protected override async _closeFilteredSpan(): Promise<void> {}
+
   protected override async _abortSpan(args: {
     span: PosthogSpan;
     reason: SpanErrorInfo;

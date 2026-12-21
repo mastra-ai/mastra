@@ -222,6 +222,18 @@ class TestTrackingExporter extends TrackingExporter<
     this.abortedSpans.set(args.span.spanId, args.reason);
   }
 
+  public closedSpans: Map<string, Date> = new Map();
+
+  protected override async _closeFilteredSpan(args: { span: TestSpanData; endTime: Date }): Promise<void> {
+    this.calls.push({
+      method: '_closeFilteredSpan',
+      spanId: args.span.spanId,
+      traceId: 'unknown',
+      timestamp: new Date(),
+    });
+    this.closedSpans.set(args.span.spanId, args.endTime);
+  }
+
   // Helper methods for test assertions
   public wasMethodCalledForSpan(method: string, spanId: string): boolean {
     return this.calls.some(c => c.method === method && c.spanId === spanId);
@@ -435,6 +447,38 @@ describe('TrackingExporter', () => {
     if (exporter) {
       await exporter.shutdown();
     }
+  });
+
+  it('closes a span, and does not abort it at shutdown, when spanFilter drops only its end', async () => {
+    exporter = new TestTrackingExporter({ traceCleanupDelayMs: 1 });
+    const instance = new DefaultObservabilityInstance({
+      name: 'filtered-end',
+      serviceName: 'test',
+      exporters: [exporter],
+      // `endTime` is set only at the end: the tool call's start is exported, its end is not.
+      spanFilter: span => !(span.type === SpanType.TOOL_CALL && span.endTime),
+    });
+    try {
+      const root = instance.startSpan({ name: 'agent', type: SpanType.AGENT_RUN });
+      const tool = root.createChildSpan({ name: 'tool', type: SpanType.TOOL_CALL });
+      // Updates and ends in the same tick as its start, before the exporter has built the span.
+      tool.update({ output: 'result' });
+      tool.end();
+      root.end();
+      await instance.flush();
+
+      expect(exporter.closedSpans.get(tool.id)).toEqual(tool.endTime);
+      expect(exporter.calls.filter(call => call.spanId === tool.id).map(call => call.method)).toEqual([
+        '_buildSpan',
+        '_updateSpan',
+        '_closeFilteredSpan',
+      ]);
+      expect(exporter.calls.filter(call => call.method === '_finishSpan').map(call => call.spanId)).toEqual([root.id]);
+      await vi.waitFor(() => expect(exporter.getTraceMapSize()).toBe(0));
+    } finally {
+      await instance.shutdown();
+    }
+    expect(exporter.abortedSpans.size).toBe(0);
   });
 
   it.each(['explicit', 'clock'])(
@@ -1269,6 +1313,20 @@ describe('TrackingExporter', () => {
       await exporter.exportTracingEvent(createTracingEvent('span_ended', span('root', undefined, t)));
       await exporter.shutdown();
       expect(exporter.abortedSpans.size).toBe(0);
+    });
+
+    it('should close a span whose dropped end arrives while its start is queued for a missing parent', async () => {
+      await exporter.exportTracingEvent(createTracingEvent('span_started', span('child', 'parent')));
+      await exporter.onSpanFilteredEvent({ type: 'span_filtered', traceId, spanId: 'child', endTime: t });
+      await flushAsync();
+      expect(exporter.closedSpans.size).toBe(0);
+
+      await exporter.exportTracingEvent(createTracingEvent('span_started', span('parent', 'root')));
+      await flushAsync();
+      expect(exporter.closedSpans.get('child')).toEqual(t);
+
+      await exporter.shutdown();
+      expect([...exporter.abortedSpans.keys()].sort()).toEqual(['parent', 'root']);
     });
 
     it('should finish a span whose end arrives while its start is queued for a missing parent', async () => {
