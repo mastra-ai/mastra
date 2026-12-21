@@ -24,11 +24,14 @@ function setup({
   denyMemoryWrite = false,
   readOnly = false,
   tripwire = false,
+  continuationInput = false,
 }: {
   observationalMemory?: boolean;
   denyMemoryWrite?: boolean;
   readOnly?: boolean;
   tripwire?: boolean;
+  /** Accepted run input that answers a stored turn instead of opening a new one. */
+  continuationInput?: boolean;
 } = {}) {
   const operations: string[] = [];
   const fga: IFGAProvider = {
@@ -47,7 +50,25 @@ function setup({
   const threadId = `thread-${runId}`;
   const resourceId = `resource-${runId}`;
   const messageList = new MessageList({ threadId, resourceId });
-  messageList.add({ role: 'user', content: 'Do it.' }, 'input');
+  if (continuationInput) {
+    // A continuation after a client tool result: only the outcome comes back.
+    messageList.add(
+      {
+        role: 'tool',
+        content: [
+          {
+            type: 'tool-result',
+            toolCallId: 'call_card',
+            toolName: 'ask_person',
+            output: { type: 'text', value: 'The person said yes.' },
+          },
+        ],
+      } as any,
+      'input',
+    );
+  } else {
+    messageList.add({ role: 'user', content: 'Do it.' }, 'input');
+  }
   const getMergedThreadConfig = vi.fn((config?: Record<string, unknown>) => ({
     ...config,
     // Deliberately independent of state.observationalMemory: this also covers
@@ -101,8 +122,8 @@ function setup({
 }
 
 describe('persistDurableRunInput observational-memory guard', () => {
-  it('retains authorization and beforeSave but skips the pre-workflow flush for OM', async () => {
-    const context = setup({ observationalMemory: true });
+  it('retains authorization and beforeSave but skips the pre-workflow flush for an OM continuation', async () => {
+    const context = setup({ observationalMemory: true, continuationInput: true });
 
     await persistDurableRunInput(context.runId, context.workflowInput, context.mastra, context.beforeSave);
 
@@ -110,6 +131,18 @@ describe('persistDurableRunInput observational-memory guard', () => {
     expect(context.beforeSave).toHaveBeenCalledTimes(1);
     expect(context.flushMessages).not.toHaveBeenCalled();
     expect(context.getMergedThreadConfig).toHaveBeenCalledWith({});
+  });
+
+  it('flushes the input of an OM run that opens a new turn', async () => {
+    const context = setup({ observationalMemory: true });
+
+    await persistDurableRunInput(context.runId, context.workflowInput, context.mastra, context.beforeSave);
+
+    expect(context.operations).toEqual(['authorize:memory:write', 'beforeSave', 'flushMessages']);
+    expect(context.flushMessages).toHaveBeenCalledTimes(1);
+    // The input predicate short-circuits the guard for a new turn, so the merged
+    // config is never read: ordinary durable runs keep their pre-guard behavior.
+    expect(context.getMergedThreadConfig).not.toHaveBeenCalled();
   });
 
   it('retains authorization, beforeSave, and the input flush without OM', async () => {

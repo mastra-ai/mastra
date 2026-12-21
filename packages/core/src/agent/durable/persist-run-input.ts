@@ -1,6 +1,7 @@
 import { MastraFGAPermissions } from '../../auth/ee';
 import type { Mastra } from '../../mastra';
 import { isObservationalMemoryEnabled } from '../../memory/types';
+import type { MessageList } from '../message-list';
 import { assertExecutionOwned } from './execution-fence';
 import { authorizeDurableMemory, getDurableMemoryAuthorizationChecks } from './memory-fga';
 import { getRunMessageRefs, releaseRunMessageRefs } from './run-message-refs';
@@ -12,8 +13,9 @@ import type { DurableAgenticWorkflowInput } from './types';
  * entry, before the run starts. No-op when the entry lacks memory or a message
  * list, the thread is unknown, memory is read-only, or an input processor
  * tripped the run. `beforeSave` runs once the save is authorized, right before it.
- * Observational memory owns the turn's save, so only authorization and `beforeSave`
- * run when it is enabled.
+ * Observational memory owns the turn's save: a run that only answers a stored
+ * turn, such as a continuation after a client tool result, is left to it, while
+ * a run that opens a new turn still flushes its input so memory can observe it.
  * @internal
  */
 export async function persistDurableRunInput(
@@ -54,9 +56,14 @@ export async function persistDurableRunInput(
   }
 
   // OM restores stored history in its input processor and persists the merged turn itself.
-  // Flushing an outcome-only continuation here would replace the stored assistant message
-  // under its reused ID before OM can merge the client outcome into it.
-  if (isObservationalMemoryEnabled(entry.memory.getMergedThreadConfig(state.memoryConfig)?.observationalMemory)) {
+  // A continuation that only answers a stored turn must not be flushed here: the save upserts
+  // whole messages by id and would replace the stored assistant message under its reused ID
+  // before OM can merge the client outcome into it. A run that opens a new turn has no such
+  // collision, and its input still has to reach the store so OM can observe it.
+  if (
+    inputAnswersStoredTurn(entry.messageList) &&
+    isObservationalMemoryEnabled(entry.memory.getMergedThreadConfig(state.memoryConfig)?.observationalMemory)
+  ) {
     return;
   }
 
@@ -90,4 +97,15 @@ export async function persistDurableRunInput(
   for (const [messageId, textHash] of inputCopy.getEmbeddedMessages()) {
     embedded.set(messageId, textHash);
   }
+}
+
+/**
+ * Whether the accepted run input answers a stored turn instead of opening a new one. A
+ * continuation after a client tool result carries no user message of its own: it only brings
+ * tool outcomes back for calls a stored message already holds, so the stored history is what
+ * the turn answers.
+ */
+function inputAnswersStoredTurn(messageList: MessageList): boolean {
+  const input = messageList.get.input.db();
+  return input.length > 0 && !input.some(message => message.role === 'user');
 }
