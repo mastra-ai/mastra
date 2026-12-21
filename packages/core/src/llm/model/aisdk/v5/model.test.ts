@@ -84,6 +84,39 @@ describe('AISDKV5LanguageModel', () => {
   );
 
   it.each(['doGenerate', 'doStream'] as const)(
+    'does not let a provider-defined tool veto strict inference via %s',
+    async method => {
+      const model = createMockV2Model();
+      const wrapped = new AISDKV5LanguageModel(model);
+      const providerTool = {
+        type: 'provider-defined',
+        id: 'openai.web_search',
+        name: 'web_search',
+        args: {},
+      };
+
+      await wrapped[method]({
+        inputFormat: 'messages',
+        prompt: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
+        tools: [
+          providerTool,
+          {
+            type: 'function',
+            name: 'strictTool',
+            description: 'A strict tool',
+            strict: true,
+            inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+          },
+        ],
+      } as any);
+
+      const call = (model[method] as ReturnType<typeof vi.fn>).mock.calls[0][0];
+      expect(call.tools[0]).toEqual(providerTool);
+      expect(call.providerOptions?.openai?.strictJsonSchema).toBe(true);
+    },
+  );
+
+  it.each(['doGenerate', 'doStream'] as const)(
     'does not inject strictJsonSchema when no tool has strict: true via %s',
     async method => {
       const model = createMockV2Model();
