@@ -16,6 +16,17 @@ describe('AnthropicSchemaCompatLayer', () => {
   const layer = new AnthropicSchemaCompatLayer(modelInfo);
   createSuite(layer);
 
+  it('validates array arguments without an items schema', async () => {
+    const compat = layer.processToCompatSchema({
+      type: 'object',
+      properties: { values: { type: 'array' } },
+      required: ['values'],
+    });
+    const value = { values: ['x', null, { nested: 1 }] };
+    expect(await compat['~standard'].validate(value)).toEqual({ value });
+    expect((await compat['~standard'].validate({ values: 'x' })).issues).toBeDefined();
+  });
+
   describe('shouldApply', () => {
     it.each([
       ['should apply for Claude models', 'anthropic', 'claude-3-5-sonnet', true],
