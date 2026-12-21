@@ -343,7 +343,8 @@ export interface ThreadHistoryPayload {
   /** Whether older messages exist beyond this page. */
   hasMore: boolean;
   /**
-   * Run holding the thread at hydration (its lease owner, or the thread's signal run for an admitted run), or null when idle.
+   * Run holding the thread lease at hydration, or null when idle. When the lease backend doesn't answer in time,
+   * this is the run this process last saw take the thread, and it can be stale.
    */
   activeRunId: string | null;
 }

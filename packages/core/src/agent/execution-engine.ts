@@ -117,9 +117,8 @@ export abstract class AgentExecutionEngine {
 
   /**
    * The memory store that admits this agent's runs to their threads, or `undefined` when they take the thread lease.
-   * `memory` is the agent's fixed memory instance; `resolveMemory` resolves it with Mastra's storage. Answered
-   * without a promise where the answer is known, so lease steps of runs that aren't admitted keep their timing.
-   * Read-only calls are never admitted, whatever this answers.
+   * `memory` is the agent's fixed memory instance; `resolveMemory` resolves it with Mastra's storage. A
+   * settled answer is returned without a promise; until then every caller gets the pending one. Read-only calls are never admitted, whatever this answers.
    */
   abstract threadAdmissionStore(
     memory: MastraMemory | undefined,
