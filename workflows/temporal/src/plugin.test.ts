@@ -565,8 +565,9 @@ describe('Temporal prebuild integration', () => {
       const testGlobal = globalThis as typeof globalThis & { __temporalTestCancellation: unknown };
 
       for (const reason of ['CANCELLED', 'TIMED_OUT']) {
-        testGlobal.__temporalTestCancellation = new CancelledFailure(reason);
-        await workflows.cancelledWorkflow!({ inputData: {}, tracing: {} }).catch(() => {});
+        const cancellation = new CancelledFailure(reason);
+        testGlobal.__temporalTestCancellation = cancellation;
+        await expect(workflows.cancelledWorkflow!({ inputData: {}, tracing: {} })).rejects.toBe(cancellation);
       }
 
       expect(
