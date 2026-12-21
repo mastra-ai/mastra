@@ -607,6 +607,16 @@ describe('knowledge_read on long pages', () => {
     expect(none.more).toEqual(['results: no pages match these properties. Try different values or fewer properties.']);
   });
 
+  it('names the property filter when a filtered word search finds no pages', async () => {
+    const { knowledge, call } = setup();
+    await knowledge.upsertPage({ scope: 'docs:acme', path: 'refunds', name: 'Refunds', body: 'Refund policy.' });
+    const none = await call('knowledge_search', { query: 'refund', pageProperties: { status: 'open' } });
+    expect(none.results).toEqual([]);
+    expect(none.more).toEqual([
+      'results: no page matching these properties, or its notes, contains any word of "refund". Try different key words, different values or fewer properties.',
+    ]);
+  });
+
   it('matches quoted words, and says what to try when nothing has any word', async () => {
     const { knowledge, call } = setup();
     await knowledge.upsertPage({
