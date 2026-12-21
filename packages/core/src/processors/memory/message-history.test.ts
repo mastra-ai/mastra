@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MastraDBMessage } from '../../agent';
 import { MessageList } from '../../agent';
+import { onThreadMessagesSaved } from '../../agent/thread-saves';
 import { createSignal } from '../../agent/signals';
 import { recordTerminalErrorMessage } from '../../loop/shared/record-terminal-error-message';
 import { MemoryRunState } from '../../memory';
@@ -1574,6 +1575,223 @@ describe('MessageHistory', () => {
       const savedParts = savedMessages[0].content.parts.filter((p: any) => p.type === 'text');
       // The part with a tag is stripped and trimmed; the untouched part keeps its whitespace.
       expect(savedParts.map((p: any) => p.text)).toEqual(['Saved.', ' untouched ']);
+    });
+  });
+
+  describe('persistMessages save notifications (#33021)', () => {
+    const THREAD_ID = 'thread-1';
+    const RESOURCE_ID = 'resource-1';
+    const NOTIFICATION_TIME = 1700000000000;
+
+    let saves: number[] = [];
+    let unsubscribe: (() => void) | undefined;
+
+    const existingThread = () => ({
+      id: THREAD_ID,
+      resourceId: RESOURCE_ID,
+      title: 'Test Thread',
+      metadata: {},
+    });
+
+    const generatedMessage = (id: string): MastraDBMessage => ({
+      id,
+      role: 'assistant',
+      threadId: THREAD_ID,
+      resourceId: RESOURCE_ID,
+      createdAt: new Date(1),
+      content: { format: 2, parts: [{ type: 'text', text: 'Generated response' }] },
+    });
+
+    const explicitMessage = (id = 'explicit'): MastraDBMessage => ({
+      id,
+      role: 'user',
+      threadId: THREAD_ID,
+      resourceId: RESOURCE_ID,
+      createdAt: new Date(1),
+      content: { format: 2, parts: [{ type: 'text', text: 'Explicit input' }] },
+    });
+
+    const storageWithExistingThread = (overrides: Record<string, unknown> = {}) =>
+      ({
+        getThreadById: vi.fn().mockResolvedValue(existingThread()),
+        saveThread: vi.fn().mockResolvedValue(undefined),
+        deleteThread: vi.fn().mockResolvedValue(undefined),
+        saveMessages: vi.fn().mockResolvedValue(undefined),
+        listMessagesById: vi.fn().mockResolvedValue({ messages: [] }),
+        listMessages: vi.fn().mockResolvedValue({ messages: [], total: 0 }),
+        updateThread: vi.fn().mockResolvedValue(undefined),
+        ...overrides,
+      }) as unknown as MemoryStorage;
+
+    beforeEach(() => {
+      saves = [];
+      vi.spyOn(Date, 'now').mockReturnValue(NOTIFICATION_TIME);
+      unsubscribe = onThreadMessagesSaved({ threadId: THREAD_ID, resourceId: RESOURCE_ID }, savedAt => {
+        saves.push(savedAt);
+      });
+    });
+
+    afterEach(() => {
+      unsubscribe?.();
+      unsubscribe = undefined;
+      vi.restoreAllMocks();
+    });
+
+    it('notifies after a generated-message hook save, and only once the hook resolves', async () => {
+      let markHookEntered: () => void = () => {};
+      const hookEntered = new Promise<void>(resolve => {
+        markHookEntered = () => resolve();
+      });
+      let releaseHook: () => void = () => {};
+      const hookGate = new Promise<void>(resolve => {
+        releaseHook = () => resolve();
+      });
+
+      const persistMessages = vi.fn().mockImplementation(async () => {
+        markHookEntered();
+        await hookGate;
+        return { messages: [] };
+      });
+      const processorWithHook = new MessageHistory({
+        storage: storageWithExistingThread(),
+        persistMessages,
+      });
+
+      const generated = generatedMessage('generated');
+      const saving = processorWithHook.persistMessages({
+        messages: [generated],
+        generatedMessageIds: [generated.id],
+        threadId: THREAD_ID,
+        resourceId: RESOURCE_ID,
+      });
+
+      await hookEntered;
+      expect(persistMessages).toHaveBeenCalledTimes(1);
+      expect(saves).toEqual([]);
+
+      releaseHook();
+      await saving;
+      expect(saves).toEqual([NOTIFICATION_TIME]);
+    });
+
+    it('notifies after an atomic explicit-message hook save that creates the thread', async () => {
+      const persistMessages = vi.fn().mockResolvedValue({ messages: [] });
+      const processorWithHook = new MessageHistory({
+        storage: storageWithExistingThread({ getThreadById: vi.fn().mockResolvedValue(null) }),
+        persistMessages,
+        persistMessagesCreatesThread: true,
+      });
+
+      const explicit = explicitMessage();
+      await processorWithHook.persistMessages({
+        messages: [explicit],
+        threadId: THREAD_ID,
+        resourceId: RESOURCE_ID,
+      });
+
+      expect(persistMessages).toHaveBeenCalledWith(
+        {
+          messages: [explicit],
+          thread: expect.objectContaining({ id: THREAD_ID, resourceId: RESOURCE_ID }),
+        },
+        [],
+      );
+      expect(saves).toEqual([NOTIFICATION_TIME]);
+    });
+
+    it('notifies after the remaining explicit-message hook save, including its raw thread write', async () => {
+      const persistMessages = vi.fn().mockResolvedValue({ messages: [] });
+      const storage = storageWithExistingThread({ getThreadById: vi.fn().mockResolvedValue(null) });
+      const processorWithHook = new MessageHistory({ storage, persistMessages });
+
+      const explicit = explicitMessage();
+      await processorWithHook.persistMessages({
+        messages: [explicit],
+        threadId: THREAD_ID,
+        resourceId: RESOURCE_ID,
+      });
+
+      expect(persistMessages).toHaveBeenCalledWith({ messages: [explicit] }, []);
+      expect((storage as any).saveThread).toHaveBeenCalledTimes(1);
+      expect((storage as any).saveThread).toHaveBeenCalledWith({
+        thread: expect.objectContaining({ id: THREAD_ID, resourceId: RESOURCE_ID }),
+      });
+      expect(saves).toEqual([NOTIFICATION_TIME]);
+    });
+
+    it('keeps the direct-storage notification as a control', async () => {
+      const storage = storageWithExistingThread();
+      const processorWithoutHook = new MessageHistory({ storage });
+
+      const explicit = explicitMessage();
+      await processorWithoutHook.persistMessages({
+        messages: [explicit],
+        threadId: THREAD_ID,
+        resourceId: RESOURCE_ID,
+      });
+
+      expect((storage as any).saveMessages).toHaveBeenCalledWith({ messages: [explicit] });
+      expect(saves).toEqual([NOTIFICATION_TIME]);
+    });
+
+    it('does not notify when either persistence hook branch rejects', async () => {
+      const scenarios: { name: string; messages: MastraDBMessage[]; generatedMessageIds?: string[] }[] = [
+        { name: 'generated-message branch', messages: [generatedMessage('generated')], generatedMessageIds: ['generated'] },
+        { name: 'explicit-message branch', messages: [explicitMessage()] },
+      ];
+
+      for (const scenario of scenarios) {
+        const error = new Error(`invalid batch: ${scenario.name}`);
+        const persistMessages = vi.fn().mockRejectedValue(error);
+        const processorWithHook = new MessageHistory({
+          storage: storageWithExistingThread(),
+          persistMessages,
+        });
+
+        await expect(
+          processorWithHook.persistMessages({
+            messages: scenario.messages,
+            generatedMessageIds: scenario.generatedMessageIds,
+            threadId: THREAD_ID,
+            resourceId: RESOURCE_ID,
+          }),
+        ).rejects.toBe(error);
+
+        expect(persistMessages).toHaveBeenCalledTimes(1);
+      }
+
+      expect(saves).toEqual([]);
+    });
+
+    it('stays silent on the early returns that never persist anything', async () => {
+      const persistMessages = vi.fn().mockResolvedValue({ messages: [] });
+      const storage = storageWithExistingThread();
+      const processorWithHook = new MessageHistory({ storage, persistMessages });
+
+      await processorWithHook.persistMessages({
+        messages: [],
+        threadId: THREAD_ID,
+        resourceId: RESOURCE_ID,
+      });
+
+      const systemOnly: MastraDBMessage = {
+        id: 'system-only',
+        role: 'system',
+        threadId: THREAD_ID,
+        resourceId: RESOURCE_ID,
+        createdAt: new Date(1),
+        content: { format: 2, parts: [{ type: 'text', text: 'You are a helpful assistant.' }] },
+      };
+      await processorWithHook.persistMessages({
+        messages: [systemOnly],
+        generatedMessageIds: [systemOnly.id],
+        threadId: THREAD_ID,
+        resourceId: RESOURCE_ID,
+      });
+
+      expect(persistMessages).not.toHaveBeenCalled();
+      expect((storage as any).saveMessages).not.toHaveBeenCalled();
+      expect(saves).toEqual([]);
     });
   });
 });
