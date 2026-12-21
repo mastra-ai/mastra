@@ -24,7 +24,6 @@ export const MERGE_RISK_BADGE_SIZE = { width: 520, height: 96 } as const;
 
 interface ReviewAssetPalette {
   foreground: string;
-  muted: string;
   track: string;
   level: Record<MergeRiskLevel, string>;
 }
@@ -34,13 +33,11 @@ interface ReviewAssetPalette {
 export const REVIEW_ASSET_PALETTES: Record<ReviewAssetTheme, ReviewAssetPalette> = {
   light: {
     foreground: '#1f2328',
-    muted: '#59636e',
     track: '#d1d9e0',
     level: { 5: '#016e30', 4: '#016e30', 3: '#9a6700', 2: '#bc4c00', 1: '#d1242f' },
   },
   dark: {
     foreground: '#f0f6fc',
-    muted: '#9198a1',
     track: '#3d444d',
     level: { 5: '#7aff78', 4: '#7aff78', 3: '#e7e67b', 2: '#fdac53', 1: '#ff4758' },
   },
@@ -92,10 +89,6 @@ export function drawMergeRiskBadge(
   ctx.textBaseline = 'middle';
   ctx.fillText(digit, center[0] - ctx.measureText(digit).width / 2, center[1] + 2);
 
-  ctx.textBaseline = 'alphabetic';
   ctx.font = `600 30px ${fonts.sans}`;
-  ctx.fillText(`${MERGE_RISK_LABELS[level]} merge risk`, 112, 46);
-  ctx.fillStyle = palette.muted;
-  ctx.font = `400 22px ${fonts.mono}`;
-  ctx.fillText(`${level}/5 · Mastra Factory`, 112, 80);
+  ctx.fillText(`${MERGE_RISK_LABELS[level]} merge risk`, 112, center[1] + 1);
 }
