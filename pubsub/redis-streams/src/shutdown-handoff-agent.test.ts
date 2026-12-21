@@ -103,7 +103,7 @@ afterEach(async () => {
  * old instance, which alone consumes workflow events, and the new instance starts its workers once the run's first
  * model request is in flight.
  */
-async function startDeploy() {
+async function startDeploy({ admitted = true } = {}) {
   const suffix = randomUUID().replaceAll('-', '');
   const schemaName = `drain_step_${suffix}`;
   const memory = { thread: `order-${suffix}`, resource: 'customer' };
@@ -111,6 +111,8 @@ async function startDeploy() {
   const tool = deferred();
   const gates = { modelCall: modelCall.promise, tool: tool.promise };
   const log: string[] = [];
+  const threadLeaseCalls: string[] = [];
+  const threadPublishes: Array<{ instance: string; type: string; status?: string; at: number }> = [];
 
   cleanups.push(async () => {
     const store = new PostgresStore({ id: `cleanup-${suffix}`, connectionString: CONNECTION_STRING, schemaName });
@@ -121,7 +123,25 @@ async function startDeploy() {
     const storage = new PostgresStore({ id: `${name}-${suffix}`, connectionString: CONNECTION_STRING, schemaName });
     // One at a time: concurrent first inits race on creating the schema.
     await storage.init();
+    // Without it the agent is not admitted: its runs take the thread lease, as on a store without admission.
+    if (!admitted) Object.defineProperty(await storage.getStore('memory'), 'tryAdmitSignalRun', { value: undefined });
     const pubsub = new RedisStreamsPubSub({ url: REDIS_URL, keyPrefix: `handoff-agent-${suffix}`, blockMs: 50 });
+    // Every lease call on the thread's key; run claims and other keys are not reported.
+    for (const method of ['acquireLease', 'renewLease', 'releaseLease', 'getLeaseOwner', 'transferLease'] as const) {
+      const call = (pubsub[method] as (...args: any[]) => Promise<any>).bind(pubsub);
+      (pubsub as any)[method] = (key: string, ...rest: any[]) => {
+        if (key.includes(`${memory.resource}\u0000${memory.thread}`)) threadLeaseCalls.push(`${name}:${method}`);
+        return call(key, ...rest);
+      };
+    }
+    // What this instance publishes on the thread's topic, with when.
+    const publish = pubsub.publish.bind(pubsub);
+    pubsub.publish = async (topic, event) => {
+      if (topic.startsWith('agent.thread-stream.') && event.data?.type) {
+        threadPublishes.push({ instance: name, type: event.data.type, status: event.data.status, at: Date.now() });
+      }
+      return publish(topic, event);
+    };
     const mastra = new Mastra({
       agents: { support: makeAgent(name, storage, gates, log) },
       storage,
@@ -195,6 +215,9 @@ async function startDeploy() {
     releaseTool: tool.resolve,
     runReleased,
     followUp,
+    instance,
+    threadLeaseCalls,
+    threadPublishes,
   };
 }
 
@@ -218,32 +241,73 @@ describe('shutdown() during a rolling deploy of an evented agent', () => {
     await followUp();
   });
 
-  // The old instance stops renewing the thread lease of a run it handed over. The instance executing the run has to
-  // keep it, or the thread looks idle while the run still executes and another run could start on it.
-  it('keeps the thread for a run still executing on the other instance when the drain window ends', async () => {
-    const { next, output, log, memory, workflows, shutDownWhileToolRunsOnNew, releaseTool, runReleased, followUp } =
-      await startDeploy();
-    void output.text.catch(() => {});
-    await shutDownWhileToolRunsOnNew();
+  // The old instance stops renewing what holds the thread for a run it handed over. The instance executing the run
+  // has to keep it, or the thread looks idle while the run still executes and another run could start on it.
+  // An agent whose store admits its runs holds the thread by the run's claim alone; one that is not admitted holds it
+  // by the thread lease too.
+  it.each([
+    ['an admitted agent', true],
+    ['an agent that is not admitted', false],
+  ])(
+    'keeps the thread for a run still executing on the other instance when the drain window ends (%s)',
+    async (_, admitted) => {
+      const deploy = await startDeploy({ admitted });
+      const { next, output, log, memory, workflows, shutDownWhileToolRunsOnNew, releaseTool, runReleased } = deploy;
+      void output.text.catch(() => {});
+      await shutDownWhileToolRunsOnNew();
 
-    // Renewed by the new instance more than a TTL after the old one stopped renewing.
-    const stoppedAt = Date.now();
-    await vi.waitFor(
-      async () => {
-        const record = await workflows.getRunOwnership({ runId: output.runId });
-        expect(record?.leaseExpiresAt?.getTime()).toBeGreaterThan(stoppedAt + 2 * LEASE_TTL_MS);
-      },
-      { timeout: 4 * LEASE_TTL_MS, interval: 100 },
-    );
-    expect(
-      await agentThreadStreamRuntime.isRunHoldingThreadLease(next.pubsub, output.runId, memory.thread, memory.resource),
-    ).toBe(true);
+      // Renewed by the new instance more than a TTL after the old one stopped renewing.
+      const stoppedAt = Date.now();
+      await vi.waitFor(
+        async () => {
+          const record = await workflows.getRunOwnership({ runId: output.runId });
+          expect(record?.leaseExpiresAt?.getTime()).toBeGreaterThan(stoppedAt + 2 * LEASE_TTL_MS);
+        },
+        { timeout: 4 * LEASE_TTL_MS, interval: 100 },
+      );
+      if (!admitted) {
+        expect(
+          await agentThreadStreamRuntime.isRunHoldingThreadLease(
+            next.pubsub,
+            output.runId,
+            memory.thread,
+            memory.resource,
+          ),
+        ).toBe(true);
+      }
+      // The run executes on the new instance, which ends it for the thread's watchers: an end the old instance put on
+      // its stream on the way out would be a second, false one.
+      expect(
+        deploy.threadPublishes.filter(
+          event => event.instance === 'old' && ['run-completed', 'run-suspended', 'run-aborted'].includes(event.type),
+        ),
+      ).toEqual([]);
 
-    releaseTool();
-    await runReleased();
-    expect(log).toEqual(['old:model:tool-call', 'new:tool', 'new:model:answer']);
-    await followUp();
-  });
+      // A direct turn from another instance waits for the run, then answers after it.
+      const other = await deploy.instance('other');
+      const directRun = other.agent.stream('Where is order 44?', { memory });
+      const directText = directRun.then(direct => direct.text);
+      directText.catch(() => {});
+      await new Promise(resolve => setTimeout(resolve, 2 * LEASE_TTL_MS));
+      expect(log).toEqual(['old:model:tool-call', 'new:tool']);
+
+      releaseTool();
+      await expect(directText).resolves.toBe(ANSWER);
+      await runReleased();
+      // Any instance's workers may take a step of either run; the run answers before the direct turn asks.
+      expect(log.slice(0, 3)).toEqual(['old:model:tool-call', 'new:tool', expect.stringMatching(/:model:answer$/)]);
+      expect(log.slice(3, 4)).toEqual([expect.stringMatching(/:model:tool-call$/)]);
+      // The thread is free for the next message once the direct turn gave it up too.
+      const directRunId = (await directRun).runId;
+      await vi.waitFor(
+        async () =>
+          expect(await workflows.getRunOwnership({ runId: directRunId })).toMatchObject({ leaseExpiresAt: null }),
+        { timeout: 10_000 },
+      );
+      await deploy.followUp();
+      if (admitted) expect(deploy.threadLeaseCalls).toEqual([]);
+    },
+  );
 
   // The instance that runs a step writes its output to the thread topic (COR-1690, #32454). Before that only the old
   // instance's thread runtime relayed it, and on shutdown it handed the run back without announcing anything, so a
