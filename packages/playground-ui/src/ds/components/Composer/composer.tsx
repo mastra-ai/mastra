@@ -67,8 +67,6 @@ export function ComposerBox({ children, className, sendingPulseKey = 0, ...props
   );
 }
 
-export type ComposerTone = 'default' | 'green' | 'purple' | 'orange';
-
 export interface ComposerRingProps extends ComponentProps<'div'> {
   busy?: boolean;
 }
@@ -257,18 +255,3 @@ const ComposerSendingPulse = ({ pulseKey }: { pulseKey: number }) => {
     </div>
   );
 };
-
-export interface ComposerToneLabelProps extends ComponentProps<'span'> {
-  tone: ComposerTone;
-}
-
-/** A mode's name in its tone, with the mode's icon before it when one is given. */
-export function ComposerToneLabel({ tone, className, ...props }: ComposerToneLabelProps) {
-  return (
-    <span
-      data-composer-tone={tone}
-      className={cn('composer-tone-label inline-flex items-center gap-1.5', className)}
-      {...props}
-    />
-  );
-}

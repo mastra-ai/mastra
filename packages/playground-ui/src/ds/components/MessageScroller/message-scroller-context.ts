@@ -63,6 +63,3 @@ export const useRequiredMessageScrollerActionsContext = (hookName: string) =>
 
 export const useRequiredMessageScrollerScrollableContext = (hookName: string) =>
   useRequiredContext(MessageScrollerScrollableContext, hookName);
-
-export const useRequiredMessageScrollerVisibilityContext = (hookName: string) =>
-  useRequiredContext(MessageScrollerVisibilityContext, hookName);
