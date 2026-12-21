@@ -54,7 +54,7 @@ import type {
 import sql from 'mssql';
 import { MssqlDB, resolveMssqlConfig } from '../../db';
 import type { MssqlDomainConfig } from '../../db';
-import { assertRunFence, claimTransaction, DB_NOW_MS, withRunFence } from '../../db/run-fencing';
+import { assertRunFence, claimTransaction, DB_NOW_MS, inTransaction, withRunFence } from '../../db/run-fencing';
 import type { Queryable } from '../../db/run-fencing';
 import { getTableName, getSchemaName, buildDateRangeFilter, prepareWhereClause } from '../utils';
 import { MssqlObservationalMemory } from './observational-memory';
@@ -638,59 +638,50 @@ export class MemoryMSSQL extends MemoryStorage {
     metadata?: Record<string, unknown>;
     fence?: RunFence;
   }): Promise<StorageThreadType> {
-    const existingThread = await this.getThreadById({ threadId: id });
-    if (!existingThread) {
-      throw new MastraError({
+    const notFound = (text: string) =>
+      new MastraError({
         id: createStorageErrorId('MSSQL', 'UPDATE_THREAD', 'NOT_FOUND'),
         domain: ErrorDomain.STORAGE,
         category: ErrorCategory.USER,
-        text: `Thread ${id} not found`,
+        text,
         details: {
           threadId: id,
           title: title ?? null,
         },
       });
-    }
-
-    const mergedMetadata = {
-      ...existingThread.metadata,
-      ...metadata,
-    };
 
     try {
       const table = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.schema) });
-      const sql = `UPDATE ${table}
-        SET title = @title,
-            metadata = @metadata,
-            [updatedAt] = @updatedAt
-        OUTPUT INSERTED.*
-        WHERE id = @id`;
-      const result = await this.#fenced(fence, 'updateThread', q =>
-        q
+      // Read under UPDLOCK/HOLDLOCK in the same transaction as the write, so concurrent
+      // metadata merges from other processes serialize instead of overwriting each other.
+      const result = await inTransaction(this.pool, async tx => {
+        await this.#assertFence(tx, fence, 'updateThread');
+        const existing = await tx
           .request()
           .input('id', id)
-          .input('title', title ?? existingThread.title)
+          .query(`SELECT title, metadata FROM ${table} WITH (UPDLOCK, HOLDLOCK) WHERE id = @id`);
+        const row = existing.recordset[0];
+        if (!row) throw notFound(`Thread ${id} not found`);
+        const storedMetadata = typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata;
+        const mergedMetadata = { ...storedMetadata, ...metadata };
+        return tx
+          .request()
+          .input('id', id)
+          .input('title', title ?? row.title)
           .input('metadata', JSON.stringify(mergedMetadata))
-          .input('updatedAt', new Date())
-          .query(sql),
-      );
+          .input('updatedAt', new Date()).query(`UPDATE ${table}
+            SET title = @title,
+                metadata = @metadata,
+                [updatedAt] = @updatedAt
+            OUTPUT INSERTED.*
+            WHERE id = @id`);
+      });
       let thread = result.recordset && result.recordset[0];
       if (thread && 'seq_id' in thread) {
         const { seq_id, ...rest } = thread;
         thread = rest;
       }
-      if (!thread) {
-        throw new MastraError({
-          id: createStorageErrorId('MSSQL', 'UPDATE_THREAD', 'NOT_FOUND'),
-          domain: ErrorDomain.STORAGE,
-          category: ErrorCategory.USER,
-          text: `Thread ${id} not found after update`,
-          details: {
-            threadId: id,
-            title: title ?? null,
-          },
-        });
-      }
+      if (!thread) throw notFound(`Thread ${id} not found after update`);
       return {
         ...thread,
         metadata: typeof thread.metadata === 'string' ? JSON.parse(thread.metadata) : thread.metadata,
@@ -699,6 +690,7 @@ export class MemoryMSSQL extends MemoryStorage {
       };
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
+      if (error instanceof MastraError && error.category === ErrorCategory.USER) throw error;
       throw new MastraError(
         {
           id: createStorageErrorId('MSSQL', 'UPDATE_THREAD', 'FAILED'),

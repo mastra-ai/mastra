@@ -85,6 +85,25 @@ describe('MemoryMySQL.updateThread metadata', () => {
     expect((await a.getThreadById({ threadId: 'thread-merge' }))?.metadata).toEqual({ seeded: true, added: 1 });
   });
 
+  it('keeps every key when two processes merge metadata concurrently (#32651)', async () => {
+    await seed('thread-concurrent');
+    const writes = 20;
+    const writer = async (store: MemoryStorage, prefix: string) => {
+      for (let i = 0; i < writes; i++) {
+        await store.updateThread({ id: 'thread-concurrent', metadata: { [`${prefix}${i}`]: i } });
+      }
+    };
+    await Promise.all([writer(a, 'a'), writer(b, 'b')]);
+
+    const stored = await a.getThreadById({ threadId: 'thread-concurrent' });
+    const expected: Record<string, unknown> = { seeded: true };
+    for (let i = 0; i < writes; i++) {
+      expected[`a${i}`] = i;
+      expected[`b${i}`] = i;
+    }
+    expect(stored?.metadata).toEqual(expected);
+  });
+
   it('throws not found for a title-only update of a missing thread', async () => {
     await expect(a.updateThread({ id: 'missing', title: 'x' })).rejects.toThrow('Thread missing not found');
   });

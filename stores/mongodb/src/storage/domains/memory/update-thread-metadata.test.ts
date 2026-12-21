@@ -86,6 +86,49 @@ describe('MemoryStorageMongoDB.updateThread metadata', () => {
     expect((await memory.getThreadById({ threadId: 'thread-merge' }))?.metadata).toEqual({ seeded: true, added: 1 });
   });
 
+  it('keeps every key when two processes merge metadata concurrently (#32651)', async () => {
+    await seed('thread-concurrent');
+    const other = new MongoDBStore({ id: 'update-thread-metadata-b', uri: URI, dbName: DB });
+    await other.init();
+    const otherMemory = (await other.getStore('memory')) as MemoryStorageMongoDB;
+    const writes = 20;
+    const writer = async (store: MemoryStorageMongoDB, prefix: string) => {
+      for (let i = 0; i < writes; i++) {
+        await store.updateThread({ id: 'thread-concurrent', metadata: { [`${prefix}${i}`]: i } });
+      }
+    };
+    try {
+      await Promise.all([writer(memory, 'a'), writer(otherMemory, 'b')]);
+    } finally {
+      await other.close();
+    }
+
+    const expected: Record<string, unknown> = { seeded: true };
+    for (let i = 0; i < writes; i++) {
+      expected[`a${i}`] = i;
+      expected[`b${i}`] = i;
+    }
+    expect((await memory.getThreadById({ threadId: 'thread-concurrent' }))?.metadata).toEqual(expected);
+  });
+
+  it('merges into legacy metadata stored as a JSON string', async () => {
+    await seed('thread-legacy');
+    await otherProcess
+      .db(DB)
+      .collection('mastra_threads')
+      .updateOne({ id: 'thread-legacy' }, { $set: { metadata: JSON.stringify({ seeded: true }) } });
+
+    const updated = await memory.updateThread({ id: 'thread-legacy', metadata: { added: 1 } });
+    expect(updated.metadata).toEqual({ seeded: true, added: 1 });
+    expect((await memory.getThreadById({ threadId: 'thread-legacy' }))?.metadata).toEqual({ seeded: true, added: 1 });
+  });
+
+  it('throws not found for a metadata update of a missing thread', async () => {
+    await expect(memory.updateThread({ id: 'missing', metadata: { a: 1 } })).rejects.toThrow(
+      'Thread missing not found',
+    );
+  });
+
   it('throws not found for a title-only update of a missing thread', async () => {
     await expect(memory.updateThread({ id: 'missing', title: 'x' })).rejects.toThrow('Thread missing not found');
   });

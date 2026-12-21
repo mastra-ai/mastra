@@ -1491,6 +1491,40 @@ export class MemoryStorageMongoDB extends MemoryStorage {
       };
     }
 
+    // Merge on the server in one update, so concurrent metadata merges from
+    // other processes can't overwrite each other's keys.
+    try {
+      const collection = await this.getCollection(TABLE_THREADS);
+      const merged = await withRunFence(this.#connector, check, session =>
+        collection.findOneAndUpdate(
+          { id, $or: [{ metadata: { $type: 'object' } }, { metadata: null }] },
+          [
+            {
+              $set: {
+                ...(title != null ? { title: { $literal: title } } : {}),
+                metadata: { $mergeObjects: [{ $ifNull: ['$metadata', {}] }, { $literal: metadata }] },
+                updatedAt: now,
+              },
+            },
+          ],
+          { returnDocument: 'after', session },
+        ),
+      );
+      if (merged) return merged as unknown as StorageThreadType;
+    } catch (error) {
+      if (isRunFenceConflictError(error)) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('MONGODB', 'UPDATE_THREAD', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { threadId: id },
+        },
+        error,
+      );
+    }
+
+    // Missing thread, or legacy metadata stored as a JSON string.
     const thread = await this.getThreadById({ threadId: id });
     if (!thread) throw notFound();
 
