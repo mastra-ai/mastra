@@ -15,6 +15,18 @@
     "abliterated-model-large-v2"
   ],
   "reasoning": {
+    "abliterated-model-large": [
+      {
+        "type": "effort",
+        "values": ["none", "high", "max"]
+      }
+    ],
+    "abliterated-model": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
     "abliterated-model-large-flash": [
       {
         "type": "effort",
@@ -31,18 +43,6 @@
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "abliterated-model": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "abliterated-model-large": [
-      {
-        "type": "effort",
-        "values": ["none", "high", "max"]
       }
     ]
   }

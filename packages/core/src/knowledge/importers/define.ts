@@ -224,6 +224,8 @@ export abstract class KnowledgeImporterBase<TSettings = any, TSlot extends strin
    * sends each again through `ctx.items`. Runs as one pass in place of `import`; `ctx.state.set`
    * throws, so the saved cursor never moves, and `ctx.reportBacklog` does nothing. A record that
    * lands leaves the refusal list. An importer without it can't be replayed.
+   * For a hosted importer with an instance field (`replay = async ...`) rather than a prototype
+   * method, declare `static readonly supportsReplay = true` so deployment can detect it without a binding.
    */
   replay?(ctx: KnowledgeImporterContext<TSettings, TSlot>, records: KnowledgeImporterReplayRecord[]): Promise<void>;
 }
@@ -270,6 +272,8 @@ export function parseKnowledgeImporterReplay(records: unknown): KnowledgeImporte
 export interface KnowledgeImporterClass<TSettings = any, TSlot extends string = any, TInput = any> {
   new (binding: KnowledgeImporterBindingInput<TInput, TSlot>): KnowledgeImporterBase<TSettings, TSlot, TInput>;
   readonly id: string;
+  /** Advertise an instance-field replay callback without constructing the importer. */
+  readonly supportsReplay?: boolean;
   readonly definition: KnowledgeImporterDefinition<TSettings, TSlot>;
   toManifest(): KnowledgeImporterManifest;
 }

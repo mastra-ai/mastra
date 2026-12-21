@@ -64,6 +64,7 @@ export function getSuspendedToolCalls(existingSnapshot: WorkflowRunState | null 
         toolName: payload.toolName,
         requiresApproval: false,
         suspendPayload: payload.toolCallSuspended,
+        ...(payload.__resumeSchema ? { resumeSchema: payload.__resumeSchema } : {}),
       });
     }
   };

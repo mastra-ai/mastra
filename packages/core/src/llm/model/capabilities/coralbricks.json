@@ -8,12 +8,6 @@
     "deepseek-v4.1-flash-value"
   ],
   "reasoning": {
-    "amazon-ergo-1.0-value": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
     "deepseek-v4.1-flash-value": [
       {
         "type": "effort",
@@ -24,6 +18,12 @@
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "amazon-ergo-1.0-value": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
       }
     ],
     "deepseek-v4.1-flash": [

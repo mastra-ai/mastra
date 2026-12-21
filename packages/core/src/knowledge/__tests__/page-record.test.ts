@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
 import { knowledgeMemoryScopes } from '../declarations';
-import { Knowledge } from '../index';
+import * as publicKnowledge from '../index';
+import { Knowledge, validateKnowledgePageRecord } from '../index';
 import { agentRunContext } from './agent-run-context';
 
 const scope = 'org:acme';
@@ -190,5 +191,123 @@ describe('page records', () => {
       KnowledgeUnsupportedCapabilityError,
     );
     expect((await knowledge.upsertPage(page('ordinary'))).status).toBe('created');
+  });
+});
+
+describe('validateKnowledgePageRecord', () => {
+  it('returns a pinned record for a keyless page without writing any page', async () => {
+    const { knowledge } = setup();
+    const storage = await knowledge.getStorage();
+    const { page: parent } = await knowledge.upsertPage(page('folder'));
+    const create = vi.spyOn(storage, 'createPage');
+    const result = await validateKnowledgePageRecord({ storage, propertySchemas, input: facts, parent });
+    expect(result).toMatchObject({
+      ...facts,
+      schemaBinding: {
+        name: 'tickets',
+        revision: 'v1',
+        strict: true,
+        typeId: 'tickets:issue',
+        fingerprint: expect.any(String),
+      },
+    });
+    expect(create).not.toHaveBeenCalled();
+    const saved = await storage.createPage({
+      parentId: parent.id,
+      name: 'Keyless',
+      provenance: { author: 'host' },
+      record: result,
+    });
+    expect(saved.schemaBinding).toEqual(result?.schemaBinding);
+    await expect(
+      validateKnowledgePageRecord({
+        storage,
+        propertySchemas,
+        current: saved,
+        input: {},
+        expectedVersion: saved.version,
+      }),
+    ).resolves.toEqual(result);
+  });
+  it('reports the bad property by field', async () => {
+    const storage = await setup().knowledge.getStorage();
+    await expect(
+      validateKnowledgePageRecord({ storage, propertySchemas, input: { ...facts, properties: { count: 'bad' } } }),
+    ).rejects.toMatchObject({ name: 'PageRecordInvalidError', field: 'properties.count' });
+  });
+  it('lets a public entry point consumer narrow the error and read its field', async () => {
+    const storage = await setup().knowledge.getStorage();
+    const error = await publicKnowledge
+      .validateKnowledgePageRecord({ storage, propertySchemas, input: { ...facts, properties: { count: 'bad' } } })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(publicKnowledge.PageRecordInvalidError);
+    if (!(error instanceof publicKnowledge.PageRecordInvalidError)) throw error;
+    expect(error.field).toBe('properties.count');
+  });
+  it('distinguishes a missing page type from a property named type', async () => {
+    const storage = await setup().knowledge.getStorage();
+    await expect(
+      validateKnowledgePageRecord({ storage, propertySchemas, input: { schema: 'tickets' } }),
+    ).rejects.toMatchObject({ name: 'PageRecordInvalidError', field: 'type' });
+    const input = { ...facts, properties: { count: 1, type: 123 } };
+    const declared = {
+      ...strict,
+      types: {
+        issue: {
+          propertiesSchema: {
+            type: 'object' as const,
+            properties: { ...fields.properties, type: { type: 'string' as const } },
+          },
+        },
+      },
+    };
+    for (const tickets of [strict, declared]) {
+      await expect(validateKnowledgePageRecord({ storage, propertySchemas: { tickets }, input })).rejects.toMatchObject(
+        { name: 'PageRecordInvalidError', field: 'properties.type' },
+      );
+    }
+  });
+  it('rejects stale versions even on a facts-preserving move', async () => {
+    const { knowledge } = setup();
+    const storage = await knowledge.getStorage();
+    const { page: current } = await knowledge.upsertPage({ ...page('issue'), ...facts });
+    await expect(
+      validateKnowledgePageRecord({
+        storage,
+        propertySchemas,
+        input: {},
+        current,
+        expectedVersion: current.version + 1,
+      }),
+    ).rejects.toBeInstanceOf(KnowledgeConflictError);
+  });
+  it('applies the destination policy or reads the current parent when omitted', async () => {
+    const { knowledge } = setup();
+    const storage = await knowledge.getStorage();
+    const { page: parent } = await knowledge.upsertPage({ ...page('folder'), requireStrictPages: true });
+    const { page: current } = await knowledge.upsertPage(page('plain'));
+    const args = { storage, propertySchemas, input: {}, current, expectedVersion: current.version };
+    await expect(validateKnowledgePageRecord(args)).resolves.toBeUndefined();
+    await expect(validateKnowledgePageRecord({ ...args, parent })).rejects.toMatchObject({
+      name: 'PageRecordInvalidError',
+      field: 'schema',
+    });
+    await expect(
+      validateKnowledgePageRecord({ ...args, current: { ...current, parentId: parent.id } }),
+    ).rejects.toMatchObject({ name: 'PageRecordInvalidError', field: 'schema' });
+  });
+  it('refuses to replace a pinned definition after drift', async () => {
+    const { knowledge } = setup();
+    const storage = await knowledge.getStorage();
+    const { page: current } = await knowledge.upsertPage({ ...page('issue'), ...facts });
+    await expect(
+      validateKnowledgePageRecord({
+        storage,
+        propertySchemas: { tickets: { ...strict, revision: 'v2' } },
+        current,
+        input: {},
+        expectedVersion: current.version,
+      }),
+    ).rejects.toMatchObject({ name: 'PageRecordInvalidError', field: 'schema' });
   });
 });

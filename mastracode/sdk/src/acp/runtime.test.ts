@@ -101,7 +101,10 @@ describe('ACP runtime factory', () => {
         initialState: {
           projectPath: '/project/subdirectory',
           yolo: false,
-          permissionRules: { categories: {}, tools: { ask_user: 'deny' } },
+          permissionRules: {
+            categories: { read: 'allow', edit: 'ask', execute: 'ask', mcp: 'ask' },
+            tools: { ask_user: 'deny' },
+          },
         },
         disabledTools: ['ask_user'],
         subagents: [],

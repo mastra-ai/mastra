@@ -8,31 +8,19 @@
     "oathbreaker-qwen4-35b-a3b"
   ],
   "reasoning": {
-    "oathbreaker-glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "oathbreaker-deepseek-v4.1-flash-1214": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "oathbreaker-qwen4-35b-a3b": [
+    "oathbreaker-glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
     "oathbreaker-kimi-k3.1-pro": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "oathbreaker-deepseek-v4.1-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -45,6 +33,18 @@
       }
     ],
     "oathbreaker-deepseek-v4.1-flash-fast": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "oathbreaker-qwen4-35b-a3b": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "oathbreaker-deepseek-v4.1-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

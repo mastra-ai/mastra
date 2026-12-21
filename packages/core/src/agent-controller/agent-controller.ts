@@ -1667,7 +1667,8 @@ export class AgentController<TState = {}> {
     threadId: string;
     requestContext?: RequestContext;
   }): Promise<void> {
-    if (!this.#resolveStorage()) return;
+    const storage = this.#resolveStorage();
+    if (!storage) return;
     // Delete through memory first: Memory.deleteThread reads the row to find
     // the resourceId it needs for observational-memory cleanup, and if the
     // controller row goes first a failure here leaves nothing to retry against.
@@ -1675,10 +1676,16 @@ export class AgentController<TState = {}> {
     // asked to delete a row it has: a thread made with create() exists only in
     // controller storage, and when both resolve to the same store the first
     // delete already removed it.
+    // Agents write tasks and goals to this store. Memory.deleteThread runs first
+    // when configured: it can reject the delete (e.g. a thread with child
+    // branches), and state must survive that. Without Memory, nothing can reject,
+    // so state is cleared before the controller row goes and a failure here
+    // leaves the thread in place to retry.
     if (this.config.memory) {
       const memory = await this.resolveMemory(session, requestContext);
       if (await memory.getThreadById({ threadId })) await memory.deleteThread(threadId);
     }
+    await (await storage.getStore('threadState'))?.deleteAllStates({ threadId });
     const memoryStorage = await this.getMemoryStorage();
     if (await memoryStorage.getThreadById({ threadId })) await memoryStorage.deleteThread({ threadId });
   }

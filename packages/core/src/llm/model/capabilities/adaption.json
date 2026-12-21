@@ -19,14 +19,10 @@
     "qwen3.8-27b"
   ],
   "reasoning": {
-    "qwen3.5-397b": [
+    "glm-5.3-flash": [
       {
-        "type": "toggle"
-      }
-    ],
-    "gemma-4-26b-a4b-it": [
-      {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "glm-5.2": [
@@ -35,10 +31,21 @@
         "values": ["none", "high", "max"]
       }
     ],
+    "qwen3.5-397b": [
+      {
+        "type": "toggle"
+      }
+    ],
     "deepseek-v4-flash": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "qwen3.8-27b": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "xhigh"]
       }
     ],
     "gemma-4-31b-it": [
@@ -46,16 +53,9 @@
         "type": "toggle"
       }
     ],
-    "glm-5.3-flash": [
+    "gemma-4-26b-a4b-it": [
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "qwen3.8-27b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
+        "type": "toggle"
       }
     ]
   }

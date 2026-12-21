@@ -929,9 +929,12 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     id: 'mastra-code-storage',
     default: storageResult.storage,
     domains: {
-      // When local tracing is off, disable the observability domain entirely so
-      // trace/score/feedback writes never fall through to the default libsql store.
-      observability: observabilityDomain ?? false,
+      // A configured local observability domain always wins. When local tracing
+      // is off, leave the domain undefined for host-injected storage so the
+      // composite falls through to that store's own observability domain, while
+      // SDK-managed storage stays disabled so trace/score/feedback writes never
+      // fall through to the default libsql store.
+      observability: observabilityDomain ?? (injectedStorage ? undefined : false),
       // Rich scorer results can retain large prompts, messages, inputs, and outputs.
       // Discard them by default; hosts may opt into persistence for Studio access.
       ...((config?.disableScoreStorage ?? true) ? { scores: new DiscardingScoresStorage() } : {}),

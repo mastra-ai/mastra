@@ -891,10 +891,12 @@ export class ProcessorRunner {
       // Keep the underlying failure reachable: without it callers only see the
       // flattened status text and lose the original error, stack and type.
       let failedStepError: Error | undefined;
+      let failedStepId: string | undefined;
       if (result.status === 'failed') {
-        for (const step of Object.values(steps)) {
+        for (const [stepId, step] of Object.entries(steps)) {
           if (step.status === 'failed' && step.error) {
             failedStepError = step.error;
+            failedStepId = stepId;
             break;
           }
         }
@@ -904,6 +906,7 @@ export class ProcessorRunner {
           category: 'USER',
           domain: 'AGENT',
           id: 'PROCESSOR_WORKFLOW_FAILED',
+          details: failedStepId ? { failedStepId } : {},
           text: `Processor workflow ${workflow.id} failed with status: ${result.status}${detailStr}`,
         },
         // The step's error is the live object; `result.error` is the engine's
