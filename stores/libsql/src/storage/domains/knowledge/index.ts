@@ -157,6 +157,35 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       })),
     };
   }
+  get archiveStage() {
+    const table = 'mastra_private_archive_stage';
+    return {
+      init: async () => {
+        await this.#client.execute(
+          `CREATE TABLE IF NOT EXISTS ${table} (namespace TEXT NOT NULL, ordinal INTEGER NOT NULL, entry TEXT NOT NULL, PRIMARY KEY(namespace,ordinal))`,
+        );
+      },
+      read: async (namespace: string) => {
+        if (!this.#inTransaction) throw Error('Archive stage requires a transaction');
+        return (
+          await this.#inTransaction.execute({
+            sql: `SELECT ordinal,entry FROM ${table} WHERE namespace=? ORDER BY ordinal`,
+            args: [namespace],
+          })
+        ).rows.map((row, i) => {
+          if (Number(row.ordinal) !== i) throw Error('Broken archive journal');
+          return String(row.entry);
+        });
+      },
+      append: async (namespace: string, ordinal: number, entry: string) => {
+        if (!this.#inTransaction) throw Error('Archive stage requires a transaction');
+        await this.#inTransaction.execute({
+          sql: `INSERT INTO ${table}(namespace,ordinal,entry) VALUES(?,?,?)`,
+          args: [namespace, ordinal, entry],
+        });
+      },
+    };
+  }
   get withdrawals() {
     if (!('createWithdrawalLedger' in this) || typeof this.createWithdrawalLedger !== 'function')
       throw new KnowledgeUnsupportedCapabilityError('withdrawals');

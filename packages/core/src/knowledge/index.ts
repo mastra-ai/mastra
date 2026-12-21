@@ -63,6 +63,9 @@ import type {
 } from './importers';
 import { createLocalKnowledgeImporterHost } from './importers/local-host';
 import type { KnowledgeImporterServiceHost, LocalKnowledgeImporterHostOptions } from './importers/local-host';
+export { importKnowledgeArchive } from './archive/import';
+export type { KnowledgeImportOptions, KnowledgeImportResult } from './archive/import';
+export type { KnowledgeArchiveSidecar } from './archive/export';
 export { verifyKnowledgeArchive } from './archive/v1';
 export type {
   KnowledgeArchiveManifest,

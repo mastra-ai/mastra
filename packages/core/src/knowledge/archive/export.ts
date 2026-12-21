@@ -1,6 +1,7 @@
 import type { KeyObject } from 'node:crypto';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import { archiveOperations } from '../../storage/domains/knowledge/withdrawal';
+import type { collect } from './collect';
 import type { Ref, Stamp, Entity, Config } from './evidence';
 
 import { check, frame, sameIdentity, sha } from './v1';
@@ -21,6 +22,13 @@ export interface KnowledgeArchiveAuthority {
   >;
   inspect(record: Row): Promise<'clear' | 'suspect'>;
 }
+/** Private catalog material, not part of the portable v1 envelope. */
+export type KnowledgeArchiveSidecar = {
+  manifestDigest: string;
+  projections: Awaited<ReturnType<typeof collect>>['projections'];
+  proofs: Awaited<ReturnType<typeof collect>>['proofs'];
+  receiptDigest: string;
+};
 export interface KnowledgeArchiveOptions {
   /** Reject unguarded stores, including after reconnecting to an enrolled namespace. */
   requireChecked?: boolean;
@@ -51,7 +59,11 @@ export interface KnowledgeArchiveOptions {
     /** Revoke visibility immediately and enqueue deletion of the entire staging prefix. */
     invalidate(archiveId: string): Promise<void>;
     /** Atomically check authorization, active lease and stamp with the visibility change. Recheck under a release fence on every retrieval. */
-    publish(expected: KnowledgeArchiveIdentity, receipt: KnowledgeArchiveReceipt): Promise<void>;
+    publish(
+      expected: KnowledgeArchiveIdentity,
+      receipt: KnowledgeArchiveReceipt,
+      sidecar: KnowledgeArchiveSidecar,
+    ): Promise<void>;
   };
 }
 export interface KnowledgeArchiveSnapshot {
@@ -96,7 +108,12 @@ export async function captureArchive(
     }
     await current();
     const capturedAt = new Date().toISOString();
-    const { rows, omissions } = await operations.collect(stamp, authority, structuredClone(readConfig()), deadlineAt);
+    const { rows, omissions, projections, proofs, receiptDigest } = await operations.collect(
+      stamp,
+      authority,
+      structuredClone(readConfig()),
+      deadlineAt,
+    );
     await current();
     const { parsed, payloads, receipt, ends } = frame(rows, { capturedAt, identity, keyId, omissions }, privateKey);
     const manifestDigest = sha(receipt.manifest);
@@ -149,7 +166,12 @@ export async function captureArchive(
           }
           await operations.verify(stamp, deadlineAt);
           await current();
-          await sink.publish(structuredClone(identity), structuredClone(receipt));
+          await sink.publish(structuredClone(identity), structuredClone(receipt), {
+            manifestDigest,
+            projections,
+            proofs,
+            receiptDigest,
+          });
           done = true;
         } catch (error) {
           if (error instanceof RetryUpload) throw error.cause;
