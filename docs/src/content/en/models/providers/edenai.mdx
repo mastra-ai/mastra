@@ -119,15 +119,15 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "edenai/~deepseek-v4-flash-latest",
-    "imageInput": false,
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 384000,
-    "inputCost": 0.06,
-    "outputCost": 0.18
+    "inputCost": 0.14,
+    "outputCost": 0.42
   },
   {
     "model": "edenai/~gemini-carbon-latest",
@@ -289,13 +289,13 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "model": "edenai/~kimi-latest",
     "imageInput": true,
     "audioInput": false,
-    "videoInput": true,
+    "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 1048576,
-    "inputCost": 2.85,
-    "outputCost": 14.25
+    "contextWindow": 868928,
+    "maxOutput": 868928,
+    "inputCost": 4.4,
+    "outputCost": 22
   },
   {
     "model": "edenai/~kimi-pro-latest",
@@ -2402,7 +2402,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "imageInput": false,
     "audioInput": false,
     "videoInput": false,
-    "toolUsage": false,
+    "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 262144,
