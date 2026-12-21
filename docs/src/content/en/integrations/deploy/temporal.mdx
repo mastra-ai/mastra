@@ -350,6 +350,8 @@ On startup, `MastraPlugin` bundles your Mastra entry file and writes the generat
 
 Keep I/O, clients, agents, tools, storage, and MCP connections inside step `execute` functions. The workflow bundle can't import Node.js builtins such as `node:fs`. When it does, the build fails with `Temporal workflow bundle cannot depend on Node.js builtin`, and you need to move that dependency into a step. Check the generated files in `node_modules/.mastra/` when a build or activity lookup fails.
 
+Declare the Mastra instance in a variable named `mastra`. An aliased export, such as `export { app as mastra }`, fails the worker build.
+
 A run started while no worker polls the task queue stays queued without an error. Before you send traffic, confirm that a worker is polling:
 
 ```bash

@@ -340,8 +340,12 @@ function createPreservedDeclaration(
   );
 }
 
-function isMastraReExport(specifier: t.Node): specifier is t.ExportSpecifier {
-  return t.isExportSpecifier(specifier) && t.isIdentifier(specifier.exported, { name: 'mastra' });
+function isMastraReExport(specifier: t.Node): boolean {
+  return (
+    t.isExportSpecifier(specifier) &&
+    t.isIdentifier(specifier.exported, { name: 'mastra' }) &&
+    t.isIdentifier(specifier.local, { name: 'mastra' })
+  );
 }
 
 function hasLocalMastraBinding(ast: t.File): boolean {
@@ -767,18 +771,20 @@ export async function buildTemporalActivitiesModule(
 
               if (statement.declaration == null && statement.source) {
                 if (!isEntry) {
-                  const mastraSpecifiers = statement.specifiers.filter(isMastraReExport);
+                  const mastraSpecifiers = statement.specifiers.filter(
+                    specifier =>
+                      t.isExportSpecifier(specifier) && t.isIdentifier(specifier.exported, { name: 'mastra' }),
+                  );
                   if (mastraSpecifiers.length > 0) {
                     statements.push(t.exportNamedDeclaration(null, mastraSpecifiers, statement.source));
                   }
                   continue;
                 }
 
-                const mastraSpecifier = statement.specifiers.find(isMastraReExport);
-                if (mastraSpecifier) {
+                if (statement.specifiers.some(isMastraReExport)) {
                   statements.push(
                     t.importDeclaration(
-                      [t.importSpecifier(t.identifier('mastra'), t.cloneNode(mastraSpecifier.local))],
+                      [t.importSpecifier(t.identifier('mastra'), t.identifier('mastra'))],
                       t.stringLiteral(rebaseModulePath(statement.source.value, sourceFilePath, id)),
                     ),
                   );
