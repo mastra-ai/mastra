@@ -2484,6 +2484,7 @@ describe('MastraFactory.prepare', () => {
             changeRequestId: 34,
             event: 'approve',
             body: `Verdict: approve\nReviewed head: ${reviewHead}\n`,
+            mergeRisk: { level: 4, reason: 'Local change with tests.' },
           }),
       };
     }

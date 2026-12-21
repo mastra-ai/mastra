@@ -2,7 +2,7 @@
  * The Platform GitHub proxy prefixes bodies it writes for a session with
  * `> Opened by @<actor>`, which pushes the skill's verdict off the first line.
  */
-const ACTOR_ATTRIBUTION_LINE = /^>\s*Opened by\s+\S+$/;
+export const ACTOR_ATTRIBUTION_LINE = /^>\s*Opened by\s+\S+$/;
 
 /**
  * Normalizes the first non-empty line of a review body so its `Verdict:` line can be read
