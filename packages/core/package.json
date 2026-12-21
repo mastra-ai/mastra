@@ -988,7 +988,7 @@
     "p-map": "^7.1.1",
     "p-retry": "^7.1.1",
     "picomatch": "^4.0.7",
-    "posthog-node": "^5.57.1",
+    "posthog-node": "^6.13.1",
     "re2js": "^2.9.0",
     "ws": "^8.23.0",
     "xxhash-wasm": "^1.1.0",
