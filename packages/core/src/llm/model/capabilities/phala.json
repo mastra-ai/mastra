@@ -1,25 +1,47 @@
 {
   "attachment": [
+    "ath-maas/ovisocr3",
     "deepseek/deepseek-v4.1-flash-1017",
+    "deepseek/deepseek-v4.1-flash-1214",
     "google/gemma-4-31b-it",
     "moonshotai/kimi-k2.6",
     "moonshotai/kimi-k3",
+    "moonshotai/kimi-k3.1-pro",
+    "paddlepaddle/paddleocr-vl-1.6",
+    "phala/deepseek-v4.1-flash-1017-uncensored",
+    "phala/deepseek-v4.1-flash-1214-uncensored",
+    "phala/gemma-4-26b-a4b-uncensored",
+    "phala/kimi-k3.1-pro-uncensored",
+    "phala/qwen3.8-27b-uncensored",
+    "phala/qwen4-35b-a3b-uncensored",
     "qwen/qwen3-vl-30b-a3b-instruct",
     "qwen/qwen3.5-27b",
     "qwen/qwen3.5-397b-a17b",
     "qwen/qwen3.6-27b",
     "qwen/qwen3.6-35b-a3b",
     "qwen/qwen3.8-27b",
-    "z-ai/glm-5.3-flash"
+    "qwen/qwen4-35b-a3b",
+    "xiaomi/xiaomi-ocr-0",
+    "z-ai/glm-5.3-flash",
+    "z-ai/glm-ocr"
   ],
   "temperature": [
+    "ath-maas/ovisocr3",
     "deepseek/deepseek-v3.2",
     "deepseek/deepseek-v4-flash-0731",
     "deepseek/deepseek-v4.1-flash-1017",
+    "deepseek/deepseek-v4.1-flash-1214",
     "google/gemma-4-31b-it",
     "meta-llama/llama-3.3-70b-instruct",
     "moonshotai/kimi-k2.6",
     "openai/gpt-oss-120b",
+    "paddlepaddle/paddleocr-vl-1.6",
+    "phala/deepseek-v4.1-flash-1017-uncensored",
+    "phala/deepseek-v4.1-flash-1214-uncensored",
+    "phala/gemma-4-26b-a4b-uncensored",
+    "phala/glm-5.3-uncensored",
+    "phala/qwen3.8-27b-uncensored",
+    "phala/qwen4-35b-a3b-uncensored",
     "qwen/qwen-2.5-7b-instruct",
     "qwen/qwen3-vl-30b-a3b-instruct",
     "qwen/qwen3.5-27b",
@@ -27,34 +49,47 @@
     "qwen/qwen3.6-27b",
     "qwen/qwen3.6-35b-a3b",
     "qwen/qwen3.8-27b",
+    "qwen/qwen4-35b-a3b",
+    "xiaomi/xiaomi-ocr-0",
     "z-ai/glm-5.1",
     "z-ai/glm-5.2",
     "z-ai/glm-5.3",
-    "z-ai/glm-5.3-flash"
+    "z-ai/glm-5.3-flash",
+    "z-ai/glm-ocr"
   ],
   "structuredOutput": [
+    "ath-maas/ovisocr3",
     "deepseek/deepseek-v3.2",
     "google/gemma-4-31b-it",
     "meta-llama/llama-3.3-70b-instruct",
     "moonshotai/kimi-k2.6",
     "moonshotai/kimi-k3",
+    "moonshotai/kimi-k3.1-pro",
     "openai/gpt-oss-120b",
+    "phala/gemma-4-26b-a4b-uncensored",
+    "phala/glm-5.3-uncensored",
+    "phala/kimi-k3.1-pro-uncensored",
+    "phala/qwen3.8-27b-uncensored",
+    "phala/qwen4-35b-a3b-uncensored",
     "qwen/qwen3-vl-30b-a3b-instruct",
     "qwen/qwen3.5-27b",
     "qwen/qwen3.5-397b-a17b",
     "qwen/qwen3.8-27b",
+    "qwen/qwen4-35b-a3b",
+    "xiaomi/xiaomi-ocr-0",
     "z-ai/glm-5.1",
     "z-ai/glm-5.2",
     "z-ai/glm-5.3",
-    "z-ai/glm-5.3-flash"
+    "z-ai/glm-5.3-flash",
+    "z-ai/glm-ocr"
   ],
   "reasoning": {
-    "moonshotai/kimi-k2.6": [
+    "phala/gemma-4-26b-a4b-uncensored": [
       {
         "type": "toggle"
       }
     ],
-    "moonshotai/kimi-k3": [
+    "phala/deepseek-v4.1-flash-1017-uncensored": [
       {
         "type": "toggle"
       },
@@ -63,18 +98,22 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "google/gemma-4-31b-it": [
+    "phala/qwen4-35b-a3b-uncensored": [
       {
         "type": "toggle"
-      }
-    ],
-    "openai/gpt-oss-120b": [
+      },
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["low", "high", "xhigh"]
       }
     ],
-    "qwen/qwen3.8-27b": [
+    "phala/glm-5.3-uncensored": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "phala/qwen3.8-27b-uncensored": [
       {
         "type": "toggle"
       },
@@ -86,19 +125,25 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen/qwen3.5-27b": [
+    "phala/kimi-k3.1-pro-uncensored": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
-    "qwen/qwen3.6-35b-a3b": [
+    "phala/deepseek-v4.1-flash-1214-uncensored": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
-    "qwen/qwen3.5-397b-a17b": [
+    "openai/gpt-oss-120b": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "medium", "high"]
       }
     ],
     "z-ai/glm-5.3-flash": [
@@ -119,9 +164,63 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "qwen/qwen4-35b-a3b": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "xhigh"]
+      }
+    ],
+    "qwen/qwen3.6-35b-a3b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "qwen/qwen3.8-27b": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "xhigh"]
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "qwen/qwen3.5-27b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "qwen/qwen3.5-397b-a17b": [
+      {
+        "type": "toggle"
+      }
+    ],
     "deepseek/deepseek-v3.2": [
       {
         "type": "toggle"
+      }
+    ],
+    "deepseek/deepseek-v4-flash-0731": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "deepseek/deepseek-v4.1-flash-1214": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "deepseek/deepseek-v4.1-flash-1017": [
@@ -133,10 +232,26 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek/deepseek-v4-flash-0731": [
+    "google/gemma-4-31b-it": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "moonshotai/kimi-k2.6": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "moonshotai/kimi-k3": [
       {
         "type": "toggle"
       },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "moonshotai/kimi-k3.1-pro": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

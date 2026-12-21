@@ -32,14 +32,14 @@ overrides:
   better-auth: ^1.6.26
   ioredis@>=5.0.0 <6.0.0: 6.0.0
   zod@>=4.0.0 <4.6.7: 4.6.7
-  es-toolkit@<1.52.0: 1.52.0
+  es-toolkit@<1.53.2: 1.53.2
   fast-copy@<4.1.1: 4.1.1
   yargs@<18.1.0: 18.2.0
   '@ai-sdk/provider-utils@>=3.0.0 <4.0.20': 4.0.66
   '@ai-sdk/provider-utils@>=4.0.0 <4.0.66': 4.0.66
   '@ai-sdk/provider-utils@>=5.0.0 <5.0.52': 5.0.81
   tldts@<7.4.24: 7.4.24
-  undici@<8.12.4: 8.12.4
+  undici@<8.14.1: 8.14.1
 
 importers:
 
@@ -383,8 +383,8 @@ packages:
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
-  undici@8.12.4:
-    resolution: {integrity: sha512-8Mx+uNKKER2bA4AdtedkqRbwUCIJFr2nJckXRe5yrDqzePqwLP7VNcctN8/XdmDSbF7mS+jJKIszlL+vbam1VA==}
+  undici@8.14.1:
+    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
     engines: {node: '>=22.19.0'}
 
   until-async@3.0.3:
@@ -441,7 +441,7 @@ snapshots:
       '@ai-sdk/provider': 3.0.19
       '@standard-schema/spec': 1.1.0
       eventsource-parser: 3.1.1
-      undici: 8.12.4
+      undici: 8.14.1
       zod: 4.6.7
 
   '@ai-sdk/provider@3.0.19':
@@ -658,7 +658,7 @@ snapshots:
 
   undici-types@8.9.0: {}
 
-  undici@8.12.4: {}
+  undici@8.14.1: {}
 
   until-async@3.0.3: {}
 

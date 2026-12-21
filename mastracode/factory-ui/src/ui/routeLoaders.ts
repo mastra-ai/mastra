@@ -123,6 +123,8 @@ export const prefetchAppLayout: Prefetch = (services, { params, request }) => {
   // The session host reads the gateway's credits under every page, Settings included: the model picker and run errors
   // say when they ran out and offer to add them.
   void queryClient.query(mastraGatewayCreditsQueryOptions(api.mastra.getFactoryWeb(), factoryId)).catch(noop);
+  // Says whether to ask an admin still on the legacy GitHub App to switch to the GitHub app on Mastra Connect.
+  void queryClient.query(githubStatusQueryOptions(api.baseUrl)).catch(noop);
   const { pathname } = new URL(request.url);
   if (isSettingsPath(pathname)) return;
   void queryClient.query(serverFeaturesQueryOptions(api.client)).catch(noop);

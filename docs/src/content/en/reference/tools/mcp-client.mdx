@@ -793,7 +793,7 @@ async cancelAuthentication(serverName: string): Promise<boolean>
 
 ### `disconnect()`
 
-Disconnects from all MCP servers and cleans up resources.
+Disconnects from all MCP servers and cleans up resources. Tools obtained before disconnect reject when called and don't reopen a connection. To use server tools again, call [`listTools()`](#listtools) and use the newly returned tools.
 
 ```typescript oxfmt:false
 async disconnect(): Promise<void>

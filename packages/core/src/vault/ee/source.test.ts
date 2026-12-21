@@ -1,20 +1,24 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { InMemoryStore } from '../../storage/mock';
-import { Vault, HmacGrantSigner } from './index';
-import type { CredentialSource, CredentialSourceAuthorization } from './index';
+import { LocalEncryption } from './encryption';
+import { CredentialSource, HmacGrantSigner, Vault } from './index';
+import type { CredentialSourceAuthorization, CredentialSourceConfig } from './index';
 
 const scope = { orgId: 'org', projectId: 'project', environmentId: 'prod' };
 const signer = new HmacGrantSigner([{ id: 'test', secret: 'x'.repeat(32) }]);
 
 afterEach(() => vi.useRealTimers());
 
-async function setup(source: Partial<CredentialSource> = {}) {
+async function setup(source: Partial<CredentialSourceConfig> = {}) {
   const db = new InMemoryStore();
   await db.init();
   const storage = (await db.getStore('vault'))!;
   const seen: CredentialSourceAuthorization[] = [];
   let calls = 0;
-  const src: CredentialSource = {
+  const src = new CredentialSource({
+    runtimes: { server: {} },
+    params: z.object({ connectionId: z.string() }),
     id: 'connect',
     hosts: ['api.github.com', '*.githubusercontent.com'],
     authorize: async input => {
@@ -26,8 +30,14 @@ async function setup(source: Partial<CredentialSource> = {}) {
       expiresAt: new Date(Date.now() + 3_600_000),
     }),
     ...source,
-  };
-  const open = (sources = [src]) => new Vault({ storage, signer, sources });
+  });
+  const open = (sources = [src]) =>
+    new Vault({
+      encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
+      storage,
+      signer,
+      sources,
+    });
   const vault = open();
   const create = (hosts?: string[], userId = 'alice', connectionId = `conn-${userId}`) =>
     vault.grants.create({
@@ -45,7 +55,7 @@ async function setup(source: Partial<CredentialSource> = {}) {
 }
 
 it('defaults source grants to the source hosts and lets grants only narrow them', async () => {
-  const { create } = await setup();
+  const create = async (hosts?: string[]) => (await setup()).create(hosts);
   expect((await create()).hosts).toEqual(['api.github.com', '*.githubusercontent.com']);
   expect((await create(['api.github.com'])).hosts).toEqual(['api.github.com']);
   expect((await create(['*.raw.githubusercontent.com'])).hosts).toEqual(['*.raw.githubusercontent.com']);
@@ -61,7 +71,7 @@ it('defaults source grants to the source hosts and lets grants only narrow them'
     ['*'],
     [],
   ])
-    await expect(create(hosts), JSON.stringify(hosts)).rejects.toThrow();
+    await expect(create(hosts), JSON.stringify(hosts)).rejects.toThrow(/Hosts not allowed|non-empty/);
 });
 
 it('refuses the grant unless the source confirms the owner controls the credential', async () => {
@@ -90,14 +100,17 @@ it('refuses grants for unknown sources or sources without hosts', async () => {
   await expect(
     vault.grants.create({ ...scope, userId: 'alice', label: 'x', credential: { type: 'source', source: 'nope' } }),
   ).rejects.toThrow(/Unknown/);
-  const { create } = await setup({ hosts: [] });
-  await expect(create()).rejects.toThrow(/declares no hosts/);
+  await expect(setup({ hosts: [] })).rejects.toThrow(/declares no hosts/);
 });
 
 it('still requires explicit hosts on static grants', async () => {
   const db = new InMemoryStore();
   await db.init();
-  const vault = new Vault({ storage: (await db.getStore('vault'))!, signer, encryptionKey: 'k'.repeat(32) });
+  const vault = new Vault({
+    storage: (await db.getStore('vault'))!,
+    signer,
+    encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'k'.repeat(32) }] }),
+  });
   await expect(
     vault.grants.create({ ...scope, userId: 'alice', label: 'x', credential: { type: 'static', secret: 's' } }),
   ).rejects.toThrow(/require hosts/);
@@ -107,12 +120,13 @@ it('refuses requests outside the current source hosts even when a stored grant l
   const { create, open, check } = await setup();
   await create();
   const narrowed = open([
-    {
+    new CredentialSource({
+      runtimes: { server: {} },
       id: 'connect',
       hosts: ['api.github.com'],
       authorize: async () => true,
       resolve: async () => ({ headers: { authorization: 't' } }),
-    },
+    }),
   ]);
   expect(await check(narrowed, 'https://api.github.com/user')).toMatchObject({ ok: true });
   expect(await check(narrowed, 'https://raw.githubusercontent.com/a')).toMatchObject({
@@ -144,4 +158,19 @@ it('re-checks the grant on cache hits so revocation takes effect immediately', a
     ok: false,
     rejection: 'no_credential',
   });
+});
+
+it('reports when the source said its headers expire, fresh or cached', async () => {
+  const expiresAt = new Date(Date.now() + 3_600_000);
+  let resolved = 0;
+  const { create, vault, check, session } = await setup({
+    resolve: async () => ({ headers: { authorization: `token-${++resolved}` }, expiresAt }),
+  });
+  await create();
+  const token = await session(vault);
+  for (let i = 0; i < 2; i++) {
+    const decision = await check(vault, 'https://api.github.com/user', token);
+    expect(decision.ok && decision.expiresAt?.getTime()).toBe(expiresAt.getTime());
+  }
+  expect(resolved).toBe(1);
 });

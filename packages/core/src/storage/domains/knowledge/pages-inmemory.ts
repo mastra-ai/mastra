@@ -1,5 +1,7 @@
 import {
   assertKnowledgePageWritesBatchable,
+  checkPageRecordMerge,
+  checkPageRecordPlacement,
   compareKnowledgeSearchHits,
   KNOWLEDGE_SEARCH_WEIGHTS,
   knowledgePageKeyProblem,
@@ -875,6 +877,8 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     return this.placement?.serialize([input.parentId], () => this.#createPage(input)) ?? this.#createPage(input);
   }
 
+  // Check the actual destination under the placement lock, including batch and legacy writers.
+
   #createPage(input: Parameters<Store['createPage']>[0]) {
     const parent = this.#livePage(input.parentId);
     const scopeId = parent.isScope ? parent.id : parent.scopeId;
@@ -886,8 +890,10 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       if (problem) throw new Error(problem);
       if (this.#childByKey(parent.id, input.key)) throw new KnowledgePageKeyConflictError(input.key, parent.id);
     }
+    checkPageRecordPlacement(input.record, parent);
     const position = this.placement?.pagePosition(parent.id, id, input.position) ?? input.position;
     const page = this.#newPage({ ...input, id, scopeId, isScope: false, position });
+    if (input.record) Object.assign(page, clone(input.record));
     this.placement?.pagePlaced(page, null);
     this.#log('page-created', page, input.provenance);
     return clone(page);
@@ -903,6 +909,8 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     this.#checkVersion(page.id, page.version, input.expectedVersion);
     if (input.name !== undefined && !input.name.trim()) throw new Error('Knowledge page name must not be empty');
     assertKnowledgePageDescriptionWithinBound(input.description || undefined);
+    checkPageRecordPlacement(input.record, page.parentId ? this.#livePage(page.parentId) : undefined, page);
+    if (input.record) Object.assign(page, clone(input.record));
     if (input.name !== undefined) page.name = input.name;
     if (input.description !== undefined) {
       if (input.description) page.description = input.description;
@@ -964,6 +972,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     const parent = this.#livePage(input.parentId);
     const subtree = this.#subtree(page);
     this.#checkCarry(page.id, subtree, parent, true, input.key);
+    checkPageRecordPlacement(input.record, parent, page);
     const placed = this.placement?.pagePosition(parent.id, page.id, input.position);
     const scopeId = parent.isScope ? parent.id : parent.scopeId;
     for (const { page: carried } of subtree) carried.scopeId = scopeId;
@@ -994,6 +1003,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     this.#checkVersion(source.id, source.version, input.sourceVersion);
     const subtree = this.#subtree(source);
     this.#checkCarry(source.id, subtree, target, false);
+    checkPageRecordMerge(source, target);
 
     let position = this.#children(target.id).sort(byPosition).at(-1)?.position;
     for (const child of this.#children(source.id).sort(byPosition)) {

@@ -182,6 +182,8 @@ import { FOREIGN_THREAD, findWakeSession, sessionLeaseScopes } from './utils/wak
 import type { WakeSession } from './utils/wake-session.js';
 import { registerWorkflowBuilderPrimitives } from './workflows/register-primitives.js';
 
+import { resolveWorkspaceTrust, workspaceSources } from './workspace-trust.js';
+
 // Global retry policy for transient provider failures (e.g. dropped sockets and server errors).
 // Applied centrally to every model call via StreamErrorRetryProcessor, independent of model-pack
 // settings, so all modes/subagents benefit from a short wait before retrying a transient failure.
@@ -457,6 +459,8 @@ export interface MastraCodeConfig {
   workspace?: AgentControllerConfig<MastraCodeState>['workspace'];
   /** Override the config directory name. Default: '.mastracode'. Replaces '.mastracode' in all project-level and global config paths (MCP, hooks, commands, database, skills, agent instructions). */
   configDir?: string;
+  /** Allow repository hooks, MCP servers and plugins. Defaults to false. Interactive hosts can ask once before loading. */
+  trustWorkspace?: boolean | ((projectRoot: string, sources: readonly string[]) => Promise<boolean>);
   /** Programmatic MCP server configurations, merged with (and overriding) file-based configs. */
   mcpServers?: Record<string, McpServerConfig>;
   /** Disable MCP server discovery. Default: false */
@@ -677,6 +681,9 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     validateConfigDirName(configDir);
   }
 
+  const project = detectProject(cwd);
+  let trustWorkspace = await resolveWorkspaceTrust(project.rootPath, configDir, homeDir, config);
+
   // Load .env file from cwd if present (for observability API keys, etc.)
   if (!config?.disableEnvFile) {
     try {
@@ -759,9 +766,6 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     config?.memory === undefined && typeof config?.embedder === 'string'
       ? new ModelRouterEmbeddingModel(config.embedder)
       : config?.embedder;
-
-  // Project detection
-  const project = detectProject(cwd);
 
   const resourceIdOverride = getResourceIdOverride(project.rootPath, configDir);
   if (resourceIdOverride) {
@@ -876,9 +880,12 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     id: 'mastra-code-storage',
     default: storageResult.storage,
     domains: {
-      // When local tracing is off, disable the observability domain entirely so
-      // trace/score/feedback writes never fall through to the default libsql store.
-      observability: observabilityDomain ?? false,
+      // A configured local observability domain always wins. When local tracing
+      // is off, leave the domain undefined for host-injected storage so the
+      // composite falls through to that store's own observability domain, while
+      // SDK-managed storage stays disabled so trace/score/feedback writes never
+      // fall through to the default libsql store.
+      observability: observabilityDomain ?? (injectedStorage ? undefined : false),
       // Rich scorer results can retain large prompts, messages, inputs, and outputs.
       // Discard them by default; hosts may opt into persistence for Studio access.
       ...((config?.disableScoreStorage ?? true) ? { scores: new DiscardingScoresStorage() } : {}),
@@ -1010,6 +1017,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     ? undefined
     : createMcpManager(project.rootPath, configDir, config?.mcpServers, globalSettings.mcp, {
         registerProcessHooks: config?.mcpProcessHooks,
+        trustWorkspace,
       });
 
   // Hooks
@@ -1023,6 +1031,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
         project.isWorktree
           ? { path: project.rootPath, branch: project.gitBranch, mainRepoPath: project.mainRepoPath }
           : undefined,
+        trustWorkspace,
       );
 
   const pluginManager = config?.disablePlugins
@@ -1037,11 +1046,14 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // injected one, which would otherwise hand plugins `undefined` for
   // `getController`/`getActiveSession`. Lazy closures: both locals are assigned
   // after the controller is constructed below.
-  pluginManager?.setRuntime({
-    getController: () => pluginRuntimeController,
-    getActiveSession: () => activeSession,
-    getStorage: () => ({ storage, storageBackend: storageResult.backend, vector }),
-  });
+  pluginManager?.setRuntime(
+    {
+      getController: () => pluginRuntimeController,
+      getActiveSession: () => activeSession,
+      getStorage: () => ({ storage, storageBackend: storageResult.backend, vector }),
+    },
+    trustWorkspace,
+  );
   const loadedPlugins = pluginManager ? await pluginManager.reload() : [];
   const pluginTools = pluginManager?.getPluginTools() ?? {};
 
@@ -2181,6 +2193,22 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     memory,
     knowledge,
     knowledgeKey,
+    workspaceTrust: {
+      projectRoot: project.rootPath,
+      configDir,
+      homeDir,
+      get sources() {
+        return workspaceSources(project.rootPath, configDir, homeDir, config);
+      },
+      get trusted() {
+        return trustWorkspace;
+      },
+      async setTrusted(trusted: boolean) {
+        trustWorkspace = trusted;
+        hookManager?.reload(trusted);
+        await Promise.all([mcpManager?.reload(trusted), pluginManager?.reload(trusted)]);
+      },
+    },
     mcpManager,
     hookManager,
     pluginManager,

@@ -116,9 +116,6 @@ describe('call-only observational memory', () => {
     }
   });
 
-  // Depends on core resolving the merged config: while a call-only OM opt-in still reads as on,
-  // the durable finalize step rethrows output-processor errors because it assumes OM saved the turn
-  // (finalize-run.ts, `if (durableState?.observationalMemory) throw error`).
   async function durableCallOnlyTurn(outputProcessor: any) {
     const storage = new LibSQLStore({ id: randomUUID(), url: ':memory:' });
     const memory = new Memory({ storage, options: { lastMessages: 10, semanticRecall: false } as any });
@@ -141,7 +138,8 @@ describe('call-only observational memory', () => {
     return { run, messages: await persistedMessages(memory, thread, resource) };
   }
 
-  it('DurableAgent, OM on call only, keeps the turn when an output processor fails', async () => {
+  // Like Agent, a failing output processor fails the turn and the unchecked reply is never saved.
+  it('DurableAgent, OM on call only, fails the turn when an output processor fails', async () => {
     let processorCalls = 0;
     const { run, messages } = await durableCallOnlyTurn({
       id: 'broken',
@@ -151,8 +149,8 @@ describe('call-only observational memory', () => {
       },
     });
     expect(processorCalls).toBe(1);
-    expect(run.threw).toBeNull();
-    expect(run.errorPayloads).toEqual([]);
-    expect(messages.map(m => m.role)).toEqual(['user', 'assistant']);
+    expect(run.errorPayloads).toHaveLength(1);
+    expect(JSON.stringify(run.errorPayloads[0])).toMatch(/processor failed|OUTPUT_PROCESSOR_FAILURE/);
+    expect(JSON.stringify(messages)).not.toContain(REPLY);
   });
 });
