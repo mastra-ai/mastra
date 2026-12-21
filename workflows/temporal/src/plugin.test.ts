@@ -565,6 +565,19 @@ describe('Temporal prebuild integration', () => {
       });
     });
 
+    it('runs and traces a step when observability throws for its tracing context', async () => {
+      const { workflows, exporter, observability } = await buildWorker();
+      vi.spyOn(observability.getDefaultInstance()!, 'getLoggerContext').mockImplementation(() => {
+        throw new Error('logger context failed');
+      });
+
+      await expect(workflows.packingWorkflow!({ inputData: { city: 'Delhi' }, tracing: {} })).resolves.toMatchObject({
+        status: 'success',
+        result: { city: 'Delhi' },
+      });
+      expect(exporter.getIncompleteSpans()).toEqual([]);
+    });
+
     it('finishes the run when a span Activity fails', async () => {
       const { workflows, activities } = await buildWorker();
       activities['mastra.span.start'] = async () => {
