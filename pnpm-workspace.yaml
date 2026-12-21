@@ -352,8 +352,10 @@ trustPolicyExclude:
   # Vercel releases that npm lists under the same GitHub Actions trusted publisher as
   # the version before them, but that pnpm reports without trust evidence. Lock file
   # maintenance cannot regenerate pnpm-lock.yaml until they are excluded.
-  # @ai-sdk/gateway pins @vercel/oidc 6.0.3 exactly.
+  # @ai-sdk/gateway pins @vercel/oidc exactly; 6.0.3 and 6.0.4 share OIDC config
+  # fe405ed9 with 6.0.1. Verify each new release's publisher before adding it.
   - '@vercel/oidc@6.0.3'
+  - '@vercel/oidc@6.0.4'
   - '@vercel/cli-exec@2.0.2'
   - '@vercel/cli-config@0.6.1'
 overrides:
