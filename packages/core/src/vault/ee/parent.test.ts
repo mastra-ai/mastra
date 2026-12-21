@@ -4,7 +4,7 @@ import { InMemoryStore } from '../../storage/mock';
 import { LocalEncryption } from './encryption';
 import { CredentialSource } from './source';
 import { Vault, HmacGrantSigner } from './index';
-import type { CredentialSourceRequest } from './index';
+import type { CredentialSourceRequest, VaultPrincipal } from './index';
 
 const scope = { orgId: 'org', projectId: 'project', environmentId: 'prod' };
 const url = (host = 'api.example.com') => new URL(`https://${host}/user`);
@@ -34,7 +34,7 @@ async function setup() {
       }),
     ],
   });
-  const bind = (owner: { userId?: string; agentId?: string }, sandboxId = 'sb') =>
+  const bind = (owner: VaultPrincipal, sandboxId = 'sb') =>
     vault.bind({
       ...scope,
       ...owner,
@@ -123,6 +123,80 @@ it("lets a user's org-level grant follow them into any project binding, and no o
 
   await vault.grants.revoke({ orgId: scope.orgId, userId: 'alice', grantId: parent.id });
   expect(await check(token)).toMatchObject({ ok: false, rejection: 'no_credential' });
+});
+
+it("lets an agent's project-level grant back a server it binds in any environment of that project", async () => {
+  const { vault, check } = await setup();
+  const parent = await vault.grants.create({
+    orgId: scope.orgId,
+    projectId: scope.projectId,
+    agentId: 'deployer',
+    label: 'platform',
+    credential: { type: 'source', source: 'sa', secret: 'agent-key' },
+  });
+  const link = { label: 'platform', credential: { type: 'parent' as const, grantId: parent.id } };
+  const bindServer = (owner: VaultPrincipal, environmentId: string, serverId: string) =>
+    vault.bind({
+      ...scope,
+      environmentId,
+      ...owner,
+      proxyUrl: 'https://vault.example.com',
+      delivery: { type: 'remote' },
+      target: { type: 'server', serverId },
+    });
+
+  const server = await bindServer({ agentId: 'deployer' }, 'agent-env', 'agent-env');
+  await server.grants.add(link);
+  const token = server.config.env.MASTRA_VAULT_TOKEN;
+  expect(await check(token)).toMatchObject({ ok: true, headers: { authorization: 'minted-from:agent-key' } });
+
+  await expect((await bindServer({ agentId: 'other' }, 'agent-env', 's2')).grants.add(link)).rejects.toThrow(
+    'not usable',
+  );
+  await expect((await bindServer({ userId: 'alice' }, 'agent-env', 's3')).grants.add(link)).rejects.toThrow(
+    'not usable',
+  );
+  await expect(
+    (
+      await vault.bind({
+        orgId: scope.orgId,
+        projectId: 'another-project',
+        environmentId: 'e',
+        agentId: 'deployer',
+        proxyUrl: 'https://vault.example.com',
+        delivery: { type: 'remote' },
+        target: { type: 'server', serverId: 's4' },
+      })
+    ).grants.add(link),
+  ).rejects.toThrow('not usable');
+
+  await vault.grants.revoke({
+    orgId: scope.orgId,
+    projectId: scope.projectId,
+    agentId: 'deployer',
+    grantId: parent.id,
+  });
+  expect(await check(token)).toMatchObject({ ok: false, rejection: 'no_credential' });
+});
+
+it("does not let an agent's org-level grant back bindings in a project", async () => {
+  const { vault } = await setup();
+  const parent = await vault.grants.create({
+    orgId: scope.orgId,
+    agentId: 'deployer',
+    label: 'platform',
+    credential: { type: 'source', source: 'sa', secret: 'agent-key' },
+  });
+  const server = await vault.bind({
+    ...scope,
+    agentId: 'deployer',
+    proxyUrl: 'https://vault.example.com',
+    delivery: { type: 'remote' },
+    target: { type: 'server', serverId: 'org-wide' },
+  });
+  await expect(
+    server.grants.add({ label: 'platform', credential: { type: 'parent', grantId: parent.id } }),
+  ).rejects.toThrow('not usable');
 });
 
 it("lets a user's org-level grant cover an environment-only binding", async () => {
