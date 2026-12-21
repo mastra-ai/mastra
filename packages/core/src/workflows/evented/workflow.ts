@@ -3045,6 +3045,7 @@ export class EventedRun<
           resumePath,
           forEachIndex: params.forEachIndex ?? snapshotResumeLabel?.foreachIndex,
         },
+        runTracingContext: resumeTracingContext,
         pubsub: resumePubsub,
         requestContext,
         actor: params.actor,

@@ -1,5 +1,23 @@
 # @mastra/client-js
 
+## 1.67.0-alpha.6
+
+### Patch Changes
+
+- Added `userId`, `organizationId`, and `sessionId` to the columns supported by `count_distinct` in metric queries, so you can count active users, organizations, and sessions directly instead of fetching one breakdown row per value. See [#33653](https://github.com/mastra-ai/mastra/issues/33653). ([#33871](https://github.com/mastra-ai/mastra/pull/33871))
+
+  ```ts
+  const activeUsers = await storage.getMetricAggregate({
+    name: ['mastra_agent_duration_ms'],
+    aggregation: 'count_distinct',
+    distinctColumn: 'userId',
+    filters: { organizationId: 'org-1' },
+  });
+  ```
+
+- Updated dependencies [[`ce324e9`](https://github.com/mastra-ai/mastra/commit/ce324e933194467bb703b6dc26c7de09962cccaf), [`be820d4`](https://github.com/mastra-ai/mastra/commit/be820d4b0979aa3ec1da78f06148b702f16fdf51), [`d6c64de`](https://github.com/mastra-ai/mastra/commit/d6c64de6ca1d540daa03ff5272733c93cd600e23), [`e88824d`](https://github.com/mastra-ai/mastra/commit/e88824d2abe86cb6d28138ad90b1c5d862331d0b), [`f3cc1e5`](https://github.com/mastra-ai/mastra/commit/f3cc1e582848a1251a5f6a4f3ccbc447e17df839), [`22c0056`](https://github.com/mastra-ai/mastra/commit/22c00563ae5289e788f27e323b8ad622e5e292c0)]:
+  - @mastra/core@1.92.0-alpha.6
+
 ## 1.67.0-alpha.5
 
 ### Patch Changes
