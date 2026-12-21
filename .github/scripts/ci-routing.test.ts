@@ -251,10 +251,11 @@ describe('major version workflow routing', () => {
 
 describe('workspace cloud workflow routing', () => {
   test('uses event-derived SHAs when artifact validation falls back', () => {
-    expect(workspaceCloudWorkflow).toContain('DIFF_RANGE="$EXPECTED_BASE_SHA...$HEAD_SHA"');
-    expect(workspaceCloudWorkflow).toContain('DIFF_RANGE="origin/main...$HEAD_SHA"');
-    expect(workspaceCloudWorkflow).not.toMatch(/DIFF_RANGE=.*ARTIFACT_(?:BASE|HEAD)_SHA/);
-    expect(workspaceCloudWorkflow).not.toMatch(/git ls-tree[^\n]*ARTIFACT_HEAD_SHA/);
+    expect(workspaceCloudWorkflow).toContain('COMPARE_BASE="$EXPECTED_BASE_SHA"');
+    expect(workspaceCloudWorkflow).toContain("COMPARE_BASE='main'");
+    expect(workspaceCloudWorkflow).toContain('compare/${COMPARE_BASE}...${HEAD_SHA}');
+    expect(workspaceCloudWorkflow).not.toMatch(/COMPARE_BASE=.*ARTIFACT_(?:BASE|HEAD)_SHA/);
+    expect(workspaceCloudWorkflow).not.toMatch(/contents\/workspaces\?ref=.*ARTIFACT_HEAD_SHA/);
   });
 });
 
