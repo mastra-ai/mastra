@@ -172,24 +172,56 @@ describe('abort signal propagation (issue #13038)', () => {
   });
 
   // https://github.com/mastra-ai/mastra/issues/33450
-  it('detaches instead of aborting a durable agent run on disconnect', async () => {
-    const agent = createTestAgent();
-    const mastra = createTestMastra(agent);
-    (agent as any).__hasDurableExecution = () => true;
-    const streamSpy = vi.spyOn(agent, 'stream');
+  describe('durable agents (#33450)', () => {
     const messages: UIMessage[] = [{ id: 'user-1', role: 'user', parts: [{ type: 'text', text: 'Hello' }] }];
+    const durable = () => {
+      const agent = createTestAgent();
+      (agent as any).__hasDurableExecution = () => true;
+      return { agent, mastra: createTestMastra(agent), streamSpy: vi.spyOn(agent, 'stream') };
+    };
 
-    const stream = await handleChatStream({
-      mastra,
-      agentId: 'test-agent',
-      params: { messages, abortSignal: new AbortController().signal },
+    it('chatRoute detaches instead of aborting when the client disconnects', async () => {
+      const { mastra, streamSpy } = durable();
+      const route = chatRoute({ path: '/chat/:agentId' });
+      const controller = new AbortController();
+      const request = new Request('http://localhost/chat/test-agent', {
+        method: 'POST',
+        body: JSON.stringify({ messages }),
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+      });
+      const store = new Map<string, any>([['mastra', mastra]]);
+      const response = await (route as any).handler({
+        req: {
+          raw: request,
+          json: () => Promise.resolve({ messages }),
+          param: (name: string) => (name === 'agentId' ? 'test-agent' : undefined),
+          query: () => undefined,
+        },
+        get: (key: string) => store.get(key),
+      });
+      controller.abort();
+      await response.text().catch(() => {});
+
+      const options = streamSpy.mock.calls[0]![1] as Record<string, unknown>;
+      expect(options.abortSignal).toBeUndefined();
+      expect(options._detachObserverOnCancel).toBe(true);
     });
-    for await (const _ of stream as any) {
-      // drain
-    }
 
-    const options = streamSpy.mock.calls[0]![1] as Record<string, unknown>;
-    expect(options.abortSignal).toBeUndefined();
-    expect(options._detachObserverOnCancel).toBe(true);
+    it('handleChatStream keeps a signal a direct caller passes', async () => {
+      const { mastra, streamSpy } = durable();
+      const signal = new AbortController().signal;
+      const stream = await handleChatStream({
+        mastra,
+        agentId: 'test-agent',
+        params: { messages, abortSignal: signal },
+      });
+      for await (const _ of stream as any) {
+        // drain
+      }
+      const options = streamSpy.mock.calls[0]![1] as Record<string, unknown>;
+      expect(options.abortSignal).toBe(signal);
+      expect(options._detachObserverOnCancel).toBeUndefined();
+    });
   });
 });

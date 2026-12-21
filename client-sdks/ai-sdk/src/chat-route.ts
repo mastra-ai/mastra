@@ -566,8 +566,11 @@ export async function handleChatStream<OUTPUT = undefined>({
   includeSubAgentMetadata = true,
   onError,
   messageMetadata,
+  detachDurableOnDisconnect = false,
 }: Omit<ChatStreamHandlerOptions<any, OUTPUT>, 'messageMetadata'> & {
   messageMetadata?: any;
+  /** @internal Set by chatRoute(): its abort signal is the HTTP connection, not a caller's cancel. */
+  detachDurableOnDisconnect?: boolean;
 }): Promise<ReadableStream<any>> {
   const { messages, resumeData, runId, requestContext, trigger, ...rest } = params;
 
@@ -629,10 +632,12 @@ export async function handleChatStream<OUTPUT = undefined>({
   };
 
   // Durable runs outlive the connection, like on the built-in agent stream routes: a client disconnect
-  // detaches the observer instead of aborting the run.
+  // detaches the observer instead of aborting the run. Only the route's connection signal is dropped;
+  // a signal a direct caller passes is an explicit cancel and is kept.
   const durableAgent =
-    isDurableAgentLike(agentObj) ||
-    (agentObj as { __hasDurableExecution?: () => boolean }).__hasDurableExecution?.() === true;
+    detachDurableOnDisconnect &&
+    (isDurableAgentLike(agentObj) ||
+      (agentObj as { __hasDurableExecution?: () => boolean }).__hasDurableExecution?.() === true);
   const baseOptions = {
     ...defaultOptionsRest,
     ...restOptions,
@@ -1037,6 +1042,7 @@ export function chatRoute<OUTPUT = undefined, UI_MESSAGE extends SupportedUIMess
         } as any,
         defaultOptions,
         experimentalTransform,
+        detachDurableOnDisconnect: !resumable,
         sendStart,
         sendFinish,
         sendReasoning,
