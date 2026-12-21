@@ -2850,8 +2850,28 @@ function applyProviderActionOverrides(action: ExtractedAction): ExtractedAction 
   if (action.candidate.localId === 'microsoft-excel' && action.candidate.actionSlug === 'delete-workbook') {
     return bypassSharedLockOnDelete(action);
   }
+  if (action.candidate.localId === 'sharepoint-online' && action.candidate.actionSlug === 'list-list-content-types') {
+    return rewriteExecBody(action, [GRAPH_ORIGIN_CURSOR]);
+  }
   return action;
 }
+
+// A `startsWith` check let a cursor like `https://graph.microsoft.com.evil.com/x` through as the path
+// `.evil.com/x`, which the proxy joins onto the provider base to reach another host. Only follow Graph URLs.
+const GRAPH_ORIGIN_CURSOR: StatementRewrite = {
+  pattern:
+    /endpoint = input\.cursor\.startsWith\(graphBaseUrl\) \? input\.cursor\.slice\(graphBaseUrl\.length\) : input\.cursor;/,
+  replacement: `const next = URL.canParse(input.cursor, graphBaseUrl) ? new URL(input.cursor, graphBaseUrl) : undefined;
+        if (next?.origin !== graphBaseUrl) {
+          throw new platformProxy.ActionError({
+            type: 'invalid_input',
+            message: 'cursor must be a Microsoft Graph URL',
+          });
+        }
+        endpoint = \`\${next.pathname}\${next.search}\`;`,
+  count: 1,
+  what: 'Graph-origin cursor',
+};
 
 // The Excel workbook tools write through sessionless workbook API calls, which leave a shared lock on the
 // file that can last 30 minutes; without this header, deleting a workbook the agent just edited fails with 423.

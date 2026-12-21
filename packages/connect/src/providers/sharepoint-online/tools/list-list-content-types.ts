@@ -74,7 +74,14 @@ export function listListContentTypesTool(proxy: PlatformProxy) {
       const graphBaseUrl = 'https://graph.microsoft.com';
       let endpoint: string;
       if (input.cursor) {
-        endpoint = input.cursor.startsWith(graphBaseUrl) ? input.cursor.slice(graphBaseUrl.length) : input.cursor;
+        const next = URL.canParse(input.cursor, graphBaseUrl) ? new URL(input.cursor, graphBaseUrl) : undefined;
+        if (next?.origin !== graphBaseUrl) {
+          throw new platformProxy.ActionError({
+            type: 'invalid_input',
+            message: 'cursor must be a Microsoft Graph URL',
+          });
+        }
+        endpoint = `${next.pathname}${next.search}`;
       } else {
         endpoint = `/v1.0/sites/${encodeURIComponent(input.siteId)}/lists/${encodeURIComponent(input.listId)}/contentTypes`;
       }
