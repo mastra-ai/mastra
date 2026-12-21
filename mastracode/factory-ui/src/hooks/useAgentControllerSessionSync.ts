@@ -57,8 +57,10 @@ export function useAgentControllerSessionSync({
   });
 
   const disconnectedPolls = useRef(0);
+  const connected = useRef(sseConnected);
   // Reset only once a reconnect commits; an abandoned render must not clear the backoff.
   useEffect(() => {
+    connected.current = sseConnected;
     if (sseConnected) disconnectedPolls.current = 0;
   }, [sseConnected]);
 
@@ -67,7 +69,9 @@ export function useAgentControllerSessionSync({
     queryFn: async () => {
       const generationAtRequestStart = liveEventGeneration.current;
       const state = await session!.state({ threadId });
-      if (!sseConnected) disconnectedPolls.current++;
+      // Read the committed connection state after the request: a poll that
+      // finishes after a reconnect must not restore the disconnected backoff.
+      if (!connected.current) disconnectedPolls.current++;
       const latest = liveState.current;
       const liveEventOvertookRequest = generationAtRequestStart !== liveEventGeneration.current;
       // A stream event that landed while the request was in flight is newer
