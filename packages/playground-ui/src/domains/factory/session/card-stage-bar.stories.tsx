@@ -41,7 +41,7 @@ const meta: Meta<typeof CardStageBar> = {
     stop: [canceled],
     previous: backlog,
     next: execute,
-    enteredAt: Date.now() - 95 * 60_000,
+    agent: 'Code agent',
     onMove: fn(),
   },
 };

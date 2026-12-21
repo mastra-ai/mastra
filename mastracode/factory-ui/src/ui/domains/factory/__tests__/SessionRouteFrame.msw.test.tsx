@@ -158,12 +158,19 @@ describe('SessionRouteFrame', () => {
           kind: 'working',
           context: 'review',
           role: 'review',
+          agentId: 'proofreader',
           transitions: to('writing', 'published'),
         },
         { id: 'published', name: 'Published', title: 'Published', kind: 'terminal', transitions: [] },
         { id: 'shelved', name: 'Shelved', title: 'Shelved', kind: 'terminal', transitions: to('drafting') },
       ],
     };
+
+    // Factory's code agent comes first and works the phases that name none.
+    const launchAgents: BoardCatalogResponse['agents'] = [
+      { id: 'code-agent', name: 'Code agent' },
+      { id: 'proofreader', name: 'Proofreader' },
+    ];
 
     function launchCard(stage: string, revision = 1) {
       return {
@@ -184,7 +191,7 @@ describe('SessionRouteFrame', () => {
       stubHeader(card);
       server.use(
         http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/boards`, () =>
-          HttpResponse.json({ boards: [launchBoard] } satisfies BoardCatalogResponse),
+          HttpResponse.json({ boards: [launchBoard], agents: launchAgents } satisfies BoardCatalogResponse),
         ),
         http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items`, () =>
           HttpResponse.json({ workItems: [card] }),
@@ -323,16 +330,36 @@ describe('SessionRouteFrame', () => {
     });
 
     it.each([
-      { stage: 'writing', name: 'Writing', kind: 'a phase Factory works in', elapsed: '46m' },
-      { stage: 'drafting', name: 'Drafting', kind: 'a phase the card waits in', elapsed: undefined },
-      { stage: 'published', name: 'Published', kind: 'a phase the card ends in', elapsed: undefined },
-    ])('times the card in $name only when it is $kind', async ({ stage, name, elapsed }) => {
+      { stage: 'writing', name: 'Writing', kind: 'a phase that names no agent', agent: 'Code agent' },
+      { stage: 'proofing', name: 'Proofing', kind: "a phase that names the project's agent", agent: 'Proofreader' },
+      { stage: 'drafting', name: 'Drafting', kind: 'a phase the card waits in', agent: undefined },
+      { stage: 'published', name: 'Published', kind: 'a phase the card ends in', agent: undefined },
+    ])('names the agent working the card in $name, $kind', async ({ stage, name, agent }) => {
       stubLaunchCard(stage, () => ({}));
       renderHeader();
 
       const current = await screen.findByRole('button', { name: `Change stage from ${name}` });
-      if (elapsed) expect(current).toHaveTextContent(elapsed);
-      else expect(current).toHaveTextContent(new RegExp(`^${name}$`));
+      if (agent) {
+        expect(current).toHaveTextContent(new RegExp(`^${name}${agent}$`));
+        expect(current).toHaveAccessibleDescription(`Worked by ${agent}`);
+      } else {
+        expect(current).toHaveTextContent(new RegExp(`^${name}$`));
+        expect(current).not.toHaveAccessibleDescription();
+      }
+    });
+
+    it('names no agent where the server lists none', async () => {
+      stubLaunchCard('writing', () => ({}));
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/boards`, () =>
+          HttpResponse.json({ boards: [launchBoard] } satisfies BoardCatalogResponse),
+        ),
+      );
+      renderHeader();
+
+      const current = await screen.findByRole('button', { name: 'Change stage from Writing' });
+      expect(current).toHaveTextContent(/^Writing$/);
+      expect(current).not.toHaveAccessibleDescription();
     });
 
     it('offers no arrow toward a phase the card never enters from its own', async () => {

@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 
 import { PhaseIcon } from '../board/board-icons';
 import type { PhaseLook } from '../board/board-icons';
-import { elapsedLabel, headerCapsuleClass } from './session-layout';
+import { headerCapsuleClass } from './session-layout';
 import { AlertDialog } from '@/ds/components/AlertDialog';
 import { Button } from '@/ds/components/Button';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
@@ -10,7 +10,6 @@ import { Txt } from '@/ds/components/Txt';
 import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
 import { IconChevronLeftMedium } from '@/ds/icons/central/IconChevronLeftMedium';
 import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMedium';
-import { useClock } from '@/hooks/use-clock';
 
 /** A phase the card can sit in, drawn with the phase's icon and color. */
 export interface CardStagePhase extends PhaseLook {
@@ -31,11 +30,9 @@ export interface CardStageBarProps {
   stop?: readonly CardStagePhase[];
   previous?: CardStagePhase;
   next?: CardStagePhase;
-  /** When the card entered a working phase; shows the time spent there. */
-  enteredAt?: number;
+  /** The agent working the card in its current phase, shown beside the phase's name. */
+  agent?: string;
   moving?: boolean;
-  /** How the time in phase reads; defaults to `<1m`, `20m`, `2h 5m`. */
-  elapsed?: (from: number, to: number) => string;
   onMove: (phaseId: string) => void;
 }
 
@@ -49,12 +46,11 @@ export function CardStageBar({
   stop = [],
   previous,
   next,
-  enteredAt,
+  agent,
   moving = false,
-  elapsed: formatElapsed = elapsedLabel,
   onMove,
 }: CardStageBarProps) {
-  const elapsed = useClock(now => (enteredAt === undefined ? undefined : formatElapsed(enteredAt, now)));
+  const agentId = useId();
   const [pending, setPending] = useState<{ from: string; to: CardStagePhase }>();
   // A move asked about from one phase means nothing once the card is in another:
   // confirming it then would re-enter the new phase and stop its run.
@@ -99,14 +95,15 @@ export function CardStageBar({
           variant="subtle"
           size="sm"
           aria-label={`Change stage from ${current.name}`}
+          aria-describedby={agent ? agentId : undefined}
           disabled={moving}
           className="min-w-0"
         >
           {icon(current)}
           <span className="truncate">{current.name}</span>
-          {elapsed ? (
-            <Txt as="span" variant="meta" tone="muted" font="mono">
-              {elapsed}
+          {agent ? (
+            <Txt as="span" variant="meta" tone="muted" truncate className="min-w-0">
+              {agent}
             </Txt>
           ) : null}
           <IconChevronDownMedium aria-hidden />
@@ -126,6 +123,12 @@ export function CardStageBar({
         </DropdownMenu.Content>
       </DropdownMenu>
       {next ? <NeighbourButton direction="next" phase={next} disabled={moving} onMove={requestMove} /> : null}
+      {/* The trigger's label names the stage only, so the agent reaches screen readers as its description. */}
+      {agent ? (
+        <span id={agentId} hidden>
+          {`Worked by ${agent}`}
+        </span>
+      ) : null}
       <AlertDialog
         open={confirming !== undefined}
         onOpenChange={open => {
