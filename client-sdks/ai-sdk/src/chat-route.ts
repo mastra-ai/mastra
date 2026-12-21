@@ -14,6 +14,7 @@ import {
   createUIMessageStreamResponse as createUIMessageStreamResponseV7,
 } from '@internal/ai-v7';
 import type { UIMessageStreamOptions as UIMessageStreamOptionsV7 } from '@internal/ai-v7';
+import { isDurableAgentLike } from '@mastra/core/agent';
 import type { AgentExecutionOptions, AgentExecutionOptionsBase } from '@mastra/core/agent';
 import type { Mastra } from '@mastra/core/mastra';
 import { MastraMemory } from '@mastra/core/memory';
@@ -565,8 +566,11 @@ export async function handleChatStream<OUTPUT = undefined>({
   includeSubAgentMetadata = true,
   onError,
   messageMetadata,
+  detachDurableOnDisconnect = false,
 }: Omit<ChatStreamHandlerOptions<any, OUTPUT>, 'messageMetadata'> & {
   messageMetadata?: any;
+  /** @internal Set by chatRoute(): its abort signal is the HTTP connection, not a caller's cancel. */
+  detachDurableOnDisconnect?: boolean;
 }): Promise<ReadableStream<any>> {
   const { messages, resumeData, runId, requestContext, trigger, ...rest } = params;
 
@@ -627,9 +631,17 @@ export async function handleChatStream<OUTPUT = undefined>({
     ...restOptions.providerOptions,
   };
 
+  // Durable runs outlive the connection, like on the built-in agent stream routes: a client disconnect
+  // detaches the observer instead of aborting the run. Only the route's connection signal is dropped;
+  // a signal a direct caller passes is an explicit cancel and is kept.
+  const durableAgent =
+    detachDurableOnDisconnect &&
+    (isDurableAgentLike(agentObj) ||
+      (agentObj as { __hasDurableExecution?: () => boolean }).__hasDurableExecution?.() === true);
   const baseOptions = {
     ...defaultOptionsRest,
     ...restOptions,
+    ...(durableAgent && { abortSignal: undefined, _detachObserverOnCancel: true }),
     ...(runId && { runId }),
     requestContext: requestContext || defaultOptions?.requestContext,
     ...(Object.keys(mergedProviderOptions).length > 0 && { providerOptions: mergedProviderOptions }),
@@ -1030,6 +1042,7 @@ export function chatRoute<OUTPUT = undefined, UI_MESSAGE extends SupportedUIMess
         } as any,
         defaultOptions,
         experimentalTransform,
+        detachDurableOnDisconnect: !resumable,
         sendStart,
         sendFinish,
         sendReasoning,
