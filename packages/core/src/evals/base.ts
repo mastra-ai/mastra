@@ -1094,6 +1094,11 @@ class MastraScorer<
       metadata: {
         ...(prepared.targetTraceId ? { targetTraceId: prepared.targetTraceId } : {}),
         ...(prepared.targetSpanId ? { targetSpanId: prepared.targetSpanId } : {}),
+        // Spans inherit metadata, so a judge's model calls carry the experiment and its cost counts toward it.
+        // Read the input, not the prepared run: a custom prepareRun can drop the correlation context.
+        ...(input.targetCorrelationContext?.experimentId
+          ? { experimentId: input.targetCorrelationContext.experimentId }
+          : {}),
       },
       // The scorer run is its own trace, so the scored target's hide flags do not reach it
       // through span parentage. Its spans don't split along the target's input/output: the

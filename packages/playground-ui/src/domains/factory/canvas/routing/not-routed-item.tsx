@@ -26,7 +26,7 @@ export function NotRoutedItem({
     <li className="flex items-center gap-2 border-t border-border py-2">
       {icon}
       <span className="flex min-w-0 flex-1 flex-col">
-        <Txt as="span" variant="body-sm" tone="ink" className="truncate">
+        <Txt as="span" variant="body-sm" tone="ink" truncate>
           {item.url ? (
             <a href={item.url} target="_blank" rel="noreferrer" className="hover:underline">
               {item.title}
@@ -35,13 +35,19 @@ export function NotRoutedItem({
             item.title
           )}
         </Txt>
-        <Txt as="span" variant="caption" tone="muted" className="flex min-w-0 gap-1.5">
-          {source && <span className="truncate">{source}</span>}
-          <span className="truncate">{item.reason ?? 'No board’s rules match it.'}</span>
-          <time dateTime={item.decidedAt} className="shrink-0">
+        <span className="flex min-w-0 gap-1.5">
+          {source && (
+            <Txt as="span" variant="caption" tone="muted" truncate>
+              {source}
+            </Txt>
+          )}
+          <Txt as="span" variant="caption" tone="muted" truncate>
+            {item.reason ?? 'No board’s rules match it.'}
+          </Txt>
+          <Txt as="time" variant="caption" tone="muted" dateTime={item.decidedAt} className="shrink-0">
             {new Date(item.decidedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
-          </time>
-        </Txt>
+          </Txt>
+        </span>
       </span>
       <Button size="sm" variant="ghost" onClick={onWhy}>
         Why?

@@ -2,8 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe } from 'vitest';
-import { LibSQLStore } from '../..';
 import { describeStaleDriverCases } from '../../../../../../packages/core/src/workflows/test-utils/stale-driver-cases';
+import { LibSQLStore } from '../../index';
 
 // A process that stalls past its run lease must not overwrite a run another process took over:
 // LibSQL refuses its saves.

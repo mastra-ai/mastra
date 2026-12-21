@@ -11,8 +11,9 @@ import {
   changeRequestStatus,
   isOpenChangeRequest,
   changeRequestReference,
-} from '..';
-import type { BoardInfo, PullRequestSubscription } from '..';
+  boardParts,
+} from '../index';
+import type { BoardInfo, PullRequestSubscription } from '../index';
 
 type Phase = InstalledPhaseInfo;
 
@@ -32,7 +33,7 @@ export interface CardStages {
 }
 
 function isStopPhase(board: BoardInfo, phase: Phase): boolean {
-  const completed = board.flow?.completed ?? board.phases.find(candidate => candidate.kind === 'terminal')?.id;
+  const completed = boardParts(board).completed;
   return phase.kind === 'terminal' && phase.id !== completed;
 }
 
@@ -104,10 +105,4 @@ export function stageDescription(
   if (context === undefined) return 'Factory works on it';
   if (context === openContext) return 'Factory works on it in this session';
   return `Factory works on it in the ${contextLabel(context, board.phases)} session`;
-}
-
-export function enteredCurrentStageAt(item: WorkItem, stage: string): number | undefined {
-  const entry = item.stageHistory.findLast(candidate => candidate.stage === stage && !candidate.exitedAt);
-  const at = entry ? Date.parse(entry.enteredAt) : Number.NaN;
-  return Number.isNaN(at) ? undefined : at;
 }

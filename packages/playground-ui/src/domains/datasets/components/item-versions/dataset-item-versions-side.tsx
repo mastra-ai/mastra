@@ -11,9 +11,9 @@ export interface DatasetItemVersionsSideProps {
 /** One column: its version picker over that version's details. */
 export function DatasetItemVersionsSide({ select, children }: DatasetItemVersionsSideProps) {
   return (
-    <Card className="grid min-h-0 grid-rows-[auto_1fr] overflow-hidden">
+    <Card fill clip className="min-h-0">
       <CardHeader>{select}</CardHeader>
-      <CardContent className="grid content-start gap-5 overflow-y-auto">{children}</CardContent>
+      <CardContent>{children}</CardContent>
     </Card>
   );
 }

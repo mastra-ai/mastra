@@ -70,6 +70,8 @@ describe('Schema Consistency Across All Routes', () => {
           pathParams.forEach(param => {
             if (param === 'datasetVersion') {
               testData[param] = '1';
+            } else if (param === 'category' && route.path.includes('/grants/categories/')) {
+              testData[param] = 'edit';
             } else {
               testData[param] = `test-${param}`;
             }

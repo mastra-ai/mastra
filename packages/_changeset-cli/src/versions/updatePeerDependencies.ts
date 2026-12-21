@@ -7,8 +7,8 @@ import { corePackage } from '../config.js';
 import { getPackageJson } from '../pkg/getPackageJson.js';
 import { getPublicPackages } from '../pkg/getPublicPackages.js';
 import { updatePackageJson } from '../pkg/updatePackageJson.js';
-import type { VersionBumps, UpdatedPeerDependencies, PackageJson, BumpType } from '../types.js';
-import { getNewVersionForPackage, getReleasePlan } from './getNewVersionForPackage.js';
+import type { VersionBumps, UpdatedPeerDependencies, PackageJson } from '../types.js';
+import { getReleasePlan } from './getReleasePlan.js';
 
 interface UpdateContext {
   coreBump: string;
@@ -45,43 +45,16 @@ async function validateAndPrepareContext(versionBumps: VersionBumps, spinner: an
     })),
     summary: 'Update peer dependencies to match core package version bump',
   };
-  const nextCoreVersion = await getNewVersionForPackage(corePackage, [temporaryChangeset]);
-
-  if (!nextCoreVersion) {
-    spinner.stop(color.dim('Could not determine next core version.'));
-    return null;
-  }
-
   const releasePlan = await getReleasePlan([temporaryChangeset]);
-  if (!releasePlan) {
-    spinner.stop(color.dim('Could not determine next versions.'));
+  const core = releasePlan.releases.find(release => release.name === corePackage);
+  if (core?.type !== 'major') {
+    spinner.stop(color.dim('Core package not bumped to major, skipping peer dependency updates.'));
     return null;
   }
-
-  const bumpsFromRelease: VersionBumps = {};
-  for (const release of releasePlan.releases) {
-    if (release.type !== 'none') {
-      bumpsFromRelease[release.name] = release.type as BumpType;
-    }
-  }
-
-  if (!(corePackage in bumpsFromRelease)) {
-    spinner.stop(color.dim('Core package not bumped, skipping peer dependency updates.'));
-    return null;
-  }
-
+  const { newVersion: nextCoreVersion, type: coreBump } = core;
   const nextMajorVersion = getNextMajorVersion(nextCoreVersion);
   if (!nextMajorVersion) {
     spinner.stop(color.red('Failed to calculate next major version.'));
-    return null;
-  }
-
-  const coreBump = bumpsFromRelease[corePackage];
-
-  // Only update peer dependencies when core gets a major bump.
-  // In 1.x, minor and patch bumps are non-breaking and don't require peer dep range changes.
-  if (coreBump !== 'major') {
-    spinner.stop(color.dim('Core package not bumped to major, skipping peer dependency updates.'));
     return null;
   }
 

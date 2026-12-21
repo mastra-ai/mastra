@@ -31,7 +31,6 @@ const LIVE_RESULT = {
       durationMs: 1500,
     },
   ],
-  toolCallsOmitted: 3,
 };
 
 function quoteSql(value: string): string {
@@ -175,7 +174,6 @@ function seedHistoryThread(dbPath: string): void {
                 durationMs: 15,
               },
             ],
-            toolCallsOmitted: 5,
           },
         },
       },
@@ -230,7 +228,6 @@ export const codeModeNestedCallsScenario: McE2eScenario = {
     await runtime.waitForScreenText(/✓ mastra_linear\.list_comments \[issueId=COR-1683\]\s+120ms/, terminal, 8_000);
     await runtime.waitForScreenText(/✗ mastra_linear\.get_issue \[id=COR-9\]\s+1\.5s/, terminal, 8_000);
     await runtime.waitForScreenText(/└▸ NotFoundError: Issue not found/, terminal, 8_000);
-    await runtime.waitForScreenText(/… 3 more calls not recorded/, terminal, 8_000);
     await runtime.waitForScreenText(/→ \{"count":2\}/, terminal, 8_000);
     await runtime.waitForScreenText(/log fetched 2 comments/, terminal, 8_000);
     runtime.printScreen('live Code Mode call', terminal);
@@ -257,7 +254,6 @@ export const codeModeNestedCallsScenario: McE2eScenario = {
     // Paused calls rebuild their rows from the stored suspension and approval records.
     await runtime.waitForScreenText(/✓ mastra_linear\.get_issue \[id=COR-7\]\s+15ms/, terminal, 8_000);
     await runtime.waitForScreenText(/◷ deploy\s+suspended/, terminal, 8_000);
-    await runtime.waitForScreenText(/… 5 more calls not recorded/, terminal, 8_000);
     await runtime.waitForScreenText(
       /◷ mastra_linear\.save_comment \[issueId=COR-7, body=Shipped\]\s+awaiting approval/,
       terminal,
@@ -312,7 +308,6 @@ const PAUSING_EXECUTE = `async (input, context) => {
       required: ['env'],
     },
     toolCalls: [getIssue],
-    toolCallsOmitted: 2,
   });
 }`;
 
@@ -376,7 +371,6 @@ export const codeModePausedCallsScenario: McE2eScenario = {
     terminal.write('y');
     await runtime.waitForScreenText(/✓ mastra_linear\.get_issue \[id=COR-1683\]\s+80ms/, terminal, 12_000);
     await runtime.waitForScreenText(/◷ deploy\s+suspended/, terminal, 8_000);
-    await runtime.waitForScreenText(/… 2 more calls not recorded/, terminal, 8_000);
     // The resume prompt names the nested tool and its own question, with one input per schema field.
     await runtime.waitForScreenText(/deploy is waiting for input \(in e2e_run_code\)/, terminal, 8_000);
     await runtime.waitForScreenText(/question: Which environment should deploy run in\?/, terminal, 8_000);

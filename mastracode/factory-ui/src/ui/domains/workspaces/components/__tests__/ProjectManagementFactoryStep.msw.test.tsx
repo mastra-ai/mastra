@@ -113,7 +113,7 @@ describe('ProjectManagementFactoryStep', () => {
 
   describe('given the codebase step picked a repository', () => {
     it('lists the GitHub repository as a source that is on by default', async () => {
-      renderStep({ repository: githubRepository });
+      renderStep({ repositories: [githubRepository] });
 
       expect(await screen.findByRole('heading', { name: 'GitHub' })).toBeInTheDocument();
       expect(screen.getByText('Sync issues from acme/widgets')).toBeInTheDocument();
@@ -123,9 +123,18 @@ describe('ProjectManagementFactoryStep', () => {
       expect(screen.getByRole('button', { name: 'Continue' })).toBeInTheDocument();
     });
 
+    it('syncs issues from every picked repository with one switch', async () => {
+      renderStep({
+        repositories: [githubRepository, { ...githubRepository, id: 2, name: 'api', fullName: 'acme/api' }],
+      });
+
+      expect(await screen.findByText('Sync issues from acme/widgets and 1 more')).toBeInTheDocument();
+      expect(screen.getByRole('switch', { name: 'Sync GitHub issues' })).toBeChecked();
+    });
+
     it('reports the switch being turned off', async () => {
       const onCodeHostSyncChange = vi.fn();
-      renderStep({ repository: githubRepository, onCodeHostSyncChange });
+      renderStep({ repositories: [githubRepository], onCodeHostSyncChange });
 
       const user = userEvent.setup();
       await user.click(await screen.findByRole('switch', { name: 'Sync GitHub issues' }));
@@ -135,14 +144,14 @@ describe('ProjectManagementFactoryStep', () => {
     });
 
     it('offers to skip while the switch is off', async () => {
-      renderStep({ repository: githubRepository, codeHostSync: false });
+      renderStep({ repositories: [githubRepository], codeHostSync: false });
 
       expect(await screen.findByRole('switch', { name: 'Sync GitHub issues' })).not.toBeChecked();
       expect(screen.getByRole('button', { name: 'Skip for now' })).toBeInTheDocument();
     });
 
     it('names the GitLab project its issues come from', async () => {
-      renderStep({ repository: gitlabProject });
+      renderStep({ repositories: [gitlabProject] });
 
       expect(await screen.findByRole('heading', { name: 'GitLab' })).toBeInTheDocument();
       expect(screen.getByText('Sync issues from acme/platform')).toBeInTheDocument();
@@ -151,7 +160,7 @@ describe('ProjectManagementFactoryStep', () => {
 
     it('previews the repository host while the row is hovered', async () => {
       const onPreviewSource = vi.fn();
-      renderStep({ repository: gitlabProject, onPreviewSource });
+      renderStep({ repositories: [gitlabProject], onPreviewSource });
 
       const user = userEvent.setup();
       await user.hover(await screen.findByRole('heading', { name: 'GitLab' }));

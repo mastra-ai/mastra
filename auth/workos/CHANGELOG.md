@@ -1,5 +1,48 @@
 # @mastra/auth-workos
 
+## 1.9.0-alpha.0
+
+### Minor Changes
+
+- Added WorkOS client options so applications can configure request timeouts, retries, and other SDK transport settings. ([#33873](https://github.com/mastra-ai/mastra/pull/33873))
+
+  ```ts
+  // Before: WorkOS used its default timeout and retry policy.
+  const fga = new MastraFGAWorkos({
+    apiKey: process.env.WORKOS_API_KEY,
+    clientId: process.env.WORKOS_CLIENT_ID,
+  });
+
+  // After: configure the WorkOS client created by Mastra.
+  const fga = new MastraFGAWorkos({
+    apiKey: process.env.WORKOS_API_KEY,
+    clientId: process.env.WORKOS_CLIENT_ID,
+    clientOptions: {
+      timeout: 5_000,
+      maxRetries: 0,
+    },
+  });
+  ```
+
+## 1.8.0
+
+### Minor Changes
+
+- Added `WorkOSAgentIdentity` for autonomous and user-delegated tokens, token verification, and session revocation. The provider creates WorkOS blueprints or uses IDs you supply, caches autonomous tokens until shortly before expiration, and exposes the verified organization as `organizationId`. This feature requires an Enterprise license in production. ([#33063](https://github.com/mastra-ai/mastra/pull/33063))
+
+## 1.8.0-alpha.0
+
+### Minor Changes
+
+- Added `WorkOSAgentIdentity` for autonomous and user-delegated tokens, token verification, and session revocation. The provider creates WorkOS blueprints or uses IDs you supply, caches autonomous tokens until shortly before expiration, and exposes the verified organization as `organizationId`. This feature requires an Enterprise license in production. ([#33063](https://github.com/mastra-ai/mastra/pull/33063))
+
+## 1.7.2
+
+### Patch Changes
+
+- Updated dependencies [[`e3334db`](https://github.com/mastra-ai/mastra/commit/e3334dbc60bb9c255289722f8a945956be91e1f8)]:
+  - @mastra/auth@1.2.2
+
 ## 1.7.2-alpha.0
 
 ### Patch Changes

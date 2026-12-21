@@ -11,7 +11,7 @@ const SURFACES: { token: string; label: string; className: string }[] = [
 
 function SurfaceFrame({ className, label, children }: { className: string; label: string; children: React.ReactNode }) {
   return (
-    <div className={`rounded-2xl border border-border p-5 ${className}`}>
+    <div className={`rounded-2xl border border-border p-4 ${className}`}>
       <p className="mb-4 text-meta tracking-wide text-muted-foreground uppercase">{label}</p>
       {children}
     </div>
@@ -93,7 +93,7 @@ export const AllStates: Story = {
   },
   render: () => (
     <div className="grid min-w-104 gap-4 rounded-lg border border-border bg-background p-4">
-      <div className="grid grid-cols-[9rem_repeat(4,minmax(0,1fr))] items-center gap-x-5 gap-y-3 text-caption text-muted-foreground">
+      <div className="grid grid-cols-[9rem_repeat(4,minmax(0,1fr))] items-center gap-x-4 gap-y-3 text-caption text-muted-foreground">
         <span />
         <span>Default</span>
         <span>Checked</span>
@@ -104,27 +104,21 @@ export const AllStates: Story = {
         <Checkbox aria-label="enabled unchecked" />
         <Checkbox aria-label="enabled checked" checked onCheckedChange={() => {}} />
         <Checkbox aria-label="enabled mixed" checked="indeterminate" onCheckedChange={() => {}} />
-        <Checkbox
-          aria-label="focused checked"
-          checked
-          onCheckedChange={() => {}}
-          className="border-border-focus outline-1 outline-offset-2 outline-border-focus outline-solid"
-        />
+        <Checkbox aria-label="focused checked" checked onCheckedChange={() => {}} />
 
         <span className="text-foreground">Disabled</span>
         <Checkbox aria-label="disabled unchecked" disabled />
         <Checkbox aria-label="disabled checked" checked disabled onCheckedChange={() => {}} />
         <Checkbox aria-label="disabled mixed" checked="indeterminate" disabled onCheckedChange={() => {}} />
-        <Checkbox
-          aria-label="disabled focus preview"
-          checked
-          disabled
-          onCheckedChange={() => {}}
-          className="border-border-focus outline-1 outline-offset-2 outline-border-focus outline-solid"
-        />
+        {/* A disabled checkbox can't take focus. */}
+        <span />
       </div>
     </div>
   ),
+  // The Focus column is the checkbox's own focus ring, on real keyboard focus.
+  play: async ({ canvasElement }) => {
+    canvasElement.querySelector<HTMLElement>('[role="checkbox"][aria-label="focused checked"]')?.focus();
+  },
 };
 
 export const OnSurfaces: Story = {
@@ -148,6 +142,32 @@ export const WithLabel: Story = {
       <Checkbox {...args} />
       <FieldLabel>Accept terms and conditions</FieldLabel>
     </Field>
+  ),
+};
+
+/** `size="sm"`: a 14px box, for a dense filter list beside 12px labels. */
+export const Small: Story = {
+  render: () => (
+    <Field orientation="horizontal">
+      <Checkbox size="sm" defaultChecked />
+      <FieldLabel size="smaller">Show only selected</FieldLabel>
+    </Field>
+  ),
+};
+
+/** `FieldLabel variant="option"` wraps the checkbox, so the whole row is one target with a hover fill. */
+export const OptionRows: Story = {
+  render: () => (
+    <div className="flex w-60 flex-col">
+      {['Agents', 'Workflows', 'Tools'].map((label, index) => (
+        <Field key={label}>
+          <FieldLabel variant="option" size="smaller">
+            <Checkbox size="sm" defaultChecked={index === 0} />
+            {label}
+          </FieldLabel>
+        </Field>
+      ))}
+    </div>
   ),
 };
 

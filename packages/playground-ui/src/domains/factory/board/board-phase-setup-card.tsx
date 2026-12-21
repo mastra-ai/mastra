@@ -1,6 +1,6 @@
 import type { BoardCatalogResponse, InstalledPhaseInfo } from '@mastra/client-js';
 import type { ReactNode } from 'react';
-import { approvalText, phaseAgentName, phaseModelName, toolLabel } from '../rules/phase-summary';
+import { approvalText, phaseAgentName, phaseModelName } from '../rules/phase-summary';
 import { useBoardNavigation } from './board-navigation';
 import { Muted, PhaseSetupCard } from './phase-walkthrough';
 
@@ -15,9 +15,9 @@ function installedPhaseOutline(phase: InstalledPhaseInfo, agents: BoardCatalogRe
     key: phase.id,
     name: phase.name ?? phase.title,
     kind: phase.kind,
+    icon: phase.icon,
     // The host's agent works the card even when the phase gives it no skill.
     runs: Boolean(phase.skill || phaseAgentName(phase, agents)),
-    tools: phase.tools?.map(toolLabel),
     exitTool: phase.exitTool ? { id: phase.exitTool.id, approval: approvalText(phase.exitTool) } : null,
     nextPhases: phase.nextPhases,
   };
@@ -57,7 +57,6 @@ export function BoardPhaseSetupCard({
   const model = phaseModelName(phase, modelPacks && { ...modelPacks, agents });
   return (
     <PhaseSetupCard
-      boardId={boardId}
       label={label}
       phase={installedPhaseOutline(phase, agents)}
       phases={phases.map(candidate => installedPhaseOutline(candidate, agents))}
@@ -81,12 +80,12 @@ export function BoardPhaseSetupCard({
       agent={
         <>
           {agent && (
-            <Txt as="span" variant="caption" tone="ink" className="truncate">
+            <Txt as="span" variant="caption" tone="ink" truncate>
               {agent}
             </Txt>
           )}
           {phase.skill && (
-            <Txt as="span" variant="caption" tone="ink" className="truncate">
+            <Txt as="span" variant="caption" tone="ink" truncate>
               {phase.skill}
             </Txt>
           )}

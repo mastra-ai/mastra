@@ -212,6 +212,36 @@ describe('MetricsStackedBarChart zoom', () => {
     });
   });
 
+  // Recharts handles a move on the next animation frame by default: a quick release used to land
+  // before it, dropping the range and opening the column under the pointer instead.
+  describe('when the user releases before the next frame', () => {
+    const quickDrag = async (wrapper: Element) => {
+      await moveTo(wrapper, 1);
+      fireEvent.mouseDown(wrapper, at(1));
+      fireEvent.mouseMove(wrapper, at(3));
+      fireEvent.mouseUp(wrapper, at(3));
+      fireEvent.click(wrapper, at(3));
+    };
+
+    it('reports the whole drag', async () => {
+      const onZoom = vi.fn();
+      const { wrapper } = renderChart({ onZoom });
+
+      await quickDrag(wrapper);
+
+      expect(onZoom).toHaveBeenCalledExactlyOnceWith({ start: 1, end: 3 });
+    });
+
+    it('does not also click the column under the pointer', async () => {
+      const onBucketClick = vi.fn();
+      const { wrapper } = renderChart({ onZoom: vi.fn(), onBucketClick });
+
+      await quickDrag(wrapper);
+
+      expect(onBucketClick).not.toHaveBeenCalled();
+    });
+  });
+
   describe('when the user presses and releases on one column', () => {
     it('does not zoom, and keeps the column click', async () => {
       const onZoom = vi.fn();

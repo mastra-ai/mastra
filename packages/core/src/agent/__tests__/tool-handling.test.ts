@@ -1,9 +1,12 @@
+import { tmpdir } from 'node:os';
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { MastraError } from '../../error';
+import { MockMemory } from '../../memory/mock';
 import { RequestContext } from '../../request-context';
 import { createTool, webSearchTool } from '../../tools';
+import { LocalFilesystem, Workspace } from '../../workspace';
 import { Agent } from '../agent';
 import { getSingleDummyResponseModel } from './mock-model';
 
@@ -149,6 +152,81 @@ describe('agent tool handling', () => {
       });
 
       expect(resolveModel).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('workspace and memory resolution', () => {
+    // Memory is resolved once per assembly, after the `tools` function ran, so the routing the
+    // function wrote reaches the assigned tools as it reaches the memory tools.
+    it('gives assigned tools and memory tools the memory a tools function routed to', async () => {
+      const memories = { a: new MockMemory(), b: new MockMemory({ enableWorkingMemory: true }) };
+      const seenMemories: unknown[] = [];
+      const agent = new Agent({
+        id: 'tools-route-memory-agent',
+        name: 'tools-route-memory-agent',
+        instructions: 'Use the tools.',
+        model: dummyModel,
+        memory: ({ requestContext }) => memories[requestContext.get('tenant') as 'a' | 'b'],
+        tools: ({ requestContext }) => {
+          requestContext.set('tenant', 'b');
+          return {
+            whoami: createTool({
+              id: 'whoami',
+              description: 'Report the memory.',
+              inputSchema: z.object({}),
+              execute: async (_input, ctx) => {
+                seenMemories.push(ctx?.memory);
+                return {};
+              },
+            }),
+          };
+        },
+      });
+      const requestContext = new RequestContext();
+      requestContext.set('tenant', 'a');
+
+      const tools = await agent.getToolsForExecution({ requestContext, threadId: 'thread-1', resourceId: 'r-1' });
+      await tools.whoami!.execute!({}, { toolCallId: 'call-1', messages: [] } as any);
+
+      expect(seenMemories).toHaveLength(1);
+      expect(seenMemories[0]).toBe(memories.b);
+      expect(Object.keys(tools)).toContain('updateWorkingMemory');
+    });
+
+    // A per-request workspace resolver may find no workspace (a chat with no session, under Factory),
+    // and that answer is a lookup too: the skill tools must not ask again.
+    it('resolves a workspace that turns out absent once per tool assembly', async () => {
+      const resolveWorkspace = vi.fn(() => undefined);
+      const agent = new Agent({
+        id: 'absent-workspace-agent',
+        name: 'absent-workspace-agent',
+        instructions: 'Use the tools.',
+        model: dummyModel,
+        workspace: resolveWorkspace,
+      });
+
+      await agent.getToolsForExecution({ requestContext: new RequestContext() });
+
+      expect(resolveWorkspace).toHaveBeenCalledOnce();
+    });
+
+    // The network routing agent lists no workspace, memory or skill tools, so tool assembly must
+    // not run a workspace resolver that may cost database reads.
+    it('resolves no workspace while assembling the tools of a network routing agent', async () => {
+      const resolveWorkspace = vi.fn(() => new Workspace({ filesystem: new LocalFilesystem({ basePath: tmpdir() }) }));
+      const agent = new Agent({
+        id: 'network-routing-agent',
+        name: 'network-routing-agent',
+        instructions: 'Route.',
+        model: dummyModel,
+        workspace: resolveWorkspace,
+        // @ts-expect-error - internal property for agent network
+        _agentNetworkAppend: true,
+      });
+
+      await agent.getToolsForExecution({ requestContext: new RequestContext() });
+
+      expect(resolveWorkspace).not.toHaveBeenCalled();
     });
   });
 

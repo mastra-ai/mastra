@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { Mastra } from '../../mastra';
 import type { Processor } from '../../processors/index';
 import { isProcessorWorkflow } from '../../processors/index';
 import { isProcessor } from '../../workflows';
@@ -73,6 +74,23 @@ describe('listConfiguredInputProcessors and listConfiguredOutputProcessors', () 
 
     expect((await agent.listConfiguredInputProcessors()).map(p => p.id)).toEqual(['findable-processor']);
     expect((await agent.resolveProcessorById('findable-processor'))?.id).toBe('findable-processor');
+  });
+});
+
+describe('an agent constructed with a Mastra instance', () => {
+  it('registers that instance on its configured input and output processors', () => {
+    const mastra = new Mastra({ logger: false });
+    const input = { ...passThroughInput('needs-mastra-input'), __registerMastra: vi.fn() };
+    const output: Processor = {
+      id: 'needs-mastra-output',
+      processOutputResult: async ({ messages }: any) => messages,
+      __registerMastra: vi.fn(),
+    };
+
+    makeAgent({ mastra, inputProcessors: [input], outputProcessors: [output] });
+
+    expect(input.__registerMastra).toHaveBeenCalledWith(mastra);
+    expect(output.__registerMastra).toHaveBeenCalledWith(mastra);
   });
 });
 

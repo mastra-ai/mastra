@@ -26,7 +26,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/ds/compon
 import { Combobox } from '@/ds/components/Combobox';
 import type { ComboboxOption } from '@/ds/components/Combobox';
 
-import { DialogBody, DialogFooter } from '@/ds/components/Dialog';
+import { DialogBody, DialogFooter, DialogSection } from '@/ds/components/Dialog';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { Field, FieldDescription, FieldLabel } from '@/ds/components/Field';
 import { Input } from '@/ds/components/Input';
@@ -346,29 +346,31 @@ export function CustomProviderForm({
         <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
           <CollapsibleTrigger
             render={
-              <Button variant="ghost" size="sm" className="w-full justify-between" iconEnd={<DisclosureChevron />}>
+              <Button variant="ghost" size="sm" align="start" className="w-full" iconEnd={<DisclosureChevron />}>
                 Auth scheme and headers
               </Button>
             }
           />
-          <CollapsibleContent className="flex flex-col gap-4 pt-2">
-            <Field>
-              <FieldLabel>Auth scheme</FieldLabel>
-              <Select<CustomProviderAuthScheme>
-                value={draft.authScheme}
-                onValueChange={authScheme => update({ authScheme })}
-              >
-                <SelectTrigger aria-label="Auth scheme">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="bearer">Bearer token (Authorization header)</SelectItem>
-                  <SelectItem value="x-api-key">x-api-key header</SelectItem>
-                </SelectContent>
-              </Select>
-              <FieldDescription>How the API key is sent.</FieldDescription>
-            </Field>
-            <CustomProviderHeadersEditor headers={draft.headers} onChange={headers => update({ headers })} />
+          <CollapsibleContent gap="field">
+            <div className="flex flex-col gap-4">
+              <Field>
+                <FieldLabel>Auth scheme</FieldLabel>
+                <Select<CustomProviderAuthScheme>
+                  value={draft.authScheme}
+                  onValueChange={authScheme => update({ authScheme })}
+                >
+                  <SelectTrigger aria-label="Auth scheme">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="bearer">Bearer token (Authorization header)</SelectItem>
+                    <SelectItem value="x-api-key">x-api-key header</SelectItem>
+                  </SelectContent>
+                </Select>
+                <FieldDescription>How the API key is sent.</FieldDescription>
+              </Field>
+              <CustomProviderHeadersEditor headers={draft.headers} onChange={headers => update({ headers })} />
+            </div>
           </CollapsibleContent>
         </Collapsible>
         <Field ref={modelsField} invalid={invalid.has('models')}>
@@ -419,9 +421,11 @@ export function CustomProviderForm({
         {(modelTestOutdated || connectionOutdated) && <OutdatedResult />}
       </DialogBody>
       {error && (
-        <Txt as="p" variant="caption" className="px-5 pt-2 text-destructive-foreground" role="alert">
-          {error}
-        </Txt>
+        <DialogSection>
+          <Txt as="p" variant="caption" tone="destructive" role="alert">
+            {error}
+          </Txt>
+        </DialogSection>
       )}
       <DialogFooter>
         {onCancel && (

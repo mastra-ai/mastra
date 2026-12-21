@@ -39,7 +39,7 @@ export const FormSubmitRow = ({
         onClick={onSubmit}
         icon={submitButtonIcon}
         loading={isSubmitLoading}
-        className={cn(submitButtonFullWidth && 'w-full justify-center')}
+        className={cn(submitButtonFullWidth && 'w-full')}
       >
         {submitButtonLabel || children}
       </Button>

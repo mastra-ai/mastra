@@ -30,7 +30,7 @@ export const agent = new Agent({
   id: 'file-agent',
   name: 'file-agent',
   instructions: 'Work on the files the user uploads to the sandbox.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   workspace,
   inputProcessors: [
     new FileUploadProcessor({
@@ -75,69 +75,69 @@ if (result.tripwire?.processorId === 'file-upload') {
 
 <PropertiesTable
   content={[
-  {
-    name: 'workspace',
-    type: 'Workspace',
-    description:
-      "Workspace whose sandbox receives the files. Pass the agent's workspace. The constructor throws when the workspace has no sandbox configured.",
-    isOptional: false,
-  },
-  {
-    name: 'filter',
-    type: '(file: FileUploadFileInfo) => boolean | Promise<boolean>',
-    description:
-      'Decides, for each file, whether it is uploaded (`true`) or left to the model (`false`). The function must return a boolean; throwing or returning anything else stops the turn. It runs again before each model call, so it must give the same answer for the same file. See [File selection](#file-selection).',
-    isOptional: true,
-    defaultValue: 'Every file is uploaded',
-  },
-  {
-    name: 'maxFileSize',
-    type: '(file: FileUploadFileInfo) => number',
-    description:
-      'Returns the largest accepted size in bytes for a file. The function must return a non-negative number; anything else stops the turn. Like `filter`, it runs more than once for the same file.',
-    isOptional: true,
-    defaultValue: '10 MB for every file',
-  },
-]}
+    {
+      name: 'workspace',
+      type: 'Workspace',
+      description:
+        "Workspace whose sandbox receives the files. Pass the agent's workspace. The constructor throws when the workspace has no sandbox configured.",
+      isOptional: false,
+    },
+    {
+      name: 'filter',
+      type: '(file: FileUploadFileInfo) => boolean | Promise<boolean>',
+      description:
+        'Decides, for each file, whether it is uploaded (`true`) or left to the model (`false`). The function must return a boolean; throwing or returning anything else stops the turn. It runs again before each model call, so it must give the same answer for the same file. See [File selection](#file-selection).',
+      isOptional: true,
+      defaultValue: 'Every file is uploaded',
+    },
+    {
+      name: 'maxFileSize',
+      type: '(file: FileUploadFileInfo) => number',
+      description:
+        'Returns the largest accepted size in bytes for a file. The function must return a non-negative number; anything else stops the turn. Like `filter`, it runs more than once for the same file.',
+      isOptional: true,
+      defaultValue: '10 MB for every file',
+    },
+  ]}
 />
 
 ## Instance properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: "'file-upload'",
-    description: 'Processor identifier.',
-    isOptional: false,
-  },
-  {
-    name: 'name',
-    type: "'File Upload'",
-    description: 'Processor display name.',
-    isOptional: false,
-  },
-  {
-    name: 'processInput',
-    type: '(args: ProcessInputArgs) => Promise<MessageList>',
-    description:
-      "Runs once per call. Checks the files of the new messages as they were sent, and stops the turn when one of them can't be uploaded. Changes nothing.",
-    isOptional: false,
-  },
-  {
-    name: 'processInputStep',
-    type: '(args: ProcessInputStepArgs) => Promise<void>',
-    description: 'Runs before each model call. Checks the files of a signal delivered to a run that is already active.',
-    isOptional: false,
-  },
-  {
-    name: 'processLLMRequest',
-    type: '(args: ProcessLLMRequestArgs) => Promise<ProcessLLMRequestResult>',
-    description:
-      'Runs before each model call. Uploads the files of the prompt that the filter accepts, history included, and returns the prompt with a note in place of each one. The stored messages are not changed.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'id',
+      type: "'file-upload'",
+      description: 'Processor identifier.',
+      isOptional: false,
+    },
+    {
+      name: 'name',
+      type: "'File Upload'",
+      description: 'Processor display name.',
+      isOptional: false,
+    },
+    {
+      name: 'processInput',
+      type: '(args: ProcessInputArgs) => Promise<MessageList>',
+      description:
+        "Runs once per call. Checks the files of the new messages as they were sent, and stops the turn when one of them can't be uploaded. Changes nothing.",
+      isOptional: false,
+    },
+    {
+      name: 'processInputStep',
+      type: '(args: ProcessInputStepArgs) => Promise<void>',
+      description: 'Runs before each model call. Checks the files of a signal delivered to a run that is already active.',
+      isOptional: false,
+    },
+    {
+      name: 'processLLMRequest',
+      type: '(args: ProcessLLMRequestArgs) => Promise<ProcessLLMRequestResult>',
+      description:
+        'Runs before each model call. Uploads the files of the prompt that the filter accepts, history included, and returns the prompt with a note in place of each one. The stored messages are not changed.',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## File selection
@@ -162,26 +162,26 @@ const fileUpload = new FileUploadProcessor({
 
 <PropertiesTable
   content={[
-  {
-    name: 'fileName',
-    type: 'string',
-    description: 'Name the file was sent with. Undefined for a file sent without a name.',
-    isOptional: true,
-  },
-  {
-    name: 'mimeType',
-    type: 'string',
-    description: 'MIME type in lower case and without parameters: `Text/Plain; charset=utf-8` becomes `text/plain`.',
-    isOptional: false,
-  },
-  {
-    name: 'extension',
-    type: 'string',
-    description:
-      'Extension of the file name, in lower case and without the dot. Undefined when the file has no name or no extension.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'fileName',
+      type: 'string',
+      description: 'Name the file was sent with. Undefined for a file sent without a name.',
+      isOptional: true,
+    },
+    {
+      name: 'mimeType',
+      type: 'string',
+      description: 'MIME type in lower case and without parameters: `Text/Plain; charset=utf-8` becomes `text/plain`.',
+      isOptional: false,
+    },
+    {
+      name: 'extension',
+      type: 'string',
+      description:
+        'Extension of the file name, in lower case and without the dot. Undefined when the file has no name or no extension.',
+      isOptional: true,
+    },
+  ]}
 />
 
 The size isn't part of it, because it's only known once the data is decoded. `filter` can be async.
@@ -256,56 +256,56 @@ The tripwire metadata has this shape:
 
 <PropertiesTable
   content={[
-  {
-    name: 'processorId',
-    type: "'file-upload'",
-    description: 'Processor identifier.',
-    isOptional: false,
-  },
-  {
-    name: 'code',
-    type: 'FileUploadErrorCode',
-    description: 'One of the values of `FILE_UPLOAD_ERROR_CODES`.',
-    isOptional: false,
-  },
-  {
-    name: 'fileName',
-    type: 'string',
-    description: 'Name of the file that caused the stop, when a file did and it has a name.',
-    isOptional: true,
-  },
-  {
-    name: 'mimeType',
-    type: 'string',
-    description: 'MIME type of that file.',
-    isOptional: true,
-  },
-  {
-    name: 'size',
-    type: 'number',
-    description: 'Size of the file in bytes. Set with `FILE_TOO_LARGE`.',
-    isOptional: true,
-  },
-  {
-    name: 'maxFileSize',
-    type: 'number',
-    description: 'Limit the file was checked against, in bytes. Set with `FILE_TOO_LARGE`.',
-    isOptional: true,
-  },
-  {
-    name: 'cause',
-    type: 'string',
-    description: 'Message of the underlying error, or the invalid value returned by `maxFileSize`.',
-    isOptional: true,
-  },
-  {
-    name: 'orphanPaths',
-    type: 'string[]',
-    description:
-      'Sandbox paths that may still exist because cleanup after a failed upload did not succeed. Set with `UPLOAD_FAILED`.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'processorId',
+      type: "'file-upload'",
+      description: 'Processor identifier.',
+      isOptional: false,
+    },
+    {
+      name: 'code',
+      type: 'FileUploadErrorCode',
+      description: 'One of the values of `FILE_UPLOAD_ERROR_CODES`.',
+      isOptional: false,
+    },
+    {
+      name: 'fileName',
+      type: 'string',
+      description: 'Name of the file that caused the stop, when a file did and it has a name.',
+      isOptional: true,
+    },
+    {
+      name: 'mimeType',
+      type: 'string',
+      description: 'MIME type of that file.',
+      isOptional: true,
+    },
+    {
+      name: 'size',
+      type: 'number',
+      description: 'Size of the file in bytes. Set with `FILE_TOO_LARGE`.',
+      isOptional: true,
+    },
+    {
+      name: 'maxFileSize',
+      type: 'number',
+      description: 'Limit the file was checked against, in bytes. Set with `FILE_TOO_LARGE`.',
+      isOptional: true,
+    },
+    {
+      name: 'cause',
+      type: 'string',
+      description: 'Message of the underlying error, or the invalid value returned by `maxFileSize`.',
+      isOptional: true,
+    },
+    {
+      name: 'orphanPaths',
+      type: 'string[]',
+      description:
+        'Sandbox paths that may still exist because cleanup after a failed upload did not succeed. Set with `UPLOAD_FAILED`.',
+      isOptional: true,
+    },
+  ]}
 />
 
 `FILE_UPLOAD_ERROR_CODES` lists every code:

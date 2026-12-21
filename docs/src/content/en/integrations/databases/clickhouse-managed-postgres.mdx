@@ -53,7 +53,42 @@ export const mastra = new Mastra({
 
 The CA certificate is unique to your instance. Make it available to the deployed application at `PG_CA_CERT_PATH`.
 
-Mastra initializes its storage tables when the application starts. The database role must have permission to create those tables and indexes. Run your application, then use the instance's SQL Console to inspect the tables:
+Mastra initializes its storage tables when the application starts. The database role must have permission to create those tables and indexes. For separate schema initialization and runtime roles, see the [PostgreSQL storage guide](/integrations/databases/postgresql).
+
+## Verify the setup
+
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check `DATABASE_URL` and `PG_CA_CERT_PATH`. To inspect the tables Mastra created, run this query in the instance's SQL Console:
 
 ```sql
 SELECT table_schema, table_name
@@ -61,5 +96,3 @@ FROM information_schema.tables
 WHERE table_name LIKE 'mastra_%'
 ORDER BY table_schema, table_name;
 ```
-
-For separate schema initialization and runtime roles, see the [PostgreSQL storage guide](/integrations/databases/postgresql).

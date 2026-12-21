@@ -145,80 +145,83 @@ export function AddProviderDrawer({
             Sign in with a subscription or paste an API key. {SCOPE_AUDIENCE[credentialScope]}
           </DrawerDescription>
         </DrawerHeader>
-        <DrawerBody className="flex min-h-0 flex-col gap-3">
-          <SearchInput
-            label="Search providers"
-            className="flex-none"
-            placeholder={`Search ${providers.length} providers`}
-            value={search}
-            onValueChange={setSearch}
-          />
-          {gateway && (
-            <>
-              <Txt as="p" variant="caption" tone="muted">
-                Recommended
-              </Txt>
-              <ul className={PROVIDER_LIST_CLASS}>
-                <AddProviderRow
-                  provider={gateway}
-                  credentialScope={credentialScope}
-                  startingProvider={startingProvider}
-                  gatewayBilling={gatewayBilling}
-                  onSignIn={signIn}
-                  onConnectGateway={connectGateway}
-                  onAddKey={onAddKey}
-                />
-              </ul>
-            </>
-          )}
-          <Txt as="p" variant="caption" tone="muted">
-            {query ? `${shown.length} of ${providers.length} providers` : 'Sign in with a subscription'}
-          </Txt>
-          {shown.length === 0 ? (
-            <Txt as="p" variant="caption" className="py-4 text-center">
-              {emptyMessage(search)}
-            </Txt>
-          ) : (
-            <ul className={PROVIDER_LIST_CLASS}>
-              {shown.map(provider => (
-                <AddProviderRow
-                  key={provider.provider}
-                  provider={provider}
-                  credentialScope={credentialScope}
-                  startingProvider={startingProvider}
-                  gatewayBilling={gatewayBilling}
-                  onSignIn={signIn}
-                  onConnectGateway={connectGateway}
-                  onAddKey={onAddKey}
-                />
-              ))}
-            </ul>
-          )}
-          {!query && keyOnlyCount > 0 && (
+        <DrawerBody>
+          {/* Fills the body so the search stays put and the provider lists scroll under it. */}
+          <div className="flex h-full flex-col gap-3">
+            <SearchInput
+              label="Search providers"
+              className="flex-none"
+              placeholder={`Search ${providers.length} providers`}
+              value={search}
+              onValueChange={setSearch}
+            />
+            {gateway && (
+              <>
+                <Txt as="p" variant="caption" tone="muted">
+                  Recommended
+                </Txt>
+                <ul className={PROVIDER_LIST_CLASS}>
+                  <AddProviderRow
+                    provider={gateway}
+                    credentialScope={credentialScope}
+                    startingProvider={startingProvider}
+                    gatewayBilling={gatewayBilling}
+                    onSignIn={signIn}
+                    onConnectGateway={connectGateway}
+                    onAddKey={onAddKey}
+                  />
+                </ul>
+              </>
+            )}
             <Txt as="p" variant="caption" tone="muted">
-              {keyOnlyCount} more take an API key. Type to find one.
+              {query ? `${shown.length} of ${providers.length} providers` : 'Sign in with a subscription'}
             </Txt>
-          )}
-          {/* Outside the searched list: the way out when no provider matches. */}
-          {onAddCustomProvider && (
-            <ul className="shrink-0 rounded-lg border border-border">
-              <OptionRow icon={<CustomEndpointIcon />} title="Custom endpoint" detail="Any OpenAI-compatible API">
-                <Button
-                  size="sm"
-                  aria-label="Add a custom endpoint"
-                  disabled={startingProvider !== undefined}
-                  onClick={onAddCustomProvider}
-                >
-                  Add
-                </Button>
-              </OptionRow>
-            </ul>
-          )}
-          {startError && (
-            <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
-              {startError}
-            </Txt>
-          )}
+            {shown.length === 0 ? (
+              <Txt as="p" variant="caption" align="center" className="my-4">
+                {emptyMessage(search)}
+              </Txt>
+            ) : (
+              <ul className={PROVIDER_LIST_CLASS}>
+                {shown.map(provider => (
+                  <AddProviderRow
+                    key={provider.provider}
+                    provider={provider}
+                    credentialScope={credentialScope}
+                    startingProvider={startingProvider}
+                    gatewayBilling={gatewayBilling}
+                    onSignIn={signIn}
+                    onConnectGateway={connectGateway}
+                    onAddKey={onAddKey}
+                  />
+                ))}
+              </ul>
+            )}
+            {!query && keyOnlyCount > 0 && (
+              <Txt as="p" variant="caption" tone="muted">
+                {keyOnlyCount} more take an API key. Type to find one.
+              </Txt>
+            )}
+            {/* Outside the searched list: the way out when no provider matches. */}
+            {onAddCustomProvider && (
+              <ul className="shrink-0 rounded-lg border border-border">
+                <OptionRow icon={<CustomEndpointIcon />} title="Custom endpoint" detail="Any OpenAI-compatible API">
+                  <Button
+                    size="sm"
+                    aria-label="Add a custom endpoint"
+                    disabled={startingProvider !== undefined}
+                    onClick={onAddCustomProvider}
+                  >
+                    Add
+                  </Button>
+                </OptionRow>
+              </ul>
+            )}
+            {startError && (
+              <Txt as="p" variant="caption" tone="destructive" role="alert">
+                {startError}
+              </Txt>
+            )}
+          </div>
         </DrawerBody>
       </DrawerContent>
     </Drawer>

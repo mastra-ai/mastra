@@ -11,7 +11,7 @@ export function stageCounts(totalTaskCount: number) {
         <BoardColumnTaskBadge count={view.taskCount} total={totalTaskCount} label={view.stage.label} />
       ),
     count: (view: BoardStageView) => (
-      <Txt as="span" variant="meta" tone="muted" className="tabular-nums">
+      <Txt as="span" variant="meta" tone="muted" numeric>
         {view.taskCount}
       </Txt>
     ),
@@ -21,7 +21,7 @@ export function stageCounts(totalTaskCount: number) {
 
 /** What a phase's header shows in place of its counts while its cards load. */
 export const SKELETON_STAGE_COUNTS = {
-  badge: () => <Skeleton className="h-6 w-12 shrink-0 rounded-full" />,
-  count: () => <Skeleton className="h-4 w-5 rounded-sm" />,
+  badge: () => <Skeleton shape="pill" className="h-6 w-12 shrink-0" />,
+  count: () => <Skeleton className="h-4 w-5" />,
   countLabel: () => undefined,
 };
