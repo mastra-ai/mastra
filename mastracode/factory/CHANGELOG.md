@@ -1,5 +1,33 @@
 # @mastra/factory
 
+## 0.36.0-alpha.9
+
+### Patch Changes
+
+- Fixed Factory card runs and side sessions starting on a built-in model nobody chose. When no default model is set and no usable provider is connected, the run now stops before it starts and says what to change in **Settings → Models**. Before, it tried the built-in model, retried, and failed with a missing credential error for a provider you may never have set up. ([#34101](https://github.com/mastra-ai/mastra/pull/34101))
+
+  This also covers cards the Factory started before model routing was switched to personal models: they now say to switch the routing instead of naming an unfamiliar model.
+
+- Updated dependencies [[`0476b34`](https://github.com/mastra-ai/mastra/commit/0476b34f2a02e878ca9bffefc0a2e587c3da07cb), [`89c1c35`](https://github.com/mastra-ai/mastra/commit/89c1c35f175a77e782af0bb13e9117bc188637d5), [`1191a39`](https://github.com/mastra-ai/mastra/commit/1191a39690676e4fd0df9c2179a7f13a02a822ed), [`73b5127`](https://github.com/mastra-ai/mastra/commit/73b5127192192bbd847324955e8a755f911eaedd), [`cdbed79`](https://github.com/mastra-ai/mastra/commit/cdbed79a244648988a10184dec4b88b34883a284), [`2429bb9`](https://github.com/mastra-ai/mastra/commit/2429bb9935ba6c097065aee8ef4e6ba3d37d4388)]:
+  - @mastra/core@1.92.0-alpha.9
+  - @mastra/platform-workspace@2.2.1-alpha.1
+  - @mastra/code-sdk@1.25.0-alpha.9
+  - @mastra/mcp@2.13.3-alpha.3
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/server@1.92.0-alpha.9
+
+## 0.36.0-alpha.8
+
+### Patch Changes
+
+- Fixed Factory UI polling session state every second forever while the live stream was down. Polling now backs off (1s, 2s, 4s … up to 30s) until the stream reconnects, which cuts battery and network use on mobile. ([#34041](https://github.com/mastra-ai/mastra/pull/34041))
+- Updated dependencies [[`93186c7`](https://github.com/mastra-ai/mastra/commit/93186c79ed2bd08121ae3b597158da1455cb5f16), [`62686bf`](https://github.com/mastra-ai/mastra/commit/62686bfe5d039137f5e3f9306a2d19b16e446730), [`01d1ba5`](https://github.com/mastra-ai/mastra/commit/01d1ba5215eff3bfb6e46f8be9c67c04871ea99d), [`9e629f3`](https://github.com/mastra-ai/mastra/commit/9e629f3bb48fffad98bcdfa81c9267ccda866adb)]:
+  - @mastra/core@1.92.0-alpha.8
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/code-sdk@1.25.0-alpha.8
+  - @mastra/mcp@2.13.3-alpha.2
+  - @mastra/server@1.92.0-alpha.8
+
 ## 0.36.0-alpha.7
 
 ### Minor Changes

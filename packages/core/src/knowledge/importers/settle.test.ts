@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage';
 import { KnowledgeTransactionDeadlineError } from '../../storage/domains/knowledge/base';
 import { Knowledge } from '../index';
@@ -21,7 +21,10 @@ const upsert = (item: Partial<KnowledgeImportItem> & { sourceId: string }): Know
 
 function setup(store = new InMemoryStore(), revision = 'v1') {
   let passes: KnowledgeImporterOp[][] = [];
-  const knowledge = new Knowledge({
+  class TestKnowledge extends Knowledge {
+    readonly warn = vi.spyOn(this.logger, 'warn');
+  }
+  const knowledge = new TestKnowledge({
     storage: store,
     propertySchemas: {
       records: { revision, types: { note: { propertiesSchema: { type: 'object', properties: {} } } } },
@@ -342,6 +345,7 @@ describe('importer settle', () => {
       await expect(resend()).rejects.toMatchObject({ status: 503 });
       timeouts.push((await storage.importers!.getState('b1'))['mastra:settle:timeouts']!);
     }
+    expect(knowledge.warn).toHaveBeenCalledWith(expect.stringContaining('stage=receipt'));
     expect(timeouts).toEqual([1, 2, 3].map(n => `${started.runId}:${n}`));
     expect(await page('notion/c119')).not.toBeNull();
 
@@ -377,6 +381,9 @@ describe('importer settle', () => {
       knowledge.importers!.host.flush({ runId: started.runId, generation: started.generation, seq: 2, digest, ops });
     for (let i = 0; i < 3; i++) await expect(send()).rejects.toMatchObject({ status: 503 });
     expect((await storage.importers!.getState('b1'))['mastra:settle:timeouts']).toBeUndefined();
+    expect(knowledge.warn).toHaveBeenCalledWith(
+      expect.stringMatching(/seq=2 stage=begin beginMs=\d+ locksMs=0 checksMs=0 pagesMs=0 itemsMs=0 receiptMs=0$/),
+    );
     failing = false;
     expect(await send()).toMatchObject({ created: 1, moved: 50, pending: true });
   });

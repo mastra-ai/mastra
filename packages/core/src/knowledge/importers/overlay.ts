@@ -709,6 +709,13 @@ export class ImportOverlay {
         if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(page.id);
         if (this.#children(page.id).length) throw new KnowledgePageHasChildrenError(page.id);
         const at = now();
+        // Moving a target can rewrite links on a page removed later in this flush.
+        if (
+          this.#state.writes.some(
+            write => (write.op === 'update' || write.op === 'move' || write.op === 'create') && write.id === page.id,
+          )
+        )
+          throw new KnowledgeImportBatchUnsupportedError(DELETE_AFTER_WRITE);
         const deleted: KnowledgePage = {
           ...page,
           deletedAt: at,
@@ -887,7 +894,7 @@ export class ImportOverlay {
       listLinkingNodes: async (bindingId, targetSourceIds, options = {}) => {
         const keys = [...new Set(targetSourceIds)].map(sourceId => nodeKey(bindingId, sourceId));
         if (keys.some(key => rows().tooManyLinkers.has(key))) {
-          throw new KnowledgeImportBatchUnsupportedError('listLinkingNodes past the gathered linking nodes');
+          throw new KnowledgeImportBatchUnsupportedError(LINKING_NODES_OVERFLOW);
         }
         const unread = keys.filter(key => !rows().linkTargets.has(key));
         if (unread.length) {
@@ -1156,6 +1163,8 @@ const GATHER_PLAN_STAGES = 4;
 
 /** Most linking nodes one gather reads; past it, a flush that lists them is saved op by op. */
 const LINKING_NODES_READ = 500;
+export const DELETE_AFTER_WRITE = 'delete of a page already written in this batch';
+export const LINKING_NODES_OVERFLOW = 'listLinkingNodes past the gathered linking nodes';
 
 /** Live, non-scope pages among the rows: the ones a decide pass may lock. */
 const lockable = (rows: ImportOverlayRows) =>

@@ -79,7 +79,7 @@ export class SemanticMarkdownTransformer extends TextTransformer {
       // to three spaces is still recognized while four-or-more-space indentation
       // keeps its current behavior. The original, unmodified line is still
       // appended to the section content below.
-      const fenceLine = line.replace(/^ {0,3}/, '').replace(/\s+$/, '');
+      const fenceLine = line.replace(/^ {0,3}/, '').trimEnd();
 
       if (inCodeBlock && openingFence !== null) {
         // Close only on the same character repeated at least as many times as

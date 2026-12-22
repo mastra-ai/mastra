@@ -45,6 +45,11 @@ export interface MastraCodeState {
   factoryModelScope?: 'factory' | 'user';
   /** Stable user id of the Factory session owner. */
   factoryOwnerUserId?: string;
+  /**
+   * The built-in model a Factory session started on when nobody had chosen one and no connected
+   * provider could run it. Lets the credential error say that no model is set.
+   */
+  factoryUnchosenModelId?: string;
   /** Authoritative organization id seeded by factory at session construction. */
   factoryOrgId?: string;
   /**
@@ -189,6 +194,7 @@ export const stateSchema = z
     factoryProjectId: z.string().optional(),
     factoryModelScope: z.enum(['factory', 'user']).optional(),
     factoryOwnerUserId: z.string().optional(),
+    factoryUnchosenModelId: z.string().optional(),
     factoryOrgId: z.string().optional(),
     factoryOrgUnresolved: z.boolean().optional(),
     projectRepositoryId: z.string().optional(),
