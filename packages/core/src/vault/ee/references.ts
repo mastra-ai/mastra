@@ -30,7 +30,7 @@ export function findReferences(request: Request, body: ArrayBuffer | undefined):
   const type = bodyType(request.headers);
   const text = body ? new TextDecoder().decode(body) : '';
   const form = type === 'form' ? [...new URLSearchParams(text)] : [];
-  const bodyReferences = type === 'form' ? form.flatMap(([, value]) => find(value)) : find(text);
+  const bodyReferences = type === 'form' ? form.flat().flatMap(find) : find(text);
   const headers = [...request.headers].filter(([, value]) => find(value).length > 0);
   const url = request.url.replace(/%7b/gi, '{').replace(/%7d/gi, '}').replace(/%3a/gi, ':');
   // URLs end up in logs and browser history, so a reference there is refused, never filled in.
@@ -47,7 +47,8 @@ export function findReferences(request: Request, body: ArrayBuffer | undefined):
       credential.type === 'fields' &&
       references.every(r => r.grantId === id && credential.fields.includes(r.field)),
     fill: values => {
-      const filled: Record<string, string> = {};
+      // `__proto__` is a valid header name.
+      const filled: Record<string, string> = Object.create(null);
       for (const [name, value] of headers) {
         const next = fill(value, values);
         try {
@@ -60,7 +61,7 @@ export function findReferences(request: Request, body: ArrayBuffer | undefined):
       if (bodyReferences.length === 0) return { headers: filled, body };
       const next =
         type === 'form'
-          ? new URLSearchParams(form.map(([name, value]) => [name, fill(value, values)])).toString()
+          ? new URLSearchParams(form.map(pair => pair.map(part => fill(part, values)))).toString()
           : fill(text, values, value => JSON.stringify(value).slice(1, -1));
       return { headers: filled, body: new TextEncoder().encode(next).buffer as ArrayBuffer };
     },

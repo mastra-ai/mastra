@@ -8,6 +8,7 @@ Added Vault grants that hold several named secrets, such as a username and passw
 const grant = await vault.grants.create({
   orgId: 'default',
   userId: 'user-1',
+  delegateAgentId: 'support-agent', // The agent whose tools may use it
   label: 'Acme login',
   hosts: ['api.acme.com'],
   credential: { type: 'fields', values: { username, password } },

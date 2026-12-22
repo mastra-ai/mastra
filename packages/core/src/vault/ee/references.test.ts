@@ -70,6 +70,21 @@ describe('Vault references in ctx.vault.fetch', () => {
     ]);
   });
 
+  it('fills references in form field names', async () => {
+    const { client, acme, sent } = await setup();
+    await client.fetch('https://api.acme.com/login', {
+      method: 'POST',
+      body: new URLSearchParams([[ref(acme.id, 'username'), ref(acme.id)]]),
+    });
+    expect([...new URLSearchParams(await sent[0]!.text())]).toEqual([['ada', PASSWORD]]);
+  });
+
+  it('fills a header named __proto__', async () => {
+    const { client, acme, sent } = await setup('plain-secret');
+    await client.fetch('https://api.acme.com/me', { headers: [['__proto__', ref(acme.id)]] });
+    expect(sent[0]!.headers.get('__proto__')).toBe('plain-secret');
+  });
+
   it('fills headers, including authorization, and drops them from the response', async () => {
     const { client, acme, sent } = await setup('plain-secret');
     const res = await client.fetch('https://api.acme.com/me', {
@@ -82,6 +97,10 @@ describe('Vault references in ctx.vault.fetch', () => {
 
   it.each([
     ["another host's grant", (_a: string, o: string) => ({ body: JSON.stringify({ p: ref(o) }), headers: json })],
+    [
+      "another host's grant in a form field name",
+      (a: string, o: string) => ({ body: new URLSearchParams([[ref(o), ref(a)]]) }),
+    ],
     ['an unknown field', (a: string) => ({ body: JSON.stringify({ p: ref(a, 'token') }), headers: json })],
     ['an unsupported body type', (a: string) => ({ body: ref(a), headers: { 'content-type': 'text/plain' } })],
   ])('refuses %s and sends nothing', async (_name, init) => {
