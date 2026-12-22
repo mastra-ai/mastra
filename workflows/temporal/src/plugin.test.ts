@@ -2,6 +2,8 @@ import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/pr
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { Mastra } from '@mastra/core/mastra';
+import { resolveCurrentSpan } from '@mastra/core/observability';
 import { Observability, TestExporter } from '@mastra/observability';
 import { CancelledFailure } from '@temporalio/activity';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -502,6 +504,13 @@ describe('Temporal prebuild integration', () => {
         export const twoApprovalsWorkflow = createWorkflow({ id: 'two-approvals' }).then(approve).then(approveB).commit();
         export const externalStepWorkflow = createWorkflow({ id: 'external-step-workflow' }).then(externalStep).commit();
         export const localMastraWorkflow = createWorkflow({ id: 'local-mastra-workflow' }).then(localMastraStep).commit();
+        const currentSpanStep = createStep({
+          id: 'current-span-step',
+          execute: async ({ tracingContext }) => ({
+            inStepSpan: globalThis.__temporalTestCurrentSpan() === tracingContext.currentSpan,
+          }),
+        });
+        export const currentSpanWorkflow = createWorkflow({ id: 'current-span-workflow' }).then(currentSpanStep).commit();
       `,
         {
           'mastra.mjs': "export { mastra } from './app.mjs';",
@@ -600,6 +609,18 @@ describe('Temporal prebuild integration', () => {
         `└── workflow_step: "workflow step: 'pack'"`,
         `    └── generic: "inside pack"`,
       ]);
+    });
+
+    it('runs a step inside its span', async () => {
+      const { workflows } = await buildWorker();
+      // A Mastra instance turns on the storage that core reads the current span from.
+      new Mastra({ logger: false });
+      (globalThis as typeof globalThis & { __temporalTestCurrentSpan: unknown }).__temporalTestCurrentSpan =
+        resolveCurrentSpan;
+
+      await expect(workflows.currentSpanWorkflow!({ inputData: {}, tracing: {} })).resolves.toMatchObject({
+        result: { inStepSpan: true },
+      });
     });
 
     it('ends the step and run spans with the error of a failed step', async () => {

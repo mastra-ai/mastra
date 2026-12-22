@@ -9,6 +9,7 @@ import {
   EntityType,
   SpanType,
   createObservabilityContext,
+  executeWithContext,
   getOrCreateSpan,
   getWorkflowResumeTracingContext,
   wrapMastra,
@@ -253,7 +254,7 @@ function toStepFailureDetails(error: unknown): StepFailureDetails {
 /** Fails as Temporal's own conversion would (same type, message and retries), plus the details. */
 async function runStep(execute: () => Promise<unknown>, span?: AnySpan): Promise<unknown> {
   try {
-    const output = await execute();
+    const output = await executeWithContext({ span, fn: execute });
     endSpan(
       span,
       isSuspension(output) ? { status: 'suspended', output: output.suspendPayload } : { status: 'success', output },

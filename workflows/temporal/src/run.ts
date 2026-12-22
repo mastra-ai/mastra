@@ -240,11 +240,11 @@ export class TemporalRun<
 
       if (failure) {
         const steps = toStepResults(input, failure.steps);
-        const { traceId, spanId } = failure;
+        const trace = failure.traceId ? { traceId: failure.traceId, spanId: failure.spanId } : undefined;
         return (
           failure.tripwire
-            ? { status: 'tripwire', input, tripwire: failure.tripwire, state: initialState, steps, traceId, spanId }
-            : { status: 'failed', input, error: toError(failure.error), state: initialState, steps, traceId, spanId }
+            ? { status: 'tripwire', input, tripwire: failure.tripwire, state: initialState, steps, ...trace }
+            : { status: 'failed', input, error: toError(failure.error), state: initialState, steps, ...trace }
         ) as WorkflowResult<TState, TInput, TOutput, TSteps>;
       }
 
