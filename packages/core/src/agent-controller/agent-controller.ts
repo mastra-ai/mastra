@@ -3709,7 +3709,9 @@ export class AgentController<TState = {}> {
           counted.push(id);
         }
         savedRevision = measurement.revision;
-        return { tokenUsage: total, [COUNTED_USAGE_EVENTS_KEY]: counted.slice(-COUNTED_USAGE_EVENTS_LIMIT) };
+        // Every id of this batch stays saved, so a step evicted from the last 100 can't be counted again while pending.
+        const keep = Math.max(COUNTED_USAGE_EVENTS_LIMIT, measurement.steps.size);
+        return { tokenUsage: total, [COUNTED_USAGE_EVENTS_KEY]: counted.slice(-keep) };
       });
       if (measurement.revision === savedRevision && this.#pendingTokenUsage.get(threadId) === measurement) {
         this.#pendingTokenUsage.delete(threadId);
