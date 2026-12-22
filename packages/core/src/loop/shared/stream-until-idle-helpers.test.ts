@@ -10,7 +10,7 @@
  * starts, and must not re-adopt a task whose terminal event it already saw.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { runIdleLoop } from './stream-until-idle-helpers';
+import { buildContinuationDirective, runIdleLoop } from './stream-until-idle-helpers';
 
 const textChunks = (text: string) => [
   { type: 'text-delta', payload: { text } },
@@ -605,7 +605,13 @@ describe('runIdleLoop settles tracked tasks that finished before its subscriptio
     const second = await runIdleLoopWithDeps({
       activeStreams,
       listTasks: async () => ({ tasks: [], total: 0 }),
-      getTask: async id => ({ ...completedTask(id), status: 'suspended', suspendPayload: { ask: 'later' } }),
+      getTask: async id => ({
+        ...completedTask(id),
+        status: 'suspended',
+        suspendPayload: { ask: 'later' },
+        suspendedAt: new Date('2026-01-01T00:00:00Z'),
+        args: { topic: 'later' },
+      }),
       maxIdleMs: 60_000,
       bgStream: makeBgStream().stream,
       firstTurn: async () => ({ fullStream: streamOf(textChunks('second answer')), runId: 'run-2' }),
@@ -616,7 +622,60 @@ describe('runIdleLoop settles tracked tasks that finished before its subscriptio
 
     const suspended = chunks.filter(c => c.type === 'background-task-suspended');
     expect(suspended).toHaveLength(1);
-    expect(suspended[0].payload).toMatchObject({ taskId: 'task-parked', suspendPayload: { ask: 'later' } });
+    expect(suspended[0].payload).toMatchObject({
+      taskId: 'task-parked',
+      suspendPayload: { ask: 'later' },
+      suspendedAt: new Date('2026-01-01T00:00:00Z'),
+      args: { topic: 'later' },
+    });
+    expect(buildContinuationDirective(suspended)).toContain('are suspended');
+    expect(continuation).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not report a suspension read from storage after the task resumed', async () => {
+    const activeStreams = new Map();
+    const continuation = vi.fn(async () => ({ fullStream: streamOf(textChunks('done')), runId: 'run-3' }));
+    const first = await runIdleLoopWithDeps({
+      activeStreams,
+      listTasks: async () => ({ tasks: [], total: 0 }),
+      bgStream: makeBgStream().stream,
+      firstTurn: async () => ({
+        fullStream: streamOf([startedChunk('task-parked'), ...textChunks('dispatched')]),
+        runId: 'run-1',
+      }),
+      streamForContinuation: continuation,
+    });
+    const firstDrain = drain(first.combinedStream);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const read = Promise.withResolvers<Record<string, unknown> | null>();
+    const getTask = vi.fn((_id: string) => read.promise);
+    const bg = makeBgStream();
+    const second = await runIdleLoopWithDeps({
+      activeStreams,
+      listTasks: async () => ({ tasks: [], total: 0 }),
+      getTask,
+      maxIdleMs: 60_000,
+      bgStream: bg.stream,
+      firstTurn: async () => ({ fullStream: streamOf(textChunks('second answer')), runId: 'run-2' }),
+      streamForContinuation: continuation,
+    });
+    const drainPromise = drain(second.combinedStream);
+    await vi.waitFor(() => expect(getTask).toHaveBeenCalledWith('task-parked'));
+
+    // The task resumes while the read is pending; the read returns the
+    // suspension the resume already ended.
+    const base = { toolCallId: 'call-task-parked', toolName: 'long-job' };
+    bg.push({ type: 'background-task-resumed', payload: { taskId: 'task-parked', ...base } });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    read.resolve({ ...completedTask('task-parked'), status: 'suspended', suspendedAt: new Date(), suspendPayload: {} });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    bg.push(completedChunk('task-parked'));
+
+    const chunks = await drainPromise;
+    await firstDrain;
+    expect(chunks.filter(c => c.type === 'background-task-suspended')).toHaveLength(0);
+    expect(chunks.filter(c => c.type === 'background-task-completed')).toHaveLength(1);
     expect(continuation).toHaveBeenCalledTimes(1);
   });
 

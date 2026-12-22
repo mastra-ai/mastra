@@ -821,6 +821,9 @@ export async function runIdleLoop<
   // arrived live or were read from storage. A task can suspend and later
   // finish, so the task id alone is not enough.
   const seenTerminalKeys = new Set<string>();
+  // Live resumes per task, so a storage read that started before a resume
+  // does not report the suspension that resume ended.
+  const resumeCounts = new Map<string, number>();
   const scheduleIdle = () => {
     if (isProcessing || closed) return;
     if (runningTaskIds.size === 0 && pendingCompletions.length > 0) void processIfIdle();
@@ -837,6 +840,7 @@ export async function runIdleLoop<
   const reconcileFromStorage = async (taskIds: string[]) => {
     for (const taskId of taskIds) {
       if (closed || !runningTaskIds.has(taskId)) continue;
+      const resumesBefore = resumeCounts.get(taskId) ?? 0;
       let task;
       try {
         task = await bgManager.getTask(taskId);
@@ -848,6 +852,7 @@ export async function runIdleLoop<
         runningTaskIds.delete(taskId);
         continue;
       }
+      if (task.status === 'suspended' && (resumeCounts.get(taskId) ?? 0) !== resumesBefore) continue;
       const type = TERMINAL_STATUS_CHUNKS[task.status];
       const key = `${taskId}:${type}`;
       if (!type || seenTerminalKeys.has(key) || processedTerminalKeys.has(key)) continue;
@@ -931,7 +936,10 @@ export async function runIdleLoop<
         if (!taskId) continue;
         if (chunk.type === 'background-task-running' || chunk.type === 'background-task-resumed') {
           runningTaskIds.add(taskId);
-          if (chunk.type === 'background-task-resumed') seenTerminalKeys.delete(`${taskId}:background-task-suspended`);
+          if (chunk.type === 'background-task-resumed') {
+            seenTerminalKeys.delete(`${taskId}:background-task-suspended`);
+            resumeCounts.set(taskId, (resumeCounts.get(taskId) ?? 0) + 1);
+          }
         } else if (TERMINAL_BG_CHUNKS.has(chunk.type)) {
           settledTaskIds.add(taskId);
           runningTaskIds.delete(taskId);
