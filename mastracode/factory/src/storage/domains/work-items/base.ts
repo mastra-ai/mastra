@@ -189,6 +189,8 @@ interface SyncCardInput {
   patch: { title?: string; metadata?: Record<string, unknown> | null };
   expectedSourceRevision?: number;
   fillOnly?: boolean;
+  /** The title `patch.title` replaces: a card retitled since keeps its title. Retitling doesn't move the revision. */
+  expectedTitle?: string;
   /** The card's revision the patch was worked out against: a card that moved on is refused. */
   expectedRevision?: number;
 }
@@ -1157,6 +1159,11 @@ const FACTORY_GOVERNANCE_SCHEMAS: CollectionSchema[] = [
       { name: 'factory_run_bindings_status_idx', columns: ['status'] },
       // The run queue reads a project's active bindings on every request.
       { name: 'factory_run_bindings_project_status_idx', columns: ['org_id', 'factory_project_id', 'status'] },
+      // A card's binding history, oldest first.
+      {
+        name: 'factory_run_bindings_work_item_idx',
+        columns: ['org_id', 'factory_project_id', 'work_item_id', 'created_at'],
+      },
     ],
   },
   {
@@ -1196,6 +1203,8 @@ const FACTORY_GOVERNANCE_SCHEMAS: CollectionSchema[] = [
       { name: 'factory_pending_starts_claim_idx', columns: ['status', 'created_at'] },
       // The run queue reads the kickoffs of active bindings only, never a project's settled history.
       { name: 'factory_pending_starts_binding_idx', columns: ['org_id', 'factory_project_id', 'binding_id'] },
+      // Settling a kickoff looks it up by its binding alone.
+      { name: 'factory_pending_starts_binding_id_idx', columns: ['binding_id'] },
     ],
   },
 ];
@@ -1763,13 +1772,24 @@ export class WorkItemsStorage extends FactoryStorageDomain {
   /** `syncCard` inside a transaction; `expectedRevision` makes it throw `CardRevisionMoved` if the card moved on. */
   async #syncCardIn(
     ops: FactoryStorageOps,
-    { orgId, id, userId, patch, expectedSourceRevision, fillOnly = false, expectedRevision }: SyncCardInput,
+    {
+      orgId,
+      id,
+      userId,
+      patch: input,
+      expectedSourceRevision,
+      fillOnly = false,
+      expectedTitle,
+      expectedRevision,
+    }: SyncCardInput,
   ): Promise<{ item: Card; previous: WorkItemPriorState } | null> {
     let previous = emptyPrior();
     let stamped: Date | undefined;
     const row = await this.#cards(ops, { transaction: true }).updateAtomic({ org_id: orgId, id }, async current => {
       if (expectedRevision !== undefined && current.revision !== expectedRevision) throw new CardRevisionMoved();
       previous = priorState(current);
+      const retitled = expectedTitle !== undefined && current.title !== expectedTitle;
+      const patch = retitled ? { ...input, title: undefined } : input;
       const item = toWorkItem(current);
       const source = item.externalSource ? primarySource(item) : null;
       if (this.#legacyMode || !source) {

@@ -2212,6 +2212,26 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect(hits.slice(1).every(hit => hit.type === 'page')).toBe(true);
       });
 
+      it('weighs rarity only among matching pages and their notes', async () => {
+        const acme = await scope('org:acme', ORG);
+        const create = (name: string, body: string, open: boolean) =>
+          store.createPage({ parentId: acme.id, name, body, provenance: alex, record: { properties: { open } } });
+        const alpha = await create('First', 'alpha', true);
+        const beta = await create('Second', 'beta', true);
+        const note = (pageId: string, text: string) =>
+          store.addNote({ pageId, text, stampScopeIds: [acme.id], mentions: [], provenance: alex });
+        await note(beta.id, 'beta');
+        // Either the excluded pages or their notes alone would make beta rarer than alpha.
+        for (const name of ['Third', 'Fourth']) {
+          const closed = await create(name, 'alpha', false);
+          await note(closed.id, 'alpha');
+        }
+        const input = { query: 'alpha beta', read: read(['org:acme']) };
+        expect((await store.searchPages(input))[0]?.page.id).toBe(beta.id);
+        const hits = await store.searchPages({ ...input, properties: { open: true } });
+        expect(hits.map(hit => hit.page.id)).toEqual([alpha.id, beta.id, beta.id]);
+      });
+
       it('ignores notes on deleted pages when weighing query words (r506)', async () => {
         const acme = await scope('org:acme', ORG);
         const r = read(['org:acme']);

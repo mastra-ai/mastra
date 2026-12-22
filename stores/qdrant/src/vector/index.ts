@@ -16,7 +16,7 @@ import type {
 import { QdrantClient } from '@qdrant/js-client-rest';
 import type { QdrantClientParams, Schemas } from '@qdrant/js-client-rest';
 
-import { QdrantFilterTranslator } from './filter';
+import { matchesEveryPoint, QdrantFilterTranslator } from './filter';
 import type { QdrantVectorFilter } from './filter';
 
 const BATCH_SIZE = 256;
@@ -597,6 +597,15 @@ export class QdrantVector extends MastraVector {
       } else if (filter) {
         // Update multiple vectors matching filter
         const translatedFilter = this.transformFilter(filter);
+        if (matchesEveryPoint(translatedFilter)) {
+          throw new MastraError({
+            id: createVectorErrorId('QDRANT', 'UPDATE_VECTOR', 'MATCH_ALL_FILTER'),
+            text: 'Cannot update with a filter that matches every vector',
+            domain: ErrorDomain.STORAGE,
+            category: ErrorCategory.USER,
+            details: { indexName, filter: JSON.stringify(filter) },
+          });
+        }
 
         // First, scroll through all matching points to get their IDs
         const matchingPoints: Array<{ id: string | number; vector?: number[] }> = [];
@@ -814,6 +823,15 @@ export class QdrantVector extends MastraVector {
       } else if (filter) {
         // Delete by filter
         const translatedFilter = this.transformFilter(filter) ?? {};
+        if (matchesEveryPoint(translatedFilter)) {
+          throw new MastraError({
+            id: createVectorErrorId('QDRANT', 'DELETE_VECTORS', 'MATCH_ALL_FILTER'),
+            text: 'Cannot delete with a filter that matches every vector',
+            domain: ErrorDomain.STORAGE,
+            category: ErrorCategory.USER,
+            details: { indexName, filter: JSON.stringify(filter) },
+          });
+        }
         await this.client.delete(indexName, {
           filter: translatedFilter as any,
           wait: true,

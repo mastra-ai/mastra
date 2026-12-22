@@ -9576,6 +9576,7 @@ export class Agent<
       getModel: this.getModel.bind(this),
       generateMessageId: this.#mastra?.generateId?.bind(this.#mastra) || (() => globalThis.crypto.randomUUID()),
       mastra: this.#mastra,
+      getSnapshotMastra: this.#mastra ? undefined : () => this.#plainEngine().getOrCreateEphemeralMastra(),
       _agentNetworkAppend:
         '_agentNetworkAppend' in this
           ? Boolean((this as unknown as { _agentNetworkAppend: unknown })._agentNetworkAppend)
@@ -14253,14 +14254,16 @@ export class Agent<
         this.executionEngine
           .raceFenceLoss(ready, executionFence)
           .then(async () => {
-            const result = await this.executionEngine.restartRun(
-              workflow,
-              executionFence,
-              recoveryPubsub,
-              this.logger,
-              resourceId,
-              requestContext,
-              createObservabilityContext({ currentSpan: recoverAgentSpan }),
+            const result = await this.#durableRuntime.withSuspensionAfterPersist(runId, () =>
+              this.executionEngine.restartRun(
+                workflow,
+                executionFence,
+                recoveryPubsub,
+                this.logger,
+                resourceId,
+                requestContext,
+                createObservabilityContext({ currentSpan: recoverAgentSpan }),
+              ),
             );
             if (finishPublishedBeforeCrash && result?.status === 'success') {
               // The run's result is map-final-output's saved output, passed through
@@ -15330,6 +15333,8 @@ export class Agent<
       }
       releaseResumeMarker = release;
     }
+    const callerContext = options?.requestContext;
+    const callerEntries = callerContext && [...callerContext.entries()];
     const releaseResumeHold = agentThreadStreamRuntime.holdParkedRunForResume(runId, this.getPubSub());
     try {
       // An abort on another server leaves the run canceled in storage.
@@ -15337,10 +15342,29 @@ export class Agent<
       return await this.#resumeRun(runId, resumeData, options, releaseResumeMarker);
     } catch (error) {
       releaseResumeMarker();
+      if (callerContext && callerEntries) this.#restoreCallerContext(runId, callerContext, callerEntries);
       throw error;
     } finally {
       releaseResumeHold();
     }
+  }
+
+  /** Undoes what a rejected resume wrote to the caller's request context, unless a segment of the run uses it (#32663). */
+  #restoreCallerContext(runId: string, context: RequestContext<unknown>, entries: [string, unknown][]): void {
+    const holders = [this.#durableRuntime.registry.get(runId), getRunRegistryEntry(runId, this.#mastra)].filter(
+      entry => entry?.requestContext === context,
+    );
+    if (holders.some(entry => entry?.executionFence)) return;
+    // Only prepared by the rejected resume, so the next one rebuilds it from storage.
+    if (holders.length > 0) {
+      this.#durableRuntime.registry.cleanup(runId);
+      deleteRunRegistryEntry(runId, this.#mastra);
+    }
+    const original = new Map(entries);
+    for (const key of [...context.keys()]) {
+      if (!original.has(key)) context.delete(key);
+    }
+    for (const [key, value] of original) context.set(key, value);
   }
 
   /**

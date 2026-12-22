@@ -1,5 +1,36 @@
 # @mastra/datadog
 
+## 1.7.0-alpha.7
+
+### Patch Changes
+
+- Updated dependencies [[`0476b34`](https://github.com/mastra-ai/mastra/commit/0476b34f2a02e878ca9bffefc0a2e587c3da07cb), [`0476b34`](https://github.com/mastra-ai/mastra/commit/0476b34f2a02e878ca9bffefc0a2e587c3da07cb), [`89c1c35`](https://github.com/mastra-ai/mastra/commit/89c1c35f175a77e782af0bb13e9117bc188637d5), [`1191a39`](https://github.com/mastra-ai/mastra/commit/1191a39690676e4fd0df9c2179a7f13a02a822ed), [`73b5127`](https://github.com/mastra-ai/mastra/commit/73b5127192192bbd847324955e8a755f911eaedd), [`cdbed79`](https://github.com/mastra-ai/mastra/commit/cdbed79a244648988a10184dec4b88b34883a284)]:
+  - @mastra/observability@1.26.0-alpha.7
+  - @mastra/core@1.92.0-alpha.9
+
+## 1.7.0-alpha.6
+
+### Patch Changes
+
+- Updated dependencies [[`7c6156e`](https://github.com/mastra-ai/mastra/commit/7c6156e34b097c1bcfc70e801663b1f5feba9a8f), [`7c6156e`](https://github.com/mastra-ai/mastra/commit/7c6156e34b097c1bcfc70e801663b1f5feba9a8f), [`ce654f1`](https://github.com/mastra-ai/mastra/commit/ce654f18ebd5668d0e288d72629905898d3ffb86), [`35d3300`](https://github.com/mastra-ai/mastra/commit/35d3300934aa922020472d971d916aa99cd863f8), [`7e8f030`](https://github.com/mastra-ai/mastra/commit/7e8f03099fb2df723f43233fe7e44009d188115c)]:
+  - @mastra/observability@1.26.0-alpha.6
+  - @mastra/core@1.92.0-alpha.7
+
+## 1.7.0-alpha.5
+
+### Minor Changes
+
+- Added support for dd-trace v6. `@mastra/datadog` now accepts `dd-trace` `^5.140.0 || ^6.29.0`, so an app that installs dd-trace v6 can share one copy with `@mastra/datadog` instead of always ending up with a second v5 copy. If your lockfile already holds two copies, run `npm dedupe` (or your package manager's equivalent). Apps that stay on dd-trace v5 are not affected. New installs without their own `dd-trace` dependency now get v6. Fixes [#33186](https://github.com/mastra-ai/mastra/issues/33186). ([#33854](https://github.com/mastra-ai/mastra/pull/33854))
+
+  Fixed `DatadogBridge` trace nesting. LLM Observability spans that dd-trace creates inside a Mastra span, such as an auto-instrumented model call in a tool or your own `tracer.llmobs.trace()` call, now appear under that Mastra span instead of as separate root spans. Services that receive the trace headers also nest their LLM spans under the Mastra span that called them.
+
+### Patch Changes
+
+- Fixed spans created under a span rebuilt from another process never reaching Datadog. They now show under the span the other process sent, in one trace. ([#33848](https://github.com/mastra-ai/mastra/pull/33848))
+- Updated dependencies [[`ce324e9`](https://github.com/mastra-ai/mastra/commit/ce324e933194467bb703b6dc26c7de09962cccaf), [`be820d4`](https://github.com/mastra-ai/mastra/commit/be820d4b0979aa3ec1da78f06148b702f16fdf51), [`be820d4`](https://github.com/mastra-ai/mastra/commit/be820d4b0979aa3ec1da78f06148b702f16fdf51), [`d6c64de`](https://github.com/mastra-ai/mastra/commit/d6c64de6ca1d540daa03ff5272733c93cd600e23), [`e88824d`](https://github.com/mastra-ai/mastra/commit/e88824d2abe86cb6d28138ad90b1c5d862331d0b), [`f3cc1e5`](https://github.com/mastra-ai/mastra/commit/f3cc1e582848a1251a5f6a4f3ccbc447e17df839), [`f3cc1e5`](https://github.com/mastra-ai/mastra/commit/f3cc1e582848a1251a5f6a4f3ccbc447e17df839), [`22c0056`](https://github.com/mastra-ai/mastra/commit/22c00563ae5289e788f27e323b8ad622e5e292c0)]:
+  - @mastra/core@1.92.0-alpha.6
+  - @mastra/observability@1.26.0-alpha.5
+
 ## 1.6.2-alpha.4
 
 ### Patch Changes

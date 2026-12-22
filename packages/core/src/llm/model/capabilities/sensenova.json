@@ -30,6 +30,12 @@
         "values": ["none", "high"]
       }
     ],
+    "kimi-k3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "deepseek-flash": [
       {
         "type": "effort",
@@ -45,7 +51,10 @@
         "values": ["high", "max"]
       }
     ],
-    "kimi-k3": [
+    "sensenova-6.9-flash": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -55,15 +64,6 @@
       {
         "type": "effort",
         "values": ["none", "high"]
-      }
-    ],
-    "sensenova-6.9-flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ]
   }
