@@ -262,9 +262,11 @@ export const RunEndsReleasesRoom: Story = {
       'data-busy',
       'false',
     );
-    // Still releasing a moment later: the drift outlasts the scroller's trip.
-    await new Promise(resolve => setTimeout(resolve, 150));
-    await expect(live.getBoundingClientRect().height).toBeGreaterThan(window.innerHeight * 0.35);
+    // Still releasing a moment later: the drift outlasts the scroller's trip. With reduced motion it closes at once.
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      await new Promise(resolve => setTimeout(resolve, 150));
+      await expect(live.getBoundingClientRect().height).toBeGreaterThan(window.innerHeight * 0.35);
+    }
     await waitFor(() => expect(live.getBoundingClientRect().height).toBeLessThan(window.innerHeight * 0.35), {
       timeout: 3000,
     });

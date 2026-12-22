@@ -119,7 +119,7 @@ const meta = {
       <SidebarProvider defaultState={parameters.sidebar ?? 'default'} storageKey={`story-page-${parameters.sidebar}`}>
         <OverlaysProvider globalSearch>
           <FactorySession spies={spies} host={{ workspacePath: '/workspaces/ledger-export' }}>
-            <div className="mx-auto h-screen w-full" style={{ maxWidth: parameters.pageWidth }}>
+            <div className="mx-auto h-screen" style={{ width: parameters.pageWidth ?? 'max(100%, 75rem)' }}>
               <Story />
             </div>
           </FactorySession>
