@@ -311,4 +311,29 @@ describe('Vault credential requests', () => {
     const next = await answer();
     expect((await vault.grants.list({ orgId: 'o', userId: 'u' })).map(g => g.id)).toEqual([next.id]);
   });
+
+  it('leaves every host with a credential when only some old grants could be revoked', async () => {
+    const storage = await store();
+    const vault = await setup(storage);
+    const answer = async (hosts: string[]) => {
+      const req = await vault.requests.create(caller, { ...ask, hosts });
+      return vault.requests.submit({ ticket: req.ticket, requestContext: as('u'), values });
+    };
+    const live = async () => (await vault.grants.list({ orgId: 'o', userId: 'u' })).map(g => g.id);
+    await answer(['a.acme.test']);
+    await answer(['b.acme.test']);
+    const revoke = storage.revokeGrant.bind(storage);
+    let calls = 0;
+    storage.revokeGrant = async input => {
+      if (++calls === 2) throw new Error('storage down');
+      return revoke(input);
+    };
+    // The new credential was kept, so its request counts as answered.
+    await expect(answer(['a.acme.test', 'b.acme.test'])).rejects.toThrow('already answered');
+    storage.revokeGrant = revoke;
+    const hosts = (await vault.grants.list({ orgId: 'o', userId: 'u' })).flatMap(g => g.hosts);
+    expect(hosts).toEqual(expect.arrayContaining(['a.acme.test', 'b.acme.test']));
+    const next = await answer(['a.acme.test', 'b.acme.test']);
+    expect(await live()).toEqual([next.id]);
+  });
 });

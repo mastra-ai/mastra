@@ -602,14 +602,17 @@ export class Vault implements VaultBroker {
             ...(await this.#sign('grant', { ...signed, revokedAt })),
           });
         };
+        let replaced = false;
         try {
           const live = clashes(await this.#opts.storage.listActiveGrants(ownerKey));
           const raced = live.find(g => !replaceable(g) || outranks(g) > 0);
           if (raced) throw new Error(`A Vault grant for these hosts already exists: ${raced.label}`);
           // Last, once nothing else can refuse the new grant, so a failed replacement keeps the old one.
-          for (const old of live) await this.grants.revoke({ ...input, grantId: old.id });
+          for (const old of live) replaced = (await this.grants.revoke({ ...input, grantId: old.id })) || replaced;
         } catch (error) {
-          await withdraw();
+          // Once an old grant is gone the new one is the only credential for its hosts, so it stays. Any old grant
+          // still live makes its own hosts ambiguous, which is refused until the next answer replaces both.
+          if (!replaced) await withdraw();
           throw error;
         }
         return publicGrant(signed);
