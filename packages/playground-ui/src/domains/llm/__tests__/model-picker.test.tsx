@@ -281,6 +281,38 @@ describe('ModelPicker', () => {
     expect(optionNames(unpicked)).not.toContain('Claude Opus Latest');
   });
 
+  describe('given a deprecated model', () => {
+    const retiring = {
+      ...gateway,
+      models: gateway.models.map(model =>
+        model.id === 'anthropic/claude-opus-4-1' ? { ...model, deprecated: true } : model,
+      ),
+    };
+    const opus41 = { provider: 'mastra', model: 'anthropic/claude-opus-4-1' };
+
+    it('keeps it out of the list, the count and search', () => {
+      const list = openPicker([retiring]);
+      // One fewer than the full list, which is then short enough to show whole.
+      expect(within(list).queryByRole('option', { name: /^Show all/ })).toBeNull();
+      expect(optionNames(list)).toContain('Claude Opus 4.6');
+      expect(optionNames(list)).not.toContain('Claude Opus 4.1');
+
+      fireEvent.change(screen.getByPlaceholderText('Search models'), { target: { value: 'opus 4' } });
+      expect(optionNames(list)).toContain('Claude Opus 4.7');
+      expect(optionNames(list)).not.toContain('Claude Opus 4.1');
+    });
+
+    it.each([
+      { when: 'it is the picked model', props: { value: opus41 }, trigger: /Claude Opus 4\.1/ },
+      { when: 'it is the default', props: { defaultModel: opus41 }, trigger: undefined },
+    ])('still lists it while $when', ({ props, trigger }) => {
+      const list = openPicker([retiring], props, trigger && { trigger });
+      fireEvent.click(within(list).getByRole('option', { name: 'Show all 13 models' }));
+
+      expect(within(list).getByRole('option', { name: /Claude Opus 4\.1/ })).toBeTruthy();
+    });
+  });
+
   it('given a host order, features its models instead', () => {
     const list = openPicker([gateway], { featured: { openai: [/^gpt-5-mini$/] } });
 

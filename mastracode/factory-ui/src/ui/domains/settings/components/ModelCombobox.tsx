@@ -88,6 +88,7 @@ export function ModelCombobox({
   const autoEffectiveModelId = auto ? (auto.effectiveModelId ?? null) : undefined;
   const options = useMemo(() => {
     const catalog = models
+      .filter(m => !m.deprecated || m.id === value)
       .toSorted(
         (a, b) =>
           a.provider.localeCompare(b.provider) ||

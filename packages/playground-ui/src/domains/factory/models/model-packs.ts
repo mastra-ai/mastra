@@ -34,6 +34,7 @@ export interface AvailableModelOption {
   provider: string;
   modelName: string;
   releaseDate?: string;
+  deprecated?: boolean;
 }
 
 export function defaultModelPack(set: ModelPackSet): ModelPack | undefined {

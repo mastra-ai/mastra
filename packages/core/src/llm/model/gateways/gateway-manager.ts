@@ -52,6 +52,8 @@ export interface GatewayModel {
   modelName: string;
   /** ISO release date, when supplied by the model catalog. */
   releaseDate?: string;
+  /** Still served, but due to be retired: keep it running where it's in use, and don't offer it for new picks. */
+  deprecated?: true;
   /** Whether the provider has valid authentication */
   hasApiKey: boolean;
   /** Environment variable for the provider's API key */
@@ -258,6 +260,7 @@ export class GatewayManager {
         : providerConfig.apiKeyEnvVar;
       const modelNames = providerConfig.models;
       if (!Array.isArray(modelNames)) continue;
+      const deprecated = new Set(providerConfig.deprecatedModels);
 
       // Auth is resolved once per provider (using the first model) via the
       // gateway chain, then applied to every model the provider exposes.
@@ -269,6 +272,7 @@ export class GatewayManager {
           provider,
           modelName,
           releaseDate: providerConfig.modelReleaseDates?.[modelName],
+          ...(deprecated.has(modelName) ? { deprecated: true as const } : {}),
           hasApiKey,
           apiKeyEnvVar: apiKeyEnvVar || undefined,
         });

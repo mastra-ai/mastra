@@ -9,6 +9,8 @@ export interface ModelPickerModel {
   id: string;
   /** Lists newest first; models without a date follow, by family and version. */
   releaseDate?: string;
+  /** Due to be retired by its provider: listed only while it's the picked model or the default. */
+  deprecated?: boolean;
 }
 
 /** What stops a provider's models from running, e.g. a missing key or no credits, and what to do about it. */

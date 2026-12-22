@@ -562,6 +562,8 @@ export interface AvailableModel {
   modelName: string;
   /** ISO release date, when supplied by the model catalog. */
   releaseDate?: string;
+  /** Still served, but due to be retired: keep it running where it's in use, and don't offer it for new picks. */
+  deprecated?: true;
   /** Whether the provider has valid authentication */
   hasApiKey: boolean;
   /** Environment variable for the provider's API key */

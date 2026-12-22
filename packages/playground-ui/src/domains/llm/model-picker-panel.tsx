@@ -17,6 +17,7 @@ import { modelPickerStyles } from './model-picker-styles';
 import type {
   ModelPickerAddProvider,
   ModelPickerFeatured,
+  ModelPickerModel,
   ModelPickerProvider,
   ModelPickerValue,
 } from './model-picker-types';
@@ -140,9 +141,12 @@ export function ModelPickerPanel({
   const deferredQuery = useDeferredValue(query);
   const provider = providers.find(entry => entry.id === providerId);
 
-  // `~…-latest` aliases stay out of the list unless one is already saved.
+  // `~…-latest` aliases and deprecated models stay out of the list unless one is already saved.
+  const isListed = ({ id, deprecated }: ModelPickerModel) =>
+    isSameModel(value, providerId, id) ||
+    (!isModelAlias(id) && (!deprecated || isSameModel(defaultModel, providerId, id)));
   const entries: ModelPickerEntry[] = (provider?.models ?? [])
-    .filter(model => !isModelAlias(model.id) || isSameModel(value, providerId, model.id))
+    .filter(isListed)
     .map(model => ({ model, lab: modelLab(providerId, model.id) }));
   const custom = deferredQuery === query && query ? customModel?.(query.trim()) : undefined;
   const pick = (entry: ModelPickerEntry) => onSelect({ provider: providerId, model: entry.model.id });

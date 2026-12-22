@@ -70,8 +70,8 @@ describe('MastraGateway model list cache', () => {
     expect(requests).toEqual(['agent-key']);
   });
 
-  // The Gateway's list carries no dates. Without them pickers can't tell Opus 5.6 from Opus 4.1 and offer the oldest.
-  it('dates the models the key can call, and only those', async () => {
+  // The Gateway's list carries neither. Without them pickers can't tell a family's newest model from a retired one.
+  it('dates the models the key can call and marks the deprecated ones, and only those', async () => {
     respond = async () => ({
       status: 200,
       models: ['anthropic/claude-opus-4.1', 'anthropic/claude-opus-5.5', 'acme/not-in-the-registry'],
@@ -83,6 +83,7 @@ describe('MastraGateway model list cache', () => {
       'anthropic/claude-opus-4.1': '2025-08-05',
       'anthropic/claude-opus-5.5': '2026-09-22',
     });
+    expect(mastra?.deprecatedModels).toEqual(['anthropic/claude-opus-4.1']);
   });
 
   it('pickers that open together share one download', async () => {

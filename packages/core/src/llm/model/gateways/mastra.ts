@@ -65,12 +65,22 @@ function withGatewayProviderTools(
 }
 
 /**
- * The registry's release dates for the models on offer. The live v2 list has the registry's ids but no dates, and
- * without them pickers can't tell a family's newest model from its oldest. A model the registry doesn't know yet has none.
+ * What models.dev knows about the models on offer. The gateway decides which models a key can call, but its v2 list says
+ * nothing more about them: without release dates pickers can't tell a family's newest model from its oldest. Its ids are
+ * OpenRouter's, so that registry entry describes them. A model the registry doesn't know yet has no facts.
  */
-function releaseDatesFor(models: string[], known: Record<string, string> = {}): Record<string, string> | undefined {
-  const dated = models.flatMap(id => (Object.hasOwn(known, id) ? [[id, known[id]!] as const] : []));
-  return dated.length > 0 ? Object.fromEntries(dated) : undefined;
+function registryFacts(models: string[]): Pick<ProviderConfig, 'modelReleaseDates' | 'deprecatedModels'> {
+  const { modelReleaseDates = {}, deprecatedModels = [] }: Partial<ProviderConfig> =
+    PROVIDER_REGISTRY['openrouter'] ?? {};
+  const dated = models.flatMap(id =>
+    Object.hasOwn(modelReleaseDates, id) ? [[id, modelReleaseDates[id]!] as const] : [],
+  );
+  const offered = new Set(models);
+  const deprecated = deprecatedModels.filter(id => offered.has(id));
+  return {
+    modelReleaseDates: dated.length > 0 ? Object.fromEntries(dated) : undefined,
+    deprecatedModels: deprecated.length > 0 ? deprecated : undefined,
+  };
 }
 
 /** The Gateway answered `/v1/models` with an error status. */
@@ -151,8 +161,7 @@ export class MastraGateway extends MastraModelGateway {
 
   async fetchProviders(): Promise<Record<string, ProviderConfig>> {
     const isV2 = this.isV2();
-    const openrouterConfig = PROVIDER_REGISTRY['openrouter'];
-    let models = openrouterConfig?.models ?? [];
+    let models = PROVIDER_REGISTRY['openrouter']?.models ?? [];
     if (isV2) {
       const apiKey = await this.getApiKey();
       const baseUrl = this.getBaseUrl();
@@ -171,7 +180,7 @@ export class MastraGateway extends MastraModelGateway {
         name: 'Gateway',
         gateway: 'mastra',
         models: [...models],
-        modelReleaseDates: releaseDatesFor(models, openrouterConfig?.modelReleaseDates),
+        ...registryFacts(models),
         docUrl: 'https://mastra.ai/docs/gateway',
       },
     };

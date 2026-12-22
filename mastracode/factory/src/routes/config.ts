@@ -164,6 +164,7 @@ export interface ModelCatalog {
       hasApiKey: boolean;
       apiKeyEnvVar?: string;
       releaseDate?: string;
+      deprecated?: true;
     }>
   >;
   /** Drops cached auth so the next `listAvailableModels` call sees a credential change. */
@@ -222,12 +223,14 @@ async function listCatalogModels(
   )
     return models;
   const gateway = (await new MastraGateway().fetchProviders())[MASTRA_GATEWAY_CATALOG_PROVIDER];
+  const deprecated = new Set(gateway?.deprecatedModels);
   const gatewayModels = (gateway?.models ?? []).map(modelName => ({
     id: `${MASTRA_GATEWAY_CATALOG_PROVIDER}/${modelName}`,
     provider: MASTRA_GATEWAY_CATALOG_PROVIDER,
     modelName,
     hasApiKey: false,
     releaseDate: gateway?.modelReleaseDates?.[modelName],
+    ...(deprecated.has(modelName) ? { deprecated: true as const } : {}),
   }));
   return [...models, ...gatewayModels];
 }
@@ -886,7 +889,7 @@ export async function buildModelCatalog({
       deploymentProviders,
     }),
   ]);
-  const builtIn: ModelCatalogEntry[] = models.flatMap(({ id, provider, modelName, releaseDate }) =>
+  const builtIn: ModelCatalogEntry[] = models.flatMap(({ id, provider, modelName, releaseDate, deprecated }) =>
     typeof id === 'string' && canUseModelProvider(access, provider)
       ? [
           {
@@ -894,6 +897,7 @@ export async function buildModelCatalog({
             provider,
             modelName,
             releaseDate,
+            ...(deprecated ? { deprecated } : {}),
             hasApiKey: true as const,
             reasoningOptions: getModelReasoningOptions(id),
             ...tenantModelCredential(tenantCredentials, provider),
