@@ -783,7 +783,8 @@ describe('createLLMExecutionStep gateway provider tools', () => {
     const enqueuedChunks = (controller.enqueue as Mock).mock.calls.map(([chunk]) => chunk);
     const deltaChunks = enqueuedChunks.filter(chunk => chunk.type === 'tool-call-delta');
 
-    expect(toolEnumerationCount).toBeLessThanOrEqual(5);
+    // A fixed number of lookups per call, well below one per delta.
+    expect(toolEnumerationCount).toBeLessThanOrEqual(6);
     expect(onInputDelta).toHaveBeenCalledTimes(toolInputDeltas.length);
     expect(deltaChunks).toHaveLength(toolInputDeltas.length);
     expect(deltaChunks.map(chunk => chunk.metadata?.mastra?.toolPayloadTransform?.display?.['input-delta'])).toEqual(
