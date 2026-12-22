@@ -520,6 +520,8 @@ describe('Temporal prebuild integration', () => {
         export const brokenBranchWorkflow = createWorkflow({ id: 'broken-branch-workflow' })
           .branch([[broken, done], [late, small]])
           .commit();
+        const item = createStep({ id: 'item', execute: async ({ inputData }) => inputData });
+        export const eachWorkflow = createWorkflow({ id: 'each-workflow' }).foreach(item, { concurrency: 2 }).commit();
         export const controlFlowWorkflow = createWorkflow({ id: 'control-flow-workflow' })
           .parallel([pack, small])
           .sleep(10)
@@ -727,6 +729,25 @@ describe('Temporal prebuild integration', () => {
 
       await expect(workflows.brokenBranchWorkflow!({ inputData: {}, tracing: {} })).rejects.toThrow('boom');
       expect(exporter.getIncompleteSpans()).toEqual([]);
+    });
+
+    it('keeps an item that starts after a failed item under the foreach span', async () => {
+      const { workflows, activities, exporter } = await buildWorker();
+      const item = activities.item!;
+      activities.item = async params => {
+        if ((params as { inputData: number }).inputData === 1) {
+          throw ApplicationFailure.nonRetryable('boom');
+        }
+        // The second item ends after the foreach span. Then its worker starts the third item.
+        await new Promise(resolve => setTimeout(resolve, 20));
+        return item(params);
+      };
+
+      await expect(workflows.eachWorkflow!({ inputData: [1, 2, 3], tracing: {} })).rejects.toThrow('boom');
+      const items = () => exporter.getAllSpans().filter(span => span.name === "workflow step: 'item'");
+      await vi.waitFor(() => expect(items()).toHaveLength(2));
+      const foreach = exporter.getAllSpans().find(span => span.name === "loop: 'foreach'")!;
+      expect(items().map(span => span.parentSpanId)).toEqual([foreach.id, foreach.id]);
     });
 
     it('records parallel steps that resume together under the resumed run span', async () => {

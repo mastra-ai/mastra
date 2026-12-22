@@ -715,6 +715,8 @@ export class TemporalExecutionEngine {
         const startedAt = Date.now();
         const results = new Array(items.length);
         let index = 0;
+        // An item that starts after another item fails still goes under the foreach span.
+        const parent = this.under(this.parentSpan);
         const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
           while (true) {
             const i = index++;
@@ -722,7 +724,7 @@ export class TemporalExecutionEngine {
               break;
             }
             results[i] = await this.activityHandle[entry.step.id](
-              this.activityParams(items[i], { initData: this.initData, ...this.under(this.parentSpan) }),
+              this.activityParams(items[i], { initData: this.initData, ...parent }),
             );
           }
         });
