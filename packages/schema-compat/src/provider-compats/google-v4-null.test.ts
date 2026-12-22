@@ -34,6 +34,18 @@ describe('GoogleSchemaCompatLayer for AI SDK 7 models (#33577)', () => {
     }
   });
 
+  it('lets null through a type set beside anyOf', () => {
+    const target = z.union([z.object({ id: z.string() }), z.object({ url: z.string() })]).meta({ type: 'object' });
+    const json = standardSchemaToJSONSchema(layer.processToCompatSchema(z.object({ target: target.nullable() })), {
+      io: 'input',
+    });
+
+    expect(json.properties?.target).toMatchObject({
+      type: ['object', 'null'],
+      anyOf: [{ type: 'object' }, { type: 'object' }, { type: 'null' }],
+    });
+  });
+
   it('still validates null and converts dates', async () => {
     const validate = layer.processToCompatSchema(schema)['~standard'].validate;
     const input = { nullable: true, list: [{ note: null }], either: null, when: '2026-01-02T00:00:00.000Z' };

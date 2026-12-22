@@ -279,6 +279,8 @@ function nullableToJSONSchemaNull(node: unknown): void {
 
   if (Array.isArray(s['anyOf'])) {
     s['anyOf'] = [...s['anyOf'], { type: 'null' }];
+    // A `type` beside `anyOf` applies to every branch, so it has to allow null too.
+    if (typeof s['type'] === 'string') s['type'] = [s['type'], 'null'];
   } else if (Array.isArray(s['enum'])) {
     // Gemini rejects `null` inside `enum`, so it gets its own branch.
     s['anyOf'] = [{ type: s['type'], enum: s['enum'] }, { type: 'null' }];
