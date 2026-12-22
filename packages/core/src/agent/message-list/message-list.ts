@@ -203,6 +203,36 @@ function withoutStaleToolStates(stored: MastraDBMessage, live: MastraDBMessage):
   return changed ? { ...live, content: { ...live.content, parts } } : live;
 }
 
+/**
+ * Moves the background results that finished in `stored` into `listed`, whose copy still says they are running.
+ * Both are stored as results, so the copies otherwise count as unchanged. Every other difference is ignored:
+ * the stored copy can be older than a change made in this run.
+ */
+function takeFinishedBackgroundResults(listed: MastraDBMessage, stored: MastraDBMessage): void {
+  const taskStatus = (part: MastraToolInvocationPart) =>
+    (part.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined)?.status;
+
+  for (const part of listed.content.parts) {
+    if (part.type !== 'tool-invocation' || taskStatus(part) !== 'running') continue;
+    const { toolCallId } = part.toolInvocation;
+    const finished = stored.content.parts.find(
+      (candidate): candidate is MastraToolInvocationPart =>
+        candidate.type === 'tool-invocation' &&
+        candidate.toolInvocation.toolCallId === toolCallId &&
+        ['completed', 'failed'].includes(taskStatus(candidate) ?? ''),
+    );
+    if (!finished) continue;
+    part.toolInvocation = finished.toolInvocation;
+    part.providerMetadata = finished.providerMetadata;
+    listed.content.toolInvocations = listed.content.toolInvocations?.map(
+      invocation =>
+        stored.content.toolInvocations?.find(
+          candidate => candidate.toolCallId === toolCallId && invocation.toolCallId === toolCallId,
+        ) ?? invocation,
+    );
+  }
+}
+
 /** Whether two copies of a message with matching parts differ in what their tool calls hold. */
 function toolContentDiffers(one: MastraDBMessage, two: MastraDBMessage): boolean {
   const toolContent = (message: MastraDBMessage) =>
@@ -3027,6 +3057,7 @@ export class MessageList {
         // message only by that cleanup. Treating it as new content would re-add a sealed
         // message under a new id with the same provider item ids (#29380).
         if (messagesAreEqual(existingMessage, messageV2) || isPersistedCopy(existingMessage, messageV2)) {
+          takeFinishedBackgroundResults(existingMessage, messageV2);
           return;
         }
       }
