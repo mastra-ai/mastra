@@ -145,6 +145,7 @@ function embedder(state: EmbedderState): MastraEmbeddingModel<string> {
           url: 'https://api.voyageai.com/v1/embeddings',
           requestBodyValues: {},
           statusCode: 400,
+          data: {error:{code:'invalid_input'}},
           isRetryable: false,
         });
       }
@@ -199,13 +200,25 @@ describe('Knowledge reembed()', () => {
   describe('mixed embedding batches', () => {
     const scope = 'org:acme';
     const batches: string[][] = [];
-    const make = (limit = 3, bytes = 1000) => {
+    const make = (limit = 3, bytes = 1000,tokens=8192) => {
       const model = embedder(state);
       return new Knowledge({storage, scopes:knowledgeMemoryScopes(),vector,embedder:{...model,maxEmbeddingsPerCall:limit,
         [Symbol.for('vercel.ai.embeddingModel.maxInputBytesPerCall')]:bytes,
+        [Symbol.for('vercel.ai.embeddingModel.maxInputTokensPerCall')]:tokens,
         doEmbed(options){batches.push(options.values);return model.doEmbed(options)}}, embedderOptions:{maxRetries:0}});
     };
     beforeEach(()=>{batches.length=0});
+    it('does not bisect a request-level failure without an input code',async()=>{
+      state.pauseAt=1;
+      const result=await make(8).reembed({scope});
+      expect(result.failed).toHaveLength(6);
+      expect(batches).toHaveLength(1);
+    });
+    it('refuses oversized single inputs before calling the provider',async()=>{
+      const result=await make(8,1000,1).reembed({scope});
+      expect(batches).toHaveLength(0);
+      expect(result.failed).toHaveLength(6);
+    });
     it('packs mixed sources within the count and UTF-8 budgets', async()=>{
       await plain.addNote({scope,path:'p1',text:'é'.repeat(15)});
       const result=await make(3,48).reembed({scope,pauseOnError:shouldPause});
