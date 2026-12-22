@@ -52,9 +52,9 @@ describe('aiV5PromptToAIV6Prompt tool-result content', () => {
     );
 
     expect(firstOutputValue(result)).toEqual([
-      { type: 'image-data', data: 'aGVsbG8=', mediaType: 'IMAGE/PNG' },
-      { type: 'image-data', data: 'aGVsbG8=', mediaType: 'Image/Png' },
-      { type: 'image-url', url: 'https://example.com/radar.png', mediaType: 'Image/Png' },
+      { type: 'image-data', data: 'aGVsbG8=', mediaType: 'image/png' },
+      { type: 'image-data', data: 'aGVsbG8=', mediaType: 'image/png' },
+      { type: 'image-url', url: 'https://example.com/radar.png', mediaType: 'image/png' },
     ]);
   });
 
@@ -124,6 +124,25 @@ describe('aiV5PromptToAIV6Prompt tool-result content', () => {
 });
 
 describe('aiV5PromptToAIV7Prompt tool-result content', () => {
+  // #34251 — v7 providers classify file parts by a lowercase `image/` prefix.
+  it('lowercases the type/subtype of mixed-case media types, keeping parameters', () => {
+    const result = aiV5PromptToAIV7Prompt(
+      toolResultPrompt([
+        { type: 'media', data: 'aGVsbG8=', mediaType: 'IMAGE/PNG' },
+        { type: 'media', data: 'https://example.com/radar.png', mediaType: 'Image/Png' },
+        { type: 'image-url', url: 'https://example.com/a.png', mediaType: 'IMAGE/PNG' },
+        { type: 'media', data: 'aGVsbG8=', mediaType: 'Text/Plain; charset=UTF-8' },
+      ]),
+    );
+
+    expect(firstOutputValue(result)).toEqual([
+      { type: 'file', data: { type: 'data', data: 'aGVsbG8=' }, mediaType: 'image/png' },
+      { type: 'file', data: { type: 'url', url: new URL('https://example.com/radar.png') }, mediaType: 'image/png' },
+      { type: 'file', data: { type: 'url', url: new URL('https://example.com/a.png') }, mediaType: 'image/png' },
+      { type: 'file', data: { type: 'data', data: 'aGVsbG8=' }, mediaType: 'text/plain; charset=UTF-8' },
+    ]);
+  });
+
   it('converts Base64 media parts to file parts with tagged data, preserving providerOptions', () => {
     const result = aiV5PromptToAIV7Prompt(
       toolResultPrompt([
