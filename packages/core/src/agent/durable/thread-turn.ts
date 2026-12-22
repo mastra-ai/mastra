@@ -169,6 +169,8 @@ export class ThreadTurn {
 
       const consumedIds = snapshot ? await loadConsumedSignalIds(workflowsStore, snapshot) : [];
       const reason = status === 'crashed' ? 'stopped-unrecovered' : status;
+      // Or meanwhile. The holder is untouched until the write below.
+      abortSignal?.throwIfAborted();
       logger?.info?.('Retiring the signal run of a thread', { threadId: thread.threadId, holder: runId, reason });
 
       // Unknown ids count as not consumed: getting a signal twice is better than losing it.

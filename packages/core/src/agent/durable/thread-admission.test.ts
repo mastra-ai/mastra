@@ -66,14 +66,14 @@ function nativeAgent(memory: DynamicArgument<MastraMemory>, storage: InMemorySto
 // The engine's own answers (storage swaps, the in-memory rules, failed lookups) are proven in
 // thread-admission-rules.test.ts; these are the agent's uses of them.
 describe('threadAdmissionStore', () => {
-  it('a failed lookup leaves a thread abort to the lease', async () => {
+  it('a stop fails when the lookup fails and the lease names no run', async () => {
     const admitting = admittingStorage();
     const { agent } = nativeAgent(new MockMemory({ storage: admitting.storage }), new InMemoryStore());
     vi.spyOn(admitting.storage, 'getStore').mockRejectedValueOnce(new Error('storage unavailable'));
 
     await expect(
       agent.__abortThreadStreamAcrossProcesses({ threadId: 'thread', resourceId: 'resource' }),
-    ).resolves.toBe(false);
+    ).rejects.toThrow('storage unavailable');
   });
 
   // `maySignalsBeStored` reads only a settled answer, so it starts a lookup it never awaits.
@@ -129,6 +129,28 @@ describe('memory given as a function of the request context', () => {
     // It may store them: a sender waits for the run's answer rather than being told of a delivery nothing kept.
     expect(maySignalsBeStored(agent)).toBe(true);
     expect(calls).toEqual(['acme']);
+  });
+
+  it('is not called for a follower before it hears of a run, nor for a message that is dropped', async () => {
+    const storage = new InMemoryStore();
+    const { calls, resolve } = perTenant(new MockMemory({ storage }));
+    const { agent } = nativeAgent(resolve, storage);
+    const target = { threadId: 'thread', resourceId: 'resource' };
+
+    const subscription = await agent.subscribeToThread({ ...target, requestContext: tenant() });
+    const dropped = agent.sendSignal(
+      { type: 'user', contents: 'hello' },
+      {
+        ...target,
+        ifActive: { behavior: 'discard' },
+        ifIdle: { behavior: 'discard', streamOptions: { requestContext: tenant() } },
+      },
+    );
+    expect(await dropped.accepted).toEqual({ action: 'discard' });
+    await new Promise(resolve => setImmediate(resolve));
+    subscription.unsubscribe();
+
+    expect(calls).toEqual([]);
   });
 
   it('is not called more often for a turn whose thread the store admits than for one that takes the lease', async () => {

@@ -2258,7 +2258,10 @@ export class Agent<
   __threadHold(options: ThreadHoldOptions): ThreadHold {
     // Asking the engine before registration would fix its choice too early.
     if (!this.#mastra) return new LeaseThreadHold(options);
-    return this.#engine().threadHold(options, () => this.__findThreadStore(options.memory));
+    return this.#engine().threadHold(options, {
+      find: () => this.__findThreadStore(options.memory),
+      callsMemoryFunction: this.#hasFunctionMemory(),
+    });
   }
 
   /** @internal The memory store that can hold this agent's threads. `undefined` when its runs take the lease. */
