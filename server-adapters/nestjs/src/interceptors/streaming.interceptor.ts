@@ -280,7 +280,8 @@ export class StreamingInterceptor implements NestInterceptor {
       });
       // Response handled by startHTTP. Keep the interceptor alive until the response finishes.
       await new Promise<void>(resolve => {
-        if (response.writableFinished) {
+        // A client that already disconnected has fired 'close', so it will not fire again.
+        if (response.writableFinished || response.destroyed) {
           resolve();
           return;
         }
@@ -325,7 +326,8 @@ export class StreamingInterceptor implements NestInterceptor {
       });
       // Response handled by startSSE
       await new Promise<void>(resolve => {
-        if (response.writableFinished) {
+        // A client that already disconnected has fired 'close', so it will not fire again.
+        if (response.writableFinished || response.destroyed) {
           resolve();
           return;
         }
