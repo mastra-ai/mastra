@@ -190,7 +190,28 @@ describeForAllEngines('AIMock scenario: client tool toModelOutput survives memor
 
     const text = await second.output.text;
     const followUp = second.requests.slice(firstRequestCount);
-    return { text, followUp };
+
+    // 3. A later turn sends only a new question, so the tool result comes from storage.
+    const askAgain = async () => {
+      const before = getMock().getRequests().length;
+      const third = await runLoopScenario({
+        engine,
+        llm: getMock(),
+        sharedAgent: shared,
+        prompt: 'What was on it again?',
+        memory,
+        threadId,
+        resourceId,
+        stopWhen: stepCountIs(5),
+        outputProcessors: [history],
+        fixtures: () => {},
+      });
+      await third.output.text;
+      return third.requests.slice(before);
+    };
+    const storedMessages = async () => (await memory.recall({ threadId, resourceId })).messages;
+
+    return { text, followUp, askAgain, storedMessages };
   }
 
   it("the model receives the tool's mapped output, not the raw browser result", async () => {
@@ -202,6 +223,21 @@ describeForAllEngines('AIMock scenario: client tool toModelOutput survives memor
     expect(content).toContain(SUMMARY);
     expect(content).not.toContain(RAW_IMAGE);
     expect(text).toBe('The login page is showing.');
+  });
+
+  it('a later turn that loads the saved result still sends the mapped output', async () => {
+    const { askAgain, storedMessages } = await run();
+
+    const savedCall = (await storedMessages())
+      .flatMap(m => m.content.parts)
+      .find(part => part.type === 'tool-invocation' && part.toolInvocation.toolCallId === 'call_shot');
+    expect(savedCall).toMatchObject({ toolInvocation: { state: 'result', result: rawResult } });
+
+    const requests = await askAgain();
+    expect(requests).toHaveLength(1);
+    const content = toolMessageContent(requests[0], 'call_shot');
+    expect(content).toContain(SUMMARY);
+    expect(content).not.toContain(RAW_IMAGE);
   });
 
   it('a processor that replaces the mapped tool for the step keeps the server-computed mapping', async () => {
