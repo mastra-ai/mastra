@@ -396,7 +396,12 @@ describe('KnowledgePageGraph timeline card rows and their lines', () => {
       },
     });
     const tag = found(screen.getByTestId('knowledge-item-tag').closest<HTMLElement>('.react-flow__node'), 'tag node');
+    expect(tag.getAttribute('aria-label')).toBe('Enable for 10%');
     fireEvent.keyDown(tag, { key: 'Enter' });
     expect(opened).toEqual([['rollout', 'r1']]);
+    // The open card holds its own buttons, so it is a group, not a button.
+    expect(screen.getByTestId('knowledge-timeline-card').closest('.react-flow__node')?.getAttribute('role')).toBe(
+      'group',
+    );
   });
 });

@@ -412,6 +412,9 @@ describe('KnowledgePageExplorer tree with child counts', () => {
     it('keeps counting a parent whose children are only partly drawn', () => {
       renderWithProviders(<Host requested={[]} siteChildCount={5} />);
       expect(within(graphNode('site')).getByTestId('knowledge-child-count-badge').textContent).toBe('5');
+      expect(graphNode('site').closest('.react-flow__node')?.getAttribute('aria-label')).toContain(
+        '5 children, not all drawn',
+      );
     });
 
     it('counts a capped parent as a lower bound', () => {
