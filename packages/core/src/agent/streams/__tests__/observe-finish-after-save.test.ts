@@ -159,4 +159,34 @@ describe('agent.observe(runId) and memory persistence', () => {
     expect(await Promise.race([reading, timeout])).toBe('ended');
     await vi.waitFor(() => expect(agent.__getPublishedRunOwner(output.runId)).toBeUndefined());
   });
+
+  it('ends observers with finish, after the save, when the caller disconnects from its own stream', async () => {
+    getMock().on({ endpoint: 'chat' }, { content: 'Hello there.' });
+    const openai = createOpenAI({ apiKey: 'aimock-test-key', baseURL: `${getMock().url}/v1` });
+    const memory = new MockMemory();
+    await interceptAnswerSave(memory, () => new Promise(resolve => setTimeout(resolve, 100)));
+    const agent = new Agent({
+      id: 'observe-agent',
+      name: 'observe-agent',
+      instructions: 'Be brief.',
+      model: openai(SCENARIO_MODEL_ID),
+      memory,
+    });
+    new Mastra({ agents: { agent }, logger: false });
+    const threadId = 'thread-4';
+    const resourceId = 'user-1';
+
+    const output = await agent.stream('Say hello.', { memory: { thread: threadId, resource: resourceId } });
+    const observed = await agent.observe(output.runId);
+    // An HTTP client that goes away cancels the response body, i.e. the caller's reader.
+    const reader = output.fullStream.getReader();
+    await reader.read();
+    await reader.cancel(new Error('client disconnected'));
+
+    const types: string[] = [];
+    for await (const chunk of observed.fullStream) types.push(chunk.type);
+    const { messages } = await memory.recall({ threadId, resourceId });
+    expect(types.at(-1)).toBe('finish');
+    expect(messages.some(m => m.role === 'assistant')).toBe(true);
+  });
 });

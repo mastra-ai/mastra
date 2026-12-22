@@ -15,7 +15,115 @@ import { readAgentRunRecord } from '../run-records';
 const finishChunk = (runId: string) =>
   ({ type: 'finish', runId, from: 'AGENT', payload: { stepResult: { reason: 'stop' }, output: {} } }) as any;
 
+/** A promise that resolves when its `open` is called. */
+const gate = () => {
+  let open!: () => void;
+  const opened = new Promise<void>(resolve => (open = resolve));
+  return { opened, open };
+};
+
+/** Holds every terminal publish (`finish` / `error`) on the run's topic until `terminal.open()`. */
+class GatedPubSub extends EventEmitterPubSub {
+  readonly terminal = gate();
+  terminalPublished = false;
+  override async publish(topic: string, event: any, options?: any): Promise<void> {
+    if (event.type === AgentStreamEventTypes.FINISH || event.type === AgentStreamEventTypes.ERROR) {
+      await this.terminal.opened;
+      await super.publish(topic, event, options);
+      this.terminalPublished = true;
+      return;
+    }
+    return super.publish(topic, event, options);
+  }
+}
+
+/** Holds the `finished` run-record write until `finishedWrite.open()`. */
+class GatedCache extends InMemoryServerCache {
+  readonly finishedWrite = gate();
+  override async set(key: string, value: unknown, ttlMs?: number): Promise<void> {
+    if ((value as { status?: string })?.status === 'finished') await this.finishedWrite.opened;
+    return super.set(key, value, ttlMs);
+  }
+}
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 5));
+
 describe('agent stream publisher held finish', () => {
+  describe('ends the run once, only after its terminal is published, in every ordering', () => {
+    type Ordering = 'release before end' | 'release during end' | 'release after end' | 'abort';
+    const orderings: Array<[Ordering, Error | undefined, string]> = [
+      ['release before end', undefined, AgentStreamEventTypes.FINISH],
+      ['release before end', new Error('save failed'), AgentStreamEventTypes.ERROR],
+      ['release during end', undefined, AgentStreamEventTypes.FINISH],
+      ['release during end', new Error('save failed'), AgentStreamEventTypes.ERROR],
+      ['release after end', undefined, AgentStreamEventTypes.FINISH],
+      ['release after end', new Error('save failed'), AgentStreamEventTypes.ERROR],
+      ['abort', undefined, AgentStreamEventTypes.FINISH],
+    ];
+
+    it.each(orderings)('%s (%s)', async (ordering, error, expected) => {
+      const pubsub = new GatedPubSub();
+      const cache = new GatedCache();
+      const runId = `ordering-${ordering}-${expected}`.replace(/ /g, '-');
+      const events: Event[] = [];
+      await pubsub.subscribe(AGENT_STREAM_TOPIC(runId), event => void events.push(event));
+      let ended = 0;
+      let endedBeforeTerminal = false;
+      const publisher = createAgentStreamPublisher({
+        pubsub,
+        runId,
+        cleanupTimeoutMs: 60_000,
+        onEnd: () => {
+          ended++;
+          if (!pubsub.terminalPublished) endedBeforeTerminal = true;
+        },
+        record: { cache, agentId: 'agent' },
+      });
+      publisher.holdFinish();
+      publisher.publish(finishChunk(runId));
+
+      let closing: Promise<void>;
+      if (ordering === 'release before end') {
+        publisher.releaseFinish(error);
+        closing = publisher.close();
+        cache.finishedWrite.open();
+      } else if (ordering === 'release during end') {
+        closing = publisher.close();
+        await tick(); // close() is waiting on the `finished` record write
+        publisher.releaseFinish(error);
+        cache.finishedWrite.open();
+      } else if (ordering === 'release after end') {
+        cache.finishedWrite.open();
+        closing = publisher.close();
+        await closing;
+        publisher.releaseFinish(error);
+      } else {
+        publisher.abort(new Error('stopped'));
+        closing = publisher.close();
+        cache.finishedWrite.open();
+      }
+
+      await tick();
+      expect(ended).toBe(0);
+      pubsub.terminal.open();
+      await closing;
+      await vi.waitFor(() => expect(ended).toBe(1));
+      // A late or repeated release changes nothing.
+      publisher.releaseFinish();
+      await tick();
+      await pubsub.flush();
+
+      expect(endedBeforeTerminal).toBe(false);
+      expect(ended).toBe(1);
+      const terminals = events.filter(
+        e => e.type === AgentStreamEventTypes.FINISH || e.type === AgentStreamEventTypes.ERROR,
+      );
+      expect(terminals.map(e => e.type)).toEqual([expected]);
+      expect(await readAgentRunRecord(cache, 'agent', runId)).toMatchObject({ status: 'finished' });
+      await pubsub.close();
+    });
+  });
+
   it.each([
     ['finish', undefined, AgentStreamEventTypes.FINISH],
     ['error', new Error('save failed'), AgentStreamEventTypes.ERROR],

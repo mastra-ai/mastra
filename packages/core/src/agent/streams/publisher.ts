@@ -368,6 +368,8 @@ function createOwnerHandle(
   let finished = false;
   /** A held `finish`, and whether the loop already ended and left its release and cleanup to it. */
   let finishHold: { data?: ReturnType<typeof toStreamFinish>; ended?: boolean } | undefined;
+  /** The released `finish` (or `error`) still publishing; the run stays claimed until it settles. */
+  let heldTerminal: Promise<void> | undefined;
   /** Tool calls of the step in progress, which the run's messages need to tell its content apart. */
   let stepToolCallIds: string[] = [];
   /**
@@ -481,13 +483,15 @@ function createOwnerHandle(
     if (runningRetryTimer) clearTimeout(runningRetryTimer);
     runningRetryTimer = undefined;
     void stopAbortListener();
-    // A held `finish` keeps the run claimed until it is published, so a run reusing the id
-    // can't clear the topic underneath it.
     // An aborted run may skip its output's finish lifecycle, so nothing would release the hold.
     // Its `finish` is published now, possibly before the final memory save.
     if (finishHold && controller.signal.aborted) releaseHeldFinish();
-    const holding = finished && finishHold;
-    if (!holding) onEnd?.();
+    // A held or still-publishing `finish` keeps the run claimed until it is published, so a
+    // run reusing the id can't clear the topic and receive it. A hold released from now on
+    // ends the run itself.
+    const holding = finished ? finishHold : undefined;
+    if (holding) holding.ended = true;
+    else if (!heldTerminal) onEnd?.();
     if (!finished) {
       if (suspended) {
         const data = suspended;
@@ -501,8 +505,12 @@ function createOwnerHandle(
       await enqueue(() => emitErrorEvent(pubsub, runId, error));
     }
     await enqueue(writeRecord('finished'));
-    if (holding) holding.ended = true;
-    else scheduleCleanup();
+    if (holding) return;
+    if (heldTerminal) {
+      await heldTerminal;
+      onEnd?.();
+    }
+    scheduleCleanup();
   };
 
   const initialized = Promise.all([ready, publications.flush()]).then(() => {});
@@ -517,16 +525,15 @@ function createOwnerHandle(
     const reason = error === undefined ? undefined : toError(error);
     const published = enqueue(() =>
       reason ? emitErrorEvent(pubsub, runId, reason) : emitFinishEvent(pubsub, runId, data),
-    );
-    // The loop ended while `finish` was held and left ending the run to its publication.
+    ).catch(() => {});
+    heldTerminal = published;
+    // The loop already ended while `finish` was held and left ending the run to this release.
     if (hold.ended) {
-      void published
-        .catch(() => {})
-        .then(() => {
-          onEnd?.();
-          scheduleCleanup();
-        });
-    } else void published.catch(() => {});
+      void published.then(() => {
+        onEnd?.();
+        scheduleCleanup();
+      });
+    }
   }
 
   return {
