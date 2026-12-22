@@ -24,5 +24,9 @@ new Vault({ storage, encryption, toolScope });
 // After
 new Vault({ storage, encryption });
 // or, to pick the org/principal per call:
-new Vault({ storage, encryption, scope: ({ requestContext, agentId }) => ({ orgId, principal: { agentId } }) });
+new Vault({
+  storage,
+  encryption,
+  scope: ({ agentId }) => (agentId ? { orgId, principal: { agentId } } : null),
+});
 ```
