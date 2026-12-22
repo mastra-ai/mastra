@@ -21,7 +21,12 @@ import type { SignalRunAdmissionStore } from '../thread-admission';
 
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 type Prompt = Array<{ role: string; content: unknown }>;
-type Engine = 'default' | 'evented';
+const ENGINES = ['default', 'default-auto', 'evented'] as const;
+type Engine = (typeof ENGINES)[number];
+const executionEngineOf = (engine: Engine) => (engine === 'evented' ? 'evented' : 'default');
+/** `default-auto` recovers crashed runs, as `recovery.durableAgents: 'auto'`. */
+const recoveryOf = (engine: Engine) =>
+  engine === 'default-auto' ? { recovery: { durableAgents: 'auto' as const } } : {};
 
 /** An in-process bus that says it reaches other processes, as a broker does. */
 class BrokerBus extends EventEmitterPubSub {
@@ -76,9 +81,9 @@ function startMastra(
     instructions: 'Help the customer.',
     model: makeModel(prompts, holds),
     memory: new MockMemory({ storage, options: { lastMessages: 20 } }),
-    durable: { executionEngine: engine, ...(streamsBus ? { pubsub: streamsBus } : {}) },
+    durable: { executionEngine: executionEngineOf(engine), ...(streamsBus ? { pubsub: streamsBus } : {}) },
   });
-  const mastra = new Mastra({ logger: false, agents: { support: agent }, storage, pubsub });
+  const mastra = new Mastra({ logger: false, agents: { support: agent }, storage, pubsub, ...recoveryOf(engine) });
   instances.push(mastra);
   return mastra.getAgent('support');
 }
@@ -128,9 +133,10 @@ function startRefundMastra(engine: Engine, storage: InMemoryStore, refunds: stri
     model,
     tools: { refund },
     memory: new MockMemory({ storage, options: { lastMessages: 20 } }),
-    durable: { executionEngine: engine },
+    durable: { executionEngine: executionEngineOf(engine) },
   });
-  const mastra = new Mastra({ logger: false, agents: { support: agent }, storage, pubsub: new EventEmitterPubSub() });
+  const pubsub = new EventEmitterPubSub();
+  const mastra = new Mastra({ logger: false, agents: { support: agent }, storage, pubsub, ...recoveryOf(engine) });
   instances.push(mastra);
   return mastra.getAgent('support');
 }
@@ -172,7 +178,7 @@ function seesInOrder(prompt: Prompt, question: string, next: string) {
 
 const memory = { thread: 'support-thread', resource: 'customer' };
 
-describe.each<Engine>(['default', 'evented'])('thread admission on one InMemoryStore (%s engine)', engine => {
+describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engine => {
   // The follow-up of a message stored for the next turn takes the message's row as it gets the thread. When its start
   // then fails, the row must not stay with it.
   it('a message whose follow-up failed to start is answered by the next turn', async () => {
@@ -210,6 +216,64 @@ describe.each<Engine>(['default', 'evented'])('thread admission on one InMemoryS
     expect(await store.listPendingSignals({ threadId: memory.thread })).toEqual([]);
     expect(await store.getSignalRun({ threadId: memory.thread })).toBeNull();
   });
+
+  // A signal sent while a turn waits or prepares joins that turn and is told `deliver`. When the turn never starts, the
+  // signal still gets an answer, in a turn of its own.
+  it.each(['a queued turn fails to start', 'the caller of a waiting turn aborts'])(
+    'a signal that joined is answered when %s',
+    async how => {
+      const storage = new InMemoryStore();
+      const prompts: Prompt[] = [];
+      let release!: () => void;
+      const holds = new Map([['first question', new Promise<void>(resolve => (release = resolve))]]);
+      const bus = new EventEmitterPubSub();
+      const other = startMastra(engine, storage, prompts, holds, bus);
+      const agent = startMastra(engine, storage, prompts, holds, bus);
+      const { store, admit } = await watchAdmissions(storage);
+      const target = { resourceId: memory.resource, threadId: memory.thread };
+      const join = () => agent.sendSignal({ type: 'user', contents: 'joined question' }, target).accepted;
+      let joined: ReturnType<typeof join> | undefined;
+
+      if (how === 'the caller of a waiting turn aborts') {
+        const firstText = textOf(await other.stream('first question', { memory }));
+        await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(1);
+        const caller = new AbortController();
+        const waiting = agent.stream('second question', { memory, abortSignal: caller.signal });
+        void waiting.catch(() => {});
+        await expect.poll(async () => (await admit.mock.results[1]?.value)?.acquired, { timeout: 10_000 }).toBe(false);
+        joined = join();
+        caller.abort(new Error('the caller left'));
+        await expect(waiting).rejects.toThrow('the caller left');
+        release();
+        await firstText;
+      } else {
+        const list = store.listMessages.bind(store);
+        const firstText = textOf(await agent.stream('first question', { memory }));
+        await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(1);
+        agent.queueMessage('second question', target);
+        vi.spyOn(store, 'listMessages').mockImplementation(async args => {
+          if (joined || admit.mock.calls.length < 2) return list(args);
+          joined = join();
+          await joined;
+          throw new Error('could not read the history');
+        });
+        release();
+        await firstText;
+        await expect.poll(() => joined, { timeout: 10_000 }).toBeDefined();
+      }
+
+      expect(await joined).toMatchObject({ action: 'deliver' });
+      await expect
+        .poll(() => prompts.filter(prompt => JSON.stringify(prompt.at(-1)).includes('joined question')).length, {
+          timeout: 10_000,
+        })
+        .toBe(1);
+      await expect.poll(() => store.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+      expect(prompts.filter(prompt => JSON.stringify(prompt.at(-1)).includes('joined question'))).toHaveLength(1);
+      expect(await store.listPendingSignals({ threadId: memory.thread })).toEqual([]);
+    },
+    30_000,
+  );
 
   it('a message sent through another Mastra on the same store waits for the turn the thread is answering', async () => {
     const storage = new InMemoryStore();

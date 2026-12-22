@@ -15020,7 +15020,12 @@ export class Agent<
     } catch (error) {
       // A thread already held under this run id belongs to whoever started the run: a signal wake,
       // a queued message, or an earlier call with the same run id. It stays theirs to release.
-      if (reserved) agentThreadStreamRuntime.releaseThreadRunReservation(runId, pubsub);
+      if (reserved) {
+        agentThreadStreamRuntime.releaseThreadRunReservation(runId, pubsub, undefined, undefined, {
+          agent: this as unknown as Agent<any, any, any, any>,
+          streamOptions: (options ?? {}) as AgentExecutionOptions<any>,
+        });
+      }
       throw error;
     }
   }

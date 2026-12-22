@@ -8402,15 +8402,15 @@ export class AgentThreadStreamRuntime {
   }
 
   /**
-   * Starts what waits here behind an ended read-only run, which held neither the lease nor the signal run: input it
-   * never read, in one turn with its options, else a queued continuation, else a queued message. Each is an ordinary
-   * start.
+   * Starts what waits here behind an ended read-only run, which held neither the lease nor the signal run, or an
+   * admitted run that never started: input it never read, in one turn with its options, else a queued continuation,
+   * else a queued message. Each is an ordinary start.
    */
   async #startWorkBehindReadOnlyRun(
     state: AgentThreadRuntimeState,
     pubsub: PubSub | undefined,
     key: string,
-    run: AgentThreadRunRecord<any>,
+    run: EndedThreadRun,
   ) {
     if (state.activeThreadRunIds.has(key)) return;
     state.signalQueues.foldPreRunIntoPending(key);
@@ -8865,9 +8865,7 @@ export class AgentThreadStreamRuntime {
     if (admitted && fromRunId && state.leaseOwners.has(fromRunId)) this.#releaseThreadLease(pubsub, key, fromRunId);
     const drainNext = (record: EndedThreadRun): Promise<unknown> =>
       admitted
-        ? this.#drainPendingIdleSignals(state, pubsub, key).then(drained => {
-            if (!drained) this.#releaseUnusedThreadControlSubscription(state, key);
-          })
+        ? this.#startWorkBehindReadOnlyRun(state, pubsub, key, record)
         : this.#drainPendingSignals(state, pubsub, key, record);
 
     // A queued idle signal may be draining either in the process that just
@@ -9315,6 +9313,8 @@ export class AgentThreadStreamRuntime {
     pubsub?: PubSub,
     failedRun?: Pick<AgentThreadRunRecord<any>, 'agent' | 'streamOptions'>,
     expectedAbortSignal?: AbortSignal,
+    /** The durable run that never started: signals that joined it while it waited for its admission get a turn. */
+    unstartedRun?: Pick<AgentThreadRunRecord<any>, 'agent' | 'streamOptions'>,
   ) {
     const state = this.#getState(pubsub);
     // Queued startups have their own catch path, which must restore input before draining anything else.
@@ -9350,7 +9350,12 @@ export class AgentThreadStreamRuntime {
           runId,
         });
       } else {
-        void this.#drainPendingIdleSignals(state, pubsub, key);
+        const drain = (admitted: boolean): Promise<unknown> =>
+          admitted
+            ? this.#startWorkBehindReadOnlyRun(state, pubsub, key, { ...unstartedRun!, ...threadOfKey(key)!, runId })
+            : this.#drainPendingIdleSignals(state, pubsub, key);
+        const admits = !!unstartedRun && this.#startsAdmittedRun(unstartedRun.agent, key, unstartedRun.streamOptions);
+        void (typeof admits === 'boolean' ? drain(admits) : admits.then(drain, () => drain(false)));
       }
     } finally {
       this.#cleanupPreparedRun(state, runId, expectedPreparedRun);
