@@ -193,7 +193,8 @@ export class CompositeFilesystem<
     let best: { mountPath: string; fs: WorkspaceFilesystem } | null = null;
 
     for (const [mountPath, fs] of this._mounts) {
-      if (normalized === mountPath || normalized.startsWith(mountPath + '/')) {
+      // A mount at `/` serves every path that no longer mount path claims.
+      if (mountPath === '/' || normalized === mountPath || normalized.startsWith(mountPath + '/')) {
         if (!best || mountPath.length > best.mountPath.length) {
           best = { mountPath, fs };
         }
@@ -212,7 +213,8 @@ export class CompositeFilesystem<
 
   private getVirtualEntries(path: string): FileEntry[] | null {
     const normalized = this.normalizePath(path);
-    if (this.resolveMount(normalized)) return null;
+    const owner = this.resolveMount(normalized);
+    if (owner && owner.mountPath !== '/') return null;
 
     const entriesMap = new Map<string, FileEntry>();
     for (const [mountPath, fs] of this._mounts.entries()) {
@@ -367,11 +369,19 @@ export class CompositeFilesystem<
 
   async readdir(path: string, options?: ListOptions): Promise<FileEntry[]> {
     const virtual = this.getVirtualEntries(path);
-    if (virtual) return virtual;
-
     const r = this.resolveMount(path);
-    if (!r) throw new FilesystemError(`No mount for path: ${path}`, 'ENOENT', path);
-    return r.fs.readdir(r.fsPath, options);
+    if (!r) {
+      if (virtual) return virtual;
+      throw new FilesystemError(`No mount for path: ${path}`, 'ENOENT', path);
+    }
+    if (!virtual) return r.fs.readdir(r.fsPath, options);
+
+    // A root mount owns this directory and other mounts sit below it, so list both.
+    // The directory may exist only as the parent of a mount.
+    if (r.fsPath !== '' && !(await r.fs.exists(r.fsPath))) return virtual;
+    const mounted = new Set(virtual.map(entry => entry.name));
+    const entries = await r.fs.readdir(r.fsPath, options);
+    return [...entries.filter(entry => !mounted.has(entry.name)), ...virtual];
   }
 
   async mkdir(path: string, options?: { recursive?: boolean }): Promise<void> {
