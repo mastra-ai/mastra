@@ -1267,6 +1267,17 @@ describe('BackgroundTaskManager', () => {
           }),
         ]);
       }
+
+      const mismatchAbort = new AbortController();
+      const mismatch: any[] = [];
+      const mismatchStream = manager.stream({ taskId: task.id, runId: 'other-run', abortSignal: mismatchAbort.signal });
+      const mismatchConsumer = (async () => {
+        for await (const chunk of mismatchStream as any) mismatch.push(chunk);
+      })();
+      await tick(50);
+      mismatchAbort.abort();
+      await mismatchConsumer;
+      expect(mismatch).toEqual([]);
     });
 
     it('resumes a suspended task with resumeData and the suspended tool run id', async () => {

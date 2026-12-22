@@ -788,6 +788,16 @@ export async function runIdleLoop<
     includeExisting: false,
     onSubscribed: () => markSubscribed(),
   });
+  // Bounded so a hung pubsub cannot block the turn; past the bound the
+  // wrapper behaves as if subscribed.
+  const subscriptionReady = Promise.race([
+    subscribed,
+    new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, SUBSCRIBE_READY_TIMEOUT_MS);
+      (timer as { unref?: () => void }).unref?.();
+      void subscribed.finally(() => clearTimeout(timer));
+    }),
+  ]);
   const bgReader = bgStream.getReader();
   void (async () => {
     try {
@@ -873,6 +883,9 @@ export async function runIdleLoop<
       // stream and disclose its result. An unscoped stream therefore adopts
       // nothing: it only tracks tasks whose events it observes itself.
       if (!threadId && !resourceId) return;
+      // Read storage only once the subscription is in place, so a task that
+      // finishes after this snapshot still reaches the wrapper as an event.
+      await subscriptionReady;
       const { tasks } = await bgManager.listTasks({
         agentId: agent.id,
         threadId,
@@ -891,16 +904,7 @@ export async function runIdleLoop<
 
   let first: TFirstResult;
   try {
-    // Bounded so a hung pubsub cannot block the turn; past the bound the
-    // wrapper behaves as if subscribed.
-    await Promise.race([
-      subscribed,
-      new Promise<void>(resolve => {
-        const timer = setTimeout(resolve, SUBSCRIBE_READY_TIMEOUT_MS);
-        (timer as { unref?: () => void }).unref?.();
-        void subscribed.finally(() => clearTimeout(timer));
-      }),
-    ]);
+    await subscriptionReady;
     first = await firstTurn(initialStreamOpts);
   } catch (err) {
     forceClose();

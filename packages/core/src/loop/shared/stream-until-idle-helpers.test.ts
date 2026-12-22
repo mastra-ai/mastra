@@ -52,6 +52,7 @@ const completedChunk = (taskId: string) => ({
 const runIdleLoopWithDeps = (deps: {
   listTasks: (filter: any) => Promise<{ tasks: Array<{ id: string }>; total: number }>;
   bgStream: ReadableStream<any>;
+  subscribeGate?: Promise<void>;
   firstTurn?: () => Promise<{ fullStream: ReadableStream<any>; runId?: string }>;
   streamForContinuation: (opts: Record<string, any>) => Promise<{ fullStream: ReadableStream<any>; runId?: string }>;
 }) =>
@@ -63,7 +64,11 @@ const runIdleLoopWithDeps = (deps: {
       bgManager: {
         config: {},
         listTasks: deps.listTasks,
-        stream: (opts?: { onSubscribed?: () => void }) => (opts?.onSubscribed?.(), deps.bgStream),
+        stream: (opts?: { onSubscribed?: () => void }) => {
+          if (deps.subscribeGate) void deps.subscribeGate.then(() => opts?.onSubscribed?.());
+          else opts?.onSubscribed?.();
+          return deps.bgStream;
+        },
       } as any,
     },
     deps.firstTurn ?? (async () => ({ fullStream: streamOf(textChunks('first answer')), runId: 'run-1' })),
@@ -354,6 +359,30 @@ describe('runIdleLoop adopts tasks started by a prior wrapper (#26841)', () => {
     const chunks = await drain(ctx.combinedStream);
     expect(chunks.filter(c => c?.type === 'background-task-completed')).toEqual([]);
     expect(continuation).not.toHaveBeenCalled();
+  });
+
+  it('reads prior tasks and starts the first turn only after the result subscription is in place', async () => {
+    const bg = makeBgStream();
+    const gate = Promise.withResolvers<void>();
+    const listTasks = vi.fn(async () => ({ tasks: [], total: 0 }));
+    const firstTurn = vi.fn(async () => ({ fullStream: streamOf(textChunks('first answer')), runId: 'run-1' }));
+
+    const started = runIdleLoopWithDeps({
+      listTasks,
+      bgStream: bg.stream,
+      subscribeGate: gate.promise,
+      firstTurn,
+      streamForContinuation: vi.fn(),
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(listTasks).not.toHaveBeenCalled();
+    expect(firstTurn).not.toHaveBeenCalled();
+
+    gate.resolve();
+    const ctx = await started;
+    expect(listTasks).toHaveBeenCalledTimes(1);
+    expect(firstTurn).toHaveBeenCalledTimes(1);
+    await drain(ctx.combinedStream);
   });
 
   it('continues event-only when the adoption lookup hangs, and ignores a late result', async () => {

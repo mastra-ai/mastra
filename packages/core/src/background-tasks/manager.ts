@@ -1157,7 +1157,12 @@ export class BackgroundTaskManager {
           const storage = await manager.getStorage();
           const existing = taskId
             ? [await storage.getTask(taskId)].filter(
-                (task): task is BackgroundTask => !!task && (task.status === 'running' || task.status === 'suspended'),
+                (task): task is BackgroundTask =>
+                  !!task &&
+                  (task.status === 'running' || task.status === 'suspended') &&
+                  (!agentId || task.agentId === agentId) &&
+                  (!runId || task.runId === runId) &&
+                  (!threadId || task.threadId === threadId),
               )
             : (
                 await storage.listTasks({
