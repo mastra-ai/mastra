@@ -520,7 +520,8 @@ describe('a cancel from a replica that does not hold the run', () => {
     ids = [after.signal.id];
     await expect(after.accepted).resolves.toEqual({ action: 'deliver', runId });
     await admitted;
-    expect(cancellerCalls.count).toBe(callsBeforeCancel);
+    // Only the send asked, once and with the context the turn it may start would get: whether that turn needs the lease.
+    expect(cancellerCalls.count).toBe(callsBeforeCancel + 1);
     expect((await tenantMemoryStore.listPendingSignals({ threadId: scope.threadId })).map(row => row.id)).toEqual([
       after.signal.id,
     ]);

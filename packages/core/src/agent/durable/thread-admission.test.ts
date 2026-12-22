@@ -4,13 +4,15 @@ import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import type { MastraMemory } from '../../memory/memory';
 import { MockMemory } from '../../memory/mock';
+import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage';
 import { InMemoryDB } from '../../storage/domains/inmemory-db';
 import { InMemoryMemory } from '../../storage/domains/memory/inmemory';
+import type { DynamicArgument } from '../../types';
 import { Agent } from '../agent';
 import { maySignalsBeStored } from '../stored-signals';
 import { closeStoredSignalRun } from './stored-signal-drain';
-import { threadAdmissionStore } from './thread-admission';
+import { admittedOrLeased, threadAdmissionStore } from './thread-admission';
 
 /** Storage whose memory store admits signal runs, as a shared database's adapter does. */
 function admittingStorage() {
@@ -32,8 +34,24 @@ class BrokerBus extends EventEmitterPubSub {
   }
 }
 
+/** A model that answers every request with `text`. */
+const answering = (text: string) =>
+  new MockLanguageModelV2({
+    doStream: async () => ({
+      stream: convertArrayToReadableStream([
+        { type: 'stream-start', warnings: [] },
+        { type: 'text-start', id: 't' },
+        { type: 'text-delta', id: 't', delta: text },
+        { type: 'text-end', id: 't' },
+        { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+      ]),
+      rawCall: { rawPrompt: null, rawSettings: {} },
+      warnings: [],
+    }),
+  });
+
 /** A native durable agent on the default engine, registered with a Mastra on `storage`. */
-function nativeAgent(memory: MastraMemory, storage: InMemoryStore, pubsub?: EventEmitterPubSub) {
+function nativeAgent(memory: DynamicArgument<MastraMemory>, storage: InMemoryStore, pubsub?: EventEmitterPubSub) {
   const agent = new Agent({
     id: 'admitted',
     name: 'admitted',
@@ -151,26 +169,68 @@ describe('threadAdmissionStore', () => {
   });
 });
 
+// A memory function belongs to a request: a server that asks without one would get another tenant's memory, or an error.
+describe('memory given as a function of the request context', () => {
+  const tenant = () => new RequestContext([['tenant', 'acme']]);
+  function perTenant(memory: MastraMemory) {
+    const calls: unknown[] = [];
+    const resolve = ({ requestContext }: { requestContext: RequestContext }) => {
+      calls.push(requestContext.get('tenant'));
+      if (requestContext.get('tenant') !== 'acme') throw new Error('memory needs a tenant');
+      return memory;
+    };
+    return { calls, resolve };
+  }
+
+  it('is admitted by the store of the memory it returns, and never called without a request context', async () => {
+    const admitting = admittingStorage();
+    const { calls, resolve } = perTenant(new MockMemory({ storage: admitting.storage }));
+    const { agent } = nativeAgent(resolve, new InMemoryStore());
+
+    const lookup = { requestContext: tenant() };
+    expect(await threadAdmissionStore(agent, lookup)).toBe(admitting.memory);
+    // One caller asks many times (a subscription, a wait): its one resolution serves them all.
+    expect(await threadAdmissionStore(agent, lookup)).toBe(admitting.memory);
+    expect(calls).toEqual(['acme']);
+
+    const decided = await admittedOrLeased<string>(
+      agent,
+      () => 'admitted',
+      unresolved => (unresolved ? 'unresolved' : 'leased'),
+    );
+    expect(decided).toBe('unresolved');
+    // It may store them: a sender waits for the run's answer rather than being told of a delivery nothing kept.
+    expect(maySignalsBeStored(agent)).toBe(true);
+    expect(calls).toEqual(['acme']);
+  });
+
+  it('is not called more often for a turn whose thread the store admits than for one that takes the lease', async () => {
+    const callsOfATurn = async (memoryStorage: InMemoryStore, storage: InMemoryStore) => {
+      const { calls, resolve } = perTenant(new MockMemory({ storage: memoryStorage }));
+      const { agent } = nativeAgent(resolve, storage);
+      agent.__updateModel({ model: answering('done') });
+      const output = await agent.stream('hello', {
+        memory: { thread: 'thread', resource: 'resource' },
+        requestContext: tenant(),
+      });
+      expect((await output.getFullOutput()).text).toBe('done');
+      return { calls: calls.length, admitted: !!(await threadAdmissionStore(agent, { requestContext: tenant() })) };
+    };
+    const shared = new InMemoryStore();
+    const admitted = await callsOfATurn(shared, shared);
+    const leased = await callsOfATurn(new InMemoryStore(), new InMemoryStore());
+
+    expect([admitted.admitted, leased.admitted]).toEqual([true, false]);
+    expect(admitted.calls).toBe(leased.calls);
+  });
+});
+
 describe('the end of a run its memory store did not admit', () => {
   it('closes nothing and logs nothing for a run whose signals are not stored', async () => {
     const storage = new InMemoryStore();
     const { agent, mastra } = nativeAgent(new MockMemory({ storage }), storage);
     const warn = vi.spyOn(mastra.getLogger(), 'warn');
-    agent.__updateModel({
-      model: new MockLanguageModelV2({
-        doStream: async () => ({
-          stream: convertArrayToReadableStream([
-            { type: 'stream-start', warnings: [] },
-            { type: 'text-start', id: 't' },
-            { type: 'text-delta', id: 't', delta: 'done' },
-            { type: 'text-end', id: 't' },
-            { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
-          ]),
-          rawCall: { rawPrompt: null, rawSettings: {} },
-          warnings: [],
-        }),
-      }),
-    });
+    agent.__updateModel({ model: answering('done') });
 
     const output = await agent.stream('hello', { memory: { thread: 'thread', resource: 'resource' } });
     expect((await output.getFullOutput()).text).toBe('done');

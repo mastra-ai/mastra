@@ -3294,6 +3294,7 @@ export const ABORT_AGENT_THREAD_ROUTE = createRoute({
         threadId: effectiveThreadId,
         ...(clearPendingSignals === undefined ? {} : { clearPendingSignals }),
         expectedRunId,
+        requestContext: serverRequestContext,
       };
       // The run may execute on another server, which only the async variant can reach and report on.
       const aborted =
@@ -3611,7 +3612,8 @@ export const SUBSCRIBE_AGENT_THREAD_ROUTE = createRoute({
       const subscription = await agent.subscribeToThread({
         resourceId: effectiveResourceId,
         threadId: effectiveThreadId,
-        ...(withInitialHistory ? { withInitialHistory, requestContext: serverRequestContext } : {}),
+        requestContext: serverRequestContext,
+        ...(withInitialHistory ? { withInitialHistory } : {}),
         ...(withRunStatus ? { withRunStatus } : {}),
       });
 

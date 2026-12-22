@@ -495,6 +495,8 @@ Aborts the active run on a memory thread with the same abort request as `abortRu
 
 Pass `expectedRunId` when the request must only stop a specific run. If another queued run becomes active before the request is handled, the method returns `false` without aborting the successor. Omit `expectedRunId` to abort whichever run is active when the request is handled.
 
+Pass `requestContext` when the agent's `memory` is a function that reads it. The lookup of a run on another process calls that function to find the thread's memory storage. The server route passes the context of its own request.
+
 ```typescript
 const aborted = durableAgent.abortThreadStream({
   resourceId: 'user-1',

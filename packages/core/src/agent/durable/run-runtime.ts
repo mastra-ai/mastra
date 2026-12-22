@@ -10,6 +10,7 @@ import {
   settledOrElapsed,
 } from '../../loop/timeout';
 import type { Mastra } from '../../mastra';
+import type { MastraMemory } from '../../memory/memory';
 import type { RequestContext } from '../../request-context';
 import type { MemoryStorage, WorkflowsStorage } from '../../storage';
 import { runOutsideRunFenceScope } from '../../storage/run-fencing';
@@ -319,12 +320,18 @@ export class DurableRunRuntime {
    * memory. Memory that cannot be resolved stays unfenced: the run's own
    * memory writes fail the same way. Warns about a memory store that can't
    * fence when the run is being recovered, or when recovery is automatic.
+   * @returns The memory it resolved, for a caller that needs it next
    */
-  async coverMemory(fence: ExecutionFence, requestContext: RequestContext, recovering = false): Promise<void> {
-    if (fence.generation === undefined) return;
+  async coverMemory(
+    fence: ExecutionFence,
+    requestContext: RequestContext,
+    recovering = false,
+  ): Promise<MastraMemory | undefined> {
+    if (fence.generation === undefined) return undefined;
+    let memory: MastraMemory | undefined;
     let store: MemoryStorage | undefined;
     try {
-      const memory = await this.#agent.getMemory({ requestContext });
+      memory = await this.#agent.getMemory({ requestContext });
       store = memory ? await memory.storage.getStore('memory') : undefined;
     } catch (error) {
       this.#logger.warn(`[DurableAgent] run ${fence.runId}: memory is not fenced, failed to resolve its store`, {
@@ -341,6 +348,7 @@ export class DurableRunRuntime {
       await fence.settle(async () => {});
       throw error;
     }
+    return memory;
   }
 
   /**

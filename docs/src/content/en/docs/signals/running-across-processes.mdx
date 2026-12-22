@@ -58,11 +58,13 @@ If renewal fails and the local deadline passes, the owner stops the run. It can 
 A durable agent run takes no thread lease when all of these are true:
 
 - The agent is registered with Mastra, and its resolved execution engine is `'default'` or `'evented'`. The engine comes from the agent's own `durable.executionEngine` or from a Mastra `durable.executionEngine` default it inherits. Inngest agents aren't included.
-- Mastra's workflows storage supports [run fencing](/docs/harness/durable-agents#run-ownership), and the agent's `memory` is a `Memory` instance on one of these stores:
+- Mastra's workflows storage supports [run fencing](/docs/harness/durable-agents#run-ownership), and the agent's own `memory` is a `Memory` instance, or a function that returns one, on one of these stores:
   - `PostgresStore` from `@mastra/pg`.
   - `LibSQLStore` from `@mastra/libsql` with a database file or a remote database. A LibSQL in-memory database, an embedded replica (`syncUrl`), and a local database passed in as `client` keep the thread lease.
   - The same `InMemoryStore` as Mastra, when Mastra's pubsub, the agent's pubsub, and its `durable.pubsub` all stay in the process, as the default `EventEmitterPubSub` does. Mastra instances in one process that share the store then run one turn at a time on a thread.
 - The call has a `threadId` and a `resourceId`, and its memory isn't `readOnly`. A `readOnly` run runs beside the thread's run, as it does with the lease.
+
+When `memory` is a function, Mastra calls it with the request context of the call: the one passed to `stream()`, `subscribeToThread()`, or `abortThreadStream()`, or `ifIdle.streamOptions.requestContext` for a signal. Every server must resolve a thread to the same database.
 
 Memory storage records which run holds the thread. A new run checks that record before it reads the thread's history, and a resumed run checks it before it continues an approval. While the holder executes on any process, the new run waits for it to end, then reads its messages. Pass an `abortSignal` to stop waiting. When the holder ended, the new run starts. A run started directly while a run of any agent is parked on an approval also starts, and the approval stays answerable.
 
@@ -81,7 +83,7 @@ When a signal arrives, the runtime looks for the thread's current owner. If one 
 
 If no owner is advertised, the receiving process tries to claim the thread. Winning means this process runs the agent. Losing means another process claimed it first, so this process forwards the signal and `accepted` resolves to `deliver` rather than `wake`. [`sendSignal()`](/reference/agents/agent#sendsignalsignal-options) documents the accepted result.
 
-When an evented agent's run keeps its signals in [storage that shares pending signals across processes](/docs/server/pubsub#signals-sent-to-a-running-evented-agent), a process that doesn't hold the run can write a signal to that storage itself. It does so only when the agent's `memory` is a `Memory` instance and the process was already following the thread's events when the run started. Otherwise, and always when `memory` is a function, it forwards the signal, and the process that holds the run stores it when the event arrives.
+When an evented agent's run takes the thread lease and keeps its signals in [storage that shares pending signals across processes](/docs/server/pubsub#signals-sent-to-a-running-evented-agent), a process that doesn't hold the run can write a signal to that storage itself. It does so only when the agent's `memory` is a `Memory` instance and the process was already following the thread's events when the run started. Otherwise, and always when `memory` is a function, it forwards the signal, and the process that holds the run stores it when the event arrives.
 
 Set `ifIdle.requireClaimedOwner: true` when an idle wake must not start a run on an arbitrary instance. The wake only reaches an advertised owner, and `accepted` rejects if none responds within the discovery window.
 

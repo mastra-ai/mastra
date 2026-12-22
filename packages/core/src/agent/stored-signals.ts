@@ -17,6 +17,8 @@ export type ThreadSignalsStore = { store: MemoryStorage; threadId: string; resou
 type SignalQueueOwner = {
   id: string;
   __usesSharedRunLog?: () => boolean;
+  __hasDurableExecution?: () => boolean;
+  __hasFixedMemory?: () => boolean;
   hasOwnMemory?: () => boolean;
   getMemory: (options: { requestContext?: RequestContext }) => Promise<MastraMemory | undefined>;
 };
@@ -69,6 +71,8 @@ export function storedRowsToSignals(
 export function maySignalsBeStored(agent: unknown, requestContext?: RequestContext): boolean {
   const owner = agent as SignalQueueOwner | undefined;
   if (typeof owner?.__usesSharedRunLog !== 'function') return false;
+  // Memory given as a function may admit the run; only its run's request context tells.
+  if (owner.hasOwnMemory?.() && owner.__hasFixedMemory?.() === false) return owner.__hasDurableExecution?.() === true;
   // Only an answer already known: one still resolving is read as no store.
   const admission = threadAdmissionStore(agent);
   if (admission !== undefined && !(admission instanceof Promise)) return true;

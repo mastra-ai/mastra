@@ -38,8 +38,8 @@ import type { ActiveRunSignalQueues } from './active-run-signal-queues';
 import type { Agent } from './agent';
 import type { AgentExecutionOptions } from './agent.types';
 import { DurableStepIds } from './durable/constants';
-import type { SignalRunAdmissionStore } from './durable/thread-admission';
-import { admittedOrLeased } from './durable/thread-admission';
+import type { AdmissionLookup, SignalRunAdmissionStore } from './durable/thread-admission';
+import { admittedOrLeased, runLookup } from './durable/thread-admission';
 import type { MessageListInput } from './message-list';
 import { createRecentRequests } from './recent-requests';
 import { RemoteStreamFilters } from './remote-stream-filters';
@@ -1428,17 +1428,26 @@ export class AgentThreadStreamRuntime {
     return since !== undefined && Date.now() - since < AGENT_THREAD_LEASE_TTL_MS;
   }
 
-  /** Whether `runId` holds the thread: by its execution claim for a run `agent`'s engine admits, else by the lease. */
+  /**
+   * Whether `runId` holds the thread: by its execution claim for a run `agent`'s engine admits, else by the lease. A
+   * caller that can't tell which, without the request context a memory function needs, counts either.
+   */
   #hasLiveThreadRun(
     pubsub: PubSub,
     key: string,
     runId: string,
     agent: Agent<any, any, any, any>,
+    lookup: AdmissionLookup,
   ): boolean | Promise<boolean> {
+    const claimLive = async () => (await this.#readRunClaimInTime({ agent, runId })) === 'live';
     return admittedOrLeased(
       agent,
-      async () => (await this.#readRunClaimInTime({ agent, runId })) === 'live',
-      () => this.#hasLiveThreadLease(pubsub, key, runId),
+      claimLive,
+      lookupFailed =>
+        lookupFailed
+          ? claimLive().then(live => live || this.#hasLiveThreadLease(pubsub, key, runId))
+          : this.#hasLiveThreadLease(pubsub, key, runId),
+      lookup,
     );
   }
 
@@ -6372,23 +6381,23 @@ export class AgentThreadStreamRuntime {
   }
 
   /**
-   * Stores `signal` for `runId`, the thread's signal run, in `agent`'s store. `false` when the store answers that the
-   * run is no longer the thread's signal run, or can't be written.
+   * Stores `signal` for `runId`, the thread's signal run, in `store`, which admits `agent`'s runs. `false` when the
+   * store answers that the run is no longer the thread's signal run, or can't be written.
    */
   async #storeForSignalRun(
     state: AgentThreadRuntimeState,
     pubsub: PubSub | undefined,
     key: string,
     agent: Agent<any, any, any, any>,
+    store: SignalRunAdmissionStore,
     runId: string,
     signal: CreatedAgentSignal,
     queued: boolean,
   ): Promise<boolean> {
     const thread = threadOfKey(key);
+    if (!thread || !store.pendingSignalsSharedAcrossProcesses) return false;
     try {
-      const store = thread ? await resolveThreadSignalsStore(agent, thread) : undefined;
-      if (!store?.store.pendingSignalsSharedAcrossProcesses) return false;
-      return await this.#forwardSignal(state, pubsub, key, agent, runId, signal, queued, store);
+      return await this.#forwardSignal(state, pubsub, key, agent, runId, signal, queued, { store, ...thread });
     } catch {
       return false;
     }
@@ -6408,6 +6417,7 @@ export class AgentThreadStreamRuntime {
       agent,
       () => true,
       () => false,
+      runLookup(streamOptions),
     );
   }
 
@@ -6486,7 +6496,7 @@ export class AgentThreadStreamRuntime {
     if (messageScopes !== undefined) {
       return { holderRunId, accepted: { action: 'blocked', reason: 'scope-mismatch', runId: holderRunId } };
     }
-    const stored = await this.#storeForSignalRun(state, pubsub, key, agent, holderRunId, signal, queued);
+    const stored = await this.#storeForSignalRun(state, pubsub, key, agent, store, holderRunId, signal, queued);
     return stored ? { holderRunId, accepted: { action: 'deliver', runId: holderRunId } } : undefined;
   }
 
@@ -6651,12 +6661,13 @@ export class AgentThreadStreamRuntime {
     resourceId: string,
     threadId: string,
     requestContext?: RequestContext,
+    lookup: AdmissionLookup = {},
   ) {
     // Transient signals are delivery-only: never save them as messages, even when the
     // active-behavior asked to persist. Honored here (not just in the memory layer) so it holds
     // for any memory implementation, including ones without a signal-aware save filter.
     if (signal.transient) return;
-    const memory = await agent.getMemory({ requestContext });
+    const memory = await (lookup.memory ??= agent.getMemory({ requestContext }));
     if (!memory) return;
     const message = signal.toDBMessage({ resourceId, threadId });
     await persistGeneratedMessages(memory, { messages: [message] }, [message.id]);
@@ -6793,18 +6804,20 @@ export class AgentThreadStreamRuntime {
     requestContext?: RequestContext,
     /** Resolves to an answer when the thread's signal run decided the signal instead. */
     sent?: Promise<SignalRunAnswer | undefined>,
+    lookup = runLookup({ requestContext }),
   ) {
     if (signal.transient) return;
 
     state.persistingIdleRunIds.add(runId);
     try {
       if (sent && (await sent)) return;
-      await this.#persistSignal(agent, signal, resourceId, threadId, requestContext);
+      await this.#persistSignal(agent, signal, resourceId, threadId, requestContext, lookup);
       // On a thread its agent's runs are admitted to, the broadcast's end releases no lease.
       const ends = admittedOrLeased<() => void>(
         agent,
         () => () => this.#releaseUnusedThreadControlSubscription(state, key),
         () => () => this.#releaseThreadLease(pubsub, key, runId),
+        lookup,
       );
       const end = ends instanceof Promise ? await ends : ends;
       this.#broadcastPersistedSignal(state, pubsub, key, runId, agent.id, signal, resourceId, threadId, end);
@@ -9079,6 +9092,7 @@ export class AgentThreadStreamRuntime {
     const state = this.#getState(pubsub);
     const key = this.#threadKey(resourceId, threadId);
     const control = this.#ensureThreadControlSubscription(state, pubsub, key);
+    const lookup: AdmissionLookup = { requestContext: options.requestContext };
     control.references++;
     try {
       await control.ready;
@@ -9127,6 +9141,7 @@ export class AgentThreadStreamRuntime {
                   agent,
                   () => true,
                   () => false,
+                  lookup,
                 ))))
           ) {
             // A suspended/suspending record waits on human input (resume/approval), so waiting
@@ -9159,6 +9174,7 @@ export class AgentThreadStreamRuntime {
         const outcome = await this.#waitForRemoteRunToFinish(pubsub, key, activeRunId, options.untilSuspended, {
           agent,
           threadId,
+          lookup,
         });
         if (options.untilSuspended && (outcome === 'suspended' || this.#isSuspendedRun(state, activeRunId))) {
           return 'suspended';
@@ -9181,11 +9197,13 @@ export class AgentThreadStreamRuntime {
     thread: { threadId: string; resourceId?: string },
     runId: string,
     pubsub?: PubSub,
+    lookup?: AdmissionLookup,
   ): Promise<void> {
     await this.#waitForRemoteRunToFinish(pubsub, this.#threadKey(thread.resourceId, thread.threadId), runId, false, {
       agent,
       threadId: thread.threadId,
       admitting: true,
+      lookup,
     });
   }
 
@@ -9252,14 +9270,16 @@ export class AgentThreadStreamRuntime {
      * The waiting agent: when its memory store admits runs, the store's holder says whether `runId` still holds.
      * `admitting`: the store refused the agent's run the thread, so `runId` is the store's holder.
      */
-    waiter?: { agent: Agent<any, any, any, any>; threadId: string; admitting?: boolean },
+    waiter?: { agent: Agent<any, any, any, any>; threadId: string; admitting?: boolean; lookup?: AdmissionLookup },
   ): Promise<'ended' | 'suspended'> {
+    // `null` when the store can't be told: the run's claim then says whether it still runs.
     const store =
       waiter &&
-      (await admittedOrLeased<SignalRunAdmissionStore | undefined>(
+      (await admittedOrLeased<SignalRunAdmissionStore | null | undefined>(
         waiter.agent,
         admitting => admitting,
-        () => undefined,
+        lookupFailed => (lookupFailed ? null : undefined),
+        waiter.lookup,
       ));
     // Whether the store names another run than `runId`, none counting only for a run the store named before. A read
     // that fails says nothing.
@@ -9329,7 +9349,7 @@ export class AgentThreadStreamRuntime {
       }
       if (!settled) timer = setTimeout(() => void check(), AGENT_THREAD_LEASE_TTL_MS);
     };
-    const check = () => (store ? checkClaim(waiter!.agent) : checkLease());
+    const check = () => (store === undefined ? checkLease() : checkClaim(waiter!.agent));
     const onEvent: EventCallback = async (event, ack) => {
       const data = event.data as AgentThreadStreamRuntimeEvent | undefined;
       const isEnd =
@@ -9367,7 +9387,7 @@ export class AgentThreadStreamRuntime {
         .subscribe(topic, onEvent, waiter?.admitting ? { startFrom: 'latest' } : undefined)
         .catch(error => {
           // The claim recheck ends an admitted wait that hears no events.
-          if (!store) throw error;
+          if (store === undefined) throw error;
         });
       subscribed = true;
       // The thread may have moved on before this subscription could see it.
@@ -9377,7 +9397,7 @@ export class AgentThreadStreamRuntime {
         outcome = 'suspended';
         finish();
       }
-      if (!settled && (store || !isFallback)) timer = setTimeout(() => void check(), AGENT_THREAD_LEASE_TTL_MS);
+      if (!settled && (store !== undefined || !isFallback)) timer = setTimeout(() => void check(), AGENT_THREAD_LEASE_TTL_MS);
       await wait;
     } catch {
       finish();
@@ -9389,8 +9409,12 @@ export class AgentThreadStreamRuntime {
     return outcome;
   }
 
-  async #loadThreadHistory(agent: Agent<any, any, any, any>, options: AgentSubscribeToThreadOptions) {
-    const memory = await agent.getMemory({ requestContext: options.requestContext });
+  async #loadThreadHistory(
+    agent: Agent<any, any, any, any>,
+    options: AgentSubscribeToThreadOptions,
+    lookup: AdmissionLookup,
+  ) {
+    const memory = await (lookup.memory ??= agent.getMemory({ requestContext: options.requestContext }));
     if (!memory) return { messages: [], hasMore: false };
     // The controller subscribes as soon as it creates a thread, before memory
     // may hold it; a thread that doesn't exist yet has no history.
@@ -9426,6 +9450,7 @@ export class AgentThreadStreamRuntime {
     const state = this.#getState(resolvedPubSub);
     const key = this.#threadKey(options.resourceId, options.threadId);
     const topic = this.#threadTopic(key);
+    const admissionLookup: AdmissionLookup = { requestContext: options.requestContext };
     const seenStreamIds = new Set<string>();
     const pendingRuns: AgentThreadRunRecord<any>[] = [];
     /** Outcomes to yield, a failed one after the error part its run ended with when the run itself won't replay. */
@@ -9613,7 +9638,7 @@ export class AgentThreadStreamRuntime {
       state.storedSignals.noteRemoteRun(runId, signalsStored);
     const markActiveIfLive = async (runId: string, streamId: string, local: boolean): Promise<boolean> => {
       if (!local && state.registeredStreamIds.get(streamId)) return false;
-      if (!local && !(await this.#hasLiveThreadRun(resolvedPubSub, key, runId, agent))) return false;
+      if (!local && !(await this.#hasLiveThreadRun(resolvedPubSub, key, runId, agent, admissionLookup))) return false;
       state.activeThreadRunIds.set(key, runId);
       state.activeThreadStreamIds.set(key, streamId);
       if (!local) {
@@ -9706,10 +9731,13 @@ export class AgentThreadStreamRuntime {
         if (done || remoteRunLeaseWatchTokens.get(streamId) !== watchToken || !remoteRun || remoteRun.done) return;
 
         // An admitted run holds no lease: its execution claim says whether it still runs.
+        const readClaim = async () => (await this.#readRunClaimInTime({ agent, runId })) === 'live';
         const claimRead = admittedOrLeased(
           agent,
-          async () => (await this.#readRunClaimInTime({ agent, runId })) === 'live',
-          () => undefined,
+          readClaim,
+          // Which of the two holds it is unknown: a claim that isn't live leaves the lease to answer.
+          lookupFailed => (lookupFailed ? readClaim().then(live => live || undefined) : undefined),
+          admissionLookup,
         );
         const claimLive = claimRead instanceof Promise ? await claimRead : claimRead;
         let owner: string | undefined;
@@ -10015,7 +10043,8 @@ export class AgentThreadStreamRuntime {
           localRecord !== undefined
             ? this.#isThreadBlockingRun(state, localRecord) || sameSourceLive
             : !displacesActiveRun &&
-              (sameSourceLive || (await this.#hasLiveThreadRun(resolvedPubSub, key, data.runId, agent)));
+              (sameSourceLive ||
+                (await this.#hasLiveThreadRun(resolvedPubSub, key, data.runId, agent, admissionLookup)));
         if (!local && data.agentId) remoteAgentIdsByRegisteredRunId.set(data.runId, data.agentId);
         // A later registration of the run (a recovery by another release) can say otherwise.
         if (!local && data.signalsStored === true) remoteStoredRegisteredRunIds.add(data.runId);
@@ -10107,7 +10136,7 @@ export class AgentThreadStreamRuntime {
           // Treat the first stream-part on this thread topic as proof of the remote run and
           // create the local proxy stream from that point forward.
           const record = createRemoteRun(data.runId, data.streamId, state.streamSeqByRunId.get(data.runId) ?? 1);
-          if (await this.#hasLiveThreadRun(resolvedPubSub, key, data.runId, agent)) {
+          if (await this.#hasLiveThreadRun(resolvedPubSub, key, data.runId, agent, admissionLookup)) {
             enqueueRun(record);
           } else {
             deferredRunsByStreamId.set(data.streamId, record);
@@ -10490,7 +10519,7 @@ export class AgentThreadStreamRuntime {
       await eventTail;
       historyReadAt = Date.now();
       try {
-        const history = await this.#loadThreadHistory(agent, options);
+        const history = await this.#loadThreadHistory(agent, options, admissionLookup);
         // An admitted run holds no lease: the thread's signal run answers, bounded like a lease read.
         const admittedRead = admittedOrLeased(
           agent,
@@ -10502,6 +10531,7 @@ export class AgentThreadStreamRuntime {
             ),
           }),
           () => undefined,
+          admissionLookup,
         );
         const signalRun = admittedRead instanceof Promise ? await admittedRead : admittedRead;
         // Only activeRunId depends on the lease backend, so it must not decide whether the subscription opens.
@@ -11543,11 +11573,21 @@ export class AgentThreadStreamRuntime {
               // owner before acknowledging it. The signal run of an admitted agent gets a row, as the wake gave it.
               const stored = await admittedOrLeased(
                 agent,
-                async () =>
-                  (await this.#storeForSignalRun(state, pubsub, pendingKey, agent, admission.runId, signal, false))
+                async store =>
+                  (await this.#storeForSignalRun(
+                    state,
+                    pubsub,
+                    pendingKey,
+                    agent,
+                    store,
+                    admission.runId,
+                    signal,
+                    false,
+                  ))
                     ? { action: 'deliver' as const, runId: admission.runId }
                     : { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: admission.runId },
                 () => undefined,
+                runLookup(target.ifIdle?.streamOptions),
               );
               if (stored) return stored;
               await this.#publishAndWait(pubsub, pendingKey, {
@@ -11637,6 +11677,8 @@ export class AgentThreadStreamRuntime {
     // store says so. Both behaviors doing the same to any run needs no read, and a run known here is another
     // agent's.
     const idleKey = key;
+    // Shared by everything below that asks for this send, so a memory function is called once for it.
+    const idleLookup = runLookup(target.ifIdle?.streamOptions);
     const sent =
       idleBehavior !== 'wake' && (idleBehavior !== activeBehavior || target.runId) && !state.activeThreadRunIds.has(key)
         ? admittedOrLeased(
@@ -11661,6 +11703,7 @@ export class AgentThreadStreamRuntime {
               return answer;
             },
             () => undefined,
+            idleLookup,
           )
         : undefined;
     if (sent instanceof Promise) {
@@ -11682,10 +11725,11 @@ export class AgentThreadStreamRuntime {
               threadId,
               requestContext,
               sent,
+              idleLookup,
             )
           : accepted.then(({ action }) =>
               action === 'persist'
-                ? this.#persistSignal(agent, joinSignal ?? signal, resourceId, threadId, requestContext)
+                ? this.#persistSignal(agent, joinSignal ?? signal, resourceId, threadId, requestContext, idleLookup)
                 : undefined,
             );
       void accepted.catch(() => {});
@@ -11909,6 +11953,7 @@ export class AgentThreadStreamRuntime {
             target.runId,
           ),
         () => undefined,
+        idleLookup,
       );
       const wake = admitted instanceof Promise ? await admitted : admitted;
       if (wake && wake !== 'start') {
@@ -12082,6 +12127,7 @@ export class AgentThreadStreamRuntime {
       agent,
       () => accepted,
       () => undefined,
+      idleLookup,
     );
     if (wakeInFlight instanceof Promise) {
       const releaseTracking = agent.getMastraInstance?.()?.__trackEventedRun(wakeInFlight) ?? (() => {});

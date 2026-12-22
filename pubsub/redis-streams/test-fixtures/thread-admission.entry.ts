@@ -6,6 +6,7 @@
  * The test drives it with newline-delimited JSON commands on stdin and reads newline-delimited JSON events on stdout
  * (`{ "type": ..., "at": <epoch ms>, ... }`):
  *   {"cmd":"stream","text":...,"agent"?}  -> started {runId}, done {reply, types, error?}
+ *   {"cmd":"read","text":...}             -> started {runId}, done {reply, types, error?}  (a turn with `readOnly` memory)
  *   {"cmd":"park","text":"pay: ..."}       -> parked {runId}            (the run waits on the `pay` approval)
  *   {"cmd":"approve","runId":...}          -> approved {reply, error?}
  *   {"cmd":"signal","text":...}            -> signal {text, accepted, error?}  (once any message it saves is saved)
@@ -36,7 +37,9 @@
  * redelivery-settled {how} once its handler acks or nacks it. With ONLY_BILLING, `support` is not registered here. With
  * RECOVERY_CLAIM_ERROR, this server's first claim of a stopped run fails with that error code. With NO_LEASES, the
  * broker has no lease methods, as Google Cloud Pub/Sub. While `hold-admit-past` exists, a turn about to be admitted past
- * a retired run is reported as admitting-past and waits for `release-admit-past`.
+ * a retired run is reported as admitting-past and waits for `release-admit-past`. With FUNCTION_MEMORY, each agent's
+ * memory is a function of the request context that throws unless the context names the `tenant` and that agent, as
+ * every command and HTTP request to it does. With NEST_READONLY, the turn the `nest` tool starts has `readOnly` memory.
  */
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -45,6 +48,7 @@ import { Agent } from '@mastra/core/agent';
 import { PubSub } from '@mastra/core/events';
 import type { EventCallback, SubscribeOptions } from '@mastra/core/events';
 import { Mastra } from '@mastra/core/mastra';
+import { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
 import { Memory } from '@mastra/memory';
 import { PostgresStore } from '@mastra/pg';
@@ -56,6 +60,11 @@ const engine = env.ENGINE as 'default-off' | 'default-auto' | 'evented';
 const dir = env.DIR!;
 const target = { resourceId: env.RESOURCE!, threadId: env.THREAD! };
 const memory = { thread: env.THREAD!, resource: env.RESOURCE! };
+const readOnlyMemory = { ...memory, options: { readOnly: true } };
+/** The own context of a request to agent `id`, new for every call as a server makes one. */
+const requestFields = (id: string) => ({ tenant: 'acme', agent: id });
+const caller = (id = 'support') =>
+  env.FUNCTION_MEMORY ? { requestContext: new RequestContext(Object.entries(requestFields(id))) } : {};
 
 const emit = (type: string, data: Record<string, unknown> = {}) =>
   process.stdout.write(`${JSON.stringify({ type, at: Date.now(), ...data })}\n`);
@@ -215,6 +224,7 @@ const nest = createTool({
         (async () => {
           const out = await agent.stream('inner: from the tool', {
             ...options,
+            ...(env.NEST_READONLY ? { memory: readOnlyMemory } : {}),
             requestContext: context.requestContext,
           });
           return { admitted: true, ...(await drain(out)) };
@@ -331,6 +341,16 @@ class LeaselessPubSub extends PubSub {
 }
 
 const storage = new PostgresStore({ id: 'thread-admission', connectionString: env.POSTGRES!, schemaName: env.SCHEMA! });
+const memoryOf = (id: string) => {
+  const own = new Memory({ options: { lastMessages: 20, generateTitle: false } });
+  if (!env.FUNCTION_MEMORY) return own;
+  return ({ requestContext }: { requestContext: RequestContext }) => {
+    if (requestContext.get('tenant') !== 'acme' || requestContext.get('agent') !== id) {
+      throw new Error(`the memory of ${id} needs the context of a request to it`);
+    }
+    return own;
+  };
+};
 const agentOf = (id: string) =>
   new Agent({
     id,
@@ -338,7 +358,7 @@ const agentOf = (id: string) =>
     instructions: 'Help the customer.',
     model: model as any,
     tools: { pay, lookup, nest },
-    memory: new Memory({ options: { lastMessages: 20, generateTitle: false } }),
+    memory: memoryOf(id),
     // With FAIL_LOOKUP_RESULT, an output processor fails on the `lookup` result, which fails the iteration that called it.
     ...(env.FAIL_LOOKUP_RESULT
       ? {
@@ -370,7 +390,19 @@ const mastra = new Mastra({
   storage,
   pubsub: env.NO_LEASES ? new LeaselessPubSub(bus) : bus,
   ...(engine === 'default-auto' || env.RECOVERY_AUTO ? { recovery: { durableAgents: 'auto' as const } } : {}),
-  ...(env.PORT ? { server: { port: Number(env.PORT) } } : {}),
+  ...(env.PORT
+    ? {
+        server: {
+          port: Number(env.PORT),
+          middleware: async (c: any, next: () => Promise<void>) => {
+            if (env.FUNCTION_MEMORY) {
+              for (const [key, value] of Object.entries(requestFields('support'))) c.get('requestContext').set(key, value);
+            }
+            await next();
+          },
+        },
+      }
+    : {}),
   // With NO_WORKERS, this server starts runs and reads their streams; the steps run on other servers.
   ...(env.NO_WORKERS ? { workers: false as const } : {}),
 });
@@ -470,12 +502,18 @@ async function drain(output: { fullStream: AsyncIterable<any> }, untilApproval =
 const options = { memory, maxSteps: 4 };
 const commands: Record<string, (cmd: any) => Promise<void>> = {
   async stream(cmd) {
-    const out = await (cmd.agent === 'billing' ? billing : agent).stream(cmd.text, options);
+    const to = cmd.agent === 'billing' ? billing : agent;
+    const out = await to.stream(cmd.text, { ...options, ...caller(to.id) });
+    emit('started', { runId: out.runId });
+    emit('done', { runId: out.runId, ...(await drain(out)) });
+  },
+  async read(cmd) {
+    const out = await agent.stream(cmd.text, { ...options, ...caller(), memory: readOnlyMemory });
     emit('started', { runId: out.runId });
     emit('done', { runId: out.runId, ...(await drain(out)) });
   },
   async park(cmd) {
-    const out = await agent.stream(cmd.text, options);
+    const out = await agent.stream(cmd.text, { ...options, ...caller() });
     emit('parked', { runId: out.runId, ...(await drain(out, true)) });
   },
   async transient(cmd) {
@@ -483,20 +521,23 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
     emit('transient', { accepted: decision(await sent.accepted) });
   },
   async approve(cmd) {
-    const out = await agent.approveToolCall({ runId: cmd.runId, toolCallId: 'call-pay', memory });
+    const out = await agent.approveToolCall({ runId: cmd.runId, toolCallId: 'call-pay', memory, ...caller() });
     emit('approved', await drain(out));
   },
   // `active` and `idle` name the `ifActive` and `ifIdle` behaviors, and `pin` the run the signal is meant for; `billing`
   // sends it to the other agent. A signal that starts a run is reported as `done` like a streamed one. With `shutdown`,
   // the server starts to shut down in the same tick and exits after it, as when a deploy stops it.
   async signal(cmd) {
-    const sent = (cmd.billing ? billing : agent).sendSignal(
+    const to = cmd.billing ? billing : agent;
+    const sent = to.sendSignal(
       { type: 'user', contents: cmd.text, ...(cmd.transient ? { transient: true } : {}) },
       {
         ...target,
         ...(cmd.pin ? { runId: cmd.pin } : {}),
         ...(cmd.active ? { ifActive: { behavior: cmd.active } } : {}),
-        ...(cmd.idle ? { ifIdle: { behavior: cmd.idle } } : {}),
+        ...(cmd.idle || env.FUNCTION_MEMORY
+          ? { ifIdle: { ...(cmd.idle ? { behavior: cmd.idle } : {}), streamOptions: caller(to.id) } }
+          : {}),
       },
     );
     const shutdown = cmd.shutdown ? mastra.shutdown() : undefined;
@@ -509,7 +550,10 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
     process.stdout.write('', () => process.exit(0));
   },
   async queue(cmd) {
-    const queued = agent.queueMessage(cmd.text, target);
+    const queued = agent.queueMessage(cmd.text, {
+      ...target,
+      ...(env.FUNCTION_MEMORY ? { ifIdle: { streamOptions: caller() } } : {}),
+    });
     emit('queued', { id: queued.signal.id, accepted: decision(await queued.accepted) });
   },
   async cancel(cmd) {
@@ -518,7 +562,11 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
   },
   async abort(cmd) {
     emit('abort', {
-      aborted: await agent.__abortThreadStreamAcrossProcesses({ resourceId: cmd.resourceId, threadId: cmd.threadId }),
+      aborted: await agent.__abortThreadStreamAcrossProcesses({
+        resourceId: cmd.resourceId,
+        threadId: cmd.threadId,
+        ...caller(),
+      }),
     });
   },
   // What a boot with `recovery.durableAgents: 'auto'` runs, whatever this server's ENGINE: every run it finds active
@@ -535,7 +583,12 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
   },
   // Follows the thread as a client does, with its history and run outcomes; each part is reported as sub {part, ...}.
   async subscribe() {
-    const subscription = await agent.subscribeToThread({ ...target, withInitialHistory: true, withRunStatus: true });
+    const subscription = await agent.subscribeToThread({
+      ...target,
+      ...caller(),
+      withInitialHistory: true,
+      withRunStatus: true,
+    });
     void (async () => {
       for await (const chunk of subscription.stream as AsyncIterable<any>) emit('sub', subPart(chunk));
       emit('sub-closed');
@@ -543,7 +596,7 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
   },
   // What a client opening the thread now is shown as its running run.
   async history() {
-    const subscription = await agent.subscribeToThread({ ...target, withInitialHistory: true });
+    const subscription = await agent.subscribeToThread({ ...target, ...caller(), withInitialHistory: true });
     const { value } = await (subscription.stream as AsyncIterable<any>)[Symbol.asyncIterator]().next();
     subscription.unsubscribe();
     emit('history', { part: value?.type, activeRunId: value?.payload?.activeRunId });
@@ -568,6 +621,7 @@ function subPart(chunk: any) {
 // A failed command answers with the event its success would have used, carrying the error.
 const answerOf: Record<string, string> = {
   stream: 'done',
+  read: 'done',
   park: 'parked',
   approve: 'approved',
   queue: 'queued',

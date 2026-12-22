@@ -99,6 +99,10 @@ const model = {
   },
 };
 
+if (runs.length > 1) {
+  // A memory store that admits no runs keeps the paused case's runs on the thread lease it tests (COR-1655).
+  Object.defineProperty(await storage.getStore('memory'), 'tryAdmitSignalRun', { value: undefined });
+}
 const memory = new Memory({ storage, options: { generateTitle: false } });
 const baseAgent = new Agent({
   id: 'loading-agent',
@@ -106,8 +110,7 @@ const baseAgent = new Agent({
   instructions: 'Perform all operations.',
   model,
   tools: { recordedTool: tool },
-  // Memory from a function keeps the paused case's runs on the thread lease it tests (COR-1655).
-  memory: runs.length > 1 ? () => memory : memory,
+  memory,
   ...(runs.length > 1 ? { durable: { executionEngine: 'evented' } } : {}),
 });
 const agent = runs.length > 1 ? baseAgent : createEventedAgent({ agent: baseAgent });

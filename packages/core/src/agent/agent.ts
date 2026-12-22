@@ -287,7 +287,8 @@ import {
 } from './durable/stream-adapter';
 import { threadPartsOfEvent } from './durable/stream-parts';
 import { toLiveStructuredOutputSchema } from './durable/structured-output-null-transform';
-import type { SignalRunAdmissionStore } from './durable/thread-admission';
+import { runLookup } from './durable/thread-admission';
+import type { AdmissionLookup, SignalRunAdmissionStore } from './durable/thread-admission';
 import type {
   DurableAgentRecoveredRun,
   DurableAgentListActiveRunsOptions,
@@ -2249,30 +2250,45 @@ export class Agent<
   }
 
   /** The memory store that admits this agent's runs to their threads; see `threadAdmissionStore`. @internal */
-  __threadAdmissionStore(): SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined> {
+  __threadAdmissionStore(
+    lookup: AdmissionLookup = {},
+  ): SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined> {
     // Unregistered agents are never admitted, and never ask the engine, as `__usesSharedRunLog`.
     if (!this.#mastra) return undefined;
-    // The memory is a fixed instance, so it is the same without the request context.
-    return this.#engine().threadAdmissionStore(
-      this.__getFixedMemory(),
-      () => this.getMemory({}),
-      () => this.#admissionBuses(),
-    );
+    const engine = this.#engine();
+    const buses = () => [this.getPubSub(), this.__getStreamBus()?.pubsub];
+    if (!engine.durable || !this.#hasFunctionMemory()) {
+      // The memory is a fixed instance, so it is the same without the request context.
+      return engine.threadAdmissionStore(this.__getFixedMemory(), () => this.getMemory({}), buses);
+    }
+    return (async () => {
+      const { requestContext } = lookup;
+      if (!lookup.memory && !requestContext) throw new Error('Memory given as a function needs a request context');
+      try {
+        const memory = await (lookup.memory ??= this.getMemory({ requestContext }));
+        return await engine.threadAdmissionStore(memory, async () => memory, buses);
+      } catch (error) {
+        // The next question with this lookup calls the function again.
+        lookup.memory = undefined;
+        throw error;
+      }
+    })();
   }
 
-  /** The buses this agent's runs use besides Mastra's, as thread admission reads them. */
-  #admissionBuses(): (PubSub | undefined)[] {
-    return [this.getPubSub(), this.__getStreamBus()?.pubsub];
+  /** Whether the agent's own memory is a function of the request context. */
+  #hasFunctionMemory(): boolean {
+    return this.hasOwnMemory() && !this.__hasFixedMemory();
   }
 
   /** Whether this agent's runs are admitted to their threads or lease them; see `AgentExecutionEngine.admittedOrLeased`. @internal */
   __admittedOrLeased<T>(
     admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
-    leased: () => T | Promise<T>,
+    leased: (lookupFailed?: boolean) => T | Promise<T>,
+    lookup?: AdmissionLookup,
   ): T | Promise<T> {
     // Unregistered agents are never admitted, and never ask the engine, as `__usesSharedRunLog`.
     if (!this.#mastra) return leased();
-    return this.#engine().admittedOrLeased(() => this.__threadAdmissionStore(), admitted, leased);
+    return this.#engine().admittedOrLeased(() => this.__threadAdmissionStore(lookup), admitted, leased);
   }
 
   /** Whether run frames are published by workers on Mastra's shared log. @internal */
@@ -11121,6 +11137,7 @@ export class Agent<
       await this.__admittedOrLeased<SignalRunAdmissionStore | undefined>(
         store => store,
         () => undefined,
+        runLookup(options),
       ),
     );
     if (!runId) return false;
@@ -11259,11 +11276,15 @@ export class Agent<
 
   /**
    * Whether runs of this agent may keep their signals in storage: evented, or admitted to their threads. Without a
-   * promise once that is known; a promise while the admission answer is still resolving.
+   * promise once that is known; a promise while the admission answer is still resolving. No caller has the run's
+   * request context, so with memory given as a function they may: the run's snapshot tells.
    */
   #mayStoreSignals(): boolean | Promise<boolean> {
     // Unregistered agents never ask the engine, as `__usesSharedRunLog`.
-    return !!this.#mastra && this.#engine().mayStoreSignals(this.logger, () => this.__threadAdmissionStore());
+    if (!this.#mastra) return false;
+    const engine = this.#engine();
+    if (engine.durable && this.#hasFunctionMemory()) return true;
+    return engine.mayStoreSignals(this.logger, () => this.__threadAdmissionStore());
   }
 
   /**
@@ -14154,9 +14175,10 @@ export class Agent<
         checkpointScopeGrant: await this.executionEngine.loadCheckpointScopeGrant(workflowsStore, loaded.snapshot),
       });
       // Memory is resolved from the rehydrated context; rehydration does not write to it.
-      await this.#durableRuntime.coverMemory(executionFence, recoveryState.requestContext, true);
+      const { requestContext } = recoveryState;
+      const memory = await this.#durableRuntime.coverMemory(executionFence, requestContext, true);
       await this.executionEngine.beforeRecoveredRun(
-        this.#threadAdmissionRun(executionFence),
+        this.#threadAdmissionRun(executionFence, { requestContext, memory }),
         workflowInput,
         claimedSnapshot,
         recoveryState.registryEntry as unknown as RunRegistryEntry,
@@ -14989,7 +15011,7 @@ export class Agent<
     // The same options registerRun reads, so both name the same thread.
     const waited = await agentThreadStreamRuntime.waitForCrossAgentThreadRun(
       this as unknown as Agent<any, any, any, any>,
-      { memory: options?.memory, requestContext: options?.requestContext, runId },
+      { memory: options?.memory, requestContext: options?.requestContext ?? new RequestContext(), runId },
       pubsub,
     );
     const reserved = waited === 'reserved';
@@ -15003,20 +15025,22 @@ export class Agent<
     }
   }
 
-  /** What this execution passes to its engine's thread admission. */
-  #threadAdmissionRun(executionFence: ExecutionFence, options: { abortSignal?: AbortSignal } = {}): ThreadAdmissionRun {
+  /** What this execution passes to its engine's thread admission; `lookup` is for the run's memory. */
+  #threadAdmissionRun(
+    executionFence: ExecutionFence,
+    lookup: AdmissionLookup,
+    options: { abortSignal?: AbortSignal } = {},
+  ): ThreadAdmissionRun {
     return {
       executionFence,
-      // The memory is a fixed instance, so it is the same without the request context.
-      memory: this.__getFixedMemory(),
-      resolveMemory: () => this.getMemory({}),
-      buses: () => this.#admissionBuses(),
+      admissionStore: () => this.__threadAdmissionStore(lookup),
       waitForHolder: (thread, holder) =>
         agentThreadStreamRuntime.waitForThreadRunToEnd(
           this as unknown as Agent<any, any, any, any>,
           thread,
           holder,
           this.getPubSub(),
+          lookup,
         ),
       // The existing single-run recovery: nonforced, rebuilt from the crashed run's own stored input and context, and
       // deduplicated with any recovery of it already running here.
@@ -15056,9 +15080,6 @@ export class Agent<
     // 1a. Prepare for durable execution (non-durable phase)
     let preparation: PreparationResult<TOutput>;
     try {
-      const admitThread = await this.executionEngine.beforeHistoryRead(
-        this.#threadAdmissionRun(executionFence, { abortSignal: options?.abortSignal }),
-      );
       preparation = await prepareForDurableExecution<TOutput>({
         agent: this.agentForExecution as Agent<string, any, TOutput>,
         messages,
@@ -15081,7 +15102,10 @@ export class Agent<
         // A run that holds no thread runs beside the thread's run and leaves its signals to it.
         signalsStored: holdsThread && this.__usesSharedRunLog(),
         durableAgentName: this.name,
-        admitThread,
+        threadAdmission: memory =>
+          this.executionEngine.beforeHistoryRead(
+            this.#threadAdmissionRun(executionFence, { requestContext, memory }, { abortSignal: options?.abortSignal }),
+          ),
       });
     } catch (error) {
       // The run never started: drop its owner record rather than leave it behind.
@@ -15927,14 +15951,18 @@ export class Agent<
           throw error;
         }
       }
-      if (resumeRequestContext) await this.#durableRuntime.coverMemory(executionFence, resumeRequestContext);
+      const memory = await this.#durableRuntime.coverMemory(executionFence, resumeRequestContext);
       // A writable resume makes the run its thread's signal run again, or waits for a live holder or is refused,
       // before the suspended iteration is loaded and the approval is consumed. A refused resume leaves the run parked.
       const resumedState = (current?.context?.input as DurableAgenticWorkflowInput | undefined)?.state;
       const resumeAdmission =
         memoryInfo?.threadId && memoryInfo.resourceId && !resumedState?.memoryConfig?.readOnly
           ? await this.executionEngine.threadAdmission(
-              this.#threadAdmissionRun(executionFence, { abortSignal: options?.abortSignal }),
+              this.#threadAdmissionRun(
+                executionFence,
+                { requestContext: resumeRequestContext, memory },
+                { abortSignal: options?.abortSignal },
+              ),
               'resume',
             )
           : undefined;

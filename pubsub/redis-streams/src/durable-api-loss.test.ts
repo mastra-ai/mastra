@@ -15,22 +15,22 @@ describe('healthy durable workers survive API loss (COR-1490)', () => {
   it.each([
     { signal: 'SIGTERM', local: false, thread: false, scenario: 'remote workers complete after API SIGTERM' },
     { signal: 'SIGKILL', local: false, thread: false, scenario: 'remote workers complete after API SIGKILL' },
-    // Fixed memory on Postgres: the store admits the run to its thread (COR-1713).
+    // Memory on Postgres: the store admits the run to its thread (COR-1713).
     { signal: 'SIGTERM', local: false, thread: true, scenario: 'thread accepts the next message after API SIGTERM' },
     { signal: 'SIGKILL', local: false, thread: true, scenario: 'thread accepts the next message after API SIGKILL' },
-    // Memory given as a function can't be admitted, so the run holds the PubSub thread lease.
+    // A memory store without admission: the run holds the PubSub thread lease.
     {
       signal: 'SIGTERM',
       local: false,
       thread: true,
-      dynamicMemory: true,
+      leased: true,
       scenario: 'thread held by lease accepts the next message after API SIGTERM',
     },
     {
       signal: 'SIGKILL',
       local: false,
       thread: true,
-      dynamicMemory: true,
+      leased: true,
       scenario: 'thread held by lease accepts the next message after API SIGKILL',
     },
     { signal: 'SIGKILL', local: false, thread: false, scenario: 'remote abort reaches workers after API loss' },
@@ -49,7 +49,7 @@ describe('healthy durable workers survive API loss (COR-1490)', () => {
   ] as const)(
     '$signal, thread=$thread, local=$local: $scenario',
     async ({ signal, local, thread, scenario, ...row }) => {
-      const dynamicMemory = 'dynamicMemory' in row && row.dynamicMemory;
+      const leased = 'leased' in row && row.leased;
       const abort = scenario === 'remote abort reaches workers after API loss';
       const workerShutdown = scenario === 'worker shutdown leaves interrupted deliveries retryable';
       const suffix = randomUUID().replaceAll('-', '');
@@ -76,7 +76,7 @@ describe('healthy durable workers survive API loss (COR-1490)', () => {
             TAKEOVER_RUN_ID: runId,
             MASTRA_AGENT_THREAD_LEASE_TTL_MS: String(AGENT_LEASE_TTL_MS),
             ...(thread ? { TAKEOVER_THREAD: `thread-${suffix}` } : {}),
-            ...(dynamicMemory ? { TAKEOVER_DYNAMIC_MEMORY: '1' } : {}),
+            ...(leased ? { TAKEOVER_NOT_ADMITTED: '1' } : {}),
             POSTGRES_CONNECTION_STRING: connectionString,
             REDIS_URL: url,
             MASTRA_WORKERS: role === 'api' ? 'false' : 'orchestration',
@@ -161,7 +161,7 @@ describe('healthy durable workers survive API loss (COR-1490)', () => {
         const holdsThreadLease = () =>
           agentThreadStreamRuntime.isRunHoldingThreadLease(observer, runId, threadId, 'api-loss-resource');
         // An admitted run is the thread's stored signal run from the moment the API is gone.
-        if (thread && !dynamicMemory) expect(await memory!.getSignalRun({ threadId })).toBe(runId);
+        if (thread && !leased) expect(await memory!.getSignalRun({ threadId })).toBe(runId);
         // Sample after the coordinator's old lease has expired, while the worker still runs tools.
         await new Promise(resolve => setTimeout(resolve, AGENT_LEASE_TTL_MS + 1000));
         const during = await workflows!.getRunOwnership({ runId });
@@ -169,8 +169,8 @@ describe('healthy durable workers survive API loss (COR-1490)', () => {
         expect(during?.generation).toBe(initial?.generation);
         expect(during?.live).toBe(true);
         expect(during!.leaseExpiresAt!.getTime()).toBeGreaterThan(initial!.leaseExpiresAt!.getTime());
-        if (thread && dynamicMemory) expect(await holdsThreadLease()).toBe(true);
-        if (thread && !dynamicMemory) {
+        if (thread && leased) expect(await holdsThreadLease()).toBe(true);
+        if (thread && !leased) {
           // Still held by the live worker's run past the API's TTL, through storage rather than the PubSub lease.
           expect(await memory!.getSignalRun({ threadId })).toBe(runId);
           expect(await holdsThreadLease()).toBe(false);
@@ -198,7 +198,7 @@ describe('healthy durable workers survive API loss (COR-1490)', () => {
         expect(worker.stderr).not.toMatch(/DurableExecutionFenceError|stopped without writing/);
         if (thread) {
           // The finished run lets go of the thread, so a successor is admitted to it.
-          if (!dynamicMemory) await waitFor(async () => (await memory!.getSignalRun({ threadId })) === null);
+          if (!leased) await waitFor(async () => (await memory!.getSignalRun({ threadId })) === null);
           const followup = launch('followup');
           await waitForLine(followup, 'followup-accepted:wake:');
           expect(followup.stdout).not.toContain(`followup-accepted:wake:${runId}`);

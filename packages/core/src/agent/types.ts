@@ -451,6 +451,8 @@ export interface AgentAbortThreadOptions extends AgentThreadIdentityOptions {
    * never kills another instance's run.
    */
   localOnly?: boolean;
+  /** Request context used to resolve the agent's memory when looking up a run another process executes. */
+  requestContext?: RequestContext;
 }
 
 export interface AgentSubscribeToThreadOptions extends AgentThreadIdentityOptions {

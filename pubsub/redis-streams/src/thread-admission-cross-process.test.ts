@@ -112,7 +112,7 @@ class Server {
 }
 
 /** A thread in a fresh schema and Redis prefix, and the servers that share it. */
-async function deployment(engine: Engine) {
+async function deployment(engine: Engine, env: Record<string, string> = {}) {
   const id = randomUUID().replace(/-/g, '').slice(0, 12);
   const dir = await makeStorageDir('mastra-thread-admission-');
   const schema = `ta_${id}`;
@@ -154,6 +154,7 @@ async function deployment(engine: Engine) {
           RESOURCE: thread.resourceId,
           THREAD: thread.threadId,
           DIR: dir.dir,
+          ...env,
           ...extra,
         },
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -233,7 +234,7 @@ function overlap(a: { open: ServerEvent[]; close: ServerEvent[] }, b: { open: Se
 
 describe('a thread runs one turn at a time across servers', () => {
   let current: Awaited<ReturnType<typeof deployment>> | undefined;
-  const start = async (engine: Engine) => (current = await deployment(engine));
+  const start = async (engine: Engine, env?: Record<string, string>) => (current = await deployment(engine, env));
   afterEach(async ({ task }) => {
     const d = current;
     current = undefined;
@@ -1326,6 +1327,80 @@ describe('a thread runs one turn at a time across servers', () => {
       expect(await workflows.getRunOwnership({ runId })).toEqual(claimBefore);
       expect(await memory.getSignalRun({ threadId: d.thread.threadId })).toBeNull();
       expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
+  });
+
+  // Memory given as a function of the request (one database per tenant): each server resolves it with its own request's
+  // context, and it throws without one.
+  describe.each(ENGINES)('%s, memory given as a function', engine => {
+    const perTenant = { FUNCTION_MEMORY: '1' };
+
+    it('a turn started while another server runs one waits for it and reads its history', async () => {
+      const d = await start(engine, perTenant);
+      const [a, b] = await Promise.all([d.server('a'), d.server('b')]);
+      d.hold('first');
+      a.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      await d.opened('first');
+      b.send({ cmd: 'stream', text: 'ask: what is my name?' });
+
+      expect(await d.waitedOrWent('second')).toBe('waited');
+      d.release('first');
+      const [first, second] = await Promise.all([a.next('done'), b.next('done')]);
+      expect(first).toMatchObject({ reply: 'noted' });
+      expect(second).toMatchObject({ reply: 'name-known:true' });
+    }, 180_000);
+
+    it('a server that never saw the turn is shown it, sends it a message and stops it', async () => {
+      const d = await start(engine, perTenant);
+      const owner = await d.server('owner');
+      // Two holds: the message cuts the first model call short, and the abort lands in the call that took it.
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      const { runId } = await owner.next('started');
+      await d.opened('first');
+      const port = await getFreePort();
+      const cold = await d.server('cold', { PORT: String(port) });
+      await waitForServerHttp(`http://localhost:${port}`);
+      cold.send({ cmd: 'history' });
+      expect(await cold.next('history')).toMatchObject({ activeRunId: runId });
+      d.hold('first');
+      cold.send({ cmd: 'signal', text: 'SIGNAL_T: also add a note' });
+      expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
+      await until(() => d.events('model-open', 'first').some(call => call.signal), 'the turn to take the message');
+
+      const done = owner.next('done');
+      const response = await fetch(`http://localhost:${port}/api/agents/support/threads/abort`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(d.thread),
+        signal: AbortSignal.timeout(30_000),
+      });
+      expect({ status: response.status, body: await response.json() }).toEqual({
+        status: 200,
+        body: { aborted: true },
+      });
+      expect((await done).reply).toBe('');
+      expect(cold.all('admission-refused')).toEqual([]);
+    }, 180_000);
+
+    it('an approval given on another server waits for the turn running there meanwhile, then runs once', async () => {
+      const d = await start(engine, perTenant);
+      const owner = await d.server('owner');
+      owner.send({ cmd: 'park', text: 'pay: the invoice' });
+      const { runId } = await owner.next('parked');
+      const [other, approver] = await Promise.all([d.server('other'), d.server('approver')]);
+      d.hold('B');
+      other.send({ cmd: 'stream', text: 'direct: hello' });
+      await d.opened('B');
+      await owner.kill();
+      approver.send({ cmd: 'approve', runId });
+
+      expect(await d.waitedOrWent('A-resumed')).toBe('waited');
+      d.release('B');
+      const [direct, approved] = await Promise.all([other.next('done'), approver.next('approved')]);
+      expect(direct).toMatchObject({ reply: 'B aPaid=false' });
+      expect(approved).toMatchObject({ reply: 'A paid' });
+      expect(d.events('pay-executed')).toHaveLength(1);
     }, 180_000);
   });
 

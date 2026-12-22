@@ -270,13 +270,15 @@ export interface PreparationOptions<OUTPUT = undefined> {
    */
   resumedSignalsStored?: boolean;
   /**
-   * Set when the agent's memory store admits its runs to their threads (see `threadAdmissionStore`). Makes a
-   * writable start the thread's signal run before input processors read history; throws when it may not be. An
-   * admitted run keeps its signals in that store on every engine, so a sender that only knows the store's holder
-   * reaches it with a row.
+   * The admission of a run with the resolved `memory`, when its store admits the agent's runs to their threads (see
+   * `threadAdmissionStore`). Makes a writable start the thread's signal run before input processors read history;
+   * throws when it may not be. An admitted run keeps its signals in that store on every engine, so a sender that only
+   * knows the store's holder reaches it with a row.
    * @internal
    */
-  admitThread?: (args: { threadId: string; resourceId: string }) => Promise<void>;
+  threadAdmission?: (
+    memory: MastraMemory,
+  ) => Promise<((args: { threadId: string; resourceId: string }) => Promise<void>) | undefined>;
 }
 
 /**
@@ -334,7 +336,7 @@ async function prepareInScope<OUTPUT>(
     durableAgentName,
     signalsStored: signalsStoredOption = false,
     resumedSignalsStored,
-    admitThread,
+    threadAdmission,
   } = options;
 
   // Public-facing identity: use the durable wrapper's ID/name for all
@@ -491,6 +493,8 @@ async function prepareInScope<OUTPUT>(
 
   // Add user messages. A start that may wait for admission adds them after it (below), so generated timestamps
   // follow the turn it waited for. Caller-supplied times are left as they are.
+  const { memory } = resolvedMemory;
+  const admitThread = memory && threadId && resourceId ? await threadAdmission?.(memory) : undefined;
   if (!admitThread) messageList.add(messages, 'input');
 
   // 6. Establish the memory/thread context BEFORE resolving input processors.
@@ -504,7 +508,6 @@ async function prepareInScope<OUTPUT>(
   // config, and the injector is silently omitted — so stored working memory is
   // saved by the update-working-memory tool but never read back into the prompt.
   // Setting the context first keeps read (inject) and write (tool) in sync.
-  const { memory } = resolvedMemory;
   const memoryConfig = withMemoryReadOnlyDefault(callMemoryConfig, memory);
   let { existingThread } = resolvedMemory;
   let signalsStore: ThreadSignalsStore | undefined;

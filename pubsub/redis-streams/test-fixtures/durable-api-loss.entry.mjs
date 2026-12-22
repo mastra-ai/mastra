@@ -109,11 +109,10 @@ const model = {
     };
   },
 };
-// Fixed memory on Postgres lets the store admit the thread's runs. Memory given as a function can't be admitted
-// (TAKEOVER_DYNAMIC_MEMORY), so those runs hold the thread through the PubSub thread lease instead.
-function threadMemory() {
-  const memory = new Memory({ storage, options: { generateTitle: false } });
-  return process.env.TAKEOVER_DYNAMIC_MEMORY ? () => memory : memory;
+// Memory on Postgres lets the store admit the thread's runs. With TAKEOVER_NOT_ADMITTED the store has no admission, so
+// those runs hold the thread through the PubSub thread lease instead.
+if (process.env.TAKEOVER_NOT_ADMITTED) {
+  Object.defineProperty(await storage.getStore('memory'), 'tryAdmitSignalRun', { value: undefined });
 }
 const agent = createEventedAgent({
   agent: new Agent({
@@ -122,7 +121,7 @@ const agent = createEventedAgent({
     instructions: 'Perform all operations.',
     model,
     tools: { slowTool: tool },
-    memory: process.env.TAKEOVER_THREAD ? threadMemory() : undefined,
+    memory: process.env.TAKEOVER_THREAD ? new Memory({ storage, options: { generateTitle: false } }) : undefined,
   }),
 });
 const mastra = new Mastra({ storage, pubsub, agents: { [agent.id]: agent } });
