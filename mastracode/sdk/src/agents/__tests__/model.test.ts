@@ -574,11 +574,11 @@ describe('resolveModel', () => {
 
     // An automatic run on Personal routing: nobody can sign in as the Factory, so "connect the provider" is a dead end.
     it.each([
-      { chosen: true, missing: 'No usable openai credential is available for openai/gpt-4o.' },
-      { chosen: false, missing: 'No model is set for this chat.' },
+      { chosen: true, missing: 'No usable openai credential is available for openai/gpt-4o.', next: 'try again' },
+      { chosen: false, missing: 'No model is set for this chat.', next: 'pick a model in this chat' },
     ])(
       'points a session the Factory runs itself at model routing (model chosen: $chosen)',
-      async ({ chosen, missing }) => {
+      async ({ chosen, missing, next }) => {
         setCredentialStoreProvider(
           () => ({
             allowEnvironmentFallback: false,
@@ -608,7 +608,7 @@ describe('resolveModel', () => {
 
         await expect(resolution).rejects.toThrow(ProviderAuthRequiredError);
         await expect(resolution).rejects.toThrow(
-          `${missing} This session runs as the Factory, which has no personal credentials, but model routing sends it to personal ones. Switch model routing to Factory under Settings → Models, then try again.`,
+          `${missing} This session runs as the Factory, which has no personal credentials, but model routing sends it to personal ones. Switch model routing to Factory under Settings → Models, then ${next}.`,
         );
       },
     );
