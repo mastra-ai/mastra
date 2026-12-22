@@ -707,14 +707,16 @@ export class AgenticLoopBuilder<Tools extends ToolSet = ToolSet, OUTPUT = undefi
 
     return async (predicateParams: any) => {
       const rt = this.resolveRuntime(predicateParams);
-      const continues = await decide(predicateParams, rt);
-      const unanswered = this.#unansweredSignals;
-      this.#unansweredSignals = [];
-      // A stop condition, iteration hook, or step budget can end the run right
-      // after a drain; no request consumes those signals, so the runtime's
-      // end-of-run handoff answers them in a follow-up turn instead (#33381).
-      if (!continues && unanswered.length > 0) rt.returnUnansweredSignals?.(unanswered);
-      return continues;
+      try {
+        const continues = await decide(predicateParams, rt);
+        // A stop condition, iteration hook, or step budget can end the run right
+        // after a drain; no request consumes those signals, so the runtime's
+        // end-of-run handoff answers them in a follow-up turn instead (#33381).
+        if (!continues && this.#unansweredSignals.length > 0) rt.returnUnansweredSignals?.(this.#unansweredSignals);
+        return continues;
+      } finally {
+        this.#unansweredSignals = [];
+      }
     };
   }
 

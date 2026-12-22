@@ -96,4 +96,87 @@ describeForAllEngines('AIMock scenario: follow-up delivered into a run that then
       });
     },
   );
+
+  itOnQueuedSignals('keeps drained follow-ups ahead of one sent while the run stops', async () => {
+    const threadId = `follow-up-order-${engine}`;
+    const resourceId = 'follow-up-order-user';
+    const [first, second, third] = ['ordered follow-up A', 'ordered follow-up B', 'ordered follow-up C'];
+
+    let signalAgent: any;
+    const send = async (contents: string) =>
+      (await signalAgent.sendSignal({ type: 'user-message', contents }, { resourceId, threadId })).accepted;
+    const doWork = createTool({
+      id: 'do_work',
+      description: 'Performs work; the user sends two follow-ups while it runs',
+      inputSchema: z.object({}),
+      outputSchema: z.object({ ok: z.boolean() }),
+      execute: async () => {
+        await send(first);
+        await send(second);
+        return { ok: true };
+      },
+    });
+
+    const memory = new MockMemory();
+    const shared = await createSharedAgent(getMock(), { tools: { do_work: doWork }, memory, engine });
+    signalAgent = shared.agent;
+    let sentThird = false;
+    const view = await shared.agent.subscribeToThread({ resourceId, threadId });
+    const signalParts: string[] = [];
+    void (async () => {
+      for await (const chunk of view.stream as AsyncIterable<any>) {
+        if (chunk?.type !== 'data-user-message') continue;
+        const label = JSON.stringify(chunk).match(/ordered follow-up [ABC]/)?.[0];
+        if (label) signalParts.push(label);
+      }
+    })().catch(() => {});
+
+    await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'Please do the work.',
+      sharedAgent: shared,
+      memory,
+      threadId,
+      resourceId,
+      // A and B are already drained when the hook runs; C arrives as the run stops.
+      onIterationComplete: async () => {
+        if (!sentThird) {
+          sentThird = true;
+          await send(third);
+        }
+        return { continue: false };
+      },
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', userMessage: 'ordered follow-up' }, { content: 'answered the follow-ups' });
+        llm.on(
+          { endpoint: 'chat', userMessage: 'Please do the work.' },
+          { toolCalls: [{ id: 'call_work', name: 'do_work', arguments: {} }] },
+        );
+      },
+    });
+
+    await vi.waitFor(
+      () =>
+        expect(
+          getMock()
+            .getRequests()
+            .some(request => requestText(request).includes(third)),
+        ).toBe(true),
+      { timeout: 10_000 },
+    );
+    const next = requestText(
+      getMock()
+        .getRequests()
+        .find(request => requestText(request).includes(third)),
+    );
+    const positions = [first, second, third].map(contents => next.indexOf(contents));
+    expect(positions.every(position => position >= 0)).toBe(true);
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
+
+    // The follow-up turn delivers the handed-back batch first, in drain order, then C.
+    await vi.waitFor(() => expect(signalParts).toHaveLength(5));
+    expect(signalParts).toEqual([first, second, first, second, third]);
+    view.unsubscribe?.();
+  });
 });
