@@ -320,7 +320,9 @@ describe('active thread schedules', () => {
     const tsx = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
     const fixture = fileURLToPath(new URL('./__fixtures__/schedule-window.ts', import.meta.url));
     const windows = ['a', 'a', 'b'].map(threadId => {
-      const child = spawn(process.execPath, ['--import', tsx, fixture, url, join(profile, 'local'), threadId]);
+      // Node's own warnings depend on the environment; stderr should show only schedule errors.
+      const env = { ...process.env, NODE_NO_WARNINGS: '1' };
+      const child = spawn(process.execPath, ['--import', tsx, fixture, url, join(profile, 'local'), threadId], { env });
       const window = { child, out: '', err: '' };
       child.stdout.on('data', data => (window.out += data));
       child.stderr.on('data', data => (window.err += data));
