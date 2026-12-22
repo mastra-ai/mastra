@@ -43,12 +43,18 @@ import { generateTableSQL } from '../operations';
 import { formatTableName, parseDateTime, quoteIdentifier, transformToSqlValue } from '../utils';
 
 const WORKFLOW_SNAPSHOT_STATUS_INDEX = 'mastra_workflow_snapshot_name_status_createdat_idx';
+const WORKFLOW_SNAPSHOT_STATUS_COLUMN = 'snapshot_status';
 
 /**
- * Index for the status filter in `listWorkflowRuns()`, which run recovery repeats on a timer.
- * MySQL matches that filter to the indexed expression, so keep the two in step. Needs MySQL 8.0.13+.
+ * Column and index for the status filter in `listWorkflowRuns()`, which run recovery repeats on a timer.
+ * MySQL matches that filter to the column's expression, so keep the two in step.
+ *
+ * An index directly on the expression would block every write to the table while it builds. Adding the
+ * column first avoids that, and `LOCK=NONE` makes MySQL refuse rather than block. `INVISIBLE` keeps the
+ * column out of `SELECT *` and needs MySQL 8.0.23+.
  */
-const WORKFLOW_SNAPSHOT_STATUS_INDEX_SQL = `CREATE INDEX ${quoteIdentifier(WORKFLOW_SNAPSHOT_STATUS_INDEX, 'index name')} ON ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} (${quoteIdentifier('workflow_name', 'column name')}, (CAST(${quoteIdentifier('snapshot', 'column name')}->>'$.status' AS CHAR(32) CHARACTER SET utf8mb4) COLLATE utf8mb4_bin), ${quoteIdentifier('createdAt', 'column name')})`;
+const WORKFLOW_SNAPSHOT_STATUS_COLUMN_SQL = `ALTER TABLE ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} ADD COLUMN ${quoteIdentifier(WORKFLOW_SNAPSHOT_STATUS_COLUMN, 'column name')} VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (CAST(${quoteIdentifier('snapshot', 'column name')}->>'$.status' AS CHAR(32) CHARACTER SET utf8mb4) COLLATE utf8mb4_bin) VIRTUAL INVISIBLE, ALGORITHM=INSTANT`;
+const WORKFLOW_SNAPSHOT_STATUS_INDEX_SQL = `CREATE INDEX ${quoteIdentifier(WORKFLOW_SNAPSHOT_STATUS_INDEX, 'index name')} ON ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} (${quoteIdentifier('workflow_name', 'column name')}, ${quoteIdentifier(WORKFLOW_SNAPSHOT_STATUS_COLUMN, 'column name')}, ${quoteIdentifier('createdAt', 'column name')}) ALGORITHM=INPLACE LOCK=NONE`;
 
 const DUPLICATE_KEY_ERROR_CODES = new Set([1062, 'ER_DUP_ENTRY']);
 
@@ -165,6 +171,7 @@ export class WorkflowsMySQL extends WorkflowsStorage {
         schema: TABLE_SCHEMAS[TABLE_WORKFLOW_SNAPSHOT],
         compositePrimaryKey: ['workflow_name', 'run_id'],
       }),
+      `${WORKFLOW_SNAPSHOT_STATUS_COLUMN_SQL};`,
       `${WORKFLOW_SNAPSHOT_STATUS_INDEX_SQL};`,
       generateTableSQL({
         tableName: TABLE_WORKFLOW_RUN_OWNERS as TABLE_NAMES,
@@ -211,10 +218,11 @@ export class WorkflowsMySQL extends WorkflowsStorage {
    */
   async createDefaultIndexes(): Promise<void> {
     if (this.#skipDefaultIndexes) return;
-    await this.operations.createIndexFromStatement({
+    await this.operations.createIndexOnGeneratedColumn({
       name: WORKFLOW_SNAPSHOT_STATUS_INDEX,
       table: TABLE_WORKFLOW_SNAPSHOT,
-      sql: WORKFLOW_SNAPSHOT_STATUS_INDEX_SQL,
+      columnSql: WORKFLOW_SNAPSHOT_STATUS_COLUMN_SQL,
+      indexSql: WORKFLOW_SNAPSHOT_STATUS_INDEX_SQL,
     });
   }
 

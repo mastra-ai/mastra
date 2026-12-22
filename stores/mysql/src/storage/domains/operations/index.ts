@@ -370,11 +370,27 @@ export class StoreOperationsMySQL extends StoreOperations {
     return existing.length > 0;
   }
 
-  /** Creates an index `createIndex` can't describe, such as one on an expression, unless it exists. */
-  async createIndexFromStatement({ name, table, sql }: { name: string; table: string; sql: string }): Promise<void> {
+  /** Adds a generated column and an index that uses it, unless the index exists. */
+  async createIndexOnGeneratedColumn({
+    name,
+    table,
+    columnSql,
+    indexSql,
+  }: {
+    name: string;
+    table: string;
+    columnSql: string;
+    indexSql: string;
+  }): Promise<void> {
     try {
       if (await this.hasIndex(table, name)) return;
-      await this.pool.query(sql);
+      try {
+        await this.pool.query(columnSql);
+      } catch (error) {
+        // Left by an index build that did not finish, or just added by another process.
+        if ((error as { code?: string }).code !== 'ER_DUP_FIELDNAME') throw error;
+      }
+      await this.pool.query(indexSql);
       this.schemaSnapshot?.indexes.add(indexKey(table, name));
     } catch (error) {
       // Log but don't throw - indexes are performance optimizations

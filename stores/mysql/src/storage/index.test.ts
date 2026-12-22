@@ -280,15 +280,20 @@ describe('retention', () => {
 // https://github.com/mastra-ai/mastra/issues/33890
 describe('MySQL workflow status index', () => {
   const INDEX = 'mastra_workflow_snapshot_name_status_createdat_idx';
+  const COLUMN = 'snapshot_status';
+  const DROP_INDEX = `DROP INDEX \`${INDEX}\` ON \`mastra_workflow_snapshot\``;
+  const DROP_COLUMN = `ALTER TABLE \`mastra_workflow_snapshot\` DROP COLUMN \`${COLUMN}\``;
 
   it('can be created from the exported DDL when the connection character set is Latin1', async () => {
-    const statement = WorkflowsMySQL.getExportDDL().find(ddl => ddl.includes(INDEX))!;
+    const statements = WorkflowsMySQL.getExportDDL().filter(ddl => ddl.includes(COLUMN));
+    expect(statements).toHaveLength(2);
     const setup = new MySQLStore({ ...TEST_CONFIG, id: 'mysql-status-index-latin1' });
     const pool = createPool({ ...TEST_CONFIG, connectionLimit: 1, charset: 'latin1_swedish_ci' });
     try {
       await setup.init();
-      await pool.query(`DROP INDEX \`${INDEX}\` ON \`mastra_workflow_snapshot\``);
-      await expect(pool.query(statement)).resolves.toBeDefined();
+      await pool.query(DROP_INDEX);
+      await pool.query(DROP_COLUMN);
+      for (const statement of statements) await expect(pool.query(statement)).resolves.toBeDefined();
     } finally {
       await setup.close();
       await pool.end();
@@ -312,7 +317,10 @@ describe('MySQL workflow status index', () => {
     try {
       // A table from before the index existed, with runs already in it.
       await before.init();
-      if (await hasIndex()) await pool.query(`DROP INDEX \`${INDEX}\` ON \`mastra_workflow_snapshot\``);
+      if (await hasIndex()) {
+        await pool.query(DROP_INDEX);
+        await pool.query(DROP_COLUMN);
+      }
       const seed = (await before.getStore('workflows'))!;
       await seed.dangerouslyClearAll();
       for (let i = 0; i < 200; i++) {
@@ -346,6 +354,67 @@ describe('MySQL workflow status index', () => {
     } finally {
       await before.close();
       await after.close();
+      await pool.end();
+    }
+  });
+
+  it('finishes a build that stopped after adding the column', async () => {
+    const first = new MySQLStore({ ...TEST_CONFIG, id: 'mysql-status-index-partial' });
+    const second = new MySQLStore({ ...TEST_CONFIG, id: 'mysql-status-index-retry' });
+    const pool = createPool({ ...TEST_CONFIG, connectionLimit: 1 });
+    try {
+      await first.init();
+      await pool.query(DROP_INDEX);
+      await second.init();
+      await expect(pool.query(DROP_INDEX)).resolves.toBeDefined();
+      await second.init();
+    } finally {
+      await first.close();
+      await second.close();
+      await pool.end();
+    }
+  });
+
+  it('lets runs be saved while the index builds', async () => {
+    const setup = new MySQLStore({ ...TEST_CONFIG, id: 'mysql-status-index-online' });
+    const pool = createPool({ ...TEST_CONFIG, connectionLimit: 1 });
+    try {
+      await setup.init();
+      const workflows = (await setup.getStore('workflows')) as WorkflowsMySQL;
+      await workflows.dangerouslyClearAll();
+      await pool.query(DROP_INDEX);
+      await pool.query(DROP_COLUMN);
+      // Enough data for the build to outlast many writes.
+      const snapshot = JSON.stringify({ status: 'success', context: { pad: 'x'.repeat(8000) } });
+      for (let batch = 0; batch < 60; batch++) {
+        const now = new Date();
+        const rows = Array.from({ length: 500 }, (_, i) => ['wf', `run-${batch}-${i}`, snapshot, now, now]);
+        await pool.query(
+          'INSERT INTO mastra_workflow_snapshot (workflow_name, run_id, snapshot, createdAt, updatedAt) VALUES ?',
+          [rows],
+        );
+      }
+
+      let building = true;
+      const build = workflows.createDefaultIndexes().finally(() => (building = false));
+      let saved = 0;
+      while (building) {
+        await workflows.persistWorkflowSnapshot({
+          workflowName: 'wf',
+          runId: 'live',
+          snapshot: { status: 'running', context: {} } as any,
+        });
+        if (building) saved++;
+      }
+      await build;
+
+      await expect(pool.query(DROP_INDEX)).resolves.toBeDefined();
+      await workflows.createDefaultIndexes();
+      // A build that blocks writes lets only the first few through.
+      expect(saved).toBeGreaterThan(20);
+    } finally {
+      await (await setup.getStore('workflows'))?.dangerouslyClearAll();
+      await setup.close();
       await pool.end();
     }
   });
