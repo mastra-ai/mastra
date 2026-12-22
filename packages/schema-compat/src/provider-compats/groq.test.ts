@@ -100,3 +100,12 @@ it('keeps Groq intersections that constrain additional keys', () => {
   const wire = layer.processToJSONSchema({ type: 'object', properties: { labels } });
   expect(wire.properties?.labels).toEqual(labels);
 });
+
+it('retains a false Groq intersection member rather than allowing every value', () => {
+  const layer = new OpenAISchemaCompatLayer(
+    { provider: 'groq.chat', modelId: 'openai/gpt-oss-120b', supportsStructuredOutputs: false },
+    { strict: false },
+  );
+  const wire = layer.processToJSONSchema({ type: 'object', properties: { blocked: { allOf: [false] } } });
+  expect(wire.properties?.blocked).toEqual({ allOf: [false] });
+});
