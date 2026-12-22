@@ -3652,6 +3652,11 @@ export const SUBSCRIBE_AGENT_THREAD_ROUTE = createRoute({
               scheduleHeartbeat();
             }, 25_000);
           };
+          // The client may have disconnected while subscribeToThread was loading history.
+          if (abortSignal?.aborted) {
+            cleanup(controller);
+            return;
+          }
           const abortCleanup = () => cleanup(controller);
           abortSignal?.addEventListener('abort', abortCleanup, { once: true });
           scheduleHeartbeat();

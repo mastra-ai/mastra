@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MastraClient } from '../client';
 import type { Agent } from '../resources/agent';
 import { processMastraNetworkStream, processMastraStream } from './process-mastra-stream';
+import { createSseEventSplitter } from './sse-event-splitter';
 
 const event = (text: string) => ({ type: 'text-delta', payload: { id: '1', text } });
 const sse = (text: string) => `data: ${JSON.stringify(event(text))}`;
@@ -48,8 +49,37 @@ const countScannedText = () => {
   };
 };
 
+it('keeps consecutive blank lines out of the final event at EOF', () => {
+  const split = createSseEventSplitter();
+  const frames = [...split('data: first\n\n\n\n\n'), ...split('data: last'), ...split('', true)];
+  expect(frames.filter(Boolean)).toEqual(['data: first', 'data: last']);
+});
+
 for (const process of [processMastraStream, processMastraNetworkStream]) {
   describe(process.name, () => {
+    it.each([1, 4096])('delivers both events across mixed blank lines with %i-byte reads', async size => {
+      const chunks: unknown[] = [];
+      await process({
+        stream: bytesStream('data: {"k":1}\n\r\n\ndata: {"k":2}\n\n', size),
+        onChunk: chunk => {
+          chunks.push(chunk);
+        },
+      });
+      expect(chunks).toEqual([{ k: 1 }, { k: 2 }]);
+    });
+
+    it.each([1, 4096])('reads CRLF and CR frames without splitting a single CRLF with %i-byte reads', async size => {
+      const chunks: unknown[] = [];
+      const wire = `${sse('first')}\r\n\r\n${sse('second')}\r\r${sse('incomplete')}\r\n`;
+      await process({
+        stream: bytesStream(wire, size),
+        onChunk: chunk => {
+          chunks.push(chunk);
+        },
+      });
+      expect(chunks).toEqual([event('first'), event('second')]);
+    });
+
     it('bounds delimiter scans for a large fragmented event (#28188)', async () => {
       const wire = `${sse('x'.repeat(128 * 1024))}\n\ndata: [DONE]\n\n`;
       const counter = countScannedText();
@@ -206,6 +236,18 @@ describe('MastraClient agent.stream SSE readers', () => {
     } finally {
       reader.releaseLock();
     }
+  });
+
+  it('delivers CRLF-framed events through agent.stream and processDataStream', async () => {
+    wire = `${sse('first')}\r\n\r\n${sse('second')}\r\n\r\ndata: [DONE]\r\n\r\n`;
+    const result = await new MastraClient({ baseUrl, retries: 0 }).getAgent('a').stream('hi');
+    const chunks: unknown[] = [];
+    await result.processDataStream({
+      onChunk: async chunk => {
+        chunks.push(chunk);
+      },
+    });
+    expect(chunks).toEqual([event('first'), event('second')]);
   });
 
   it('flushes an unterminated final event on the returned stream and removes DONE', async () => {

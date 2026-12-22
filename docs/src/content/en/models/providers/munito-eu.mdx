@@ -7,7 +7,7 @@ description: "Browse Munito AI (EU) model IDs, capabilities, context windows, an
 
 # <img src="https://models.dev/logos/munito-eu.svg" alt="Munito AI (EU) logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Munito AI (EU)
 
-Access 11 Munito AI (EU) models through Mastra's model router. Authentication is handled automatically using the `MUNITO_API_KEY` environment variable.
+Access 12 Munito AI (EU) models through Mastra's model router. Authentication is handled automatically using the `MUNITO_API_KEY` environment variable.
 
 Learn more in the [Munito AI (EU) documentation](https://docs.munito.ai/regions).
 
@@ -92,6 +92,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 29491,
     "inputCost": 0.11,
     "outputCost": 0.33
+  },
+  {
+    "model": "munito-eu/munito/deepseek-v4.1-flash-1017-abliterated",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 943718,
+    "inputCost": 0.3,
+    "outputCost": 1
   },
   {
     "model": "munito-eu/qwen/qwen4-35b-a3b",

@@ -32,22 +32,7 @@
     "umans-qwen3.6-35b-a3b"
   ],
   "reasoning": {
-    "umans-kimi-k3": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "umans-glm-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "umans-coder": [
+    "umans-deepseek-v4.1-flash-1017": [
       {
         "type": "toggle"
       },
@@ -65,7 +50,22 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "umans-deepseek-v4.1-flash-1017": [
+    "umans-glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "umans-qwen3.6-35b-a3b": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "umans-flash": [
       {
         "type": "toggle"
       },
@@ -74,13 +74,13 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "umans-glm-5.3-flash": [
+    "umans-glm-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "umans-deepseek-v4-flash-0731": [
+    "umans-kimi-k3": [
       {
         "type": "toggle"
       },
@@ -98,7 +98,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "umans-flash": [
+    "umans-coder": [
       {
         "type": "toggle"
       },
@@ -107,13 +107,13 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "umans-qwen3.6-35b-a3b": [
+    "umans-deepseek-v4-flash-0731": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["low", "high", "max"]
       }
     ]
   }

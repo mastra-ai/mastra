@@ -3694,6 +3694,10 @@ export class Workflow<
       const reused = this.liveRun(runIdToUse);
       // A cached run takes a lease passed here for its next claim; a claim it holds keeps its length.
       if (reused && options?.leaseTtlMs !== undefined) setRunLeaseTtlMs(reused, leaseTtlMs);
+      // A cached run takes the resourceId passed here, as a rebuilt one does.
+      if (reused && options?.resourceId !== undefined) {
+        (reused as { resourceId?: string }).resourceId = options.resourceId;
+      }
       const run: Run<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext, TStorageVersion, TStartInput> =
         reused ??
         new Run({
