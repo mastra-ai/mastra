@@ -28,10 +28,9 @@
     "Qwen4-35B-A3B"
   ],
   "reasoning": {
-    "DeepSeek-V4.1-Flash": [
+    "MiniCPM-V-4.7-35B-A3B": [
       {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        "type": "toggle"
       }
     ],
     "Qwen4-35B-A3B": [
@@ -40,12 +39,7 @@
         "values": ["none", "low", "high", "xhigh"]
       }
     ],
-    "MiniCPM5-2B": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "DeepSeek-V4-Flash": [
+    "DeepSeek-V4.1-Flash": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -62,9 +56,15 @@
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "MiniCPM-V-4.7-35B-A3B": [
+    "MiniCPM5-2B": [
       {
         "type": "toggle"
+      }
+    ],
+    "DeepSeek-V4-Flash": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ]
   }

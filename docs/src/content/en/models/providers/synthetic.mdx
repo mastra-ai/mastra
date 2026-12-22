@@ -7,7 +7,7 @@ description: "Browse Synthetic model IDs, capabilities, context windows, and pri
 
 # <img src="https://models.dev/logos/synthetic.svg" alt="Synthetic logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Synthetic
 
-Access 8 Synthetic models through Mastra's model router. Authentication is handled automatically using the `SYNTHETIC_API_KEY` environment variable.
+Access 9 Synthetic models through Mastra's model router. Authentication is handled automatically using the `SYNTHETIC_API_KEY` environment variable.
 
 Learn more in the [Synthetic documentation](https://synthetic.new/pricing).
 
@@ -58,7 +58,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 3
   },
   {
-    "model": "synthetic/hf:deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "model": "synthetic/hf:deepseek-ai/DeepSeek-V4.1-Flash-1214",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
@@ -101,9 +101,21 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 262144,
-    "maxOutput": 131072,
+    "maxOutput": 65536,
     "inputCost": 0.45,
-    "outputCost": 3.6
+    "outputCost": 2.2
+  },
+  {
+    "model": "synthetic/hf:thinkingmachines/Inkling-2-Mini",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1024000,
+    "maxOutput": 65536,
+    "inputCost": 0.08,
+    "outputCost": 0.4
   },
   {
     "model": "synthetic/hf:zai-org/GLM-4.7-Flash",
