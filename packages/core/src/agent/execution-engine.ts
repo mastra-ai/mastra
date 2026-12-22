@@ -117,7 +117,7 @@ export abstract class AgentExecutionEngine {
 
   /**
    * The memory store that admits this agent's runs to their threads, or `undefined` when they take the thread lease.
-   * `memory` is the agent's fixed memory instance; `resolveMemory` resolves it with Mastra's storage. `buses` reads
+   * `memory` is the agent's memory instance; `resolveMemory` resolves it with Mastra's storage. `buses` reads
    * the buses the agent's runs use besides Mastra's (its pubsub and its run stream bus) at the time of the call.
    * A settled answer is returned without a promise; until then every caller gets the pending one. Read-only calls
    * are never admitted, whatever this answers.

@@ -129,9 +129,15 @@ const READ_COMMITTED: TxOptions = { isolationLevel: 'read committed' };
 const READ_ONLY_UNTIL_BEGIN: TxOptions = { readOnlyUntilBegin: true };
 const READ_COMMITTED_READ_ONLY_UNTIL_BEGIN: TxOptions = { ...READ_COMMITTED, ...READ_ONLY_UNTIL_BEGIN };
 
-/** Thrown inside `tryAdmitSignalRun`'s transaction to roll it back and answer with the current signal run. */
-class SignalRunAdmissionRefused extends Error {
-  constructor(readonly holder: string | null) {
+/**
+ * Thrown inside `tryAdmitSignalRun`'s transaction to roll it back, then answered from `holder`: admitted when the
+ * thread already names the admitting run, refused otherwise (with `inputGone` when an input row was gone).
+ */
+class SignalRunAdmissionRollback extends Error {
+  constructor(
+    readonly holder: string | null,
+    readonly inputGone = false,
+  ) {
     super('signal run admission refused');
   }
 }
@@ -2505,13 +2511,15 @@ export class MemoryPG extends MemoryStorage {
     fence,
     predecessor,
     resume = false,
+    inputIds = [],
   }: {
     threadId: string;
     resourceId: string;
     fence: RunFence;
     predecessor?: { fence: RunFence; consumedIds: string[] };
     resume?: boolean;
-  }): Promise<{ acquired: true } | { acquired: false; holder: string | null }> {
+    inputIds?: string[];
+  }): Promise<{ acquired: true } | { acquired: false; holder: string | null; inputGone?: true }> {
     assertNotQueueThreadId(threadId, 'tryAdmitSignalRun');
     if (predecessor?.fence.runId === fence.runId) {
       throw new MastraError({
@@ -2524,6 +2532,7 @@ export class MemoryPG extends MemoryStorage {
     }
     const threadsTable = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.#schema) });
     const messagesTable = getTableName({ indexName: TABLE_MESSAGES, schemaName: getSchemaName(this.#schema) });
+    const inputs = [...new Set(inputIds)];
     try {
       return await this.#db.client.tx(async t => {
         // Fence rows before the thread row, as every fenced write locks them. The two fence rows go in
@@ -2541,27 +2550,28 @@ export class MemoryPG extends MemoryStorage {
           `SELECT "resourceId", "signalRunId" FROM ${threadsTable} WHERE id = $1 FOR UPDATE`,
           [threadId],
         );
-        if (!thread || thread.resourceId !== resourceId) {
-          throw new MastraError({
+        const notFound = () =>
+          new MastraError({
             id: createStorageErrorId('PG', 'TRY_ADMIT_SIGNAL_RUN', 'THREAD_NOT_FOUND'),
             domain: ErrorDomain.STORAGE,
             category: ErrorCategory.USER,
             text: `Thread ${threadId} not found for resource ${resourceId}`,
             details: { threadId, resourceId },
           });
-        }
+        if (!thread) throw notFound();
         const holder = thread.signalRunId ?? null;
-        // Already the signal run (a retry of an admission that committed): answered as admitted below, with
-        // nothing checked or moved, so rows sent to it meanwhile stay claimable. Throwing rolls back a
-        // predecessor raise.
-        if (holder === fence.runId) throw new SignalRunAdmissionRefused(holder);
+        // Already the signal run (a retry of an admission that committed, or a resume of a run whose thread has
+        // since moved to another resource): answered as admitted below, with nothing checked or moved, so rows
+        // sent to it meanwhile stay claimable. Throwing rolls back a predecessor raise.
+        if (holder === fence.runId) throw new SignalRunAdmissionRollback(holder);
+        if (thread.resourceId !== resourceId) throw notFound();
         if (predecessor) {
           // A refused raise must not survive either: throwing rolls back the raise of a run that moved on.
-          if (!raised || holder !== predecessor.fence.runId) throw new SignalRunAdmissionRefused(holder);
+          if (!raised || holder !== predecessor.fence.runId) throw new SignalRunAdmissionRollback(holder);
         } else if (holder !== null) {
           return { acquired: false as const, holder };
         }
-        await runFlight(t, () => [
+        const results = await runFlight(t, () => [
           // With a predecessor, its close and then the transfer: its unconsumed taken rows and the queued
           // rows go back to pending. Without one, queued rows go to pending as `setSignalRun` does.
           ...(predecessor
@@ -2579,17 +2589,40 @@ export class MemoryPG extends MemoryStorage {
             : this.#sendSignalRunSet(t, { threadsTable, messagesTable, threadId, runId: fence.runId, release: true })),
           // After the settlement, so what it returned to pending waits too.
           ...(resume ? [this.#holdPendingRows(t, messagesTable, threadId)] : []),
+          // Last, after the settlement, which may return an input to pending or delete it as consumed.
+          ...(inputs.length ? [this.#takeInputRows(t, messagesTable, threadId, inputs)] : []),
         ]);
+        // A missing input throws to roll back everything above.
+        if (inputs.length && (results.at(-1) as unknown[]).length < inputs.length) {
+          throw new SignalRunAdmissionRollback(holder, true);
+        }
         return { acquired: true as const };
       }, READ_COMMITTED);
     } catch (error) {
-      if (error instanceof SignalRunAdmissionRefused) {
+      if (error instanceof SignalRunAdmissionRollback) {
         if (error.holder === fence.runId) return { acquired: true };
-        return { acquired: false, holder: error.holder };
+        return { acquired: false, holder: error.holder, ...(error.inputGone && { inputGone: true as const }) };
       }
       if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
       throw this.#signalError('TRY_ADMIT_SIGNAL_RUN', error, { threadId, runId: fence.runId });
     }
+  }
+
+  /**
+   * Moves the run's input rows from pending or queued to taken, as a claim would, so a cancel no longer
+   * finds them. The caller holds the thread row exclusively and checks the count it returns.
+   */
+  #takeInputRows(t: Queryable, messagesTable: string, threadId: string, inputs: string[]): Promise<{ id: string }[]> {
+    return t.manyOrNone<{ id: string }>(
+      `WITH locked AS (
+         SELECT id FROM ${messagesTable} WHERE thread_id = ANY($1::text[]) AND id = ANY($2::text[])
+         ORDER BY ${MESSAGE_LOCK_ORDER} FOR UPDATE
+       )
+       UPDATE ${messagesTable} m SET thread_id = $3
+       FROM locked WHERE m.id = locked.id
+       RETURNING m.id`,
+      [[pendingQueueThreadId(threadId), queuedQueueThreadId(threadId)], inputs, takenQueueThreadId(threadId)],
+    );
   }
 
   /** Rejects unless `fence` is the run's current memory fence and its execution has not settled. */
@@ -2725,9 +2758,10 @@ export class MemoryPG extends MemoryStorage {
           [threadId],
         );
         if (thread?.signalRunId !== runId) return { resourceId: undefined, rows: [] };
-        // Taken rows belong to the thread, not to a run. A second live run taking on this thread is
-        // a bug outside storage; this does not guard against it. Rows of a run that ended without
-        // its close come back here, consumed ones included, instead of staying out of reach.
+        // Taken rows belong to the thread, not to a run. Without a fence, a second live run taking on
+        // this thread is a bug outside storage that this does not guard against; with one, a run whose
+        // fence a successor raised is refused. Rows of a run that ended without its close come back
+        // here, consumed ones included, instead of staying out of reach.
         const [, claimed] = await runFlight(
           t,
           () => this.#sendPendingSignalsClaim(t, messagesTable, threadId, consumedIds),
@@ -2796,8 +2830,9 @@ export class MemoryPG extends MemoryStorage {
           [threadId],
         );
         // Taken rows belong to the thread. Only its signal run gives them back to pending; a later
-        // close of an earlier run deletes what that run consumed. A second live run taking on this
-        // thread is a bug outside storage; this does not guard against it. The delete goes by id;
+        // close of an earlier run deletes what that run consumed. Without a fence, a second live run
+        // taking on this thread is a bug outside storage that this does not guard against; with one,
+        // the close is refused or changes nothing once the run lost the thread. The delete goes by id;
         // ids are assumed unique.
         const current = thread?.signalRunId === runId;
         // A fenced close of a run that is no longer the signal run deletes nothing: whoever moved the
