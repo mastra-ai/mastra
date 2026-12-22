@@ -1157,6 +1157,11 @@ const FACTORY_GOVERNANCE_SCHEMAS: CollectionSchema[] = [
       { name: 'factory_run_bindings_status_idx', columns: ['status'] },
       // The run queue reads a project's active bindings on every request.
       { name: 'factory_run_bindings_project_status_idx', columns: ['org_id', 'factory_project_id', 'status'] },
+      // A card's binding history, oldest first.
+      {
+        name: 'factory_run_bindings_work_item_idx',
+        columns: ['org_id', 'factory_project_id', 'work_item_id', 'created_at'],
+      },
     ],
   },
   {
@@ -1196,6 +1201,8 @@ const FACTORY_GOVERNANCE_SCHEMAS: CollectionSchema[] = [
       { name: 'factory_pending_starts_claim_idx', columns: ['status', 'created_at'] },
       // The run queue reads the kickoffs of active bindings only, never a project's settled history.
       { name: 'factory_pending_starts_binding_idx', columns: ['org_id', 'factory_project_id', 'binding_id'] },
+      // Settling a kickoff looks it up by its binding alone.
+      { name: 'factory_pending_starts_binding_id_idx', columns: ['binding_id'] },
     ],
   },
 ];

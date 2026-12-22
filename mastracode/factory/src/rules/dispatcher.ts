@@ -3947,11 +3947,12 @@ export class FactoryDecisionDispatcher {
           this.#storage.renewPendingStartLease(leaseIdentity(record, this.#ownerId), leaseExpiresAt),
         async () => {
           if (record.message === null) return;
-          const bindings = await this.#storage.listRunBindings(record.orgId, record.factoryProjectId);
-          const binding = bindings.find(
-            candidate => candidate.id === record.bindingId && candidate.status === 'active',
-          );
-          if (!binding) {
+          const binding = await this.#storage.findRunBindingById({
+            orgId: record.orgId,
+            factoryProjectId: record.factoryProjectId,
+            id: record.bindingId,
+          });
+          if (binding?.status !== 'active') {
             throw new FactoryDispatchError(
               'session_unavailable',
               'Prepared Factory binding is unavailable or revoked.',
