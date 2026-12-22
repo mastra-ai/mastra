@@ -267,9 +267,68 @@ describe('Knowledge pin text under pressure', () => {
     }
     const stored = pins.slice(config ? 2 : 0).filter(pin => pin.id !== PIN_OVERFLOW_ID);
     expect(stored[0]?.text).toContain('Instruction 0.');
+    if (longNames) expect(stored[0]?.text).toContain('org:acme#page0');
     expect(stored.length).toBeGreaterThanOrEqual(2);
     for (const pin of stored) expect(pin.text).toContain('Instruction');
     if (sizes.length === 2) expect(stored[1]?.text).toContain('Instruction 1.');
     if (sizes.length > 2) expect(pins.at(-1)?.id).toBe(PIN_OVERFLOW_ID);
+  });
+});
+
+describe('configured pin reservations', () => {
+  async function context(maxTokens: number, list = false) {
+    const storage = new InMemoryStore();
+    const knowledge = new Knowledge({
+      storage,
+      scopes: {
+        ...scopes,
+        'org:$orgId': {
+          ...knowledgeMemoryScopes()['org:$orgId'],
+          pinnedContext: list ? [{ list: 'org:$orgId' }] : ['org:$orgId#guide'],
+        },
+      },
+      pinnedContext: { maxPins: 2, maxTokens },
+    });
+    const pages = (await storage.getStore('knowledge'))!;
+    const { scope } = await pages.materializeScope({
+      address: 'org:acme',
+      declaration: 'org:$orgId',
+      name: 'Org',
+      provenance: host,
+    });
+    await pages.createPage({
+      parentId: scope.id,
+      key: 'guide',
+      name: 'A guide' + ' label'.repeat(60),
+      body: 'word '.repeat(280) + 'End of guide.',
+      provenance: host,
+    });
+    for (const key of ['first', 'second']) {
+      const page = await pages.createPage({
+        parentId: scope.id,
+        key,
+        name: key,
+        body: 'Stored text. '.repeat(500),
+        provenance: host,
+      });
+      await pages.addPinAudience({ pageId: page.id, audience: ['org:acme'], createdBy: 'host' });
+    }
+    const pins = await knowledge.getPinnedContext({ principals: ['org:acme'], read: true });
+    expect(pins.reduce((sum, pin) => sum + estimateTokenCount(pin.text), 0)).toBeLessThanOrEqual(maxTokens);
+    return pins;
+  }
+  it('keeps a configured page whole before giving spare room to stored pins', async () => {
+    const pins = await context(500);
+    expect(pins[0]?.text).toContain('End of guide.');
+    expect(pins[1]?.text).toContain('Stored text.');
+  });
+  it('keeps the listing pointer when even its first line is too long', async () => {
+    const pins = await context(120, true);
+    expect(pins[0]?.text).toContain('knowledge_list from: "org:acme"');
+  });
+  it('counts omitted pins even when full excerpt reservations do not fit', async () => {
+    const pins = await context(100);
+    expect(pins.at(-1)?.id).toBe(PIN_OVERFLOW_ID);
+    expect(pins[1]?.text).toContain('Stored text.');
   });
 });
