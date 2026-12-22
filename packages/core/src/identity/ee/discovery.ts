@@ -94,7 +94,7 @@ export function authorizationServerMetadataPath(issuer: string): string {
       '[agent-auth] authorizationServerMetadata.issuer must not include userinfo, a query, or a fragment (RFC 8414)',
     );
   }
-  const suffix = url.pathname.replace(/\/+$/, '');
+  const suffix = trimSlash(url.pathname);
   return suffix === '' ? AUTHORIZATION_SERVER_PATH : `${AUTHORIZATION_SERVER_PATH}${suffix}`;
 }
 
