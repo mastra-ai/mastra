@@ -65,18 +65,6 @@ for await (const chunk of stream.textStream) {
     "outputCost": 12
   },
   {
-    "model": "google/gemini-2.5-flash-image",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": 65536,
-    "maxOutput": 32768,
-    "inputCost": 0.3,
-    "outputCost": 2.5
-  },
-  {
     "model": "google/gemini-2.5-flash-lite",
     "imageInput": true,
     "audioInput": true,
@@ -153,7 +141,7 @@ for await (const chunk of stream.textStream) {
     "imageInput": true,
     "audioInput": false,
     "videoInput": true,
-    "toolUsage": true,
+    "toolUsage": false,
     "reasoning": true,
     "contextWindow": 65536,
     "maxOutput": 4096,
@@ -178,7 +166,7 @@ for await (const chunk of stream.textStream) {
     "audioInput": false,
     "videoInput": false,
     "toolUsage": false,
-    "reasoning": true,
+    "reasoning": false,
     "contextWindow": 8192,
     "maxOutput": 16384,
     "inputCost": 1,
@@ -241,8 +229,8 @@ for await (const chunk of stream.textStream) {
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 0.75,
-    "outputCost": 3.75
+    "inputCost": 1.5,
+    "outputCost": 7.5
   },
   {
     "model": "google/gemini-3.8-flash",
@@ -253,8 +241,8 @@ for await (const chunk of stream.textStream) {
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 0.75,
-    "outputCost": 3.75
+    "inputCost": 1.5,
+    "outputCost": 7.5
   },
   {
     "model": "google/gemini-4-carbon",
@@ -325,8 +313,8 @@ for await (const chunk of stream.textStream) {
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 0.75,
-    "outputCost": 3.75
+    "inputCost": 1.5,
+    "outputCost": 7.5
   },
   {
     "model": "google/gemini-flash-lite-latest",

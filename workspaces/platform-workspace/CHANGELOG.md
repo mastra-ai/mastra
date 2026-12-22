@@ -1,5 +1,35 @@
 # @mastra/platform
 
+## 2.2.1-alpha.1
+
+### Patch Changes
+
+- Updated `e2b` to 2.68 and `@daytona/sdk` to 0.234.3. `e2b` 2.68 requires `tar` 8, which fixes the open `tar` security advisories. `@daytona/sdk` 0.234.3 accepts `tar` 7 or 8; if your install still resolves `tar` 7 under it, add an override to `tar` `^8.1.4`. ([#34112](https://github.com/mastra-ai/mastra/pull/34112))
+- Updated dependencies [[`0476b34`](https://github.com/mastra-ai/mastra/commit/0476b34f2a02e878ca9bffefc0a2e587c3da07cb), [`89c1c35`](https://github.com/mastra-ai/mastra/commit/89c1c35f175a77e782af0bb13e9117bc188637d5), [`1191a39`](https://github.com/mastra-ai/mastra/commit/1191a39690676e4fd0df9c2179a7f13a02a822ed), [`73b5127`](https://github.com/mastra-ai/mastra/commit/73b5127192192bbd847324955e8a755f911eaedd), [`cdbed79`](https://github.com/mastra-ai/mastra/commit/cdbed79a244648988a10184dec4b88b34883a284)]:
+  - @mastra/core@1.92.0-alpha.9
+
+## 2.2.1-alpha.0
+
+### Patch Changes
+
+- `PlatformSandbox.start()` now waits while a required sandbox template is still building, instead of failing after a few seconds. If the proxy replies with `sandbox_template_building` (503), `start()` checks again after the delay in `Retry-After` and keeps trying for up to 15 minutes. It sends no new request once that limit is reached. You can change that limit with the new `templateBuildTimeoutMs` option (set it to `0` to fail right away): ([#33991](https://github.com/mastra-ai/mastra/pull/33991))
+
+  ```ts
+  const sandbox = new PlatformSandbox({
+    accessToken,
+    projectId,
+    environmentId,
+    templateBuildTimeoutMs: 5 * 60_000,
+  });
+  ```
+
+  If the build has failed (`sandbox_template_failed`), `start()` throws right away instead of retrying.
+
+  `PlatformApiError` also has a new `retryAfterMs` property, filled in from the response's `Retry-After` header.
+
+- Updated dependencies [[`2471ff7`](https://github.com/mastra-ai/mastra/commit/2471ff73f040f53c0fc7ebcfaf8f8a3d34f7647d), [`32a8dd9`](https://github.com/mastra-ai/mastra/commit/32a8dd91cca18d23599df3ca19c4faab128301b0), [`54b4cd4`](https://github.com/mastra-ai/mastra/commit/54b4cd4a74fab55d495ab9aab039b486197c170d), [`8e2b4e7`](https://github.com/mastra-ai/mastra/commit/8e2b4e7e13b242c457314d31706d159d95a4beff), [`6b459e8`](https://github.com/mastra-ai/mastra/commit/6b459e8b5f8cf6c85a99a66f4ee972847dc33279), [`bb6140c`](https://github.com/mastra-ai/mastra/commit/bb6140c7d8314b2ceb1895860465c1089333ea31), [`4c3aabe`](https://github.com/mastra-ai/mastra/commit/4c3aabecd8d80f6402909619c186f808a6d5e55f), [`229f47c`](https://github.com/mastra-ai/mastra/commit/229f47c308b4567edf6fa053c97ccc9eee8ea1c1)]:
+  - @mastra/core@1.92.0-alpha.5
+
 ## 2.2.0
 
 ### Minor Changes

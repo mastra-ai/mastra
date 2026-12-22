@@ -18,18 +18,6 @@
     "sensenova-6.9-flash"
   ],
   "reasoning": {
-    "deepseek-v4-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
-    "deepseek-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
     "deepseek-v4-pro": [
       {
         "type": "toggle"
@@ -37,6 +25,12 @@
       {
         "type": "effort",
         "values": ["high", "max"]
+      }
+    ],
+    "deepseek-v4-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
       }
     ],
     "kimi-k3": [
@@ -55,6 +49,12 @@
       {
         "type": "effort",
         "values": ["none", "high"]
+      }
+    ],
+    "deepseek-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "sensenova-6.9-flash": [

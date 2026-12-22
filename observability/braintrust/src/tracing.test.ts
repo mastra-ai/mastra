@@ -384,6 +384,41 @@ describe('BraintrustExporter', () => {
     });
   });
 
+  describe('Spans rebuilt from another process', () => {
+    it('links the children of a rebuilt root to its row in the Mastra trace', async () => {
+      const traceId = 'trace-from-other-process';
+      const root = createMockSpan({
+        id: 'root-span-id',
+        name: 'workflow run',
+        type: SpanType.WORKFLOW_RUN,
+        isRoot: true,
+        attributes: {},
+        traceId,
+      });
+      const child = createMockSpan({
+        id: 'child-span-id',
+        name: 'workflow step',
+        type: SpanType.WORKFLOW_STEP,
+        isRoot: false,
+        attributes: {},
+        traceId,
+        parentSpanId: 'root-span-id',
+      });
+
+      await exporter.onSpanRebuilt(root);
+      await exporter.exportTracingEvent({ type: TracingEventType.SPAN_STARTED, exportedSpan: child });
+
+      // The other process logged the root's row: only the child starts here, linked to the root by id
+      expect(mockLogger.startSpan).toHaveBeenCalledTimes(1);
+      expect(mockLogger.startSpan).toHaveBeenCalledWith(
+        expect.objectContaining({
+          spanId: 'child-span-id',
+          parentSpanIds: { spanId: 'root-span-id', rootSpanId: traceId },
+        }),
+      );
+    });
+  });
+
   describe('Span Type Mappings', () => {
     it('should map MODEL_GENERATION to "llm" type', async () => {
       const llmSpan = createMockSpan({

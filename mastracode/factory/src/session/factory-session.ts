@@ -5,12 +5,12 @@ import type { MastraCodeState } from '@mastra/code-sdk/schema';
 
 import type { AgentController } from '@mastra/core/agent-controller';
 import { customEndpointUrlProblem } from '../routes/custom-endpoint-url.js';
-import { resolveTenantProviderDefaultModel } from '../routes/tenant-credentials.js';
+import { resolveTenantProviderDefaultModel, tenantCanUseModel } from '../routes/tenant-credentials.js';
 import { FactoryDispatchError } from '../rules/dispatch-errors.js';
 import type { ModelCredentialsStorage } from '../storage/domains/credentials/base.js';
 import type { CustomProvidersStorage } from '../storage/domains/custom-providers/base.js';
 import type { ModelDefaultsStorage } from '../storage/domains/model-defaults/base.js';
-import { effectiveModelScope, factoryPrincipalId } from '../storage/domains/projects/base.js';
+import { effectiveModelScope, factoryPrincipalId, isFactoryPrincipalId } from '../storage/domains/projects/base.js';
 import type { EffectiveModelScope, FactoryProject, FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import { SourceControlConnectionNotFoundError } from '../storage/domains/source-control/base.js';
 import type {
@@ -20,6 +20,7 @@ import type {
 } from '../storage/domains/source-control/base.js';
 import { resolveEnvironmentRepositories } from './environment-repositories.js';
 import { seedSessionOrg } from './org-seed.js';
+import { markModelUnchosen } from './unchosen-model.js';
 
 type FactorySession = Awaited<ReturnType<AgentController<MastraCodeState>['createSession']>>;
 
@@ -331,6 +332,25 @@ export interface HydrateFactorySessionArgs {
   defaultModelId?: string;
 }
 
+function missingModelError({ modelScope, ownerUserId }: HydrateFactorySessionArgs): FactoryDispatchError {
+  if (modelScope === 'factory') {
+    return new FactoryDispatchError(
+      'run_model_missing',
+      'No model is set for this Factory. Choose a default model or add an organization key under Settings → Models, then retry.',
+    );
+  }
+  if (isFactoryPrincipalId(ownerUserId)) {
+    return new FactoryDispatchError(
+      'run_model_missing',
+      'This card runs as the Factory, but model routing is set to Personal, and the Factory has no personal model. Switch model routing to Hybrid or Factory under Settings → Models, then retry.',
+    );
+  }
+  return new FactoryDispatchError(
+    'run_model_missing',
+    "No model is set for this session's owner. Choose a personal default model or connect a provider under Settings → Models, then retry.",
+  );
+}
+
 /**
  * Apply a factory project's main model to a session on every run.
  *
@@ -352,17 +372,18 @@ export async function hydrateFactorySession(
 
   let selectedModelId = args.defaultModelId;
   if (!selectedModelId) {
+    const tenant = { orgId: args.orgId, userId: args.ownerUserId, credentialScope: args.modelScope };
     const modeModelId = session.mode.resolve().defaultModelId;
-    const providerModelId = await resolveTenantProviderDefaultModel(
-      { orgId: args.orgId, userId: args.ownerUserId, credentialScope: args.modelScope },
-      modeModelId,
-    ).catch(error => {
-      console.warn('[Factory Start] Failed to resolve a provider default model', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return undefined;
-    });
-    selectedModelId = providerModelId ?? modeModelId;
+    selectedModelId = await resolveTenantProviderDefaultModel(tenant, modeModelId);
+    if (!selectedModelId && modeModelId) {
+      // The built-in default is a model nobody chose, so it only runs on a provider the session can use.
+      if (!(await tenantCanUseModel(tenant, modeModelId))) {
+        // A channel still answers after this error, on the built-in model, so its reply can say why.
+        await markModelUnchosen(session, modeModelId);
+        throw missingModelError(args);
+      }
+      selectedModelId = modeModelId;
+    }
   }
   if (!selectedModelId) return undefined;
 

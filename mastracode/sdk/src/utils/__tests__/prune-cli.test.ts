@@ -46,6 +46,7 @@ vi.mock('../maintenance-lock.js', async importOriginal => ({
 }));
 
 vi.mock('../storage-factory.js', () => ({
+  closeVectorStore: vi.fn(async () => {}),
   createStorage: vi.fn(),
   createVectorStore: vi.fn(),
 }));
@@ -62,7 +63,7 @@ import { loadSettings } from '../../onboarding/settings.js';
 import { acquireMaintenanceLock, getMaintenanceLockPath, MaintenanceLockError } from '../maintenance-lock.js';
 import { detectProject, getStorageConfig } from '../project.js';
 import { describeStorageTarget, runPruneCommand } from '../prune-cli.js';
-import { createStorage, createVectorStore } from '../storage-factory.js';
+import { closeVectorStore, createStorage, createVectorStore } from '../storage-factory.js';
 import { DEFAULT_RETENTION, runStorageMaintenance } from '../storage-maintenance.js';
 import type { StorageMaintenance } from '../storage-maintenance.js';
 
@@ -198,7 +199,7 @@ describe('runPruneCommand', () => {
     expect(logged.join('\n')).toContain('Database: /tmp/mc-prune-test.db');
   });
 
-  it('closes the vector connection alongside storage for libsql vectors', async () => {
+  it('closes the vector store it opened alongside storage', async () => {
     // The compaction's file swap refuses to run while a connection is open, so
     // the vector store must close with storage.
     const vector = new (LibSQLVector as any)();
@@ -208,19 +209,7 @@ describe('runPruneCommand', () => {
     await lastMaintenance().closeStorage!();
 
     expect(storage.close).toHaveBeenCalledOnce();
-    expect(vector.close).toHaveBeenCalledOnce();
-  });
-
-  it('does not wire closeVector for a non-libsql vector store', async () => {
-    const foreignClose = vi.fn(async () => {});
-    vi.mocked(createVectorStore).mockResolvedValue({ close: foreignClose } as never);
-
-    await runPruneCommand(['--vacuum']);
-    await lastMaintenance().closeStorage!();
-
-    expect(storage.close).toHaveBeenCalledOnce();
-    // A PG vector shares the store's connection — closing it here would be wrong.
-    expect(foreignClose).not.toHaveBeenCalled();
+    expect(closeVectorStore).toHaveBeenCalledExactlyOnceWith(vector);
   });
 
   it('does not open the vector store without --vacuum', async () => {

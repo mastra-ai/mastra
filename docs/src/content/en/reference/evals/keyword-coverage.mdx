@@ -63,17 +63,18 @@ This function returns an instance of the MastraScorer class. See the [MastraScor
 
 The scorer evaluates keyword coverage by matching keywords with the following features:
 
-- Common word and stop word filtering (e.g., "the", "a", "and")
-- Case-insensitive matching
-- Word form variation handling
-- Special handling of technical terms and compound words
+- Keyword extraction with `keyword-extractor` for English and other text that contains Latin letters, even when it includes CJK punctuation
+- Unicode word segmentation for Japanese and Chinese text containing Han, Hiragana, Katakana, or common CJK punctuation
+- Common English word and stop word filtering on the `keyword-extractor` path
+- Case-insensitive matching and NFC normalization on the Unicode segmentation path
+- Exact matching of the extracted keyword sets
 
 ### Scoring process
 
-1. Processes keywords from input and output:
-   - Filters out common words and stop words
-   - Normalizes case and word forms
-   - Handles special terms and compounds
+1. Extracts keywords from input and output text:
+   - Uses `keyword-extractor` with English stop-word filtering for text that contains Latin letters, and for text without CJK characters or common CJK punctuation
+   - Uses fixed-locale Unicode word segmentation for Japanese and Chinese text, treating particles as keywords
+   - Ignores decimal-only tokens and removes duplicate keywords
 1. Calculates keyword coverage:
    - Matches keywords between texts
    - Counts successful matches
@@ -95,12 +96,13 @@ A coverage score between 0 and 1:
 
 The scorer handles several special cases:
 
-- No keywords in the input (including empty input): Returns 1.0
+- No keywords in the input (including empty input): Returns 1.0. Punctuation-only text on the Unicode segmentation path also produces no keywords.
 - Empty output with keywords in the input: Returns 0.0
 - Single word: Treated as a single keyword
-- Technical terms: Preserves compound technical terms (e.g., "React.js", "machine learning")
+- Japanese and Chinese text: Segmented into Unicode words before exact matching. Particles count as keywords, and English stop-word filtering doesn't apply on this path.
+- Technical terms: Preserves compound technical terms on the `keyword-extractor` path (e.g., "React.js", "machine learning")
 - Case differences: "JavaScript" matches "javascript"
-- Common words: Ignored in scoring to focus on useful keywords
+- Common English words: Ignored by `keyword-extractor` for English and other text that contains Latin letters, to focus on useful keywords
 
 ## Example
 

@@ -153,6 +153,17 @@ Both routes return:
 }
 ```
 
+When the runtime blocks the input, `send-message`, `queue-message`, `queue-signal`, and `signals` return HTTP `409` and deliver nothing:
+
+```typescript oxfmt:false
+{
+  error: string;
+  accepted: false;
+  reason?: string; // for example 'thread-blocked' or 'scope-mismatch'
+  runId: string; // the run that blocked the input
+}
+```
+
 ### Thread cancellation routes
 
 `POST /api/agents/:agentId/threads/abort` accepts `{ resourceId?: string, threadId: string, clearPendingSignals?: boolean }` and returns `{ aborted: boolean }`. Pending input survives unless `clearPendingSignals` is `true`. The clear happens locally before aborting and is forwarded to the active owner when necessary. For a remote owner, `aborted: true` means the request was sent, not acknowledged.

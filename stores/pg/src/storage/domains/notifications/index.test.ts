@@ -154,6 +154,28 @@ describe('NotificationsPG', () => {
     expect(await store.listNotifications({ threadId: 'thread-1', limit: 1 })).toHaveLength(1);
   });
 
+  it.each([{ dedupeKey: 'same' }, { coalesceKey: 'same' }])(
+    'keeps one pending record and counts every call when creates run at once (%o)',
+    async keys => {
+      const create = () =>
+        store.createNotification({
+          threadId: 'thread-1',
+          source: 'github',
+          kind: 'comment',
+          summary: 'Comment',
+          ...keys,
+        });
+
+      const results = await Promise.all(Array.from({ length: 8 }, create));
+      expect(new Set(results.map(result => result.id)).size).toBe(1);
+
+      await Promise.all(Array.from({ length: 8 }, create));
+      const pending = await store.listNotifications({ threadId: 'thread-1', status: 'pending' });
+      expect(pending).toHaveLength(1);
+      expect(pending[0]?.coalescedCount).toBe(16);
+    },
+  );
+
   it('coalesces pending notifications by dedupeKey or coalesceKey within matching scope', async () => {
     const first = await store.createNotification({
       id: 'dedupe-original',

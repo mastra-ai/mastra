@@ -104,6 +104,20 @@ describe('Knowledge page link index', () => {
     expect(await out(bare.id)).toEqual([piped.id]);
   });
 
+  it('keeps the label of a rewritten link whose key ends in "\\"', async () => {
+    const { write, out, store } = setup();
+    await write('Seed', 'Makes the scope.');
+    const scope = (await (await store()).getScopesByAddress(['org:acme']))[0]!;
+    const slashed = await (
+      await store()
+    ).createPage({ parentId: scope.id, key: 'dir\\', name: 'Dir', body: '', provenance: { author: 'test' } });
+    const hub = await write('Hub', 'See [[dir\\ |details]].');
+    const body = (await (await store()).getPage({ id: hub.id, read: 'all' }))?.body;
+    expect(body).toBe('See [[org:acme#dir\\ |details]].');
+    expect([...knowledgeBodyLinkRefs(body!)]).toEqual([['org:acme#dir\\', 1]]);
+    expect(await out(hub.id)).toEqual([slashed.id]);
+  });
+
   it('reports an escaped link to an existing page whose key holds "|" as resolved', async () => {
     const { call, write, store } = setup();
     await write('Seed', 'Makes the scope.');

@@ -17,6 +17,7 @@ import type { RequestContext } from '../../../request-context';
 import { MASTRA_SCOPES_KEY } from '../../../request-context';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
+import type { ToolHooks } from '../../../tools/types';
 import { Agent } from '../../agent';
 import { getRunAgentScopes } from '../../scopes';
 import { createEventedAgent } from '../create-evented-agent';
@@ -67,10 +68,12 @@ type Scenario = {
   /** Changes the run context from the tool. */
   inTool?: Tamper;
   twoToolCalls?: boolean;
+  /** Hooks given to the agent's constructor. */
+  hooks?: ToolHooks;
 };
 
 /** The agent's parts, and the scopes each model step read. */
-function parts({ inPrepare, inStep, inTool, twoToolCalls = false }: Scenario) {
+function parts({ inPrepare, inStep, inTool, twoToolCalls = false, hooks }: Scenario) {
   const seen: string[][] = [];
   const toolSaw: string[][] = [];
   const recorder: InputProcessor = {
@@ -104,6 +107,7 @@ function parts({ inPrepare, inStep, inTool, twoToolCalls = false }: Scenario) {
       scopes: ['org:a'],
       inputProcessors: [recorder],
       tools: { step },
+      hooks,
     });
   return { seen, toolSaw, agent };
 }
@@ -348,3 +352,24 @@ describe.each([
     expect([...seen, ...toolSaw].flat()).not.toContain('org:evil');
   });
 });
+
+it.each([
+  ['default engine', runInProcess],
+  ['evented worker', runOnWorker],
+] as const)(
+  "the agent's constructor hooks run around a tool call (%s) (#33085)",
+  async (_engine, run) => {
+    const calls: string[] = [];
+    const hooks: ToolHooks = {
+      beforeToolCall: ({ toolName }) => {
+        calls.push(`before ${toolName}`);
+      },
+      afterToolCall: ({ toolName }) => {
+        calls.push(`after ${toolName}`);
+      },
+    };
+    await run({ hooks, inTool: () => calls.push('tool') });
+    expect(calls).toEqual(['before step', 'tool', 'after step']);
+  },
+  10_000,
+);

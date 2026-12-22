@@ -4,12 +4,106 @@ import { z } from 'zod/v4';
 import { Agent } from '../agent';
 import { Mastra } from '../mastra';
 import { createTool } from '../tools';
-import { createWorkflow } from './create';
-import { createStep as createEventedStep, createWorkflow as createEventedWorkflow } from './evented';
+import { cloneWorkflow, createWorkflow } from './create';
+import {
+  cloneWorkflow as cloneEventedWorkflow,
+  createStep as createEventedStep,
+  createWorkflow as createEventedWorkflow,
+} from './evented';
 import type { Step } from './step';
 import { createStep } from './workflow';
 
 describe('Workflow schema type inference', () => {
+  describe('run.start inputData (#32854)', () => {
+    const v4 = z.object({ q: z.string(), limit: z.number().default(5) });
+    const v3 = z3.object({ q: z3.string(), limit: z3.number().default(5) });
+    const stepOf = <S extends typeof v4 | typeof v3>(inputSchema: S) =>
+      createStep({ id: 's', inputSchema, outputSchema: z.object({}), execute: async () => ({}) });
+
+    it('lets callers omit defaulted fields (zod v4)', async () => {
+      const run = await createWorkflow({ id: 'w', inputSchema: v4, outputSchema: z.object({}) })
+        .then(stepOf(v4))
+        .commit()
+        .createRun();
+      void run.start({ inputData: { q: 'x' } });
+      // @ts-expect-error q is still required
+      void run.start({ inputData: { limit: 1 } });
+    });
+
+    it('cloneWorkflow accepts a workflow whose input schema has defaults', async () => {
+      const wf = createWorkflow({ id: 'w', inputSchema: v4, outputSchema: z.object({}) })
+        .then(stepOf(v4))
+        .commit();
+      const run = await cloneWorkflow(wf, { id: 'w2' }).createRun();
+      void run.start({ inputData: { q: 'x' } });
+
+      const ewf = createEventedWorkflow({ id: 'e', inputSchema: v4, outputSchema: z.object({}) });
+      const erun = await cloneEventedWorkflow(ewf, { id: 'e2' }).createRun();
+      void erun.start({ inputData: { q: 'x' } });
+    });
+
+    it('lets inline schedules omit defaulted fields', () => {
+      createWorkflow({
+        id: 'w',
+        inputSchema: v4,
+        outputSchema: z.object({}),
+        schedule: { cron: '0 * * * *', inputData: { q: 'x' } },
+      });
+      createWorkflow({
+        id: 'w',
+        inputSchema: v4,
+        outputSchema: z.object({}),
+        // @ts-expect-error q is still required
+        schedule: { cron: '0 * * * *', inputData: { limit: 1 } },
+      });
+    });
+
+    it('lets callers omit defaulted fields after .parallel() and .branch()', async () => {
+      const parallelRun = await createWorkflow({ id: 'w', inputSchema: v4, outputSchema: z.object({}) })
+        .parallel([stepOf(v4)])
+        .commit()
+        .createRun();
+      void parallelRun.start({ inputData: { q: 'x' } });
+
+      const branchRun = await createWorkflow({ id: 'w', inputSchema: v4, outputSchema: z.object({}) })
+        .branch([[async () => true, stepOf(v4)]])
+        .commit()
+        .createRun();
+      void branchRun.start({ inputData: { q: 'x' } });
+    });
+
+    it('keeps getInitData typed with the parsed output', () => {
+      const wf = createWorkflow({ id: 'w', inputSchema: v4, outputSchema: z.object({}) })
+        .then(stepOf(v4))
+        .commit();
+      createStep({
+        id: 'reader',
+        inputSchema: z.object({}),
+        outputSchema: z.object({}),
+        execute: async ({ getInitData }) => {
+          expectTypeOf(getInitData<typeof wf>().limit).toEqualTypeOf<number>();
+          return {};
+        },
+      });
+    });
+
+    it('lets callers omit defaulted fields (zod v3)', async () => {
+      const run = await createWorkflow({ id: 'w', inputSchema: v3, outputSchema: z.object({}) })
+        .then(stepOf(v3))
+        .commit()
+        .createRun();
+      void run.start({ inputData: { q: 'x' } });
+    });
+
+    it('lets callers omit defaulted fields (evented)', async () => {
+      const run = await createEventedWorkflow({ id: 'w', inputSchema: v4, outputSchema: z.object({}) })
+        .then(createEventedStep({ id: 's', inputSchema: v4, outputSchema: z.object({}), execute: async () => ({}) }))
+        .commit()
+        .createRun();
+      void run.start({ inputData: { q: 'x' } });
+    });
+  });
+
   describe('schemas with .optional().default()', () => {
     it('should allow chaining a step whose inputSchema matches the workflow inputSchema with optional defaults', () => {
       const schema = z.object({

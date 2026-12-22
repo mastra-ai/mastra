@@ -122,6 +122,15 @@ export abstract class WorkflowsStorage extends StorageDomain {
   }
 
   /**
+   * Whether `loadWorkflowRunStatus` honors `storageVersion`. Adapters without storage v2 runs only
+   * hold one version, so they qualify; adapters with storage v2 runs must opt in.
+   * @experimental
+   */
+  supportsVersionedRunStatus(): boolean {
+    return !this.supportsRunJournal();
+  }
+
+  /**
    * Whether `appendWorkflowRunEntries` applies a `headerPatch` in the same write as the append.
    * Callers check it before passing one: an adapter written before the option existed ignores it.
    * Without it, append first and then call `updateWorkflowRunHeader`, as two writes.
@@ -676,16 +685,19 @@ export abstract class WorkflowsStorage extends StorageDomain {
    * snapshot. Adapters that support run journals look in both stores, as
    * `loadWorkflowSnapshot` does without `storageVersion`. Adapters should override
    * this to avoid reading the whole snapshot (a storage v2 run's header has the
-   * status); the default loads it.
+   * status); the default loads it. `storageVersion` limits the lookup to one store.
    */
   async loadWorkflowRunStatus({
     workflowName,
     runId,
+    storageVersion,
   }: {
     workflowName: string;
     runId: string;
+    /** @experimental Limits the lookup to one store, as on `loadWorkflowSnapshot`. */
+    storageVersion?: 1 | 2;
   }): Promise<WorkflowRunStatus | null> {
-    const snapshot = await this.loadWorkflowSnapshot({ workflowName, runId });
+    const snapshot = await this.loadWorkflowSnapshot({ workflowName, runId, storageVersion });
     return snapshot?.status ?? null;
   }
 

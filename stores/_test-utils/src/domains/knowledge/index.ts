@@ -2,6 +2,50 @@ import type { KnowledgeStorage } from '@mastra/core/storage';
 import { KnowledgeSchemaResetRequiredError } from '@mastra/core/storage';
 import { describe, expect, it } from 'vitest';
 
+export async function checkKnowledgeRecordUpgrade(
+  create: () => KnowledgeStorage,
+  checkColumns: () => Promise<void>,
+  dropColumns: () => Promise<void>,
+) {
+  const store = create();
+  await store.init();
+  await checkColumns();
+  await dropColumns();
+  const provenance = { author: 'host' };
+  const { scope } = await store.materializeScope({
+    address: 'org:acme',
+    declaration: 'org:$orgId',
+    name: 'Acme',
+    provenance,
+  });
+  const page = await store.createPage({ parentId: scope.id, name: 'Policy', body: 'refund', provenance });
+  const note = await store.addNote({
+    pageId: page.id,
+    text: 'Receipt',
+    stampScopeIds: [scope.id],
+    mentions: [],
+    provenance,
+  });
+  await store.addPinAudience({ pageId: page.id, audience: ['org:acme'], createdBy: 'host' });
+  const snapshot = async (db: KnowledgeStorage) => ({
+    page: await db.getPage({ id: page.id, read: 'all' }),
+    note: await db.getNote({ id: note.id, read: 'all' }),
+    pins: await db.listPins({ audience: ['org:acme'], read: 'all' }),
+    hits: (await db.searchPages({ query: 'refund', read: 'all' })).map(hit => hit.page.id),
+  });
+  const before = await snapshot(store);
+  expect(before.hits).toEqual([page.id]);
+  expect(before.pins.pins).toHaveLength(1);
+  expect(before.note).toMatchObject({ id: note.id, stampScopeIds: [scope.id] });
+  const upgraded = create();
+  await Promise.all([upgraded.init(), create().init()]);
+  await create().init();
+  await checkColumns();
+  expect(await snapshot(upgraded)).toEqual(before);
+  await store.createPage({ parentId: scope.id, name: 'New policy', provenance });
+  await store.addNote({ pageId: page.id, text: 'New receipt', stampScopeIds: [scope.id], mentions: [], provenance });
+}
+
 export interface KnowledgeSchemaResetFixture {
   store: KnowledgeStorage;
   snapshot: () => Promise<unknown>;
@@ -158,3 +202,4 @@ export { createKnowledgeHostedImporterHostTests } from './hosted-host';
 export { createKnowledgeImporterReadbackTests } from './importer-readback';
 export type { KnowledgeImporterHostFixture } from './importer-host';
 export type { KnowledgeImportersFixture } from './importers';
+export { createKnowledgeTypedPageTests } from './typed-pages';

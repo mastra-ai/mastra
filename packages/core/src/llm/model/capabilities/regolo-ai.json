@@ -40,6 +40,11 @@
         "values": ["high", "max"]
       }
     ],
+    "qwen3.8-27b": [
+      {
+        "type": "toggle"
+      }
+    ],
     "glm5.3": [
       {
         "type": "effort",
@@ -52,21 +57,16 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "qwen3.8-27b": [
+    "deepseek-v4.1-flash": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "gpt-oss-20b": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
-      }
-    ],
-    "deepseek-v4.1-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
       }
     ]
   }

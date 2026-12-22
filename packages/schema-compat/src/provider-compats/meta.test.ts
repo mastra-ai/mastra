@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
 import type { ModelInformation } from '../types';
 import { MetaSchemaCompatLayer } from './meta';
-import { createSuite } from './test-suite';
+import { createSuite, testArrayWithoutItems } from './test-suite';
 
 describe('MetaSchemaCompatLayer', () => {
   const modelInfo: ModelInformation = {
@@ -13,6 +13,7 @@ describe('MetaSchemaCompatLayer', () => {
 
   const layer = new MetaSchemaCompatLayer(modelInfo);
   createSuite(layer);
+  testArrayWithoutItems(layer);
 
   describe('shouldApply', () => {
     it.each([

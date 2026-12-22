@@ -29,7 +29,8 @@ function rowToSession(row: Record<string, unknown>): VaultSession {
 }
 
 function parseOwnerKind(kind: unknown): VaultSubject['kind'] {
-  if (kind === 'user' || kind === 'agent' || kind === 'sandbox' || kind === 'server') return kind;
+  if (kind === 'user' || kind === 'agent' || kind === 'environment' || kind === 'sandbox' || kind === 'server')
+    return kind;
   throw new Error('Invalid Vault owner kind');
 }
 function rowToGrant(row: Record<string, unknown>): StorageVaultGrant {
@@ -203,6 +204,14 @@ export class VaultLibSQL extends VaultStorage {
     return (result.rows ?? [])
       .map(r => rowToGrant(r as unknown as Record<string, unknown>))
       .sort((a, b) => priority(a) - priority(b));
+  }
+
+  async listActiveLinkedGrants({ orgId, parentGrantId }: { orgId: string; parentGrantId: string }) {
+    const result = await this.#client.execute({
+      sql: `SELECT * FROM "${TABLE_VAULT_GRANTS}" WHERE "orgId" = ? AND ("revokedAt" IS NULL) AND json_extract("credential", '$.type') = 'parent' AND json_extract("credential", '$.grantId') = ? ORDER BY "createdAt"`,
+      args: [orgId, parentGrantId],
+    });
+    return (result.rows ?? []).map(r => rowToGrant(r as unknown as Record<string, unknown>));
   }
 
   async revokeGrant({

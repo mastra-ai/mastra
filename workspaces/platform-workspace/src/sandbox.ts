@@ -30,7 +30,7 @@ import type {
 import { MastraSandbox, SandboxError, SandboxNotReadyError } from '@mastra/core/workspace';
 import { AuthenticationError, SandboxNotRunningError, SandboxUnreachableError, TimeoutError } from 'e2b';
 import type { PlatformClientOptions, PlatformRequestOptions } from './client.js';
-import { PlatformApiError, PlatformClient } from './client.js';
+import { DEFAULT_REQUEST_TIMEOUT_MS, PlatformApiError, PlatformClient } from './client.js';
 import { COMPUTER_VIEWER_PORT, createLazyPlatformComputer } from './computer-loader.js';
 import type { PlatformComputer } from './computer.js';
 import type { E2BCommandsFactory, E2BFiles, E2BFilesFactory, ExecLease } from './e2b-exec.js';
@@ -78,6 +78,12 @@ export interface PlatformSandboxOptions extends Omit<MastraSandboxOptions, 'proc
    * to the provider default and are retried on the next fresh provision.
    */
   template?: PlatformSandboxTemplate;
+  /**
+   * How long `start()` waits for a template that must finish building before
+   * the sandbox can boot (proxy 503 `sandbox_template_building`), in
+   * milliseconds. Set `0` to fail immediately. Defaults to 15 minutes.
+   */
+  templateBuildTimeoutMs?: number;
   idleTimeoutMinutes?: number;
   networkIsolation?: PlatformSandboxNetworkIsolation;
   /**
@@ -161,6 +167,11 @@ interface CreateSandboxResponse {
 const CREATE_MAX_ATTEMPTS = 3;
 /** Base delay between create retries; multiplied by the attempt number. */
 const CREATE_RETRY_BASE_DELAY_MS = 2_000;
+/** How long `start()` waits for a required template build (proxy 503 `sandbox_template_building`). */
+const DEFAULT_TEMPLATE_BUILD_TIMEOUT_MS = 15 * 60_000;
+/** Poll interval when the proxy omits `Retry-After`; also the floor/ceiling clamp below. */
+const TEMPLATE_BUILD_POLL_MS = 5_000;
+const TEMPLATE_BUILD_MAX_POLL_MS = 30_000;
 
 /**
  * Observability handle for a template that was requested but is still being
@@ -617,6 +628,7 @@ export class PlatformSandbox extends MastraSandbox {
   private readonly _template?: PlatformSandboxTemplate;
   private _templateResolutionInFlight?: Promise<void>;
   private readonly _idleTimeoutMinutes?: number;
+  private readonly _templateBuildTimeoutMs: number;
   private readonly _networkIsolation?: PlatformSandboxNetworkIsolation;
   private readonly _publicPorts?: boolean;
   private readonly _env: Record<string, string>;
@@ -705,6 +717,11 @@ export class PlatformSandbox extends MastraSandbox {
     this._seedCheckpointName = options.seedCheckpointName;
     this._template = options.template;
     this._idleTimeoutMinutes = options.idleTimeoutMinutes;
+    const buildTimeout = options.templateBuildTimeoutMs ?? DEFAULT_TEMPLATE_BUILD_TIMEOUT_MS;
+    if (!Number.isFinite(buildTimeout) || buildTimeout < 0) {
+      throw new Error('templateBuildTimeoutMs must be a non-negative finite number');
+    }
+    this._templateBuildTimeoutMs = buildTimeout;
     this._networkIsolation = options.networkIsolation;
     this._publicPorts = options.publicPorts;
     this._env = options.env ?? {};
@@ -835,6 +852,7 @@ export class PlatformSandbox extends MastraSandbox {
       ...(seedCheckpointName !== undefined && { seedCheckpointName }),
       ...(this._template !== undefined && { template: this._template }),
       idleTimeoutMinutes: options.idleTimeoutMinutes ?? this._idleTimeoutMinutes,
+      templateBuildTimeoutMs: this._templateBuildTimeoutMs,
       ...(this._networkIsolation !== undefined && { networkIsolation: this._networkIsolation }),
       ...(this._publicPorts !== undefined && { publicPorts: this._publicPorts }),
       env: options.env ?? this._env,
@@ -927,25 +945,59 @@ export class PlatformSandbox extends MastraSandbox {
     // a running sandbox on the best available fallback (a prior member of the
     // same template family if one exists, otherwise the provider base
     // template) and surfaces `templatePending` in the 201 body describing the
-    // build that continues in the background.
-    let response: Response | undefined;
+    // build that continues in the background. The exception is a template
+    // whose credential source setup must run before boot: the proxy answers
+    // 503 `sandbox_template_building` with `Retry-After` until it is ready,
+    // and we poll for that (without spending transient attempts) up to
+    // `templateBuildTimeoutMs`. `sandbox_template_failed` is final.
+    let json: CreateSandboxResponse;
     const requestStartedAt = Date.now();
-    for (let attempt = 1; ; attempt++) {
+    const buildDeadline = requestStartedAt + this._templateBuildTimeoutMs;
+    // Set once the proxy reports a building template; later polls must finish before the deadline.
+    let building: PlatformApiError | undefined;
+    for (let attempt = 1; ;) {
+      const remaining = buildDeadline - Date.now();
+      if (building && remaining <= 0) throw building;
+      const capped = building ? new AbortController() : undefined;
+      const capTimer =
+        capped && setTimeout(() => capped.abort(building), Math.min(remaining, DEFAULT_REQUEST_TIMEOUT_MS));
       try {
-        response = await this._request('/sandbox', {
+        const response = await this._request('/sandbox', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: createBody(),
+          ...(capped && { signal: capped.signal }),
         });
+        // Read the body under the same cap; a failure here is final, never a replayed create.
+        json = (await response.json()) as CreateSandboxResponse;
         break;
       } catch (error) {
-        const transient = error instanceof PlatformApiError && error.status >= 500;
+        if (building && error === building) throw error;
+        if (!(error instanceof PlatformApiError)) throw error;
+        if (error.code === 'sandbox_template_building') {
+          building = error;
+          const remaining = buildDeadline - Date.now();
+          if (remaining <= 0) throw error;
+          const delay = Math.min(
+            Math.max(error.retryAfterMs ?? TEMPLATE_BUILD_POLL_MS, 1_000),
+            TEMPLATE_BUILD_MAX_POLL_MS,
+            remaining,
+          );
+          await new Promise(resolve => setTimeout(resolve, delay));
+          continue;
+        }
+        const transient = error.status >= 500 && error.code !== 'sandbox_template_failed';
         if (!transient || attempt >= CREATE_MAX_ATTEMPTS) throw error;
-        await new Promise(resolve => setTimeout(resolve, CREATE_RETRY_BASE_DELAY_MS * attempt));
+        const backoff = CREATE_RETRY_BASE_DELAY_MS * attempt;
+        await new Promise(resolve =>
+          setTimeout(resolve, building ? Math.min(backoff, Math.max(buildDeadline - Date.now(), 0)) : backoff),
+        );
+        attempt++;
+      } finally {
+        clearTimeout(capTimer);
       }
     }
     const requestMs = Date.now() - requestStartedAt;
-    const json = (await response.json()) as CreateSandboxResponse;
     this._sandboxId = json.id;
     // A new VM: its desktop has not been checked yet.
     this._platformComputer?.resetReadiness();

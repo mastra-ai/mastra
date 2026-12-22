@@ -2227,6 +2227,10 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "releaseDate": {
                 "type": "string"
               },
+              "deprecated": {
+                "type": "boolean",
+                "const": true
+              },
               "hasApiKey": {
                 "type": "boolean",
                 "const": true
@@ -6342,14 +6346,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "type": "string"
           },
           "additionalProperties": {
-            "type": "string",
-            "enum": [
-              "waiting",
-              "working",
-              "initializing",
-              "idle",
-              "done"
-            ]
+            "$ref": "#/$defs/__schema0"
           }
         },
         "sessionHeldCardIds": {
@@ -6358,14 +6355,23 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "type": "string"
           }
         },
+        "sessionStatuses": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema0"
+          }
+        },
         "cards": {
           "type": "object",
           "properties": {
             "working": {
-              "$ref": "#/$defs/__schema0"
+              "$ref": "#/$defs/__schema1"
             },
             "waiting": {
-              "$ref": "#/$defs/__schema0"
+              "$ref": "#/$defs/__schema1"
             }
           },
           "required": [
@@ -6379,10 +6385,21 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         "parkedSessionIds",
         "cardStatuses",
         "sessionHeldCardIds",
+        "sessionStatuses",
         "cards"
       ],
       "$defs": {
         "__schema0": {
+          "type": "string",
+          "enum": [
+            "waiting",
+            "working",
+            "initializing",
+            "idle",
+            "done"
+          ]
+        },
+        "__schema1": {
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991

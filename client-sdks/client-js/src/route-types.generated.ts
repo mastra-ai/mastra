@@ -244,12 +244,12 @@ type InputShared_Auxiliary_823 = {
   children?: InputShared_Auxiliary_823[] | undefined;
 };
 
-type Shared_Auxiliary_882 = {
+type Shared_Auxiliary_884 = {
   id?: string | undefined;
   name: string;
   type: 'file' | 'folder';
   content?: string | undefined;
-  children?: Shared_Auxiliary_882[] | undefined;
+  children?: Shared_Auxiliary_884[] | undefined;
 };
 
 type InputShared_Type_0 = {
@@ -769,7 +769,10 @@ type InputShared_Type_20 =
   | 'executionSource'
   | 'serviceName'
   | 'threadId'
-  | 'resourceId';
+  | 'resourceId'
+  | 'userId'
+  | 'organizationId'
+  | 'sessionId';
 
 type InputShared_Type_21 = {
   /** Filter by timestamp range */
@@ -4697,7 +4700,7 @@ type Shared_Type_99 = {
   /** List of asset file paths */
   assets?: string[] | undefined;
   /** Full file tree structure for the skill */
-  files?: Shared_Auxiliary_882[] | undefined;
+  files?: Shared_Auxiliary_884[] | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | {
@@ -14184,7 +14187,20 @@ export type GetKnowledgeKnowledgeKeyPagesPageId_QueryParams = {
   noteLimit?: number | undefined;
 };
 
-export type GetKnowledgeKnowledgeKeyPagesPageId_Response = GetKnowledgeKnowledgeKeyTree_Response;
+export type GetKnowledgeKnowledgeKeyPagesPageId_Response = {
+  page: {
+    schema?: string | undefined;
+    type?: string | undefined;
+    properties?:
+      | {
+          [key: string]: unknown;
+        }
+      | undefined;
+    requireStrictPages?: boolean | undefined;
+    [x: string]: unknown;
+  };
+  [x: string]: unknown;
+};
 
 export type GetKnowledgeKnowledgeKeyPagesPageId_Request = Simplify<
   (GetKnowledgeKnowledgeKeyPagesPageId_PathParams extends never
@@ -24698,6 +24714,7 @@ export type GetAgentControllerControllerIdModels_Response = {
     provider: string;
     modelName: string;
     releaseDate?: string | undefined;
+    deprecated?: true | undefined;
     hasApiKey: boolean;
     useCount: number;
   }[];
@@ -26199,6 +26216,41 @@ export interface PutAgentControllerControllerIdSessionsSessionIdState_RouteContr
 }
 
 // ============================================================================
+// Route: POST /vault/requests/submit
+// ============================================================================
+export type PostVaultRequestsSubmit_Body = {
+  ticket: string;
+  values: {
+    [key: string]: string;
+  };
+  hosts?: string[] | undefined;
+};
+
+export type PostVaultRequestsSubmit_Response = {
+  grantId: string;
+  hosts: string[];
+};
+
+export type PostVaultRequestsSubmit_Request = Simplify<
+  (never extends never ? {} : { params: never }) &
+    (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
+    (PostVaultRequestsSubmit_Body extends never
+      ? {}
+      : {} extends PostVaultRequestsSubmit_Body
+        ? { body?: PostVaultRequestsSubmit_Body }
+        : { body: PostVaultRequestsSubmit_Body })
+>;
+
+export interface PostVaultRequestsSubmit_RouteContract {
+  pathParams: never;
+  queryParams: never;
+  body: PostVaultRequestsSubmit_Body;
+  request: PostVaultRequestsSubmit_Request;
+  response: PostVaultRequestsSubmit_Response;
+  responseType: 'json';
+}
+
+// ============================================================================
 // Master Route Type Map
 // ============================================================================
 export interface RouteTypes {
@@ -26666,6 +26718,7 @@ export interface RouteTypes {
   'PUT /agent-controller/:controllerId/sessions/:sessionId/permissions/tool': PutAgentControllerControllerIdSessionsSessionIdPermissionsTool_RouteContract;
   'DELETE /agent-controller/:controllerId/sessions/:sessionId/permissions/grants/categories/:category': DeleteAgentControllerControllerIdSessionsSessionIdPermissionsGrantsCategoriesCategory_RouteContract;
   'PUT /agent-controller/:controllerId/sessions/:sessionId/state': PutAgentControllerControllerIdSessionsSessionIdState_RouteContract;
+  'POST /vault/requests/submit': PostVaultRequestsSubmit_RouteContract;
 }
 
 export type RouteKey = keyof RouteTypes;
@@ -27770,6 +27823,9 @@ export interface Client {
   '/v1/responses/:responseId': {
     DELETE: DeleteV1ResponsesResponseId_RouteContract;
     GET: GetV1ResponsesResponseId_RouteContract;
+  };
+  '/vault/requests/submit': {
+    POST: PostVaultRequestsSubmit_RouteContract;
   };
   '/vector/:vectorName/create-index': {
     POST: PostVectorVectorNameCreateIndex_RouteContract;

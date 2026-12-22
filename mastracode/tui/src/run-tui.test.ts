@@ -102,8 +102,17 @@ describe('runTui', () => {
     const config = await bootConfig();
 
     expect(Object.keys(config).sort()).toEqual(
-      ['coAuthor', 'createInitialThread', 'disableHooks', 'disableMcp', 'subagents', 'unixSocketPubSub'].sort(),
+      [
+        'coAuthor',
+        'createInitialThread',
+        'disableHooks',
+        'disableMcp',
+        'subagents',
+        'trustWorkspace',
+        'unixSocketPubSub',
+      ].sort(),
     );
+    expect(config.trustWorkspace).toBeTypeOf('function');
   });
 
   it('starts the session without the latest thread for --new', async () => {

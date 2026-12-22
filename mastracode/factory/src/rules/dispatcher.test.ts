@@ -7696,6 +7696,23 @@ describe('FactoryDecisionDispatcher', () => {
     expect((await personStorage.listPendingStarts('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'sent' });
   });
 
+  it("starts a run without reading the project's whole binding history", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { transitionService } = await queueRunKickoff(storage);
+    const { controller } = createSession();
+    const listRunBindings = vi.spyOn(storage, 'listRunBindings');
+
+    await new FactoryDecisionDispatcher({
+      controller: controller as never,
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+    }).runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'sent' });
+    expect(listRunBindings.mock.calls.filter(([, , workItemId]) => workItemId === undefined)).toEqual([]);
+  });
+
   it("leaves a person-started run's plan to the person reading it", async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { transitionService } = await queueRunKickoff(storage);

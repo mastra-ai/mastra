@@ -1876,7 +1876,11 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   // the same terminal transcript shape; persistence remains processor-owned.
                   // Save it under the id `step-start` announced, merged into that step's message
                   // so earlier parts such as a tool invocation stay in the same message (#32036).
-                  if (self.#status === 'canceled' && self.#bufferedByStep.text.trim().length > 0) {
+                  if (
+                    self.#status === 'canceled' &&
+                    self.#bufferedByStep.text.trim().length > 0 &&
+                    !self.#isStepTextStored()
+                  ) {
                     self.messageList.add(
                       {
                         ...(self.#stepMessageId ? { id: self.#stepMessageId } : {}),
@@ -2528,6 +2532,22 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     this.#delayedPromises.totalUsage.resolve(this.#getTotalUsage(usage));
     this.#delayedPromises.finishReason.resolve('suspended');
     this.#suspendedUsageIsProvisional = true;
+  }
+
+  /**
+   * True when the current step's response, text included, already reached the message list,
+   * as happens once the model stream ends and the step's tools start running.
+   */
+  #isStepTextStored(): boolean {
+    const parts = this.messageList.get.response.db().at(-1)?.content.parts ?? [];
+    const stepParts = parts.slice(parts.findLastIndex(part => part.type === 'step-start') + 1);
+    const stepToolCallIds = new Set(this.#bufferedByStep.toolCalls.map(call => call.payload.toolCallId));
+    const storedText = stepParts.map(part => (part.type === 'text' ? part.text : '')).join('');
+    // A tool call from an earlier step means these parts are that step's, even if the text matches.
+    return (
+      storedText === this.#bufferedByStep.text &&
+      stepParts.every(part => part.type !== 'tool-invocation' || stepToolCallIds.has(part.toolInvocation.toolCallId))
+    );
   }
 
   #closeTransportIfNeeded() {

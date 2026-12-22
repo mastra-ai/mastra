@@ -137,22 +137,6 @@ export const ActivityHeader = ({ className, children, ...props }: ComponentProps
   );
 };
 
-export const ActivityLeading = ({ className, children, ...props }: ComponentProps<'span'>) => {
-  const { foldable, toggle } = useActivity();
-
-  if (!children) return null;
-
-  return (
-    <span
-      className={cn('pointer-events-auto flex shrink-0 empty:hidden', foldable && 'cursor-pointer', className)}
-      onClick={foldable ? toggle : undefined}
-      {...props}
-    >
-      {children}
-    </span>
-  );
-};
-
 export const ActivityIcon = ({ className, ...props }: ComponentProps<'span'>) => {
   const { status, prominent } = useActivity();
 
@@ -174,14 +158,12 @@ export const ActivityIcon = ({ className, ...props }: ComponentProps<'span'>) =>
 const CLIPPED = 'shrink-0 overflow-hidden whitespace-nowrap text-clip';
 
 export interface ActivityLabelProps extends Omit<ComponentProps<typeof Txt>, 'wrap'> {
-  /** Breaks a long label over several lines instead of cutting it. */
-  wrap?: boolean;
   /** Never shrinks nor ends in an ellipsis, for a line whose own box clips and fades the words it hides. By default
    * the label is cut with an ellipsis, once a detail beside it has given up its room. */
   clip?: boolean;
 }
 
-export const ActivityLabel = ({ wrap = false, clip = false, className, ...props }: ActivityLabelProps) => {
+export const ActivityLabel = ({ clip = false, className, ...props }: ActivityLabelProps) => {
   const prominent = useContext(ActivityContext)?.prominent ?? false;
 
   return (
@@ -189,7 +171,7 @@ export const ActivityLabel = ({ wrap = false, clip = false, className, ...props 
       as="span"
       variant={prominent ? 'subheading' : 'caption'}
       tone="muted"
-      className={cn(clip ? CLIPPED : cn('min-w-0', wrap ? 'break-words' : 'truncate'), LIFTS_TO_FOREGROUND, className)}
+      className={cn(clip ? CLIPPED : 'min-w-0 truncate', LIFTS_TO_FOREGROUND, className)}
       {...props}
     />
   );
@@ -292,7 +274,6 @@ export const ActivityDisclosure = ({ className, children, ...props }: ComponentP
 };
 
 export interface ActivityHeadlineProps extends Omit<ComponentProps<typeof ActivityHeader>, 'children'> {
-  leading?: ReactNode;
   icon: ReactNode;
   label: ReactNode;
   detail?: string;
@@ -304,7 +285,6 @@ export interface ActivityHeadlineProps extends Omit<ComponentProps<typeof Activi
 }
 
 export const ActivityHeadline = ({
-  leading,
   icon,
   label,
   detail,
@@ -319,7 +299,6 @@ export const ActivityHeadline = ({
 
   return (
     <ActivityHeader {...props}>
-      <ActivityLeading>{leading}</ActivityLeading>
       <ActivityIcon>{icon}</ActivityIcon>
       <span className={cn('contents', hasBadges && 'flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1')}>
         <ActivityLabel>{description || label}</ActivityLabel>
@@ -384,25 +363,15 @@ export interface ActivityItemProps extends Omit<ActivityProps, 'children' | 'ope
   /** Shows the detail as given rather than relative to the working directory: see `ActivityDetail`'s `verbatim`. */
   verbatimDetail?: boolean;
   badges?: ReactNode;
-  collapsible?: boolean;
   children?: ReactNode;
   'aria-label': string;
 }
 
-export function ActivityItem({
-  icon,
-  label,
-  detail,
-  verbatimDetail,
-  badges,
-  collapsible = true,
-  children,
-  ...props
-}: ActivityItemProps) {
-  const folds = collapsible && Boolean(children);
+export function ActivityItem({ icon, label, detail, verbatimDetail, badges, children, ...props }: ActivityItemProps) {
+  const folds = Boolean(children);
 
   return (
-    <Activity {...props} foldable={folds} open={collapsible ? undefined : true}>
+    <Activity {...props} foldable={folds}>
       <ActivityTrigger>
         <ActivityHeadline
           icon={icon}
