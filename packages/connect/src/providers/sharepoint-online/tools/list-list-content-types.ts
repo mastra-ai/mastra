@@ -68,7 +68,7 @@ export const listListContentTypesInputSchemaChecked = listListContentTypesInputS
   cursor: listListContentTypesInputSchema.shape['cursor']
     .unwrap()
     .regex(
-      /^https:\/\/graph\.microsoft\.com\/v1\.0\/sites(?:\/[^/?#]+|\([^/?#]+\))\/lists(?:\/[^/?#]+|\([^/?#]+\))\/contentTypes\?/,
+      /^https:\/\/graph\.microsoft\.com\/v1\.0\/sites(?:\/\.*(?:[^/?#\\\s%.]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-DFa-df]))(?:[^/?#\\\s%]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-DFa-df]))*|\((?:[^/?#\\\s%]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-DFa-df]))+\))\/lists(?:\/\.*(?:[^/?#\\\s%.]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-DFa-df]))(?:[^/?#\\\s%]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-DFa-df]))*|\((?:[^/?#\\\s%]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-DFa-df]))+\))\/contentTypes\?/,
       'cursor must be the next_cursor returned by a previous list_list_content_types call',
     )
     .optional()

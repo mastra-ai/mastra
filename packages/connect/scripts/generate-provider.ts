@@ -3045,6 +3045,13 @@ function outputSecretFields(action: ExtractedAction): readonly string[] | undefi
   return fields && fields.length > 0 ? fields : undefined;
 }
 
+// One Graph ID, written as `/id` or `('id')`. `..` and `%2e%2e` don't match, since URL parsing resolves them to
+// another endpoint. Avoids lookaheads because some model APIs reject them in tool schemas.
+const GRAPH_ENCODED_NON_DOT = '%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-DFa-df])';
+const GRAPH_ID =
+  `(?:\\/\\.*(?:[^/?#\\\\\\s%.]|${GRAPH_ENCODED_NON_DOT})(?:[^/?#\\\\\\s%]|${GRAPH_ENCODED_NON_DOT})*` +
+  `|\\((?:[^/?#\\\\\\s%]|${GRAPH_ENCODED_NON_DOT})+\\))`;
+
 /**
  * Input fields whose values a template uses as a raw proxy endpoint, mapped to
  * the pattern a legitimate value must match. Graph list templates follow the
@@ -3114,10 +3121,22 @@ const INPUT_FIELD_PATTERNS = new Map<string, Readonly<Record<string, { pattern: 
     'sharepoint-online/list-list-content-types',
     {
       cursor: {
-        // Graph may write the IDs as path segments or as `sites('id')`.
-        pattern:
-          /^https:\/\/graph\.microsoft\.com\/v1\.0\/sites(?:\/[^/?#]+|\([^/?#]+\))\/lists(?:\/[^/?#]+|\([^/?#]+\))\/contentTypes\?/,
+        pattern: new RegExp(
+          `^https:\\/\\/graph\\.microsoft\\.com\\/v1\\.0\\/sites${GRAPH_ID}\\/lists${GRAPH_ID}\\/contentTypes\\?`,
+        ),
         message: 'cursor must be the next_cursor returned by a previous list_list_content_types call',
+      },
+    },
+  ],
+  [
+    'sharepoint-online/list-site-pages',
+    {
+      cursor: {
+        // The tool returns `nextCursor` without the Graph origin.
+        pattern: new RegExp(
+          `^(?:https:\\/\\/graph\\.microsoft\\.com)?\\/v1\\.0\\/sites${GRAPH_ID}\\/pages\\/microsoft\\.graph\\.sitePage\\?`,
+        ),
+        message: 'cursor must be the nextCursor returned by a previous list_site_pages call',
       },
     },
   ],

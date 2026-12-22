@@ -2,4 +2,4 @@
 '@mastra/connect': patch
 ---
 
-Fixed the SharePoint `list_list_content_types` tool following a `cursor` on another host. A cursor like `https://graph.microsoft.com.evil.com/...` passed the old prefix check; the tool now only follows Microsoft Graph next-page links and rejects anything else.
+Fixed the SharePoint `list_list_content_types` and `list_site_pages` tools following a `cursor` to another host or endpoint. Cursors like `https://graph.microsoft.com.evil.com/...` or ones with `..` path segments are now rejected; next-page cursors returned by the tools keep working.
