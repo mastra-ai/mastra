@@ -4,6 +4,7 @@ import { formatZodError } from '@mastra/server/handlers/error';
 import {
   checkRouteFGA,
   checkRouteRBAC,
+  getServerRoutes,
   isZodError,
   resolveServerRoute,
   SERVER_ROUTES,
@@ -108,7 +109,7 @@ export class RouteHandlerService {
   ) {
     // Build a map of path+method to route for fast lookup
     this.routeMap = new Map();
-    for (const route of SERVER_ROUTES) {
+    for (const route of getServerRoutes(mastra)) {
       this.registerRoute(resolveServerRoute(route, mastra, SERVER_ROUTES));
     }
   }

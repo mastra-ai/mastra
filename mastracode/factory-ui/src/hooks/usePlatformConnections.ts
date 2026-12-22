@@ -142,3 +142,11 @@ export function useConnectPlatformProviderMutation(provider: PlatformConnectProv
       actions.connect(provider, input),
   });
 }
+
+/** Reauthorize an existing provider connection (see `usePlatformConnectActions`). */
+export function useReconnectPlatformProviderMutation(provider: PlatformConnectProviderId) {
+  const actions = usePlatformConnectActions();
+  return useMutation({
+    mutationFn: (input: { connectionId: string }) => actions.reconnect(provider, input),
+  });
+}

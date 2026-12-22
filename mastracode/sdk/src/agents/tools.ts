@@ -80,6 +80,10 @@ export class LazyNotificationsStorage extends NotificationsStorage {
     return (await this.getNotificationsStorage()).createNotificationOnce(input);
   }
 
+  override async claimNotificationSummary(input: { threadId: string; id: string; now: Date }) {
+    return (await this.getNotificationsStorage()).claimNotificationSummary(input);
+  }
+
   async dangerouslyClearAll() {
     return (await this.getNotificationsStorage()).dangerouslyClearAll();
   }
