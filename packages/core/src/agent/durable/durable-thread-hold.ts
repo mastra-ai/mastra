@@ -116,7 +116,15 @@ export class DurableThreadHold implements ThreadHold {
   }
 
   async runToStop(): Promise<string | undefined> {
-    const store = await this.#findStore().catch(() => undefined);
+    let store: SignalRunAdmissionStore | undefined;
+    try {
+      store = await this.#findStore();
+    } catch (error) {
+      // The run can have started on the lease. If it did not, nobody knows which run to stop.
+      const leasedRunId = await this.#leased.runToStop();
+      if (!leasedRunId) throw error;
+      return leasedRunId;
+    }
     if (!store) return this.#leased.runToStop();
 
     const { pubsub, threadId, resourceId } = this.options.thread;

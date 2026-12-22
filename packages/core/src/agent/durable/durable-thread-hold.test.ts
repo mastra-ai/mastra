@@ -209,6 +209,19 @@ describe('a start on a thread that another server holds', () => {
   });
 });
 
+describe('a stop while storage cannot be found', () => {
+  it('reaches the run on the lease, and fails when the lease names none', async () => {
+    const { hold } = await setup();
+    const held = hold(async () => {
+      throw new Error('storage unavailable');
+    });
+    await expect(held.runToStop()).rejects.toThrow('storage unavailable');
+
+    await hold(() => undefined).reserve('run');
+    expect(await held.runToStop()).toBe('run');
+  });
+});
+
 describe('a message for the run on a thread', () => {
   const signal = createSignal({ type: 'user', contents: 'also add a note' });
 
