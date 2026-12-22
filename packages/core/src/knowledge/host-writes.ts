@@ -528,6 +528,7 @@ export async function restoreDeletedKnowledgePage(
   const storage = await host.getStorage();
   if (!storage.restoreDeletedPage) throw new KnowledgeUnsupportedCapabilityError('restoreDeletedPage');
   await host.runtime.checkDeclarations();
+  let incomplete: KnowledgeLinkRefreshIncompleteError | undefined;
   const restored = await storage.transaction(async tx => {
     if (!tx.restoreDeletedPage) throw new KnowledgeUnsupportedCapabilityError('restoreDeletedPage');
     const page = await tx.restoreDeletedPage({
@@ -555,9 +556,21 @@ export async function restoreDeletedKnowledgePage(
       },
     });
     await syncKnowledgePageBodyLinks(tx, page);
-    await refreshKnowledgeLinksTo(tx, [page]);
+    try {
+      await refreshKnowledgeLinksTo(tx, [page]);
+    } catch (error) {
+      // The refresh landed up to its cap, and a retry would stop there again. Anything else may have
+      // aborted the transaction, so it rolls the restore back.
+      if (!(error instanceof KnowledgeLinkRefreshIncompleteError)) throw error;
+      incomplete = error;
+    }
     return page;
   });
+  if (incomplete) {
+    await updateKnowledgeLinks(host.warn, async () => {
+      throw incomplete;
+    });
+  }
   await embed(
     host,
     async index => {

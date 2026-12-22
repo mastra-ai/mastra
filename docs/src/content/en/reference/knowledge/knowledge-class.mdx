@@ -388,6 +388,8 @@ restoreDeletedPage(input: {
 
 This experimental host method restores one deleted page in PostgreSQL. Pass the version **after** deletion. Restore parents before children. The page keeps its ID, properties and attached notes. Its version increases by one. Restore doesn't recreate pins.
 
+Restore refreshes at most 100 pages and timeline items that link to the page, and checks at most 99 pages that share its name. Past either limit the page is still restored, the remaining links stay as they were, and Knowledge logs a warning. Run `reindexLinks()` to repair them.
+
 `check` runs inside the write transaction. Use its `storage` for reads. Verify current write access, the original location and any external ownership, including importer mappings. Return `'allow'` only when you can confirm all three. Don't expose this method as an agent tool.
 
 A refusal throws `KnowledgePageRestoreError`. Its `reason` is `changed`, `merged`, `parent_missing`, `parent_changed`, `key_reused`, `replaced`, `schema_invalid` or `access_denied`. Stores without this operation throw `KnowledgeUnsupportedCapabilityError`.
