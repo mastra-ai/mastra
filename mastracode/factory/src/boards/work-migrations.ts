@@ -333,6 +333,7 @@ function reviewPhases<Phase extends StoredPhaseInput>(board: { phases: readonly 
  */
 function withoutOutcomesInto(phase: StoredPhaseInput, removed: string, fallback: string | undefined): StoredPhaseInput {
   const next = { ...phase };
+  // The exit tool names outcomes when the phase has them, and next phases when it does not.
   let gone = new Set([removed]);
   if (phase.outcomes?.length) {
     const canFallBack = fallback !== undefined && (phase.nextPhases?.includes(fallback) ?? true);
