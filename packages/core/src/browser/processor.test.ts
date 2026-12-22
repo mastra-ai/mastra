@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { MastraDBMessage } from '../agent/message-list';
 import { createSignal } from '../agent/signals';
-import type { ProcessInputArgs } from '../processors';
+import type { ProcessInputArgs, ProcessLLMRequestArgs } from '../processors';
 import { RequestContext } from '../request-context';
 import { BrowserContextProcessor } from './processor';
 import type { BrowserContext } from './processor';
@@ -59,6 +59,55 @@ describe('BrowserContextProcessor', () => {
     };
   };
 
+  describe('processLLMRequest', () => {
+    const requestFor = (browserCtx: BrowserContext) => {
+      const requestContext = new RequestContext();
+      requestContext.set('browser', browserCtx);
+      const browserText = (processor.processInput(createInputArgs({ requestContext })) as any).systemMessages[0]
+        .content;
+      const prompt: ProcessLLMRequestArgs['prompt'] = [
+        { role: 'system', content: 'You are a helpful assistant.' },
+        { role: 'system', content: browserText },
+        { role: 'user', content: [{ type: 'text', text: 'Hello' }] },
+      ];
+      return {
+        prompt,
+        browserText,
+        result: processor.processLLMRequest({
+          ...createInputArgs({ requestContext }),
+          prompt,
+          model: {} as any,
+          stepNumber: 0,
+          steps: [],
+        }),
+      };
+    };
+
+    it("adds a CLI provider's CDP URL to the browser system message of the request", () => {
+      const { prompt, browserText, result } = requestFor({
+        provider: 'agent-browser',
+        providerType: 'cli',
+        cdpUrl: 'wss://connect.browser.example?apiKey=secret',
+      });
+
+      expect(result).toEqual({
+        prompt: [
+          prompt[0],
+          { role: 'system', content: `${browserText} CDP WebSocket URL: wss://connect.browser.example?apiKey=secret` },
+          prompt[2],
+        ],
+      });
+      expect(prompt[1]).toEqual({ role: 'system', content: browserText });
+    });
+
+    it('leaves the request alone without a CDP URL', () => {
+      expect(requestFor({ provider: 'agent-browser', providerType: 'cli' }).result).toBeUndefined();
+      expect(
+        requestFor({ provider: 'stagehand', providerType: 'sdk', cdpUrl: 'ws://127.0.0.1:9222/a' }).result,
+      ).toBeUndefined();
+    });
+  });
+
   describe('processInput', () => {
     it('should return messageList unchanged when no browser context', () => {
       const messageList = { foo: 'bar' } as any;
@@ -103,11 +152,11 @@ describe('BrowserContextProcessor', () => {
       const first = contentFor('agent-browser-1');
       const second = contentFor('agent-browser-2');
       expect(first === second, 'browser system text changed with the session id').toBe(true);
-      // The CDP URL can carry credentials, so it never moves into persisted, client-visible state.
-      expect(first.includes('CDP WebSocket URL: ws://127.0.0.1:9222/a'), 'CDP URL missing from system text').toBe(true);
+      // The CDP URL can carry credentials, and the run saves its system messages.
+      expect(first).not.toContain('ws://127.0.0.1:9222/a');
     });
 
-    it('keeps the session id and CDP URL in system text when no thread can carry the state', () => {
+    it('keeps the session id in system text when no thread can carry the state', () => {
       const requestContext = new RequestContext();
       requestContext.set('browser', {
         provider: 'agent-browser',
@@ -117,10 +166,9 @@ describe('BrowserContextProcessor', () => {
       });
       const content = (processor.processInput(createInputArgs({ requestContext })) as any).systemMessages[0].content;
       expect(content).toContain('Session ID: agent-browser-1');
-      expect(content).toContain('CDP WebSocket URL: ws://127.0.0.1:9222/a');
     });
 
-    it('keeps the session id and CDP URL in system text when there is no state signal', () => {
+    it('keeps the session id in system text when there is no state signal', () => {
       const stateless = new BrowserContextProcessor({ stateSignal: false });
       const requestContext = new RequestContext();
       requestContext.set('browser', {
@@ -131,7 +179,6 @@ describe('BrowserContextProcessor', () => {
       });
       const content = (stateless.processInput(createInputArgs({ requestContext })) as any).systemMessages[0].content;
       expect(content).toContain('Session ID: agent-browser-1');
-      expect(content).toContain('CDP WebSocket URL: ws://127.0.0.1:9222/a');
     });
 
     it('should not mention headless mode when headless is true', () => {

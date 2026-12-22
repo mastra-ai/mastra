@@ -9,6 +9,7 @@ import { z } from 'zod';
 
 import type { MastraBrowser } from '../../browser';
 import { BrowserContextProcessor } from '../../browser/processor';
+import type { BrowserContext } from '../../browser/processor';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
@@ -1356,8 +1357,10 @@ describe('durable preparation', () => {
 
     const system = JSON.stringify(workflowInput.messageListState.systemMessages);
     expect(system).toContain('You have access to a browser (browser-a).');
-    expect(system).toContain('ws://127.0.0.1:9222/devtools/browser/a');
     expect(system).not.toContain('browser-b');
+    // Each model request gets the CDP URL from the run's request context; the saved run input never holds it.
+    expect((requestContext.get('browser') as BrowserContext).cdpUrl).toBe('ws://127.0.0.1:9222/devtools/browser/a');
+    expect(JSON.stringify(workflowInput)).not.toContain('ws://127.0.0.1:9222');
   });
 
   it('records tool assembly under the run span', async () => {

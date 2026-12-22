@@ -194,8 +194,11 @@ export async function setBrowserContext({
     headless: browser.headless,
     ...(await getState()),
     getState,
-    // Only a running session has a live CDP endpoint.
-    cdpUrl: browser.providerType === 'cli' && isThreadRunning ? (browser.getCdpUrl(threadId) ?? undefined) : undefined,
   };
+  // Only a running session has a live CDP endpoint. Runs save their request context, and a hosted browser's
+  // CDP URL carries its API key, so the URL is not enumerable: saved and copied contexts leave it out.
+  if (browser.providerType === 'cli' && isThreadRunning) {
+    Object.defineProperty(browserContext, 'cdpUrl', { value: browser.getCdpUrl(threadId) ?? undefined });
+  }
   requestContext.set('browser', browserContext);
 }
