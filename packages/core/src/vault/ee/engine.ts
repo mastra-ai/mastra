@@ -6,6 +6,7 @@ import type { StorageVaultGrant } from '../../storage/domains/vault/base';
 import { getRequestUser } from '../../utils/dynamic-argument';
 import { bind } from './binding';
 import type { VaultEncryption } from './encryption';
+import { createRedactor } from './redact';
 import { findReferences } from './references';
 import { createVaultRequests } from './requests';
 import type { VaultRequests } from './requests';
@@ -48,8 +49,8 @@ export class VaultUnavailableError extends Error {
     this.name = 'VaultUnavailableError';
   }
 }
-/** `values` holds a fields grant's secrets. Only `#fetch` asks for them; `check()` never returns them. */
-type InternalDecision = VaultDecision & { values?: Record<string, string> };
+/** `values` fills references and `secrets` is scrubbed from responses. Only `#fetch` sees them; `check()` never returns them. */
+type InternalDecision = VaultDecision & { values?: Record<string, string>; secrets?: string[] };
 const TOOL_SESSION_TTL_MS = 5 * 60_000;
 function requireLicense() {
   if (!isEEEnabled()) throw new Error('Vault requires a Mastra Enterprise License in production');
@@ -742,8 +743,9 @@ export class Vault implements VaultBroker {
   mintToken({ sessionId }: { sessionId: string }): Promise<string> {
     return mintSessionToken(sessionId, this.#signer, this.#opts.tokenClaim);
   }
-  check(input: Parameters<VaultBroker['check']>[0]) {
-    return this.#check(input, false);
+  async check(input: Parameters<VaultBroker['check']>[0]): Promise<VaultDecision> {
+    const { values: _values, secrets: _secrets, ...decision } = await this.#check(input, false);
+    return decision;
   }
   async #check(
     {
@@ -847,7 +849,7 @@ export class Vault implements VaultBroker {
         return { ...deny(502, 'source_failed'), error: err };
       }
       const { header, prefix = '' } = grant.credential;
-      return { ok: true, session, grant, headers: { [header]: `${prefix}${secret}` } };
+      return { ok: true, session, grant, headers: { [header]: `${prefix}${secret}` }, secrets: [secret] };
     }
 
     if (grant.credential.type === 'fields') {
@@ -865,6 +867,7 @@ export class Vault implements VaultBroker {
         grant,
         headers: header && format ? { [header]: fillFormat(format, values) } : {},
         ...(withValues && { values }),
+        secrets: Object.values(values),
       };
     }
 
@@ -1013,7 +1016,12 @@ export class Vault implements VaultBroker {
       // `authorization` is stripped as a transport header, but a filled reference there is the approved credential.
       for (const [k, v] of Object.entries(filled?.headers ?? {}))
         if (out.has(k) || k === 'authorization') out.set(k, v);
-      for (const [k, v] of Object.entries(headers)) out.set(k, v);
+      try {
+        for (const [k, v] of Object.entries(headers)) out.set(k, v);
+      } catch {
+        // The native error quotes the header value, which holds the secret.
+        throw new TypeError('Vault credential is not a valid HTTP header');
+      }
       out.delete('content-length');
       // Negotiate only codings decoded by fetch across supported runtimes.
       out.set('accept-encoding', 'gzip, deflate, br');
@@ -1103,16 +1111,32 @@ export class Vault implements VaultBroker {
         upstream = await forward(retry, true);
       }
     }
+    // Vault's own refusals hold no credential.
+    if (!dispatched) return upstream;
     const headers = new Headers(upstream.headers);
     stripTransportHeaders(headers);
     // An unknown coding causes fetch to pass the entire encoded body through.
     const codings = headers.get('content-encoding')?.toLowerCase().split(',');
-    if (upstream.body && codings?.every(coding => ['gzip', 'x-gzip', 'deflate', 'br'].includes(coding.trim()))) {
+    const decoded = codings?.every(coding => ['gzip', 'x-gzip', 'deflate', 'br'].includes(coding.trim())) ?? true;
+    if (upstream.body && !decoded && context) {
+      await upstream.body.cancel().catch(() => {});
+      return Response.json({ error: 'vault: response encoding cannot be checked' }, { status: 502 });
+    }
+    if (upstream.body && decoded) {
       headers.delete('content-encoding');
       headers.delete('content-length');
     }
     for (const name of ['set-cookie', ...Object.keys(decision.headers), ...Object.keys(filled?.headers ?? {})])
       headers.delete(name);
-    return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers });
+    const redact = createRedactor((decision as InternalDecision).secrets ?? [], decision.headers);
+    for (const [name, value] of [...headers]) {
+      const safe = redact.text(value);
+      if (safe !== value) headers.set(name, safe);
+    }
+    return new Response(upstream.body && redact.body(upstream.body), {
+      status: upstream.status,
+      statusText: redact.text(upstream.statusText),
+      headers,
+    });
   }
 }
