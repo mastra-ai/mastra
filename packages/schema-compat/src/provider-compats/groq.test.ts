@@ -90,3 +90,13 @@ it.each(['groq.chat', 'openai.responses'])(
     expect(result).toEqual({ value: { kind: 'b', note: undefined, b: undefined } });
   },
 );
+
+it('keeps Groq intersections that constrain additional keys', () => {
+  const layer = new OpenAISchemaCompatLayer(
+    { provider: 'groq.chat', modelId: 'openai/gpt-oss-120b', supportsStructuredOutputs: false },
+    { strict: false },
+  );
+  const labels = { allOf: [{ type: 'object' as const, additionalProperties: { type: 'string' as const } }] };
+  const wire = layer.processToJSONSchema({ type: 'object', properties: { labels } });
+  expect(wire.properties?.labels).toEqual(labels);
+});
