@@ -132,6 +132,17 @@ await pubsub.publish('my-topic', {
 })
 ```
 
+### `subscribe(topic, cb, options?)`
+
+Subscribes to live events on the inner pub/sub without replaying the cache. A subscription with no `options.group` and no `options.startFrom` defaults to `startFrom: "latest"`, so retained transports such as Redis Streams don't deliver history. Grouped subscriptions and an explicit `startFrom` pass through unchanged. Use [`subscribeWithReplay()`](#subscribewithreplaytopic-cb) to receive cached events.
+
+```typescript
+await pubsub.subscribe('my-topic', (event, ack) => {
+  console.log(event)
+  ack?.()
+})
+```
+
 ### `subscribeWithReplay(topic, cb)`
 
 Replays all cached events for the topic, then subscribes to live events.

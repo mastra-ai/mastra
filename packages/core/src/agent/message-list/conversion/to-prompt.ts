@@ -402,8 +402,12 @@ function convertToolResultContent(
         const isUrlPart =
           (contentPart.type === `image-url` || contentPart.type === `file-url`) && typeof contentPart.url === `string`;
         if (!isMediaPart && !isUrlPart) return item;
-        const mediaType = typeof contentPart.mediaType === `string` ? contentPart.mediaType : ``;
-        const converted = convertPart(contentPart, contentPart.type as ConvertibleToolResultPartType, mediaType);
+        // MIME type/subtype are case-insensitive (RFC 2045), e.g. a forwarded `Content-Type: IMAGE/PNG`;
+        // providers classify by a lowercase `image/` prefix, so canonicalise once for every target spec.
+        const rawMediaType = typeof contentPart.mediaType === `string` ? contentPart.mediaType : ``;
+        const mediaType = rawMediaType.replace(/^[^;]*/, typeAndSubtype => typeAndSubtype.toLowerCase());
+        const normalizedPart = mediaType === rawMediaType ? contentPart : { ...contentPart, mediaType };
+        const converted = convertPart(normalizedPart, contentPart.type as ConvertibleToolResultPartType, mediaType);
         if (converted !== item) outputModified = true;
         return converted;
       });
