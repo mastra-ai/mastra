@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -262,6 +262,34 @@ describe('active thread schedules', () => {
     expect(await scheduler.list()).toHaveLength(1);
     await scheduler.deleteThread('a', target.resourceId);
     expect(await (await openWindow()).scheduler.list()).toEqual([]);
+  });
+  it("removes a deleted thread's schedules and approvals from every project that shares it", async () => {
+    const file = { mode: 'prompt' as const, path: '/project/note.md', displayPath: './note.md' };
+    const first = await openWindow('a', undefined, '/project');
+    const second = await openWindow('a', undefined, '/other');
+    const kept = await openWindow('b', undefined, '/project');
+    const saved = await first.scheduler.create({ trigger, file }, target);
+    await second.scheduler.create({ trigger, file }, target);
+    const other = await kept.scheduler.create({ trigger, file }, { ...target, threadId: 'b' });
+    const approvals = () => readdirSync(join(profile, 'local'));
+    expect(approvals()).toHaveLength(3);
+
+    // A project sees and changes only its own schedules on the shared thread.
+    expect(await second.scheduler.list()).toHaveLength(1);
+    expect(await second.scheduler.pause(saved.id)).toBe(false);
+    expect(await second.scheduler.delete(saved.id)).toBe(false);
+    expect(await second.scheduler.run(saved.id)).toEqual({ status: 'not-found' });
+    expect(await first.scheduler.list()).toMatchObject([{ id: saved.id, status: 'active' }]);
+
+    await second.scheduler.deleteThread('a', target.resourceId);
+    expect(await first.scheduler.list()).toEqual([]);
+    expect(await second.scheduler.list()).toEqual([]);
+    expect(approvals()).toHaveLength(1);
+    await advance(150_000);
+    expect(first.deliver).not.toHaveBeenCalled();
+    expect(second.deliver).not.toHaveBeenCalled();
+    expect(kept.deliver).toHaveBeenCalledTimes(1);
+    expect(await kept.scheduler.list()).toMatchObject([{ id: other.id }]);
   });
   it('keeps schedules for this process only when the store has no per-thread schedules', async () => {
     const unsupported = await openSchedules();
