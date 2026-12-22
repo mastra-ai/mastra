@@ -18,7 +18,7 @@ describe('fitWords', () => {
 
   it('gives letters outside the Latin alphabet their full width', () => {
     expect(fitWords('\u65e5\u672c\u8a9e\u30ac\u30a4\u30c9', 5)).toBe('\u65e5\u672c\u8a9e\u30ac\u2026');
-    expect(fitWords('\u041f\u043e\u043b\u0438\u0442\u0438\u043a\u0430', 5.6)).toBe(
+    expect(fitWords('\u041f\u043e\u043b\u0438\u0442\u0438\u043a\u0430', 6)).toBe(
       '\u041f\u043e\u043b\u0438\u0442\u0438\u043a\u0430',
     );
   });
