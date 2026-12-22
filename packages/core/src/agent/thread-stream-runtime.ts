@@ -1716,7 +1716,7 @@ export class AgentThreadStreamRuntime {
       agent,
       memory,
     };
-    // A run's `agent` can be an object that is no `Agent`.
+    // Only for tests: many pass an object with just the methods they use. Every caller in the product passes an `Agent`.
     return agent.__threadHold?.(options) ?? new LeaseThreadHold(options);
   }
 
