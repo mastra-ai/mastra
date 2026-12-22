@@ -849,6 +849,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     resumedText,
     finishUsageIsTotal,
     onFinishComplete,
+    onFinishFailed,
     getTerminalRequest,
     onTracingTripwire,
   }: {
@@ -871,6 +872,8 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     finishUsageIsTotal?: boolean;
     /** @internal Successful loop cleanup, after the agent's awaited final memory save. */
     onFinishComplete?: () => Promise<void>;
+    /** @internal The final output processors failed, so the run will not finish cleanly. */
+    onFinishFailed?: (error: Error) => void;
     /** @internal Caller-local terminal metadata, taking precedence over queued step chunks. */
     getTerminalRequest?: () => LLMStepResult<OUTPUT>['request'] | undefined;
     /** Internal tracing state, never serialized into finish chunks. */
@@ -2236,7 +2239,10 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
 
               // Output processors may perform the final memory write. A rejected write
               // must not turn into a clean finish or trigger successful snapshot cleanup.
-              if (outputResultError) throw outputResultError;
+              if (outputResultError) {
+                onFinishFailed?.(outputResultError);
+                throw outputResultError;
+              }
               await onFinishComplete?.();
               self.#closeTransportIfNeeded();
 

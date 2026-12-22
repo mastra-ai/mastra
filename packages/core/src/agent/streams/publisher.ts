@@ -62,6 +62,13 @@ export interface AgentStreamPublisher {
   close(): Promise<void>;
   /** The loop's stream errored. */
   fail(reason: unknown): Promise<void>;
+  /**
+   * Hold the run's `finish` event until `releaseFinish()`, so readers see the run end only
+   * after its caller's output has finished (e.g. saved the answer to memory).
+   */
+  holdFinish(): void;
+  /** Publish the held `finish` event, or `error` when the output failed to finish. */
+  releaseFinish(error?: unknown): void;
 }
 
 export interface CreateAgentStreamPublisherOptions {
@@ -359,6 +366,8 @@ function createOwnerHandle(
   publications.initialize(writeRecord('running')());
   const enqueue = publications.enqueue;
   let finished = false;
+  /** A held `finish`, and whether the loop already ended and left its cleanup to the release. */
+  let finishHold: { data?: ReturnType<typeof toStreamFinish>; ended?: boolean } | undefined;
   /** Tool calls of the step in progress, which the run's messages need to tell its content apart. */
   let stepToolCallIds: string[] = [];
   /**
@@ -486,7 +495,8 @@ function createOwnerHandle(
       await enqueue(() => emitErrorEvent(pubsub, runId, error));
     }
     await enqueue(writeRecord('finished'));
-    scheduleCleanup();
+    if (finished && finishHold) finishHold.ended = true;
+    else scheduleCleanup();
   };
 
   const initialized = Promise.all([ready, publications.flush()]).then(() => {});
@@ -557,7 +567,8 @@ function createOwnerHandle(
         case 'finish': {
           finished = true;
           const data = toStreamFinish(chunk.payload);
-          void enqueue(() => emitFinishEvent(pubsub, runId, data));
+          if (finishHold) finishHold.data = data;
+          else void enqueue(() => emitFinishEvent(pubsub, runId, data));
           return;
         }
         case 'tool-call-approval':
@@ -585,6 +596,22 @@ function createOwnerHandle(
       lastError ??= reason;
       suspended = undefined;
       return end(() => reason);
+    },
+    holdFinish() {
+      if (!finished) finishHold ??= {};
+    },
+    releaseFinish(error) {
+      const hold = finishHold;
+      finishHold = undefined;
+      const data = hold?.data;
+      if (!data) return;
+      const reason = error === undefined ? undefined : toError(error);
+      const published = enqueue(() =>
+        reason ? emitErrorEvent(pubsub, runId, reason) : emitFinishEvent(pubsub, runId, data),
+      );
+      // The loop ended while `finish` was held and left the delayed cleanup to run after it.
+      if (hold.ended) void published.then(scheduleCleanup, () => {});
+      else void published.catch(() => {});
     },
   };
 }
