@@ -109,7 +109,7 @@ describe('a paused request_credential call', () => {
     await fillIn();
     expect(screen.getByLabelText('Password').getAttribute('type')).toBe('password');
     fireEvent.click(screen.getByRole('checkbox', { name: 'login.acme.com' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Save credential' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save and continue' }));
 
     await waitFor(() => expect(approveToolcall).toHaveBeenCalledTimes(1));
     expect(approveToolcall).toHaveBeenCalledWith('call-1', { requestId: 'req-1' });
@@ -120,12 +120,32 @@ describe('a paused request_credential call', () => {
   it('needs every field and at least one host', async () => {
     server.use(http.get(URL, () => HttpResponse.json(pending)));
     renderCard();
-    const save = await screen.findByRole<HTMLButtonElement>('button', { name: 'Save credential' });
+    const save = await screen.findByRole<HTMLButtonElement>('button', { name: 'Save and continue' });
     expect(save.disabled).toBe(true);
     await fillIn();
     expect(save.disabled).toBe(false);
     for (const host of pending.hosts) fireEvent.click(screen.getByRole('checkbox', { name: host }));
     expect(save.disabled).toBe(true);
+  });
+
+  it('names a single host without asking the user to choose, and saves for it', async () => {
+    let body: unknown;
+    const single = { ...pending, hosts: ['api.acme.com'] };
+    server.use(
+      http.get(URL, () => HttpResponse.json(single)),
+      http.post(`${URL}/submit`, async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({ ...single, status: 'fulfilled', grantId: 'grant-1' });
+      }),
+    );
+    renderCard();
+    await fillIn();
+    expect(screen.getByText('api.acme.com')).toBeTruthy();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Save and continue' }));
+    await waitFor(() =>
+      expect(body).toEqual({ values: { username: 'ada', password: SECRET }, hosts: ['api.acme.com'] }),
+    );
   });
 
   it('declines and resumes', async () => {
@@ -145,7 +165,7 @@ describe('a paused request_credential call', () => {
     );
     const { approveToolcall, queryClient } = renderCard();
     await fillIn();
-    fireEvent.click(screen.getByRole('button', { name: 'Save credential' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save and continue' }));
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.getByLabelText<HTMLInputElement>('Password').value).toBe(SECRET);
     expect(approveToolcall).not.toHaveBeenCalled();

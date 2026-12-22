@@ -3,11 +3,14 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useToolCall } from '@/domains/chat/context/tool-call-context';
 import { Button } from '@/ds/components/Button';
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/ds/components/Card';
 import { Checkbox } from '@/ds/components/Checkbox';
 import { Field, FieldLabel, Fieldset, FieldsetLegend } from '@/ds/components/Field';
 import { Input } from '@/ds/components/Input';
 import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
+import { IconLock } from '@/ds/icons/central/IconLock';
+import { Icon } from '@/ds/icons/Icon';
 
 interface CredentialRequestActions {
   onSubmit: (answer: SubmitVaultCredentialRequestParams) => Promise<unknown>;
@@ -123,76 +126,96 @@ const CredentialRequestForm = ({
   };
 
   return (
-    <form aria-label="Credential request" autoComplete="off" className="my-2 space-y-4" onSubmit={submit}>
-      <div className="space-y-1">
-        <Txt as="h4" variant="subheading" tone="ink">
-          {request.agentId ? `${request.agentId} is asking for a credential` : 'An agent is asking for a credential'}
-        </Txt>
-        <Txt as="p" variant="body-sm" tone="ink">
-          {request.label}
-        </Txt>
-        {request.reason ? (
-          <Txt as="p" variant="body-sm" tone="muted">
-            {request.reason}
-          </Txt>
-        ) : null}
-      </div>
+    <form
+      aria-label="Credential request"
+      autoComplete="off"
+      className="my-2 max-w-md wrap-break-word"
+      onSubmit={submit}
+    >
+      <Card>
+        <CardHeader>
+          <CardTitle>{request.label}</CardTitle>
+          <CardDescription>{request.reason ?? 'The agent needs this credential to continue.'}</CardDescription>
+        </CardHeader>
 
-      <Fieldset>
-        <FieldsetLegend>Can only be sent to</FieldsetLegend>
-        {request.hosts.map(host => (
-          <label key={host} className="flex items-center gap-2 break-all">
-            <Checkbox
-              aria-label={host}
-              checked={hosts.includes(host)}
-              disabled={sending}
-              onCheckedChange={checked =>
-                setHosts(current => request.hosts.filter(h => (h === host ? checked === true : current.includes(h))))
-              }
-            />
-            <Txt as="span" variant="body-sm" tone="ink">
-              {host}
+        <CardContent>
+          {request.fields.map(field => (
+            <Field key={field.name}>
+              <FieldLabel>{field.label ?? field.name}</FieldLabel>
+              <Input
+                type={field.secret === false ? 'text' : 'password'}
+                autoComplete={field.secret === false ? 'off' : 'new-password'}
+                value={values[field.name] ?? ''}
+                disabled={sending}
+                onChange={event => {
+                  const { value } = event.target;
+                  setValues(current => ({ ...current, [field.name]: value }));
+                }}
+              />
+            </Field>
+          ))}
+
+          {request.hosts.length > 1 ? (
+            <Fieldset>
+              <FieldsetLegend>Allow sending to</FieldsetLegend>
+              {request.hosts.map(host => (
+                <label key={host} className="flex items-center gap-2 break-all">
+                  <Checkbox
+                    aria-label={host}
+                    checked={hosts.includes(host)}
+                    disabled={sending}
+                    onCheckedChange={checked =>
+                      setHosts(current =>
+                        request.hosts.filter(h => (h === host ? checked === true : current.includes(h))),
+                      )
+                    }
+                  />
+                  <Txt as="span" variant="body-sm" tone="ink">
+                    {host}
+                  </Txt>
+                </label>
+              ))}
+            </Fieldset>
+          ) : null}
+
+          <div className="flex items-start gap-2">
+            <Icon size="sm" tone="muted" className="shrink-0">
+              <IconLock aria-hidden />
+            </Icon>
+            <Txt as="p" variant="caption" tone="muted" className="min-w-0">
+              {request.hosts.length === 1 ? (
+                <>
+                  Only sent to{' '}
+                  <Txt as="span" variant="caption" tone="ink">
+                    {request.hosts[0]}
+                  </Txt>
+                  .{' '}
+                </>
+              ) : null}
+              The agent never sees it.
             </Txt>
-          </label>
-        ))}
-      </Fieldset>
+          </div>
 
-      {request.fields.map(field => (
-        <Field key={field.name}>
-          <FieldLabel>{field.label ?? field.name}</FieldLabel>
-          <Input
-            type={field.secret === false ? 'text' : 'password'}
-            autoComplete={field.secret === false ? 'off' : 'new-password'}
-            value={values[field.name] ?? ''}
-            disabled={sending}
-            onChange={event => {
-              const { value } = event.target;
-              setValues(current => ({ ...current, [field.name]: value }));
-            }}
-          />
-        </Field>
-      ))}
+          {failure ? (
+            <div role="alert">
+              <Notice variant="destructive" title="Couldn't answer the request">
+                <Notice.Message>{failure}</Notice.Message>
+              </Notice>
+            </div>
+          ) : null}
+        </CardContent>
 
-      <Txt as="p" variant="caption" tone="muted">
-        Saved to Vault. The agent can use it but never sees the value.
-      </Txt>
-
-      {failure ? (
-        <div role="alert">
-          <Notice variant="destructive" title="Couldn't answer the request">
-            <Notice.Message>{failure}</Notice.Message>
-          </Notice>
-        </div>
-      ) : null}
-
-      <div className="flex gap-2">
-        <Button type="submit" variant="primary" size="sm" disabled={!complete || sending}>
-          Save credential
-        </Button>
-        <Button type="button" variant="ghost" size="sm" disabled={sending} onClick={() => void send(onDecline)}>
-          Decline
-        </Button>
-      </div>
+        <CardFooter>
+          <div className="ml-auto flex gap-2">
+            <Button type="button" variant="ghost" size="sm" disabled={sending} onClick={() => void send(onDecline)}>
+              Decline
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={!complete || sending}>
+              Save and continue
+            </Button>
+          </div>
+        </CardFooter>
+      </Card>
     </form>
   );
 };
