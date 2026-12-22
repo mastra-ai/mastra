@@ -375,6 +375,13 @@ function acceptsNull(schema: JSONSchema7Definition, root: JSONSchema7, walk: Nul
 function mergeGroqIntersections(node: JSONSchema7): void {
   forEachSubschema(node, mergeGroqIntersections);
   if (!node.allOf) return;
+  // The strict merger closes objects and skips boolean schemas. Neither is safe for a non-strict map.
+  const constrainsExtraKeys = (part: JSONSchema7) => isSchemaObject(part.additionalProperties);
+  if (
+    constrainsExtraKeys(node) ||
+    node.allOf.some(part => part === false || (isSchemaObject(part) && constrainsExtraKeys(part)))
+  )
+    return;
   // Overlapping constraints can be compatible without being identical. Keep the conjunction
   // when the strict merge cannot represent it, rather than rejecting non-strict tools.
   const merged = structuredClone(node);

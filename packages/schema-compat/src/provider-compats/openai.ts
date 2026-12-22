@@ -327,6 +327,13 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
         const hasType = (variant: Record<string, unknown>, type: string) =>
           (Array.isArray(variant.type) ? (variant.type as string[]) : [variant.type]).includes(type);
         const matches = nonNullVariants.filter(variant => hasType(variant, valueType));
+        // Include enclosing keys before discriminator matching, or they look like unknown branch keys.
+        if (valueType === 'object' && schema.oneOf === variants && schema.properties) {
+          const candidates = matches.map(branch => mergeObjectFields(schema, branch));
+          const selected =
+            candidates.find(branch => fitsObject(branch, value as Record<string, unknown>, root)) ?? candidates[0];
+          if (selected) return selected;
+        }
         if (valueType === 'array' && matches.length > 1 && matches.some(m => entriesValueSchema(m) !== undefined)) {
           const candidates = matches.filter(branch => {
             const schema = { definitions: root.definitions, $defs: root.$defs, ...branch } as JSONSchema7;
@@ -365,6 +372,23 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
   }
 }
 
+/** Read the enclosing fields and the selected branch together, including omission markers. */
+function mergeObjectFields(inner: Record<string, unknown>, own: Record<string, unknown>) {
+  const merged: Record<string, unknown> = { ...inner, ...own };
+  if (inner.properties || own.properties) {
+    merged.properties = {
+      ...(inner.properties as Record<string, unknown>),
+      ...(own.properties as Record<string, unknown>),
+    };
+  }
+  if (inner.required || own.required) {
+    merged.required = [...new Set([...((inner.required as string[]) ?? []), ...((own.required as string[]) ?? [])])];
+  }
+  const optional = [...((inner['x-optional'] as string[]) ?? []), ...((own['x-optional'] as string[]) ?? [])];
+  merged['x-optional'] = optional.filter(key => !(merged.required as string[] | undefined)?.includes(key));
+  return merged;
+}
+
 /**
  * Whether object arguments fit an object branch: every key is one of its properties, every required key is present
  * (null counts for a field left out), and each `const` or `enum` property holds an allowed value.
@@ -394,18 +418,7 @@ function derefLocal(schema: Record<string, unknown>, root: Record<string, unknow
   if (Array.isArray(allOf) && allOf.length === 1 && allOf[0] && typeof allOf[0] === 'object') {
     const { allOf: _, ...own } = schema;
     const inner = derefLocal(allOf[0] as Record<string, unknown>, root, hops + 1);
-    const merged: Record<string, unknown> = { ...inner, ...own };
-    if (inner.properties || own.properties) {
-      merged.properties = {
-        ...(inner.properties as Record<string, unknown>),
-        ...(own.properties as Record<string, unknown>),
-      };
-    }
-    if (inner.required || own.required) {
-      merged.required = [...new Set([...((inner.required as string[]) ?? []), ...((own.required as string[]) ?? [])])];
-    }
-    const optional = [...((inner['x-optional'] as string[]) ?? []), ...((own['x-optional'] as string[]) ?? [])];
-    merged['x-optional'] = optional.filter(key => !(merged.required as string[] | undefined)?.includes(key));
+    const merged = mergeObjectFields(inner, own);
     return derefLocal(merged, root, hops + 1);
   }
   if (typeof schema.$ref !== 'string' || !schema.$ref.startsWith('#')) return schema;
