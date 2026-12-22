@@ -212,6 +212,7 @@ import { detachFullStreamOnEnd } from './durable/observe-full-stream';
 import type { PreparationOptions, PreparationResult } from './durable/preparation';
 import { prepareForDurableExecution } from './durable/preparation';
 import {
+  deleteRunRegistryEntry,
   getRunRegistryEntry,
   ExtendedRunRegistry,
   markResumeInFlight,
@@ -244,6 +245,7 @@ import {
   applyReservedMemoryContextKeys,
 } from './helpers';
 import { getMcpServerGuidance } from './mcp-guidance';
+import { withMemoryReadOnlyDefault } from './memory-read-only';
 import type { MessageInput, MessageListInput, UIMessageWithMetadata, MastraDBMessage } from './message-list';
 import { MessageList } from './message-list';
 import { createStoredMessageLoader } from './message-list/memory-message-refs';
@@ -695,6 +697,8 @@ export interface AgentRunToolCall {
   requiresApproval: boolean;
   /** The tool-defined suspend payload when the tool itself called `suspend()`. */
   suspendPayload?: unknown;
+  /** The JSON Schema the suspension asked the resume data to match, when `suspend()` supplied one. */
+  resumeSchema?: Record<string, unknown>;
 }
 
 /**
@@ -1033,7 +1037,7 @@ function countParentAssistantSteps(messages: ModelMessage[]): number {
  * memory, and voice capabilities.
  *
  * Configure resumable streams with `durable`. For checkpoint-backed durable
- * execution, explicitly wrap the agent with `createDurableAgent`.
+ * execution, set `durable.executionEngine` to `'default'` or `'evented'`.
  *
  * @example
  * `yourModel` is your configured model.
@@ -1145,6 +1149,7 @@ export class Agent<
   #maxProcessorRetries?: number;
   #errorProcessors?: DynamicArgument<ErrorProcessorOrWorkflow[], TRequestContext>;
   #errorProcessorDefaults?: boolean;
+  #toolSchemaCompat?: boolean;
   #browser?: MastraBrowser;
   #hasExplicitBrowser = false;
   #requestContextSchema?: StandardSchemaWithJSON<TRequestContext>;
@@ -1173,6 +1178,8 @@ export class Agent<
    * close if they're still the active one.
    */
   protected activeStreamUntilIdle = new Map<string, () => void>();
+  /** Releases of the durable run streams this process holds, keyed by runId, until each stream's state is released. */
+  #durableRunReleases = new Map<string, Set<() => void>>();
   /**
    * Per-call output processors of suspended runs, by runId. They are functions, so the
    * suspend snapshot cannot hold them; a resume in this process that passes none reuses them,
@@ -1392,7 +1399,7 @@ export class Agent<
       if (legacyKeys.length) {
         this.logger.warn(
           `Agent "${this.id}" ignores durable execution options: ${legacyKeys.join(', ')}. ` +
-            'Use createDurableAgent({ agent, ...executionOptions }) to configure wrapper-specific options. ' +
+            'Set id and name on the Agent config. ' +
             'On native Agent, durable configures resumable streams and the execution engine.',
         );
       }
@@ -1501,6 +1508,7 @@ export class Agent<
     if (config.errorProcessorDefaults !== undefined) {
       this.#errorProcessorDefaults = config.errorProcessorDefaults;
     }
+    this.#toolSchemaCompat = config.toolSchemaCompat;
 
     if (config.requestContextSchema) {
       this.#requestContextSchema = toStandardSchema(config.requestContextSchema);
@@ -1660,6 +1668,14 @@ export class Agent<
    */
   getToolPayloadTransform(): ToolPayloadTransformPolicy | undefined {
     return this.#toolPayloadTransform;
+  }
+
+  /**
+   * Returns the agent's `toolSchemaCompat` setting. Used by durable execution to convert
+   * tools that processors add during a step the same way as the agent's own tools.
+   */
+  getToolSchemaCompat(): boolean | undefined {
+    return this.#toolSchemaCompat;
   }
 
   /**
@@ -3836,6 +3852,7 @@ export class Agent<
             requireApproval: (tool as any).requireApproval,
             backgroundConfig: (tool as any).background,
             agentBackgroundConfig: this.#backgroundTasks,
+            toolSchemaCompat: this.#toolSchemaCompat,
             model,
           };
           return [k, makeCoreTool(tool, options)];
@@ -4863,6 +4880,7 @@ export class Agent<
     // A version fork runs inside this agent's `untilIdle` wrapper, so it must see that wrapper
     // to know a finished background task is already being reported.
     fork.activeStreamUntilIdle = this.activeStreamUntilIdle;
+    fork.#durableRunReleases = this.#durableRunReleases;
 
     return fork;
   }
@@ -5296,6 +5314,7 @@ export class Agent<
           requireApproval: (toolObj as any).requireApproval,
           backgroundConfig: (toolObj as any).background,
           agentBackgroundConfig: this.#backgroundTasks,
+          toolSchemaCompat: this.#toolSchemaCompat,
         };
         const convertedToCoreTool = makeCoreTool(
           toolObj,
@@ -5358,6 +5377,7 @@ export class Agent<
         requireApproval: (tool as any).requireApproval,
         backgroundConfig: (tool as any).background,
         agentBackgroundConfig: this.#backgroundTasks,
+        toolSchemaCompat: this.#toolSchemaCompat,
       };
       const execute = tool.execute;
       const agentTool = execute
@@ -5470,6 +5490,7 @@ export class Agent<
           requireApproval: (toolObj as any).requireApproval,
           backgroundConfig: (toolObj as any).background,
           agentBackgroundConfig: this.#backgroundTasks,
+          toolSchemaCompat: this.#toolSchemaCompat,
           workspace,
         };
         const convertedToCoreTool = makeCoreTool(
@@ -5558,6 +5579,7 @@ export class Agent<
           requireApproval: false, // Skill tools never require approval
           backgroundConfig: (toolObj as any).background,
           agentBackgroundConfig: this.#backgroundTasks,
+          toolSchemaCompat: this.#toolSchemaCompat,
           workspace,
         };
         const convertedToCoreTool = makeCoreTool(
@@ -5640,6 +5662,7 @@ export class Agent<
           requireApproval: (toolObj as any).requireApproval,
           backgroundConfig: (toolObj as any).background,
           agentBackgroundConfig: this.#backgroundTasks,
+          toolSchemaCompat: this.#toolSchemaCompat,
         };
         const convertedToCoreTool = makeCoreTool(
           toolObj,
@@ -5776,6 +5799,7 @@ export class Agent<
               requireApproval: (tool as any).requireApproval,
               backgroundConfig: (tool as any).background,
               agentBackgroundConfig: this.#backgroundTasks,
+              toolSchemaCompat: this.#toolSchemaCompat,
               workspace,
             },
             undefined,
@@ -5993,6 +6017,7 @@ export class Agent<
                   requireApproval: (tool as any).requireApproval,
                   backgroundConfig: (tool as any).background,
                   agentBackgroundConfig: this.#backgroundTasks,
+                  toolSchemaCompat: this.#toolSchemaCompat,
                   workspace,
                 },
                 undefined,
@@ -6227,6 +6252,7 @@ export class Agent<
           requireApproval: (tool as any).requireApproval,
           backgroundConfig: (tool as any).background,
           agentBackgroundConfig: this.#backgroundTasks,
+          toolSchemaCompat: this.#toolSchemaCompat,
         };
         return [k, makeCoreTool(toolToConvert, options, undefined, autoResumeSuspendedTools, backgroundTaskEnabled)];
       }),
@@ -6317,6 +6343,7 @@ export class Agent<
             requireApproval: (toolObj as any).requireApproval,
             backgroundConfig: (toolObj as any).background,
             agentBackgroundConfig: this.#backgroundTasks,
+            toolSchemaCompat: this.#toolSchemaCompat,
           };
           const convertedToCoreTool = makeCoreTool(
             toolObj,
@@ -6401,6 +6428,7 @@ export class Agent<
           requireApproval: (tool as any).requireApproval,
           backgroundConfig: (tool as any).background,
           agentBackgroundConfig: this.#backgroundTasks,
+          toolSchemaCompat: this.#toolSchemaCompat,
         };
         const convertedToCoreTool = makeCoreTool(
           toolToConvert,
@@ -7678,6 +7706,7 @@ export class Agent<
           tracingPolicy: this.#options?.tracingPolicy,
           backgroundConfig: subAgentBackgroundConfig,
           agentBackgroundConfig: this.#backgroundTasks,
+          toolSchemaCompat: this.#toolSchemaCompat,
         };
 
         convertedAgentTools[`agent-${agentName}`] = makeCoreTool(
@@ -7984,6 +8013,7 @@ export class Agent<
           ...observabilityContext,
           tracingPolicy: this.#options?.tracingPolicy,
           agentBackgroundConfig: this.#backgroundTasks,
+          toolSchemaCompat: this.#toolSchemaCompat,
         };
 
         const workflowTool = makeCoreTool(toolObj, options, undefined, autoResumeSuspendedTools, backgroundTaskEnabled);
@@ -8453,10 +8483,12 @@ export class Agent<
 
   private resolveToolHooks(hooks?: ToolHooks): ToolHooks | undefined {
     const runHooks = definedToolHooks(hooks);
-    if (!this.#hooks) return runHooks;
-    if (!runHooks) return this.#hooks;
+    // Durable wrappers override this getter to read the wrapped agent's hooks.
+    const configuredHooks = this.getConfiguredToolHooks();
+    if (!configuredHooks) return runHooks;
+    if (!runHooks) return configuredHooks;
 
-    return deepMerge(this.#hooks as Record<string, unknown>, runHooks as Record<string, unknown>) as ToolHooks;
+    return deepMerge(configuredHooks as Record<string, unknown>, runHooks as Record<string, unknown>) as ToolHooks;
   }
 
   private wrapToolsWithHooks(tools: Record<string, CoreTool>, hooks?: ToolHooks): Record<string, CoreTool> {
@@ -8923,10 +8955,6 @@ export class Agent<
     runId: string;
     method: string;
   }): Promise<void> {
-    // A run pinned to a stored version resolves that version's tools later; the current
-    // agent's schema may differ, so leave validation to the tool-call step.
-    if (getSnapshotAgentVersionId(snapshot)) return;
-
     // Without a toolCallId the target is only certain when exactly one call is suspended.
     const suspended = getSuspendedToolCalls(snapshot);
     const target =
@@ -8937,8 +8965,14 @@ export class Agent<
           : undefined;
     if (!target?.toolName || target.requiresApproval) return;
 
-    let tool: any = executableTools?.[target.toolName];
-    if (!executableTools) {
+    // A run pinned to a stored version resolves that version's tools later; the current
+    // agent's tool schema may differ, so only a schema persisted with the suspension (e.g. a
+    // hook's, #33166) is checked here and native tool validation is left to the tool-call step.
+    const pinned = !!getSnapshotAgentVersionId(snapshot);
+    if (pinned && !target.resumeSchema) return;
+
+    let tool: any = pinned ? undefined : executableTools?.[target.toolName];
+    if (!pinned && !executableTools) {
       const assigned = (await this.listTools({ requestContext, resolveWebSearch: false })) as Record<string, any>;
       const tools: Record<string, any> = {
         ...assigned,
@@ -8947,16 +8981,27 @@ export class Agent<
       };
       tool = tools[target.toolName] ?? Object.values(tools).find(t => t?.id === target.toolName);
     }
-    // Tools resolved elsewhere (workspace, processors) keep the tool-call step's validation.
-    if (!tool?.resumeSchema) return;
-    const validation = validateToolInput(tool.resumeSchema, resumeData, target.toolName);
-    if (!validation.error) return;
+    // A suspension that advertised its own schema (e.g. from a tool hook) is answered against it,
+    // exactly as sent: the LLM-input repairs in validateToolInput (key aliasing, coercion) don't apply
+    // to a reply to that schema. (#33166)
+    let errorMessage: string;
+    if (target.resumeSchema) {
+      const result = await toStandardSchema(target.resumeSchema as any)['~standard'].validate(resumeData);
+      if (!result.issues) return;
+      errorMessage = result.issues.map(issue => issue.message).join('; ');
+    } else {
+      // Tools resolved elsewhere (workspace, processors) keep the tool-call step's validation.
+      if (!tool?.resumeSchema) return;
+      const validation = validateToolInput(tool.resumeSchema, resumeData, target.toolName);
+      if (!validation.error) return;
+      errorMessage = validation.error.message;
+    }
 
     throw new MastraError({
       id: 'AGENT_RESUME_INVALID_DATA',
       domain: ErrorDomain.AGENT,
       category: ErrorCategory.USER,
-      text: `Agent "${this.name}" ${method}() received resume data that does not match the resumeSchema of tool "${target.toolName}". The run is still suspended. ${validation.error.message}`,
+      text: `Agent "${this.name}" ${method}() received resume data that does not match the resumeSchema of tool "${target.toolName}". The run is still suspended. ${errorMessage}`,
       details: { agentName: this.name, method, runId, toolName: target.toolName, toolCallId: target.toolCallId ?? '' },
     });
   }
@@ -9281,7 +9326,7 @@ export class Agent<
     if (resumeContext && options.outputProcessors === undefined && keptOutputProcessors) {
       options = { ...options, outputProcessors: keptOutputProcessors };
     }
-    const instructions = options.instructions || (await this.getInstructions({ requestContext }));
+    const instructions = options.instructions ?? (await this.getInstructions({ requestContext }));
     const mcpServerGuidance = getMcpServerGuidance({
       agentTools: await this.listTools({ requestContext, resolveWebSearch: false }),
       toolsets: options.toolsets,
@@ -9350,6 +9395,7 @@ export class Agent<
       getModel: this.getModel.bind(this),
       generateMessageId: this.#mastra?.generateId?.bind(this.#mastra) || (() => globalThis.crypto.randomUUID()),
       mastra: this.#mastra,
+      getSnapshotMastra: this.#mastra ? undefined : () => this.#plainEngine().getOrCreateEphemeralMastra(),
       _agentNetworkAppend:
         '_agentNetworkAppend' in this
           ? Boolean((this as unknown as { _agentNetworkAppend: unknown })._agentNetworkAppend)
@@ -9441,7 +9487,7 @@ export class Agent<
       methodType,
       instructions,
       mcpServerGuidance,
-      memoryConfig,
+      memoryConfig: withMemoryReadOnlyDefault(memoryConfig, memory),
       memory,
       saveQueueManager,
       returnScorerData: options.returnScorerData,
@@ -9463,6 +9509,7 @@ export class Agent<
       toolCallId: options.toolCallId,
       workspace,
       toolPayloadTransform,
+      toolSchemaCompat: this.#toolSchemaCompat,
       ...(options.disableBackgroundTasks || options.backgroundTaskPolicy?.allowToolDispatch === false
         ? {}
         : {
@@ -10262,7 +10309,10 @@ export class Agent<
   }
 
   subscribeToThread<OUTPUT = TOutput>(
-    options: AgentSubscribeToThreadOptions & { withRunStatus: true; withInitialHistory: true | { perPage?: number } },
+    options: AgentSubscribeToThreadOptions & {
+      withRunStatus: true;
+      withInitialHistory: true | { perPage?: number | false };
+    },
   ): Promise<AgentThreadSubscription<OUTPUT, true, true>>;
   subscribeToThread<OUTPUT = TOutput>(
     options: AgentSubscribeToThreadOptions & { withRunStatus: true; withInitialHistory?: false },
@@ -10271,7 +10321,10 @@ export class Agent<
     options: AgentSubscribeToThreadOptions & { withRunStatus: true },
   ): Promise<AgentThreadSubscription<OUTPUT, boolean, true>>;
   subscribeToThread<OUTPUT = TOutput>(
-    options: AgentSubscribeToThreadOptions & { withRunStatus?: false; withInitialHistory: true | { perPage?: number } },
+    options: AgentSubscribeToThreadOptions & {
+      withRunStatus?: false;
+      withInitialHistory: true | { perPage?: number | false };
+    },
   ): Promise<AgentThreadSubscription<OUTPUT, true>>;
   subscribeToThread<OUTPUT = TOutput>(
     options: AgentSubscribeToThreadOptions & { withRunStatus?: false; withInitialHistory?: false },
@@ -10726,6 +10779,34 @@ export class Agent<
     } catch {
       return false;
     }
+  }
+
+  #rememberDurableRunRelease(runId: string, release: () => void): void {
+    const releases = this.#durableRunReleases.get(runId);
+    if (releases) releases.add(release);
+    else this.#durableRunReleases.set(runId, new Set([release]));
+  }
+
+  #forgetDurableRunRelease(runId: string, release: () => void): void {
+    const releases = this.#durableRunReleases.get(runId);
+    if (releases?.delete(release) && releases.size === 0) this.#durableRunReleases.delete(runId);
+  }
+
+  /**
+   * @internal Release the state this process holds for a durable run that was ended without its stream finishing,
+   * such as a parked run whose suspension was denied and whose snapshot was deleted.
+   */
+  async __releaseEndedDurableRun(runId: string): Promise<void> {
+    // The thread still holds the parked run as its blocking run, and the run's options with it.
+    let closing: Promise<boolean> | undefined;
+    if (agentThreadStreamRuntime.isRunParked(runId, this.getPubSub())) {
+      agentThreadStreamRuntime.abortRun(runId, this.getPubSub(), {
+        closeStoredRun: parkedRunId => (closing = this.#closeParkedRunSignals(parkedRunId)),
+      });
+    }
+    for (const release of [...(this.#durableRunReleases.get(runId) ?? [])]) release();
+    // The close reads the run's snapshot, so the caller deletes the snapshot only after this settles.
+    if (closing) await closing;
   }
 
   /** @internal Abort the thread's run even when another process executes it, reporting whether one was asked to stop. */
@@ -12645,7 +12726,7 @@ export class Agent<
     const config = typeof durable === 'object' ? durable : undefined;
     return this.executionEngine.getWorkflow({
       maxSteps: config?.maxSteps,
-      storesRunsInJournal: config?.storageVersion === 2,
+      storageVersion: config?.storageVersion,
       shouldPersistSnapshot: config?.shouldPersistSnapshot,
       logger: this.logger,
       guardrailLogger: this.guardrailLogger,
@@ -12700,6 +12781,8 @@ export class Agent<
         fenceRunPubSub: (fence, abortController) => this.fenceRunPubSub(fence, abortController),
         validateToolResumeData: check => this.#validateToolResumeData(check),
         resolvePinnedVersion: (versionId, runId, purpose) => this.#resolvePinnedVersion(versionId, runId, purpose),
+        rememberRunRelease: (runId, release) => this.#rememberDurableRunRelease(runId, release),
+        forgetRunRelease: (runId, release) => this.#forgetDurableRunRelease(runId, release),
         omittedRequestContextEntryWarning: () =>
           this.#executionEnginePolicy.inherited
             ? () =>
@@ -13069,12 +13152,12 @@ export class Agent<
       id: 'AGENT_DURABLE_METHOD_NOT_AVAILABLE',
       domain: ErrorDomain.AGENT,
       category: ErrorCategory.USER,
-      text: `Agent.${method}() requires durable execution. Set durable.executionEngine to 'default' or 'evented', or use createDurableAgent({ agent }).`,
+      text: `Agent.${method}() requires durable execution. Set durable.executionEngine to 'default' or 'evented'.`,
       details: { agentId: this.id, method },
     });
   }
 
-  /** Resume a suspended durable run. Requires createDurableAgent() or DurableAgent. */
+  /** Resume a suspended durable run. Requires a durable execution engine. */
   /**
    * Resume a suspended workflow execution.
    */
@@ -13115,6 +13198,8 @@ export class Agent<
       }
       releaseResumeMarker = release;
     }
+    const callerContext = options?.requestContext;
+    const callerEntries = callerContext && [...callerContext.entries()];
     const releaseResumeHold = agentThreadStreamRuntime.holdParkedRunForResume(runId, this.getPubSub());
     try {
       // An abort on another server leaves the run canceled in storage.
@@ -13122,10 +13207,29 @@ export class Agent<
       return await this.#resumeRun(runId, resumeData, options, releaseResumeMarker);
     } catch (error) {
       releaseResumeMarker();
+      if (callerContext && callerEntries) this.#restoreCallerContext(runId, callerContext, callerEntries);
       throw error;
     } finally {
       releaseResumeHold();
     }
+  }
+
+  /** Undoes what a rejected resume wrote to the caller's request context, unless a segment of the run uses it (#32663). */
+  #restoreCallerContext(runId: string, context: RequestContext<unknown>, entries: [string, unknown][]): void {
+    const holders = [this.#durableRuntime.registry.get(runId), getRunRegistryEntry(runId, this.#mastra)].filter(
+      entry => entry?.requestContext === context,
+    );
+    if (holders.some(entry => entry?.executionFence)) return;
+    // Only prepared by the rejected resume, so the next one rebuilds it from storage.
+    if (holders.length > 0) {
+      this.#durableRuntime.registry.cleanup(runId);
+      deleteRunRegistryEntry(runId, this.#mastra);
+    }
+    const original = new Map(entries);
+    for (const key of [...context.keys()]) {
+      if (!original.has(key)) context.delete(key);
+    }
+    for (const [key, value] of original) context.set(key, value);
   }
 
   /**
@@ -13274,6 +13378,14 @@ export class Agent<
       const snapshotRequestContext = workflowInput.requestContextEntries
         ? new RequestContext<unknown>(Object.entries(withoutLiveRequestKeys(workflowInput.requestContextEntries)))
         : undefined;
+      // The agent is rebuilt with the caller's context plus the run's saved values (caller wins),
+      // as the resumed segment below is; scopes stay on the run's own context.
+      if (options?.requestContext && snapshotRequestContext) {
+        for (const [key, value] of snapshotRequestContext.entries()) {
+          if (key === MASTRA_SCOPES_KEY) continue;
+          if (!options.requestContext.has(key)) options.requestContext.set(key, value);
+        }
+      }
       const checkpointScopeGrant = await this.executionEngine.loadCheckpointScopeGrant(workflowsStore, snapshot);
       if (snapshotRequestContext) restoreRunAgentScopes(snapshotRequestContext, checkpointScopeGrant);
       rehydratedScopes = readDurableRunScopeGrant(checkpointScopeGrant);
@@ -13681,7 +13793,7 @@ export class Agent<
     };
   }
 
-  /** Prepare a durable execution without starting it. Requires createDurableAgent() or DurableAgent. */
+  /** Prepare a durable execution without starting it. Requires a durable execution engine. */
   async prepare(
     messages: MessageListInput,
     options?: AgentExecutionOptions<TOutput>,

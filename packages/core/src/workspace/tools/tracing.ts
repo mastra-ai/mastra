@@ -38,8 +38,8 @@ export interface WorkspaceSpanHandle {
   span: AnySpan | undefined;
   /** End the span with final attributes and output */
   end(attrs?: Partial<WorkspaceActionAttributes>, output?: unknown): void;
-  /** End the span with an error */
-  error(err: unknown, attrs?: Partial<WorkspaceActionAttributes>): void;
+  /** End the span with an error, recording `output` first when given */
+  error(err: unknown, attrs?: Partial<WorkspaceActionAttributes>, output?: unknown): void;
 }
 
 const ENV_FIELD_NAMES = new Set(['env', 'environment', 'process_env']);
@@ -159,8 +159,9 @@ export function startWorkspaceSpan(
         },
       });
     },
-    error(err: unknown, attrs?: Partial<WorkspaceActionAttributes>) {
+    error(err: unknown, attrs?: Partial<WorkspaceActionAttributes>, output?: unknown) {
       const error = err instanceof Error ? err : new Error(String(err));
+      if (output !== undefined) span?.update({ output: sanitizeWorkspaceTraceData(output) });
       span?.error({
         error,
         attributes: {

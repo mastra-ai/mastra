@@ -26,31 +26,31 @@ const buffer = await filesystem.readFile('image.png') // Buffer
 
 <PropertiesTable
   content={[
-  {
-    name: 'path',
-    type: 'string',
-    description: 'File path relative to basePath',
-  },
-  {
-    name: 'options',
-    type: 'Options',
-    description: 'readFile options.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'Options',
-        parameters: [
-          {
-            name: 'encoding',
-            type: 'BufferEncoding',
-            description: 'Text encoding. When omitted, the file is returned as a Buffer.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'path',
+      type: 'string',
+      description: 'File path relative to basePath',
+    },
+    {
+      name: 'options',
+      type: 'Options',
+      description: 'readFile options.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'Options',
+          parameters: [
+            {
+              name: 'encoding',
+              type: 'BufferEncoding',
+              description: 'Text encoding. When omitted, the file is returned as a Buffer.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 **Returns:** `Promise<string | Buffer>`
@@ -68,51 +68,51 @@ await filesystem.writeFile('nested/path/file.md', content, { recursive: true })
 
 <PropertiesTable
   content={[
-  {
-    name: 'path',
-    type: 'string',
-    description: 'File path relative to basePath',
-  },
-  {
-    name: 'content',
-    type: 'string | Buffer | Uint8Array',
-    description: 'File content',
-  },
-  {
-    name: 'options',
-    type: 'Options',
-    description: 'Configuration options.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'Options',
-        parameters: [
-          {
-            name: 'recursive',
-            type: 'boolean',
-            description: "Create parent directories if they don't exist",
-            isOptional: true,
-            defaultValue: 'false',
-          },
-          {
-            name: 'overwrite',
-            type: 'boolean',
-            description: 'Overwrite existing file',
-            isOptional: true,
-            defaultValue: 'true',
-          },
-          {
-            name: 'expectedMtime',
-            type: 'Date',
-            description:
-              "If provided, the write fails with a StaleFileError when the file's current modification time doesn't match. Use this for optimistic concurrency control to detect external modifications between read and write.",
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'path',
+      type: 'string',
+      description: 'File path relative to basePath',
+    },
+    {
+      name: 'content',
+      type: 'string | Buffer | Uint8Array',
+      description: 'File content',
+    },
+    {
+      name: 'options',
+      type: 'Options',
+      description: 'Configuration options.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'Options',
+          parameters: [
+            {
+              name: 'recursive',
+              type: 'boolean',
+              description: "Create parent directories if they don't exist",
+              isOptional: true,
+              defaultValue: 'false',
+            },
+            {
+              name: 'overwrite',
+              type: 'boolean',
+              description: 'Overwrite existing file',
+              isOptional: true,
+              defaultValue: 'true',
+            },
+            {
+              name: 'expectedMtime',
+              type: 'Date',
+              description:
+                "If provided, the write fails with a StaleFileError when the file's current modification time doesn't match. Use this for optimistic concurrency control to detect external modifications between read and write.",
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ### `deleteFile(path, options?)`
@@ -128,32 +128,32 @@ await filesystem.deleteFile('docs/maybe.md', { force: true }) // Don't throw if 
 
 <PropertiesTable
   content={[
-  {
-    name: 'path',
-    type: 'string',
-    description: 'File path',
-  },
-  {
-    name: 'options',
-    type: 'Options',
-    description: 'Configuration options.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'Options',
-        parameters: [
-          {
-            name: 'force',
-            type: 'boolean',
-            description: "Don't throw error if file doesn't exist",
-            isOptional: true,
-            defaultValue: 'false',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'path',
+      type: 'string',
+      description: 'File path',
+    },
+    {
+      name: 'options',
+      type: 'Options',
+      description: 'Configuration options.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'Options',
+          parameters: [
+            {
+              name: 'force',
+              type: 'boolean',
+              description: "Don't throw error if file doesn't exist",
+              isOptional: true,
+              defaultValue: 'false',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ### `appendFile(path, content)`
@@ -168,17 +168,17 @@ await filesystem.appendFile('logs/app.log', 'New log entry\n')
 
 <PropertiesTable
   content={[
-  {
-    name: 'path',
-    type: 'string',
-    description: 'File path',
-  },
-  {
-    name: 'content',
-    type: 'string | Buffer | Uint8Array',
-    description: 'Content to append',
-  },
-]}
+    {
+      name: 'path',
+      type: 'string',
+      description: 'File path',
+    },
+    {
+      name: 'content',
+      type: 'string | Buffer | Uint8Array',
+      description: 'Content to append',
+    },
+  ]}
 />
 
 ### `copyFile(src, dest, options?)`
@@ -193,37 +193,37 @@ await filesystem.copyFile('docs/template.md', 'docs/new-doc.md')
 
 <PropertiesTable
   content={[
-  {
-    name: 'src',
-    type: 'string',
-    description: 'Source file path',
-  },
-  {
-    name: 'dest',
-    type: 'string',
-    description: 'Destination file path',
-  },
-  {
-    name: 'options',
-    type: 'Options',
-    description: 'Configuration options.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'Options',
-        parameters: [
-          {
-            name: 'overwrite',
-            type: 'boolean',
-            description: 'Overwrite destination if it exists',
-            isOptional: true,
-            defaultValue: 'true',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'src',
+      type: 'string',
+      description: 'Source file path',
+    },
+    {
+      name: 'dest',
+      type: 'string',
+      description: 'Destination file path',
+    },
+    {
+      name: 'options',
+      type: 'Options',
+      description: 'Configuration options.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'Options',
+          parameters: [
+            {
+              name: 'overwrite',
+              type: 'boolean',
+              description: 'Overwrite destination if it exists',
+              isOptional: true,
+              defaultValue: 'true',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ### `moveFile(src, dest, options?)`
@@ -238,37 +238,37 @@ await filesystem.moveFile('docs/draft.md', 'docs/final.md')
 
 <PropertiesTable
   content={[
-  {
-    name: 'src',
-    type: 'string',
-    description: 'Source file path',
-  },
-  {
-    name: 'dest',
-    type: 'string',
-    description: 'Destination file path',
-  },
-  {
-    name: 'options',
-    type: 'Options',
-    description: 'Configuration options.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'Options',
-        parameters: [
-          {
-            name: 'overwrite',
-            type: 'boolean',
-            description: 'Overwrite destination if it exists',
-            isOptional: true,
-            defaultValue: 'true',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'src',
+      type: 'string',
+      description: 'Source file path',
+    },
+    {
+      name: 'dest',
+      type: 'string',
+      description: 'Destination file path',
+    },
+    {
+      name: 'options',
+      type: 'Options',
+      description: 'Configuration options.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'Options',
+          parameters: [
+            {
+              name: 'overwrite',
+              type: 'boolean',
+              description: 'Overwrite destination if it exists',
+              isOptional: true,
+              defaultValue: 'true',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ### `readdir(path, options?)`
@@ -305,32 +305,32 @@ await filesystem.mkdir('deeply/nested/path', { recursive: true })
 
 <PropertiesTable
   content={[
-  {
-    name: 'path',
-    type: 'string',
-    description: 'Directory path',
-  },
-  {
-    name: 'options',
-    type: 'Options',
-    description: 'Configuration options.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'Options',
-        parameters: [
-          {
-            name: 'recursive',
-            type: 'boolean',
-            description: 'Create parent directories',
-            isOptional: true,
-            defaultValue: 'true',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'path',
+      type: 'string',
+      description: 'Directory path',
+    },
+    {
+      name: 'options',
+      type: 'Options',
+      description: 'Configuration options.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'Options',
+          parameters: [
+            {
+              name: 'recursive',
+              type: 'boolean',
+              description: 'Create parent directories',
+              isOptional: true,
+              defaultValue: 'true',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ### `rmdir(path, options?)`
@@ -346,39 +346,39 @@ await filesystem.rmdir('docs/nested', { recursive: true })
 
 <PropertiesTable
   content={[
-  {
-    name: 'path',
-    type: 'string',
-    description: 'Directory path',
-  },
-  {
-    name: 'options',
-    type: 'Options',
-    description: 'Configuration options.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'Options',
-        parameters: [
-          {
-            name: 'recursive',
-            type: 'boolean',
-            description: 'Remove contents recursively',
-            isOptional: true,
-            defaultValue: 'false',
-          },
-          {
-            name: 'force',
-            type: 'boolean',
-            description: "Don't throw if directory doesn't exist",
-            isOptional: true,
-            defaultValue: 'false',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'path',
+      type: 'string',
+      description: 'Directory path',
+    },
+    {
+      name: 'options',
+      type: 'Options',
+      description: 'Configuration options.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'Options',
+          parameters: [
+            {
+              name: 'recursive',
+              type: 'boolean',
+              description: 'Remove contents recursively',
+              isOptional: true,
+              defaultValue: 'false',
+            },
+            {
+              name: 'force',
+              type: 'boolean',
+              description: "Don't throw if directory doesn't exist",
+              isOptional: true,
+              defaultValue: 'false',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ### `exists(path)`
@@ -479,13 +479,13 @@ const instructions = filesystem.getInstructions?.()
 
 <PropertiesTable
   content={[
-  {
-    name: 'opts.requestContext',
-    type: 'RequestContext',
-    description: 'Forwarded to the `instructions` function if one was provided in the constructor.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'opts.requestContext',
+      type: 'RequestContext',
+      description: 'Forwarded to the `instructions` function if one was provided in the constructor.',
+      isOptional: true,
+    },
+  ]}
 />
 
 **Returns:** `string`
@@ -503,38 +503,38 @@ const entries = await filesystem.walk?.('.', { maxDepth: 3 })
 
 <PropertiesTable
   content={[
-  {
-    name: 'path',
-    type: 'string',
-    description: 'Directory to walk.',
-  },
-  {
-    name: 'options.maxDepth',
-    type: 'number',
-    description: 'Maximum directory depth to descend (root entries are depth 1).',
-    isOptional: true,
-  },
-  {
-    name: 'options.includeHidden',
-    type: 'boolean',
-    description: 'Include entries whose names start with ".". Defaults to false.',
-    isOptional: true,
-  },
-  {
-    name: 'options.includeGitignoreFiles',
-    type: 'boolean',
-    description:
-      "Return `.gitignore` files even when hidden entries are excluded. `list_files` sets this so it can apply each directory's `.gitignore`. Providers may ignore it.",
-    isOptional: true,
-  },
-  {
-    name: 'options.skipDirectoryNames',
-    type: 'string[]',
-    description:
-      'Directory names not to descend into or return, such as `node_modules`. `list_files` filters the results as well, so providers may ignore it.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'path',
+      type: 'string',
+      description: 'Directory to walk.',
+    },
+    {
+      name: 'options.maxDepth',
+      type: 'number',
+      description: 'Maximum directory depth to descend (root entries are depth 1).',
+      isOptional: true,
+    },
+    {
+      name: 'options.includeHidden',
+      type: 'boolean',
+      description: 'Include entries whose names start with ".". Defaults to false.',
+      isOptional: true,
+    },
+    {
+      name: 'options.includeGitignoreFiles',
+      type: 'boolean',
+      description:
+        "Return `.gitignore` files even when hidden entries are excluded. `list_files` sets this so it can apply each directory's `.gitignore`. Providers may ignore it.",
+      isOptional: true,
+    },
+    {
+      name: 'options.skipDirectoryNames',
+      type: 'string[]',
+      description:
+        'Directory names not to descend into or return, such as `node_modules`. `list_files` filters the results as well, so providers may ignore it.',
+      isOptional: true,
+    },
+  ]}
 />
 
 **Returns:** `Promise<WalkEntry[]>`
@@ -563,45 +563,45 @@ const results = await filesystem.grep?.({
 
 <PropertiesTable
   content={[
-  {
-    name: 'options.pattern',
-    type: 'string',
-    description: 'JavaScript regex source to search for.',
-  },
-  {
-    name: 'options.path',
-    type: 'string',
-    description: 'File or directory root to search within.',
-  },
-  {
-    name: 'options.caseSensitive',
-    type: 'boolean',
-    description: 'Whether matching is case-sensitive.',
-  },
-  {
-    name: 'options.includeHidden',
-    type: 'boolean',
-    description: 'Include hidden files and directories in the search.',
-  },
-  {
-    name: 'options.maxCountPerFile',
-    type: 'number',
-    description: 'Maximum matches per file (like `grep -m`).',
-    isOptional: true,
-  },
-  {
-    name: 'options.maxTotalMatches',
-    type: 'number',
-    description: 'Global cap on total matches across all files.',
-    isOptional: true,
-  },
-  {
-    name: 'options.contextLines',
-    type: 'number',
-    description: 'Lines of context to include before and after each match.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'options.pattern',
+      type: 'string',
+      description: 'JavaScript regex source to search for.',
+    },
+    {
+      name: 'options.path',
+      type: 'string',
+      description: 'File or directory root to search within.',
+    },
+    {
+      name: 'options.caseSensitive',
+      type: 'boolean',
+      description: 'Whether matching is case-sensitive.',
+    },
+    {
+      name: 'options.includeHidden',
+      type: 'boolean',
+      description: 'Include hidden files and directories in the search.',
+    },
+    {
+      name: 'options.maxCountPerFile',
+      type: 'number',
+      description: 'Maximum matches per file (like `grep -m`).',
+      isOptional: true,
+    },
+    {
+      name: 'options.maxTotalMatches',
+      type: 'number',
+      description: 'Global cap on total matches across all files.',
+      isOptional: true,
+    },
+    {
+      name: 'options.contextLines',
+      type: 'number',
+      description: 'Lines of context to include before and after each match.',
+      isOptional: true,
+    },
+  ]}
 />
 
 **Returns:** `Promise<FilesystemGrepResult[]>`

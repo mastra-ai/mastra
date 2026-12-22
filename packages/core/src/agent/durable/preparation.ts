@@ -44,6 +44,7 @@ import {
   resolveVersionContext,
 } from '../helpers';
 import { getMcpServerGuidance } from '../mcp-guidance';
+import { withMemoryReadOnlyDefault } from '../memory-read-only';
 import { assertThreadOwnedByResource } from '../memory-thread-ownership';
 import type { MessageList, MessageListInput } from '../message-list';
 import { modelSpanAttributes } from '../model-span-attributes';
@@ -432,7 +433,7 @@ async function prepareInScope<OUTPUT>(
   const resourceId = execOptions?.memory?.resource;
   let threadObject: StorageThreadType | undefined;
   let threadExists = false;
-  const memoryConfig = execOptions?.memory?.options;
+  const callMemoryConfig = execOptions?.memory?.options;
   const memoryAuthorizationChecks = new Map<MastraFGAPermissionInput, Promise<void>>();
   const authorizeMemory = (permission: MastraFGAPermissionInput) =>
     authorizeDurableMemory(memoryAuthorizationChecks, {
@@ -479,7 +480,7 @@ async function prepareInScope<OUTPUT>(
   });
 
   // 5. Create MessageList
-  const messageList = createRunMessageList({ mastra, threadId, resourceId, memoryConfig, logger });
+  const messageList = createRunMessageList({ mastra, threadId, resourceId, memoryConfig: callMemoryConfig, logger });
 
   addSystemMessage(messageList, instructions);
   // MCP guidance is built from the tools resolved after input processors (step 7)
@@ -513,6 +514,7 @@ async function prepareInScope<OUTPUT>(
   // saved by the update-working-memory tool but never read back into the prompt.
   // Setting the context first keeps read (inject) and write (tool) in sync.
   const { memory, existingThread } = resolvedMemory;
+  const memoryConfig = withMemoryReadOnlyDefault(callMemoryConfig, memory);
   let signalsStore: ThreadSignalsStore | undefined;
   if (memory && thread && threadId && resourceId) {
     // A thread missing when the group resolved is read again, since it may have been created meanwhile.
@@ -751,7 +753,7 @@ async function prepareInScope<OUTPUT>(
       resourceId,
       runId,
       requestContext,
-      memoryConfig: execOptions?.memory?.options,
+      memoryConfig,
       autoResumeSuspendedTools: execOptions?.autoResumeSuspendedTools,
       hooks: execOptions?.hooks,
       delegation: execOptions?.delegation,
@@ -1159,6 +1161,7 @@ async function prepareInScope<OUTPUT>(
           schema: structuredOutputSchema,
         }
       : undefined,
+    callerStructuredOutputSchema: structuredOutputSchema ? execOptions!.structuredOutput!.schema : undefined,
     // Call-time returnScorerData flag. Also serialized into the workflow
     // input; parked here too so warm resume()/observe() can rebuild
     // scoringData without re-reading the snapshot.
@@ -1220,7 +1223,7 @@ async function resolveAgentInstructions(
 ): Promise<AgentExecutionOptions['instructions'] | AgentInstructions> {
   // Per-call `options.instructions` overrides the agent's default instructions
   // to mirror non-durable Agent.stream() behavior.
-  return callInstructions || (await agent.getInstructions({ requestContext }));
+  return callInstructions ?? (await agent.getInstructions({ requestContext }));
 }
 
 /** Once `after` resolved, resolves the workspace, then the instructions it adds to the system prompt. */

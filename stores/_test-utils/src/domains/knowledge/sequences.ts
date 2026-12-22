@@ -457,6 +457,41 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       });
     });
 
+    it('matches typed item properties before ranking and resumes ties inside the read scope', async () => {
+      const { store, other, sequences, item } = await setup();
+      const properties = { 'a.b': 'eu', edition: 2, published: true, retired: null };
+      for (const [i, mismatch] of [
+        { edition: '2' },
+        { published: 1 },
+        { 'a.b': 'EU' },
+        { retired: 'null' },
+      ].entries()) {
+        await item(`wrong${i}`, 3, { body: 'release launch', properties: { ...properties, ...mismatch } });
+      }
+      await item('missing', 3, { body: 'release launch', properties: { 'a.b': 'eu', edition: 2, published: true } });
+      const hidden = await store.createPage({ parentId: other.id, name: 'Other', provenance: host });
+      await sequences.markSequence({ pageId: hidden.id });
+      await sequences.upsertItem({
+        sequenceId: hidden.id,
+        externalId: 'hidden',
+        resolvedSchema: null,
+        body: 'release launch',
+        properties,
+        occurredAt: at(4),
+        writtenBy: importer,
+      });
+      for (const id of ['one', 'two', 'three']) await item(id, 1, { body: 'release', properties });
+      const input = { query: 'release launch', read: acme, properties, limit: 2 };
+      const first = await sequences.searchItems(input);
+      expect(first).toHaveLength(2);
+      const next = { ...input, cursor: first[1]!.id };
+      await item('new', 5, { body: 'release launch', properties });
+      const second = await sequences.searchItems(next);
+      expect(second).toHaveLength(1);
+      expect([...first, ...second].map(row => row.externalId).sort()).toEqual(['one', 'three', 'two']);
+      expect(await sequences.searchItems({ ...next, read: { addresses: [], prefixes: [], children: [] } })).toEqual([]);
+    });
+
     it('searches item bodies by word, ranked by words matched then newest, within readable sequences', async () => {
       const { store, scope, other, page, sequences, item } = await setup();
       await item('old-both', 1, { body: 'Deploy failed: the Postgres migration timed out' });
@@ -774,6 +809,103 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       const live = await store.getPage({ id: page.id, read: 'all' });
       await store.deletePage({ id: page.id, expectedVersion: live!.version, deletedBy: 'host' });
       expect(await store.transaction(tx => sequencesOf(tx).lockSequence({ sequenceId: page.id }))).toBeNull();
+    });
+
+    it('creates a sequence page in one write, and leaves no page when the mark is refused', async () => {
+      const { store, scope, sequences } = await setup();
+      const made = await store.createSequencePage({
+        page: { parentId: scope.id, key: 'deploys', name: 'Deploys', provenance: host },
+        sequence: { orderBy: 'position' },
+      });
+      expect(await sequences.getSequence({ pageId: made.id })).toMatchObject({ orderBy: 'position' });
+      await expect(
+        store.createSequencePage({
+          page: { parentId: scope.id, key: 'refused', name: 'Refused', provenance: host },
+          sequence: { orderBy: 'timeline', itemSchema: 'not a schema name' },
+        }),
+      ).rejects.toBeInstanceOf(KnowledgeSequenceSchemaInvalidError);
+      expect(await store.getPageByPath({ scopeId: scope.id, path: ['refused'], read: 'all' })).toBeNull();
+    });
+
+    it('writes items only while the page, its item schema and the targeted item are as the caller checked', async () => {
+      const { store, scope, other, page, sequences, item } = await setup();
+      await item('a', 1);
+      const upsert = (externalId: string, writtenBy = importer) => ({
+        op: 'upsert' as const,
+        items: [{ externalId, occurredAt: at(2), body: externalId, writtenBy, resolvedSchema: null }],
+      });
+
+      const written = await store.writeSequenceItems({
+        pageId: page.id,
+        read: 'all',
+        expect: { scopeId: scope.id, itemSchema: null, item: { externalId: 'a', type: null, writtenBy: importer } },
+        write: upsert('a'),
+      });
+      expect(written.ref).toBe('org:acme#general');
+      expect(written.results[0]).toMatchObject({ status: 'updated', item: { body: 'a', version: 2 } });
+      // An edit of the checked item keeps the date it has under the lock, whatever date the caller read.
+      expect(written.results[0]!.item!.occurredAt).toEqual(at(1));
+
+      await expect(
+        store.writeSequenceItems({
+          pageId: page.id,
+          read: 'all',
+          expect: { scopeId: scope.id, item: { externalId: 'a', type: null, writtenBy: 'agent:pat' } },
+          write: upsert('a', 'agent:pat'),
+        }),
+      ).rejects.toBeInstanceOf(KnowledgeNotFoundError);
+      await expect(
+        store.writeSequenceItems({
+          pageId: page.id,
+          read: 'all',
+          expect: { scopeId: scope.id, itemSchema: 'slack/message' },
+          write: upsert('b'),
+        }),
+      ).rejects.toMatchObject({
+        name: 'KnowledgeConflictError',
+        message: expect.stringMatching(/item schema changed/),
+      });
+      // A target whose type changed since the check, and one removed since, read as not found.
+      await expect(
+        store.writeSequenceItems({
+          pageId: page.id,
+          read: 'all',
+          expect: { scopeId: scope.id, item: { externalId: 'a', type: 'deploy', writtenBy: importer } },
+          write: upsert('a'),
+        }),
+      ).rejects.toBeInstanceOf(KnowledgeNotFoundError);
+      await item('d', 1);
+      await sequences.removeItems({ sequenceId: page.id, items: [{ externalId: 'd', writtenBy: importer }] });
+      await expect(
+        store.writeSequenceItems({
+          pageId: page.id,
+          read: 'all',
+          expect: { scopeId: scope.id, item: { externalId: 'd', type: null, writtenBy: importer } },
+          write: upsert('d'),
+        }),
+      ).rejects.toBeInstanceOf(KnowledgeNotFoundError);
+      const refused = await sequences.getItemsByExternalId({ sequenceId: page.id, externalIds: ['a', 'd'] });
+      expect(refused.get('a')).toMatchObject({ version: 2 });
+      expect(refused.get('d')?.deletedAt).toBeInstanceOf(Date);
+
+      const live = (await store.getPage({ id: page.id, read: 'all' }))!;
+      await store.movePage({ id: page.id, expectedVersion: live.version, parentId: other.id, provenance: host });
+      await expect(
+        store.writeSequenceItems({ pageId: page.id, read: 'all', expect: { scopeId: scope.id }, write: upsert('c') }),
+      ).rejects.toMatchObject({
+        name: 'KnowledgeConflictError',
+        message: expect.stringMatching(/moved or was removed/),
+      });
+      const stored = await sequences.getItemsByExternalId({ sequenceId: page.id, externalIds: ['b', 'c'] });
+      expect(stored.size).toBe(0);
+
+      const removed = await store.writeSequenceItems({
+        pageId: page.id,
+        read: 'all',
+        expect: { scopeId: other.id, item: { externalId: 'a', type: null, anyWriter: true } },
+        write: { op: 'remove', items: [{ externalId: 'a', writtenBy: 'agent:owner' }] },
+      });
+      expect(removed).toMatchObject({ ref: 'org:other#general', results: [{ status: 'removed' }] });
     });
 
     describe('agent item writes and a concurrent importer flush', () => {

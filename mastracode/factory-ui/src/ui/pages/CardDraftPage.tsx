@@ -4,7 +4,7 @@ import { CardDraftView, useDraftedCardView } from '@mastra/playground-ui/domains
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
 import { useCardControls, useDraftCard, useWorkItemSessionRepositoryQuery } from '@mastra/react/hooks/factory';
 import { Link, useParams } from 'react-router';
-import { ConfigurationErrorNotice, DraftStart } from '../domains/chat/components/DraftStart';
+import { ConfigurationErrorNotice, DraftModelGuard } from '../domains/chat/components/DraftStart';
 import { EmptyThreadState } from '../domains/chat/components/EmptyThreadState';
 import { RouteThreadSync } from '../../hooks/useRouteThreadSync';
 import { useFactoryAuth } from '../../hooks/useFactoryAuth';
@@ -53,7 +53,7 @@ export function CardDraftPage({ workItemId }: { workItemId: string }) {
       start={draftStart}
       controls={controls}
       emptyThreadState={<EmptyThreadState />}
-      unconfigured={card => (unconfigured ? <DraftStart heading={card.title} guards={guards} /> : undefined)}
+      unconfigured={() => (unconfigured ? <DraftModelGuard guards={guards} /> : undefined)}
       notices={
         <>
           {guards.configurationError && <ConfigurationErrorNotice error={guards.configurationError} />}

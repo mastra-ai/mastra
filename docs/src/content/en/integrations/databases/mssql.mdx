@@ -76,20 +76,20 @@ The script prints `Storage works`. If it throws, check `DATABASE_URL` and that t
 
 <PropertiesTable
   content={[
-  {
-    name: 'connectionString',
-    type: 'string',
-    description:
-      'MSSQL connection string (e.g., Server=localhost,1433;Database=mydb;User Id=sa;Password=password;Encrypt=true;TrustServerCertificate=true)',
-    isOptional: false,
-  },
-  {
-    name: 'schemaName',
-    type: 'string',
-    description: 'The name of the schema you want the storage to use. Will use the default schema if not provided.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'connectionString',
+      type: 'string',
+      description:
+        'MSSQL connection string (e.g., Server=localhost,1433;Database=mydb;User Id=sa;Password=password;Encrypt=true;TrustServerCertificate=true)',
+      isOptional: false,
+    },
+    {
+      name: 'schemaName',
+      type: 'string',
+      description: 'The name of the schema you want the storage to use. Will use the default schema if not provided.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Constructor examples

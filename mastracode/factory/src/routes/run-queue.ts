@@ -1,3 +1,4 @@
+import type { FactoryBoardEngine, FactoryBoardRun } from '../board-engine/engine.js';
 import { isInteractiveDecision } from '../rules/dispatcher.js';
 import { isRunBearingDecision } from '../rules/run-bearing.js';
 import { currentStage } from '../rules/transition-service.js';
@@ -36,16 +37,47 @@ function holdsLease(record: { status: string; leaseExpiresAt: Date | null }, now
   return record.status === 'leased' && (record.leaseExpiresAt?.getTime() ?? 0) > now.getTime();
 }
 
-/** Going: a server holds its slot, or the host that took its kickoff has not reported the run's end. */
-function isGoing({ record }: QueuedRun, now: Date): boolean {
-  return record.status === 'running' || holdsLease(record, now);
+type RunState = 'running' | 'waiting';
+type BoardRuns = ReadonlyMap<string, FactoryBoardRun>;
+
+/** Kickoffs a host took: their run is the host's, and goes on outside any queue row. */
+const STARTED = new Set<FactoryPendingStartRecord['status']>(['sent', 'running']);
+
+/**
+ * Whether the run a host's kickoff started is going, from its card's board run: while the card's
+ * phase runs (or is being probed) on that kickoff's run, unless its last attempt failed and the
+ * next one hasn't started. A run paused for approval, one that ended, or one the card moved past
+ * doesn't count.
+ */
+function hostedRunGoing(run: KickoffRun, boardRuns: BoardRuns): boolean {
+  const board = boardRuns.get(run.binding.workItemId);
+  if (!board || (board.state !== 'running' && board.state !== 'probing')) return false;
+  if (board.runKey !== run.record.kickoffKey) return false;
+  return board.retryAt === undefined || run.record.attempts > (board.attempts ?? 0);
 }
 
-function isWaiting({ record }: QueuedRun, now: Date): boolean {
-  if (record.status === 'leased') return !holdsLease(record, now);
-  if (record.status === 'running') return false;
+function runState(run: QueuedRun, now: Date, boardRuns: BoardRuns | undefined): RunState | undefined {
+  const { record } = run;
+  if (run.source === 'kickoff' && STARTED.has(run.record.status)) {
+    // Without the card's board run to go by, only a kickoff a host still holds open counts.
+    if (!boardRuns) return run.record.status === 'running' ? 'running' : undefined;
+    return hostedRunGoing(run, boardRuns) ? 'running' : undefined;
+  }
+  if (record.status === 'leased') return holdsLease(record, now) ? 'running' : 'waiting';
   // A postponed move or a retry backing off is not waiting on a slot yet.
-  return record.availableAt.getTime() <= now.getTime();
+  return record.availableAt.getTime() <= now.getTime() ? 'waiting' : undefined;
+}
+
+function queueLanes(runs: QueuedRun[], now: Date, boardRuns: BoardRuns | undefined) {
+  const going: QueuedRun[] = [];
+  const waiting: Record<RunQueueEntry['lane'], QueuedRun[]> = { interactive: [], automated: [] };
+  for (const run of runs) {
+    const state = runState(run, now, boardRuns);
+    if (state === 'running') going.push(run);
+    if (state === 'waiting') waiting[laneOf(run)].push(run);
+  }
+  going.sort((a, b) => a.record.createdAt.getTime() - b.record.createdAt.getTime());
+  return { going, waitingReplies: waiting.interactive, waitingAutomated: waiting.automated };
 }
 
 function workItemIdOf(run: QueuedRun): string | null {
@@ -92,18 +124,10 @@ async function openKickoffs(
   orgId: string,
   factoryProjectId: string,
 ): Promise<KickoffRun[]> {
-  const kickoffs = (
-    await workItems.listPendingStarts(orgId, factoryProjectId, { statuses: ['pending', 'retry', 'leased', 'running'] })
-  ).filter(kickoff => kickoff.message !== null);
-  const bindings = new Map(
-    (
-      await workItems.listRunBindingsByIds({ orgId, factoryProjectId, ids: kickoffs.map(kickoff => kickoff.bindingId) })
-    ).map(binding => [binding.id, binding]),
-  );
-  return kickoffs.flatMap(record => {
-    const binding = bindings.get(record.bindingId);
-    return binding?.status === 'active' ? [{ source: 'kickoff' as const, record, binding }] : [];
-  });
+  return (await workItems.listOpenKickoffs(orgId, factoryProjectId)).map(kickoff => ({
+    source: 'kickoff' as const,
+    ...kickoff,
+  }));
 }
 
 /**
@@ -122,8 +146,8 @@ function decisionRunsNotHandedOff(
 }
 
 /**
- * The project's runs, going and waiting, from what storage holds, so every server and host
- * answers the same. A run is a run-bearing decision or a kickoff a host runs on its own runtime.
+ * A run is a run-bearing decision or a kickoff a host runs on its own runtime. Whether a run a host
+ * started is still going comes from its card's board run, for a board engine that keeps one.
  * Each lane is claimed oldest first, interactive first, and kickoffs before automated decisions,
  * so the waiting list puts every waiting reply first, then kickoffs, then automated decisions.
  */
@@ -133,6 +157,7 @@ export async function readRunQueue(input: {
   factoryProjectId: string;
   /** This server's dispatcher slots, when the host reports them. */
   slots: RunSlots | undefined;
+  boardEngine?: Pick<FactoryBoardEngine, 'boardRuns'>;
   now: Date;
 }): Promise<RunQueueResponse> {
   const { workItems, orgId, factoryProjectId, now } = input;
@@ -142,13 +167,9 @@ export async function readRunQueue(input: {
   ]);
   const decisionRuns = decisionRunsNotHandedOff(decisions, kickoffs);
 
-  const going = [...kickoffs, ...decisionRuns]
-    .filter(run => isGoing(run, now))
-    .sort((a, b) => a.record.createdAt.getTime() - b.record.createdAt.getTime());
-  const waitingReplies = decisionRuns.filter(run => isWaiting(run, now) && laneOf(run) === 'interactive');
-  const waitingAutomated = [...kickoffs, ...decisionRuns].filter(
-    run => isWaiting(run, now) && laneOf(run) === 'automated',
-  );
+  const started = kickoffs.filter(run => STARTED.has(run.record.status)).map(run => run.binding.workItemId);
+  const boardRuns = started.length ? await input.boardEngine?.boardRuns?.(started) : undefined;
+  const { going, waitingReplies, waitingAutomated } = queueLanes([...kickoffs, ...decisionRuns], now, boardRuns);
   const listedGoing = going.slice(0, LISTED_RUNS);
   const listedWaiting = [...waitingReplies, ...waitingAutomated].slice(0, LISTED_RUNS);
 

@@ -1,4 +1,5 @@
 import * as crypto from 'node:crypto';
+import { coreFeatures } from '@mastra/core/features';
 import type { Mastra } from '@mastra/core/mastra';
 import {
   type ChannelProvider,
@@ -20,6 +21,8 @@ import { createSlackAdapter, type SlackAdapter } from '@chat-adapter/slack';
 import { SlackManifestClient, slackApiUrl } from './client';
 import { verifySlackRequest, parseSlackFormBody, encrypt, decrypt } from './crypto';
 import { buildManifest, DEFAULT_BOT_SCOPES } from './manifest';
+import type { ApprovalCardStore } from './block-kit';
+import { withNativeCards } from './native-cards';
 import {
   SlackInstallationDataSchema,
   SlackPendingDataSchema,
@@ -207,6 +210,11 @@ export class SlackProvider implements ChannelProvider {
   #initPromise: Promise<void> | null = null;
 
   constructor(config: SlackProviderConfig = {}) {
+    // The peer range admits cores that accept dispatchAgent and ignore it, which would
+    // silently run every thread on the default agent.
+    if (config.dispatchAgent && !coreFeatures.has('channel-dispatch-agent')) {
+      throw new Error('dispatchAgent requires a newer @mastra/core. Upgrade @mastra/core alongside @mastra/slack.');
+    }
     this.#channelConfig = config;
     this.#baseUrl = config.baseUrl;
 
@@ -546,6 +554,7 @@ export class SlackProvider implements ChannelProvider {
         name: installation.name,
         description: installation.description,
         slashCommands: installation.slashCommands,
+        approvalCard: installation.approvalCard,
       },
       createdAt: installation.installedAt,
       updatedAt: new Date(),
@@ -800,13 +809,7 @@ export class SlackProvider implements ChannelProvider {
     // Resolve display name: override > agent name > owner id
     const displayName = installation.name || agent?.name || installation.agentId;
 
-    const adapter = createSlackAdapter({
-      ...this.#forwardedAdapterOptions(),
-      botToken: installation.botToken,
-      botUserId: installation.botUserId,
-      signingSecret: installation.signingSecret,
-      userName: displayName,
-    });
+    const adapter = this.#createAdapter(installation, displayName);
 
     this.#adapters.set(installation.id, adapter);
 
@@ -890,13 +893,35 @@ export class SlackProvider implements ChannelProvider {
   }
 
   /**
-   * Extract the SlackAdapter fields the provider forwards to every
-   * `createSlackAdapter()` call. Installation-managed credentials/identity are
-   * applied separately.
+   * The installation's saved approval card, read from storage on every approval
+   * so a card saved on one server shows on all of them.
    */
-  #forwardedAdapterOptions() {
-    const { logger } = this.#channelConfig;
-    return { logger };
+  #approvalCardStore(installationId: string): ApprovalCardStore {
+    const load = async () => {
+      const record = await (await this.#getStorage()).getInstallation(installationId);
+      return record?.status === 'active' && record.platform === PLATFORM ? this.#parseInstallation(record) : null;
+    };
+    return {
+      get: async () => (await load())?.approvalCard,
+      set: async approvalCard => {
+        const installation = await load();
+        if (!installation) throw new Error('This Slack app is no longer installed.');
+        // Stored as it is: the record is already encrypted.
+        await this.#saveInstallation({ ...installation, approvalCard });
+      },
+    };
+  }
+
+  /** Create the SlackAdapter for an installation with the provider's forwarded options. */
+  #createAdapter(installation: SlackInstallation, userName: string): SlackAdapter {
+    const adapter = createSlackAdapter({
+      logger: this.#channelConfig.logger,
+      botToken: installation.botToken,
+      botUserId: installation.botUserId,
+      signingSecret: installation.signingSecret,
+      userName,
+    });
+    return withNativeCards(adapter, this.#channelConfig.nativeCards ?? true, this.#approvalCardStore(installation.id));
   }
 
   /**
@@ -956,9 +981,11 @@ export class SlackProvider implements ChannelProvider {
       | SlackAdapter;
     const existing = agent.getChannels() as AgentChannels | undefined;
     const existingConfig = existing?.channelConfig;
+    const { dispatchAgent } = this.#channelConfig;
     const agentChannels = new AgentChannels({
       ...existingConfig,
       ...this.#forwardedChannelOptions(),
+      ...(dispatchAgent ? { dispatchAgent } : {}),
       adapters: { ...existingConfig?.adapters, slack: slackEntry },
       userName: agent.name,
     });
@@ -1647,13 +1674,7 @@ export class SlackProvider implements ChannelProvider {
       }
 
       const displayName = installation.name || agent?.name || pending.agentId;
-      const adapter = createSlackAdapter({
-        ...this.#forwardedAdapterOptions(),
-        botToken: installation.botToken,
-        botUserId: installation.botUserId,
-        signingSecret: installation.signingSecret,
-        userName: displayName,
-      });
+      const adapter = this.#createAdapter(installation, displayName);
       this.#adapters.set(installation.id, adapter);
 
       // Notify callback
@@ -1743,15 +1764,7 @@ export class SlackProvider implements ChannelProvider {
 
     // Resolve the current adapter for this installation
     const displayName = installation.name || installation.agentId;
-    const currentAdapter =
-      this.#adapters.get(installation.id) ??
-      createSlackAdapter({
-        ...this.#forwardedAdapterOptions(),
-        botToken: installation.botToken,
-        botUserId: installation.botUserId,
-        signingSecret: installation.signingSecret,
-        userName: displayName,
-      });
+    const currentAdapter = this.#adapters.get(installation.id) ?? this.#createAdapter(installation, displayName);
 
     // Resolve the channels instance (agent or controller) for this installation.
     const agentChannels = await this.#resolveChannelsForInstallation(installation, currentAdapter);

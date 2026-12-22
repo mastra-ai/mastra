@@ -94,6 +94,15 @@ function isTransientSignal(message: MastraDBMessage): boolean {
   return signal?.transient === true;
 }
 
+function messageStateForApi({ role, type, content }: MastraDBMessage) {
+  if (role === 'signal') return { type: type || undefined, metadata: content.metadata };
+  if (role !== 'assistant') return {};
+
+  const { suspendedTools, pendingToolApprovals } = content.metadata ?? {};
+  if (!suspendedTools && !pendingToolApprovals) return {};
+  return { metadata: { suspendedTools, pendingToolApprovals } };
+}
+
 /**
  * User, assistant and signal messages with all their parts (tool calls, reasoning, files).
  * System messages and transient signals are skipped, as in the reference Memory.
@@ -106,13 +115,6 @@ function toApiMessages(messages: MastraDBMessage[]): MemoryMessageInput[] {
     const createdAt = new Date(message.createdAt).toISOString();
     const content = textOf(message) || undefined;
     if (!parts.length && !content) return [];
-    const signalFields =
-      message.role === 'signal'
-        ? {
-            ...(message.type ? { type: message.type } : {}),
-            ...(message.content.metadata ? { metadata: message.content.metadata } : {}),
-          }
-        : {};
     return [
       {
         id: message.id,
@@ -120,7 +122,7 @@ function toApiMessages(messages: MastraDBMessage[]): MemoryMessageInput[] {
         content,
         parts: parts.length ? parts : undefined,
         createdAt,
-        ...signalFields,
+        ...messageStateForApi(message),
       },
     ];
   });

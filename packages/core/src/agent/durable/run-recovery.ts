@@ -305,6 +305,7 @@ export async function recoverDurableRun<OUTPUT>(
     const runCleanup = createRunCleanup({
       scheduleTimer: cleanup => runtime.scheduleReaderCleanup(executionFence, cleanup),
       release: () => {
+        hooks.forgetRunRelease(runId, runCleanup.run);
         if (cleanupOutput) {
           agentThreadStreamRuntime.closeRunContinuation(cleanupOutput, agent.getPubSub());
         }
@@ -348,6 +349,8 @@ export async function recoverDurableRun<OUTPUT>(
     });
     const { output, cleanup: createdStreamCleanup, ready } = stream;
     streamCleanup = createdStreamCleanup;
+    // A terminal event during setup can release the segment before it is registered here.
+    if (!runCleanup.done) hooks.rememberRunRelease(runId, performCleanup);
     // Now that the recovered output exists, let the cleanup closure above
     // revoke its continuation.
     cleanupOutput = output;
@@ -383,14 +386,16 @@ export async function recoverDurableRun<OUTPUT>(
       engine
         .raceFenceLoss(ready, executionFence)
         .then(async () => {
-          const result = await engine.restartRun(
-            workflow,
-            executionFence,
-            recoveryPubsub,
-            host.logger(),
-            resourceId,
-            requestContext,
-            createObservabilityContext({ currentSpan: recoverAgentSpan }),
+          const result = await runtime.withSuspensionAfterPersist(runId, () =>
+            engine.restartRun(
+              workflow,
+              executionFence,
+              recoveryPubsub,
+              host.logger(),
+              resourceId,
+              requestContext,
+              createObservabilityContext({ currentSpan: recoverAgentSpan }),
+            ),
           );
           if (finishPublishedBeforeCrash && result?.status === 'success') {
             // The run's result is map-final-output's saved output, passed through
