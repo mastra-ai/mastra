@@ -104,7 +104,7 @@ const CIRCLE_SURFACE = cn(
 const SCOPE_STYLE: CircleStyle = { '--knowledge-color': 'var(--chart-blue)', background: 'var(--info-subtle)' };
 const PAGE_STYLE: CircleStyle = { '--knowledge-color': 'var(--border-focus)' };
 // The legend's focused page: the rim knowledge.css gives a selected circle.
-const FOCUSED_SWATCH_STYLE = { '--surface-rim': 'var(--border-focus)' } as CSSProperties;
+const FOCUSED_SWATCH_STYLE: CSSProperties & { '--surface-rim': string } = { '--surface-rim': 'var(--border-focus)' };
 /** The least zoom an opened timeline card is shown at to bring its line ends on screen; below it rows can't be read. */
 const CARD_MIN_ZOOM = 0.5;
 /** The two copies behind a sequence's circle, up and to the right: solid raised circles, never dimmed. */
@@ -446,10 +446,8 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
   const compact = size < COMPACT_CIRCLE_SIZE;
   const fit = Math.max(4, Math.floor((size * CIRCLE_TEXT_SHARE) / (compact ? 7 : 7.5)));
   const tip = circleTooltip(data, kind);
-  // A plain page's surface already says Page, a scope's blue says Scope, and the parent's up icon and cyan line
-  // say Parent: writing them again crowds the name and truncates in a small circle. A scope's own display
-  // label (Organization, Team) says more than its colour, so it stays.
-  const caption = rest ? 'More' : (data.isParent && !page.isScope) || kind === 'Page' || kind === 'Scope' ? null : kind;
+  const caption = circleCaption(data, kind);
+  const showCaption = !data.far && (caption || data.level);
   return (
     <div
       data-testid="knowledge-page-node"
@@ -519,7 +517,7 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
             paddingInline: size * ((1 - CIRCLE_TEXT_SHARE) / 2),
           }}
         >
-          {data.far || (!caption && !data.level) ? null : (
+          {showCaption ? (
             <Txt
               as="span"
               variant="caption"
@@ -533,7 +531,7 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
                 {caption ? <span className="truncate">{caption}</span> : null}
               </span>
             </Txt>
-          )}
+          ) : null}
           <Txt
             as="span"
             variant={compact ? 'caption' : 'body-sm'}
@@ -598,6 +596,18 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
       <Handle type="source" position={Position.Bottom} className="invisible" />
     </div>
   );
+}
+
+/**
+ * The word above a circle's name, if any. A plain page's surface already says Page, a scope's blue says Scope,
+ * and a parent page's up icon says Parent: writing them again crowds the name and truncates in a small circle.
+ * A scope's own display label (Organization, Team) says more than its colour, so it stays.
+ */
+function circleCaption(data: PageNodeData, kind: string): string | undefined {
+  if (isRestCircle(data.page)) return 'More';
+  if (data.isParent && !data.page.isScope) return undefined;
+  if (kind === 'Page' || kind === 'Scope') return undefined;
+  return kind;
 }
 
 function circleTooltip(data: PageNodeData, kind: string): string {
