@@ -249,6 +249,22 @@ describe('Knowledge reembed()', () => {
       expect(vector.sources()).not.toContain(`page:${a!.id}`);
       expect(vector.sources()).not.toContain(`page:${b!.id}`);
     });
+    it('replays a lost checkpoint without billing saved inputs in an incomplete generation',async()=>{
+      const options={limit:2,pauseOnError:shouldPause};
+      await make().reembed(options);
+      const saved=batches.flat();
+      expect(saved.length).toBeGreaterThan(0);
+      await make().reembed(options);
+      expect(batches.flat()).toEqual(saved);
+    });
+    it('keeps isolated provider rejections keyword-only when explicitly handled',async()=>{
+      state.reject='A note';
+      const onRejectedInput=vi.fn();
+      const result=await make(8).reembed({onRejectedInput,pauseOnError:shouldPause});
+      expect(result.failed).toEqual([]);
+      expect(onRejectedInput).toHaveBeenCalledWith(expect.objectContaining({kind:'note'}));
+      expect(vector.ids()).toHaveLength(6);
+    });
     it('batches one reconciled page and resumes from its published chunk prefix',async()=>{
       await seedLongPage();const [page]=await pageIds('org:busy');
       const input={source:{kind:'page' as const,id:page!.id},isCurrent:async()=>true,pauseOnError:shouldPause};
