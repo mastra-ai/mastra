@@ -1903,7 +1903,17 @@ function KnowledgePageGraphInner({
   // counts nodes it has measured in the DOM: in a production Studio it measured none, so the view never
   // moved. State is read through a ref so a refetch with the same selection never moves the view.
   // Pages that just left the view stay a moment, fading, so a refocus reads as a change and not a cut.
-  const drawnNodes = useLeavingNodes(emphasisedNodes, prefersMotion());
+  const leavingNodes = useLeavingNodes(emphasisedNodes, prefersMotion());
+  // The layout lists the focus first, so a refocus reorders the nodes. React then moves their elements, and a
+  // moved element restarts its fade-in and skips its glide: a circle blinks and jumps instead of sliding.
+  // Handing React Flow every node in the order it first appeared keeps each element where it is; the page list
+  // can't be used, since it reorders with the focus too.
+  const firstSeen = useRef(new Map<string, number>());
+  const drawnNodes = useMemo(() => {
+    const seen = firstSeen.current;
+    for (const node of leavingNodes) if (!seen.has(node.id)) seen.set(node.id, seen.size);
+    return [...leavingNodes].sort((a, b) => (seen.get(a.id) ?? 0) - (seen.get(b.id) ?? 0));
+  }, [leavingNodes]);
   const linkedIds = laidOut.shape.linked;
   const paneStyle: PaneStyle = { '--knowledge-pane-left': `${insets.left}px` };
   const fitState = useRef({ nodes: cardNodes, selectedPageId, centerId, reactFlow, linkedIds, insets, itemView });

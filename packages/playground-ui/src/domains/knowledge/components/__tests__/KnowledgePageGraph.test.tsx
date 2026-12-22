@@ -320,6 +320,29 @@ describe('KnowledgePageGraph', () => {
       rerender(graph('refunds'));
       expect(turn()).not.toBe(first);
     });
+
+    it('keep every circle in the order it first appeared, so a refocus glides it instead of re-adding it', () => {
+      const order = () => [...document.querySelectorAll('.react-flow__node')].map(node => node.getAttribute('data-id'));
+      const tree = [
+        page('org', null, { name: 'Acme' }),
+        page('docs', 'org', { name: 'Docs' }),
+        page('guides', 'docs', { name: 'Guides' }),
+        page('faq', 'docs', { name: 'FAQ', position: 'b' }),
+        page('setup', 'guides', { name: 'Setup' }),
+      ];
+      // The explorer hands the graph its pages in a new order after a refocus, the new focus first.
+      const at = (selectedPageId: string, pages: KnowledgePagePayload[]) => (
+        <div style={{ width: 800, height: 600 }}>
+          <KnowledgePageGraph pages={pages} edges={[]} selectedPageId={selectedPageId} onSelect={() => {}} />
+        </div>
+      );
+      const { rerender } = renderWithProviders(at('org', tree));
+      const before = order();
+      rerender(at('docs', [...tree].reverse()));
+      const after = order();
+      expect(before.indexOf('docs')).toBeGreaterThan(before.indexOf('org'));
+      expect(after.filter(id => before.includes(id))).toEqual(before.filter(id => after.includes(id)));
+    });
   });
 
   describe('for keyboard and screen readers', () => {
