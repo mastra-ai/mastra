@@ -249,12 +249,12 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       if (!Array.isArray(value)) {
         return value;
       }
-      const items = resolved.items;
-      // Without an item schema (or with a boolean one) there is nothing to read the entries against.
-      if (!items || typeof items !== 'object' || Array.isArray(items)) {
-        return value;
-      }
-      return value.map((item, index) => this.#traverse(item, items as Record<string, unknown>, root, [...path, index]));
+      const tuple = resolved.prefixItems ?? (Array.isArray(resolved.items) ? resolved.items : undefined);
+      const rest = Array.isArray(resolved.items) ? resolved.additionalItems : resolved.items;
+      return value.map((item, index) => {
+        const schema = Array.isArray(tuple) ? (tuple[index] ?? rest) : rest;
+        return schema && typeof schema === 'object' ? this.#traverse(item, schema, root, [...path, index]) : item;
+      });
     }
 
     const isObjectType =
@@ -306,8 +306,9 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     value: unknown,
     root: Record<string, unknown>,
   ): Record<string, unknown> {
-    if (Array.isArray(schema.anyOf)) {
-      const nonNullVariants = (schema.anyOf as Record<string, unknown>[])
+    const variants = schema.anyOf ?? schema.oneOf;
+    if (Array.isArray(variants)) {
+      const nonNullVariants = (variants as Record<string, unknown>[])
         .map(s => derefLocal(s, root))
         .filter(s => s && s.type !== 'null');
 
