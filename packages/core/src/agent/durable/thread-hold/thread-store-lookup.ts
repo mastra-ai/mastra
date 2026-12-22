@@ -123,17 +123,26 @@ async function readAdmissionStore(
   // An in-memory store knows only the runs of its own database, even when it says that it is shared.
   const db = inMemoryDbOf(store);
   const shared = store.pendingSignalsSharedAcrossProcesses;
-  const seesEveryHolder = db ? !shared && db === inMemoryDbOf(workflowsStore) : shared;
+  // Run claims are in the workflows store. A server that can't read them would take a working run for a dead one.
+  const claimsAreShared = !isInMemory(workflowsStore);
+  const seesEveryHolder = db ? !shared && db === inMemoryDbOf(workflowsStore) : shared && claimsAreShared;
   if (!seesEveryHolder) return 'none';
 
   const fencesWrites = await supportsRunFencing(store);
   return fencesWrites ? { store: store as SignalRunAdmissionStore, inProcess: db !== undefined } : 'none';
 }
 
+type MaybeInMemory = { __inMemoryDb?: unknown } | undefined;
+
 /** `undefined` for a store that isn't in memory, or that comes from another copy of this package. */
 function inMemoryDbOf(store: object | undefined): InMemoryDB | undefined {
-  const db = (store as { __inMemoryDb?: unknown } | undefined)?.__inMemoryDb;
+  const db = (store as MaybeInMemory)?.__inMemoryDb;
   return db instanceof InMemoryDB ? db : undefined;
+}
+
+/** Also true for a store from another copy of this package. */
+function isInMemory(store: object | undefined): boolean {
+  return (store as MaybeInMemory)?.__inMemoryDb !== undefined;
 }
 
 type StoringAgent = { __findThreadStore?: (memory: CallMemory) => AdmissionAnswer };

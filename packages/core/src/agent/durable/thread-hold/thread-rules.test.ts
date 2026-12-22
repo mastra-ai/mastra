@@ -31,6 +31,7 @@ function sharedStorage() {
   // Hides that it is in memory. A real in-memory store is never treated as shared.
   const memoryStore = new InMemoryMemory({ db: new InMemoryDB() });
   Object.defineProperty(memoryStore, '__inMemoryDb', { value: undefined });
+  Object.defineProperty(storage.stores.workflows, '__inMemoryDb', { value: undefined });
   Object.defineProperty(memoryStore, 'pendingSignalsSharedAcrossProcesses', { value: true });
   memoryStore.tryAdmitSignalRun = async () => {
     throw new Error('these tests only look the store up');
@@ -73,7 +74,7 @@ describe('ThreadStoreLookup', () => {
   it('answers again after the memory or Mastra storage is swapped', async () => {
     const shared = sharedStorage();
     const memory = new MockMemory({ storage: shared.storage });
-    const server = createServer(new InMemoryStore());
+    const server = createServer(sharedStorage().storage);
 
     expect(await lookUpStore(server, memory)).toBe(shared.memoryStore);
     // No promise once it is known, so callers that must answer at once can.
@@ -85,7 +86,7 @@ describe('ThreadStoreLookup', () => {
     memory.setStorage(shared.storage);
     expect(await lookUpStore(server, memory)).toBe(shared.memoryStore);
 
-    const withoutRunClaims = new InMemoryStore();
+    const { storage: withoutRunClaims } = sharedStorage();
     withoutRunClaims.stores.workflows!.supportsRunFencing = () => false;
     server.mastra.setStorage(withoutRunClaims);
     expect(await lookUpStore(server, memory)).toBeUndefined();
@@ -112,6 +113,21 @@ describe('ThreadStoreLookup', () => {
     expect(lookUpStore(server, memory, new EventEmitterPubSub())).toBe(memoryStore);
   });
 
+  // Mastra without `storage` keeps run claims in memory. Another server would find the thread's run without a claim and
+  // take the thread from it while it still answers.
+  it('keeps the thread lease when only one of memory and workflows is shared', async () => {
+    vi.resetModules();
+    const otherCopy = await import('../../../storage/mock');
+    const { storage: shared } = sharedStorage();
+    const foreignWorkflows = new otherCopy.InMemoryStore() as unknown as InMemoryStore;
+
+    for (const workflows of [new InMemoryStore(), foreignWorkflows]) {
+      expect(await lookUpStore(createServer(workflows), new MockMemory({ storage: shared }))).toBeUndefined();
+    }
+    const inMemory = new MockMemory({ storage: new InMemoryStore() });
+    expect(await lookUpStore(createServer(shared), inMemory)).toBeUndefined();
+  });
+
   it('keeps the thread lease for an in-memory store that declares its signals shared across processes', async () => {
     const storage = new InMemoryStore();
     const memoryStore = (await storage.getStore('memory'))!;
@@ -134,7 +150,7 @@ describe('ThreadStoreLookup', () => {
   it('reads the store once for simultaneous callers, and again after a failure', async () => {
     const shared = sharedStorage();
     const memory = new MockMemory({ storage: shared.storage });
-    const server = createServer(new InMemoryStore());
+    const server = createServer(sharedStorage().storage);
     const getStore = vi.spyOn(shared.storage, 'getStore').mockRejectedValueOnce(new Error('storage unavailable'));
 
     const failed = Promise.all([lookUpStore(server, memory), lookUpStore(server, memory)]);
@@ -148,7 +164,7 @@ describe('ThreadStoreLookup', () => {
   it('a failed lookup nobody awaits is no unhandled rejection, and a waiting caller of the same lookup still gets it', async () => {
     const shared = sharedStorage();
     const memory = new MockMemory({ storage: shared.storage });
-    const server = createServer(new InMemoryStore());
+    const server = createServer(sharedStorage().storage);
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);
     process.on('unhandledRejection', onUnhandled);
