@@ -17,6 +17,8 @@ import {
   privateEditTarget,
   privateRecipient,
   renderBuiltInToolEvent,
+  outcomeCardId,
+  retireToolCard,
   settledApprovalCard,
 } from './stream-helpers';
 import type { PostableMessage, ToolDisplayEvent, ToolDisplayFn, ToolDisplayResult } from './types';
@@ -405,6 +407,10 @@ export async function runStreamingDriver({
   // a second one. Only used when tools are posted out-of-band (cards/text
   // or fn returning `{ kind: 'post' }`).
   const toolMessageIds = new Map<string, string | undefined>();
+  // Tool calls whose approval card this driver rendered, onto its running card when it had one.
+  const approvalsShown = new Set<string>();
+  const retireCard = (messageId: string | undefined) =>
+    retireToolCard({ adapter, chatThread, messageId, privateIds, logger });
 
   const editOrPost = async (
     messageId: string | undefined,
@@ -644,8 +650,10 @@ export async function runStreamingDriver({
       }
 
       if (toolDisplayFn || !rendersToolsInPlan) {
-        const messageId = toolMessageIds.get(enr.toolCallId) ?? approvalStash?.messageId;
+        const toolMessageId = toolMessageIds.get(enr.toolCallId);
+        const messageId = outcomeCardId(toolMessageId, approvalStash);
         toolMessageIds.delete(enr.toolCallId);
+        if (toolMessageId !== messageId) await retireCard(toolMessageId);
         if (toolDisplayFn) {
           const result = toolDisplayFn(
             {
@@ -726,8 +734,10 @@ export async function runStreamingDriver({
       }
 
       if (toolDisplayFn || !rendersToolsInPlan) {
-        const messageId = toolMessageIds.get(enr.toolCallId) ?? approvalStash?.messageId;
+        const toolMessageId = toolMessageIds.get(enr.toolCallId);
+        const messageId = outcomeCardId(toolMessageId, approvalStash);
         toolMessageIds.delete(enr.toolCallId);
+        if (toolMessageId !== messageId) await retireCard(toolMessageId);
         if (toolDisplayFn) {
           const result = toolDisplayFn(
             {
@@ -791,7 +801,17 @@ export async function runStreamingDriver({
       continue;
     }
 
+    if (chunk.type === 'tool-output-denied') {
+      const { toolCallId } = chunk.payload;
+      const toolMessageId = toolMessageIds.get(toolCallId);
+      toolMessageIds.delete(toolCallId);
+      // The click settled the approval card. When another process posted it, this running card is left over.
+      if (!approvalsShown.has(toolCallId)) await retireCard(toolMessageId);
+      continue;
+    }
+
     if (chunk.type === 'tool-call-approval') {
+      approvalsShown.add(chunk.payload.toolCallId);
       const enr = tracker.enrichApproval({
         toolCallId: chunk.payload.toolCallId,
         toolName: chunk.payload.toolName,

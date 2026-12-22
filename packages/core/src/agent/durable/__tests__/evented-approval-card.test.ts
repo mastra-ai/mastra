@@ -36,6 +36,7 @@ class JsonEventEmitterPubSub extends EventEmitterPubSub {
 /** One chat thread both processes post to, as a Slack thread is. */
 function chatPlatform() {
   const posts: Array<{ host: string; content: unknown; id: string; edits?: string }> = [];
+  const deleted = new Set<string>();
   const adapterFor = (host: string) =>
     ({
       name: PLATFORM,
@@ -48,7 +49,9 @@ function chatPlatform() {
         posts.push({ host, content, id, edits: id });
         return { id, threadId: EXTERNAL_THREAD_ID, raw: {} };
       },
-      deleteMessage: async () => {},
+      deleteMessage: async (_threadId: string, id: string) => {
+        deleted.add(id);
+      },
       addReaction: async () => {},
       removeReaction: async () => {},
       handleWebhook: async () => new Response('ok'),
@@ -64,7 +67,12 @@ function chatPlatform() {
       userName: 'Bot',
     }) as any;
   const cards = () => posts.filter(post => JSON.stringify(post.content).includes('tool_approve:'));
-  return { posts, adapterFor, cards };
+  /** Each message still in the thread, as its last edit left it. */
+  const shown = () =>
+    posts
+      .filter(post => !post.edits && !deleted.has(post.id))
+      .map(post => JSON.stringify(posts.filter(p => p.id === post.id).at(-1)!.content));
+  return { posts, adapterFor, cards, shown, deleted };
 }
 
 function modelStream(parts: LanguageModelV2StreamPart[], finishReason: 'stop' | 'tool-calls') {
@@ -103,7 +111,17 @@ async function untilChatReady(agent: Agent) {
  * @param handOff - A stops taking steps during its model step, so B runs the tool step
  * @param liveRender - The run starts with the render context an inbound platform event stashes
  */
-async function runUntilParked({ handOff, liveRender }: { handOff: boolean; liveRender: boolean }) {
+async function runUntilParked({
+  handOff,
+  liveRender,
+  streaming = false,
+  toolFails = false,
+}: {
+  handOff: boolean;
+  liveRender: boolean;
+  streaming?: boolean;
+  toolFails?: boolean;
+}) {
   const storage = new InMemoryStore();
   const pubsub = new JsonEventEmitterPubSub();
   const cache = new InMemoryServerCache();
@@ -148,11 +166,12 @@ async function runUntilParked({ handOff, liveRender }: { handOff: boolean; liveR
           requireApproval: true,
           execute: async () => {
             deployedOn.push(host);
+            if (toolFails) throw new Error('deploy failed');
             return { deployed: host };
           },
         }),
       },
-      channels: { adapters: { [PLATFORM]: { adapter: platform.adapterFor(host), streaming: false } } },
+      channels: { adapters: { [PLATFORM]: { adapter: platform.adapterFor(host), streaming } } },
       durable: { executionEngine: 'evented' },
     });
     const mastra = new Mastra({ agents: { 'approval-agent': agent }, storage, pubsub, cache, logger: false });
@@ -258,5 +277,61 @@ describe('an evented run that asks for approval posts one approval card', () => 
       expect(platform.cards()).toHaveLength(1);
       expect(deployedOn).toHaveLength(action === 'tool_approve' ? 1 : 0);
     }, 30_000);
+  }
+});
+
+/**
+ * COR-1796: the run finishes, but the card someone answered stays on "Approved by alice" and the tool as
+ * running. With `handOff`, B posts the card and A, which reads the run's stream, renders the tool's outcome.
+ */
+describe('the approval card someone answered ends on what the tool did', () => {
+  const lastEditOf = (platform: ReturnType<typeof chatPlatform>, id: string) =>
+    JSON.stringify(platform.posts.filter(post => post.edits === id).at(-1)?.content ?? null);
+  /** Waits for the run's reply, so the run is over before the next test reuses its thread. */
+  const untilReplied = (platform: ReturnType<typeof chatPlatform>) =>
+    vi.waitFor(
+      () => expect(platform.posts.some(post => JSON.stringify(post.content).includes('All done.'))).toBe(true),
+      { timeout: 15_000 },
+    );
+
+  for (const handOff of [false, true]) {
+    for (const streaming of [false, true]) {
+      const where = `${handOff ? 'another process posted' : 'the reading process posted'}, ${streaming ? 'streaming' : 'static'} display`;
+
+      it(`approved and completed, when ${where}`, async () => {
+        const { platform, click } = await runUntilParked({ handOff, liveRender: true, streaming });
+        await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+        const card = platform.cards()[0]!.id;
+        await click('tool_approve');
+        await untilReplied(platform);
+        await vi.waitFor(() => expect(lastEditOf(platform, card)).toContain('deployed'));
+        expect(platform.shown().filter(message => message.includes('⋯'))).toEqual([]);
+        expect(platform.deleted.has(card)).toBe(false);
+        expect(lastEditOf(platform, card)).not.toContain('Approved by');
+      }, 30_000);
+
+      it(`approved and failed, when ${where}`, async () => {
+        const { platform, click } = await runUntilParked({ handOff, liveRender: true, streaming, toolFails: true });
+        await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+        const card = platform.cards()[0]!.id;
+        await click('tool_approve');
+        await untilReplied(platform);
+        await vi.waitFor(() => expect(lastEditOf(platform, card)).toContain('deploy failed'));
+        expect(platform.shown().filter(message => message.includes('⋯'))).toEqual([]);
+        expect(platform.deleted.has(card)).toBe(false);
+      }, 30_000);
+
+      it(`denied, when ${where}`, async () => {
+        const { platform, click } = await runUntilParked({ handOff, liveRender: true, streaming });
+        await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+        const card = platform.cards()[0]!.id;
+        await click('tool_deny');
+        await untilReplied(platform);
+        await vi.waitFor(() => expect(lastEditOf(platform, card)).toContain('alice'));
+        expect(platform.shown().filter(message => message.includes('⋯'))).toEqual([]);
+        expect(platform.deleted.has(card)).toBe(false);
+        expect(lastEditOf(platform, card)).not.toContain('tool_approve:');
+      }, 30_000);
+    }
   }
 });

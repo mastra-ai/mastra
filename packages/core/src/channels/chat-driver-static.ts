@@ -14,6 +14,8 @@ import {
   privateEditTarget,
   privateRecipient,
   renderBuiltInToolEvent,
+  outcomeCardId,
+  retireToolCard,
   settledApprovalCard,
 } from './stream-helpers';
 import type { PostableMessage, ToolDisplayEvent, ToolDisplayFn } from './types';
@@ -135,6 +137,8 @@ export async function runStaticDriver({
   // posting a second one. (The tracker captures the display data; this map
   // captures the platform-specific message handle.)
   const toolMessageIds = new Map<string, string | undefined>();
+  // Tool calls whose approval card this driver rendered, onto its running card when it had one.
+  const approvalsShown = new Set<string>();
 
   const flushText = async () => {
     // `cleanBufferedText` removes U+200B/U+FEFF everywhere and trims
@@ -181,10 +185,14 @@ export async function runStaticDriver({
     });
   };
 
+  const retireCard = (messageId: string | undefined) =>
+    retireToolCard({ adapter, chatThread, messageId, privateIds, logger });
+
   const resetRunState = () => {
     textBuffer = '';
     tracker.reset();
     toolMessageIds.clear();
+    approvalsShown.clear();
   };
 
   for await (const chunk of stream) {
@@ -306,8 +314,10 @@ export async function runStaticDriver({
       // `messageId` falls back to the approval card when the resumed run
       // arrives via the subscription stream without ever firing `tool-call`
       // for this consumer.
-      const messageId = toolMessageIds.get(enr.toolCallId) ?? approvalStash?.messageId;
+      const toolMessageId = toolMessageIds.get(enr.toolCallId);
+      const messageId = outcomeCardId(toolMessageId, approvalStash);
       toolMessageIds.delete(enr.toolCallId);
+      if (toolMessageId !== messageId) await retireCard(toolMessageId);
 
       const result = renderToolEvent({
         kind: 'result',
@@ -342,8 +352,10 @@ export async function runStaticDriver({
         continue;
       }
 
-      const messageId = toolMessageIds.get(enr.toolCallId) ?? approvalStash?.messageId;
+      const toolMessageId = toolMessageIds.get(enr.toolCallId);
+      const messageId = outcomeCardId(toolMessageId, approvalStash);
       toolMessageIds.delete(enr.toolCallId);
+      if (toolMessageId !== messageId) await retireCard(toolMessageId);
 
       const errored = renderToolEvent({
         kind: 'error',
@@ -362,6 +374,15 @@ export async function runStaticDriver({
       continue;
     }
 
+    if (chunk.type === 'tool-output-denied') {
+      const { toolCallId } = chunk.payload;
+      const toolMessageId = toolMessageIds.get(toolCallId);
+      toolMessageIds.delete(toolCallId);
+      // The click settled the approval card. When another process posted it, this running card is left over.
+      if (!approvalsShown.has(toolCallId)) await retireCard(toolMessageId);
+      continue;
+    }
+
     if (chunk.type === 'tool-call-approval') {
       const enr = tracker.enrichApproval({
         toolCallId: chunk.payload.toolCallId,
@@ -376,6 +397,7 @@ export async function runStaticDriver({
         args: enr.args,
         toolCallId: enr.toolCallId,
       });
+      approvalsShown.add(enr.toolCallId);
       const existingMessageId = toolMessageIds.get(enr.toolCallId) ?? getPendingApproval(enr.toolCallId)?.messageId;
       const finalMessageId =
         approvalMessage != null
