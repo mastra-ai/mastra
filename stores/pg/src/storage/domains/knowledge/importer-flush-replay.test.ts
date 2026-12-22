@@ -111,7 +111,11 @@ function byPath(flushes: CapturedFlush[]): CapturedFlush[] {
 }
 
 /** One run over the captured flushes, with empty settle flushes while a receipt is pending, as the runner sends. */
-async function replay(schemaName: string, flushes: CapturedFlush[]) {
+async function replay(
+  schemaName: string,
+  flushes: CapturedFlush[],
+  options: { beforeSend?: (seq: number) => Promise<void> } = {},
+) {
   await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
   await pool.query(`CREATE SCHEMA "${schemaName}"`);
   schemas.add(schemaName);
@@ -126,6 +130,7 @@ async function replay(schemaName: string, flushes: CapturedFlush[]) {
   if (started.status !== 'started') throw new Error(`run did not start: ${started.status}`);
   let seq = 0;
   const send = async (flush: CapturedFlush): Promise<Flushed> => {
+    await options.beforeSend?.(seq + 1);
     const query = vi.spyOn(Client.prototype, 'query');
     // The settle slice starts by listing the binding's unsettled nodes.
     let settleAt: number | undefined;
@@ -194,6 +199,8 @@ const DROPPED = new Set([
   'heartbeat_at',
   'deadline_at',
   'first_write_at',
+  'first_refused_at',
+  'refused_at',
   'xact',
   'seq',
   'ord',
@@ -237,6 +244,7 @@ async function dump(schemaName: string) {
     pageLinks: sorted(norm(await table('page_links', '1'))),
     pins: sorted(norm(await table('pins', '1'), column => column !== 'id')),
     bindings: sorted(norm(await table('importer_bindings', '1'))),
+    refusals: sorted(norm(await table('importer_refusals', '1'))),
     nodes: sorted(norm(await table('importer_nodes', '1'))),
     nodeLinks: sorted(norm(await table('importer_node_links', '1'))),
     state: sorted(norm(await table('importer_state', '1'))),
@@ -427,12 +435,16 @@ it('rolls back every move group if recording the flush fails', async () => {
   let before: Awaited<ReturnType<typeof dump>> | undefined;
   const spy = vi.spyOn(proto, 'recordFlush').mockImplementation(async function (this: PgKnowledgeImporters, input) {
     if (input.seq !== 4) return record.call(this, input);
-    // The separate connection sees only the first three committed flushes.
-    before = await dump(schema);
     throw new Error('receipt write failed');
   });
   try {
-    await expect(replay(schema, linkedMoves())).rejects.toThrow();
+    await expect(
+      replay(schema, linkedMoves(), {
+        beforeSend: async seq => {
+          if (seq === 4) before = await dump(schema);
+        },
+      }),
+    ).rejects.toThrow();
     expect(before).toBeDefined();
     expect(spy.mock.calls[3]?.[0].receipt).not.toHaveProperty('fallback');
     expect(await dump(schema)).toEqual(before);
