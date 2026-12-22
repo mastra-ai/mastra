@@ -916,6 +916,18 @@ const LEGEND_SWATCH = cn(
 /** The line styles the graph draws, which its legend names. */
 type Point = { x: number; y: number };
 
+/**
+ * Where a circle is on screen while an earlier move is still running, so a second refocus starts its arc there
+ * instead of jumping to where the first one was heading. The earlier move is stopped.
+ */
+function shownPosition(element: HTMLElement): Point | undefined {
+  const running = element.getAnimations().filter(animation => animation.playState === 'running');
+  if (running.length === 0) return undefined;
+  const { m41: x, m42: y } = new DOMMatrixReadOnly(getComputedStyle(element).transform);
+  for (const animation of running) animation.cancel();
+  return { x, y };
+}
+
 function isMove(from: Point | undefined, to: Point): boolean {
   return !!from && (from.x !== to.x || from.y !== to.y);
 }
@@ -2021,7 +2033,9 @@ function KnowledgePageGraphInner({
       // jsdom has no Web Animations; there the circle simply lands.
       if (typeof element?.animate !== 'function') continue;
       element.animate(
-        arcPoints(from, to).map(point => ({ transform: `translate(${point.x}px, ${point.y}px)` })),
+        arcPoints(shownPosition(element) ?? from, to).map(point => ({
+          transform: `translate(${point.x}px, ${point.y}px)`,
+        })),
         timing,
       );
     }

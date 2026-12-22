@@ -340,11 +340,14 @@ describe('KnowledgePageGraph', () => {
     beforeEach(() => {
       animate.mockClear();
       Element.prototype.animate = animate;
+      Element.prototype.getAnimations = () => [];
       vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('no-preference') }));
     });
     afterEach(() => {
       // @ts-expect-error jsdom has no animate of its own to put back
       delete Element.prototype.animate;
+      // @ts-expect-error nor getAnimations
+      delete Element.prototype.getAnimations;
       vi.unstubAllGlobals();
     });
     const lineFades = () =>
