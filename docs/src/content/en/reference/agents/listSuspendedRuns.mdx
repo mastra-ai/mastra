@@ -39,70 +39,70 @@ if (run && toolCall) {
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: 'AgentListSuspendedRunsOptions',
-    isOptional: true,
-    defaultValue: '{}',
-    description: 'Filters and pagination for scoping the results.',
-    properties: [
-      {
-        type: 'AgentListSuspendedRunsOptions',
-        parameters: [
-          {
-            name: 'threadId',
-            type: 'string',
-            isOptional: true,
-            description: 'Only return runs that belong to this memory thread.',
-          },
-          {
-            name: 'resourceId',
-            type: 'string',
-            isOptional: true,
-            description: 'Only return runs that belong to this memory resource.',
-          },
-          {
-            name: 'fromDate',
-            type: 'Date',
-            isOptional: true,
-            description: 'Only return runs created at or after this date.',
-          },
-          {
-            name: 'toDate',
-            type: 'Date',
-            isOptional: true,
-            description: 'Only return runs created at or before this date.',
-          },
-          {
-            name: 'perPage',
-            type: 'number',
-            isOptional: true,
-            description:
-              'Number of items per page. Pagination is applied when both perPage and page are provided; otherwise all matching runs are returned.',
-          },
-          {
-            name: 'page',
-            type: 'number',
-            isOptional: true,
-            description: 'Zero-indexed page number.',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'options',
+      type: 'AgentListSuspendedRunsOptions',
+      isOptional: true,
+      defaultValue: '{}',
+      description: 'Filters and pagination for scoping the results.',
+      properties: [
+        {
+          type: 'AgentListSuspendedRunsOptions',
+          parameters: [
+            {
+              name: 'threadId',
+              type: 'string',
+              isOptional: true,
+              description: 'Only return runs that belong to this memory thread.',
+            },
+            {
+              name: 'resourceId',
+              type: 'string',
+              isOptional: true,
+              description: 'Only return runs that belong to this memory resource.',
+            },
+            {
+              name: 'fromDate',
+              type: 'Date',
+              isOptional: true,
+              description: 'Only return runs created at or after this date.',
+            },
+            {
+              name: 'toDate',
+              type: 'Date',
+              isOptional: true,
+              description: 'Only return runs created at or before this date.',
+            },
+            {
+              name: 'perPage',
+              type: 'number',
+              isOptional: true,
+              description:
+                'Number of items per page. Pagination is applied when both perPage and page are provided; otherwise all matching runs are returned.',
+            },
+            {
+              name: 'page',
+              type: 'number',
+              isOptional: true,
+              description: 'Zero-indexed page number.',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'result',
-    type: 'Promise<AgentListSuspendedRunsResult>',
-    description: 'A promise that resolves to the matching runs and the total count before pagination.',
-  },
-]}
+    {
+      name: 'result',
+      type: 'Promise<AgentListSuspendedRunsResult>',
+      description: 'A promise that resolves to the matching runs and the total count before pagination.',
+    },
+  ]}
 />
 
 ```typescript

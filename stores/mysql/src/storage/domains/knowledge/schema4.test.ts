@@ -1,20 +1,12 @@
-import { createPool } from 'mysql2/promise';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { checkKnowledgeRecordUpgrade } from '@internal/storage-test-utils';
+import { describe, expect, it, vi } from 'vitest';
 import { StoreOperationsMySQL } from '../operations';
+import { useDisposableDatabase } from './test-database';
 import { KnowledgeMySQL } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
-const database = process.env.MYSQL_DB || 'mastra';
-const pool = createPool({
-  host: process.env.MYSQL_HOST || 'localhost',
-  port: Number(process.env.MYSQL_PORT) || 3306,
-  user: process.env.MYSQL_USER || 'mastra',
-  password: process.env.MYSQL_PASSWORD || 'mastra',
-  database,
-  connectionLimit: 10,
-});
-afterAll(() => pool.end());
+const { database, pool } = await useDisposableDatabase('knowledge_schema4');
 const createStore = () => new KnowledgeMySQL({ pool, operations: new StoreOperationsMySQL({ pool, database }) });
 const who = { author: 'host' };
 
@@ -25,6 +17,30 @@ async function makeStore() {
 }
 
 describe('KnowledgeMySQL schema 4 wiring', () => {
+  it('adds nullable record columns without changing existing pages or notes', async () => {
+    await makeStore();
+    const records = [
+      ['pages', 'pageRecord'],
+      ['notes', 'noteRecord'],
+    ];
+    await checkKnowledgeRecordUpgrade(
+      createStore,
+      async () => {
+        for (const [table, column] of records) {
+          expect(KnowledgeMySQL.getExportDDL().join('\n')).toContain(`${column} LONGTEXT NULL`);
+          const [rows] = await pool.query(`SHOW COLUMNS FROM mastra_knowledge_${table} WHERE Field = ?`, [column]);
+          expect(rows).toMatchObject([{ Type: 'longtext', Null: 'YES', Default: null }]);
+        }
+      },
+      async () => {
+        for (const [table, column] of records)
+          await pool.query(`ALTER TABLE mastra_knowledge_${table} DROP COLUMN ${column}`);
+      },
+    );
+    for (const [table, column] of records)
+      expect((await pool.query(`SELECT 1 FROM mastra_knowledge_${table} WHERE ${column} IS NOT NULL`))[0]).toEqual([]);
+  });
+
   it('inits, serves pages, and resets', async () => {
     const store = createStore();
     await store.dangerouslyReset();

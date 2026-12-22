@@ -43,7 +43,6 @@ export const Details: Story = {
         label="Messages"
         tokens={5_200}
         threshold={8_000}
-        projected={2_000}
         description="Compaction starts when this window fills."
       />
       <TokenBudgetDetail

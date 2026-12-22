@@ -1583,9 +1583,16 @@ describe('a message sent from another process while a produced run gives its ans
       // The step after the one that emits the run's `finish`: the worker is still in a step, renewing its claim, and
       // settles and releases the claim only after it.
       holdWorkflowsCalls: (method, args) => {
-        const call = args[0] as { runId?: string; stepId?: string } | undefined;
-        if (method !== 'updateWorkflowResults' || call?.runId !== slow.runId) return undefined;
-        if (call.stepId !== 'execute-scorers') return undefined;
+        const call = args[0] as { runId?: string; stepId?: string; steps?: Record<string, unknown> } | undefined;
+        if (call?.runId !== slow.runId) return undefined;
+        // Storage v1 writes a step result with updateWorkflowResults, storage v2 appends it as a run entry.
+        const stepIds =
+          method === 'updateWorkflowResults'
+            ? [call.stepId]
+            : method === 'appendWorkflowRunEntries'
+              ? Object.keys(call.steps ?? {})
+              : [];
+        if (!stepIds.includes('execute-scorers')) return undefined;
         slow.held = true;
         return runEnd.promise;
       },

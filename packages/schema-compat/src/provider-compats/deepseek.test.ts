@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
 import type { ModelInformation } from '../types';
 import { DeepSeekSchemaCompatLayer } from './deepseek';
-import { createSuite } from './test-suite';
+import { createSuite, testArrayWithoutItems } from './test-suite';
 
 describe('DeepSeekSchemaCompatLayer', () => {
   const modelInfo: ModelInformation = {
@@ -13,6 +13,7 @@ describe('DeepSeekSchemaCompatLayer', () => {
 
   const layer = new DeepSeekSchemaCompatLayer(modelInfo);
   createSuite(layer);
+  testArrayWithoutItems(layer);
 
   describe('shouldApply', () => {
     it.each([

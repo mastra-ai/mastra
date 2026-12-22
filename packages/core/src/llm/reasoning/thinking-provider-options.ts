@@ -18,7 +18,14 @@ export function thinkingProviderOptions(
   level: ThinkingLevelSetting | undefined,
 ): ThinkingProviderOptionsRecord | undefined {
   if (!level || level === 'off') return undefined;
-  const runLevel = runThinkingLevel(modelId, level, undefined);
+  const format = thinkingRequestFormatFor(modelId);
+  // No catalog entry is available here, so limit the level to what the provider accepts.
+  const acceptedEfforts = format?.acceptedEfforts;
+  const runLevel = runThinkingLevel(
+    modelId,
+    level,
+    acceptedEfforts && [{ type: 'effort', values: [...acceptedEfforts] }],
+  );
   if (runLevel === 'off') return undefined;
   const [provider = '', ...rest] = stripMastraGatewayPrefix(modelId).split('/');
   const bareModelId = rest.join('/');
@@ -39,7 +46,6 @@ export function thinkingProviderOptions(
     return thinkingConfig ? { google: { thinkingConfig } } : undefined;
   }
 
-  const format = thinkingRequestFormatFor(modelId);
   const options = format?.sendEffort?.(runLevel) ?? format?.enableThinking;
   return format && options ? { [format.optionsKey]: options } : undefined;
 }

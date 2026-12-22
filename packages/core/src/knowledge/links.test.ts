@@ -1,3 +1,4 @@
+import { knowledgeItemBodyLinks } from '@mastra/core/knowledge';
 import { describe, expect, it, vi } from 'vitest';
 
 import { InMemoryDB } from '../storage/domains/inmemory-db';
@@ -8,7 +9,6 @@ import { readKnowledgeItemLinks } from './explorer-pages';
 import { moveKnowledgePageAndRelink } from './host-writes';
 import {
   KnowledgeLinkRefreshIncompleteError,
-  knowledgeItemBodyLinks,
   MAX_KNOWLEDGE_LINK_REFRESH_SOURCES,
   refreshKnowledgeItemLinks,
   refreshKnowledgeLinksTo,

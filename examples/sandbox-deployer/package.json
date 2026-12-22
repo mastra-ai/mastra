@@ -34,6 +34,7 @@
       "@mastra/deployer-sandbox": "link:../../deployers/sandbox",
       "@mastra/e2b": "link:../../workspaces/e2b",
       "@mastra/vercel": "link:../../workspaces/vercel",
+      "es-toolkit@<1.53.2": "1.53.2",
       "mastra": "link:../../packages/cli"
     }
   },
