@@ -2266,7 +2266,11 @@ export class Agent<
       // Without run claims every run takes the lease, whatever memory the function returns.
       if (!(await supportsRunFencing(await this.#mastra?.getStorage()?.getStore('workflows')))) return undefined;
       if (!lookup.memory && !requestContext) throw new Error('Memory given as a function needs a request context');
-      const memory = (lookup.memory ??= await this.getMemory({ requestContext }));
+      const memory = await (lookup.memory ??= this.getMemory({ requestContext }).catch(error => {
+        // The next question with this lookup calls the function again.
+        lookup.memory = undefined;
+        throw error;
+      }));
       return engine.threadAdmissionStore(memory, async () => memory, buses);
     })();
   }

@@ -396,7 +396,8 @@ const mastra = new Mastra({
           port: Number(env.PORT),
           middleware: async (c: any, next: () => Promise<void>) => {
             if (env.FUNCTION_MEMORY) {
-              for (const [key, value] of Object.entries(requestFields('support'))) c.get('requestContext').set(key, value);
+              for (const [key, value] of Object.entries(requestFields('support')))
+                c.get('requestContext').set(key, value);
             }
             await next();
           },

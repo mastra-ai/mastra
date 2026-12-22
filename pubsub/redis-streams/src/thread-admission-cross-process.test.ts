@@ -32,6 +32,8 @@ const ENTRY = resolve(PACKAGE_DIR, 'test-fixtures/thread-admission.entry.ts');
 const POSTGRES = process.env.POSTGRES_CONNECTION_STRING ?? 'postgres://postgres:postgres@localhost:5436/postgres';
 const ENGINES = ['default-off', 'default-auto', 'evented'] as const;
 type Engine = (typeof ENGINES)[number];
+/** What the agents' `memory` is, as the environment of every server of a deployment. */
+const MEMORY: Record<string, Record<string, string>> = { 'an instance': {}, 'a function': { FUNCTION_MEMORY: '1' } };
 type ServerEvent = { type: string; at: number; [key: string]: any };
 
 async function until<T>(
@@ -650,8 +652,8 @@ describe('a thread runs one turn at a time across servers', () => {
 
   describe.each(ENGINES)('%s', engine => {
     /** A turn whose model call is held open on `owner`, and `cold`, started after it, which runs no steps itself. */
-    const turnRunningElsewhere = async (coldEnv: Record<string, string> = {}) => {
-      const d = await start(engine);
+    const turnRunningElsewhere = async (coldEnv: Record<string, string> = {}, env?: Record<string, string>) => {
+      const d = await start(engine, env);
       const owner = await d.server('owner');
       d.hold('first');
       owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
@@ -665,13 +667,14 @@ describe('a thread runs one turn at a time across servers', () => {
 
     // #31495: what to do with a message on an idle thread was decided from what the sending server had seen.
     it.each([
-      ['persist', 'SIGNAL_T', false],
-      ['discard', 'SIGNAL_T', false],
-      ['persist', 'TRANSIENT_S', true],
+      ['persist', 'SIGNAL_T', 'an instance', false],
+      ['discard', 'SIGNAL_T', 'an instance', false],
+      ['persist', 'TRANSIENT_S', 'an instance', true],
+      ['persist', 'SIGNAL_T', 'a function', false],
     ])(
-      'a message sent with ifIdle %s (%s) from a server that never saw the running turn reaches that turn once',
-      async (idle, text, transient) => {
-        const { d, owner, cold, runId } = await turnRunningElsewhere();
+      'a message sent with ifIdle %s (%s, memory is %s) from a server that never saw the running turn reaches that turn once',
+      async (idle, text, memory, transient) => {
+        const { d, owner, cold, runId } = await turnRunningElsewhere({}, MEMORY[memory]);
         cold.send({ cmd: 'signal', active: 'deliver', idle, text: `${text}: also add a note`, transient });
         expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
         const done = owner.next('done');
@@ -1518,39 +1521,43 @@ describe('a thread runs one turn at a time across servers', () => {
 
     // #31622: a deploy stops a server in the same tick a message woke the thread there, before the send was answered.
     // Shutdown waits for that wake and drains the turn it started, so the message is answered and the thread is free.
-    it('a message that woke a turn as its server began to shut down is answered once, and the next turn on another server reads it', async () => {
-      const d = await start(engine);
-      const [stopping, other] = await Promise.all([d.server('stopping'), d.server('other')]);
-      for (const server of [stopping, other]) {
-        server.send({ cmd: 'subscribe' });
-        await server.next('sub');
-      }
-      stopping.send({ cmd: 'signal', idle: 'wake', shutdown: true, text: 'name: my name is Arthur' });
-      const { accepted } = await stopping.next('signal');
-      expect(accepted).toMatchObject({ action: 'wake' });
-      await until(() => stopping.exited, 'the stopping server to exit');
+    it.each(['an instance', 'a function'])(
+      'a message that woke a turn as its server began to shut down is answered once, and the next turn on another server reads it (memory is %s)',
+      async memoryIs => {
+        const d = await start(engine, MEMORY[memoryIs]);
+        const [stopping, other] = await Promise.all([d.server('stopping'), d.server('other')]);
+        for (const server of [stopping, other]) {
+          server.send({ cmd: 'subscribe' });
+          await server.next('sub');
+        }
+        stopping.send({ cmd: 'signal', idle: 'wake', shutdown: true, text: 'name: my name is Arthur' });
+        const { accepted } = await stopping.next('signal');
+        expect(accepted).toMatchObject({ action: 'wake' });
+        await until(() => stopping.exited, 'the stopping server to exit');
 
-      const { runId } = accepted;
-      const memory = (await d.store.getStore('memory'))!;
-      const workflows = (await d.store.getStore('workflows'))!;
-      expect(await memory.getSignalRun({ threadId: d.thread.threadId })).toBeNull();
-      expect((await workflows.getRunOwnership({ runId }))?.live ?? false).toBe(false);
-      await until(
-        () => endsOf(other, runId).some(event => event.part === 'thread-run-status'),
-        'the client on the other server to see the end',
-      );
-      expect(endsOf(other, runId).map(event => [event.part, event.status])).toEqual([
-        ['finish', undefined],
-        ['thread-run-status', 'success'],
-      ]);
+        const { runId } = accepted;
+        const memory = (await d.store.getStore('memory'))!;
+        const workflows = (await d.store.getStore('workflows'))!;
+        expect(await memory.getSignalRun({ threadId: d.thread.threadId })).toBeNull();
+        expect((await workflows.getRunOwnership({ runId }))?.live ?? false).toBe(false);
+        await until(
+          () => endsOf(other, runId).some(event => event.part === 'thread-run-status'),
+          'the client on the other server to see the end',
+        );
+        expect(endsOf(other, runId).map(event => [event.part, event.status])).toEqual([
+          ['finish', undefined],
+          ['thread-run-status', 'success'],
+        ]);
 
-      other.send({ cmd: 'stream', text: 'ask: what is my name?' });
-      expect(await other.next('done')).toMatchObject({ reply: 'name-known:true' });
-      expect(d.events('model-open', 'second').map(call => call.replies)).toEqual([['noted']]);
-      const stored = await d.storedTexts();
-      expect(stored.filter(text => text.includes('name: my name is Arthur'))).toHaveLength(1);
-      expect(stored.filter(text => text.startsWith('assistant:') && text.includes('noted'))).toHaveLength(1);
-    }, 180_000);
+        other.send({ cmd: 'stream', text: 'ask: what is my name?' });
+        expect(await other.next('done')).toMatchObject({ reply: 'name-known:true' });
+        expect(d.events('model-open', 'second').map(call => call.replies)).toEqual([['noted']]);
+        const stored = await d.storedTexts();
+        expect(stored.filter(text => text.includes('name: my name is Arthur'))).toHaveLength(1);
+        expect(stored.filter(text => text.startsWith('assistant:') && text.includes('noted'))).toHaveLength(1);
+      },
+      180_000,
+    );
 
     // The turn's server dies mid-reply. While the run's claim is live something may still continue it, so the client
     // is told nothing about its end; it is told after the claim lapsed. The next turn runs, and where recovery is on
@@ -1756,8 +1763,11 @@ describe('a thread runs one turn at a time across servers', () => {
   ] as const)('%s %o', (engine, env) => {
     const recovers = engine === 'default-auto' || 'RECOVERY_AUTO' in env;
     /** `support`'s server dies while a model call of its turn is open; `billing` then gets a turn on `survivor`. */
-    const billingAfterDeath = async (survivorEnv: Record<string, string> = {}) => {
-      const d = await start(engine);
+    const billingAfterDeath = async (
+      survivorEnv: Record<string, string> = {},
+      deploymentEnv?: Record<string, string>,
+    ) => {
+      const d = await start(engine, deploymentEnv);
       const owner = await d.server('owner', env);
       let runId: string;
       if (engine === 'default-off') {
@@ -1781,18 +1791,26 @@ describe('a thread runs one turn at a time across servers', () => {
       return { d, runId, done };
     };
 
-    it("after a server dies during one agent's turn, another agent's turn on the thread runs, after that turn where recovery is on", async () => {
-      const { d, runId, done } = await billingAfterDeath();
-      expect(done.error).toBeUndefined();
-      expect(done.runId).not.toBe(runId);
-      expect(done.reply).toMatch(/^name-known:/);
-      const asked = d.events('model-open', 'second');
-      expect(asked.map(call => call.noted)).toEqual([recovers]);
-      expect(d.events('model-open', 'first').filter(call => call.server === 'survivor')).toHaveLength(recovers ? 1 : 0);
-      expect(d.events('admitted-past').map(event => event.holder)).toEqual(recovers ? [] : [runId]);
-      expect(d.events('pay-executed')).toHaveLength(engine === 'default-off' ? 1 : 0);
-      expect(await (await d.store.getStore('memory'))!.getSignalRun({ threadId: d.thread.threadId })).toBeNull();
-    }, 180_000);
+    // A memory function needs the context of a request to its own agent, which the dead turn stored: the turn that
+    // recovers it was sent to the other agent.
+    it.each(['an instance', 'a function'])(
+      "after a server dies during one agent's turn, another agent's turn on the thread runs, after that turn where recovery is on (memory is %s)",
+      async memoryIs => {
+        const { d, runId, done } = await billingAfterDeath({}, MEMORY[memoryIs]);
+        expect(done.error).toBeUndefined();
+        expect(done.runId).not.toBe(runId);
+        expect(done.reply).toMatch(/^name-known:/);
+        const asked = d.events('model-open', 'second');
+        expect(asked.map(call => call.noted)).toEqual([recovers]);
+        expect(d.events('model-open', 'first').filter(call => call.server === 'survivor')).toHaveLength(
+          recovers ? 1 : 0,
+        );
+        expect(d.events('admitted-past').map(event => event.holder)).toEqual(recovers ? [] : [runId]);
+        expect(d.events('pay-executed')).toHaveLength(engine === 'default-off' ? 1 : 0);
+        expect(await (await d.store.getStore('memory'))!.getSignalRun({ threadId: d.thread.threadId })).toBeNull();
+      },
+      180_000,
+    );
 
     if (!recovers) return;
 

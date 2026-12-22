@@ -6681,7 +6681,7 @@ export class AgentThreadStreamRuntime {
     // active-behavior asked to persist. Honored here (not just in the memory layer) so it holds
     // for any memory implementation, including ones without a signal-aware save filter.
     if (signal.transient) return;
-    const memory = (lookup.memory ??= await agent.getMemory({ requestContext }));
+    const memory = await (lookup.memory ??= agent.getMemory({ requestContext }));
     if (!memory) return;
     const message = signal.toDBMessage({ resourceId, threadId });
     await persistGeneratedMessages(memory, { messages: [message] }, [message.id]);
@@ -9438,7 +9438,8 @@ export class AgentThreadStreamRuntime {
         outcome = 'suspended';
         finish();
       }
-      if (!settled && (store !== undefined || !isFallback)) timer = setTimeout(() => void check(), AGENT_THREAD_LEASE_TTL_MS);
+      if (!settled && (store !== undefined || !isFallback))
+        timer = setTimeout(() => void check(), AGENT_THREAD_LEASE_TTL_MS);
       await wait;
     } catch {
       finish();
@@ -9455,7 +9456,7 @@ export class AgentThreadStreamRuntime {
     options: AgentSubscribeToThreadOptions,
     lookup: AdmissionLookup,
   ) {
-    const memory = (lookup.memory ??= await agent.getMemory({ requestContext: options.requestContext }));
+    const memory = await (lookup.memory ??= agent.getMemory({ requestContext: options.requestContext }));
     if (!memory) return { messages: [], hasMore: false };
     // The controller subscribes as soon as it creates a thread, before memory
     // may hold it; a thread that doesn't exist yet has no history.
