@@ -7,6 +7,7 @@ import type { LanguageModelV2 } from '@ai-sdk/provider-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
+import { MastraError } from '../../../error';
 import { Mastra } from '../../../mastra';
 import { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage/mock';
@@ -76,9 +77,14 @@ describe('DurableAgent cold resume when the tools resolver fails (#33469)', () =
     });
     new Mastra({ storage, agents: { a: agent2 }, logger: false });
 
-    await expect(agent2.approveToolCall({ runId: r1.runId, requestContext: new RequestContext() })).rejects.toThrow(
-      /tools backend unavailable/,
+    const err = await agent2.approveToolCall({ runId: r1.runId, requestContext: new RequestContext() }).then(
+      () => undefined,
+      e => e,
     );
+    expect(err).toBeInstanceOf(MastraError);
+    expect(err.id).toBe('DURABLE_RESUME_TOOLS_REBUILD_FAILED');
+    expect(err.message).toMatch(/tools backend unavailable/);
+    expect((err.cause as Error).message).toBe('tools backend unavailable');
     expect(executed).toBe(0);
     expect(seenTools).toHaveLength(1);
 
