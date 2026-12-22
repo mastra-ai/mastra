@@ -940,4 +940,74 @@ describe('issue reconcilers', () => {
       expect((await stored())?.title).toBe(closed ? 'ENG-42: Renamed' : 'My title');
     }
   });
+
+  it.each(['open', 'closed'])('keeps a title edited just before the write while the issue is %s (#32773)', async state => {
+    const seeded = await createFactoryStorageForTests();
+    const project = await seeded.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Factory' } });
+    const { item } = await seeded.workItems.upsert({
+      orgId: project.orgId,
+      userId: project.createdBy,
+      factoryProjectId: project.id,
+      input: {
+        externalSource: {
+          integrationId: 'linear',
+          type: 'issue',
+          externalId: 'linear:ENG-42',
+          url: 'https://linear.app/acme/issue/ENG-42',
+        },
+        title: 'ENG-42: Issue',
+        stages: ['planning'],
+        sessions: {},
+        metadata: { linearIssueId: 'linear-uuid', linearTitle: 'ENG-42: Issue' },
+      },
+    });
+    const getIssue = vi
+      .fn()
+      .mockResolvedValue(
+        issue({ title: 'Renamed', ...(state === 'closed' ? { state: 'Done', stateType: 'completed' } : {}) }),
+      );
+    // The user retitles the card after the sweep chose a title and before it writes it.
+    const syncCard = seeded.workItems.syncCard.bind(seeded.workItems);
+    let edited = false;
+    vi.spyOn(seeded.workItems, 'syncCard').mockImplementation(async input => {
+      if (!edited && input.patch.title !== undefined) {
+        edited = true;
+        await seeded.workItems.update({
+          orgId: project.orgId,
+          id: item.id,
+          userId: 'user-1',
+          patch: { title: 'My title' },
+        });
+      }
+      return syncCard(input);
+    });
+    const reconcile = attachLinearIssueReconciler(
+      {
+        intake: {
+          resolveIntakeDispatch: vi
+            .fn()
+            .mockResolvedValue({ connection: { type: 'oauth', accessToken: 'token' }, issueId: 'linear-uuid' }),
+          getIssue,
+        } as unknown as Intake,
+        rules: defaultLinearRules,
+        loadConnection: async () => null,
+        getFreshAccessToken: async () => 'token',
+      },
+      {
+        storage: { projects: seeded.projects, intake: seeded.intake },
+        runtime: {
+          configVersion: 'factory-config-v1',
+          workItems: seeded.workItems,
+          boards: createTriageWorkRegistry(),
+        },
+      } as never,
+    );
+    const stored = () => seeded.workItems.get({ orgId: project.orgId, id: item.id });
+
+    await expect(reconcile?.()).resolves.toMatchObject({ updated: 1, failed: 0 });
+    expect(edited).toBe(true);
+    expect((await stored())?.title).toBe('My title');
+    await expect(reconcile?.()).resolves.toMatchObject({ updated: 0, failed: 0 });
+    expect((await stored())?.title).toBe('My title');
+  });
 });

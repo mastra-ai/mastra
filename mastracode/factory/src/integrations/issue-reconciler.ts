@@ -238,6 +238,8 @@ export function createIssueReconciler<TScope = void>(options: IssueReconcilerOpt
                 orgId: project.orgId,
                 id: item.id,
                 userId: 'factory-rule-dispatcher',
+                // A title the user edits before this write lands is kept.
+                ...(title !== undefined ? { expectedTitle: stored.title } : {}),
                 patch: {
                   ...(title !== undefined ? { title } : {}),
                   metadata: {
@@ -262,6 +264,8 @@ export function createIssueReconciler<TScope = void>(options: IssueReconcilerOpt
             orgId: project.orgId,
             id: item.id,
             userId: 'factory-rule-dispatcher',
+            // A title the user edits before this write lands is kept.
+            ...(title !== undefined ? { expectedTitle: stored.title } : {}),
             patch: {
               ...(title !== undefined ? { title } : {}),
               metadata: {

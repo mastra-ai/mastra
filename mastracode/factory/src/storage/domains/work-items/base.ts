@@ -189,6 +189,8 @@ interface SyncCardInput {
   patch: { title?: string; metadata?: Record<string, unknown> | null };
   expectedSourceRevision?: number;
   fillOnly?: boolean;
+  /** The title `patch.title` replaces: a card retitled since keeps its title. Retitling doesn't move the revision. */
+  expectedTitle?: string;
   /** The card's revision the patch was worked out against: a card that moved on is refused. */
   expectedRevision?: number;
 }
@@ -1763,13 +1765,24 @@ export class WorkItemsStorage extends FactoryStorageDomain {
   /** `syncCard` inside a transaction; `expectedRevision` makes it throw `CardRevisionMoved` if the card moved on. */
   async #syncCardIn(
     ops: FactoryStorageOps,
-    { orgId, id, userId, patch, expectedSourceRevision, fillOnly = false, expectedRevision }: SyncCardInput,
+    {
+      orgId,
+      id,
+      userId,
+      patch: input,
+      expectedSourceRevision,
+      fillOnly = false,
+      expectedTitle,
+      expectedRevision,
+    }: SyncCardInput,
   ): Promise<{ item: Card; previous: WorkItemPriorState } | null> {
     let previous = emptyPrior();
     let stamped: Date | undefined;
     const row = await this.#cards(ops, { transaction: true }).updateAtomic({ org_id: orgId, id }, async current => {
       if (expectedRevision !== undefined && current.revision !== expectedRevision) throw new CardRevisionMoved();
       previous = priorState(current);
+      const retitled = expectedTitle !== undefined && current.title !== expectedTitle;
+      const patch = retitled ? { ...input, title: undefined } : input;
       const item = toWorkItem(current);
       const source = item.externalSource ? primarySource(item) : null;
       if (this.#legacyMode || !source) {
