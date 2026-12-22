@@ -1,5 +1,5 @@
 ---
-'@mastra/evals': patch
+"@mastra/evals": patch
 ---
 
-Fixed textual difference scorer comparing UTF-16 code units instead of Unicode code points for astral characters such as emoji and CJK extension characters.
+Fixed the textual difference scorer treating different emoji, such as 👍 and 👎, and some rare Chinese, Japanese, and Korean characters as partly similar.
