@@ -410,6 +410,46 @@ describe('a thread runs one turn at a time across servers', () => {
       expect(await d.pendingSignals()).toEqual([]);
     }, 180_000);
 
+    // The first server parked the turn and is gone, as after a deploy. The message waits for the decision, which another
+    // server takes.
+    it.each([
+      ['sent', 'approves'],
+      ['sent', 'declines'],
+      ['queued', 'approves'],
+      ['queued', 'declines'],
+    ])(
+      'a message %s from another server behind an approval whose server shut down waits, and is answered once after that server %s it',
+      async (how, decides) => {
+        const d = await start(engine);
+        const owner = await d.server('owner');
+        owner.send({ cmd: 'park', text: 'pay: the invoice' });
+        const { runId } = await owner.next('parked');
+        owner.send({ cmd: 'shutdown' });
+        await until(() => owner.exited, 'the first server to shut down');
+        const other = await d.server('other');
+        other.send({ cmd: how === 'sent' ? 'signal' : 'queue', text: 'direct: SIGNAL_T hello' });
+        expect(await other.next(how === 'sent' ? 'signal' : 'queued')).toMatchObject({
+          accepted: { action: 'deliver', runId },
+        });
+        expect(await d.pendingSignals()).toHaveLength(1);
+        expect(d.events('model-open').map(call => call.who)).toEqual(['A-ask']);
+
+        other.send({ cmd: 'approve', runId, decline: decides === 'declines' });
+        expect((await other.next('approved')).error).toBeUndefined();
+        await until(async () => (await d.storedTexts()).some(text => text.includes('B aPaid=')), 'the answer');
+        expect(d.events('pay-executed')).toHaveLength(decides === 'approves' ? 1 : 0);
+        // By the end of a later turn, a second answer would have been asked for too.
+        other.send({ cmd: 'stream', text: 'ask: what is my name?' });
+        expect((await other.next('done')).error).toBeUndefined();
+        expect(d.events('model-open', 'B')).toHaveLength(1);
+        const stored = await d.storedTexts();
+        expect(stored.filter(text => text.includes('SIGNAL_T'))).toHaveLength(1);
+        expect(stored.filter(text => text.includes('B aPaid='))).toHaveLength(1);
+        expect(await d.pendingSignals()).toEqual([]);
+      },
+      180_000,
+    );
+
     it('a direct turn started while an approved call runs waits for it and sees its result', async () => {
       const d = await start(engine);
       const [owner, other] = await Promise.all([d.server('owner'), d.server('other')]);

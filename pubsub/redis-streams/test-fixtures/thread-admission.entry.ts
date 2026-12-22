@@ -9,7 +9,7 @@
  *   {"cmd":"stream","text":...,"agent"?}  -> started {runId}, done {reply, types, error?}
  *   {"cmd":"read","text":...}             -> started {runId}, done {reply, types, error?}  (a turn with `readOnly` memory)
  *   {"cmd":"park","text":"pay: ..."}       -> parked {runId}            (the run waits on the `pay` approval)
- *   {"cmd":"approve","runId":...}          -> approved {reply, error?}
+ *   {"cmd":"approve","runId":...}          -> approved {reply, error?}  (`decline` declines it)
  *   {"cmd":"park","text":"book: ..."}      -> parked {runId}            (the run waits for the `city` tool's answer)
  *   {"cmd":"answer","runId","city"}        -> answered {reply, types, error?}  (resumes `city`; `autoResume` overrides)
  *   {"cmd":"shutdown"}                     -> the server shuts down as a deploy stops it, then exits
@@ -674,7 +674,8 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
     emit('transient', { accepted: decision(await sent.accepted) });
   },
   async approve(cmd) {
-    const out = await agent.approveToolCall({ runId: cmd.runId, toolCallId: 'call-pay', memory, ...caller() });
+    const decision = { runId: cmd.runId, toolCallId: 'call-pay', memory, ...caller() };
+    const out = await (cmd.decline ? agent.declineToolCall(decision) : agent.approveToolCall(decision));
     emit('approved', await drain(out));
   },
   // Answers the `city` question; an empty city makes the tool ask again.
