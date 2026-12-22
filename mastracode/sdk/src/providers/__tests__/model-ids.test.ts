@@ -24,14 +24,20 @@ describe('parseCodexModelSelection', () => {
     'acme/local:fast',
   ])('does not reserve the suffix for %s', modelId => expect(parseCodexModelSelection(modelId)).toEqual({ modelId }));
 
-  it.each(['openai/gpt-6.3-astra', 'openai/gpt-5.6-terra', 'openai/gpt-5.6-luna'])(
+  it.each(['openai/gpt-6.3-astra', 'openai/gpt-5.6-luna'])(
     'requests Fast on %s, which Codex serves with a Fast tier',
     modelId => expect(parseCodexModelSelection(`${modelId}:fast`)).toEqual({ modelId, codexServiceTier: 'fast' }),
   );
 
-  it.each(['openai/gpt-5.3', 'openai/gpt-5.4', 'openai/gpt-5.4-mini', 'openai/gpt-5.5', 'mastra/openai/gpt-4.1'])(
-    'drops the suffix without requesting Fast on %s, which has no Fast tier',
-    modelId => expect(parseCodexModelSelection(`${modelId}:fast`)).toEqual({ modelId }),
+  it.each([
+    'openai/gpt-5.3',
+    'openai/gpt-5.4',
+    'openai/gpt-5.4-mini',
+    'openai/gpt-5.5',
+    'openai/gpt-5.6-terra',
+    'mastra/openai/gpt-4.1',
+  ])('drops the suffix without requesting Fast on %s, which has no Fast tier', modelId =>
+    expect(parseCodexModelSelection(`${modelId}:fast`)).toEqual({ modelId }),
   );
 });
 
