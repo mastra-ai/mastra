@@ -311,25 +311,34 @@ describe('Knowledge reembed()', () => {
       expect(vector.sources()).not.toContain(`page:${a!.id}`);
       expect(vector.sources()).not.toContain(`page:${b!.id}`);
     });
-    it.each([2, 4, 6])('checks the current dimension before replaying a cursor with %i saved pages', async saved => {
-      const { nextCursor } = await make().reembed({ limit: 2 });
-      expect(nextCursor).toBeDefined();
-      const tail = await make().reembed({ cursor: nextCursor, limit: saved === 2 ? 4 : saved - 2 });
-      expect(tail.nextCursor).toBeDefined();
-      const cursor = saved === 2 ? tail.nextCursor : nextCursor;
-      const prior = vector.ids();
-      batches.length = 0;
-      state.dimension = 8;
-      await expect(make().reembed({ cursor })).rejects.toThrow(/from the start/);
-      expect(batches).toEqual([['dimension']]);
-      expect(vector.ids()).toEqual(prior);
-      const manifest = await new KnowledgeSemanticIndex(vector, embedder(state), async () => (await storage.getStore('knowledge'))!).manifest();
-      expect((await manifest.state())?.state).toMatchObject({ dimension: 4, ready: false });
-      expect((await make().reembed()).failed).toEqual([]);
-      expect((await manifest.state())?.state).toMatchObject({ dimension: 8, ready: true });
-      expect(vector.ids()).toHaveLength(7);
-      expect([...vector.indexes.values()].flatMap(index => [...index.rows.values()]).every(row => row.length === 8)).toBe(true);
-    });
+    it.each(['empty tail', 'partial', 'all'])(
+      'checks the current dimension before replaying a cursor: %s',
+      async saved => {
+        const { nextCursor } = await make().reembed({ limit: 2 });
+        expect(nextCursor).toBeDefined();
+        const tail = await make().reembed({ cursor: nextCursor, limit: saved === 'partial' ? 2 : 4 });
+        expect(tail.nextCursor).toBeDefined();
+        const cursor = saved === 'empty tail' ? tail.nextCursor : nextCursor;
+        const prior = vector.ids();
+        batches.length = 0;
+        state.dimension = 8;
+        await expect(make().reembed({ cursor })).rejects.toThrow(/from the start/);
+        expect(batches).toEqual([['dimension']]);
+        expect(vector.ids()).toEqual(prior);
+        const manifest = await new KnowledgeSemanticIndex(
+          vector,
+          embedder(state),
+          async () => (await storage.getStore('knowledge'))!,
+        ).manifest();
+        expect((await manifest.state())?.state).toMatchObject({ dimension: 4, ready: false });
+        expect((await make().reembed()).failed).toEqual([]);
+        expect((await manifest.state())?.state).toMatchObject({ dimension: 8, ready: true });
+        expect(vector.ids()).toHaveLength(7);
+        expect(
+          [...vector.indexes.values()].flatMap(index => [...index.rows.values()]).every(row => row.length === 8),
+        ).toBe(true);
+      },
+    );
     it('probes once on same-dimension cursor replay without repeating saved inputs', async () => {
       const first = await make().reembed({ limit: 2 });
       batches.length = 0;
@@ -382,12 +391,31 @@ describe('Knowledge reembed()', () => {
       expect(onRejectedInput).not.toHaveBeenCalled();
       expect(vector.ids()).toHaveLength(1);
     });
+    it('preserves cancellation and throttling while deleting a rejected prefix', async () => {
+      await seedLongPage();
+      state.reject = 'Section 4.';
+      const onRejectedInput = vi.fn();
+      const abort = new DOMException('Cancelled', 'AbortError');
+      const remove = vi.spyOn(vector, 'deleteVectors').mockRejectedValueOnce(abort);
+      const options = { scope: 'org:busy', onRejectedInput };
+      await expect(make(2, 100000).reembed(options)).rejects.toBe(abort);
+      remove.mockRejectedValueOnce(Object.assign(new Error('Slow down'), { statusCode: 429 }));
+      const paused = await make(2, 100000).reembed(options);
+      expect(paused).toMatchObject({ rateLimited: true, nextCursor: expect.any(String), failed: [] });
+      expect(onRejectedInput).not.toHaveBeenCalled();
+      expect((await make(2, 100000).reembed({ ...options, cursor: paused.nextCursor })).failed).toEqual([]);
+      expect(onRejectedInput).toHaveBeenCalledOnce();
+    });
     it('continues after rejected prefix deletion fails and drains the debt on retry', async () => {
       await seedLongPage();
       const [page] = await pageIds('org:busy');
       await plain.upsertPage({ scope: 'org:busy', path: 'next', name: 'Next', body: 'Later' });
       state.reject = 'Section 4.';
       const onRejectedInput = vi.fn();
+      // A verifying adapter can retry deletion from durable debt during the next scan.
+      Object.assign(vector, {
+        hasKnowledgeVectors: async ({ ids }: DeleteVectorsParams) => ids!.some(id => vector.ids().includes(id)),
+      });
       const remove = vi.spyOn(vector, 'deleteVectors').mockRejectedValueOnce(new Error('Deletion unavailable'));
       const result = await make(2, 100000).reembed({ onRejectedInput });
       expect(result.failed).toEqual([{ kind: 'page', id: page!.id, error: 'Deletion unavailable' }]);
@@ -467,7 +495,7 @@ describe('Knowledge reembed()', () => {
     expect(seen.slice(0, 3)).toEqual([2, 2, 2]);
     expect(seen.slice(3).every(n => n === 0)).toBe(true);
     expect(vector.sources().filter(id => id.startsWith('page:'))).toHaveLength(6);
-    expect(state.calls).toBe(7);
+    expect(state.calls).toBe(8); // Seven content requests and one final scope-only dimension check.
   });
 
   it('is idempotent: running it again rewrites the same vector ids', async () => {
