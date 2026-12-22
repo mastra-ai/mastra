@@ -223,9 +223,13 @@ describeForAllEngines('AIMock loop scenario: approval of a tool call started aft
    * before the run is stored, so a test that edits the stored run waits for the write itself.
    */
   async function untilStoredSuspended(store: any, runId: string): Promise<void> {
-    const isSuspended = async () =>
-      (await store.loadWorkflowSnapshot({ workflowName: AGENTIC_LOOP_WORKFLOW_ID, runId }))?.status === 'suspended' ||
-      (await store.loadWorkflowSnapshot({ workflowName: 'durable-agentic-loop', runId }))?.status === 'suspended';
+    const loopWorkflowNames = [AGENTIC_LOOP_WORKFLOW_ID, 'durable-agentic-loop', 'inngest:durable-agentic-loop'];
+    const isSuspended = async () => {
+      for (const workflowName of loopWorkflowNames) {
+        if ((await store.loadWorkflowSnapshot({ workflowName, runId }))?.status === 'suspended') return true;
+      }
+      return false;
+    };
     let resolveStored!: () => void;
     const stored = new Promise<void>(resolve => (resolveStored = resolve));
     // Wrapped before the first read, so a write that lands during that read is still seen.
@@ -459,7 +463,12 @@ describeForAllEngines('AIMock loop scenario: approval of a tool call started aft
         firstStreamPauses: 2,
       });
 
-      expect(log.slice(0, 2)).toEqual(['approval:call_confirm_a', 'approval:call_confirm_b']);
+      // Inngest runs each of the concurrent calls as its own step, so their approvals arrive in either order.
+      const firstPauses = log.slice(0, 2);
+      expect(engine === 'inngest' ? firstPauses.sort() : firstPauses).toEqual([
+        'approval:call_confirm_a',
+        'approval:call_confirm_b',
+      ]);
       // On the `Agent` loop the sibling's approval payload still gates the call, as it always did.
       expect(log.includes('approval:call_list')).toBe(isPlainLoop);
       expect(log).toContain('ran:list_files');

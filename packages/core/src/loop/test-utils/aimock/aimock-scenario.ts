@@ -1,7 +1,7 @@
 import { createOpenAI } from '@ai-sdk/openai-v5';
 import { LLMock } from '@copilotkit/aimock';
 import type { ChatCompletionRequest } from '@copilotkit/aimock';
-import { afterAll, afterEach, beforeAll, describe } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, onTestFinished } from 'vitest';
 import { Agent } from '../../../agent';
 import { createDurableAgent, createEventedAgent } from '../../../agent/durable';
 import { assembleAgentFromFsEntry } from '../../../agent/fs-routing';
@@ -371,6 +371,12 @@ async function buildScenarioAgent({
       // Registration above may happen after the host's initial context setup.
       // Initialize the scenario's exporters against the actual worker storage.
       observability.setMastraContext({ mastra: hostMastra });
+    }
+    if (server) {
+      // The host outlives the test, so its server config (e.g. FGA) is restored when the test ends.
+      const hostServer = hostMastra.getServer();
+      hostMastra.setServer({ ...hostServer, ...server });
+      onTestFinished(() => hostMastra.setServer(hostServer ?? {}));
     }
     hostMastra.addAgent(registrableAgent, agentId);
     return { agent: hostMastra.getAgent(agentId), mastra: hostMastra };

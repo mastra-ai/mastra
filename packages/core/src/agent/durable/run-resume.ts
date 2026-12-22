@@ -15,7 +15,6 @@ import { buildResumeSpanInput } from '../resume-span-input';
 import { openAgentRunSpan } from '../run-span';
 import { getSuspendedToolCalls } from '../suspended-run-snapshot';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
-import { DurableStepIds } from './constants';
 import { setExecutionClaim } from './execution-fence';
 import { createRunAbortController } from './run-abort';
 import { createRunCleanup } from './run-cleanup';
@@ -113,7 +112,7 @@ export async function resumeDurableRun<OUTPUT>(
     // waited for the execution claim. Report that as a lost race, not a generic failure.
     const workflowsStore = await host.getMastra()?.getStorage()?.getStore('workflows');
     const current = await workflowsStore?.loadWorkflowSnapshot({
-      workflowName: DurableStepIds.AGENTIC_LOOP,
+      workflowName: engine.workflowIds.loop,
       runId,
     });
     // The row is gone once a run finishes (possibly in another process). When
@@ -467,6 +466,10 @@ export async function resumeDurableRun<OUTPUT>(
       scheduleAutoCleanup();
     },
     onAbort: async data => {
+      // The run ended, so this resume is no longer in flight even while its execution unwinds
+      // (an abort from another process lands before the execution here settles). A later resume
+      // of the same call then learns the run was aborted instead of that it is still running.
+      releaseResumeMarker();
       try {
         await resolvedOptions.onAbort?.(data);
       } finally {
@@ -724,13 +727,14 @@ export async function resumeDurableRun<OUTPUT>(
     if (!abortController.signal.aborted) {
       abortController.abort(reason);
     }
+    // A run parked on a suspension has no steps left to stop; release it so
+    // it is no longer listed as suspended. Released before the remote stop is
+    // awaited, so a resume made once abort() returns finds the run released.
+    if (agentThreadStreamRuntime.isRunParked(runId, agent.getPubSub())) agent.abortRunStream(runId);
     // Also stop the run wherever it is actually executing — see
     // `requestRemoteAbort`. The local controller above only reaches steps
     // running in this process.
     await hooks.requestRemoteAbort(runId);
-    // A run parked on a suspension has no steps left to stop; release it so
-    // it is no longer listed as suspended.
-    if (agentThreadStreamRuntime.isRunParked(runId, agent.getPubSub())) agent.abortRunStream(runId);
   };
 
   return {

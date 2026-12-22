@@ -140,7 +140,7 @@ import { keepSuspendedRunScopes } from './resume-scopes';
 // admits Core releases that predate that export; older Core ignores the key.
 const DURABLE_CONTEXT_SEGMENT_KEY = '__mastra_durableContextSegment';
 
-class InngestAgentPubSubRouter extends PubSub {
+export class InngestAgentPubSubRouter extends PubSub {
   constructor(
     private readonly defaultPubsub: PubSub,
     private readonly getAgentPubsub: () => PubSub,

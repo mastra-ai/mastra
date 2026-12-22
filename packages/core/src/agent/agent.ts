@@ -1211,6 +1211,16 @@ export class Agent<
     return this.#requireDurableEngine('execution');
   }
 
+  /** Ids of the durable workflows that name this agent's stored run rows. */
+  get #durableWorkflowIds(): { loop: string; execution: string } {
+    return (
+      this.#executionEngine?.workflowIds ?? {
+        loop: DurableStepIds.AGENTIC_LOOP,
+        execution: DurableStepIds.AGENTIC_EXECUTION,
+      }
+    );
+  }
+
   /** The durable engine, for methods only durable agents have. Throws when no durable engine is selected. */
   #requireDurableEngine(method: string): DefaultAgentExecutionEngine {
     return this.#resolveExecutionEngine() ?? this.#requireDurableExecution(method);
@@ -8886,8 +8896,9 @@ export class Agent<
 
     if (!workflowsStore) throwNotSuspended();
 
-    const parentWorkflowNames = ['agentic-loop', DurableStepIds.AGENTIC_LOOP];
-    const nestedWorkflowNames = ['executionWorkflow', DurableStepIds.AGENTIC_EXECUTION];
+    const durableIds = this.#durableWorkflowIds;
+    const parentWorkflowNames = ['agentic-loop', durableIds.loop];
+    const nestedWorkflowNames = ['executionWorkflow', durableIds.execution];
     const loadFirstSnapshot = async (workflowNames: string[]): Promise<WorkflowRunState | null> => {
       for (const workflowName of workflowNames) {
         const loaded = await workflowsStore!.loadWorkflowSnapshot({ workflowName, runId });
@@ -10484,7 +10495,7 @@ export class Agent<
     const runtimeLoopWorkflowName = (
       this.#threadRuntimeAgent as Partial<Pick<DurableAgentLike, 'durableLoopWorkflowName'>> | undefined
     )?.durableLoopWorkflowName;
-    const workflowNames = new Set(['agentic-loop', DurableStepIds.AGENTIC_LOOP]);
+    const workflowNames = new Set(['agentic-loop', DurableStepIds.AGENTIC_LOOP, this.#durableWorkflowIds.loop]);
     if (typeof runtimeLoopWorkflowName === 'string') workflowNames.add(runtimeLoopWorkflowName);
 
     for (const workflowName of workflowNames) {
@@ -10666,7 +10677,7 @@ export class Agent<
   #abortThreadStreamLocally(options: AgentAbortThreadOptions): boolean {
     const scopeKey = `${options.threadId ?? ''}|${options.resourceId ?? ''}`;
     const wrapperClose = getScopeStreamSlot(this.activeStreamUntilIdle, scopeKey, options.expectedRunId);
-    if (wrapperClose) {
+    if (wrapperClose && !(options.localOnly && this.#engine().keepsStreamOnLocalAbort)) {
       wrapperClose();
       return true;
     }
@@ -10722,12 +10733,12 @@ export class Agent<
         // record that is gone: a run that ended canceled has its snapshot deleted by its settle.
         const store = await this.#mastra?.getStorage()?.getStore('workflows');
         const status = await store
-          ?.loadWorkflowRunStatus({ workflowName: DurableStepIds.AGENTIC_LOOP, runId })
+          ?.loadWorkflowRunStatus({ workflowName: this.#durableWorkflowIds.loop, runId })
           .catch(() => undefined);
         if (status && status !== 'running' && status !== 'pending' && status !== 'waiting') return acknowledged;
         if (!status && store) {
           const record = await store
-            .getWorkflowRunById({ runId, workflowName: DurableStepIds.AGENTIC_LOOP })
+            .getWorkflowRunById({ runId, workflowName: this.#durableWorkflowIds.loop })
             .catch(() => undefined);
           if (record === null) return acknowledged;
         }
@@ -10775,7 +10786,7 @@ export class Agent<
   async #storedRunIsRunning(runId: string): Promise<boolean> {
     try {
       const store = await this.#mastra?.getStorage()?.getStore('workflows');
-      return (await store?.loadWorkflowRunStatus({ workflowName: DurableStepIds.AGENTIC_LOOP, runId })) === 'running';
+      return (await store?.loadWorkflowRunStatus({ workflowName: this.#durableWorkflowIds.loop, runId })) === 'running';
     } catch {
       return false;
     }
@@ -10999,6 +11010,8 @@ export class Agent<
       AGENTIC_EXECUTION_WORKFLOW_ID,
       DurableStepIds.AGENTIC_LOOP,
       DurableStepIds.AGENTIC_EXECUTION,
+      this.#durableWorkflowIds.loop,
+      this.#durableWorkflowIds.execution,
     ]);
     if (typeof runtimeLoopWorkflowName === 'string') workflowNames.add(runtimeLoopWorkflowName);
     // A failed close leaves the run's rows to the thread's next run; the snapshot is deleted either way.

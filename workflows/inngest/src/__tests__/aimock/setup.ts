@@ -18,23 +18,42 @@ process.env.INNGEST_TEST_PORT_OFFSET ??= String(1000 + PORTS_PER_WORKER * Number
 
 // Imported after the port offset is set: the test utils read it at load time.
 const { createInngestAgent } = await import('../../durable-agent');
+const { createInngestRuntimeAgent } = await import('../../durable-agent/create-inngest-runtime-agent');
+// Spike: INNGEST_AGENT_RUNTIME=1 runs the scenarios on an Inngest agent that goes through Core's durable runtime.
+const wrap = process.env.INNGEST_AGENT_RUNTIME === '1' ? createInngestRuntimeAgent : createInngestAgent;
+const testUtils = await import('../durable-agent.test.utils');
 const { getSharedInngest, getSharedMastra, setupSharedTestInfrastructure, teardownSharedTestInfrastructure } =
-  await import('../durable-agent.test.utils');
+  testUtils;
 
 setScenarioEngineHost({
   engine: 'inngest',
   getMastra: getSharedMastra,
-  wrapAgent: (agent: Agent) => createInngestAgent({ agent, inngest: getSharedInngest() }),
+  wrapAgent: (agent: Agent) => wrap({ agent, inngest: getSharedInngest() }),
 });
 
-const globalState = globalThis as { __inngestAimockReady?: Promise<void> };
+const globalState = globalThis as {
+  __inngestAimock?: { utils: object; ready: Promise<void>; teardown: () => Promise<void> };
+};
 
 beforeAll(async () => {
-  if (!globalState.__inngestAimockReady) {
-    globalState.__inngestAimockReady = setupSharedTestInfrastructure({
-      backgroundTasks: { enabled: true, globalConcurrency: 5, perAgentConcurrency: 3 },
-    });
-    process.once('beforeExit', () => void teardownSharedTestInfrastructure());
+  const previous = globalState.__inngestAimock;
+  // A scenario that calls `vi.resetModules()` to stand in for another process leaves the files this worker runs
+  // next with fresh test utils that hold no Mastra. Stop the servers the old utils started and start them again.
+  if (previous?.utils !== testUtils) {
+    globalState.__inngestAimock = {
+      utils: testUtils,
+      teardown: () => teardownSharedTestInfrastructure({ forceClose: true }),
+      ready: (async () => {
+        if (previous) {
+          await previous.ready.catch(() => {});
+          await previous.teardown();
+        }
+        await setupSharedTestInfrastructure({
+          backgroundTasks: { enabled: true, globalConcurrency: 5, perAgentConcurrency: 3 },
+        });
+      })(),
+    };
+    if (!previous) process.once('beforeExit', () => void globalState.__inngestAimock?.teardown());
   }
-  await globalState.__inngestAimockReady;
+  await globalState.__inngestAimock!.ready;
 }, 60_000);

@@ -92,6 +92,10 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
     return false;
   }
 
+  get executesStepsLocally(): true {
+    return true;
+  }
+
   /** Plain runs hold no execution controller apart from their stream. */
   abortLocalExecution(): false {
     return false;

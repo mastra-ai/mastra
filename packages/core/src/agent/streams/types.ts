@@ -1,6 +1,7 @@
 import type { MastraServerCache } from '../../cache/base';
 import type { PubSub } from '../../events/pubsub';
 import type { ShouldPersistSnapshotFn } from '../../workflows/types';
+import type { DurableExecutionEngineClass } from '../durable/execution-engine';
 
 /**
  * Event types emitted via pubsub for agent streaming
@@ -74,8 +75,11 @@ export interface AgentStreamEvent<T = unknown> {
  * are published on and the replay cache that lets readers reconnect.
  */
 export interface AgentStreamsConfig {
-  /** Select the default (in-process) or evented durable engine, or false for the plain Agent loop. */
-  executionEngine?: 'default' | 'evented' | false;
+  /**
+   * Select the default (in-process) or evented durable engine, or false for the plain Agent loop.
+   * Agent wrappers for another workflow host pass their own engine class.
+   */
+  executionEngine?: 'default' | 'evented' | DurableExecutionEngineClass | false;
 
   /** Maximum steps for the durable loop when neither defaultOptions nor the call sets a limit. */
   maxSteps?: number;

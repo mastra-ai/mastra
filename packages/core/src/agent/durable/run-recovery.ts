@@ -427,7 +427,7 @@ export async function recoverDurableRun<OUTPUT>(
           // contract — but only while this recovery still owns the run.
           const finished = !!result?.status && result.status !== 'suspended';
           await executionFence.settle(async () => {
-            if (finished) await hooks.deleteRunSnapshots(runId);
+            if (finished && !engine.keepsFinishedRunHistory) await hooks.deleteRunSnapshots(runId);
             if (finished) await releaseRemoteAbortListener(runId, host.getMastra());
           });
           if (result?.status === 'failed') {
@@ -482,13 +482,14 @@ export async function recoverDurableRun<OUTPUT>(
       if (!abortController.signal.aborted) {
         abortController.abort(reason);
       }
+      // A run parked on a suspension has no steps left to stop; release it so
+      // it is no longer listed as suspended. Released before the remote stop is
+      // awaited, so a resume made once abort() returns finds the run released.
+      if (agentThreadStreamRuntime.isRunParked(runId, agent.getPubSub())) agent.abortRunStream(runId);
       // Also stop the run wherever it is actually executing — see
       // `requestRemoteAbort`. The local controller above only reaches steps
       // running in this process.
       await hooks.requestRemoteAbort(runId);
-      // A run parked on a suspension has no steps left to stop; release it so
-      // it is no longer listed as suspended.
-      if (agentThreadStreamRuntime.isRunParked(runId, agent.getPubSub())) agent.abortRunStream(runId);
     };
 
     return {

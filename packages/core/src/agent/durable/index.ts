@@ -84,6 +84,16 @@ export { DurableAgent } from './durable-agent';
 export type { DurableAgentConfig, DurableAgentStreamOptions, DurableAgentStreamResult } from './types';
 export { applyReservedMemoryContextKeys } from '../helpers';
 
+// Durable engine an agent wrapper for another workflow host extends (@internal)
+export {
+  DefaultAgentExecutionEngine,
+  type DurableExecutionEngineClass,
+  type DurableWorkflow,
+  type DurableWorkflowOptions,
+  type ExecutionCompletion,
+  type ExecutionOutcome,
+} from './execution-engine';
+
 // EventedAgent class (extends DurableAgent with fire-and-forget execution)
 export { EventedAgent, isEventedAgentClass, type EventedAgentConfig } from './evented-agent';
 
@@ -126,7 +136,7 @@ export { normalizeResumeGenerateArgs } from './utils/resume-generate-args';
 
 // Lets shared test suites simulate a process crash
 export { DURABLE_CONTEXT_SEGMENT_KEY } from './run-registry';
-export { __resetExecutionFencesForTests } from './execution-fence';
+export { __resetExecutionFencesForTests, isExecutionFenceError } from './execution-fence';
 // Lets shared test suites hold a cold build until every step meant to share it is waiting for it
 export { __coldBuildWaitersForTests } from './run-registry';
 

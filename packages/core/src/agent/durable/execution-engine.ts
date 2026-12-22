@@ -229,9 +229,22 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     return this.#workflow;
   }
 
+  /** Ids of the loop workflow and its single-iteration workflow, which name the run's stored rows. */
+  get workflowIds(): { loop: string; execution: string } {
+    return { loop: DurableStepIds.AGENTIC_LOOP, execution: DurableStepIds.AGENTIC_EXECUTION };
+  }
+
   /** Whether execution returns a suspended result only after its snapshot is persisted. */
   get suspendPersistedOnReturn(): boolean {
     return true;
+  }
+
+  /**
+   * Whether a run that ended with a result keeps its stored rows as run history. Otherwise they are deleted
+   * once it settles. A run stopped by its total deadline is deleted either way.
+   */
+  get keepsFinishedRunHistory(): boolean {
+    return false;
   }
 
   /**
@@ -293,15 +306,15 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     workflowsStore: WorkflowsStorage | undefined,
     runId: string,
   ): Promise<{ toolCalls: DurableToolCallInput[]; resumedText?: { priorText: string; stepText: string } }> {
-    const outerRun = await workflowsStore?.getWorkflowRunById({ runId, workflowName: DurableStepIds.AGENTIC_LOOP });
+    const outerRun = await workflowsStore?.getWorkflowRunById({ runId, workflowName: this.workflowIds.loop });
     if (!outerRun) return { toolCalls: [] };
     const outerSnapshot: WorkflowRunState =
       typeof outerRun.snapshot === 'string' ? JSON.parse(outerRun.snapshot) : outerRun.snapshot;
-    const iteration = outerSnapshot.context?.[DurableStepIds.AGENTIC_EXECUTION];
+    const iteration = outerSnapshot.context?.[this.workflowIds.execution];
     const nestedRunId = iteration?.metadata?.nestedRunId ?? runId;
     const persisted = await workflowsStore?.getWorkflowRunById({
       runId: nestedRunId,
-      workflowName: DurableStepIds.AGENTIC_EXECUTION,
+      workflowName: this.workflowIds.execution,
     });
     if (!persisted) return { toolCalls: [] };
 
@@ -362,7 +375,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   ): Promise<DurableRunScopeGrant> {
     if (!parent) return intersectDurableRunScopeGrants(undefined);
     const ceiling = parent.context?.input?.state?.scopeGrant;
-    const iteration = parent.context?.[DurableStepIds.AGENTIC_EXECUTION];
+    const iteration = parent.context?.[this.workflowIds.execution];
     if (!iteration) {
       // Before the first iteration, only the committed initializer can seed scopes.
       const initialized = parent.context?.['init-iteration-state'];
@@ -374,7 +387,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     try {
       const run = await workflowsStore?.getWorkflowRunById({
         runId: iteration.metadata?.nestedRunId ?? parent.runId,
-        workflowName: DurableStepIds.AGENTIC_EXECUTION,
+        workflowName: this.workflowIds.execution,
       });
       const snapshot: WorkflowRunState | undefined =
         typeof run?.snapshot === 'string' ? JSON.parse(run.snapshot) : run?.snapshot;
@@ -413,10 +426,10 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     let latest: unknown;
     try {
       // Evented iterations have their own run id; the parent records the active one.
-      const nestedRunId = fallbackSnapshot.context?.[DurableStepIds.AGENTIC_EXECUTION]?.metadata?.nestedRunId;
+      const nestedRunId = fallbackSnapshot.context?.[this.workflowIds.execution]?.metadata?.nestedRunId;
       const nested = await workflowsStore.getWorkflowRunById({
         runId: typeof nestedRunId === 'string' ? nestedRunId : runId,
-        workflowName: DurableStepIds.AGENTIC_EXECUTION,
+        workflowName: this.workflowIds.execution,
       });
       const snapshot = typeof nested?.snapshot === 'string' ? JSON.parse(nested.snapshot) : nested?.snapshot;
       latest = snapshot && latestMessageListState(snapshot);
@@ -530,7 +543,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       let newestFirst = true;
       for (;;) {
         const { runs, total } = await workflowsStore.listWorkflowRuns({
-          workflowName: DurableStepIds.AGENTIC_LOOP,
+          workflowName: this.workflowIds.loop,
           status,
           ...options,
           toDate,
@@ -649,7 +662,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   async isRunningSnapshot(runId: string): Promise<boolean> {
     const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
     if (!workflowsStore) return true;
-    const persisted = await workflowsStore.getWorkflowRunById({ runId, workflowName: DurableStepIds.AGENTIC_LOOP });
+    const persisted = await workflowsStore.getWorkflowRunById({ runId, workflowName: this.workflowIds.loop });
     if (!persisted) return false;
     if (typeof persisted.snapshot !== 'string') return isActiveSnapshot(persisted.snapshot);
     try {
@@ -692,7 +705,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   async cancelParkedRun(runId: string): Promise<boolean> {
     const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
     if (!workflowsStore) return false;
-    const workflowName = DurableStepIds.AGENTIC_LOOP;
+    const workflowName = this.workflowIds.loop;
     if (workflowsStore.supportsConcurrentUpdates()) {
       if ((await workflowsStore.loadWorkflowRunStatus({ workflowName, runId })) !== 'suspended') return false;
       const updated = await workflowsStore.updateWorkflowState({
@@ -728,7 +741,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
 
   async isRunCanceledInStorage(runId: string): Promise<boolean> {
     const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
-    const status = await workflowsStore?.loadWorkflowRunStatus({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
+    const status = await workflowsStore?.loadWorkflowRunStatus({ workflowName: this.workflowIds.loop, runId });
     return status === 'canceled';
   }
 
@@ -799,7 +812,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
       await workflowsStore?.deleteWorkflowRunById({
         runId,
-        workflowName: DurableStepIds.AGENTIC_EXECUTION,
+        workflowName: this.workflowIds.execution,
       });
     } catch (error) {
       this.mastra
@@ -1051,10 +1064,10 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     getLogger: () => IMastraLogger,
   ): Promise<number | undefined> {
     try {
-      const nestedRunId = parentSnapshot.context?.[DurableStepIds.AGENTIC_EXECUTION]?.metadata?.nestedRunId;
+      const nestedRunId = parentSnapshot.context?.[this.workflowIds.execution]?.metadata?.nestedRunId;
       const nested = await workflowsStore.getWorkflowRunById({
         runId: typeof nestedRunId === 'string' ? nestedRunId : runId,
-        workflowName: DurableStepIds.AGENTIC_EXECUTION,
+        workflowName: this.workflowIds.execution,
       });
       const snapshot = typeof nested?.snapshot === 'string' ? JSON.parse(nested.snapshot) : nested?.snapshot;
       if (!snapshot || snapshot.context?.[DurableStepIds.LLM_EXECUTION]?.status === 'success') return;
@@ -1252,7 +1265,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   }
 
   async loadPersistedRunSnapshot(workflowsStore: WorkflowsStorage, runId: string) {
-    const persisted = await workflowsStore.getWorkflowRunById({ runId, workflowName: DurableStepIds.AGENTIC_LOOP });
+    const persisted = await workflowsStore.getWorkflowRunById({ runId, workflowName: this.workflowIds.loop });
     if (!persisted) return undefined;
     const snapshot =
       typeof persisted.snapshot === 'string'
@@ -1380,7 +1393,7 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
   async #closeParkedRunSignals(runId: string): Promise<boolean> {
     const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
     const snapshot = await workflowsStore
-      ?.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId })
+      ?.loadWorkflowSnapshot({ workflowName: this.workflowIds.loop, runId })
       .catch(() => null);
     if (!snapshot) return false;
     const context = snapshot.context as Record<string, any> | undefined;
@@ -1650,7 +1663,13 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
   }
 }
 
+/** A durable engine an agent wrapper brings itself, such as an engine for another workflow host. @internal */
+export type DurableExecutionEngineClass = typeof DefaultAgentExecutionEngine;
+
 /** The engine class for an execution engine selection. */
-export function executionEngineClass(engine: 'default' | 'evented'): typeof DefaultAgentExecutionEngine {
+export function executionEngineClass(
+  engine: 'default' | 'evented' | DurableExecutionEngineClass,
+): DurableExecutionEngineClass {
+  if (typeof engine === 'function') return engine;
   return engine === 'evented' ? EventedAgentExecutionEngine : DefaultAgentExecutionEngine;
 }
