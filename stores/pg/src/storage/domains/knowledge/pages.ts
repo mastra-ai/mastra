@@ -2039,7 +2039,11 @@ export class PgKnowledgePages implements KnowledgePageStore {
       // can still deadlock with one; the batch rolled back for it is written again, once. Inside a
       // caller's transaction the rewrite rolls back only to the batch's savepoint: locks the caller
       // took before it stay held, so a cycle through them deadlocks again and the error reaches the caller.
-      const destinations = [...new Set([...of('create'), ...of('move')].map(w => w.parentId))];
+      // Deleted pages are locked FOR UPDATE with the parents, so a note being written on one either
+      // lands first or finds it gone.
+      const destinations = [
+        ...new Set([...of('create'), ...of('move')].map(w => w.parentId).concat(of('delete').map(w => w.id))),
+      ];
       // The lock rides on the batch's first statement, deletes or creates, so it costs none; a batch of
       // only updates and moves takes it alone. Riding on deletes only takes it before any page is
       // written; the create still locks if it doesn't (and deletes that match nothing fail the batch).
@@ -2205,6 +2209,12 @@ export class PgKnowledgePages implements KnowledgePageStore {
       }
       const adds = of('add-note');
       if (adds.length) {
+        const created = new Set(of('create').map(w => w.id));
+        await this.#lockNoteTargets(
+          tx,
+          [...new Set(adds.map(w => w.pageId))].filter(id => !created.has(id)),
+          [...new Set(adds.flatMap(w => w.stampScopeIds))],
+        );
         await tx.query(
           `INSERT INTO ${this.#notes} ("id","pageId","text","when","provenance","version","createdAt","updatedAt")
            SELECT id, page, text, at, by, 1, $1::timestamptz, $1::timestamptz FROM unnest($2::text[], $3::text[], $4::text[], $5::timestamptz[], $6::jsonb[]) AS v(id, page, text, at, by)`,
@@ -2724,9 +2734,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
     bounds.assertKnowledgeNoteTextWithinBound(input.text);
     if (input.stampScopeIds.length === 0) throw new Error('A Knowledge note needs at least one stamp scope');
     return this.#tx(async tx => {
-      const page = await this.#requireLivePage(tx, input.pageId, false);
       const stampIds = [...new Set(input.stampScopeIds)];
-      await this.#assertScopePages(tx, stampIds);
+      const page = (await this.#lockNoteTargets(tx, [input.pageId], stampIds)).get(input.pageId)!;
       const mentionIds = [...new Set(input.mentions)];
       if (mentionIds.length) {
         const found = await this.#rows(tx, `SELECT "id" FROM ${this.#pages} WHERE "id" = ANY($1::text[])`, [
@@ -2760,12 +2769,38 @@ export class PgKnowledgePages implements KnowledgePageStore {
     });
   }
 
-  async #assertScopePages(db: Queryable, ids: string[]): Promise<void> {
-    const rows = await this.#rows(db, `SELECT "id" FROM ${this.#pages} WHERE "id" = ANY($1::text[]) AND "isScope"`, [
-      ids,
-    ]);
-    const missing = ids.find(id => !rows.some(row => row.id === id));
-    if (missing) throw new Error(`Knowledge note stamp ${missing} is not a scope page`);
+  /**
+   * Locks the pages notes attach to and the scopes they are stamped with, in id order, then checks
+   * them as they are once the lock is granted. Every path that deletes a page or retires a scope
+   * locks its row FOR UPDATE first, so a note either commits before the delete, which then sees it,
+   * or finds its page or scope gone. FOR KEY SHARE is the weakest lock that conflicts with FOR
+   * UPDATE: notes on one page don't wait for each other, and plain page edits don't wait for notes.
+   * `deletedPages` lets a deleted ordinary page through, for a note that stays hidden with it.
+   */
+  async #lockNoteTargets(
+    db: Queryable,
+    pageIds: string[],
+    stampIds: string[],
+    deletedPages = false,
+  ): Promise<Map<string, KnowledgePage>> {
+    const ids = [...new Set([...pageIds, ...stampIds])];
+    const rows = await this.#rows(
+      db,
+      `SELECT * FROM ${this.#pages} WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR KEY SHARE`,
+      [ids],
+    );
+    if (rows[0]) this.#pageTimes = 'occurredAt' in rows[0];
+    const pages = new Map(rows.map(row => [String(row.id), toPage(row)]));
+    for (const id of pageIds) {
+      const page = pages.get(id);
+      if (!page || (page.deletedAt && (page.isScope || !deletedPages))) throw new KnowledgeNotFoundError('page', id);
+    }
+    for (const id of stampIds) {
+      const scope = pages.get(id);
+      if (scope && !scope.isScope) throw new Error(`Knowledge note stamp ${id} is not a scope page`);
+      if (!scope || scope.deletedAt) throw new KnowledgeNotFoundError('page', id);
+    }
+    return pages;
   }
 
   async #noteById(db: Queryable, id: string, lock = false): Promise<KnowledgeNote> {
@@ -2791,7 +2826,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       if (!note || note.deletedAt) throw new KnowledgeNotFoundError('note', input.id);
       if (Number(note.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       const stampIds = [...new Set(input.stampScopeIds)];
-      await this.#assertScopePages(tx, stampIds);
+      await this.#lockNoteTargets(tx, [], stampIds);
       const now = new Date();
       await tx.query(`DELETE FROM ${this.#stamps} WHERE "noteId" = $1`, [input.id]);
       await tx.query(`INSERT INTO ${this.#stamps} ("noteId","scopeId") SELECT $1, unnest($2::text[])`, [
@@ -2845,6 +2880,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return this.#tx(async tx => {
       const note = await this.#noteById(tx, input.id, true);
       if (!note.deletedAt) return note;
+      // A note can't come back on, or stamped with, a scope retired since it was removed.
+      await this.#lockNoteTargets(tx, [note.pageId], note.stampScopeIds, true);
       const now = new Date();
       await tx.query(
         `UPDATE ${this.#notes} SET "deletedAt" = NULL, "deletedBy" = NULL, "version" = "version" + 1, "updatedAt" = $2 WHERE "id" = $1`,
