@@ -180,7 +180,7 @@ async function startColdCacheRun(engine: Engine, failures: number | 'always') {
   const process = await startProcess(history(), {
     engine,
     onLookup: async () => {
-      process.transcripts.releaseMessageListState({ getInitData: () => ({ runId }) });
+      process.transcripts.releaseMessageListState({ getInitData: () => ({ runId }), mastra: process.mastra });
       const memoryStore = (await process.storage.getStore('memory'))!;
       listMessagesById = vi.spyOn(memoryStore, 'listMessagesById');
       const outage = new Error('memory storage down');
@@ -528,7 +528,7 @@ describe('memory-recalled messages in durable runs', () => {
   it.each(engines)(
     'resumes an approval in the same process with the stored version of recalled messages edited or deleted while suspended (%s engine)',
     async engine => {
-      const { durableAgent, workflows, prompts, storage, runMessageRefs } = await startProcess(history(), {
+      const { mastra, durableAgent, workflows, prompts, storage, runMessageRefs } = await startProcess(history(), {
         requireApproval: true,
         engine,
       });
@@ -537,7 +537,7 @@ describe('memory-recalled messages in durable runs', () => {
       expect(refIds(await outerSnapshot(workflows, runId), engine).sort()).toEqual(await expectedRefIds(storage));
       // A suspended run may wait indefinitely, so it does not hold its rows in memory once it settled, which can
       // follow the approval showing.
-      await vi.waitFor(() => expect(runMessageRefs.peekRunMessageRefs(runId)).toBeUndefined());
+      await vi.waitFor(() => expect(runMessageRefs.peekRunMessageRefs(runId, mastra)).toBeUndefined());
 
       const memoryStore = (await storage.getStore('memory'))!;
       await memoryStore.updateMessages({

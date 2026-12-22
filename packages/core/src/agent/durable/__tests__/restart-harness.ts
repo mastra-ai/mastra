@@ -575,7 +575,7 @@ export function createRestartScenario<K extends RestartKind>(options: ScenarioOp
           // Module-level caches and heartbeats arm timers that would keep each
           // graph alive long after the test, so empty them.
           graph.core.resetExecutionFences();
-          graph.core.releaseRunMessageRefs(options.runId);
+          graph.core.releaseRunMessageRefs(options.runId, graph.mastra);
           graph.core.globalRunRegistry.clear();
           graph.core.takeRunScorerInstances(options.runId, undefined);
         }

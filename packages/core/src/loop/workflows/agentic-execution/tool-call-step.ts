@@ -1773,6 +1773,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
             }
           },
           onToolSettled: settleRunTool,
+          requestContext: toolOptions.requestContext,
           logger,
         });
         if (outcome.status === 'aborted') {

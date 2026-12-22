@@ -90,7 +90,7 @@ export interface RunHooks {
   ): Promise<T>;
   /** Prepares a regular run and starts its in-process workflow. */
   startPlainWorkflow<OUTPUT>(
-    options: InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub },
+    options: InnerAgentExecutionOptions<OUTPUT> & { runId: string; _threadStreamPubSub?: PubSub },
   ): Promise<PlainWorkflowResult<OUTPUT>>;
   deleteAbortedSuspendedRun(runId: string): Promise<boolean>;
   /** Lets the agent release a run's reader when the run ends without its stream finishing. */

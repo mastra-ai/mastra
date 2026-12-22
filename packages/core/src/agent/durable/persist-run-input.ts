@@ -54,7 +54,7 @@ export async function persistDurableRunInput(
   const inputCopy = entry.messageList.clone();
   // Runs that store refs record this save so their snapshots reference the input; no step has
   // created the run's entry yet (#31237).
-  if (state.fixedMemory) getRunMessageRefs(runId);
+  if (state.fixedMemory) getRunMessageRefs(runId, mastra);
   try {
     await entry.saveQueueManager.flushMessages(inputCopy, state.threadId, state.memoryConfig, {
       throwOnError: true,
@@ -68,7 +68,7 @@ export async function persistDurableRunInput(
     });
   } catch (error) {
     // The run does not start, so nothing else releases the entry.
-    if (state.fixedMemory) releaseRunMessageRefs(runId);
+    if (state.fixedMemory) releaseRunMessageRefs(runId, mastra);
     throw error;
   }
   // The save embedded the input on the copy. Carry that onto the live list so the finalize step

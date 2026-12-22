@@ -82,6 +82,7 @@ import { stopGoalActivity } from '../../../goal';
 import type { MessageList } from '../../../message-list';
 import type { MastraDBMessage } from '../../../message-list/state/types';
 import { startRunStep } from '../../../run-lease-fence';
+import { createRunMessageList } from '../../../run-preparation';
 import type { SaveQueueManager } from '../../../save-queue';
 import {
   CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT,
@@ -148,7 +149,6 @@ import {
   restoreWorkerApprovalPolicy,
   toolRequiresApproval,
 } from '../../utils/resolve-runtime';
-import { createRunMessageList } from '../../utils/run-message-list';
 import { serializeError } from '../../utils/serialize-state';
 import {
   CompletionOutcome,
@@ -3168,6 +3168,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             void outcomeRecordedPromise.then(() => {
               if (!recordedAtStepEnd || stepEnded) settleRunTool();
             }),
+          requestContext: toolOptions.requestContext,
           logger: logger as any,
         })
           .then(async settled => {

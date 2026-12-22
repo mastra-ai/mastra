@@ -26,6 +26,7 @@ import type { Workspace } from '../../../workspace';
 import type { Agent } from '../../agent';
 import type { MessageList } from '../../message-list';
 import { liveRequestEntries, restoreRequestContext } from '../../request-context-snapshot';
+import { createRunMessageList } from '../../run-preparation';
 import { SaveQueueManager } from '../../save-queue';
 import { readDurableRunScopeGrant } from '../../scopes';
 import { formatToolName, rawToolNamesOf } from '../../tool-name';
@@ -51,7 +52,6 @@ import type {
   RegistryModelListEntry,
 } from '../types';
 import { leavesOutputProcessorsToCaller } from './call-output-processors';
-import { createRunMessageList } from './run-message-list';
 
 async function restoreWorkerToolsets(
   mastra: Mastra,
@@ -273,7 +273,11 @@ function makeSaveQueueManager(
   mastra?: Mastra,
 ): SaveQueueManager | undefined {
   if (!memory) return undefined;
-  return new SaveQueueManager({ logger: mastra?.getLogger?.(), memory, onSaved: recordRunSavedMessages(runId) });
+  return new SaveQueueManager({
+    logger: mastra?.getLogger?.(),
+    memory,
+    onSaved: recordRunSavedMessages(runId, mastra),
+  });
 }
 
 /**
@@ -715,6 +719,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         mastra,
         threadId: input.state.threadId,
         resourceId: input.state.resourceId,
+        memoryConfig: input.state.memoryConfig,
       }).deserialize(input.messageListState);
 
   // 2. Check global registry first (for local/test execution).

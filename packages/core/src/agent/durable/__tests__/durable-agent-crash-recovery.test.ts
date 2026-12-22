@@ -291,7 +291,7 @@ async function startProcess(
   // Module-level TTL caches arm long timers that root this graph after the test
   // moves on to the next one. Empty them once the process is done with the run.
   const release = (runId: string) => {
-    releaseRunMessageRefs(runId);
+    releaseRunMessageRefs(runId, mastra);
     globalRunRegistry.clear();
   };
   return { durableAgent, workflows, globalRunRegistry, pubsub: mastra.pubsub, release };

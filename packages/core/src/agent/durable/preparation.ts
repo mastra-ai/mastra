@@ -3,7 +3,8 @@ import type { StandardSchemaWithJSON } from '@mastra/schema-compat/schema';
 import { MastraFGAPermissions } from '../../auth/ee';
 import type { MastraFGAPermissionInput } from '../../auth/ee';
 import type { AgentBackgroundConfig } from '../../background-tasks/types';
-import { MastraError, ErrorDomain, ErrorCategory } from '../../error';
+import type { MastraBrowser } from '../../browser/browser';
+import { MastraError, ErrorDomain, ErrorCategory, getErrorFromUnknown } from '../../error';
 import { validateModelTimeoutSettings } from '../../llm/model/model-settings';
 import { mergeProviderOptions } from '../../llm/model/provider-options';
 import type { MastraLanguageModel, MastraModelConfig } from '../../llm/model/shared.types';
@@ -45,11 +46,17 @@ import {
 import { getMcpServerGuidance } from '../mcp-guidance';
 import { withMemoryReadOnlyDefault } from '../memory-read-only';
 import { assertThreadOwnedByResource } from '../memory-thread-ownership';
-import { MessageList } from '../message-list';
-import type { MessageListInput } from '../message-list';
+import type { MessageList, MessageListInput } from '../message-list';
 import { modelSpanAttributes } from '../model-span-attributes';
 import { snapshotRequestContextEntries } from '../request-context-snapshot';
 import { validateAgentRequestContext } from '../request-context-validation';
+import {
+  clearInheritedMemoryContext,
+  createRunMessageList,
+  saveRunThread,
+  setBrowserContext,
+  throwMissingMemoryIds,
+} from '../run-preparation';
 import { openAgentRunSpan } from '../run-span';
 import type { AgentRunSpanSource } from '../run-span';
 import { SaveQueueManager } from '../save-queue';
@@ -120,6 +127,8 @@ interface DurablePreparationAgent {
   }>;
   getMemory(opts: { requestContext: RequestContext }): Promise<MastraMemory | undefined>;
   getWorkspace(opts: { requestContext: RequestContext }): Promise<Workspace | undefined>;
+  readonly browser?: MastraBrowser;
+  hasOwnBrowser(): boolean;
   listTools(opts: { requestContext: RequestContext; resolveWebSearch: false }): Promise<ToolsInput>;
   listScorers(opts: {
     requestContext: RequestContext;
@@ -459,14 +468,19 @@ async function prepareInScope<OUTPUT>(
         resourceId,
         agentName: publicAgentName,
         authorizeMemory,
+        logger,
       }),
     ]);
 
-  // 5. Create MessageList
-  const messageList = new MessageList({
+  await setBrowserContext({
+    requestContext,
+    // The agent's browser follows the workspace resolved last by any request, so take a derived one from this run's.
+    browser: typedAgent.hasOwnBrowser() ? typedAgent.browser : workspace?.browser,
     threadId,
-    resourceId,
   });
+
+  // 5. Create MessageList
+  const messageList = createRunMessageList({ mastra, threadId, resourceId, memoryConfig: callMemoryConfig, logger });
 
   addSystemMessage(messageList, instructions);
   // MCP guidance is built from the tools resolved after input processors (step 7)
@@ -499,31 +513,20 @@ async function prepareInScope<OUTPUT>(
   // config, and the injector is silently omitted — so stored working memory is
   // saved by the update-working-memory tool but never read back into the prompt.
   // Setting the context first keeps read (inject) and write (tool) in sync.
-  const { memory } = resolvedMemory;
+  const { memory, existingThread } = resolvedMemory;
   const memoryConfig = withMemoryReadOnlyDefault(callMemoryConfig, memory);
-  let { existingThread } = resolvedMemory;
   let signalsStore: ThreadSignalsStore | undefined;
-  if (memory && threadId && resourceId) {
-    if (!existingThread) {
-      // The thread may have been created while the rest of the group resolved, so read it again
-      // right before deciding to create it.
-      existingThread = await memory.getThreadById({ threadId });
-      if (existingThread) {
-        assertThreadOwnedByResource({ thread: existingThread, resourceId, agentName: publicAgentName });
-      } else {
-        await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE);
-      }
-    }
-    threadObject =
-      existingThread ??
-      (await memory.createThread({
-        threadId,
-        metadata: thread?.metadata,
-        title: thread?.title,
-        memoryConfig,
-        resourceId,
-        saveThread: true,
-      }));
+  if (memory && thread && threadId && resourceId) {
+    // A thread missing when the group resolved is read again, since it may have been created meanwhile.
+    ({ thread: threadObject } = await saveRunThread({
+      memory,
+      thread,
+      resourceId,
+      memoryConfig,
+      agentName: publicAgentName,
+      authorizeMemory,
+      storedThread: existingThread,
+    }));
     threadExists = true;
     // A read-only run keeps the in-process queues and leaves the thread's signal run to the run that holds the
     // thread, even when it was started on a thread held for it. A resume keeps what its run decided.
@@ -538,13 +541,8 @@ async function prepareInScope<OUTPUT>(
     }
     requestContext.set('MastraMemory', { thread: threadObject, resourceId, memoryConfig });
   } else {
-    // This run has no complete per-request memory context. Clear any
-    // MastraMemory inherited from a caller-provided requestContext (e.g. a
-    // parent agent's context during sub-agent delegation) so processor
-    // resolution can't pick up the working-memory injector from stale/parent
-    // memory — that would both leak prior resource memory into this prompt and
-    // break the "no per-request memory options means no injection" gate.
-    requestContext.delete('MastraMemory');
+    // Before processors resolve, so they can't pick up the working-memory injector from the caller's memory.
+    clearInheritedMemoryContext(requestContext, memory);
   }
   const signalsStored = resumedSignalsStored ?? signalsStore !== undefined;
   if (
@@ -739,10 +737,13 @@ async function prepareInScope<OUTPUT>(
   // 7. Convert tools to CoreTool format for execution
   // Resolve the agent's own tools once, after input processors could change the
   // request context. Tool conversion and MCP guidance use the same tools, so the
-  // model never gets a tool without its guidance.
-  let tools: Record<string, CoreTool> = {};
+  // model never gets a tool without its guidance. A tool source that fails fails
+  // the run, as it does on plain runs and when a durable run rebuilds its tools,
+  // instead of letting the model answer as if the agent had no tools.
+  let agentTools: ToolsInput;
+  let tools: Record<string, CoreTool>;
   try {
-    const agentTools = await typedAgent.listTools({ requestContext, resolveWebSearch: false });
+    agentTools = await typedAgent.listTools({ requestContext, resolveWebSearch: false });
     tools = await typedAgent.getToolsForExecution({
       resolvedDefaultOptions: await loadDefaultOptions(),
       resolvedAgentTools: agentTools,
@@ -763,18 +764,23 @@ async function prepareInScope<OUTPUT>(
       // Records `agent:prepare-tools` under the run. A resume whose span was not rebuilt records nothing.
       tracingContext: agentSpan ? { currentSpan: agentSpan } : undefined,
     });
-    addSystemMessage(
-      messageList,
-      getMcpServerGuidance({
-        agentTools,
-        toolsets: execOptions?.toolsets,
-        clientTools: execOptions?.clientTools,
-      }),
-      'mcp-guidance',
-    );
   } catch (error) {
-    logger?.warn?.(`[DurableAgent] Error converting tools: ${error}`);
+    // A rebuilt span ended when the run suspended. Ending it again would rewrite that record.
+    if (!resumedSpans) {
+      const spanError = getErrorFromUnknown(error);
+      agentSpan?.error({ error: spanError, ...executionFailureTermination(spanError), endTree: true });
+    }
+    throw error;
   }
+  addSystemMessage(
+    messageList,
+    getMcpServerGuidance({
+      agentTools,
+      toolsets: execOptions?.toolsets,
+      clientTools: execOptions?.clientTools,
+    }),
+    'mcp-guidance',
+  );
   if (messageList.getSystemMessages('mcp-guidance').length === 0) messageList.clearSystemMessages('mcp-guidance');
   const toolNames = Object.keys(tools);
   if (!resumedSpans && toolNames.length > 0) {
@@ -834,7 +840,7 @@ async function prepareInScope<OUTPUT>(
     ? new SaveQueueManager({
         logger,
         memory,
-        onSaved: recordRunSavedMessages(runId),
+        onSaved: recordRunSavedMessages(runId, mastra),
       })
     : undefined;
 
@@ -1258,6 +1264,7 @@ async function resolveMemoryAndThread({
   resourceId,
   agentName,
   authorizeMemory,
+  logger,
 }: {
   after: Promise<unknown>;
   agent: DurablePreparationAgent;
@@ -1266,10 +1273,12 @@ async function resolveMemoryAndThread({
   resourceId: string | undefined;
   agentName: string;
   authorizeMemory: (permission: MastraFGAPermissionInput) => Promise<void>;
+  logger: IMastraLogger | undefined;
 }): Promise<{ memory: MastraMemory | undefined; existingThread: StorageThreadType | null | undefined }> {
   await after;
   const memory = await agent.getMemory({ requestContext });
-  if (!memory || !threadId || !resourceId) return { memory, existingThread: undefined };
+  if (!memory || (!threadId && !resourceId)) return { memory, existingThread: undefined };
+  if (!threadId || !resourceId) throwMissingMemoryIds({ agentName, threadId, resourceId, logger });
   await authorizeMemory(MastraFGAPermissions.MEMORY_READ);
   const existingThread = await memory.getThreadById({ threadId });
   if (existingThread) {
