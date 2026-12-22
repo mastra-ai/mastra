@@ -28,7 +28,7 @@ export async function admissionStoreOf(store: MemoryStorage | undefined): Promis
  */
 export type AdmissionLookup = {
   requestContext?: RequestContext;
-  memory?: MastraMemory | Promise<MastraMemory | undefined>;
+  memory?: MastraMemory;
 };
 
 /** The lookup of a call that starts a run, or may: without a request context the run gets an empty one. */
@@ -58,14 +58,14 @@ export function threadAdmissionStore(
 export function admittedOrLeased<T>(
   agent: unknown,
   admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
-  leased: (lookupFailed?: boolean) => T | Promise<T>,
+  leased: () => T | Promise<T>,
   lookup?: AdmissionLookup,
 ): T | Promise<T> {
   const owner = agent as
     | {
         __admittedOrLeased?: <U>(
           admitted: (store: SignalRunAdmissionStore) => U | Promise<U>,
-          leased: (lookupFailed?: boolean) => U | Promise<U>,
+          leased: () => U | Promise<U>,
           lookup?: AdmissionLookup,
         ) => U | Promise<U>;
       }

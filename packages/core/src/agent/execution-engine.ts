@@ -107,13 +107,12 @@ export abstract class AgentExecutionEngine {
   /**
    * Decides between the two ways this agent's runs hold a thread: `admitted`, with the store that admits them, when
    * this engine admits them, so they hold no thread lease; `leased` otherwise, as for every run that takes the lease.
-   * `admission` reads `threadAdmissionStore`; `leased` runs without waiting where its answer is known, and is told
-   * when the answer could not be had.
+   * `admission` reads `threadAdmissionStore`; `leased` runs without waiting where its answer is known.
    */
   abstract admittedOrLeased<T>(
     admission: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>,
     admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
-    leased: (lookupFailed?: boolean) => T | Promise<T>,
+    leased: () => T | Promise<T>,
   ): T | Promise<T>;
 
   /**

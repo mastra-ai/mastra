@@ -904,7 +904,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   };
 
   /**
-   * Admits the agent's runs only when it has a memory of its own, Mastra's workflows store claims runs with generations, and the memory store implements `tryAdmitSignalRun` and fences run writes. The memory store also
+   * Admits the agent's runs only when it has a memory of its own, Mastra's workflows store claims runs with
+   * generations, and the memory store implements `tryAdmitSignalRun` and fences run writes. The memory store also
    * either shares its signal rows across processes, or is the in-memory store over the same database as Mastra's
    * workflows store, not declaring its rows shared, with Mastra's bus and every bus in `buses` staying in this
    * process. What the storages say is kept per pair of Mastra and memory storages, so a swapped storage is asked
@@ -1003,13 +1004,13 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   admittedOrLeased<T>(
     admission: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>,
     admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
-    leased: (lookupFailed?: boolean) => T | Promise<T>,
+    leased: () => T | Promise<T>,
   ): T | Promise<T> {
     const store = admission();
     if (!(store instanceof Promise)) return store ? admitted(store) : leased();
     return store.then(
       found => (found ? admitted(found) : leased()),
-      () => leased(true),
+      () => leased(),
     );
   }
 
