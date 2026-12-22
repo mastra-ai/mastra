@@ -44,8 +44,33 @@
   }
 }
 
+/* Lines wait out most of the glide, then fade in as the circles land. Two copies of one keyframe, so swapping
+   data-lines-turn restarts it (see KnowledgePageGraph). */
+.knowledge-graph[data-lines-turn='even'] .react-flow__edges {
+  animation: knowledge-lines-in-even var(--knowledge-graph-transition) both;
+}
+
+.knowledge-graph[data-lines-turn='odd'] .react-flow__edges {
+  animation: knowledge-lines-in-odd var(--knowledge-graph-transition) both;
+}
+
+@keyframes knowledge-lines-in-even {
+  0%,
+  55% {
+    opacity: 0;
+  }
+}
+
+@keyframes knowledge-lines-in-odd {
+  0%,
+  55% {
+    opacity: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .knowledge-graph .react-flow__node {
+  .knowledge-graph .react-flow__node,
+  .knowledge-graph .react-flow__edges {
     transition: none;
     animation: none;
   }

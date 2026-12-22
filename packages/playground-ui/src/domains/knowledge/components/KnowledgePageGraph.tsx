@@ -1373,6 +1373,15 @@ function KnowledgePageGraphInner({
     return { nodes: flow.nodes, edges: flow.edges, positions, shape, colors };
   }, [graphPages, allEdges, selectedPageId, centerId, linkCounts, showCounts, nearIds, openTimeline]);
   const pageById = useMemo(() => new Map(graphPages.map(page => [page.id, page])), [graphPages]);
+  // Lines are drawn where the circles end up, while the circles fade in and glide there. Each time the circles
+  // move, knowledge.css swaps the lines' animation between two identical keyframes, which restarts it, so the
+  // lines come in as the circles land instead of pointing at empty space.
+  const layoutKey = useMemo(
+    () => [...laidOut.positions].map(([id, { x, y }]) => `${id}@${Math.round(x)},${Math.round(y)}`).join('|'),
+    [laidOut.positions],
+  );
+  const linesTurn = useRef({ key: layoutKey, odd: false });
+  if (linesTurn.current.key !== layoutKey) linesTurn.current = { key: layoutKey, odd: !linesTurn.current.odd };
   // The page above whatever the graph is centred on, if it is drawn.
   const focusParentId = useMemo(() => {
     const parentId = laidOut.shape.center ? pageById.get(laidOut.shape.center)?.parentId : undefined;
@@ -2209,6 +2218,7 @@ function KnowledgePageGraphInner({
       style={paneStyle}
       className="knowledge-graph relative size-full rounded-[inherit]"
       data-emphasis={neighbours ? 'on' : undefined}
+      data-lines-turn={linesTurn.current.odd ? 'odd' : 'even'}
       data-testid="knowledge-page-graph"
       onKeyDown={onKeyDown}
       onWheelCapture={stopSettling}

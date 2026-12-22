@@ -304,6 +304,24 @@ describe('KnowledgePageGraph', () => {
     });
   });
 
+  describe('lines while the circles move', () => {
+    const turn = () => screen.getByTestId('knowledge-page-graph').dataset.linesTurn;
+    const graph = (selectedPageId: string) => (
+      <div style={{ width: 800, height: 600 }}>
+        <KnowledgePageGraph pages={pages} edges={[]} selectedPageId={selectedPageId} onSelect={() => {}} />
+      </div>
+    );
+
+    it('restart their fade-in when a refocus moves the circles, and not when a page is hovered', async () => {
+      const { rerender } = renderWithProviders(graph('org'));
+      const first = turn();
+      fireEvent.mouseEnter((await screen.findAllByTestId('knowledge-page-node'))[0]);
+      expect(turn()).toBe(first);
+      rerender(graph('refunds'));
+      expect(turn()).not.toBe(first);
+    });
+  });
+
   describe('for keyboard and screen readers', () => {
     it('names each focusable node with what its hover card says', async () => {
       renderGraph({ selectedPageId: 'refunds' });
