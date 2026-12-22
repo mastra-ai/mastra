@@ -162,4 +162,32 @@ describe('cloneWorkflow', () => {
     expect(clone.serializedStepGraph).toEqual(original.serializedStepGraph);
     expect(clone.serializedStepGraph).toHaveLength(1);
   });
+
+  it.each([
+    ['default', createWorkflow, cloneWorkflow],
+    ['evented', createEventedWorkflow, cloneEventedWorkflow],
+  ] as const)('extending a %s clone leaves the original unchanged', (engine, create, clone) => {
+    const original = (create as any)({
+      id: `orig-extend-${engine}`,
+      inputSchema: z.object({ v: z.number() }),
+      outputSchema: z.object({ v: z.number() }),
+    })
+      .then(noop as any)
+      .commit();
+
+    const copy = (clone as any)(original, { id: `copy-extend-${engine}` }) as any;
+    const extra = createStep({
+      id: 'extra',
+      inputSchema: z.object({ v: z.number() }),
+      outputSchema: z.object({ v: z.number() }),
+      execute: async ({ inputData }) => inputData,
+    });
+    copy.then(extra);
+
+    expect(copy.stepGraph).toHaveLength(2);
+    expect(copy.serializedStepGraph).toHaveLength(2);
+    expect(original.stepGraph).toHaveLength(1);
+    expect(original.serializedStepGraph).toHaveLength(1);
+    expect(Object.keys(original.steps)).toEqual(['noop']);
+  });
 });
