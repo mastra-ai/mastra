@@ -8,6 +8,8 @@ import { bind } from './binding';
 import type { VaultEncryption } from './encryption';
 import { createRedactor } from './redact';
 import { findReferences } from './references';
+import { createVaultRequests } from './requests';
+import type { VaultRequests } from './requests';
 import { HmacGrantSigner, mintSessionToken, verifySessionToken } from './token';
 import type {
   VaultSession,
@@ -390,6 +392,21 @@ export class Vault implements VaultBroker {
   }
   readonly grants = this.#grants();
 
+  /** Asks a signed-in user for a credential; the submitted values become a grant delegated to the agent. */
+  readonly requests: VaultRequests = createVaultRequests({
+    signer: {
+      sign: data => this.#signer.sign(data),
+      verify: (keyId, data, mac) => this.#signer.verify(keyId, data, mac),
+    },
+    caller: input => this.caller(input),
+    createGrant: ({ id, values, header, format, ...input }) =>
+      this.#grants(undefined, undefined, id).create({
+        ...input,
+        credential: { type: 'fields', values, header, format },
+      }),
+    listGrants: input => this.grants.list(input),
+  });
+
   /** Resolves who a tool call acts as. `null` means the call gets no Vault access. */
   async caller(input: VaultCallerInput): Promise<VaultCaller | null> {
     if (this.#opts.scope) return (await this.#opts.scope(input)) ?? null;
@@ -445,7 +462,8 @@ export class Vault implements VaultBroker {
       },
     };
   }
-  #grants(bound?: VaultSubject, principal?: VaultPrincipal): VaultBroker['grants'] {
+  /** `requestId` becomes the grant ID, and the grant replaces the same user and agent's earlier `fields` grants whose hosts it fully covers. */
+  #grants(bound?: VaultSubject, principal?: VaultPrincipal, requestId?: string): VaultBroker['grants'] {
     return {
       create: async input => {
         requireLicense();
@@ -456,7 +474,7 @@ export class Vault implements VaultBroker {
           if (typeof delegateAgentId !== 'string' || !delegateAgentId)
             throw new TypeError('Vault grant delegateAgentId must be a non-empty string');
         }
-        const id = crypto.randomUUID();
+        const id = requestId ?? crypto.randomUUID();
         let secret =
           credential.type === 'parent'
             ? undefined
@@ -526,15 +544,21 @@ export class Vault implements VaultBroker {
         }
         // One live grant per owner, scope, delegate and host, so a request never has two credentials to choose from.
         const ownerKey = { orgId, projectId, environmentId, ownerKind: owner.kind, ownerId: owner.id };
-        const clash = (rows: StorageVaultGrant[]) =>
-          rows.find(
+        const clashes = (rows: StorageVaultGrant[]) =>
+          rows.filter(
             g =>
               g.id !== id &&
               !g.revokedAt &&
               g.delegateAgentId === delegateAgentId &&
               g.hosts.some(a => grantHosts.some(b => hostCovers(a, b) || hostCovers(b, a))),
           );
-        const taken = clash(await this.#opts.storage.listActiveGrants(ownerKey));
+        const existing = clashes(await this.#opts.storage.listActiveGrants(ownerKey));
+        // Replacing a grant that reaches further would silently cut off its other hosts.
+        const replaceable = (g: StorageVaultGrant) =>
+          requestId !== undefined &&
+          g.credential.type === 'fields' &&
+          g.hosts.every(old => grantHosts.some(host => hostCovers(host, old)));
+        const taken = existing.find(g => !replaceable(g));
         if (taken) throw new Error(`A Vault grant for these hosts already exists: ${taken.label}`);
         const row: Omit<StorageVaultGrant, keyof VaultAuthority> = {
           id,
@@ -546,7 +570,8 @@ export class Vault implements VaultBroker {
           label,
           hosts: grantHosts,
           ...(delegateAgentId !== undefined && { delegateAgentId }),
-          createdAt: new Date(),
+          // Always later than the grants it saw, so concurrent replacements agree on which one is newest.
+          createdAt: new Date(Math.max(Date.now(), ...existing.map(g => g.createdAt.getTime() + 1))),
           credential:
             credential.type === 'static'
               ? { type: 'static', header: credential.header ?? 'authorization', prefix: credential.prefix }
@@ -564,7 +589,9 @@ export class Vault implements VaultBroker {
         const signed = { ...row, ...(await this.#sign('grant', row)) };
         await this.#opts.storage.insertGrant(signed);
         // A concurrent create can pass the check above too. Each create re-reads after inserting, so the later
-        // read always sees the other row; whoever sees a clash withdraws its own grant. At most one survives.
+        // read always sees the other row. The newest replacement wins; anyone else who sees a clash withdraws.
+        const outranks = (g: StorageVaultGrant) =>
+          g.createdAt.getTime() - row.createdAt.getTime() || (g.id > id ? 1 : -1);
         const withdraw = async () => {
           const revokedAt = new Date();
           await this.#opts.storage.revokeGrant({
@@ -575,16 +602,18 @@ export class Vault implements VaultBroker {
             ...(await this.#sign('grant', { ...signed, revokedAt })),
           });
         };
-        let raced: ReturnType<typeof clash>;
+        let replaced = false;
         try {
-          raced = clash(await this.#opts.storage.listActiveGrants(ownerKey));
+          const live = clashes(await this.#opts.storage.listActiveGrants(ownerKey));
+          const raced = live.find(g => !replaceable(g) || outranks(g) > 0);
+          if (raced) throw new Error(`A Vault grant for these hosts already exists: ${raced.label}`);
+          // Last, once nothing else can refuse the new grant, so a failed replacement keeps the old one.
+          for (const old of live) replaced = (await this.grants.revoke({ ...input, grantId: old.id })) || replaced;
         } catch (error) {
-          await withdraw();
+          // Once an old grant is gone the new one is the only credential for its hosts, so it stays. Any old grant
+          // still live makes its own hosts ambiguous, which is refused until the next answer replaces both.
+          if (!replaced) await withdraw();
           throw error;
-        }
-        if (raced) {
-          await withdraw();
-          throw new Error(`A Vault grant for these hosts already exists: ${raced.label}`);
         }
         return publicGrant(signed);
       },
