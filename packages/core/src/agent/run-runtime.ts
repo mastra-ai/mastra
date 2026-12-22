@@ -93,6 +93,9 @@ export interface RunHooks {
     options: InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub },
   ): Promise<PlainWorkflowResult<OUTPUT>>;
   deleteAbortedSuspendedRun(runId: string): Promise<boolean>;
+  /** Lets the agent release a run's reader when the run ends without its stream finishing. */
+  rememberRunRelease(runId: string, release: () => void): void;
+  forgetRunRelease(runId: string, release: () => void): void;
   /** Warns when a durable run's request-context snapshot leaves out a value, if the agent's policy asks for it. */
   omittedRequestContextEntryWarning(): (() => void) | undefined;
   /** The run's pubsub, fenced so a segment that lost the run stops writing to it. */

@@ -36,7 +36,6 @@ export interface SessionSurfaceProps {
   /** Host layout hooks, e.g. Factory's column width and the room its files panel reserves. */
   className?: string;
   viewportClassName?: string;
-  composerColumnClassName?: string;
 }
 
 /** A session's page body, shared by every host: transcript, tasks and the composer dock. */
@@ -52,7 +51,6 @@ export function SessionSurface({
   contentOverlay,
   className,
   viewportClassName,
-  composerColumnClassName,
 }: SessionSurfaceProps) {
   const canLoadMore = loadMore.hasMore && !loadMore.isLoading;
 
@@ -87,7 +85,7 @@ export function SessionSurface({
             </ChatShell.Content>
             <ChatShell.Dock>
               <ChatShell.ScrollButton aria-label="Jump to latest message" busy={busy} />
-              <ChatShell.Column composer className={composerColumnClassName}>
+              <ChatShell.Column composer>
                 <div className="flex flex-col gap-2">
                   <TaskPanel tasks={tasks} />
                   <div role="region" aria-label={composerLabel}>

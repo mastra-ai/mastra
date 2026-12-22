@@ -335,6 +335,7 @@ export async function resumeDurableRun<OUTPUT>(
   const runCleanup = createRunCleanup({
     scheduleTimer: cleanup => runtime.scheduleReaderCleanup(executionFence, cleanup),
     release: () => {
+      hooks.forgetRunRelease(runId, runCleanup.run);
       agentThreadStreamRuntime.closeRunContinuation(output, agent.getPubSub());
       streamCleanup?.();
       if (runtime.releaseSegment(runId, segment, entry)) {
@@ -491,6 +492,8 @@ export async function resumeDurableRun<OUTPUT>(
     messageListFollowsStream: () => !engine.executesStepsLocally,
   });
   streamCleanup = createdStreamCleanup;
+  // A terminal event during setup can release the segment before it is registered here.
+  if (!runCleanup.done) hooks.rememberRunRelease(runId, performCleanup);
 
   // Wait for subscription to be ready, then resume workflow
   const requestContext = resolvedOptions.requestContext;

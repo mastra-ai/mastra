@@ -23,7 +23,7 @@ import { z } from 'zod';
 
 import { operationRoute } from '../api/http.js';
 import { defineOperation, json, OperationError } from '../api/operation.js';
-import type { FactoryOperation, OperationContext, OperationInput } from '../api/operation.js';
+import type { FactoryOperation, OperationCaller, OperationContext, OperationInput } from '../api/operation.js';
 import { resolveRoutedModelDefaults } from '../session/routed-model-defaults.js';
 import type { RoutedModelDefaults } from '../session/routed-model-defaults.js';
 import type { ModelDefaultRecord, ModelDefaultsStorage } from '../storage/domains/model-defaults/base.js';
@@ -131,7 +131,7 @@ function sessionModelTarget(
 
 export async function resolveSessionModelPacks(
   options: ConfigRoutesDeps,
-  c: Context,
+  tenant: OperationCaller['tenant'],
   address: SessionAddress,
 ): Promise<SessionModelPacks> {
   const { factoryProjects, sourceControlSessions, workItems, modelDefaults } = options;
@@ -139,7 +139,6 @@ export async function resolveSessionModelPacks(
     return { modelPackSet: EMPTY_MODEL_PACK_SET };
   }
   const requestContext = new RequestContext();
-  const tenant = options.auth.tenant(c);
   if (tenant) requestContext.set('user', { id: tenant.userId, organizationId: tenantOrgId(tenant) });
   requestContext.set('controller', address);
   return resolveRoutedModelDefaults(requestContext, {
@@ -382,7 +381,7 @@ export function modelPackRoutes(
     sessionModelRoute({
       resolveContext: resolveSessionModelContext,
       packSet: async ({ c, address }) => {
-        const { modelPackSet, phaseModel } = await resolveSessionModelPacks(options, c, address);
+        const { modelPackSet, phaseModel } = await resolveSessionModelPacks(options, options.auth.tenant(c), address);
         return phaseModel ? { ...modelPackSet, phaseModel } : modelPackSet;
       },
       write: liveSessionModelWriter(options.controller),

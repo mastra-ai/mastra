@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { posix, win32 } from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const devBundlerConstructorSpy = vi.hoisted(() => vi.fn());
@@ -777,4 +778,116 @@ describe('dev command - Ctrl-C shutdown', () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(exitSpy).toHaveBeenCalledWith(0);
   });
+});
+
+describe('dev command - platform-specific --dir resolution', () => {
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+  type PathImplementation = Pick<typeof import('node:path'), 'join' | 'resolve' | 'isAbsolute'>;
+
+  let cwdSpy: { mockRestore: () => void } | undefined;
+  let priorListeners: Map<string, Function[]>;
+
+  const loadDev = (implementation: PathImplementation) => {
+    vi.doMock('node:path', async importOriginal => {
+      const actual = await importOriginal<typeof import('node:path')>();
+      return {
+        ...actual,
+        join: implementation.join,
+        resolve: implementation.resolve,
+        isAbsolute: implementation.isAbsolute,
+      };
+    });
+    vi.doMock('node:fs/promises', async importOriginal => {
+      const actual = await importOriginal<typeof import('node:fs/promises')>();
+      return {
+        ...actual,
+        mkdir: vi.fn().mockResolvedValue(undefined),
+        writeFile: vi.fn().mockResolvedValue(undefined),
+      };
+    });
+    return import('./dev');
+  };
+
+  beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    priorListeners = new Map(signals.map(signal => [signal, process.listeners(signal)]));
+  });
+
+  afterEach(() => {
+    for (const signal of signals) {
+      for (const listener of process.listeners(signal)) {
+        if (!priorListeners.get(signal)!.includes(listener)) {
+          process.removeListener(signal, listener);
+        }
+      }
+    }
+    priorListeners.clear();
+    cwdSpy?.mockRestore();
+    cwdSpy = undefined;
+    devBundlerConstructorSpy.mockReset();
+    vi.doUnmock('node:path');
+    vi.doUnmock('node:fs/promises');
+    vi.resetModules();
+  });
+
+  const pathCases = [
+    {
+      name: 'POSIX paths',
+      implementation: posix,
+      base: '/workspace/project',
+      root: '/different/root',
+      cases: [
+        ['src/mastra', '/workspace/project/src/mastra'],
+        ['/opt/mastra', '/opt/mastra'],
+      ],
+    },
+    {
+      name: 'Windows paths',
+      implementation: win32,
+      base: 'C:\\project',
+      root: 'D:\\root',
+      cases: [
+        ['src\\mastra', 'C:\\project\\src\\mastra'],
+        ['C:\\project\\src\\mastra', 'C:\\project\\src\\mastra'],
+        ['D:\\other\\mastra', 'D:\\other\\mastra'],
+        ['\\\\server\\share\\mastra', '\\\\server\\share\\mastra'],
+      ],
+    },
+  ];
+
+  for (const { name, implementation, base, root, cases } of pathCases) {
+    describe(name, () => {
+      for (const [dir, expected] of cases) {
+        it(`resolves ${dir} without rebasing it on --root`, async () => {
+          const stopAfterToolDiscovery = new Error('stop after tool discovery');
+          const getAllToolPaths = vi.fn((_mastraDir: string) => {
+            throw stopAfterToolDiscovery;
+          });
+          devBundlerConstructorSpy.mockImplementation(function (this: { getAllToolPaths: unknown }) {
+            this.getAllToolPaths = getAllToolPaths;
+          });
+          cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(base);
+
+          const { dev } = await loadDev(implementation);
+          await expect(
+            dev({
+              dir,
+              root,
+              tools: [],
+              env: undefined,
+              inspect: false,
+              inspectBrk: false,
+              customArgs: undefined,
+              https: false,
+              debug: false,
+            }),
+          ).rejects.toThrow(stopAfterToolDiscovery);
+
+          expect(getAllToolPaths).toHaveBeenCalledOnce();
+          expect(getAllToolPaths.mock.calls[0]?.[0]).toBe(expected);
+        });
+      }
+    });
+  }
 });

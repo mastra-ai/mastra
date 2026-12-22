@@ -11,13 +11,12 @@ import { workItemSource } from '@internal/factory-contract';
 import type { ApiRoute } from '@mastra/core/server';
 
 import { operationRoute } from '../api/http.js';
-import { defineOperation, empty, json, OperationError, revalidated, text } from '../api/operation.js';
+import { defineOperation, json, OperationError, revalidated } from '../api/operation.js';
 import type { FactoryOperation, OperationContext, OperationInput } from '../api/operation.js';
 import { requireProject } from '../api/project.js';
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import {
   boardPhaseOutcomes,
-  DEFAULT_BOARD_ID,
   isPullRequestCard,
   isOpenPullRequestSource,
   pullRequestSourceNumber,
@@ -46,7 +45,6 @@ import { computeFactoryMetrics, parseMetricsRange } from '../storage/domains/wor
 import { attentionOperations } from './attention.js';
 import { BoardCatalogRoutes } from './board-catalog.js';
 import { BoardLiveStateRoutes } from './board-live-state.js';
-import { hashedBody, matchesEtag } from './board-snapshot.js';
 import { BoardWorkItemRoutes, allSessionCards, auditWorkItemPatch } from './board-work-items.js';
 export { parseCreateWorkItem, parseUpdateWorkItem } from './board-work-items.js';
 import { toWireWorkItem } from './card-wire.js';
@@ -56,13 +54,6 @@ import type { ProjectSessionsReader } from './project-sessions.js';
 import type { RouteDependencies } from './route.js';
 import { Route } from './route.js';
 import { sessionRowOperations } from './session-rows.js';
-import { workItemActivity } from './work-item-activity.js';
-import {
-  CARD_DECISION_PAGE_SIZE,
-  CARD_DECISION_STATUSES,
-  cardsWithFailedRun,
-  workItemStarters,
-} from './work-item-starters.js';
 
 export interface WorkItemRoutesDeps extends RouteDependencies {
   audit: AuditEmitter;
@@ -78,7 +69,10 @@ export interface WorkItemRoutesDeps extends RouteDependencies {
   /** Per-project queue-health threshold config. */
   queueHealth: QueueHealthStorage;
   /** The board engine every stage move goes through. Stage moves 503 when absent. */
-  boardEngine?: Pick<FactoryBoardEngine, 'requestMove' | 'cardDeleted' | 'submitMove' | 'describe'>;
+  boardEngine?: Pick<
+    FactoryBoardEngine,
+    'requestMove' | 'cardDeleted' | 'submitMove' | 'describe' | 'boardRuns' | 'runRetried'
+  >;
   /** Tells the project's open boards how a move answered `202` ended. */
   announceMove?: (scope: { orgId: string; factoryProjectId: string }, move: FeedMove) => void;
   /** Coordinator that binds a Factory run before dispatching its kickoff. */
@@ -161,6 +155,7 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
         audit,
         boards: this.#boards,
         runSlots: this.deps.runSlots,
+        boardEngine: this.deps.boardEngine,
       }).operations(),
       // ── Flow metrics aggregated over the project's work items ───────────────
       defineOperation('metricsGet', {
@@ -186,55 +181,6 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
           return json({
             metrics: computeFactoryMetrics(items, { windowStart, windowEnd }, boardPhaseOutcomes(boards)),
           });
-        },
-      }),
-
-      // ── What the draft page's starter buttons count on the default board ────
-      defineOperation('workItemStarters', {
-        access: 'read',
-        effect: 'read',
-        handle: async (input, ctx) => {
-          const resolved = await this.#resolveProject(input, ctx);
-          const project = { orgId: resolved.orgId, factoryProjectId: resolved.factoryProjectId };
-          await workItems.ensureReady();
-          const [cards, boards, { decisions }] = await Promise.all([
-            workItems.listShared(project),
-            this.#boards.load(project),
-            workItems.listDeferredDecisionPage({
-              ...project,
-              statuses: [...CARD_DECISION_STATUSES],
-              limit: CARD_DECISION_PAGE_SIZE,
-            }),
-          ]);
-          return json(
-            workItemStarters({
-              board: boards.get(DEFAULT_BOARD_ID),
-              cards,
-              failedCardIds: cardsWithFailedRun(decisions),
-              now: Date.now(),
-            }),
-          );
-        },
-      }),
-
-      // ── When cards were created and completed, for the draft page's band ────
-      defineOperation('workItemActivity', {
-        access: 'read',
-        effect: 'read',
-        handle: async (input, ctx) => {
-          const resolved = await this.#resolveProject(input, ctx);
-          const query = FACTORY_ROUTE_CONTRACTS.workItemActivity.querySchema.safeParse({
-            since: input.query('since'),
-          });
-          if (!query.success) return json({ error: 'invalid_activity_since' }, 400);
-          const project = { orgId: resolved.orgId, factoryProjectId: resolved.factoryProjectId };
-          await workItems.ensureReady();
-          const [cards, boards] = await Promise.all([workItems.listShared(project), this.#boards.load(project)]);
-          const answer = hashedBody(workItemActivity(cards, boards, query.data.since));
-          // A draft tab asks again on each feed frame; most frames change no card of the period.
-          const headers = { ETag: answer.etag, 'Cache-Control': 'private, no-cache' };
-          if (matchesEtag(ctx.ifNoneMatch, answer.etag)) return empty(304, headers);
-          return text(answer.json, 200, { ...headers, 'Content-Type': 'application/json; charset=UTF-8' });
         },
       }),
 
