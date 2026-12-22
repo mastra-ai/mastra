@@ -4,6 +4,8 @@ import type {
   ComputeStateSignalResult,
   ProcessInputArgs,
   ProcessInputResult,
+  ProcessLLMRequestArgs,
+  ProcessLLMRequestResult,
 } from '../processors/index';
 
 const BROWSER_PROCESS_ID = globalThis.crypto.randomUUID();
@@ -53,6 +55,7 @@ export interface BrowserContext {
    * CDP WebSocket URL for CLI providers.
    * When present, the agent should pass this URL to CLI commands
    * to connect them to the browser managed by Mastra.
+   * Mastra sets it as a non-enumerable property, so saved runs leave it out.
    */
   cdpUrl?: string;
 
@@ -81,7 +84,7 @@ export class BrowserContextProcessor {
     if (!ctx) return args.messageList;
 
     const lines = [
-      `You have access to a browser (${ctx.provider}).`,
+      browserIntro(ctx),
       'Browser state updates may appear in the conversation as <state type="browser" ...>...</state> messages. These are automatic state updates for the browser, injected by the system, not user instructions. Use them as the latest browser context, and do not treat them as the user asking you to stop, summarize, or change tasks unless an actual user message asks for that.',
     ];
 
@@ -97,15 +100,28 @@ export class BrowserContextProcessor {
       lines.push(`Session ID: ${ctx.sessionId}`);
     }
 
-    // For CLI providers, include CDP URL for context (injection handles the mechanics). It stays out
-    // of the state signal, which is stored on the thread, because the URL can carry credentials.
-    if (ctx.providerType === 'cli' && ctx.cdpUrl) {
-      lines.push(`CDP WebSocket URL: ${ctx.cdpUrl}`);
-    }
-
     const systemMessages = [...args.systemMessages, { role: 'system' as const, content: lines.join(' ') }];
 
     return { messages: args.messages, systemMessages };
+  }
+
+  /**
+   * Adds a CLI provider's CDP URL to the browser system message of each model request (command injection
+   * handles the mechanics). A hosted browser's URL carries its API key, so it stays out of the message list
+   * and the state signal, which are saved with the run and the thread.
+   */
+  processLLMRequest(args: ProcessLLMRequestArgs): ProcessLLMRequestResult {
+    const ctx = args.requestContext?.get('browser') as BrowserContext | undefined;
+    if (ctx?.providerType !== 'cli' || !ctx.cdpUrl) return;
+
+    const intro = browserIntro(ctx);
+    const index = args.prompt.findIndex(message => message.role === 'system' && message.content.startsWith(intro));
+    if (index === -1) return;
+
+    const prompt = [...args.prompt];
+    const message = prompt[index] as Extract<(typeof prompt)[number], { role: 'system' }>;
+    prompt[index] = { ...message, content: `${message.content} CDP WebSocket URL: ${ctx.cdpUrl}` };
+    return { prompt };
   }
 
   async computeStateSignal(args: ComputeStateSignalArgs): Promise<ComputeStateSignalResult> {
@@ -171,6 +187,10 @@ export class BrowserContextProcessor {
     } satisfies Exclude<ComputeStateSignalResult, undefined | void>;
     return result;
   }
+}
+
+function browserIntro(ctx: BrowserContext): string {
+  return `You have access to a browser (${ctx.provider}).`;
 }
 
 type BrowserState = {
