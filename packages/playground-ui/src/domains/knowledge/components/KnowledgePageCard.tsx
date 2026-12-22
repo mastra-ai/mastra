@@ -17,17 +17,17 @@ export interface KnowledgePageCardProps {
   notShown?: number;
 }
 
-/**
- * What a hover says about a page, read top down: its name, where it lives, then what kind it is and what hangs off
- * it. The graph's circles and dots and the hover cards on page links in chat all draw it. The page's address is
- * left to the page itself, where it can be read and copied whole.
- */
 function childrenText(childCount: string | undefined): string | undefined {
   if (!childCount || childCount === '0') return undefined;
   const noun = childCount === '1' ? 'child' : 'children';
   return `${childCount} ${noun}`;
 }
 
+/**
+ * What a hover says about a page, read top down: its name, where it lives, then what kind it is and what hangs off
+ * it. The graph's circles and dots and the hover cards on page links in chat all draw it. The page's address is
+ * left to the page itself, where it can be read and copied whole.
+ */
 export function KnowledgePageCard({ name, kind, path, childCount, links, notShown }: KnowledgePageCardProps) {
   const children = childrenText(childCount);
   const linkText = links && (links.in > 0 || links.out > 0) ? linkCountsText(links, notShown) : undefined;
