@@ -143,6 +143,13 @@ function recordingHooks(level: string, log: Logged[]): RunHooks {
 
 const sequence = (log: Logged[]) => log.map(({ level, hook }) => `${level}:${hook}`);
 
+/** Gives a late abort report the chance to land, then checks the run can still resume from storage. */
+async function expectStillSuspended(agent: any, runId: string, thread: { threadId: string; resourceId: string }) {
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const { runs } = await agent.listSuspendedRuns(thread);
+  expect(runs.map((run: { runId: string }) => run.runId)).toContain(runId);
+}
+
 function toolThenAnswer(llm: any) {
   llm.on(
     { endpoint: 'chat', hasToolResult: false },
@@ -811,7 +818,7 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     if (engine !== 'inngest') expect(getRunAgentScopes(log[1]!.event.requestContext)).toContain('org:a');
   }, 30_000);
 
-  it("report a run aborted through its thread's subscription once its stream ended waiting for approval", async () => {
+  it("report a run aborted through its thread's subscription once its stream ended waiting for approval, when the abort ends it in storage", async () => {
     const log: Logged[] = [];
     const llm = getMock();
     toolThenAnswer(llm);
@@ -840,14 +847,23 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
       subscription.unsubscribe();
     }
 
+    if (!isDurableEngineVariant(engine) || engine === 'inngest') {
+      // The subscription only releases a parked run on the regular loop and on Inngest. Its stored run can still resume,
+      // so it isn't reported as aborted.
+      await expectStillSuspended(agent, output.runId, thread);
+      expect(sequence(log)).toEqual(['agent:onSuspend']);
+      return;
+    }
     await vi.waitFor(() => expect(sequence(log)).toContain('agent:onAbort'));
     await new Promise(resolve => setTimeout(resolve, 100));
     expect(sequence(log)).toEqual(['agent:onSuspend', 'agent:onAbort']);
     expect(log[1]!.event).toMatchObject({ runId: output.runId, eventId: `${output.runId}:abort`, ...thread });
     expect(log[1]!.event.requestContext.get('tenant')).toBe('acme');
+    const { runs } = await agent.listSuspendedRuns(thread);
+    expect(runs.map((run: { runId: string }) => run.runId)).not.toContain(output.runId);
   }, 30_000);
 
-  it("report a run aborted through another process's subscription to its thread once its stream ended waiting for approval", async () => {
+  it("leave a parked run that another process's subscription aborted unreported while its stored run can still resume", async () => {
     const log: Logged[] = [];
     const llm = getMock();
     toolThenAnswer(llm);
@@ -874,11 +890,9 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
       await vi.waitFor(() => expect(subscription.activeRunId()).toBe(output.runId));
       expect(subscription.abort()).toBe(true);
 
-      await vi.waitFor(() => expect(sequence(log)).toContain('agent:onAbort'));
-      await new Promise(resolve => setTimeout(resolve, 100));
-      expect(sequence(log)).toEqual(['agent:onSuspend', 'agent:onAbort']);
-      expect(log[1]!.event).toMatchObject({ runId: output.runId, eventId: `${output.runId}:abort`, ...thread });
-      expect(log[1]!.event.requestContext.get('tenant')).toBe('acme');
+      // The process holding the run only releases it; nothing ends it in storage.
+      await expectStillSuspended(agent, output.runId, thread);
+      expect(sequence(log)).toEqual(['agent:onSuspend']);
     } finally {
       subscription.unsubscribe();
     }

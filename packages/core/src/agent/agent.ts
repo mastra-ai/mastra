@@ -11289,11 +11289,6 @@ export class Agent<
     return true;
   }
 
-  /** @internal Report the abort of a parked run on the regular loop that a thread subscription released. */
-  __reportParkedRunAborted(runId: string, target: { resourceId?: string; threadId: string }): Promise<void> {
-    return this.#reportParkedRunAborted(runId, { target });
-  }
-
   /** Parked runs whose abort this process reported, so its several cleanup paths report it once. */
   #reportedParkedAborts = new Set<string>();
 
