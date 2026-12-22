@@ -661,6 +661,27 @@ describe('KnowledgePageGraph', () => {
         expect(wrapper.getAttribute('aria-label')).not.toContain('not shown');
       });
 
+      it('keeps the pointer and keyboard apart, so one leaving never wipes the other', () => {
+        renderGraph({ pages: linked, knownLinks: known, exactLinkCounts: new Map([['ticket', { in: 1, out: 7 }]]) });
+        const wrapper = (id: string) => {
+          const element = dot(id).closest<HTMLElement>('.react-flow__node');
+          if (!element) throw new Error(`${id} node not drawn`);
+          return element;
+        };
+        const label = () => wrapper('ticket').getAttribute('aria-label');
+        // Focused by keyboard, then the pointer passes over another dot and leaves it.
+        fireEvent.focus(wrapper('ticket'));
+        fireEvent.mouseEnter(dot('faq'));
+        fireEvent.mouseLeave(dot('faq'));
+        expect(label()).toContain('(6 not shown)');
+        fireEvent.blur(wrapper('ticket'));
+        // Hovered by pointer, then keyboard focus passes through another dot and leaves it.
+        fireEvent.mouseEnter(dot('ticket'));
+        fireEvent.focus(wrapper('faq'));
+        fireEvent.blur(wrapper('faq'));
+        expect(label()).toContain('(6 not shown)');
+      });
+
       it('draws links fetched for a hover without counting them, so the dots are not laid out again', () => {
         const withFar = [...linked, page('far', 'support', { name: 'Far', key: 'far' })];
         const fetched = [{ kind: 'link' as const, source: 'far', target: 'faq', count: 1 }];
