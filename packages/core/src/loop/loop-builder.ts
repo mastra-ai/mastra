@@ -1,5 +1,6 @@
 import type { StepResult, ToolSet } from '@internal/ai-sdk-v5';
 import { normalizeToolOutput } from '../agent/message-list/utils/unwrap-legacy-tool-output';
+import type { CreatedAgentSignal } from '../agent/signals';
 import type { MastraDBMessage } from '../memory';
 import { getResumeTracingContext, InternalSpans, SpanType } from '../observability';
 import { safeEnqueue } from '../stream/base';
@@ -14,7 +15,6 @@ import { createStep } from '../workflows/workflow';
 import { BaseAgenticLoopBuilder } from './base-loop-builder';
 import type { LoopContinuationPredicate, LoopStep, LoopWorkflow } from './base-loop-builder';
 import type { LoopRuntime, MainLoopIterationState } from './loop-runtime';
-import type { CreatedAgentSignal } from '../agent/signals';
 import type { RunScopeContext } from './run-scope-access';
 import { readScoped, writeScoped } from './run-scope-access';
 import {
