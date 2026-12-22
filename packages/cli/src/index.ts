@@ -168,10 +168,13 @@ factoryCommand
   .option('-s, --https', 'Enable local HTTPS')
   .option('--request-context-presets <file>', 'Path to request context presets JSON file')
   .option('--debug', 'Enable debug logs', false)
-  .action(async args => {
-    const { startDevServer } = await import('./commands/actions/start-dev-server');
-    return startDevServer({ ...args, factory: true });
-  });
+  .action(
+    lazyAction(() =>
+      import('./commands/actions/start-dev-server').then(
+        m => (args: Parameters<typeof m.startDevServer>[0]) => m.startDevServer({ ...args, factory: true }),
+      ),
+    ),
+  );
 
 program
   .command('build')

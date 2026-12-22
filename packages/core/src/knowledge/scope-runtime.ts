@@ -387,7 +387,10 @@ export class KnowledgeScopeRuntime {
     let page: KnowledgePage | null = null;
     if ('scope' in target) {
       if (!this.compiled.match(target.scope)) {
-        throw new KnowledgeDeclarationError(`Knowledge scope "${target.scope}" does not match a declared scope type.`);
+        throw new KnowledgeDeclarationError(
+          `Knowledge scope "${target.scope}" does not match a declared scope type.`,
+          'KNOWLEDGE_UNDECLARED_SCOPE',
+        );
       }
       [scope] = await storage.getScopesByAddress([target.scope]);
     } else {
@@ -437,23 +440,24 @@ export class KnowledgeScopeRuntime {
    * ordinary page. Template pages belong to config: tools can't move them or merge them away.
    */
   async templatePageRef(page: KnowledgePage): Promise<string | undefined> {
-    if (page.isScope || !page.key) return undefined;
+    if (page.isScope || !page.key || !page.parentId) return undefined;
     const storage = await this.getStorage();
-    const path: string[] = [];
-    let current: KnowledgePage | null = page;
-    while (current && !current.isScope) {
-      if (!current.key) return undefined;
-      path.unshift(current.key);
-      current = current.parentId ? await storage.getPage({ id: current.parentId, read: 'all' }) : null;
+    const parents = await storage.getPageParents({ parentId: page.parentId, read: 'all' });
+    const scope = parents.at(-1);
+    if (!scope?.isScope || !scope.address) return undefined;
+    const path = [page.key];
+    for (const parent of parents.slice(0, -1)) {
+      if (!parent.key) return undefined;
+      path.push(parent.key);
     }
-    if (!current?.address) return undefined;
-    let templates = this.compiled.match(current.address)?.compiled.declaration.pages;
+    path.reverse();
+    let templates = this.compiled.match(scope.address)?.compiled.declaration.pages;
     for (const key of path) {
       const template = templates?.find(entry => entry.key === key);
       if (!template) return undefined;
       templates = template.pages;
     }
-    return `${current.address}#${path.join('/')}`;
+    return `${scope.address}#${path.join('/')}`;
   }
 
   async materializeScope(
@@ -625,7 +629,10 @@ export class KnowledgeScopeRuntime {
   ): Promise<KnowledgePage> {
     const match = this.compiled.match(address);
     if (!match)
-      throw new KnowledgeDeclarationError(`Knowledge scope "${address}" does not match a declared scope type.`);
+      throw new KnowledgeDeclarationError(
+        `Knowledge scope "${address}" does not match a declared scope type.`,
+        'KNOWLEDGE_UNDECLARED_SCOPE',
+      );
     if (ancestors.includes(address))
       throw new KnowledgeDeclarationError(`Knowledge scope placement cycle at "${address}".`);
     // Parent-bound rules need the owner's placement before a template child can be checked.

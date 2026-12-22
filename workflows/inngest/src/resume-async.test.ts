@@ -120,6 +120,21 @@ describe('InngestRun.resumeAsync()', () => {
     expect(sentEvent.data.resume.resumePayload).toEqual({ resumed: 'world' });
   });
 
+  it('resumes a run still in memory under the resourceId it is reopened with (#32405)', async () => {
+    const { run, mastra, workflowsStore } = await createSuspendedRun();
+    const workflow = mastra.getWorkflow('resume-async-wf');
+    await workflow.createRun({ runId: run.runId, resourceId: 'user-1' });
+    const reopened = await workflow.createRun({ runId: run.runId, resourceId: 'user-2' });
+    expect(reopened).toBe(run);
+    // Reopening without one keeps the current owner.
+    await workflow.createRun({ runId: run.runId });
+
+    await run.resumeAsync({ step: 'step1', resumeData: { resumed: 'world' } });
+
+    const stored = await workflowsStore.getWorkflowRunById({ workflowName: 'resume-async-wf', runId: run.runId });
+    expect(stored?.resourceId).toBe('user-2');
+  });
+
   it('updates the snapshot to running before sending the event', async () => {
     const { run, workflowsStore } = await createSuspendedRun();
 

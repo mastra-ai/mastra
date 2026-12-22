@@ -40,7 +40,7 @@ export function createLLMMappingStep<Tools extends ToolSet = ToolSet, OUTPUT = u
   { models, _internal, ...rest }: OuterLLMRun<Tools, OUTPUT>,
   llmExecutionStep: any,
 ) {
-  const scopeCtx: RunScopeContext = { mastra: rest.mastra, runId: rest.runId, _internal };
+  const scopeCtx: RunScopeContext = { mastra: rest.mastra ?? rest.snapshotMastra, runId: rest.runId, _internal };
   /**
    * Output processor handling for tool-result and tool-error chunks.
    *

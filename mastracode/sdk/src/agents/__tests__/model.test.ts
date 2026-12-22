@@ -550,6 +550,28 @@ describe('resolveModel', () => {
       }
     });
 
+    it.each([
+      {
+        modelId: 'openai/gpt-4o',
+        message: /^No model is set for this chat, and its owner has no usable model provider/,
+      },
+      { modelId: 'openai/gpt-5', message: /^No usable openai credential is available for openai\/gpt-5/ },
+    ])('says no model is set only for the unchosen model: $modelId', ({ modelId, message }) => {
+      setCredentialStoreProvider(() => ({
+        allowEnvironmentFallback: false,
+        reload() {},
+        get: () => undefined,
+        getStoredApiKey: () => undefined,
+        getApiKey: async () => undefined,
+      }));
+      const requestContext = new RequestContext();
+      requestContext.set('user', { workosId: 'user-1', organizationId: 'org-1' });
+      requestContext.set('controller', { state: { factoryUnchosenModelId: 'openai/gpt-4o' } });
+
+      expect(() => resolveModel(modelId, { requestContext })).toThrow(message);
+      expect(() => resolveModel(modelId, { requestContext })).toThrow(ProviderAuthRequiredError);
+    });
+
     it('names organization scope when an organization-scoped Factory has no credential', async () => {
       setCredentialStoreProvider(
         () => ({

@@ -35,7 +35,9 @@ import type {
 import { parseSqlIdentifier } from '@mastra/core/utils';
 import { LibSQLDB, resolveClient } from '../../db';
 import type { LibSQLDomainConfig } from '../../db';
+import { isRemoteClient } from '../../db/client';
 import { transformFromSqlRow } from '../../db/utils';
+import { isolateClientWriteLock } from '../../db/write-lock';
 import { runPrune, resolveTargets } from '../../retention';
 
 export class ObservabilityLibSQL extends ObservabilityStorage {
@@ -65,7 +67,8 @@ export class ObservabilityLibSQL extends ObservabilityStorage {
           ? 'remote'
           : undefined;
     this.#db = new LibSQLDB({
-      client,
+      // Keep the remote span queue independent of unrelated writers on the shared client.
+      client: isRemoteClient(client) ? isolateClientWriteLock(client) : client,
       maxRetries: config.maxRetries,
       initialBackoffMs: config.initialBackoffMs,
       getLogger: () => this.logger,

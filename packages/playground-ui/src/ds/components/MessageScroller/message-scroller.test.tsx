@@ -13,7 +13,7 @@ import {
   MessageScrollerViewport,
 } from './message-scroller';
 import type { MessageScrollerDefaultScrollPosition } from './message-scroller';
-import { useMessageScroller } from './message-scroller-hooks';
+import { useOptionalMessageScroller } from './message-scroller-hooks';
 import { startTrip } from './message-scroller-trip';
 
 vi.mock('./message-scroller-trip', () => ({
@@ -21,6 +21,12 @@ vi.mock('./message-scroller-trip', () => ({
 }));
 
 const startTripMock = vi.mocked(startTrip);
+
+const useMessageScroller = () => {
+  const scroller = useOptionalMessageScroller();
+  if (!scroller) throw new Error('Rendered outside MessageScrollerProvider');
+  return scroller;
+};
 
 const lastTrip = () => {
   const call = startTripMock.mock.calls.at(-1);

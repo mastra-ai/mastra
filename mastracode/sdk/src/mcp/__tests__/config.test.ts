@@ -629,7 +629,7 @@ describe('loadMcpConfig', () => {
       mcpServers: { root: { url: 'https://root.example.com/mcp' } },
     });
 
-    const config = loadMcpConfig(projectDir);
+    const config = loadMcpConfig(projectDir, undefined, undefined, true);
 
     expect(config.mcpServers).toEqual({
       root: { url: 'https://root.example.com/mcp', headers: undefined },
@@ -644,7 +644,7 @@ describe('loadMcpConfig', () => {
       mcpServers: { shared: { command: 'project-cmd' } },
     });
 
-    const config = loadMcpConfig(projectDir);
+    const config = loadMcpConfig(projectDir, undefined, undefined, true);
 
     expect(config.mcpServers!['shared']).toEqual({ command: 'project-cmd', args: undefined, env: undefined });
   });
@@ -657,7 +657,7 @@ describe('loadMcpConfig', () => {
       mcpServers: { fromProject: { command: 'b' } },
     });
 
-    const config = loadMcpConfig(projectDir);
+    const config = loadMcpConfig(projectDir, undefined, undefined, true);
 
     expect(Object.keys(config.mcpServers!).sort()).toEqual(['fromProject', 'fromRoot']);
   });
@@ -670,7 +670,7 @@ describe('loadMcpConfig', () => {
       mcpServers: { shared: { command: 'root-cmd' } },
     });
 
-    const config = loadMcpConfig(projectDir);
+    const config = loadMcpConfig(projectDir, undefined, undefined, true);
 
     expect(config.mcpServers!['shared']).toEqual({ command: 'root-cmd', args: undefined, env: undefined });
   });
@@ -683,7 +683,7 @@ describe('loadMcpConfig', () => {
       mcpServers: { shared: { command: 'root-cmd' } },
     });
 
-    const config = loadMcpConfig(projectDir);
+    const config = loadMcpConfig(projectDir, undefined, undefined, true);
 
     expect(config.mcpServers!['shared']).toEqual({ command: 'root-cmd', args: undefined, env: undefined });
   });
@@ -747,7 +747,7 @@ describe('loadMcpConfig', () => {
       mcpServers: { shared: { command: 'mastra-global' } },
     });
 
-    const config = loadMcpConfig(projectDir, '.mastracode', { claudeCodeGlobal: true, codexGlobal: true });
+    const config = loadMcpConfig(projectDir, '.mastracode', { claudeCodeGlobal: true, codexGlobal: true }, true);
 
     expect(config.mcpServers!['shared']).toEqual({ command: 'mastra-global', args: undefined, env: undefined });
   });
@@ -758,7 +758,7 @@ describe('loadMcpConfig', () => {
     fs.mkdirSync(codexDir, { recursive: true });
     fs.writeFileSync(path.join(codexDir, 'config.toml'), 'not valid = [');
 
-    const config = loadMcpConfig(projectDir, '.mastracode', { claudeCodeGlobal: true, codexGlobal: true });
+    const config = loadMcpConfig(projectDir, '.mastracode', { claudeCodeGlobal: true, codexGlobal: true }, true);
 
     expect(config.mcpServers).toBeUndefined();
     expect(config.skippedServers).toBeUndefined();

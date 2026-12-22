@@ -29,32 +29,32 @@ const thread = await memory.updateThreadResourceId({
 
 <PropertiesTable
   content={[
-  {
-    name: 'threadId',
-    type: 'string',
-    description: 'The ID of the thread to transfer.',
-    isOptional: false,
-  },
-  {
-    name: 'resourceId',
-    type: 'string',
-    description: 'The resource that should own the thread after the call.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'threadId',
+      type: 'string',
+      description: 'The ID of the thread to transfer.',
+      isOptional: false,
+    },
+    {
+      name: 'resourceId',
+      type: 'string',
+      description: 'The resource that should own the thread after the call.',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'thread',
-    type: 'StorageThreadType',
-    description:
-      'The updated thread with the new resourceId. If the thread already belongs to the target resource, it is returned unchanged.',
-  },
-]}
+    {
+      name: 'thread',
+      type: 'StorageThreadType',
+      description:
+        'The updated thread with the new resourceId. If the thread already belongs to the target resource, it is returned unchanged.',
+    },
+  ]}
 />
 
 ## Behavior
