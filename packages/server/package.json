@@ -133,6 +133,7 @@
     "@mastra/core": "workspace:*",
     "@mastra/mcp": "workspace:^",
     "@mastra/memory": "workspace:*",
+    "@mastra/observability": "workspace:*",
     "@types/node": "22.20.8",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
