@@ -44,8 +44,8 @@ export const runLookup = (call: { requestContext?: RequestContext } | undefined)
 
 /**
  * The memory store that admits `agent`'s runs to their threads, as its execution engine answers (see
- * `AgentExecutionEngine.threadAdmissionStore`), or `undefined` for an object that is no agent. Every caller (the
- * thread runtime, preparation, abort and settlement) asks here, so they agree.
+ * `AgentExecutionEngine.threadAdmissionStore`), or `undefined` for an object that is no agent. The agent
+ * gives its own code (preparation, resume and abort) the same answer, so they agree with the thread runtime.
  */
 export function threadAdmissionStore(
   agent: unknown,

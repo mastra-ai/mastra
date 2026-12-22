@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 import { createChildProcessMemoryStorage, createSignalAdmissionTest } from '@internal/storage-test-utils';
 import { createClient } from '@libsql/client';
 import type { Client } from '@libsql/client';
-import { createSignal } from '@mastra/core/agent';
 import type { StorageThreadType } from '@mastra/core/memory';
 import type { MastraStorage, MemoryStorage, RunFence } from '@mastra/core/storage';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
