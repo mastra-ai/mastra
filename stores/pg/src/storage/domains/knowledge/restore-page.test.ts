@@ -181,3 +181,61 @@ it('rolls back with an outer journal transaction and reports only committed rest
     stop();
   }
 });
+
+it('restores a page with more linking pages than one refresh covers and keeps the outer transaction usable', async () => {
+  const target = await create('popular');
+  for (let i = 0; i < 101; i++) await create(`popular-source-${i}`, `[[${target.id}]]`);
+  const deleted = await remove(target);
+  const store = await host.getStorage();
+  let warn!: ReturnType<typeof vi.spyOn>;
+  const restored = await store.transaction(async tx => {
+    const nested = new Knowledge({
+      storage: new MastraCompositeStore({ id: 'journal', domains: { knowledge: tx } }),
+      scopes,
+    });
+    warn = vi.spyOn(nested['logger'], 'warn').mockImplementation(() => {});
+    const page = await nested.restoreDeletedPage(input(deleted));
+    await tx.addNote(note(page));
+    return page;
+  });
+  expect(warn).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(/reindexLinks\(\) to repair: .*At least 1 more pages/),
+  );
+  expect(await store.getPage({ id: target.id, read: 'all' })).toEqual(restored);
+  expect((await store.listNotes({ pageId: target.id, read: 'all' })).notes).toHaveLength(1);
+  await host.reindexLinks();
+  const incoming = await store.listPageLinks({ pageIds: [target.id], read: 'all', direction: 'in', limit: 200 });
+  expect(incoming).toHaveLength(101);
+}, 60000);
+
+it('restores a page when 100 pages share its name', async () => {
+  const named = async (i: number) =>
+    (await host.upsertPage({ scope, path: `shared-${i}`, name: 'Shared', body: 'original' })).page;
+  for (let i = 0; i < 99; i++) await named(i);
+  const deleted = await remove(await named(99));
+  const warn = vi.spyOn(host['logger'], 'warn').mockImplementation(() => {});
+  try {
+    const restored = await restore(deleted);
+    expect(restored).toMatchObject({ id: deleted.id, version: deleted.version + 1 });
+    expect(await (await host.getStorage()).getPage({ id: deleted.id, read: 'all' })).toEqual(restored);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/reindexLinks\(\) to repair: .*More than 99 pages are named "Shared"/),
+    );
+  } finally {
+    warn.mockRestore();
+  }
+}, 60000);
+
+it('rolls back when the link refresh fails for any other reason', async () => {
+  const deleted = await remove(await create('refresh-failure'));
+  await expect(
+    host.restoreDeletedPage({
+      ...input(deleted),
+      check: async ({ storage: tx }) => {
+        vi.spyOn(tx, 'listPageBodyLinkSources').mockRejectedValue(new Error('connection lost'));
+        return 'allow';
+      },
+    }),
+  ).rejects.toThrow('connection lost');
+  expect((await (await host.getStorage()).getPage({ id: deleted.id, read: 'all' }))?.version).toBe(deleted.version);
+});
