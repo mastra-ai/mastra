@@ -173,7 +173,8 @@ export function cloneWorkflow<
     options: workflow.options,
   });
 
-  wf.setStepFlow(workflow.stepGraph);
+  wf.steps = { ...workflow.steps };
+  wf.setStepFlow(workflow.stepGraph, workflow.serializedStepGraph);
   wf.commit();
   return wf;
 }

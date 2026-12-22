@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { createWorkflow, createEventedWorkflow, cloneWorkflow } from './create';
+import { cloneWorkflow as cloneEventedWorkflow } from './evented/workflow';
 import { createStep, Workflow } from './workflow';
 
 /**
@@ -121,5 +122,44 @@ describe('cloneWorkflow', () => {
 
     expect(clone.id).not.toBe(original.id);
     expect(clone).not.toBe(original);
+  });
+
+  it('clone exposes the same steps and serialized step graph as the original', () => {
+    const second = createStep({
+      id: 'second',
+      inputSchema: z.object({ v: z.number() }),
+      outputSchema: z.object({ v: z.number() }),
+      execute: async ({ inputData }) => inputData,
+    });
+    const original = createWorkflow({
+      id: 'orig-graph',
+      inputSchema: z.object({ v: z.number() }),
+      outputSchema: z.object({ v: z.number() }),
+    })
+      .then(noop)
+      .then(second)
+      .commit();
+
+    const clone = cloneWorkflow(original, { id: 'copy-graph' });
+
+    expect(Object.keys(clone.steps)).toEqual(Object.keys(original.steps));
+    expect(clone.serializedStepGraph).toEqual(original.serializedStepGraph);
+    expect(clone.serializedStepGraph).toHaveLength(2);
+  });
+
+  it('evented clone exposes the same steps and serialized step graph as the original', () => {
+    const original = createEventedWorkflow({
+      id: 'orig-evented-graph',
+      inputSchema: z.object({ v: z.number() }),
+      outputSchema: z.object({ v: z.number() }),
+    })
+      .then(noop as any)
+      .commit();
+
+    const clone = cloneEventedWorkflow(original as any, { id: 'copy-evented-graph' });
+
+    expect(Object.keys(clone.steps)).toEqual(Object.keys(original.steps));
+    expect(clone.serializedStepGraph).toEqual(original.serializedStepGraph);
+    expect(clone.serializedStepGraph).toHaveLength(1);
   });
 });
