@@ -752,14 +752,20 @@ describe('a thread runs one turn at a time across servers', () => {
       expect(await d.pendingSignals()).toEqual([]);
     }, 180_000);
 
-    it('a message for a turn running on another server follows its ifActive behavior when that is not deliver', async () => {
-      const { d, owner, cold } = await turnRunningElsewhere();
-      cold.send({ cmd: 'signal', active: 'persist', idle: 'discard', text: 'SIGNAL_T kept' });
-      expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'persist' } });
-      cold.send({ cmd: 'signal', active: 'discard', idle: 'persist', text: 'SIGNAL_T dropped' });
-      expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'discard' } });
-      const done = owner.next('done');
-      d.release('first');
+    it.each([
+      ['discard', 'persist'],
+      ['wake', 'wake'],
+    ])(
+      'a message for a turn running on another server follows its ifActive behavior when that is not deliver (ifIdle %s, %s)',
+      async (keptIdle, droppedIdle) => {
+        const { d, owner, cold } = await turnRunningElsewhere();
+        cold.send({ cmd: 'signal', active: 'persist', idle: keptIdle, text: 'SIGNAL_T kept' });
+        expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'persist' } });
+        expect(await storedWith(d, 'SIGNAL_T kept')).toBe(1);
+        cold.send({ cmd: 'signal', active: 'discard', idle: droppedIdle, text: 'SIGNAL_T dropped' });
+        expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'discard' } });
+        const done = owner.next('done');
+        d.release('first');
 
       expect(await done).toMatchObject({ reply: 'noted' });
       expect(d.events('model-open').filter(call => call.signal)).toEqual([]);

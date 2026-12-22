@@ -6513,6 +6513,7 @@ export class AgentThreadStreamRuntime {
     queued: boolean,
     messageScopes: readonly string[] | undefined,
     pinnedRunId: string | undefined,
+    activeBehavior: AgentSignalActiveBehavior,
   ): Promise<SignalRunAnswer | 'start' | undefined> {
     if (!threadOfKey(key)) return undefined;
     const sent = await this.#sendToSignalRun(
@@ -6525,6 +6526,7 @@ export class AgentThreadStreamRuntime {
       queued,
       messageScopes,
       pinnedRunId,
+      activeBehavior,
     );
     if (!sent) return 'start';
     if (state.activeThreadRunIds.get(key) === reservedRunId) {
@@ -6550,7 +6552,7 @@ export class AgentThreadStreamRuntime {
     queued: boolean,
     messageScopes: readonly string[] | undefined,
     pinnedRunId: string | undefined,
-    activeBehavior: AgentSignalActiveBehavior = 'deliver',
+    activeBehavior: AgentSignalActiveBehavior,
   ): Promise<SignalRunAnswer | undefined> {
     const holderRunId = await this.#threadSignalRun(store, agent, key, true);
     if (!holderRunId) return undefined;
@@ -12156,8 +12158,11 @@ export class AgentThreadStreamRuntime {
     // (the signal was queued onto the winning run, not run locally).
     const localClaimedOwner = state.claimedThreadOwners.get(reservedKey);
     const sharePendingAdmission = !localClaimedOwner && !target.ifIdle?.requireClaimedOwner;
-    // The run that won the lease when this pinned signal was discarded; signals that joined this reservation still go there.
-    let pinnedDiscardWinner: string | undefined;
+    // The run holding the thread when this signal was kept from it, by its pin or, at an admitted run, its `ifActive`;
+    // signals that joined this reservation still go there.
+    let keptFromRunId: string | undefined;
+    // Queued input never joins a run, so what to do at an active one doesn't apply to it.
+    const wakeActiveBehavior = waitForIdle ? 'deliver' : activeBehavior;
     const accepted: Promise<SendAgentSignalAccepted<OUTPUT>> = (async () => {
       if (localClaimedOwner) {
         if (state.activeThreadRunIds.get(reservedKey) === reservedRunId) {
@@ -12258,13 +12263,15 @@ export class AgentThreadStreamRuntime {
             waitForIdle,
             messageScopes,
             target.runId,
+            wakeActiveBehavior,
           ),
         () => undefined,
         idleLookup,
       );
       const wake = admitted instanceof Promise ? await admitted : admitted;
       if (wake && wake !== 'start') {
-        if (wake.accepted.action === 'discard') pinnedDiscardWinner = wake.holderRunId;
+        const { action } = wake.accepted;
+        if (action === 'discard' || action === 'persist') keptFromRunId = wake.holderRunId;
         return wake.accepted;
       }
 
@@ -12342,7 +12349,7 @@ export class AgentThreadStreamRuntime {
           winnerRunId !== target.runId &&
           forwardedSignalRunId(lease.owner) !== target.runId
         ) {
-          pinnedDiscardWinner = winnerRunId;
+          keptFromRunId = winnerRunId;
           return { action: 'discard' as const };
         }
         // The winner's scopes are unknown here, so a signal naming scopes waits for it.
@@ -12418,9 +12425,7 @@ export class AgentThreadStreamRuntime {
             return { action: 'remote' as const, runId: admission.runId };
           }
           if (admission.action === 'blocked') return { action: 'blocked' as const, runId: admission.runId };
-          if (admission.action === 'discard' && pinnedDiscardWinner) {
-            return { action: 'remote' as const, runId: pinnedDiscardWinner };
-          }
+          if (keptFromRunId) return { action: 'remote' as const, runId: keptFromRunId };
           throw new Error(`Unexpected ${admission.action} result while reserving ${describeThreadKey(reservedKey)}`);
         }),
       );
@@ -12448,6 +12453,16 @@ export class AgentThreadStreamRuntime {
     // swallowed.
     void accepted.finally(() => this.#releaseUnusedThreadControlSubscription(state, reservedKey)).catch(() => {});
 
+    if (wakeInFlight !== undefined && wakeActiveBehavior === 'persist' && !signal.transient) {
+      const requestContext = target.ifIdle?.streamOptions?.requestContext;
+      const persisted = accepted.then(({ action }) =>
+        action === 'persist'
+          ? this.#persistSignal(agent, joinSignal ?? signal, resourceId, threadId, requestContext, idleLookup)
+          : undefined,
+      );
+      void persisted.catch(() => {});
+      return { signal, accepted, persisted };
+    }
     return {
       signal,
       accepted,
