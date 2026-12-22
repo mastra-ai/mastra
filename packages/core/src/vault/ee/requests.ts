@@ -60,7 +60,7 @@ export interface VaultRequests {
   open(input: { ticket: string; caller: VaultCaller }): Promise<VaultCredentialRequest | null>;
   /**
    * Stores the values as a grant owned by the user and delegated to the requesting agent. One use only.
-   * Replaces field credentials the same agent already holds from this user for any of the same hosts.
+   * Replaces field credentials the same agent already holds from this user when the new hosts cover all of theirs.
    */
   submit(input: {
     ticket: string;

@@ -462,7 +462,7 @@ export class Vault implements VaultBroker {
       },
     };
   }
-  /** `requestId` becomes the grant ID, and the grant takes over the hosts of the same user and agent's earlier `fields` grants. */
+  /** `requestId` becomes the grant ID, and the grant replaces the same user and agent's earlier `fields` grants whose hosts it fully covers. */
   #grants(bound?: VaultSubject, principal?: VaultPrincipal, requestId?: string): VaultBroker['grants'] {
     return {
       create: async input => {
@@ -553,7 +553,12 @@ export class Vault implements VaultBroker {
               g.hosts.some(a => grantHosts.some(b => hostCovers(a, b) || hostCovers(b, a))),
           );
         const existing = clashes(await this.#opts.storage.listActiveGrants(ownerKey));
-        const taken = existing.find(g => requestId === undefined || g.credential.type !== 'fields');
+        // Replacing a grant that reaches further would silently cut off its other hosts.
+        const replaceable = (g: StorageVaultGrant) =>
+          requestId !== undefined &&
+          g.credential.type === 'fields' &&
+          g.hosts.every(old => grantHosts.some(host => hostCovers(host, old)));
+        const taken = existing.find(g => !replaceable(g));
         if (taken) throw new Error(`A Vault grant for these hosts already exists: ${taken.label}`);
         const row: Omit<StorageVaultGrant, keyof VaultAuthority> = {
           id,

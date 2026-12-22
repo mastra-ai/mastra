@@ -221,6 +221,23 @@ describe('Vault credential requests', () => {
     ).toMatchObject({ ok: true, headers: { Authorization: 'Bearer right' } });
   });
 
+  it.each([
+    ['a wildcard', ['*.acme.test'], ['api.acme.test']],
+    ['a second host', ['api.acme.test', 'billing.acme.test'], ['api.acme.test']],
+  ])('does not replace a grant that reaches further through %s', async (_name, wide, narrow) => {
+    const vault = await setup();
+    const answer = async (hosts: string[]) => {
+      const req = await vault.requests.create(caller, { ...ask, hosts });
+      return vault.requests.submit({ ticket: req.ticket, requestContext: as('u'), values });
+    };
+    const kept = await answer(wide);
+    await expect(answer(narrow)).rejects.toThrow('already exists');
+    expect((await vault.grants.list({ orgId: 'o', userId: 'u' })).map(g => g.id)).toEqual([kept.id]);
+
+    const wider = await answer(['*.acme.test']);
+    expect((await vault.grants.list({ orgId: 'o', userId: 'u' })).map(g => g.id)).toEqual([wider.id]);
+  });
+
   it('does not replace a grant the user set up another way', async () => {
     const vault = await setup();
     const kept = await vault.grants.create({
