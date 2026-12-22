@@ -555,6 +555,7 @@ it('inlines named references for Google v1 without changing current providers', 
   expect(sent(schema).properties.category).toEqual(ref);
   const legacy = new GoogleSchemaCompatLayer(model).processToJSONSchema(toStandardSchema(schema));
   expect(legacy.properties?.category).toEqual({
+    additionalProperties: false,
     type: 'object',
     properties: { name: { type: 'string' }, children: { type: 'array', items: { type: 'object' } } },
   });
