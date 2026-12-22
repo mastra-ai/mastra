@@ -13,6 +13,7 @@ import { MockStore } from '../../../storage/mock';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import { getRunAgentScopes, resolveAgentScopes } from '../../scopes';
+import { DurableStepIds } from '../constants';
 import { createDurableAgent } from '../create-durable-agent';
 import { createEventedAgent } from '../create-evented-agent';
 import { prepareForDurableExecution } from '../preparation';
@@ -271,6 +272,46 @@ describe.each([
       expect(reported).toEqual([expected]);
     },
   );
+
+  it('reports a parked run aborted where it started with the scopes a later checkpoint narrowed it to', async () => {
+    const storage = new MockStore();
+    const reported: string[][] = [];
+    const { agent } = approvalAgent({
+      runHooks: { onAbort: ({ requestContext }) => void reported.push(getRunAgentScopes(requestContext)) },
+    });
+    new Mastra({ logger: false, storage, agents: { scopedAgent: agent } });
+    let suspended: unknown;
+    const initial = await agent.stream('go', { scopes: ['org:a'], onSuspended: data => (suspended = data) });
+    await vi.waitFor(() => expect(suspended).toBeDefined());
+
+    // Another worker resumed the run and parked it again without the scope, while this process still holds the
+    // context the run started with.
+    const store = (await storage.getStore('workflows'))!;
+    const { runs } = await store.listWorkflowRuns({ workflowName: DurableStepIds.AGENTIC_EXECUTION });
+    expect(runs).toHaveLength(1);
+    const snapshot = await store.loadWorkflowSnapshot({
+      workflowName: DurableStepIds.AGENTIC_EXECUTION,
+      runId: runs[0]!.runId,
+    });
+    const toolCall = snapshot!.context[DurableStepIds.TOOL_CALL] as { suspendPayload?: Record<string, any> };
+    for (const payload of [
+      toolCall.suspendPayload,
+      ...(toolCall.suspendPayload?.__workflow_meta?.foreachOutput ?? []).map(
+        (call: { suspendPayload?: unknown }) => call.suspendPayload,
+      ),
+    ]) {
+      if (payload?.scopeGrant) payload.scopeGrant = { version: 1, scopes: [] };
+    }
+    await store.persistWorkflowSnapshot({
+      workflowName: DurableStepIds.AGENTIC_EXECUTION,
+      runId: runs[0]!.runId,
+      snapshot: snapshot!,
+    });
+
+    await expect(agent.__abortRunAcknowledged(initial.runId)).resolves.toBe(true);
+    await vi.waitFor(() => expect(reported).toHaveLength(1));
+    expect(reported).toEqual([[]]);
+  });
 
   it('resume keeps the suspended run scopes and accepts a subset from middleware', async () => {
     const { agent, initial, toolSeen } = await suspendForApproval(['org:a', 'resource:u1', 'thread:t1', 'team:core']);
