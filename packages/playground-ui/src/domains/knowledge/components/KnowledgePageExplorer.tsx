@@ -1527,8 +1527,9 @@ export function KnowledgePageExplorer({
     if (pageId && graphContainer.current) focusGraphNode(graphContainer.current, pageId);
   };
   const onPageKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    // An open mention popup takes the Escape first, through its own listener.
-    if (!showPage || !openedFromGraph || mention || !isPageEscape(event)) return;
+    // A mention popup on screen takes the Escape first, through its own listener. One hidden with the graph can't.
+    const popupShown = !!mention && graphShown;
+    if (!showPage || !openedFromGraph || popupShown || !isPageEscape(event)) return;
     event.preventDefault();
     returnToGraph();
   };

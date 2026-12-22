@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '../../../../test/render';
 import type { KnowledgePagePayload } from '../../pageTypes';
@@ -119,6 +119,8 @@ const focused = () => {
   return document.activeElement;
 };
 
+afterEach(() => vi.unstubAllGlobals());
+
 describe('KnowledgePageExplorer Escape from the page view', () => {
   it('goes back to the graph from a page opened by clicking its node, keeps it selected and focuses its node', async () => {
     renderWithProviders(<Host />);
@@ -194,5 +196,32 @@ describe('KnowledgePageExplorer Escape from the page view', () => {
     fireEvent.keyDown(focused(), { key: 'Escape' });
     expect(popup()).toBeNull();
     expect(view()).toBe('page');
+  });
+
+  it('returns to the graph when the window narrows with a mention popup open, since the popup is gone', () => {
+    // A window that can turn phone-width mid-test, telling the explorer's media query when it does.
+    let narrow = false;
+    const listeners = new Set<() => void>();
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      get matches() {
+        return narrow && query.includes('max-width');
+      },
+      addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+    }));
+    renderWithProviders(<Host />);
+    const line = document.querySelector('.react-flow__edge[data-id="mention:onboarding->billing"]');
+    if (!line) throw new Error('mention line not drawn');
+    fireEvent.click(line);
+    fireEvent.click(
+      within(screen.getByRole('region', { name: 'Page details' })).getByRole('button', { name: 'Open page' }),
+    );
+    act(() => {
+      narrow = true;
+      for (const listener of listeners) listener();
+    });
+    expect(screen.queryByLabelText('Customer onboarding mentions Billing and refunds')).toBeNull();
+    fireEvent.keyDown(pageRegion(), { key: 'Escape' });
+    expect(view()).toBe('graph');
   });
 });
