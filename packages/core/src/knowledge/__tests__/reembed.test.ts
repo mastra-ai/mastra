@@ -311,6 +311,40 @@ describe('Knowledge reembed()', () => {
       expect(vector.sources()).not.toContain(`page:${a!.id}`);
       expect(vector.sources()).not.toContain(`page:${b!.id}`);
     });
+    it.each([2, 4, 6])('checks the current dimension before replaying a cursor with %i saved pages', async saved => {
+      const { nextCursor } = await make().reembed({ limit: 2 });
+      expect(nextCursor).toBeDefined();
+      const tail = await make().reembed({ cursor: nextCursor, limit: saved === 2 ? 4 : saved - 2 });
+      expect(tail.nextCursor).toBeDefined();
+      const cursor = saved === 2 ? tail.nextCursor : nextCursor;
+      const prior = vector.ids();
+      batches.length = 0;
+      state.dimension = 8;
+      await expect(make().reembed({ cursor })).rejects.toThrow(/from the start/);
+      expect(batches).toEqual([['dimension']]);
+      expect(vector.ids()).toEqual(prior);
+      const manifest = await new KnowledgeSemanticIndex(vector, embedder(state), async () => (await storage.getStore('knowledge'))!).manifest();
+      expect((await manifest.state())?.state).toMatchObject({ dimension: 4, ready: false });
+      expect((await make().reembed()).failed).toEqual([]);
+      expect((await manifest.state())?.state).toMatchObject({ dimension: 8, ready: true });
+      expect(vector.ids()).toHaveLength(7);
+      expect([...vector.indexes.values()].flatMap(index => [...index.rows.values()]).every(row => row.length === 8)).toBe(true);
+    });
+    it('probes once on same-dimension cursor replay without repeating saved inputs', async () => {
+      const first = await make().reembed({ limit: 2 });
+      batches.length = 0;
+      await make().reembed({ cursor: first.nextCursor, limit: 4 });
+      expect(batches.flat()).not.toContain('dimension');
+      batches.length = 0;
+      state.rateLimited = 10;
+      const paused = await make().reembed({ cursor: first.nextCursor });
+      expect(paused.rateLimited).toBe(true);
+      expect(paused.nextCursor).toBeDefined();
+      state.rateLimited = 0;
+      batches.length = 0;
+      expect((await make().reembed({ cursor: paused.nextCursor })).failed).toEqual([]);
+      expect(batches).toEqual([['dimension']]);
+    });
     it('does not reuse an incomplete generation after the model dimension changes', async () => {
       await make().reembed({ limit: 2 });
       state.dimension = 8;
