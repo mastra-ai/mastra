@@ -91,10 +91,19 @@ import type { LibSQLDomainConfig } from '../../db';
 import type {
   SqliteClient as Client,
   SqliteInValue as InValue,
+  SqliteResultSet,
+  SqliteStatement,
   SqliteTransaction as Transaction,
 } from '../../db/client';
 import { isRemoteClient } from '../../db/client';
-import { assertRunFence, DB_NOW_MS, inWriteTransaction, withRunFence } from '../../db/run-fencing';
+import {
+  assertRunFence,
+  DB_NOW_MS,
+  gateOnRunFence,
+  inWriteTransaction,
+  runFencedBatch,
+  withRunFence,
+} from '../../db/run-fencing';
 import type { RunFenceCheck, SqliteWriter } from '../../db/run-fencing';
 import { buildSelectColumns } from '../../db/utils';
 import { withClientWriteLock } from '../../db/write-lock';
@@ -2330,25 +2339,24 @@ export class MemoryLibSQL extends MemoryStorage {
       // Taken rows belong to the thread, not to a run. A second live run taking on this thread is a
       // bug outside storage; this does not guard against it. Rows of a run that ended without its
       // close come back here, consumed ones included, instead of staying out of reach.
-      // With a fence, the same statements run in a write transaction behind its check.
-      const [, claimed] = await this.#fencedWrite(
+      // With a fence, every statement is gated on it, in one batch behind its check.
+      const [, claimed] = await this.#signalRunBatch(
         'claimPendingSignals',
         this.#signalRunFenceCheck(fence, runId, 'claimPendingSignals'),
-        writer =>
-          writer.batch([
-            {
-              sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ? WHERE thread_id = ? AND ${isSignalRun}`,
-              args: [takenThreadId, pendingQueueThreadId(threadId), threadId, runId],
-            },
-            {
-              // consumedIds can hold every signal a long run consumed, so it is bound as one JSON
-              // array. Rows are sorted after the read.
-              sql: `SELECT id, content, role, type, "createdAt", thread_id, ${THREAD_RESOURCE_ID_COLUMN}
-                    FROM "${TABLE_MESSAGES}"
-                    WHERE thread_id = ? AND id NOT IN (SELECT value FROM json_each(?)) AND ${isSignalRun}`,
-              args: [threadId, takenThreadId, JSON.stringify(consumedIds), threadId, runId],
-            },
-          ]),
+        [
+          {
+            sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ? WHERE thread_id = ? AND ${isSignalRun}`,
+            args: [takenThreadId, pendingQueueThreadId(threadId), threadId, runId],
+          },
+          {
+            // consumedIds can hold every signal a long run consumed, so it is bound as one JSON
+            // array. Rows are sorted after the read.
+            sql: `SELECT id, content, role, type, "createdAt", thread_id, ${THREAD_RESOURCE_ID_COLUMN}
+                  FROM "${TABLE_MESSAGES}"
+                  WHERE thread_id = ? AND id NOT IN (SELECT value FROM json_each(?)) AND ${isSignalRun}`,
+            args: [threadId, takenThreadId, JSON.stringify(consumedIds), threadId, runId],
+          },
+        ],
       );
       return this.#parseSignalRows(threadId, claimed!.rows);
     } catch (error) {
@@ -2376,46 +2384,60 @@ export class MemoryLibSQL extends MemoryStorage {
       // thread is a bug outside storage; this does not guard against it. The delete goes by id;
       // ids are assumed unique.
       // The move reads the signal run before the last statement clears it.
-      await this.#fencedWrite(
-        'closeSignalRun',
-        this.#signalRunFenceCheck(fence, runId, 'closeSignalRun'),
-        async writer => {
-          if (fence) {
-            // A fenced close of a run that is no longer the signal run deletes nothing: whoever moved the
-            // signal run on (`tryAdmitSignalRun` with this run as predecessor) settled its rows, and a
-            // consumed id left under taken now belongs to that successor.
-            const thread = await writer.execute({
-              sql: `SELECT "signalRunId" FROM "${TABLE_THREADS}" WHERE id = ?`,
-              args: [threadId],
-            });
-            if (thread.rows[0]?.signalRunId !== runId) return;
-          }
-          await writer.batch([
-            {
+      const isSignalRun = `EXISTS (SELECT 1 FROM "${TABLE_THREADS}" WHERE id = ? AND "signalRunId" = ?)`;
+      await this.#signalRunBatch('closeSignalRun', this.#signalRunFenceCheck(fence, runId, 'closeSignalRun'), [
+        // A fenced close of a run that is no longer the signal run deletes nothing: whoever moved the
+        // signal run on (`tryAdmitSignalRun` with this run as predecessor) settled its rows, and a
+        // consumed id left under taken now belongs to that successor.
+        fence
+          ? {
+              sql: `DELETE FROM "${TABLE_MESSAGES}"
+                    WHERE thread_id = ? AND id IN (SELECT value FROM json_each(?)) AND ${isSignalRun}`,
+              args: [takenThreadId, JSON.stringify(consumedIds), threadId, runId],
+            }
+          : {
               sql: `DELETE FROM "${TABLE_MESSAGES}" WHERE thread_id = ? AND id IN (SELECT value FROM json_each(?))`,
               args: [takenThreadId, JSON.stringify(consumedIds)],
             },
-            {
-              sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ?
-                    WHERE thread_id = ? AND EXISTS (SELECT 1 FROM "${TABLE_THREADS}" WHERE id = ? AND "signalRunId" = ?)`,
-              args: [pendingQueueThreadId(threadId), takenThreadId, threadId, runId],
-            },
-            {
-              sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ?
-                    WHERE thread_id = ? AND EXISTS (SELECT 1 FROM "${TABLE_THREADS}" WHERE id = ? AND "signalRunId" = ?)`,
-              args: [pendingQueueThreadId(threadId), queuedQueueThreadId(threadId), threadId, runId],
-            },
-            {
-              sql: `UPDATE "${TABLE_THREADS}" SET "signalRunId" = NULL WHERE id = ? AND "signalRunId" = ?`,
-              args: [threadId, runId],
-            },
-          ]);
+        {
+          sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ? WHERE thread_id = ? AND ${isSignalRun}`,
+          args: [pendingQueueThreadId(threadId), takenThreadId, threadId, runId],
         },
-      );
+        {
+          sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ? WHERE thread_id = ? AND ${isSignalRun}`,
+          args: [pendingQueueThreadId(threadId), queuedQueueThreadId(threadId), threadId, runId],
+        },
+        {
+          sql: `UPDATE "${TABLE_THREADS}" SET "signalRunId" = NULL WHERE id = ? AND "signalRunId" = ?`,
+          args: [threadId, runId],
+        },
+      ]);
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
       throw this.#pendingSignalError('CLOSE_SIGNAL_RUN', error, { threadId, runId });
     }
+  }
+
+  /**
+   * Runs a claim's or a close's statements as one batch, retried like `#write`. With `check`, every statement is
+   * gated on the fence and the batch reads the fence first, so a refused call writes nothing and a remote database
+   * sees one request.
+   */
+  #signalRunBatch(
+    operation: string,
+    check: RunFenceCheck | undefined,
+    statements: SqliteStatement[],
+  ): Promise<SqliteResultSet[]> {
+    if (!check) return this.#write(operation, () => this.#client.batch(statements, 'write'));
+    return this.#db.executeWriteOperationWithRetry(
+      () =>
+        runFencedBatch(
+          this.#client,
+          check,
+          statements.map(statement => gateOnRunFence(statement, check)),
+        ),
+      operation,
+    );
   }
 
   /** The check of a claim or close that carries `fence`: it must be `runId`'s current memory fence. */
