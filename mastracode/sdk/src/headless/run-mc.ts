@@ -228,7 +228,13 @@ async function checkModel<TState extends Record<string, unknown>>(
 
   const { provider, modelId: modelName } = parseModelString(modelId);
   const providerConfig = provider ? getProviderConfig(provider) : undefined;
-  if (!provider || !providerConfig || /\s/.test(modelId) || available.some(model => model.provider === provider)) {
+  if (
+    !provider ||
+    !providerConfig ||
+    /\s/.test(modelId) ||
+    modelName.split('/').includes('') ||
+    available.some(model => model.provider === provider)
+  ) {
     return { ok: false, reason: 'unknown' };
   }
 

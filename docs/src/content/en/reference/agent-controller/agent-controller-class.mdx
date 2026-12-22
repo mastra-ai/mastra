@@ -818,7 +818,9 @@ Returns: `Promise<ModelAuthStatus>`
 Return authentication status for any model ID, without a session or the model catalog.
 
 ```typescript
-const { hasAuth, apiKeyEnvVar } = await controller.getModelAuthStatus('anthropic/claude-sonnet-5-5')
+const { hasAuth, apiKeyEnvVar } = await controller.getModelAuthStatus(
+  '__ROUTER_ANTHROPIC_MODEL_SONNET__',
+)
 ```
 
 Returns: `Promise<ModelAuthStatus>`

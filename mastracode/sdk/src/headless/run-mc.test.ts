@@ -714,7 +714,7 @@ describe('runMC model check without a model catalog', () => {
   interface RunOptions {
     catalog?: () => Promise<any[]>;
     gateways?: MastraModelGatewayInterface[];
-    /** Shape the controller like @mastra/core 1.83.0-alpha.0, the oldest core in the peer range. */
+    /** Shape the controller like @mastra/core 1.90.0-alpha.15, the oldest core in the peer range. */
     withoutModelAuthStatus?: boolean;
   }
 
@@ -815,14 +815,17 @@ describe('runMC model check without a model catalog', () => {
     expect(doStream).not.toHaveBeenCalled();
   });
 
-  it.each(['does-not-exist/model', 'claude-sonnet-5-5', 'anthropic/'])('still rejects %s', async model => {
-    vi.stubEnv('ANTHROPIC_API_KEY', 'sk-test');
+  it.each(['does-not-exist/model', 'claude-sonnet-5-5', 'anthropic/', 'anthropic//', 'anthropic/a//b'])(
+    'still rejects %s',
+    async model => {
+      vi.stubEnv('ANTHROPIC_API_KEY', 'sk-test');
 
-    const { result, doStream } = await runWithModel(model, { catalog: async () => [] });
+      const { result, doStream } = await runWithModel(model, { catalog: async () => [] });
 
-    expect(result.error?.message).toBe(`Unknown model: "${model}"`);
-    expect(doStream).not.toHaveBeenCalled();
-  });
+      expect(result.error?.message).toBe(`Unknown model: "${model}"`);
+      expect(doStream).not.toHaveBeenCalled();
+    },
+  );
 
   it('still rejects a model the catalog does not list for a listed provider', async () => {
     vi.stubEnv('ANTHROPIC_API_KEY', 'sk-test');
