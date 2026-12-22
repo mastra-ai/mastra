@@ -2261,17 +2261,13 @@ export class Agent<
       // The memory is a fixed instance, so it is the same without the request context.
       return engine.threadAdmissionStore(this.__getFixedMemory(), () => this.getMemory({}), buses);
     }
+    const { requestContext } = lookup;
     return (async () => {
-      const { requestContext } = lookup;
+      // Without run claims every run takes the lease, whatever memory the function returns.
+      if (!(await supportsRunFencing(await this.#mastra?.getStorage()?.getStore('workflows')))) return undefined;
       if (!lookup.memory && !requestContext) throw new Error('Memory given as a function needs a request context');
-      try {
-        const memory = await (lookup.memory ??= this.getMemory({ requestContext }));
-        return await engine.threadAdmissionStore(memory, async () => memory, buses);
-      } catch (error) {
-        // The next question with this lookup calls the function again.
-        lookup.memory = undefined;
-        throw error;
-      }
+      const memory = (lookup.memory ??= await this.getMemory({ requestContext }));
+      return engine.threadAdmissionStore(memory, async () => memory, buses);
     })();
   }
 
@@ -2283,7 +2279,7 @@ export class Agent<
   /** Whether this agent's runs are admitted to their threads or lease them; see `AgentExecutionEngine.admittedOrLeased`. @internal */
   __admittedOrLeased<T>(
     admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
-    leased: (lookupFailed?: boolean) => T | Promise<T>,
+    leased: () => T | Promise<T>,
     lookup?: AdmissionLookup,
   ): T | Promise<T> {
     // Unregistered agents are never admitted, and never ask the engine, as `__usesSharedRunLog`.

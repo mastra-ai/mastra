@@ -12,7 +12,7 @@ import type { DynamicArgument } from '../../types';
 import { Agent } from '../agent';
 import { maySignalsBeStored } from '../stored-signals';
 import { closeStoredSignalRun } from './stored-signal-drain';
-import { admittedOrLeased, threadAdmissionStore } from './thread-admission';
+import { threadAdmissionStore } from './thread-admission';
 
 /** Storage whose memory store admits signal runs, as a shared database's adapter does. */
 function admittingStorage() {
@@ -193,12 +193,7 @@ describe('memory given as a function of the request context', () => {
     expect(await threadAdmissionStore(agent, lookup)).toBe(admitting.memory);
     expect(calls).toEqual(['acme']);
 
-    const decided = await admittedOrLeased<string>(
-      agent,
-      () => 'admitted',
-      unresolved => (unresolved ? 'unresolved' : 'leased'),
-    );
-    expect(decided).toBe('unresolved');
+    await expect(threadAdmissionStore(agent)).rejects.toThrow('needs a request context');
     // It may store them: a sender waits for the run's answer rather than being told of a delivery nothing kept.
     expect(maySignalsBeStored(agent)).toBe(true);
     expect(calls).toEqual(['acme']);
@@ -222,6 +217,49 @@ describe('memory given as a function of the request context', () => {
 
     expect([admitted.admitted, leased.admitted]).toEqual([true, false]);
     expect(admitted.calls).toBe(leased.calls);
+  });
+});
+
+describe('a read-only run', () => {
+  // Sent while the model call that then failed was open, so no model call of that run ever showed it.
+  it('that fails before it reads a message sent to it leaves it for one more turn, without the thread lease', async () => {
+    const storage = new InMemoryStore();
+    const pubsub = new EventEmitterPubSub();
+    const lease = vi.spyOn(pubsub, 'acquireLease');
+    const transfer = vi.spyOn(pubsub, 'transferLease');
+    const { agent } = nativeAgent(new MockMemory({ storage }), storage, pubsub);
+    const target = { threadId: 'thread', resourceId: 'resource' };
+    const prompts: string[] = [];
+    let opened!: () => void;
+    let fail!: () => void;
+    const open = new Promise<void>(resolve => (opened = resolve));
+    const failing = new Promise<void>(resolve => (fail = resolve));
+    const answer = answering('done');
+    agent.__updateModel({
+      model: new MockLanguageModelV2({
+        doStream: async options => {
+          prompts.push(JSON.stringify(options.prompt));
+          if (prompts.length > 1) return answer.doStream(options);
+          opened();
+          await failing;
+          throw new Error('model down');
+        },
+      }),
+    });
+
+    const output = await agent.stream('hello', {
+      memory: { thread: 'thread', resource: 'resource', options: { readOnly: true } },
+      modelSettings: { maxRetries: 0 },
+    });
+    const drained = output.consumeStream();
+    await open;
+    await agent.sendSignal({ type: 'user', contents: 'NEVER_READ' }, target).accepted;
+    fail();
+    await drained;
+
+    await vi.waitFor(() => expect(prompts.filter(prompt => prompt.includes('NEVER_READ'))).toHaveLength(1));
+    const threadKey = [target.resourceId, target.threadId].join('\u0000');
+    expect([...lease.mock.calls, ...transfer.mock.calls].filter(([key]) => key === threadKey)).toEqual([]);
   });
 });
 
