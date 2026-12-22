@@ -24,4 +24,4 @@ await ctx.vault.fetch('https://api.acme.com/login', {
 });
 ```
 
-References work in headers, JSON bodies and form bodies, and only for hosts the grant allows. Set `header` and `format` on the credential to send the fields as a header automatically.
+References work in headers, JSON bodies and form bodies, and only for hosts the grant allows. Vault refuses references in headers it does not forward, such as `cookie`. Set `header` and `format` on the credential to send the fields as a header automatically.

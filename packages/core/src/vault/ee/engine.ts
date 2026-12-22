@@ -978,7 +978,12 @@ export class Vault implements VaultBroker {
     }
     // Tool calls only: proxied sandbox traffic may carry this text literally.
     if (context) references = findReferences(request, body);
-    if (references && !references.allowedBy(decision.grant)) {
+    const forwarded = new Headers(request.headers);
+    stripTransportHeaders(forwarded);
+    // `send` replaces these.
+    for (const name of ['host', 'content-length', 'accept-encoding']) forwarded.delete(name);
+    const sendsHeader = (name: string) => name === 'authorization' || forwarded.has(name);
+    if (references && !references.allowedBy(decision.grant, sendsHeader)) {
       const { session, grant } = decision;
       await audit(403, {
         sessionId: session.sessionId,

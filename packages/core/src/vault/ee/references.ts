@@ -19,8 +19,8 @@ function bodyType(headers: Headers) {
 
 /** A request whose headers or body hold `{{vault:<grantId>.<field>}}` references. */
 export interface ReferencedRequest {
-  /** Whether every reference may be filled in from `grant`. */
-  allowedBy(grant: VaultGrant): boolean;
+  /** Whether every reference may be filled in from `grant` and sits in a header that is sent upstream. */
+  allowedBy(grant: VaultGrant, sendsHeader: (name: string) => boolean): boolean;
   /** Returns only the headers that held references. Throws, without the value, if a header would be invalid. */
   fill(values: Record<string, string>): { headers: Record<string, string>; body: ArrayBuffer | undefined };
 }
@@ -39,8 +39,9 @@ export function findReferences(request: Request, body: ArrayBuffer | undefined):
   if (!inUrl && references.length === 0) return undefined;
 
   return {
-    allowedBy: ({ id, credential }) =>
+    allowedBy: ({ id, credential }, sendsHeader) =>
       !inUrl &&
+      headers.every(([name]) => sendsHeader(name)) &&
       // Only these body types have a known way to escape the value.
       (bodyReferences.length === 0 || type !== 'other') &&
       credential.type === 'fields' &&

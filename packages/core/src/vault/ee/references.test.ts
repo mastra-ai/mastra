@@ -93,6 +93,20 @@ describe('Vault references in ctx.vault.fetch', () => {
     expect(events.at(-1)).toMatchObject({ rejection: 'reference_not_allowed', context: { toolName: 'login' } });
   });
 
+  it.each([
+    ['cookie', {}],
+    ['proxy-authorization', {}],
+    ['accept-encoding', {}],
+    ['x-login', { connection: 'x-login' }],
+  ])('refuses a reference in %s, which is not sent upstream', async (name, extra) => {
+    const { client, acme, sent, events } = await setup('plain-secret');
+    const res = await client.fetch('https://api.acme.com/me', { headers: { ...extra, [name]: ref(acme.id) } });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'vault: reference_not_allowed' });
+    expect(sent).toHaveLength(0);
+    expect(events.at(-1)).toMatchObject({ rejection: 'reference_not_allowed' });
+  });
+
   it('refuses a reference in the URL', async () => {
     const { client, acme, sent } = await setup();
     const res = await client.fetch(`https://api.acme.com/login?p=${encodeURIComponent(ref(acme.id))}`);
