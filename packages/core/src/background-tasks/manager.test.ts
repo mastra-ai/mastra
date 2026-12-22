@@ -1280,6 +1280,51 @@ describe('BackgroundTaskManager', () => {
       expect(mismatch).toEqual([]);
     });
 
+    it('does not let a snapshot row read before a resume overwrite the live resume', async () => {
+      const resumeGate = Promise.withResolvers<void>();
+      const { task } = await manager.enqueue(
+        { toolName: 't', toolCallId: 'csusp-race', args: {}, agentId: 'a1', runId: 'r-race' },
+        ctx(
+          vi.fn(async (_args, opts: any) => {
+            if (!opts.resumeData) {
+              await opts.suspend({ ask: 'later' });
+              return undefined;
+            }
+            await resumeGate.promise;
+            return 'done';
+          }),
+        ),
+      );
+      await tick(200);
+      expect((await manager.getTask(task.id))?.status).toBe('suspended');
+
+      // The snapshot read returns the pre-resume row, but only after the
+      // resume has committed and its live event has reached the stream.
+      const storage = await manager.getStorage();
+      const original = storage.listTasks.bind(storage);
+      const listSpy = vi.spyOn(storage, 'listTasks').mockImplementationOnce(async filter => {
+        const stale = await original(filter);
+        await manager.resume(task.id, { go: true });
+        await tick(100);
+        return stale;
+      });
+
+      const chunks: any[] = [];
+      const abortController = new AbortController();
+      const stream = manager.stream({ runId: 'r-race', abortSignal: abortController.signal });
+      const consumer = (async () => {
+        for await (const chunk of stream as any) chunks.push(chunk);
+      })();
+      await tick(300);
+      abortController.abort();
+      await consumer;
+      resumeGate.resolve();
+      listSpy.mockRestore();
+
+      expect(chunks.map(c => c.type)).toContain('background-task-resumed');
+      expect(chunks.map(c => c.type)).not.toContain('background-task-suspended');
+    });
+
     describe('waitForCompletion({ settleOnSuspend }) after resume', () => {
       // The handle resumes a suspended task while a blocker holds the only slot, so the resume is
       // queued and the row keeps its answered suspension until the blocker finishes.

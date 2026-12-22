@@ -1054,6 +1054,9 @@ export class BackgroundTaskManager {
 
     return new ReadableStream({
       async start(controller) {
+        // Tasks that already had a live event on this stream; a snapshot row
+        // read concurrently may be older, so it must not overwrite them.
+        const liveTaskIds = new Set<string>();
         // 1. Subscribe to live events first (so we don't miss anything between snapshot and subscribe)
         const handler = async (event: Event) => {
           const status = EVENT_STATUS_MAP[event.type];
@@ -1065,6 +1068,7 @@ export class BackgroundTaskManager {
           if (threadId && data.threadId !== threadId) return;
           if (!matchesResource(data.resourceId)) return;
           if (taskId && data.taskId !== taskId) return;
+          liveTaskIds.add(data.taskId);
 
           const payload: Record<string, unknown> = {
             taskId: data.taskId,
@@ -1179,6 +1183,7 @@ export class BackgroundTaskManager {
           for (const task of existing) {
             if (abortSignal?.aborted) break;
             if (!matchesResource(task.resourceId)) continue;
+            if (liveTaskIds.has(task.id)) continue;
             try {
               controller.enqueue(snapshotChunk(task));
             } catch {
