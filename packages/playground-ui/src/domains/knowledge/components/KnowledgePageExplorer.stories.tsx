@@ -67,6 +67,7 @@ const studio = page('studio', 'projects', {
   body: [
     '## Why',
     'Teams want one place to build, deploy and watch their agents, so Studio moves into Platform.',
+    'Dates follow the [[linear:lin_01M6M0HHKH3T8VAWTWZ13MKNCE#linear/document/launch-plan]].',
     '## Milestones',
     ...Array.from(
       { length: 12 },
