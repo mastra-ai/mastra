@@ -6,20 +6,27 @@ function base64(value: string) {
   return btoa(String.fromCharCode(...new TextEncoder().encode(value))).replace(/=+$/, '');
 }
 
-function decodeBase64(value: string): string | undefined {
+/** Basic auth doesn't fix a charset, so the bytes are read as both Latin-1 and UTF-8. */
+function decodeBase64(value: string): string[] {
   try {
-    return new TextDecoder().decode(Uint8Array.from(atob(value), c => c.charCodeAt(0)));
+    const latin1 = atob(value);
+    return [latin1, new TextDecoder().decode(Uint8Array.from(latin1, c => c.charCodeAt(0)))];
   } catch {
-    return undefined;
+    return [];
   }
+}
+
+/** The value as `Headers` sends it, without surrounding HTTP whitespace. */
+function trimHeader(value: string) {
+  return value.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
 }
 
 /** The secret inside a sent header value: `Bearer x` also yields `x`, and `Basic x` its decoded password. */
 function headerSecrets(value: string): string[] {
   const [, scheme, rest] = /^(\S+)\s+(.+)$/.exec(value) ?? [];
   if (!scheme || !rest) return [value];
-  const decoded = scheme.toLowerCase() === 'basic' ? decodeBase64(rest) : undefined;
-  return [value, rest, ...(decoded ? [decoded, decoded.slice(decoded.indexOf(':') + 1)] : [])];
+  const decoded = scheme.toLowerCase() === 'basic' ? decodeBase64(rest) : [];
+  return [value, rest, ...decoded.flatMap(text => [text, text.slice(text.indexOf(':') + 1)])];
 }
 
 /** A secret as an API is likely to echo it: raw, or escaped for JSON, a URL, a form, HTML or base64. */
@@ -54,7 +61,8 @@ function spellings(secret: string): string[] {
 
 /** Removes the credential Vault sent from whatever the API sends back. */
 export function createRedactor(secrets: string[], headers: Record<string, string>) {
-  const needles = [...secrets, ...Object.values(headers).flatMap(headerSecrets)]
+  const needles = [...secrets, ...Object.values(headers).flatMap(value => headerSecrets(trimHeader(value)))]
+    .flatMap(value => [value, trimHeader(value)])
     .filter(value => value.length >= MIN_LENGTH)
     .flatMap(spellings);
   // Longest first, so a secret that contains another is removed whole.

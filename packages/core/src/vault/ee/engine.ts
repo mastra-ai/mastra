@@ -997,10 +997,9 @@ export class Vault implements VaultBroker {
       await upstream.body.cancel().catch(() => {});
       return Response.json({ error: 'vault: response encoding cannot be checked' }, { status: 502 });
     }
-    if (upstream.body && decoded) {
-      headers.delete('content-encoding');
-      headers.delete('content-length');
-    }
+    if (upstream.body && decoded) headers.delete('content-encoding');
+    // Redaction can change the body's length.
+    if (upstream.body) headers.delete('content-length');
     for (const name of ['set-cookie', ...Object.keys(decision.headers)]) headers.delete(name);
     const redact = createRedactor((decision as InternalDecision).secrets ?? [], decision.headers);
     for (const [name, value] of [...headers]) {

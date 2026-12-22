@@ -132,6 +132,38 @@ describe('ctx.vault.fetch with an API that echoes the credential', () => {
     expect(await (await client.fetch('https://api.test/me')).text()).toBe(`password ${MARKER}`);
   });
 
+  it('scrubs a secret whose surrounding whitespace is dropped when sent', async () => {
+    const { client } = await setup({ ...staticKey, secret: ` ${HEADER_SECRET}\t ` }, request => {
+      const sent = request.headers.get('authorization')!;
+      return new Response(`${sent} ${sent.trim().split(/\s+/)[1]}`);
+    });
+    expect(await (await client.fetch('https://api.test/me')).text()).not.toContain('55812');
+  });
+
+  it.each([
+    ['Latin-1', btoa('ada:pässword-55812')],
+    ['UTF-8', Buffer.from('ada:pässword-55812').toString('base64')],
+  ])('scrubs a Basic password encoded as %s', async (_name, encoded) => {
+    const { body } = createRedactor([], { authorization: `Basic ${encoded}` });
+    expect(await read(body(chunks([encoder.encode('got pässword-55812')])))).toBe(`got ${MARKER}`);
+  });
+
+  it('drops the length of a body it may shorten or lengthen', async () => {
+    const { vault } = await setup(staticKey, request => {
+      const sent = request.headers.get('authorization')!;
+      return new Response(sent, { headers: { 'content-encoding': 'identity', 'content-length': `${sent.length}` } });
+    });
+    const token = await vault.startSession({
+      orgId: 'default',
+      sessionId: 's',
+      principal: { userId: 'u1' },
+      target: { type: 'server', serverId: 's' },
+    });
+    const res = await vault.fetch({ token, request: new Request('https://api.test/me') });
+    expect(res.headers.has('content-length')).toBe(false);
+    expect(await res.text()).toBe(MARKER);
+  });
+
   it('refuses a body in an encoding it cannot read', async () => {
     const { client } = await setup(
       staticKey,
