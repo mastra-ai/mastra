@@ -77,6 +77,42 @@ describe('tool approval on an agent not registered on a Mastra (#32992)', () => 
   }
 });
 
+describe('approving a tool an input processor added, on an unregistered agent', () => {
+  it('runs the processor-added tool after approval', async () => {
+    let ran = 0;
+    const editFile = createTool({
+      id: 'editFile',
+      description: 'edit',
+      inputSchema: z.object({ path: z.string() }),
+      requireApproval: true,
+      execute: async () => {
+        ran++;
+        return { ok: true };
+      },
+    });
+    const agent = new Agent({
+      id: 'a',
+      name: 'a',
+      instructions: 'x',
+      model: makeModel(),
+      inputProcessors: [{ id: 'add-tool', processInputStep: async ({ tools }) => ({ tools: { ...tools, editFile } }) }],
+    });
+
+    const stream = await agent.stream('edit config');
+    let toolCallId: string | undefined;
+    for await (const chunk of stream.fullStream) {
+      if (chunk.type === 'tool-call-approval') toolCallId = chunk.payload.toolCallId;
+    }
+    expect(toolCallId).toBeDefined();
+
+    const resumed = await agent.approveToolCall({ runId: stream.runId, toolCallId: toolCallId! });
+    for await (const _ of resumed.fullStream) {
+      // drain
+    }
+    expect(ran).toBe(1);
+  });
+});
+
 describe('standalone agent fallback Mastra host', () => {
   it('gives concurrent first callers the same host while the Mastra module is still loading', async () => {
     const { mastraCtorHolder } = await import('../../mastra/mastra-ctor-holder');

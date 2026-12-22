@@ -61,7 +61,7 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
     start: async (streamController: ReadableStreamDefaultController<ChunkType<OUTPUT>>) => {
       let totalTimeoutSignal: AbortSignal | undefined;
       const resolveStepTool = (toolName: string) => {
-        const tools = rest.mastra?.__getRunScope(runId)?.get(STEP_TOOLS_KEY) ?? rest.tools;
+        const tools = (rest.mastra ?? rest.snapshotMastra)?.__getRunScope(runId)?.get(STEP_TOOLS_KEY) ?? rest.tools;
         return tools?.[toolName] ?? findProviderToolByName(tools, toolName);
       };
       // Stamp and trace chunks when the loop produces them; consumers may read them much later.
