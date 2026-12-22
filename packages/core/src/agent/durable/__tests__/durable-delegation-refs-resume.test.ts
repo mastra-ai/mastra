@@ -242,4 +242,66 @@ describe('delegation result references across suspend/resume (#32315)', () => {
     expect(toolResults[2]).toContain('"ref":"helperAgent-2"');
     expect(thirdHelperPrompt).toContain('FIRST_RESULT');
   }, 30000);
+
+  it.each(engines)(
+    '%s resolves a ref from an earlier turn in the same memory thread',
+    async (_engine, createAgent) => {
+      const helperPrompts: string[] = [];
+      const supervisorPrompts: Array<any[]> = [];
+      const helperAgent = new Agent({
+        id: 'helperAgent',
+        name: 'helperAgent',
+        description: 'Helps',
+        instructions: 'Help.',
+        model: new MockLanguageModelV2({
+          doStream: async ({ prompt }) => {
+            const text = JSON.stringify(prompt);
+            helperPrompts.push(text);
+            return respond(textStream(text.includes('task-two') ? 'SECOND_RESULT' : 'FIRST_RESULT'));
+          },
+        }) as LanguageModelV2,
+      });
+      const supervisorModel = new MockLanguageModelV2({
+        doStream: async ({ prompt }) => {
+          supervisorPrompts.push(prompt as any[]);
+          const text = JSON.stringify(prompt);
+          if (!text.includes('FIRST_RESULT')) {
+            return respond(toolCallStream('call-1', 'agent-helperAgent', { prompt: 'task-one' }));
+          }
+          if (text.includes('turn-two') && !text.includes('SECOND_RESULT')) {
+            return respond(
+              toolCallStream('call-2', 'agent-helperAgent', { prompt: 'task-two', contextFromRefs: ['helperAgent-1'] }),
+            );
+          }
+          return respond(textStream('Done'));
+        },
+      });
+      const supervisor = new Agent({
+        id: 'supervisor',
+        name: 'supervisor',
+        instructions: 'Delegate.',
+        model: supervisorModel as LanguageModelV2,
+        agents: { helperAgent },
+        memory: new MockMemory(),
+        defaultOptions: { delegation: { enableResultReferences: true } },
+      });
+      const agent = createAgent(supervisor);
+      new Mastra({ agents: { agent }, storage: new InMemoryStore(), logger: false });
+      const memory = { thread: 'refs-later-turn', resource: 'refs-resource' };
+
+      for (const message of ['turn-one', 'turn-two']) {
+        const stream = await agent.stream(message, { memory, maxSteps: 10 });
+        for await (const _chunk of stream.fullStream) {
+          // drain
+        }
+      }
+
+      expect(toolResultTexts(supervisorPrompts.at(-1)!)).toEqual([
+        'FIRST_RESULT\n\n[ref: helperAgent-1]',
+        'SECOND_RESULT\n\n[ref: helperAgent-2]',
+      ]);
+      expect(helperPrompts.filter(prompt => prompt.includes('task-two')).at(-1)).toContain('FIRST_RESULT');
+    },
+    30000,
+  );
 });
