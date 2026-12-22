@@ -63,11 +63,23 @@ export const listListContentTypesOutputSchema = z.object({
   next_cursor: z.string().optional(),
 });
 
+/** Values the tool follows as a raw endpoint are pinned to the endpoint it lists. */
+export const listListContentTypesInputSchemaChecked = listListContentTypesInputSchema.extend({
+  cursor: listListContentTypesInputSchema.shape['cursor']
+    .unwrap()
+    .regex(
+      /^https:\/\/graph\.microsoft\.com\/v1\.0\/sites(?:\/[^/?#]+|\([^/?#]+\))\/lists(?:\/[^/?#]+|\([^/?#]+\))\/contentTypes\?/,
+      'cursor must be the next_cursor returned by a previous list_list_content_types call',
+    )
+    .optional()
+    .describe(listListContentTypesInputSchema.shape['cursor'].description ?? ''),
+});
+
 export function listListContentTypesTool(proxy: PlatformProxy) {
   return createTool({
     id: 'sharepoint_online_list_list_content_types',
     description: 'List the content types associated with a SharePoint list.',
-    inputSchema: listListContentTypesInputSchema,
+    inputSchema: listListContentTypesInputSchemaChecked,
     outputSchema: listListContentTypesOutputSchema,
     execute: async (input, { requestContext }): Promise<z.infer<typeof listListContentTypesOutputSchema>> => {
       const platformProxy = proxy.withRequestContext(requestContext);

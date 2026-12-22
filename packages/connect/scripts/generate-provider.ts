@@ -3110,6 +3110,17 @@ const INPUT_FIELD_PATTERNS = new Map<string, Readonly<Record<string, { pattern: 
       },
     },
   ],
+  [
+    'sharepoint-online/list-list-content-types',
+    {
+      cursor: {
+        // Graph may write the IDs as path segments or as `sites('id')`.
+        pattern:
+          /^https:\/\/graph\.microsoft\.com\/v1\.0\/sites(?:\/[^/?#]+|\([^/?#]+\))\/lists(?:\/[^/?#]+|\([^/?#]+\))\/contentTypes\?/,
+        message: 'cursor must be the next_cursor returned by a previous list_list_content_types call',
+      },
+    },
+  ],
 ]);
 
 function emitActionFile(action: ExtractedAction, pin: TemplatePin): string {

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
+import { listListContentTypesInputSchemaChecked } from '../providers/sharepoint-online/tools/list-list-content-types.js';
 import { createSharepointOnlineTools } from '../providers/sharepoint-online/tools.js';
 
 const toolId = 'sharepoint_online_list_list_content_types';
@@ -29,14 +31,31 @@ describe('SharePoint list content type cursors', () => {
     );
   });
 
-  it.each(['https://graph.microsoft.com.evil.com/x', 'https://evil.com/v1.0/me', '//evil.com/v1.0/me'])(
-    'rejects a cursor on another host (%s) without calling the proxy',
-    async cursor => {
-      const { tools, fetchMock } = makeTools();
-      await expect(tools[toolId]!.execute!({ siteId: 's', listId: 'l', cursor }, {})).rejects.toThrow(
-        'Microsoft Graph URL',
-      );
-      expect(fetchMock).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    'https://graph.microsoft.com.evil.com/x',
+    'https://evil.com/v1.0/me',
+    '//evil.com/v1.0/me',
+    'https://graph.microsoft.com/v1.0/me/messages?x=1',
+  ])('rejects a cursor for another host or endpoint (%s) without calling the proxy', async cursor => {
+    const { tools, fetchMock } = makeTools();
+    const result = await tools[toolId]!.execute!({ siteId: 's', listId: 'l', cursor }, {});
+    expect(result).toMatchObject({ error: true, message: expect.stringContaining('must be the next_cursor') });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("follows a next-page link that writes IDs as sites('id')", async () => {
+    const { tools, fetchMock } = makeTools();
+    const path = "/v1.0/sites('s')/lists('l')/contentTypes?$skiptoken=a";
+    await tools[toolId]!.execute!({ siteId: 's', listId: 'l', cursor: `https://graph.microsoft.com${path}` }, {});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(decodeURIComponent(String(fetchMock.mock.calls[0]![0]))).toContain(path);
+  });
+
+  it('exposes the cursor pattern in the JSON schema the model sees', () => {
+    const cursor = z.toJSONSchema(listListContentTypesInputSchemaChecked).properties?.cursor;
+    expect(cursor).toMatchObject({
+      pattern: expect.stringContaining('contentTypes'),
+      description: expect.stringContaining('@odata.nextLink'),
+    });
+  });
 });
