@@ -1672,6 +1672,35 @@ describe('a thread runs one turn at a time across servers', () => {
     );
   });
 
+  // A deploy stops a server that has a turn waiting for the thread.
+  describe.each(ENGINES)('%s', engine => {
+    it('a turn waiting on a server that is stopping never gets the thread, and the next turn elsewhere runs at once', async () => {
+      const d = await start(engine);
+      const [owner, stopping] = await Promise.all([d.server('owner'), d.server('stopping')]);
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      await d.opened('first');
+      stopping.send({ cmd: 'stream', text: 'direct: hello' });
+      await until(() => stopping.all('admission-refused')[0], 'the turn to wait');
+      // Work in flight on the stopping server keeps its shutdown draining.
+      d.hold('inner');
+      stopping.send({ cmd: 'read', text: 'inner: hello' });
+      await d.opened('inner');
+      const failed = until(() => stopping.all('done').find(event => event.error), 'the waiting turn to be refused');
+      stopping.send({ cmd: 'shutdown' });
+      const first = owner.next('done');
+      d.release('first');
+      expect(await first).toMatchObject({ reply: 'noted' });
+
+      expect((await failed).error?.id).toBe('DURABLE_AGENT_EXECUTION_ABANDONED');
+      expect(await (await d.store.getStore('memory'))!.getSignalRun({ threadId: d.thread.threadId })).toBeNull();
+      owner.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      expect(await owner.next('done')).toMatchObject({ reply: 'name-known:true' });
+      expect(d.events('model-open', 'B')).toEqual([]);
+      d.release('inner');
+    }, 180_000);
+  });
+
   // A turn that finds its thread taken waits and runs when it can, whichever agent holds the thread and whatever became
   // of the holder: it never fails because the thread is taken.
   describe.each(ENGINES)('%s', engine => {
