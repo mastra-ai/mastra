@@ -2176,14 +2176,18 @@ describe('a thread runs one turn at a time across servers', () => {
   // next turn answers the question with (#30190), whichever server takes it and whether the one that asked is still up.
   describe.each(ENGINES)('%s, a turn waiting for the next message to answer its tool', engine => {
     const AUTO = { AUTO_RESUME: '1' };
-    const parked = async () => {
+    const parked = async (followed = false) => {
       const d = await start(engine, AUTO);
+      const follower = followed ? await d.server('other', { NO_WORKERS: '1' }) : undefined;
+      follower?.send({ cmd: 'subscribe' });
+      if (follower) await until(() => follower.all('sub')[0], 'the other server to subscribe');
       const owner = await d.server('owner');
       owner.send({ cmd: 'park', text: 'book: a table' });
       const { runId } = await owner.next('parked');
       const workflows = (await d.store.getStore('workflows'))!;
       await until(async () => !(await workflows.getRunOwnership({ runId }))?.live, 'the turn to park');
-      return { d, owner, runId: runId as string };
+      if (follower) await until(() => follower.all('sub').some(e => e.status === 'suspended'), 'the park to be seen');
+      return { d, owner, follower, runId: runId as string };
     };
     const answeredOnce = async (d: Awaited<ReturnType<typeof deployment>>) => {
       await until(async () => (await d.storedTexts()).some(text => text.includes('booked')), 'the answer');
@@ -2195,19 +2199,22 @@ describe('a thread runs one turn at a time across servers', () => {
     };
 
     it.each([
-      ['sent', 'shut down'],
-      ['queued', 'shut down'],
-      ['sent', 'crashed'],
+      ['sent', 'shut down', 'never saw it'],
+      ['queued', 'shut down', 'never saw it'],
+      ['sent', 'crashed', 'never saw it'],
+      ['sent', 'shut down', 'followed it'],
+      ['queued', 'shut down', 'followed it'],
     ])(
-      'a message %s after the server that asked %s, from a server that never saw it, is answered once',
-      async (how, end) => {
-        const { d, owner } = await parked();
+      'a message %s after the server that asked %s, from a server that %s, is answered once',
+      async (how, end, seen) => {
+        const { d, owner, follower } = await parked(seen === 'followed it');
         if (end === 'crashed') await owner.kill();
         else {
           owner.send({ cmd: 'shutdown' });
           await until(() => owner.exited, 'the server to shut down');
         }
-        const other = await d.server('other');
+        const spare = await d.server('spare');
+        const other = follower ?? spare;
         other.send({ cmd: how === 'sent' ? 'signal' : 'queue', text: 'answer: Paris' });
         const sent = await other.next(how === 'sent' ? 'signal' : 'queued');
         expect(sent.error).toBeUndefined();
@@ -2221,11 +2228,13 @@ describe('a thread runs one turn at a time across servers', () => {
       ['queued', 'that asked'],
       ['sent', 'that never saw it'],
       ['queued', 'that never saw it'],
+      ['sent', 'that followed it'],
+      ['queued', 'that followed it'],
     ])(
       'a message %s while the server that asked is up, from the server %s, is answered once',
       async (how, from) => {
-        const { d, owner } = await parked();
-        const sender = from === 'that asked' ? owner : await d.server('other');
+        const { d, owner, follower } = await parked(from === 'that followed it');
+        const sender = from === 'that asked' ? owner : (follower ?? (await d.server('other')));
         sender.send({ cmd: how === 'sent' ? 'signal' : 'queue', text: 'answer: Paris' });
         expect((await sender.next(how === 'sent' ? 'signal' : 'queued')).error).toBeUndefined();
         await answeredOnce(d);

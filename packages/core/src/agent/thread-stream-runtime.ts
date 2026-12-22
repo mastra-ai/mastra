@@ -11401,6 +11401,8 @@ export class AgentThreadStreamRuntime {
     signalInput: AgentSignal,
     target: QueueAgentSignalOptions<OUTPUT>,
     pubsub?: PubSub,
+    /** @internal See `#sendSignal`. */
+    parkedChecked = false,
   ): QueueAgentSignalResult<OUTPUT> {
     const state = this.#getState(pubsub);
     const acceptedAt = new Date();
@@ -11410,6 +11412,17 @@ export class AgentThreadStreamRuntime {
 
     if (target.resourceId && target.threadId) {
       key = this.#threadKey(target.resourceId, target.threadId);
+      if (!parkedChecked && !target.runId) {
+        const passed = this.#passOverRunParkedElsewhere(state, agent, key, target.ifIdle?.streamOptions);
+        if (passed instanceof Promise) {
+          const { resourceId, threadId } = target;
+          const id = signalInput.id ?? this.#generateSignalMessageId(agent, { resourceId, threadId });
+          const input = createSignal({ ...signalInput, id, acceptedAt });
+          const accepted = passed.then(() => this.queueSignal<OUTPUT>(agent, input, target, pubsub, true).accepted);
+          void accepted.catch(() => {});
+          return { signal: resolveDeliveryAttributes(input, target.ifIdle?.attributes), accepted };
+        }
+      }
       let activeRunId = state.activeThreadRunIds.get(key);
       activeRecord = activeRunId ? state.threadRunsById.get(activeRunId) : undefined;
       if (activeRecord && !this.#isThreadBlockingRun(state, activeRecord)) {
@@ -11583,13 +11596,45 @@ export class AgentThreadStreamRuntime {
     return this.#sendSignal(agent, signalInput, inputTarget, pubsub, false);
   }
 
-  /** `waitForIdle` keeps queued input out of a run in flight at a claimed owner in another process. */
+  /**
+   * Lets a turn `agent` starts here pass over a run parked with auto-resume on in another process, which may be gone:
+   * the run counts as ended for input (see `#threadSignalRun`), so the thread then reads as idle here, and the turn's
+   * admission takes the thread over. Settles false for any other run, and for an agent whose runs take the lease;
+   * false without a promise where this process already knows.
+   */
+  #passOverRunParkedElsewhere(
+    state: AgentThreadRuntimeState,
+    agent: Agent<any, any, any, any>,
+    key: string,
+    streamOptions: AgentExecutionOptions<any> | undefined,
+  ): false | Promise<boolean> {
+    const runId = state.activeThreadRunIds.get(key);
+    if (!runId || !state.suspendedRunIds.has(runId) || this.#isApprovalSuspendedRun(state, runId)) return false;
+    const record = state.threadRunsById.get(runId);
+    if (record ? record.registeredElsewhere === undefined : state.threadKeysByRunId.get(runId) === key) return false;
+    const admitted = this.#startsAdmittedRun(agent, key, streamOptions);
+    if (!admitted) return false;
+    return (async () => {
+      if (!(await admitted) || !(await this.#waitsForNextMessage(agent, runId).catch(() => false))) return false;
+      if (state.activeThreadRunIds.get(key) === runId && this.#isSuspendedRun(state, runId)) {
+        state.activeThreadRunIds.delete(key);
+        state.activeThreadStreamIds.delete(key);
+      }
+      return true;
+    })();
+  }
+
+  /**
+   * `waitForIdle` keeps queued input out of a run in flight at a claimed owner in another process. `parkedChecked`: a
+   * run parked in another process was already asked for (`#passOverRunParkedElsewhere`).
+   */
   #sendSignal<OUTPUT = unknown>(
     agent: Agent<any, any, any, any>,
     signalInput: AgentSignal,
     inputTarget: SendAgentSignalOptions<OUTPUT>,
     pubsub: PubSub | undefined,
     waitForIdle: boolean,
+    parkedChecked = false,
   ): SendAgentSignalResult<OUTPUT> {
     const target = withThreadTargetScopes(inputTarget, agent.getMastraInstance?.());
     const state = this.#getState(pubsub);
@@ -11614,6 +11659,19 @@ export class AgentThreadStreamRuntime {
     let remoteCrossAgent = false;
     if (target.resourceId && target.threadId) {
       key = this.#threadKey(target.resourceId, target.threadId);
+      if (!parkedChecked && !target.runId && activeBehavior === 'deliver' && idleBehavior === 'wake') {
+        const passed = this.#passOverRunParkedElsewhere(state, agent, key, target.ifIdle?.streamOptions);
+        if (passed instanceof Promise) {
+          const { resourceId, threadId } = target;
+          const id = signalInput.id ?? this.#generateSignalMessageId(agent, { resourceId, threadId });
+          const input = createSignal({ ...signalInput, id, acceptedAt: new Date() });
+          const accepted = passed.then(
+            () => this.#sendSignal<OUTPUT>(agent, input, inputTarget, pubsub, waitForIdle, true).accepted,
+          );
+          void accepted.catch(() => {});
+          return { signal: resolveDeliveryAttributes(input, target.ifIdle?.attributes), accepted };
+        }
+      }
       const activeRunId = state.activeThreadRunIds.get(key);
       activeRecord = activeRunId ? state.threadRunsById.get(activeRunId) : undefined;
       if (activeRecord && !this.#isThreadBlockingRun(state, activeRecord)) {
