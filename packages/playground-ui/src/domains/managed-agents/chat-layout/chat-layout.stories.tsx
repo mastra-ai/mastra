@@ -481,3 +481,25 @@ export const ToggleDetails: Story = {
     await waitFor(() => expect(main.getBoundingClientRect().width).toBeLessThanOrEqual(openWidth + 1));
   },
 };
+
+/** Below 1024px the threads open as a drawer from the left, over the chat. */
+export const ThreadsDrawer: Story = {
+  globals: { viewport: { value: 'mobile2' } },
+  render: () => <AgentChat initiallyOpen={false} />,
+  play: async ({ canvasElement }) => {
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Threads' }));
+    const drawer = await within(document.body).findByRole('dialog', { name: 'Threads' });
+    await expect(within(drawer).getAllByRole('link').length).toBeGreaterThan(0);
+  },
+};
+
+/** Details open as a drawer from the right. */
+export const DetailsDrawer: Story = {
+  globals: { viewport: { value: 'mobile2' } },
+  render: () => <AgentChat initiallyOpen={false} />,
+  play: async ({ canvasElement }) => {
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Details' }));
+    const drawer = await within(document.body).findByRole('dialog', { name: 'Details' });
+    await expect(within(drawer).getByRole('heading', { name: 'Instructions' })).toBeInTheDocument();
+  },
+};
