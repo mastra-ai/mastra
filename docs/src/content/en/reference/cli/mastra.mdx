@@ -2686,13 +2686,13 @@ The server events `mastra_feature_usage`, `mastra_model_token_usage`, and `mastr
 - `project_id`: The first 16 hexadecimal characters of the SHA-256 hash of `MASTRA_PROJECT_ROOT`, or the current working directory when unset. This identifier also keys the local model-usage cursor.
 - `project_id2`: An optional identifier for correlation across machines and deployments. If the trimmed `MASTRA_PROJECT_ID` value has UUID format, the value is sent **unhashed**, prefixed with `mp_`. Search for `mp_<platform-project-id>` to find that project's telemetry. Names, slugs, and other non-UUID values aren't sent as Platform identifiers.
 
-When no UUID-shaped Platform ID is available, `project_id2` is omitted. Mastra does not read the Git remote for telemetry.
+When no UUID-shaped Platform ID is available, `project_id2` is omitted. Mastra doesn't read the Git remote for telemetry.
 
 These server events aren't anonymous: a Platform ID links them to that project.
 
 The Studio UI also collects anonymous browser-side usage analytics, such as page views and UI interactions. You can read the [source code](https://github.com/mastra-ai/mastra/blob/main/packages/playground/src/lib/analytics.tsx) to check what's collected. Setting `MASTRA_TELEMETRY_DISABLED` disables this too: the value is injected into the served page, so it applies to `mastra dev` and self-hosted builds alike.
 
-You can opt out of CLI, server, and Studio analytics by setting this environment variable before starting Mastra. Values `1`, `true`, and `yes` disable telemetry, ignoring case and surrounding whitespace. When disabled, Mastra does not create the identity file or send events or project identifiers:
+You can opt out of CLI, server, and Studio analytics by setting this environment variable before starting Mastra. Values `1`, `true`, and `yes` disable telemetry, ignoring case and surrounding whitespace. When disabled, Mastra doesn't create the identity file or send events or project identifiers:
 
 ```bash
 MASTRA_TELEMETRY_DISABLED=1

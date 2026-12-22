@@ -110,19 +110,42 @@ describe('getTelemetryDistinctId', () => {
     expect(getTelemetryDistinctId()).toBe(distinctId);
   });
 
-  it('resolves one shared id when two processes start at once', async () => {
-    const script =
-      "import { getTelemetryDistinctId } from './src/telemetry/identity.ts'; process.stdout.write(getTelemetryDistinctId())";
-    const options = {
-      cwd: packageRoot,
-      env: { ...process.env, HOME: home, MASTRA_CLI_DISTINCT_ID: '' },
-    };
+  it('repairs an unparseable canonical file so later processes reuse the id', () => {
+    mkdirSync(path.dirname(canonicalPath()), { recursive: true });
+    writeFileSync(canonicalPath(), '{broken');
 
-    const results = await Promise.all([run(tsxBin, ['-e', script], options), run(tsxBin, ['-e', script], options)]);
+    const distinctId = getTelemetryDistinctId();
 
-    const ids = results.map(result => result.stdout.trim());
-    expect(ids[0]).toBe(ids[1]);
-    expect(isValidTelemetryDistinctId(ids[0])).toBe(true);
-    expect(JSON.parse(readFileSync(canonicalPath(), 'utf-8')).distinctId).toBe(ids[0]);
-  }, 20_000);
+    expect(isValidTelemetryDistinctId(distinctId)).toBe(true);
+    expect(JSON.parse(readFileSync(canonicalPath(), 'utf-8'))).toEqual({ distinctId });
+    resetTelemetryIdentityForTests();
+    expect(getTelemetryDistinctId()).toBe(distinctId);
+  });
+
+  it.each([
+    ['no file', false],
+    ['an unparseable file', true],
+  ])(
+    'resolves one shared id when two processes start at once from %s',
+    async (_label, corrupt) => {
+      if (corrupt) {
+        mkdirSync(path.dirname(canonicalPath()), { recursive: true });
+        writeFileSync(canonicalPath(), '{broken');
+      }
+      const script =
+        "import { getTelemetryDistinctId } from './src/telemetry/identity.ts'; process.stdout.write(getTelemetryDistinctId())";
+      const options = {
+        cwd: packageRoot,
+        env: { ...process.env, HOME: home, MASTRA_CLI_DISTINCT_ID: '' },
+      };
+
+      const results = await Promise.all([run(tsxBin, ['-e', script], options), run(tsxBin, ['-e', script], options)]);
+
+      const ids = results.map(result => result.stdout.trim());
+      expect(ids[0]).toBe(ids[1]);
+      expect(isValidTelemetryDistinctId(ids[0])).toBe(true);
+      expect(JSON.parse(readFileSync(canonicalPath(), 'utf-8')).distinctId).toBe(ids[0]);
+    },
+    20_000,
+  );
 });

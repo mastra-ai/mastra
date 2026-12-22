@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -33,6 +33,32 @@ function readAnalyticsRecord(filePath: string): Record<string, unknown> | undefi
     // Missing or corrupt file: the next source or a fresh id is used.
   }
   return undefined;
+}
+
+/**
+ * Moves an unparseable analytics file out of the way so the exclusive create below can replace it.
+ * Another process may have repaired the file in between: a valid file moved aside is put back.
+ */
+function removeCorruptAnalyticsFile(filePath: string): void {
+  const asidePath = `${filePath}.${process.pid}.${randomUUID()}.corrupt`;
+  try {
+    renameSync(filePath, asidePath);
+  } catch {
+    return;
+  }
+  try {
+    if (isValidTelemetryDistinctId(readAnalyticsRecord(asidePath)?.distinctId)) {
+      linkSync(asidePath, filePath);
+    }
+  } catch {
+    // Someone created a new file meanwhile; the exclusive create below reads theirs.
+  } finally {
+    try {
+      unlinkSync(asidePath);
+    } catch {
+      // Already gone.
+    }
+  }
 }
 
 function writeAnalyticsRecord(filePath: string, record: Record<string, unknown>, exclusive: boolean): boolean {
@@ -88,6 +114,10 @@ export function getTelemetryDistinctId(): string {
     writeAnalyticsRecord(analyticsPath, { ...(record ?? {}), distinctId: legacy.distinctId }, false);
     cachedDistinctId = legacy.distinctId;
     return cachedDistinctId;
+  }
+
+  if (record === undefined && existsSync(analyticsPath)) {
+    removeCorruptAnalyticsFile(analyticsPath);
   }
 
   const fresh = createTelemetryDistinctId();
