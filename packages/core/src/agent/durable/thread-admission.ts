@@ -24,11 +24,11 @@ export async function admissionStoreOf(store: MemoryStorage | undefined): Promis
 /**
  * What a caller knows of the memory of an agent whose `memory` is a function; other agents ignore it. The function is
  * called with `requestContext`, and never without one: the lookup then fails. The memory it returned is kept here, so
- * a caller that asks again with the same lookup does not call it again.
+ * a caller that asks again with the same lookup, even at the same time, does not call it again.
  */
 export type AdmissionLookup = {
   requestContext?: RequestContext;
-  memory?: MastraMemory;
+  memory?: MastraMemory | Promise<MastraMemory | undefined>;
 };
 
 /** The lookup of a call that starts a run, or may: without a request context the run gets an empty one. */
