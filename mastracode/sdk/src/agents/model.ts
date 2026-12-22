@@ -367,7 +367,7 @@ function resolveModelForRequest(modelId: string, options?: Parameters<typeof res
         ? 'No model is set for this chat.'
         : `No usable ${providerId} credential is available for ${normalizedModelId}.`;
       throw new ProviderAuthRequiredError(
-        `${missing} This session runs as the Factory, which has no personal credentials, but model routing sends it to personal ones. Switch model routing to Hybrid or Factory under Settings → Models, then try again.`,
+        `${missing} This session runs as the Factory, which has no personal credentials, but model routing sends it to personal ones. Switch model routing to Factory under Settings → Models, then try again.`,
       );
     }
     if (unchosenModel) {

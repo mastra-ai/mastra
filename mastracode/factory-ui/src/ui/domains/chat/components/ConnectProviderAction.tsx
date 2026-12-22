@@ -16,9 +16,8 @@ export function ConnectProviderAction({ provider: id, scope, fallback, onConnect
   const apiKey = connection.keyProviders.find(candidate => isWanted(candidate) && !candidate.custom);
   const provider = gateway || signIn || apiKey;
 
-  if (connection.isPending || !connection.canWriteAtScope || !provider || connection.isConfigured(provider)) {
-    return fallback;
-  }
+  if (connection.isPending || !connection.canWriteAtScope || !provider) return fallback;
+  if (connection.isConfigured(provider) && !connection.isSignInExpired(provider)) return fallback;
 
   const name = providerDisplayName(id);
   return (

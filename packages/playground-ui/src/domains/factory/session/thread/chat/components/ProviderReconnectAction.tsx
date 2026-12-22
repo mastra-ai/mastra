@@ -1,10 +1,12 @@
 import type { RunErrorRecovery } from '@internal/factory-contract';
 import { useContext, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { ComponentType, ReactNode } from 'react';
 
+import { ChatConnectionContext } from '../context/ChatConnectionContext';
 import { ChatModelsContext } from '../context/ChatModelsContext';
+import { ChatTranscriptContext } from '../context/ChatTranscriptContext';
 import { useSessionHost } from '../context/SessionHostContext';
-import type { SessionViewer } from '../context/SessionHostContext';
+import type { SessionConnectProviderProps, SessionViewer } from '../context/SessionHostContext';
 
 import { useChatModelCatalog, useChatModelFactoryId } from '../context/useChatModelCatalog';
 import { useChatSessionContext } from '../context/useChatSessionContext';
@@ -38,10 +40,9 @@ export function ProviderReconnectAction({
   const { links, data, slots } = useSessionHost();
   const factoryId = useChatModelFactoryId();
   const catalog = useChatModelCatalog();
-  const activeModelId = useContext(ChatModelsContext)?.activeModelId;
+  const threadModelId = useThreadModelId();
   const { owner } = useChatSessionContext();
   const latestFailure = useIsLatestFailure(entryId);
-  const [connected, setConnected] = useState(false);
   const { viewer } = data;
   if (!factoryId || !catalog || !viewer) return null;
   const { modelScope } = catalog;
@@ -56,20 +57,48 @@ export function ProviderReconnectAction({
   const review = (
     <SettingsLink href={links.settings('models', sessionDefaultsAnchor(modelScope))}>Review credentials</SettingsLink>
   );
-  // The next run is on the session's current model, so only the latest card offers to connect that model's provider.
-  const provider = latestFailure ? activeModelId?.split('/', 1)[0] : undefined;
-  if (connected && latestFailure && !recoveries.includes('continue')) return <ContinueRunAction entryId={entryId} />;
+  // A failed catalog read leaves the payer unknown, and a guess could save the credential where the run never looks.
+  const payerKnown = modelScope !== undefined || !viewer.authEnabled;
+  // The memory model's provider isn't known here, and connecting the chat's wouldn't fix it.
+  const memoryModelFailed = recoveries.includes('memory_model');
+  // The next run is on the thread's current model, so only the latest card offers to connect that model's provider.
+  const provider = latestFailure && payerKnown && !memoryModelFailed ? threadModelId?.split('/', 1)[0] : undefined;
   if (!provider || !slots?.ConnectProvider) return review;
+  const scope = modelScope === 'factory' ? 'org' : 'user';
   return (
-    <slots.ConnectProvider
-      // Another provider's half-finished connection doesn't carry over to this one.
-      key={provider}
+    <ConnectThenContinue
+      // A half-finished connection, or a finished one, doesn't carry over to another provider or payer.
+      key={`${scope}:${provider}`}
+      ConnectProvider={slots.ConnectProvider}
       provider={provider}
-      scope={modelScope === 'factory' ? 'org' : 'user'}
+      scope={scope}
       fallback={review}
-      onConnected={() => setConnected(true)}
+      // The card already offers Continue when the error itself does.
+      continuation={recoveries.includes('continue') ? undefined : <ContinueRunAction entryId={entryId} />}
     />
   );
+}
+
+/** The model the displayed thread runs on. The session's state is read for its primary thread only. */
+function useThreadModelId(): string | undefined {
+  const models = useContext(ChatModelsContext);
+  const stateThreadId = useContext(ChatConnectionContext)?.state?.threadId;
+  const threadId = useContext(ChatTranscriptContext)?.transcript.threadId;
+  if (models?.selectedPack) return models.activeModelId;
+  return threadId !== undefined && threadId === stateThreadId ? models?.activeModelId : undefined;
+}
+
+function ConnectThenContinue({
+  ConnectProvider,
+  continuation,
+  ...connect
+}: Omit<SessionConnectProviderProps, 'onConnected'> & {
+  ConnectProvider: ComponentType<SessionConnectProviderProps>;
+  continuation: ReactNode;
+}) {
+  const [connected, setConnected] = useState(false);
+  if (connected && continuation) return continuation;
+  return <ConnectProvider {...connect} onConnected={() => setConnected(true)} />;
 }
 
 function SettingsLink({ href, children }: { href: string; children: ReactNode }) {
