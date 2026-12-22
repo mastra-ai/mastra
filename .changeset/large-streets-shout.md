@@ -2,4 +2,4 @@
 "@mastra/playground-ui": patch
 ---
 
-Fixed restored pages missing from the Knowledge activity types and labels. A page's activity in Studio now reads "Page restored" after its deletion is undone.
+Added a "Page restored" entry to the page activity list in the Knowledge explorer.
