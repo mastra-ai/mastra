@@ -4,11 +4,13 @@ import { describe, expect, it } from 'vitest';
 import { PubSub } from '../../events/pubsub';
 import type { EventCallback } from '../../events/types';
 import { Mastra } from '../../mastra';
+import { MockMemory } from '../../memory/mock';
 import { dispatchDueNotifications } from '../../notifications/dispatcher';
 import { InMemoryNotificationsStorage } from '../../notifications/storage';
 import { MastraCompositeStore } from '../../storage/base';
 import { Agent } from '../agent';
 import { AgentThreadStreamRuntime } from '../thread-stream-runtime';
+import { createBlockingFirstTextStreamModel } from './signals-test-utils';
 
 const OWNER_DISCOVERY_PREFIX = 'agent.thread-owner-discovery';
 
@@ -265,5 +267,73 @@ describe('claimed-owner wake conditions', () => {
     });
 
     claim.unsubscribe();
+  }, 30_000);
+});
+
+describe('claimed-owner wake behind an ordered thread publish', () => {
+  it('does not send a required-owner wake whose acceptance timed out while an earlier announcement was still appending', async () => {
+    const pubsub = new TestPubSub();
+    const scope = { resourceId: target.resourceId, threadId: 'claimed-owner-ordered-thread' };
+    const { model, releaseFirst, getStreamCount } = createBlockingFirstTextStreamModel('first', 'later');
+    const runner = new Agent({
+      id: 'runner',
+      name: 'runner',
+      instructions: 'Test',
+      model,
+      memory: new MockMemory(),
+      pubsub,
+    });
+    const owner = createAgent('owner', pubsub);
+    const ownerRuntime = new AgentThreadStreamRuntime();
+
+    const published: any[] = [];
+    let releaseHeld!: () => void;
+    const held = new Promise<void>(resolve => (releaseHeld = resolve));
+    let heldReached = false;
+    const publish = pubsub.publish.bind(pubsub);
+    pubsub.publish = async (topic: string, event: any) => {
+      if (
+        !heldReached &&
+        event?.data?.type === 'user-message-presentation' &&
+        event.data.chunk?.type === 'data-user-message-pending'
+      ) {
+        // The backend keeps retrying this append until the test lets it land.
+        heldReached = true;
+        await held;
+      }
+      published.push(event?.data);
+      return publish(topic, event);
+    };
+
+    try {
+      const stream = await runner.stream('first', { memory: { resource: scope.resourceId, thread: scope.threadId } });
+      void stream.consumeStream().catch(() => {});
+      await waitFor(() => getStreamCount() === 1, 'the first run');
+      void runner.sendSignal({ type: 'user-message', contents: 'pending' }, scope).accepted.catch(() => {});
+      await waitFor(() => heldReached, 'the pending announcement append');
+      // The run ends while its pending announcement is still being appended.
+      releaseFirst();
+      await new Promise(resolve => setTimeout(resolve, 300));
+
+      const claim = await ownerRuntime.claimThreadOwnership(owner, scope, pubsub);
+      expect(claim.claimed).toBe(true);
+      try {
+        const wake = runner.sendSignal(
+          { type: 'user-message', contents: 'late wake' },
+          { ...scope, ifIdle: { behavior: 'wake', requireClaimedOwner: true } },
+        );
+        await expect(wake.accepted).rejects.toThrow('Claimed thread owner did not accept signal');
+        releaseHeld();
+        await new Promise(resolve => setTimeout(resolve, 200));
+        expect(
+          published.some(data => data?.type === 'idle-signal-enqueued' && data.signal?.contents === 'late wake'),
+        ).toBe(false);
+      } finally {
+        claim.unsubscribe();
+      }
+    } finally {
+      releaseHeld();
+      releaseFirst();
+    }
   }, 30_000);
 });
