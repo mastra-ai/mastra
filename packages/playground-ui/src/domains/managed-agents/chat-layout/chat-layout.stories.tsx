@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 import attio from '../../../../.storybook/fixtures/integration-logos/attio.svg';
+import { effectsReady } from '../../../../.storybook/tests/effects-ready';
 import { AgentEditMenu, AgentTabs } from '../agent-tabs';
 import { DetailsCard } from '../details-card';
 import { ThreadsCard, updatedWithin } from '../threads-card';
@@ -455,6 +456,7 @@ export const KeyboardShortcuts: Story = {
   render: () => <AgentChat initiallyOpen />,
   play: async ({ canvasElement }) => {
     const panel = (slot: string) => canvasElement.querySelector(`[data-slot="${slot}"]`);
+    await effectsReady();
     await userEvent.keyboard('{{}');
     await waitFor(() => expect(panel('chat-layout-threads')).toHaveAttribute('data-open', 'false'));
     await userEvent.keyboard(']');
@@ -479,5 +481,27 @@ export const ToggleDetails: Story = {
 
     await userEvent.click(canvas.getByRole('button', { name: 'Details' }));
     await waitFor(() => expect(main.getBoundingClientRect().width).toBeLessThanOrEqual(openWidth + 1));
+  },
+};
+
+/** Below 1024px the threads open as a drawer from the left, over the chat. */
+export const ThreadsDrawer: Story = {
+  globals: { viewport: { value: 'mobile2' } },
+  render: () => <AgentChat initiallyOpen={false} />,
+  play: async ({ canvasElement }) => {
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Threads' }));
+    const drawer = await within(document.body).findByRole('dialog', { name: 'Threads' });
+    await expect(within(drawer).getAllByRole('link').length).toBeGreaterThan(0);
+  },
+};
+
+/** Details open as a drawer from the right. */
+export const DetailsDrawer: Story = {
+  globals: { viewport: { value: 'mobile2' } },
+  render: () => <AgentChat initiallyOpen={false} />,
+  play: async ({ canvasElement }) => {
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Details' }));
+    const drawer = await within(document.body).findByRole('dialog', { name: 'Details' });
+    await expect(within(drawer).getByRole('heading', { name: 'Instructions' })).toBeInTheDocument();
   },
 };

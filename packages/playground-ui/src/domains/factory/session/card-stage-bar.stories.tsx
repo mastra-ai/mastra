@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { fn } from 'storybook/test';
-import { CardStageBar } from './card-stage-bar';
+import { CardStageBar, CardStageSummary } from './card-stage-bar';
 import type { CardStagePhase } from './card-stage-bar';
 
 const backlog: CardStagePhase = { id: 'backlog', name: 'Backlog', description: 'Parks it until someone moves it on' };
@@ -61,3 +61,8 @@ export const InRestingPhase: Story = {
 };
 
 export const Moving: Story = { args: { moving: true } };
+
+/** The stage can't be moved from here: the header names it and says why. */
+export const CannotMove: Story = {
+  render: () => <CardStageSummary phase={planning} note="Couldn't load the board" />,
+};
