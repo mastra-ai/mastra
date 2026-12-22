@@ -457,6 +457,33 @@ const FRAMING_CHUNKS = new Set(['start', 'step-start', 'tripwire', 'error', 'dat
 const hasModelContent = (message: MastraDBMessage): boolean =>
   message.content.parts.some(part => part.type !== 'step-start' && !String(part.type).startsWith('data-'));
 
+const isStreamingText = (part: MastraMessagePart): boolean => part.type === 'text' && partState(part) === 'streaming';
+
+const finishStepText = (message: MastraDBMessage): MastraDBMessage =>
+  message.content.parts.some(isStreamingText)
+    ? withParts(
+        message,
+        message.content.parts.map(part =>
+          isStreamingText(part) ? ({ ...(part as MastraTextPart), state: 'done' } as MastraMessagePart) : part,
+        ),
+      )
+    : message;
+
+// A step that starts again under the same id before `step-finish` is a retry, and
+// core drops what the failed attempt streamed. Text before a tool call stays: a
+// step that suspends on a tool never sends `step-finish` either.
+const dropUnfinishedAttempt = (message: MastraDBMessage): MastraDBMessage => {
+  const { parts } = message.content;
+  const attemptStart =
+    parts.findLastIndex(part => part.type === 'tool-invocation' || (part.type === 'text' && !isStreamingText(part))) +
+    1;
+  if (!parts.slice(attemptStart).some(isStreamingText)) return message;
+  return withParts(
+    message,
+    parts.filter((part, index) => index < attemptStart || (part.type !== 'text' && part.type !== 'reasoning')),
+  );
+};
+
 // Moves a run's row that holds no model output yet to the end under `id`: the
 // step that is starting now is saved there, below any rows that came first.
 const takeRunRow = (conversation: MastraDBMessage[], index: number, id: string): MastraDBMessage[] => {
@@ -918,6 +945,7 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
         chunk.payload.id &&
         lastMessage?.role === 'assistant' &&
         tailPart?.type === 'text' &&
+        partState(tailPart) === 'streaming' &&
         partTextId(tailPart) === textId
       ) {
         return result;
@@ -1036,7 +1064,8 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
 
     case 'text-end': {
       // Lifecycle marker only. Streaming text parts stay in `state: 'streaming'`
-      // and are finalized by `finish` / `abort` via `finishStreamingAssistantMessage`.
+      // and are finalized by `step-finish`, or by `finish` / `abort` via
+      // `finishStreamingAssistantMessage`.
       // Returned as-is so the chunk-to-DB mapping stays total.
       return result;
     }
@@ -1843,7 +1872,8 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
       const stepMessageId = typeof chunk.payload?.messageId === 'string' ? chunk.payload.messageId : undefined;
       if (!stepMessageId) return result;
 
-      if (result.some(message => message.id === stepMessageId)) return result;
+      const stepIndex = result.findIndex(message => message.id === stepMessageId);
+      if (stepIndex !== -1) return replaceAt(result, stepIndex, dropUnfinishedAttempt(result[stepIndex]!));
 
       if (chunk.runId) {
         const runIndex = runRowIndex(result, chunk.runId);
@@ -1888,7 +1918,12 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
     }
 
     // ----- Lifecycle / step / framing chunks (not surfaced on DB messages) -----
-    case 'step-finish':
+    case 'step-finish': {
+      const lastMessage = result[result.length - 1];
+      if (lastMessage?.role !== 'assistant') return result;
+      return replaceLast(result, finishStepText(lastMessage));
+    }
+
     case 'step-output':
     case 'raw':
     case 'watch':

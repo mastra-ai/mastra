@@ -1,105 +1,38 @@
-import type { JSONSchema7, JSONSchema7Type } from 'json-schema';
-import { z } from 'zod';
-import type { ZodType as ZodTypeV3, ZodObject as ZodObjectV3 } from 'zod/v3';
-import type { ZodType as ZodTypeV4, ZodObject as ZodObjectV4 } from 'zod/v4';
+import { compile } from '@mastra/schema-compat/validation-runtime';
+import type { JSONSchema7 } from 'json-schema';
+import type { ZodType as ZodTypeV3 } from 'zod/v3';
+import type { ZodType as ZodTypeV4 } from 'zod/v4';
 import type { Targets } from 'zod-to-json-schema';
 import type { Schema } from '../json-schema';
 import { jsonSchema } from '../json-schema';
-import {
-  isAllOfSchema,
-  isArraySchema,
-  isNumberSchema,
-  isObjectSchema,
-  isStringSchema,
-  isUnionSchema,
-} from '../json-schema/utils';
 import { SchemaCompatLayer } from '../schema-compatibility';
 import type { PublicSchema, ZodType } from '../schema.types';
 import { standardSchemaToJSONSchema, toStandardSchema } from '../standard-schema/standard-schema';
 import type { StandardSchemaWithJSON } from '../standard-schema/standard-schema.types';
-import { isOptional, isObj, isUnion, isArr, isString, isNullable, isDefault, isIntersection } from '../zodTypes';
+import type { ModelInformation } from '../types';
+import {
+  entriesValueSchema,
+  localRefTarget,
+  mapValueSchema,
+  rootMapEntriesSchema,
+  toOpenAIJSONSchema,
+  withoutMastraMarkers,
+} from './openai-schema';
 
-// @see https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas
-const allowedStringFormats = [
-  'date-time',
-  'time',
-  'date',
-  'duration',
-  'email',
-  'hostname',
-  'ipv4',
-  'ipv6',
-  'uuid',
-] as const;
-
-function unorderedArraysEqual(
-  left: unknown[],
-  right: unknown[],
-  itemEquals: (leftItem: unknown, rightItem: unknown) => boolean,
-): boolean {
-  if (left.length !== right.length) return false;
-
-  const matched = new Set<number>();
-  return left.every(leftItem => {
-    const matchIndex = right.findIndex((rightItem, index) => !matched.has(index) && itemEquals(leftItem, rightItem));
-    if (matchIndex === -1) return false;
-    matched.add(matchIndex);
-    return true;
-  });
-}
-
-function jsonValuesEqual(left: unknown, right: unknown): boolean {
-  if (Object.is(left, right)) return true;
-  if (Array.isArray(left) || Array.isArray(right)) {
-    return (
-      Array.isArray(left) &&
-      Array.isArray(right) &&
-      left.length === right.length &&
-      left.every((value, index) => jsonValuesEqual(value, right[index]))
+type MapIssue = { type: 'invalidMapEntry' } | { type: 'ambiguousMap' } | { type: 'repeatedMapKey'; key: string };
+class MapInputError extends Error {
+  constructor(
+    readonly path: PropertyKey[],
+    readonly issue: MapIssue,
+  ) {
+    super(
+      issue.type === 'repeatedMapKey'
+        ? `The key ${JSON.stringify(issue.key)} appears more than once in this map.`
+        : issue.type === 'ambiguousMap'
+          ? 'Ambiguous input: the entries match both a map and a list.'
+          : 'Expected a list of key/value entries.',
     );
   }
-  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
-
-  const leftEntries = Object.entries(left);
-  const rightRecord = right as Record<string, unknown>;
-  return (
-    leftEntries.length === Object.keys(rightRecord).length &&
-    leftEntries.every(
-      ([key, value]) =>
-        Object.prototype.hasOwnProperty.call(rightRecord, key) && jsonValuesEqual(value, rightRecord[key]),
-    )
-  );
-}
-
-function schemaValuesEqual(left: unknown, right: unknown, keyword?: string): boolean {
-  if (keyword === 'const' || keyword === 'default' || keyword === 'example' || keyword === 'examples') {
-    return jsonValuesEqual(left, right);
-  }
-  if (Object.is(left, right)) return true;
-  if (Array.isArray(left) || Array.isArray(right)) {
-    if (!Array.isArray(left) || !Array.isArray(right)) return false;
-    if (keyword === 'required' || keyword === 'type') {
-      return unorderedArraysEqual(left, right, Object.is);
-    }
-    if (keyword === 'enum') {
-      return unorderedArraysEqual(left, right, jsonValuesEqual);
-    }
-    if (keyword === 'allOf' || keyword === 'anyOf' || keyword === 'oneOf') {
-      return unorderedArraysEqual(left, right, (leftItem, rightItem) => schemaValuesEqual(leftItem, rightItem));
-    }
-    return left.length === right.length && left.every((value, index) => schemaValuesEqual(value, right[index]));
-  }
-  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
-
-  const leftEntries = Object.entries(left);
-  const rightRecord = right as Record<string, unknown>;
-  return (
-    leftEntries.length === Object.keys(rightRecord).length &&
-    leftEntries.every(
-      ([key, value]) =>
-        Object.prototype.hasOwnProperty.call(rightRecord, key) && schemaValuesEqual(value, rightRecord[key], key),
-    )
-  );
 }
 
 export function isOpenAICompatibleModel(model: { provider?: string; modelId?: string }): boolean {
@@ -120,7 +53,23 @@ export function isOpenAICompatibleModel(model: { provider?: string; modelId?: st
   );
 }
 
+export interface OpenAISchemaCompatOptions {
+  /**
+   * Set to `false` when the schema is sent without OpenAI strict mode: it is sent as written, except a `pattern`
+   * OpenAI cannot parse. Defaults to `true`: every field is listed as required (optional ones nullable), every
+   * object is closed, and keywords strict mode rejects are removed.
+   */
+  strict?: boolean;
+}
+
 export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
+  protected readonly strictMode: boolean;
+
+  constructor(model: ModelInformation, options: OpenAISchemaCompatOptions = {}) {
+    super(model);
+    this.strictMode = options.strict ?? true;
+  }
+
   getSchemaTarget(): Targets | undefined {
     return `jsonSchema7`;
   }
@@ -140,110 +89,68 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     return false;
   }
 
+  /** OpenAI's rules apply to the JSON Schema sent (see {@link processToJSONSchema}), so the Zod schema is not rewritten. */
   processZodType(value: ZodType): ZodType {
-    if (isOptional(z)(value)) {
-      // For OpenAI strict mode, convert .optional() to .nullable() with transform
-      // This ensures all fields are in the required array but can accept null values
-      // The transform converts null -> undefined to match original .optional() semantics
-      const innerType = '_def' in value ? value._def.innerType : (value as any)._zod?.def?.innerType;
-
-      if (innerType) {
-        // If inner is nullable, just process and return it with transform (strips the optional wrapper)
-        // This converts .optional().nullable() -> .nullable() with transform
-        if (isNullable(z)(innerType)) {
-          const processed = this.processZodType(innerType);
-          return processed.transform((val: any) => (val === null ? undefined : val));
-        }
-
-        // Otherwise, process inner, make it nullable, and add transform
-        // This converts .optional() -> .nullable() with transform that converts null to undefined
-        const processedInner = this.processZodType(innerType);
-        return processedInner.nullable().transform((val: any) => (val === null ? undefined : val));
-      }
-
-      return value;
-    } else if (isNullable(z)(value)) {
-      // Process nullable: unwrap, process inner, and re-wrap with nullable
-      const innerType = '_def' in value ? value._def.innerType : (value as any)._zod?.def?.innerType;
-      if (innerType) {
-        // Special case: if inner is optional, strip it and add transform for OpenAI strict mode
-        // This converts .nullable().optional() -> .nullable() with transform
-        if (isOptional(z)(innerType)) {
-          const innerInnerType =
-            '_def' in innerType ? innerType._def.innerType : (innerType as any)._zod?.def?.innerType;
-          if (innerInnerType) {
-            const processedInnerInner = this.processZodType(innerInnerType);
-            return processedInnerInner.nullable().transform((val: any) => (val === null ? undefined : val));
-          }
-        }
-
-        const processedInner = this.processZodType(innerType);
-        return processedInner.nullable();
-      }
-      return value;
-    } else if (isDefault(z)(value)) {
-      // For OpenAI strict mode, convert .default() to .nullable() with transform
-      // This ensures all fields are in the required array but can accept null values
-      // The transform converts null -> default value to match original .default() semantics
-      const innerType = '_def' in value ? value._def.innerType : (value as any)._zod?.def?.innerType;
-      const defaultValue = '_def' in value ? value._def.defaultValue : (value as any)._zod?.def?.defaultValue;
-
-      if (innerType) {
-        const processedInner = this.processZodType(innerType);
-        // Transform null -> default value (call defaultValue() if it's a function)
-        return processedInner.nullable().transform((val: any) => {
-          if (val === null) {
-            return typeof defaultValue === 'function' ? defaultValue() : defaultValue;
-          }
-          return val;
-        });
-      }
-
-      return value;
-    } else if (isObj(z)(value)) {
-      return this.defaultZodObjectHandler(value);
-    } else if (isUnion(z)(value)) {
-      return this.defaultZodUnionHandler(value);
-    } else if (isArr(z)(value)) {
-      return this.defaultZodArrayHandler(value);
-    } else if (isString(z)(value)) {
-      const model = this.getModel();
-      const checks = ['emoji'] as const;
-
-      if (model.modelId?.includes('gpt-4o-mini')) {
-        return this.defaultZodStringHandler(value, ['emoji', 'regex']);
-      }
-
-      return this.defaultZodStringHandler(value, checks);
-    }
-
-    if (isIntersection(z)(value)) {
-      return this.defaultZodIntersectionHandler(value);
-    }
-
-    return this.defaultUnsupportedZodTypeHandler(value as ZodObjectV4<any> | ZodObjectV3<any>, [
-      'ZodNever',
-      'ZodUndefined',
-      'ZodTuple',
-    ]);
+    return value;
   }
 
   /**
-   * Override to apply the same JSON Schema fixes (additionalProperties, required fields)
-   * that processToJSONSchema applies. The base implementation skips JSON Schema traversal,
-   * which causes OpenAI strict mode to reject tool schemas missing additionalProperties: false.
+   * Builds the JSON Schema sent to OpenAI. A schema that already meets OpenAI's rules for the mode is returned
+   * unchanged; otherwise only what the rules require is changed (see `toOpenAIJSONSchema`).
+   */
+  processToJSONSchema(schema: PublicSchema<any>, io: 'input' | 'output' = 'input'): JSONSchema7 {
+    return withoutMastraMarkers(this.#markedJSONSchema(schema, io));
+  }
+
+  /** @internal Keep the reader with the actual request that converted the tool. */
+  prepareToolSchema(schema: JSONSchema7) {
+    const marked = this.#markedJSONSchema(schema, 'input');
+    // The tool validator, not the model wrapper, owns date and optional-field normalization.
+    const root = withoutMastraMarkers(marked, ['x-optional', 'x-date']) as Record<string, unknown>;
+    return {
+      schema: withoutMastraMarkers(marked),
+      decode: (input: unknown) => {
+        try {
+          return { value: this.#traverse(input, root, root) };
+        } catch (error) {
+          if (error instanceof MapInputError) return { issue: error.issue };
+          throw error;
+        }
+      },
+    };
+  }
+
+  /** The schema sent to OpenAI, with `x-optional` markers for the properties for which strict mode added null. */
+  #markedJSONSchema(schema: PublicSchema<any>, io: 'input' | 'output'): JSONSchema7 {
+    const jsonSchema = standardSchemaToJSONSchema(toStandardSchema(schema), { target: 'draft-07', io });
+    const model = this.getModel();
+    return toOpenAIJSONSchema(jsonSchema, {
+      strict: this.strictMode,
+      fineTuned: model.modelId?.startsWith('ft:') ?? false,
+      // Groq gets the strict rewrite for its own tool-call checks, but has no OpenAI size limits.
+      enforceLimits: !model.provider.includes('groq'),
+      responsesApi: model.provider.endsWith('.responses'),
+    });
+  }
+
+  /**
+   * Same JSON Schema as {@link processToCompatSchema}, wrapped for the AI SDK. Arguments are validated against
+   * the original schema after `null` for a left-out optional field is read as `undefined`.
    */
   processToAISDKSchema(zodSchema: ZodTypeV3 | ZodTypeV4): Schema {
-    const compat = this.processToCompatSchema(zodSchema);
+    // The input view leaves fields with a default optional: the model may leave them out and validation applies the default.
+    const markedJsonSchema = this.#markedJSONSchema(zodSchema, 'input');
 
-    // Apply the same JSON Schema fixes as processToJSONSchema
-    const transformedJsonSchema = standardSchemaToJSONSchema(compat);
-
-    // Post-process the raw LLM value: strip falsy optional fields and convert
-    // date strings back to Date objects, then validate against the original Zod schema.
-    return jsonSchema(transformedJsonSchema, {
+    return jsonSchema(withoutMastraMarkers(markedJsonSchema), {
       validate: (value: unknown) => {
-        const transformed = this.#traverse(value, transformedJsonSchema as Record<string, unknown>);
+        const root = markedJsonSchema as Record<string, unknown>;
+        let transformed: unknown;
+        try {
+          transformed = this.#traverse(value, root, root);
+        } catch (error) {
+          if (error instanceof MapInputError) return { success: false, error };
+          throw error;
+        }
         const result = zodSchema.safeParse(transformed);
         return result.success ? { success: true, value: result.data } : { success: false, error: result.error };
       },
@@ -258,9 +165,17 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
         version: 1,
         vendor: 'mastra',
         validate: (value: unknown) => {
-          const transformedJsonSchema = this.processToJSONSchema(schema, 'input') as Record<string, unknown>;
-          // Apply OpenAI-specific transforms: null→undefined for optional fields, date string→Date
-          const transformed = this.#traverse(value, transformedJsonSchema as Record<string, unknown>);
+          const transformedJsonSchema = this.#markedJSONSchema(schema, 'input') as Record<string, unknown>;
+          // null for a left-out optional field becomes undefined, date strings become Dates
+          let transformed: unknown;
+          try {
+            transformed = this.#traverse(value, transformedJsonSchema, transformedJsonSchema);
+          } catch (error) {
+            if (error instanceof MapInputError) {
+              return { issues: [{ message: error.message, path: error.path }] };
+            }
+            throw error;
+          }
 
           // Then validate against the original schema
           return originalStandardSchema['~standard'].validate(transformed);
@@ -277,234 +192,54 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     };
   }
 
-  preProcessJSONNode(schema: JSONSchema7, _parentSchema?: JSONSchema7): void {
-    if (isAllOfSchema(schema)) {
-      this.defaultAllOfHandler(schema);
-    }
-
-    if (isObjectSchema(schema)) {
-      this.defaultObjectHandler(schema);
-    } else if (isArraySchema(schema)) {
-      this.defaultArrayHandler(schema);
-    } else if (isNumberSchema(schema)) {
-      this.defaultNumberHandler(schema);
-    } else if (isStringSchema(schema)) {
-      if (schema.format) {
-        if (!(allowedStringFormats as readonly string[]).includes(schema.format as string)) {
-          delete schema.format;
-          delete schema.pattern;
-        }
-      }
-
-      this.defaultStringHandler(schema);
-    }
-  }
-
-  postProcessJSONNode(schema: JSONSchema7): void {
-    // Handle union schemas in post-processing (after children are processed)
-    if (isUnionSchema(schema)) {
-      this.defaultUnionHandler(schema);
-    }
-
-    if (schema.type === undefined && !schema.anyOf) {
-      let subSchema: typeof schema = {};
-      for (const key of Object.keys(schema)) {
-        // @ts-expect-error - key is a valid property for JSON Schema
-        subSchema[key] = schema[key];
-        // @ts-expect-error - key is a valid property for JSON Schema
-        delete schema[key];
-      }
-
-      schema.anyOf = [
-        subSchema,
-        {
-          type: 'null',
-        },
-      ];
-    }
-
-    // Ensure bare {"type":"object"} nodes (e.g., inside anyOf) have additionalProperties: false.
-    // OpenAI strict mode requires this on every object-type node, even without properties.
-    if (isObjectSchema(schema)) {
-      schema.additionalProperties = false;
-
-      // OpenAI strict mode rejects `propertyNames`, which z.record() emits for its key type.
-      delete schema.propertyNames;
-
-      if (schema.properties) {
-        for (const key of Object.keys(schema.properties)) {
-          const prop = schema.properties[key] as JSONSchema7;
-
-          if (!schema.required) {
-            schema.required = [];
-          }
-
-          if (!schema.required?.includes(key)) {
-            // @ts-expect-error - x-optional is a custom property
-            schema['x-optional'] = [...(schema['x-optional'] || []), key];
-            schema.required?.push(key);
-            const objectKeywords = ['properties', 'required', 'additionalProperties', 'x-optional'] as const;
-            const arrayKeywords = ['items'] as const;
-            const numericKeywords = [
-              'format',
-              'minimum',
-              'maximum',
-              'exclusiveMinimum',
-              'exclusiveMaximum',
-              'multipleOf',
-            ] as const;
-            const isNumericType = (type: JSONSchema7['type']) => type === 'integer' || type === 'number';
-            const genericConstraintKeywords = ['const', 'enum', 'oneOf', 'not', 'if', 'then', 'else'] as const;
-            const branchConstraintKeywords = ['anyOf', 'oneOf', 'not', 'if', 'then', 'else'] as const;
-            const typeSpecificKeywords = (type: JSONSchema7['type']) =>
-              type === 'object' ? objectKeywords : type === 'array' ? arrayKeywords : [];
-            const isRedundantNullableUnion = (type: JSONSchema7['type']) => {
-              if (!prop.anyOf || prop.anyOf.length !== 2) return false;
-
-              const nullBranches = prop.anyOf.filter(branch => typeof branch !== 'boolean' && branch.type === 'null');
-              const valueBranches = prop.anyOf.filter(branch => typeof branch !== 'boolean' && branch.type !== 'null');
-              if (nullBranches.length !== 1 || valueBranches.length !== 1) return false;
-
-              const valueBranch = valueBranches[0] as JSONSchema7;
-              if (valueBranch.type !== type) return false;
-
-              return Object.entries(valueBranch).every(([keyword, value]) => {
-                if (keyword === 'type') return true;
-                return keyword in prop && schemaValuesEqual((prop as Record<string, unknown>)[keyword], value, keyword);
-              });
-            };
-
-            if (Array.isArray(prop.type)) {
-              const types = [...prop.type];
-              if (!types.includes('null')) {
-                types.push('null');
-              }
-
-              const branchConstraints = {} as JSONSchema7;
-              const propRecord = prop as Record<string, unknown>;
-              const branchConstraintRecord = branchConstraints as Record<string, unknown>;
-              for (const keyword of branchConstraintKeywords) {
-                if (keyword in prop) {
-                  branchConstraintRecord[keyword] = propRecord[keyword];
-                  delete propRecord[keyword];
-                }
-              }
-              delete prop.type;
-
-              if ('const' in prop) {
-                const constValue = prop.const as JSONSchema7Type;
-                const enumAllowsConst = !prop.enum || prop.enum.some(value => jsonValuesEqual(value, constValue));
-                prop.enum = enumAllowsConst ? [constValue, null] : [null];
-                delete prop.const;
-              } else if (prop.enum && !prop.enum.includes(null)) {
-                prop.enum = [...prop.enum, null];
-              }
-
-              prop.anyOf = types.map(type => {
-                if (type === 'null') {
-                  return { type: 'null' } as JSONSchema7;
-                }
-
-                const branch = { type } as JSONSchema7;
-                // Numeric formats (int32, double, ...) belong to numeric branches; any other format
-                // (e.g. date-time) belongs to the string branch when one exists.
-                const numericFormat =
-                  typeof prop.format === 'string' && ['int32', 'int64', 'float', 'double'].includes(prop.format);
-                const formatOwner =
-                  types.includes('string') && !numericFormat ? type === 'string' : isNumericType(type);
-                for (const keyword of [
-                  ...typeSpecificKeywords(type),
-                  ...(isNumericType(type) ? numericKeywords.filter(k => k !== 'format') : []),
-                  ...(formatOwner ? ['format'] : []),
-                ]) {
-                  if (keyword in prop) {
-                    // @ts-expect-error - keyword is a valid property for JSON Schema
-                    branch[keyword] = prop[keyword];
-                  }
-                }
-
-                return Object.assign(branch, branchConstraints);
-              });
-
-              const numericBranchExists = types.some(isNumericType);
-              for (const keyword of [
-                ...objectKeywords,
-                ...arrayKeywords,
-                ...(numericBranchExists ? numericKeywords : []),
-              ]) {
-                // @ts-expect-error - keyword is a valid property for JSON Schema
-                delete prop[keyword];
-              }
-            } else if (prop.type && prop.type !== 'null') {
-              const originalType = prop.type;
-              const keywords = typeSpecificKeywords(originalType);
-              if (keywords.length > 0) {
-                const branch = { type: originalType } as JSONSchema7;
-                const preserveAnyOf = prop.anyOf && !isRedundantNullableUnion(originalType) ? prop.anyOf : undefined;
-                for (const keyword of [...keywords, ...genericConstraintKeywords]) {
-                  if (keyword in prop) {
-                    // @ts-expect-error - keyword is a valid property for JSON Schema
-                    branch[keyword] = prop[keyword];
-                    // @ts-expect-error - keyword is a valid property for JSON Schema
-                    delete prop[keyword];
-                  }
-                }
-                if (preserveAnyOf) {
-                  branch.anyOf = preserveAnyOf;
-                }
-
-                delete prop.type;
-                prop.anyOf = [branch, { type: 'null' }];
-              } else {
-                const propSchema = { ...prop, type: originalType } as JSONSchema7;
-                if (isRedundantNullableUnion(originalType)) {
-                  delete propSchema.anyOf;
-                }
-                for (const keyword of [...genericConstraintKeywords, 'anyOf'] as const) {
-                  delete prop[keyword];
-                }
-                if (isNumericType(originalType)) {
-                  for (const keyword of numericKeywords) {
-                    delete prop[keyword];
-                  }
-                }
-                delete prop.type;
-                prop.anyOf = [propSchema, { type: 'null' }];
-              }
-            } else if (prop.type === undefined && Array.isArray(prop.anyOf)) {
-              // A typeless union (e.g. JSON Schema `anyOf: [string, number]`) still needs a null
-              // alternative, or making it required turns an optional field into a mandatory one.
-              const hasNull = prop.anyOf.some(branch => typeof branch !== 'boolean' && branch.type === 'null');
-              if (!hasNull) {
-                const constrained = genericConstraintKeywords.some(keyword => keyword in prop);
-                if (constrained) {
-                  // Sibling constraints like `enum`/`const` would still reject null, so move them into the non-null branch.
-                  const branch = { anyOf: prop.anyOf } as JSONSchema7;
-                  for (const keyword of genericConstraintKeywords) {
-                    if (keyword in prop) {
-                      // @ts-expect-error - keyword is a valid property for JSON Schema
-                      branch[keyword] = prop[keyword];
-                      delete prop[keyword];
-                    }
-                  }
-                  prop.anyOf = [branch, { type: 'null' }];
-                } else {
-                  prop.anyOf = [...prop.anyOf, { type: 'null' }];
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-
-  #traverse(value: unknown, schema: Record<string, unknown>): unknown {
+  #traverse(
+    value: unknown,
+    schema: Record<string, unknown>,
+    root: Record<string, unknown>,
+    path: PropertyKey[] = [],
+  ): unknown {
     // If schema uses anyOf, find the variant matching the value for traversal
-    const resolved = this.#resolveAnyOf(schema, value);
+    const resolved = this.#resolveAnyOf(derefLocal(schema, root), value, root);
 
-    if ((isDateFormat(resolved) || resolved['x-date'] === true) && typeof value === 'string') {
+    if (resolved['x-date'] === true && typeof value === 'string') {
       return new Date(value);
+    }
+
+    const rootEntries = path.length === 0 ? rootMapEntriesSchema(resolved as JSONSchema7) : undefined;
+    if (rootEntries) {
+      if (!value || typeof value !== 'object' || !('entries' in value) || Object.keys(value).length !== 1)
+        throw new MapInputError(path, { type: 'invalidMapEntry' });
+      return this.#traverse(
+        (value as { entries: unknown }).entries,
+        rootEntries as Record<string, unknown>,
+        root,
+        path,
+      );
+    }
+
+    // A map sent as `{ key, value }` entries is read back into the map.
+    const entryValue = entriesValueSchema(resolved as JSONSchema7);
+    if (entryValue !== undefined && value !== null) {
+      if (!Array.isArray(value)) throw new MapInputError(path, { type: 'invalidMapEntry' });
+      const map = new Map<string, unknown>();
+      for (const entry of value) {
+        if (
+          !entry ||
+          typeof entry !== 'object' ||
+          typeof entry.key !== 'string' ||
+          !('value' in entry) ||
+          Object.keys(entry).length !== 2
+        )
+          throw new MapInputError(path, { type: 'invalidMapEntry' });
+        if (map.has(entry.key)) throw new MapInputError(path, { type: 'repeatedMapKey', key: entry.key });
+        map.set(
+          entry.key,
+          typeof entryValue === 'object'
+            ? this.#traverse(entry.value, entryValue as Record<string, unknown>, root, [...path, entry.key])
+            : entry.value,
+        );
+      }
+      return Object.fromEntries(map);
     }
 
     const isArrayType =
@@ -513,7 +248,12 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       if (!Array.isArray(value)) {
         return value;
       }
-      return value.map(item => this.#traverse(item, resolved.items as Record<string, unknown>));
+      const items = resolved.items;
+      // Without an item schema (or with a boolean one) there is nothing to read the entries against.
+      if (!items || typeof items !== 'object' || Array.isArray(items)) {
+        return value;
+      }
+      return value.map((item, index) => this.#traverse(item, items as Record<string, unknown>, root, [...path, index]));
     }
 
     const isObjectType =
@@ -523,6 +263,21 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     }
 
     const properties = resolved.properties as Record<string, Record<string, unknown>> | undefined;
+    const mapValue = mapValueSchema(resolved as JSONSchema7);
+    if (
+      (!properties || !Object.keys(properties).length) &&
+      mapValue &&
+      value &&
+      typeof value === 'object' &&
+      !Array.isArray(value)
+    ) {
+      // A map's values may hold maps sent as entries, or dates, of their own.
+      const obj = value as Record<string, unknown>;
+      for (const key of Object.keys(obj)) {
+        obj[key] = this.#traverse(obj[key], mapValue as Record<string, unknown>, root, [...path, key]);
+      }
+      return obj;
+    }
     if (!properties || !value) {
       return value;
     }
@@ -533,7 +288,7 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       if (optionalProperties.includes(key) && obj[key] === null) {
         obj[key] = undefined;
       } else if (properties[key]) {
-        obj[key] = this.#traverse(obj[key], properties[key]);
+        obj[key] = this.#traverse(obj[key], properties[key], root, [...path, key]);
       }
     }
 
@@ -545,9 +300,15 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
    * (branches are type-specific), falling back to the first non-null variant.
    * Otherwise return the schema itself.
    */
-  #resolveAnyOf(schema: Record<string, unknown>, value?: unknown): Record<string, unknown> {
+  #resolveAnyOf(
+    schema: Record<string, unknown>,
+    value: unknown,
+    root: Record<string, unknown>,
+  ): Record<string, unknown> {
     if (Array.isArray(schema.anyOf)) {
-      const nonNullVariants = (schema.anyOf as Record<string, unknown>[]).filter(s => s && s.type !== 'null');
+      const nonNullVariants = (schema.anyOf as Record<string, unknown>[])
+        .map(s => derefLocal(s, root))
+        .filter(s => s && s.type !== 'null');
 
       const valueType = Array.isArray(value)
         ? 'array'
@@ -563,7 +324,25 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       if (valueType) {
         const hasType = (variant: Record<string, unknown>, type: string) =>
           (Array.isArray(variant.type) ? (variant.type as string[]) : [variant.type]).includes(type);
-        const exactMatch = nonNullVariants.find(variant => hasType(variant, valueType));
+        const matches = nonNullVariants.filter(variant => hasType(variant, valueType));
+        if (valueType === 'array' && matches.length > 1 && matches.some(m => entriesValueSchema(m) !== undefined)) {
+          const candidates = matches.filter(branch => {
+            const schema = { definitions: root.definitions, $defs: root.$defs, ...branch } as JSONSchema7;
+            return compile(schema).validate(value);
+          });
+          if (candidates.length === 0) throw new MapInputError([], { type: 'invalidMapEntry' });
+          if (
+            candidates.some(m => entriesValueSchema(m) !== undefined) &&
+            candidates.some(m => entriesValueSchema(m) === undefined)
+          )
+            throw new MapInputError([], { type: 'ambiguousMap' });
+          return candidates[0]!;
+        }
+        // Several object branches: read the arguments against the branch they fit, so its optional fields are known.
+        const exactMatch =
+          valueType === 'object' && matches.length > 1
+            ? (matches.find(variant => fitsObject(variant, value as Record<string, unknown>, root)) ?? matches[0])
+            : matches[0];
         if (exactMatch) {
           return { ...schema, ...exactMatch };
         }
@@ -584,6 +363,51 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
   }
 }
 
-function isDateFormat(schema: Record<string, unknown>): boolean {
-  return schema.format === 'date-time' || schema.format === 'date';
+/**
+ * Whether object arguments fit an object branch: every key is one of its properties, every required key is present
+ * (null counts for a field left out), and each `const` or `enum` property holds an allowed value.
+ */
+function fitsObject(variant: Record<string, unknown>, value: Record<string, unknown>, root: Record<string, unknown>) {
+  const properties = (variant.properties ?? {}) as Record<string, Record<string, unknown>>;
+  const required = (variant.required ?? []) as string[];
+  if (Object.keys(value).some(key => !(key in properties))) return false;
+  if (required.some(key => !(key in value))) return false;
+  return Object.entries(value).every(([key, item]) => {
+    const property = derefLocal(properties[key]!, root);
+    if (!property || typeof property !== 'object') return true;
+    if ('const' in property && property.const !== item) return false;
+    if (Array.isArray(property.enum) && !property.enum.includes(item)) return false;
+    return true;
+  });
+}
+
+/**
+ * Follows a local `$ref` (`#/$defs/...`, `#/definitions/...`, `#`) to the schema it points at. A single-entry
+ * `allOf`, which zod emits around a `$ref` it marks optional, is merged with the node's own keywords, so its own
+ * properties are still read.
+ */
+function derefLocal(schema: Record<string, unknown>, root: Record<string, unknown>, hops = 0): Record<string, unknown> {
+  if (!schema || hops >= 32) return schema;
+  const { allOf } = schema;
+  if (Array.isArray(allOf) && allOf.length === 1 && allOf[0] && typeof allOf[0] === 'object') {
+    const { allOf: _, ...own } = schema;
+    const inner = derefLocal(allOf[0] as Record<string, unknown>, root, hops + 1);
+    const merged: Record<string, unknown> = { ...inner, ...own };
+    if (inner.properties || own.properties) {
+      merged.properties = {
+        ...(inner.properties as Record<string, unknown>),
+        ...(own.properties as Record<string, unknown>),
+      };
+    }
+    if (inner.required || own.required) {
+      merged.required = [...new Set([...((inner.required as string[]) ?? []), ...((own.required as string[]) ?? [])])];
+    }
+    const optional = [...((inner['x-optional'] as string[]) ?? []), ...((own['x-optional'] as string[]) ?? [])];
+    merged['x-optional'] = optional.filter(key => !(merged.required as string[] | undefined)?.includes(key));
+    return derefLocal(merged, root, hops + 1);
+  }
+  if (typeof schema.$ref !== 'string' || !schema.$ref.startsWith('#')) return schema;
+  const target = localRefTarget(schema.$ref, root);
+  if (!target || typeof target !== 'object') return schema;
+  return derefLocal(target as Record<string, unknown>, root, hops + 1);
 }

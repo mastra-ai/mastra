@@ -111,7 +111,11 @@ function byPath(flushes: CapturedFlush[]): CapturedFlush[] {
 }
 
 /** One run over the captured flushes, with empty settle flushes while a receipt is pending, as the runner sends. */
-async function replay(schemaName: string, flushes: CapturedFlush[]) {
+async function replay(
+  schemaName: string,
+  flushes: CapturedFlush[],
+  options: { beforeSend?: (seq: number) => Promise<void> } = {},
+) {
   await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
   await pool.query(`CREATE SCHEMA "${schemaName}"`);
   schemas.add(schemaName);
@@ -126,6 +130,7 @@ async function replay(schemaName: string, flushes: CapturedFlush[]) {
   if (started.status !== 'started') throw new Error(`run did not start: ${started.status}`);
   let seq = 0;
   const send = async (flush: CapturedFlush): Promise<Flushed> => {
+    await options.beforeSend?.(seq + 1);
     const query = vi.spyOn(Client.prototype, 'query');
     // The settle slice starts by listing the binding's unsettled nodes.
     let settleAt: number | undefined;
@@ -194,6 +199,8 @@ const DROPPED = new Set([
   'heartbeat_at',
   'deadline_at',
   'first_write_at',
+  'first_refused_at',
+  'refused_at',
   'xact',
   'seq',
   'ord',
@@ -230,13 +237,14 @@ async function dump(schemaName: string) {
     );
   const sorted = (rows: string[]) => [...rows].sort();
   return {
-    pages: sorted(norm(pages)),
+    pages: sorted(norm(pages.map(page => ({ ...page, deletedAt: !!page.deletedAt })))),
     notes: sorted(norm(notes)),
     mentions: sorted(norm(await table('mentions', '1'))),
     noteStamps: sorted(norm(await table('note_stamps', '1'))),
     pageLinks: sorted(norm(await table('page_links', '1'))),
     pins: sorted(norm(await table('pins', '1'), column => column !== 'id')),
     bindings: sorted(norm(await table('importer_bindings', '1'))),
+    refusals: sorted(norm(await table('importer_refusals', '1'))),
     nodes: sorted(norm(await table('importer_nodes', '1'))),
     nodeLinks: sorted(norm(await table('importer_node_links', '1'))),
     state: sorted(norm(await table('importer_state', '1'))),
@@ -344,5 +352,103 @@ describe('importer flush replay (PostgreSQL, frozen crawl corpus)', () => {
         }
       });
     }
+  }
+});
+
+it('batches incoming links when a late parent moves sixty children', async () => {
+  const children: KnowledgeImporterOp[] = Array.from({ length: 60 }, (_, i) => ({
+    op: 'upsert',
+    item: { sourceId: `child-${i}`, title: `Child ${i}`, body: 'Child' },
+  }));
+  const references: KnowledgeImporterOp[] = children.map((_, i) => ({
+    op: 'upsert',
+    item: { sourceId: `ref-${i}`, title: `Reference ${i}`, body: 'Reference', links: [{ sourceId: `child-${i}` }] },
+  }));
+  const { results } = await replay('late_parent', [
+    { ops: [...children, ...references] },
+    { ops: [{ op: 'upsert', item: { sourceId: 'parent', title: 'Parent', body: 'Parent' } }] },
+    { ops: children.map(op => (op.op === 'upsert' ? { ...op, item: { ...op.item, parent: 'parent' } } : op)) },
+  ]);
+  const save = results.find(row => row.ops === 60)!;
+  expect(save.receipt.moved).toBe(60);
+  expect(save.receipt.refused).toEqual([]);
+  expect(save.receipt).not.toHaveProperty('fallback');
+  expect(save.statements).toBeLessThan(250);
+});
+
+function linkedMoves(): CapturedFlush[] {
+  const children = Array.from({ length: 12 }, (_, i) => ({
+    sourceId: `child-${i}`,
+    title: `Child ${i}`,
+    body: 'Child',
+  }));
+  let seed = 47;
+  const references: KnowledgeImporterOp[] = Array.from({ length: 504 }, (_, i) => {
+    seed = (seed * 48271) % 2147483647;
+    return {
+      op: 'upsert',
+      item: {
+        sourceId: `ref-${i}`,
+        title: `Ref ${i}`,
+        body: 'Reference',
+        links: [{ sourceId: `child-${seed % children.length}` }],
+      },
+    };
+  });
+  return [
+    {
+      ops: [...children, { sourceId: 'parent', title: 'Parent', body: 'Parent' }].map(item => ({ op: 'upsert', item })),
+    },
+    { ops: references.slice(0, 250) },
+    { ops: references.slice(250) },
+    {
+      ops: [
+        ...children.map(item => ({ op: 'upsert' as const, item: { ...item, parent: 'parent' } })),
+        {
+          op: 'upsert',
+          item: { sourceId: 'ref-0', title: 'Ref 0', body: 'Changed', links: [{ sourceId: 'child-0' }] },
+        },
+        { op: 'remove', sourceId: 'ref-1' },
+        { op: 'upsert', item: { sourceId: 'invalid', title: 'Invalid', body: 'Invalid', path: [] } },
+      ],
+    },
+  ];
+}
+
+it('keeps a save with more than 500 linking pages batched and equivalent to serial writes', async () => {
+  const shape = linkedMoves();
+  const batched = await replay('grouped_moves', shape);
+  const save = batched.results.find(row => row.ops === 15)!;
+  expect(save.receipt.moved).toBe(12);
+  expect(save.receipt.refused).toHaveLength(1);
+  expect(save.receipt).not.toHaveProperty('fallback');
+  expect(save.statements).toBeLessThan(800);
+  const serial = await itemByItem(() => replay('serial_moves', shape));
+  expect(batched.results.map(row => row.receipt)).toEqual(serial.results.map(row => row.receipt));
+  expect(await dump('grouped_moves')).toEqual(await dump('serial_moves'));
+});
+
+it('rolls back every move group if recording the flush fails', async () => {
+  const schema = 'rollback_moves';
+  const proto = PgKnowledgeImporters.prototype;
+  const record = proto.recordFlush;
+  let before: Awaited<ReturnType<typeof dump>> | undefined;
+  const spy = vi.spyOn(proto, 'recordFlush').mockImplementation(async function (this: PgKnowledgeImporters, input) {
+    if (input.seq !== 4) return record.call(this, input);
+    throw new Error('receipt write failed');
+  });
+  try {
+    await expect(
+      replay(schema, linkedMoves(), {
+        beforeSend: async seq => {
+          if (seq === 4) before = await dump(schema);
+        },
+      }),
+    ).rejects.toThrow();
+    expect(before).toBeDefined();
+    expect(spy.mock.calls[3]?.[0].receipt).not.toHaveProperty('fallback');
+    expect(await dump(schema)).toEqual(before);
+  } finally {
+    spy.mockRestore();
   }
 });

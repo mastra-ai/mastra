@@ -41,60 +41,60 @@ Registering in `errorProcessors` alone, as the example above does, covers both h
 
 <PropertiesTable
   content={[
-  {
-    name: 'opts',
-    type: '{ additionalRules?: CompatRule[] }',
-    description: 'Configuration options for provider history compatibility rules.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'Options',
-        parameters: [
-          {
-            name: 'additionalRules',
-            type: 'CompatRule[]',
-            description:
-              'Custom compatibility rules to run after the built-in rules. Rules can rewrite the outbound prompt or repair persisted messages after matching an API error.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'opts',
+      type: '{ additionalRules?: CompatRule[] }',
+      description: 'Configuration options for provider history compatibility rules.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'Options',
+          parameters: [
+            {
+              name: 'additionalRules',
+              type: 'CompatRule[]',
+              description:
+                'Custom compatibility rules to run after the built-in rules. Rules can rewrite the outbound prompt or repair persisted messages after matching an API error.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: "'provider-history-compat'",
-    description: 'Processor identifier.',
-    isOptional: false,
-  },
-  {
-    name: 'name',
-    type: "'Provider History Compat'",
-    description: 'Processor display name.',
-    isOptional: false,
-  },
-  {
-    name: 'processLLMRequest',
-    type: '(args: ProcessLLMRequestArgs) => ProcessLLMRequestResult',
-    description:
-      'Runs preemptive compatibility rules against the converted LanguageModelV2Prompt immediately before the provider call. Returned prompt changes are transient and are not persisted to memory or message history.',
-    isOptional: false,
-  },
-  {
-    name: 'processAPIError',
-    type: '(args: ProcessAPIErrorArgs) => Promise<ProcessAPIErrorResult | void>',
-    description:
-      'Runs reactive compatibility rules when a provider rejects the request. Matching rules can mutate the message list and return retry: true on the first retry attempt.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'id',
+      type: "'provider-history-compat'",
+      description: 'Processor identifier.',
+      isOptional: false,
+    },
+    {
+      name: 'name',
+      type: "'Provider History Compat'",
+      description: 'Processor display name.',
+      isOptional: false,
+    },
+    {
+      name: 'processLLMRequest',
+      type: '(args: ProcessLLMRequestArgs) => ProcessLLMRequestResult',
+      description:
+        'Runs preemptive compatibility rules against the converted LanguageModelV2Prompt immediately before the provider call. Returned prompt changes are transient and are not persisted to memory or message history.',
+      isOptional: false,
+    },
+    {
+      name: 'processAPIError',
+      type: '(args: ProcessAPIErrorArgs) => Promise<ProcessAPIErrorResult | void>',
+      description:
+        'Runs reactive compatibility rules when a provider rejects the request. Matching rules can mutate the message list and return retry: true on the first retry attempt.',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Built-in rules
@@ -140,34 +140,34 @@ const removeUnsupportedPromptParts: CompatRule = {
 
 <PropertiesTable
   content={[
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Human-readable rule identifier for logs and debugging.',
-    isOptional: false,
-  },
-  {
-    name: 'errorPatterns',
-    type: 'RegExp[]',
-    description:
-      'Patterns matched against provider API error messages and response bodies. Required for reactive rules that implement fix.',
-    isOptional: true,
-  },
-  {
-    name: 'fix',
-    type: '(messages: MastraDBMessage[]) => boolean',
-    description:
-      'Reactive fix that mutates persisted database messages after a matching API error. Return true when the rule changed messages and the request should retry.',
-    isOptional: true,
-  },
-  {
-    name: 'applyToPrompt',
-    type: '(args: { prompt: LanguageModelV2Prompt; model: unknown }) => LanguageModelV2Prompt | undefined',
-    description:
-      'Preemptive fix that rewrites the outbound prompt for the current provider call. Return undefined when no prompt change is needed.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Human-readable rule identifier for logs and debugging.',
+      isOptional: false,
+    },
+    {
+      name: 'errorPatterns',
+      type: 'RegExp[]',
+      description:
+        'Patterns matched against provider API error messages and response bodies. Required for reactive rules that implement fix.',
+      isOptional: true,
+    },
+    {
+      name: 'fix',
+      type: '(messages: MastraDBMessage[]) => boolean',
+      description:
+        'Reactive fix that mutates persisted database messages after a matching API error. Return true when the rule changed messages and the request should retry.',
+      isOptional: true,
+    },
+    {
+      name: 'applyToPrompt',
+      type: '(args: { prompt: LanguageModelV2Prompt; model: unknown }) => LanguageModelV2Prompt | undefined',
+      description:
+        'Preemptive fix that rewrites the outbound prompt for the current provider call. Return undefined when no prompt change is needed.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Custom rules

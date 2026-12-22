@@ -90,8 +90,17 @@ export function getScenarioEngineHost(): ScenarioEngineHost | undefined {
   return engineHost;
 }
 
-function wrapForEngine(agent: any, engine: EngineVariant, pubsub?: any, streamReplay?: false): any {
-  const replay = streamReplay === false ? { cache: false as const } : {};
+function wrapForEngine(
+  agent: any,
+  engine: EngineVariant,
+  pubsub?: any,
+  streamReplay?: false,
+  storageVersion?: 1 | 2,
+): any {
+  const replay = {
+    ...(streamReplay === false ? { cache: false as const } : {}),
+    ...(storageVersion ? { storageVersion } : {}),
+  };
   if (engine === 'durable') return createDurableAgent({ agent, ...replay });
   if (engine === 'evented') return createEventedAgent({ agent, pubsub, ...replay });
   if (engineHost && engine === engineHost.engine) return engineHost.wrapAgent(agent);
@@ -132,6 +141,7 @@ export async function createSharedAgent(
     | 'pubsub'
     | 'cache'
     | 'streamReplay'
+    | 'storageVersion'
     | 'observability'
     | 'tracingPolicy'
     | 'engine'
@@ -192,6 +202,7 @@ async function buildScenarioAgent({
   pubsub,
   cache,
   streamReplay,
+  storageVersion,
   observability,
   server,
   engine,
@@ -231,6 +242,7 @@ async function buildScenarioAgent({
   | 'pubsub'
   | 'cache'
   | 'streamReplay'
+  | 'storageVersion'
   | 'observability'
   | 'server'
   | 'engine'
@@ -260,7 +272,11 @@ async function buildScenarioAgent({
   const isFs = engine === 'fs' || fsRouted === true;
   const executionEngine = nativeExecutionEngine(engine);
   const durable = executionEngine
-    ? { executionEngine, ...(streamReplay === false ? { cache: false as const } : {}) }
+    ? {
+        executionEngine,
+        ...(streamReplay === false ? { cache: false as const } : {}),
+        ...(storageVersion ? { storageVersion } : {}),
+      }
     : streamReplay === false && !isDurableEngineVariant(engine)
       ? { cache: false as const }
       : undefined;
@@ -337,7 +353,7 @@ async function buildScenarioAgent({
     engine === 'evented' || executionEngine === 'evented' ? (pubsub ?? new EventEmitterPubSub()) : undefined;
 
   // Wrap with the durable/evented wrapper for those engine variants
-  const registrableAgent = wrapForEngine(agent, engine ?? 'normal', eventedPubsub, streamReplay);
+  const registrableAgent = wrapForEngine(agent, engine ?? 'normal', eventedPubsub, streamReplay, storageVersion);
 
   // An external engine's worker resolves agents from the host's Mastra, so register there.
   if (engineHost && engine === engineHost.engine) {
@@ -473,6 +489,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     engine = 'normal',
     fsRouted,
     tracingPolicy,
+    storageVersion,
   } = opts;
 
   fixtures(llm);
@@ -495,7 +512,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
       // .getAgent() returns the wrapper.  On subsequent calls
       // (e.g. resume), the agent is already wrapped — skip re-wrapping to
       // preserve the run registry across calls.
-      const durableWrapper = wrapForEngine(sharedAgent.agent, engine);
+      const durableWrapper = wrapForEngine(sharedAgent.agent, engine, undefined, undefined, storageVersion);
       const agentId = sharedAgent.agent.name;
       // An external engine's worker looks the agent up on the host's Mastra, so move it there.
       if (engineHost && engine === engineHost.engine) sharedAgent.mastra = engineHost.getMastra();
@@ -538,6 +555,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
       maxRetries,
       agentOutputProcessors,
       tracingPolicy,
+      storageVersion,
     });
     agent = built.agent;
     mastra = built.mastra;

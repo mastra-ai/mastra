@@ -104,6 +104,7 @@ import type { MastraTTS } from '../tts';
 import type { MastraIdGenerator, IdGeneratorContext } from '../types';
 import { readPositiveIntEnv } from '../utils';
 import { waitMs } from '../utils/test-waits';
+import type { Vault } from '../vault/ee';
 import type { MastraVector } from '../vector';
 import { OrchestrationWorker, SchedulerWorker, BackgroundTaskWorker } from '../worker';
 import type { MastraWorker, WorkerDeps, WorkerStopOptions } from '../worker';
@@ -582,6 +583,11 @@ export interface Config<
    * Skills are accessed via workspace.skills when skills is configured.
    */
   workspace?: AnyWorkspace;
+
+  /**
+   * Credential broker for tools (Enterprise). Tools reach it through `ctx.vault`; trusted code through `getVault()`.
+   */
+  vault?: Vault;
 
   /**
    * Custom model router gateways for accessing LLM providers.
@@ -1197,6 +1203,7 @@ export class Mastra<
   #memoriesInUsePruneAt = 64;
   #knowledge: TKnowledge;
   #workspace?: Workspace;
+  #vault?: Vault;
   #workspaces: Record<string, RegisteredWorkspace> = {};
   #server?: ServerConfig;
   #serverExplicit = false;
@@ -2255,6 +2262,8 @@ export class Mastra<
       });
     }
 
+    this.#vault = config?.vault;
+
     if (config?.workspace) {
       this.#workspace = config.workspace;
       // Also register in the workspaces registry for direct lookup by ID
@@ -2306,15 +2315,6 @@ export class Mastra<
       if (!alreadyRegistered) {
         (this.#gateways as Record<string, MastraModelGatewayInterface>)[key] = gateway;
       }
-    }
-
-    // Add MCP servers and agents last since they might reference other primitives
-    if (config?.mcpServers) {
-      Object.entries(config.mcpServers).forEach(([key, server]) => {
-        if (server != null) {
-          this.addMCPServer(server, key);
-        }
-      });
     }
 
     if (config?.tts) {
@@ -2373,8 +2373,17 @@ export class Mastra<
       }
     }
 
-    // Agents must be added after server config so that channel webhook routes
-    // are appended to (not replaced by) the server config.
+    // MCP servers and agents must be added after server config so that channel
+    // webhook routes are appended to (not replaced by) the server config. MCP
+    // servers register the agents they expose.
+    if (config?.mcpServers) {
+      Object.entries(config.mcpServers).forEach(([key, server]) => {
+        if (server != null) {
+          this.addMCPServer(server, key);
+        }
+      });
+    }
+
     if (config?.agents) {
       Object.entries(config.agents).forEach(([key, agent]) => {
         if (agent != null) {
@@ -4122,6 +4131,11 @@ export class Mastra<
     return this.#workspace;
   }
 
+  /** Gets the configured Vault broker, if any. Grant management belongs here, not in tool code. */
+  public getVault(): Vault | undefined {
+    return this.#vault;
+  }
+
   /**
    * Retrieves a registered workspace by its ID.
    *
@@ -4401,6 +4415,15 @@ export class Mastra<
    */
   __getRunScope(runId: string): RunScope | undefined {
     return this.#runScopes.get(runId);
+  }
+
+  /**
+   * The `storageVersion` of this instance's `durable` defaults. Durable agent wrappers don't take those defaults at
+   * registration as native agents do, so they read this one.
+   * @internal
+   */
+  __getDurableStorageVersion(): 1 | 2 | undefined {
+    return this.#durable?.storageVersion;
   }
 
   /**
@@ -8754,11 +8777,19 @@ export class Mastra<
 
     // Unsubscribe only the (topic, listener) pairs we actually registered in
     // startWorkers() — keeps stopWorkers() symmetric with startWorkers() and
-    // avoids unsubscribing listeners that startWorkers never owned.
-    for (const { topic, cb } of this.#userEventSubscriptions) {
-      await this.#pubsub.unsubscribe(topic, cb);
-    }
-    this.#userEventSubscriptions = [];
+    // avoids unsubscribing listeners that startWorkers never owned. Concurrent
+    // because the pairs are independent, and a backend whose unsubscribe waits
+    // on a blocking read would otherwise pay that wait once per pair.
+    const batch = [...this.#userEventSubscriptions];
+    const unsubscribed = await Promise.allSettled(batch.map(({ topic, cb }) => this.#pubsub.unsubscribe(topic, cb)));
+    // Drop only the pairs that did unsubscribe, so a later startWorkers()
+    // subscribes them again. A pair whose unsubscribe failed stays for the next
+    // stopWorkers() to retry, and so does one that startWorkers() registered
+    // while this batch was running.
+    const removed = new Set(batch.filter((_, index) => unsubscribed[index]!.status === 'fulfilled'));
+    this.#userEventSubscriptions = this.#userEventSubscriptions.filter(subscription => !removed.has(subscription));
+    const failed = unsubscribed.find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
     await this.#unwireSchedulerWakeSubscription();
 
     await this.#pubsub.flush();

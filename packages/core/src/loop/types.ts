@@ -263,6 +263,8 @@ export type LoopOptions<TOOLS extends ToolSet = ToolSet, OUTPUT = undefined> = {
     text: string,
   ) => void;
   mastra?: Mastra;
+  /** @internal Holds the loop's suspended-run snapshots when `mastra` is unset. */
+  snapshotMastra?: Mastra;
   resumeContext?: {
     resumeData: any;
     snapshot: any;
@@ -386,6 +388,8 @@ export type LoopRun<Tools extends ToolSet = ToolSet, OUTPUT = undefined> = LoopO
     /** Pass a suspension chunk the step just emitted so the state reflects it. */
     serialize: (pendingSuspension?: { usage?: LanguageModelUsage }) => any;
     deserialize: (state: any) => void;
+    /** Untagged system messages every step starts from, before `processInputStep` adds its own. */
+    initialUntaggedSystemMessages?: ReturnType<MessageList['getSystemMessages']>;
   };
   methodType: ModelMethodType;
 };

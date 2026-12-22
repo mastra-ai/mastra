@@ -80,6 +80,73 @@ describeForAllEngines('AIMock loop scenario: abort persistence', engine => {
     result.cleanup?.();
   });
 
+  // The canceled path must not add again the text a step stored before running its tools. (#32124)
+  it.each([
+    { when: 'the first tool', toolStepFirst: false, replies: ['Checking the carrier.'] },
+    { when: 'a later tool', toolStepFirst: true, replies: ['Looking up your order.', 'Checking the carrier.'] },
+  ])('cancelling during $when saves each reply once (#32124)', async ({ toolStepFirst, replies }) => {
+    const llm = getMock();
+    if (toolStepFirst) {
+      llm.on(
+        { endpoint: 'chat', sequenceIndex: 0 },
+        { content: 'Looking up your order.', toolCalls: [{ id: 'call_1', name: 'lookupOrder', arguments: {} }] },
+      );
+    }
+    llm.on(
+      { endpoint: 'chat' },
+      { content: 'Checking the carrier.', toolCalls: [{ id: 'call_2', name: 'trackParcel', arguments: {} }] },
+    );
+    const controller = new AbortController();
+    let finishTool!: () => void;
+    const toolFinished = new Promise<void>(resolve => (finishTool = resolve));
+    const lookupOrder = createTool({
+      id: 'lookupOrder',
+      description: 'Look up an order.',
+      inputSchema: z.object({}),
+      execute: async () => ({ status: 'shipped' }),
+    });
+    // The customer presses Stop while this tool is still running.
+    const trackParcel = createTool({
+      id: 'trackParcel',
+      description: 'Track a parcel.',
+      inputSchema: z.object({}),
+      execute: async () => {
+        controller.abort();
+        await new Promise(resolve => setTimeout(resolve, 300));
+        finishTool();
+        return { eta: 'Thursday' };
+      },
+    });
+    const memory = new MockMemory();
+    const { agent } = await createSharedAgent(llm, { engine, memory, tools: { lookupOrder, trackParcel } });
+    const threadId = `thread-abort-tool-${toolStepFirst}-${engine}`;
+    const resourceId = 'customer-abort';
+
+    const result = await agent.stream('Where is my order?', {
+      memory: { thread: threadId, resource: resourceId },
+      abortSignal: controller.signal,
+      maxSteps: 3,
+    });
+    const output = result.output ?? result;
+    try {
+      for await (const _ of output.fullStream) {
+      }
+    } catch {
+      // Durable streams can reject with AbortError after the abort chunk.
+    }
+    await toolFinished;
+    await new Promise(resolve => setTimeout(resolve, 300));
+
+    await vi.waitFor(async () => {
+      const saved = await savedAssistantMessages(memory, threadId, resourceId);
+      const texts = saved.flatMap(message =>
+        message.content.parts.flatMap(part => (part.type === 'text' ? [part.text] : [])),
+      );
+      expect(texts).toEqual(replies);
+    });
+    result.cleanup?.();
+  });
+
   it('a response processor that throws AbortError after streaming keeps the streamed text (#22593)', async () => {
     const llm = getMock();
     llm.on({ endpoint: 'chat' }, { content: 'Hello' });

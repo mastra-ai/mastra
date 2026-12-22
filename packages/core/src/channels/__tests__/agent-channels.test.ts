@@ -5187,18 +5187,45 @@ describe('per-sender handler runs end to end', () => {
       }
     });
 
-    it('does not save into a root mount', async () => {
+    it('saves into a root mount when no other mount is writable', async () => {
       const dir = await mkdtemp(join(tmpdir(), 'channel-attachments-root-'));
-      tempDirs.push(dir);
+      const codeDir = await mkdtemp(join(tmpdir(), 'channel-attachments-code-'));
+      tempDirs.push(dir, codeDir);
       const h = await createHarness({
         hold: false,
-        workspace: new Workspace({ mounts: { '/': new LocalFilesystem({ basePath: dir }) } }),
+        workspace: new Workspace({
+          mounts: {
+            '/': new LocalFilesystem({ basePath: dir }),
+            '/code': new LocalFilesystem({ basePath: codeDir, readOnly: true }),
+          },
+        }),
       });
       const zip = binary('report.zip', 'application/zip', async () => ZIP_BYTES);
       const userTurn = await deliverFiles(h, [zip]);
 
-      expect(userTurn).toContain(`[Attached file: report.zip (application/zip) — ${privateUrl('report.zip')}]`);
-      expect(zip.fetchData).not.toHaveBeenCalled();
+      const zipPath = userTurn.match(/report\.zip \(application\/zip\) — saved in the workspace at ([^\]\\]+)\]/)?.[1];
+      expect(zipPath).toMatch(/^\/channel-attachments\/[0-9a-f]+\/report\.zip$/);
+      expect(await readFile(join(dir, zipPath!))).toEqual(ZIP_BYTES);
+      expect(await readdir(codeDir)).toEqual([]);
+    });
+
+    it('prefers another writable mount over a root mount', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'channel-attachments-root-'));
+      const dataDir = await mkdtemp(join(tmpdir(), 'channel-attachments-data-'));
+      tempDirs.push(dir, dataDir);
+      const h = await createHarness({
+        hold: false,
+        workspace: new Workspace({
+          mounts: {
+            '/': new LocalFilesystem({ basePath: dir }),
+            '/data': new LocalFilesystem({ basePath: dataDir }),
+          },
+        }),
+      });
+      const zip = binary('report.zip', 'application/zip', async () => ZIP_BYTES);
+      const userTurn = await deliverFiles(h, [zip]);
+
+      expect(userTurn).toMatch(/saved in the workspace at \/data\/channel-attachments\/[0-9a-f]+\/report\.zip\]/);
       expect(await readdir(dir)).toEqual([]);
     });
 

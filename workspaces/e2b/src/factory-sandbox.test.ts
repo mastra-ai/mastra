@@ -378,8 +378,28 @@ describe('E2BFactorySandbox', () => {
         { apiKey: 'e2b_test', logsOffset: 0 },
       );
       expect(build.logs).toBeUndefined();
-      await expect(sandbox.builds.get(context(), {}, 'no-colon')).rejects.toThrow(/Invalid E2B build id/);
     });
+
+    it('get treats a bare id recorded by another provider as unknown without calling E2B', async () => {
+      const buildId = '116de96f3932df3c24ed3953229daf11448c4f0e351bcbd0296267bee280cd21';
+
+      await expect(sandbox.builds.get(context(), {}, buildId)).resolves.toEqual({
+        buildId,
+        status: 'unknown',
+      });
+      expect(sdk.getBuildStatus).not.toHaveBeenCalled();
+    });
+
+    it.each(['no-colon', ':bld_1', 'tpl_1:'])(
+      'get treats the malformed build id %j as unknown without calling E2B',
+      async buildId => {
+        await expect(sandbox.builds.get(context(), {}, buildId)).resolves.toEqual({
+          buildId,
+          status: 'unknown',
+        });
+        expect(sdk.getBuildStatus).not.toHaveBeenCalled();
+      },
+    );
 
     it('list returns the builds of the resolved template, newest first', async () => {
       const name = ref.slice(0, ref.lastIndexOf(':'));

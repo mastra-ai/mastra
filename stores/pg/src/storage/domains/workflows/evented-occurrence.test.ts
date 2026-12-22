@@ -110,7 +110,7 @@ describe.each([1, 2] as const)('Postgres evented occurrence replay on storage v%
       const completed = await store.loadWorkflowSnapshot({ workflowName: workflow.id, runId: run.runId });
       expect(completed).toMatchObject({
         status: 'success',
-        result: { output: { n: 1 } },
+        result: { n: 1 },
         context: {
           finish: {
             output: storageVersion === 1 ? {} : { n: 1 },

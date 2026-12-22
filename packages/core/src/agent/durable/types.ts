@@ -181,6 +181,11 @@ export interface SerializableDurableState {
 export interface SerializableStructuredOutput {
   /** JSON Schema representation of the output schema */
   schema?: JSONSchema7;
+  /**
+   * `schema` as JSON text. Storage such as Postgres `jsonb` reorders object keys, so steps read
+   * the schema from here to send the model the declared order. Absent on runs stored by older versions.
+   */
+  schemaText?: string;
   /** Whether to use JSON prompt injection instead of native response format */
   jsonPromptInjection?: boolean | 'system' | 'inline' | 'auto';
   /** Caller-supplied instructions (see `StructuredOutputOptionsBase.instructions`) */
@@ -760,6 +765,9 @@ export interface AgentErrorEventData {
     name: string;
     message: string;
     stack?: string;
+    status?: number;
+    code?: string | number;
+    expose?: boolean;
   };
   delivery?: 'reject';
 }
@@ -1560,12 +1568,20 @@ export interface DurableAgentConfig<
    * on every write. `2` stores a run header plus per-step entries, and each
    * write sends only what changed.
    *
-   * Where the storage adapter doesn't support version 2, new runs are stored
-   * as version 1 and a warning is logged. Runs keep the version they were
-   * created with: a run resumed after this option changes continues in its
-   * stored version.
+   * The version comes from this option, then `durable.storageVersion` on the
+   * `Mastra` instance the agent is registered on, then the engine's default:
+   * 2 for evented agents and 1 for the default engine. The version is fixed
+   * when the agent's workflow is first built, so calling `getWorkflow()` or
+   * starting a run before the agent is registered on `Mastra` keeps this
+   * option or the engine default.
    *
-   * @default 1
+   * Where the storage adapter doesn't support version 2, new runs are stored
+   * as version 1. A warning is logged only when `storageVersion: 2` is set
+   * here or on `Mastra`. Runs keep the version they were created with: a run
+   * resumed after this option or its default changes continues in its stored
+   * version.
+   *
+   * @default Mastra's `durable.storageVersion`, else 2 for evented agents and 1 otherwise
    * @experimental
    */
   storageVersion?: 1 | 2;

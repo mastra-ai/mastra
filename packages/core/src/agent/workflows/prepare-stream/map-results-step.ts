@@ -112,6 +112,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
     // Output only ever merges into the latest message, so that is the only earlier-turn message
     // snapshotted for undoSavedResponseMessages, after client tool output mapping has enriched it.
     let earlierTurnSnapshot: MastraDBMessage | undefined;
+    let onErrorReported = false;
 
     const ensureThreadExists = async () => {
       if (!memoryData.threadExists && !threadCreatedByStep && memory && memoryData.thread) {
@@ -504,6 +505,17 @@ export function createMapResultsStep<OUTPUT = undefined>({
             // for every span to finish (e.g. Datadog) retain the trace forever.
             agentSpan?.error({ error, ...executionFailureTermination(error), endTree: true });
             await reportError(error);
+            // Failures after the model finished, like a memory save in an output processor, only arrive
+            // here. Report them to the caller unless onError already saw this run fail.
+            if (!onErrorReported) {
+              onErrorReported = true;
+              // A throwing caller callback must not replace the run's own failure.
+              try {
+                await options.onError?.({ error });
+              } catch (callbackError) {
+                capabilities.logger.error('onError callback threw', { error: callbackError });
+              }
+            }
             return;
           }
 
@@ -665,6 +677,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
         onStepFinish: result.onStepFinish,
         onChunk: options.onChunk,
         onError: async ({ error }: { error: Error | string }) => {
+          onErrorReported = true;
           const spanError = error instanceof Error ? error : new Error(String(error));
           // Record the failure without preempting model usage/output finalization.
           // The stream owner notifies tracing separately if no finish will follow.
