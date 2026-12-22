@@ -42,6 +42,14 @@ import type { StoreOperationsMySQL } from '../operations';
 import { generateTableSQL } from '../operations';
 import { formatTableName, parseDateTime, quoteIdentifier, transformToSqlValue } from '../utils';
 
+const WORKFLOW_SNAPSHOT_STATUS_INDEX = 'mastra_workflow_snapshot_name_status_createdat_idx';
+
+/**
+ * Index for the status filter in `listWorkflowRuns()`, which run recovery repeats on a timer.
+ * MySQL matches that filter to the indexed expression, so keep the two in step. Needs MySQL 8.0.13+.
+ */
+const WORKFLOW_SNAPSHOT_STATUS_INDEX_SQL = `CREATE INDEX ${quoteIdentifier(WORKFLOW_SNAPSHOT_STATUS_INDEX, 'index name')} ON ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} (${quoteIdentifier('workflow_name', 'column name')}, (CAST(${quoteIdentifier('snapshot', 'column name')}->>'$.status' AS CHAR(32)) COLLATE utf8mb4_bin), ${quoteIdentifier('createdAt', 'column name')})`;
+
 const DUPLICATE_KEY_ERROR_CODES = new Set([1062, 'ER_DUP_ENTRY']);
 
 interface WorkflowRow {
@@ -141,7 +149,7 @@ export class WorkflowsMySQL extends WorkflowsStorage {
 
   /**
    * Returns default index definitions for the workflows domain tables.
-   * Currently no default indexes are defined for workflows.
+   * The status index is on an expression, which these can't describe, so it is created separately.
    */
   static getDefaultIndexDefs(_prefix: string = ''): CreateIndexOptions[] {
     return [];
@@ -157,6 +165,7 @@ export class WorkflowsMySQL extends WorkflowsStorage {
         schema: TABLE_SCHEMAS[TABLE_WORKFLOW_SNAPSHOT],
         compositePrimaryKey: ['workflow_name', 'run_id'],
       }),
+      `${WORKFLOW_SNAPSHOT_STATUS_INDEX_SQL};`,
       generateTableSQL({
         tableName: TABLE_WORKFLOW_RUN_OWNERS as TABLE_NAMES,
         schema: RUN_FENCING_TABLE_SCHEMAS[TABLE_WORKFLOW_RUN_OWNERS],
@@ -199,12 +208,14 @@ export class WorkflowsMySQL extends WorkflowsStorage {
 
   /**
    * Creates default indexes for optimal query performance.
-   * Currently no default indexes are defined for workflows.
    */
   async createDefaultIndexes(): Promise<void> {
-    // oxlint-disable-next-line no-useless-return -- Preserve the explicit skip-index guard and its property read.
     if (this.#skipDefaultIndexes) return;
-    // No default indexes for workflows domain
+    await this.operations.createIndexFromStatement({
+      name: WORKFLOW_SNAPSHOT_STATUS_INDEX,
+      table: TABLE_WORKFLOW_SNAPSHOT,
+      sql: WORKFLOW_SNAPSHOT_STATUS_INDEX_SQL,
+    });
   }
 
   /**

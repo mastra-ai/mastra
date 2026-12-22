@@ -274,3 +274,64 @@ describe('retention', () => {
     }
   });
 });
+
+// Run recovery lists running and waiting runs of every workflow on a timer.
+// https://github.com/mastra-ai/mastra/issues/33890
+describe('MySQL workflow status index', () => {
+  const INDEX = 'mastra_workflow_snapshot_name_status_createdat_idx';
+
+  it('is added to an existing table and lets a status listing read only the matching runs', async () => {
+    const pool = createPool({ ...TEST_CONFIG, connectionLimit: 1 });
+    const hasIndex = async () => {
+      const [rows] = await pool.query(
+        `SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE()
+           AND TABLE_NAME = 'mastra_workflow_snapshot' AND INDEX_NAME = ?`,
+        [INDEX],
+      );
+      return (rows as unknown[]).length > 0;
+    };
+    const open = (skipDefaultIndexes: boolean) =>
+      new MySQLStore({ ...TEST_CONFIG, id: `mysql-status-index-${skipDefaultIndexes}`, skipDefaultIndexes });
+    const before = open(true);
+    const after = open(false);
+    try {
+      // A table from before the index existed, with runs already in it.
+      await before.init();
+      if (await hasIndex()) await pool.query(`DROP INDEX \`${INDEX}\` ON \`mastra_workflow_snapshot\``);
+      const seed = (await before.getStore('workflows'))!;
+      await seed.dangerouslyClearAll();
+      for (let i = 0; i < 200; i++) {
+        await seed.persistWorkflowSnapshot({
+          workflowName: 'wf',
+          runId: `run-${i}`,
+          snapshot: { status: i < 2 ? 'running' : 'success', context: {} } as any,
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)),
+        });
+      }
+      await before.init();
+      expect(await hasIndex()).toBe(false);
+
+      await after.init();
+      expect(await hasIndex()).toBe(true);
+      await pool.query('ANALYZE TABLE mastra_workflow_snapshot');
+
+      // Explain the statement the adapter really sends.
+      const workflows = (await after.getStore('workflows'))!;
+      const execute = vi.spyOn(after['pool'], 'execute');
+      const { runs } = await workflows.listWorkflowRuns({
+        workflowName: 'wf',
+        status: 'running',
+        perPage: false,
+        summary: true,
+      });
+      expect(runs.map(run => run.runId)).toEqual(['run-1', 'run-0']);
+      const [sql, params] = execute.mock.calls.at(-1)! as unknown as [string, unknown[]];
+      const [plan] = await pool.query(`EXPLAIN FORMAT=TRADITIONAL ${sql}`, params);
+      expect(plan).toMatchObject([{ key: INDEX, rows: 2 }]);
+    } finally {
+      await before.close();
+      await after.close();
+      await pool.end();
+    }
+  });
+});

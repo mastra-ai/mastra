@@ -357,32 +357,38 @@ export class StoreOperationsMySQL extends StoreOperations {
     }
   }
 
+  private async hasIndex(table: string, name: string): Promise<boolean> {
+    // Consult the init-scoped snapshot instead of probing the server.
+    if (this.schemaSnapshot) return this.schemaSnapshot.indexes.has(indexKey(table, name));
+
+    const [existing] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT 1 FROM information_schema.STATISTICS
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = ?
+       LIMIT 1`,
+      [(await this.getDatabase()) ?? '', table, name],
+    );
+    return existing.length > 0;
+  }
+
+  /** Creates an index `createIndex` can't describe, such as one on an expression, unless it exists. */
+  async createIndexFromStatement({ name, table, sql }: { name: string; table: string; sql: string }): Promise<void> {
+    try {
+      if (await this.hasIndex(table, name)) return;
+      await this.pool.query(sql);
+      this.schemaSnapshot?.indexes.add(indexKey(table, name));
+    } catch (error) {
+      // Log but don't throw - indexes are performance optimizations
+      console.warn(`Failed to create index ${name}:`, error);
+    }
+  }
+
   async createIndex(options: CreateIndexOptions): Promise<void> {
     const { name, table, columns, unique = false } = options;
     const tableName = formatTableName(table as TABLE_NAMES, this.database);
     const indexName = quoteIdentifier(name, 'index name');
 
     try {
-      // Consult the init-scoped snapshot instead of probing the server.
-      const snapshot = this.schemaSnapshot;
-      if (snapshot) {
-        if (snapshot.indexes.has(indexKey(table, name))) {
-          return; // Index already exists
-        }
-      } else {
-        // Check if index already exists
-        const db = (await this.getDatabase()) ?? '';
-        const [existing] = await this.pool.execute<RowDataPacket[]>(
-          `SELECT 1 FROM information_schema.STATISTICS 
-         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = ?
-         LIMIT 1`,
-          [db, table, name],
-        );
-
-        if (existing.length > 0) {
-          return; // Index already exists
-        }
-      }
+      if (await this.hasIndex(table, name)) return;
 
       // Look up column data types so we can add prefix lengths for TEXT/BLOB
       // columns, which MySQL cannot index without an explicit key length.
