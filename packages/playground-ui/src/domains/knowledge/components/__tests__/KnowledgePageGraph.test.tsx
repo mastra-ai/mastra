@@ -288,6 +288,36 @@ describe('KnowledgePageGraph', () => {
     });
   });
 
+  describe('for keyboard and screen readers', () => {
+    it('names each focusable node with what its hover card says', async () => {
+      renderGraph({ selectedPageId: 'refunds' });
+      const inner = await screen.findAllByTestId('knowledge-page-node');
+      for (const circle of inner) {
+        const label = circle.getAttribute('aria-label');
+        expect(label).toBeTruthy();
+        expect(circle.closest('.react-flow__node')?.getAttribute('aria-label')).toBe(label);
+      }
+    });
+
+    it('announces pages as buttons and leaves the lines out of the tab order', async () => {
+      renderGraph({ selectedPageId: 'refunds' });
+      await screen.findAllByTestId('knowledge-page-node');
+      const nodes = [...document.querySelectorAll('.react-flow__node')];
+      expect(nodes.length).toBeGreaterThan(0);
+      for (const node of nodes) expect(node.getAttribute('role')).toBe('button');
+      const lines = [...document.querySelectorAll('.react-flow__edge')];
+      expect(lines.length).toBeGreaterThan(0);
+      for (const line of lines) expect(line.getAttribute('tabindex')).toBeNull();
+    });
+
+    it("describes what Enter does, not React Flow's delete and move keys", async () => {
+      renderGraph();
+      await screen.findAllByTestId('knowledge-page-node');
+      expect(screen.getByText('Press Enter or Space to activate it.')).toBeTruthy();
+      expect(screen.queryByText(/Press delete/i)).toBeNull();
+    });
+  });
+
   describe('legend', () => {
     it('explains circles, lines and the pin', () => {
       renderGraph();
@@ -567,9 +597,18 @@ describe('KnowledgePageGraph', () => {
         expect(within(dot('ticket')).getByRole('tooltip').textContent).toContain(
           '1 link in, 7 links out (6 not shown)',
         );
+        // The node's own name says the same, so a screen reader hears it too.
+        expect(dot('ticket').closest('.react-flow__node')?.getAttribute('aria-label')).toContain('(6 not shown)');
         expect(onHover).toHaveBeenLastCalledWith('ticket');
         fireEvent.mouseLeave(dot('ticket'));
         expect(onHover).toHaveBeenLastCalledWith(null);
+        // Reaching the dot by keyboard gives its name the same count.
+        const wrapper = dot('ticket').closest<HTMLElement>('.react-flow__node');
+        if (!wrapper) throw new Error('ticket node not drawn');
+        fireEvent.focus(wrapper);
+        expect(wrapper.getAttribute('aria-label')).toContain('(6 not shown)');
+        fireEvent.blur(wrapper);
+        expect(wrapper.getAttribute('aria-label')).not.toContain('not shown');
       });
 
       it('draws links fetched for a hover without counting them, so the dots are not laid out again', () => {
