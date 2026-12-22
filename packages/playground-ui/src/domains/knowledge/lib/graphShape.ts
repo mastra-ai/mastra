@@ -282,12 +282,13 @@ export function radialLayout(
     const own = shape.form.get(id) === 'full' ? 4 : 1;
     const under = kids.get(id) ?? [];
     const below = under.reduce((sum, kid) => sum + weigh(kid), 0);
-    // A page with children drawn keeps room for them from its child count, not from what is drawn: a level
-    // that loads turns one stand-in dot into its children or a group circle without moving anything else.
+    // A page with children drawn takes room from its child count alone, never from what is drawn: the count
+    // is known before the level loads, so one stand-in dot turning into the children, or into a group
+    // circle, moves nothing else.
     const room = under.some(kid => byId.get(kid)?.parentId === id)
       ? Math.min(byId.get(id)?.childCount ?? 0, PLACEHOLDER_CAP)
       : 0;
-    const total = Math.max(own, below, room);
+    const total = room ? Math.max(own, room) : Math.max(own, below);
     weight.set(id, total);
     return total;
   };
@@ -439,7 +440,7 @@ export const READABLE_MIN_ZOOM = 0.7;
 export const GRAPH_CHILD_CAP = 48;
 /** How many more children a click on a "+N more" circle draws. */
 export const REST_BATCH = 12;
-/** Room, in dots, a page keeps for its children in the layout, so loading them never resizes its slice. */
+/** Room, in dots, a page with children takes in the layout, whatever is drawn under it, so loading them never resizes its slice. */
 export const PLACEHOLDER_CAP = 8;
 /** Most circles whose children are loaded just to draw them as dots around it. */
 export const WANTED_CIRCLE_CAP = 24;
