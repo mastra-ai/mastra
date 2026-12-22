@@ -107,8 +107,8 @@ export function parseCodexModelSelection(modelId: string): { modelId: string; co
 
 /**
  * Adds a `<model>:fast` entry right after each connected OpenAI model that has a Fast tier, and a
- * `<model>:ultrafast` entry after that for each model in `ultrafastModels` (the models the signed-in account's catalog
- * advertises Ultrafast for), when OpenAI is signed in with Codex (neither tier has an effect with an API key).
+ * `<model>:ultrafast` entry after that for each model in `ultrafastModels` (the Codex slugs the signed-in account's
+ * catalog advertises Ultrafast for), when OpenAI is signed in with Codex (neither tier has an effect with an API key).
  * Fast and Ultrafast entries already in the list are replaced.
  */
 export function withCodexFastModels<T extends { id: string; modelName: string; hasApiKey: boolean }>(
@@ -123,7 +123,8 @@ export function withCodexFastModels<T extends { id: string; modelName: string; h
     if (parseCodexModelSelection(`${model.id}:fast`).codexServiceTier) {
       listed.push({ ...model, id: `${model.id}:fast`, modelName: `${model.modelName}:fast` });
     }
-    if (ultrafastModels?.has(model.id.slice(OPENAI_PREFIX.length))) {
+    // The catalog lists the slug a request is sent under, which for some models is not the listed name.
+    if (ultrafastModels?.has(remapOpenAIModelForCodexOAuth(model.id).slice(OPENAI_PREFIX.length))) {
       listed.push({ ...model, id: `${model.id}:ultrafast`, modelName: `${model.modelName}:ultrafast` });
     }
   }

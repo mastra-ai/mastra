@@ -2,8 +2,9 @@ import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { resetCodexSpeedTiersCache } from '@mastra/code-sdk/providers/codex-catalog';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { withFastEntries } from '../codex-fast-entries.js';
+import { withLocalCodexCatalog } from './local-codex-catalog.js';
 
 const sol = { id: 'openai/gpt-6.2-sol', modelName: 'gpt-6.2-sol', hasApiKey: true };
 const astra = { id: 'openai/gpt-6.2-astra', modelName: 'gpt-6.2-astra', hasApiKey: true };
@@ -13,6 +14,7 @@ const signedIn = (type: 'oauth' | 'api_key') =>
     get: () => ({ type, access: 'oauth-token', expires: Date.now() + 3_600_000, accountId: 'acct-1' }),
   }) as any;
 
+const realFetch = globalThis.fetch;
 let server: Server | undefined;
 
 /** Serves the Codex model catalog from a local port and points the picker at it. */
@@ -23,7 +25,10 @@ async function serveCatalog(status: number, body: unknown) {
     response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
   });
   await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve));
-  process.env.MASTRACODE_CODEX_CATALOG_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/backend-api/codex/models`;
+  vi.stubGlobal(
+    'fetch',
+    withLocalCodexCatalog(realFetch, `http://127.0.0.1:${(server.address() as AddressInfo).port}`),
+  );
   return requests;
 }
 
@@ -34,7 +39,10 @@ async function serveHangingCatalog() {
     requests.push(request.url ?? '');
   });
   await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve));
-  process.env.MASTRACODE_CODEX_CATALOG_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/backend-api/codex/models`;
+  vi.stubGlobal(
+    'fetch',
+    withLocalCodexCatalog(realFetch, `http://127.0.0.1:${(server.address() as AddressInfo).port}`),
+  );
   return requests;
 }
 
@@ -45,12 +53,8 @@ const catalogWhereOnlySolHasUltrafast = {
   ],
 };
 
-beforeEach(() => {
-  process.env.MASTRACODE_CODEX_CATALOG_URL = 'http://127.0.0.1:1/backend-api/codex/models';
-});
-
 afterEach(async () => {
-  delete process.env.MASTRACODE_CODEX_CATALOG_URL;
+  vi.unstubAllGlobals();
   resetCodexSpeedTiersCache();
   server?.closeAllConnections();
   await new Promise(resolve => (server ? server.close(resolve) : resolve(undefined)));

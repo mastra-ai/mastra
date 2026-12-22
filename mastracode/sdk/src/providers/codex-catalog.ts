@@ -1,6 +1,9 @@
 import type { CodexBearer } from './openai-codex.js';
 
-/** Where the Codex backend lists, per signed-in account, the models and speed tiers it serves. */
+/**
+ * Where the Codex backend lists, per signed-in account, the models and speed tiers it serves. The request carries the
+ * account's token, so this address is fixed: nothing in the environment or a caller's options can change it.
+ */
 export const CODEX_CATALOG_URL = 'https://chatgpt.com/backend-api/codex/models';
 
 /**
@@ -44,12 +47,11 @@ function parseCatalog(body: unknown): CodexSpeedTiers | undefined {
 
 async function fetchCatalog(options: {
   bearer: () => Promise<CodexBearer>;
-  catalogUrl: string;
   clientVersion: string;
 }): Promise<CodexSpeedTiers | undefined> {
   try {
     const { accessToken, accountId } = await options.bearer();
-    const url = new URL(options.catalogUrl);
+    const url = new URL(CODEX_CATALOG_URL);
     url.searchParams.set('client_version', options.clientVersion);
     const response = await fetch(url, {
       headers: {
@@ -75,7 +77,6 @@ async function fetchCatalog(options: {
  */
 export async function readCodexSpeedTiers(options: {
   bearer: () => Promise<CodexBearer>;
-  catalogUrl?: string;
   clientVersion?: string;
   /**
    * Stop waiting after this long and answer `undefined`. The request itself keeps going, so a slow catalog that does
@@ -98,32 +99,28 @@ export async function readCodexSpeedTiers(options: {
 
 async function readCodexSpeedTiersUnbounded(options: {
   bearer: () => Promise<CodexBearer>;
-  catalogUrl?: string;
   clientVersion?: string;
 }): Promise<CodexSpeedTiers | undefined> {
-  const catalogUrl = options.catalogUrl ?? process.env.MASTRACODE_CODEX_CATALOG_URL ?? CODEX_CATALOG_URL;
-  let account: string | undefined;
+  let account: string;
   try {
     account = (await options.bearer()).accountId ?? '';
   } catch {
     return undefined;
   }
-  const key = `${catalogUrl}|${account}`;
-  const cached = cache.get(key);
+  const cached = cache.get(account);
   if (cached && Date.now() - cached.at < CACHE_MS) return cached.tiers;
-  const pending = inFlight.get(key);
+  const pending = inFlight.get(account);
   if (pending) return pending;
 
   const request = fetchCatalog({
     bearer: options.bearer,
-    catalogUrl,
     clientVersion: options.clientVersion ?? CODEX_CATALOG_CLIENT_VERSION,
   })
     .then(tiers => {
-      if (tiers) cache.set(key, { at: Date.now(), tiers });
+      if (tiers) cache.set(account, { at: Date.now(), tiers });
       return tiers;
     })
-    .finally(() => inFlight.delete(key));
-  inFlight.set(key, request);
+    .finally(() => inFlight.delete(account));
+  inFlight.set(account, request);
   return request;
 }

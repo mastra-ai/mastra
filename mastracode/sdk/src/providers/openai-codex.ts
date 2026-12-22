@@ -228,11 +228,10 @@ async function getCodexBearer(authStorage?: CredentialStore): Promise<CodexBeare
 /** Which speed tiers each model advertises to the signed-in Codex account, or undefined when that cannot be read. */
 export function readCodexAccountSpeedTiers(
   authStorage?: CredentialStore,
-  options?: { catalogUrl?: string; waitMs?: number },
+  options?: { waitMs?: number },
 ): Promise<CodexSpeedTiers | undefined> {
   return readCodexSpeedTiers({
     bearer: () => getCodexBearer(authStorage),
-    catalogUrl: options?.catalogUrl,
     waitMs: options?.waitMs,
   });
 }
@@ -241,11 +240,7 @@ export function readCodexAccountSpeedTiers(
  * Ultrafast is advertised per account. Send it only if the account's catalog lists it for this model; otherwise drop it
  * and let the request run at the model's default speed, as Codex does.
  */
-export async function dropUnadvertisedUltrafast(
-  body: string,
-  authStorage?: CredentialStore,
-  options?: { catalogUrl?: string },
-): Promise<string> {
+export async function dropUnadvertisedUltrafast(body: string, authStorage?: CredentialStore): Promise<string> {
   let request: { model?: unknown; service_tier?: unknown };
   try {
     request = JSON.parse(body);
@@ -253,7 +248,7 @@ export async function dropUnadvertisedUltrafast(
     return body;
   }
   if (request?.service_tier !== 'ultrafast') return body;
-  const tiers = await readCodexAccountSpeedTiers(authStorage, options);
+  const tiers = await readCodexAccountSpeedTiers(authStorage);
   if (typeof request.model === 'string' && tiers?.get(request.model)?.has('ultrafast')) return body;
   const { service_tier: _dropped, ...rest } = request;
   return JSON.stringify(rest);
@@ -297,7 +292,7 @@ export function stripCodexInputItemIds(body: string): string {
  * SDK already targets the correct URL.
  */
 export function buildOpenAICodexOAuthFetch(
-  opts: { authStorage?: CredentialStore; rewriteUrl?: boolean; catalogUrl?: string } = {},
+  opts: { authStorage?: CredentialStore; rewriteUrl?: boolean } = {},
 ): typeof fetch {
   return (async (url: string | URL | Request, init?: Parameters<typeof fetch>[1]) => {
     const { accessToken, accountId } = await getCodexBearer(opts.authStorage);
@@ -339,9 +334,7 @@ export function buildOpenAICodexOAuthFetch(
     const isJson = mediaType === 'application/json';
     let body: RequestInit['body'];
     if (hasBody && isJson) {
-      body = await dropUnadvertisedUltrafast(stripCodexInputItemIds(await request.text()), opts.authStorage, {
-        catalogUrl: opts.catalogUrl,
-      });
+      body = await dropUnadvertisedUltrafast(stripCodexInputItemIds(await request.text()), opts.authStorage);
       headers.delete('content-length');
     } else if (hasBody) {
       body = request.body!;

@@ -3,10 +3,11 @@ import type { IncomingMessage, Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createOpenAI } from '@ai-sdk/openai';
 import { wrapLanguageModel } from 'ai';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resetCodexSpeedTiersCache } from '../codex-catalog.js';
 import type { CodexServiceTier } from '../model-ids.js';
 import { buildOpenAICodexOAuthFetch, createCodexMiddleware } from '../openai-codex.js';
+import { withLocalCodexCatalog } from './local-codex-catalog.js';
 
 const authStorage = {
   reload: () => {},
@@ -33,6 +34,7 @@ async function listen(onRequest: (request: IncomingMessage, body: string) => { s
 /** Sends one turn through the real Codex fetch to a local server and returns the `service_tier` that reached the wire. */
 async function wireServiceTier(tier: CodexServiceTier, catalog: { status: number; body: string } | 'unreachable') {
   const catalogBase = catalog === 'unreachable' ? 'http://127.0.0.1:1' : await listen(() => catalog);
+  vi.stubGlobal('fetch', withLocalCodexCatalog(fetch, catalogBase));
   let sent: Record<string, unknown> | undefined;
   const backend = await listen((_request, body) => {
     sent = JSON.parse(body);
@@ -41,11 +43,7 @@ async function wireServiceTier(tier: CodexServiceTier, catalog: { status: number
   const openai = createOpenAI({
     apiKey: 'oauth-dummy-key',
     baseURL: `${backend}/v1`,
-    fetch: buildOpenAICodexOAuthFetch({
-      authStorage: authStorage as never,
-      rewriteUrl: false,
-      catalogUrl: `${catalogBase}/backend-api/codex/models`,
-    }),
+    fetch: buildOpenAICodexOAuthFetch({ authStorage: authStorage as never, rewriteUrl: false }),
   });
   const model = wrapLanguageModel({
     model: openai.responses('gpt-6.2-sol'),
@@ -63,6 +61,7 @@ const advertising = (tiers: string[]) => ({
 });
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   resetCodexSpeedTiersCache();
   await Promise.all(servers.splice(0).map(server => new Promise(resolve => server.close(resolve))));
 });

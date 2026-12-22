@@ -5,13 +5,14 @@ import { join } from 'node:path';
 
 import { AuthStorage } from '@mastra/code-sdk/auth/storage';
 
+import { withLocalCodexCatalog } from '../../src/tui/__tests__/local-codex-catalog.js';
+import { createGlobalPatchScope } from './global-patches.js';
 import { readMutableSettingsFixture } from './settings-fixture.js';
 import type { McE2eScenario } from './types.js';
 
 const FAST_MODEL = 'openai/gpt-6.2-sol:fast';
 
 // The account's model catalog, served locally: only the standard model advertises Ultrafast.
-let catalogUrl = '';
 async function serveCatalog(): Promise<string> {
   const server = createServer((_request, response) => {
     response.writeHead(200, { 'content-type': 'application/json' }).end(
@@ -25,16 +26,14 @@ async function serveCatalog(): Promise<string> {
   });
   server.unref();
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  return `http://127.0.0.1:${(server.address() as AddressInfo).port}/backend-api/codex/models`;
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
 export const codexFastModelPickerScenario = {
   name: 'codex-fast-model-picker',
   description: 'With a ChatGPT sign-in, /model lists a Fast entry for a supported OpenAI model and keeps it selected.',
   testName: 'selects a Codex Fast entry from /model and shows it as current when reopened',
-  env: () => ({ MASTRACODE_CODEX_CATALOG_URL: catalogUrl }),
   async prepare({ appDataDir }) {
-    catalogUrl = await serveCatalog();
     const settingsPath = join(appDataDir, 'settings.json');
     const settings = readMutableSettingsFixture(settingsPath);
     settings.onboarding = {
@@ -54,6 +53,17 @@ export const codexFastModelPickerScenario = {
       { access: 'mc-codex-fast-access', refresh: 'mc-codex-fast-refresh', expires: Date.now() + 60 * 60 * 1000 },
       { label: 'Codex Fast E2E' },
     );
+  },
+  async inProcessApp({ startMastraCodeApp }) {
+    const patches = createGlobalPatchScope();
+    patches.setProperty(globalThis, 'fetch', withLocalCodexCatalog(globalThis.fetch, await serveCatalog()));
+    try {
+      const app = await startMastraCodeApp();
+      return { stop: () => patches.stopApp(app.stop) };
+    } catch (error) {
+      patches.restore();
+      throw error;
+    }
   },
   async run({ terminal, runtime }) {
     runtime.startLiveOutput(terminal);

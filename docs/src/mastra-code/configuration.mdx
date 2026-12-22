@@ -179,7 +179,7 @@ Some accounts can also run a model in Ultrafast. Append `:ultrafast` to request 
 mastracode --model openai/gpt-6.2-sol:ultrafast
 ```
 
-Mastra Code reads which models offer Ultrafast from your signed-in account's Codex model catalog. `/model` lists an `:ultrafast` entry, under the model's `:fast` entry, only for the models your catalog advertises it for, so an account without Ultrafast sees none. A `:ultrafast` request for a model the catalog doesn't advertise it for is sent as a standard request.
+Mastra Code reads which models offer Ultrafast from your signed-in account's Codex model catalog. `/model` lists an `:ultrafast` entry next to each model your catalog advertises it for, including a model without a `:fast` entry, so an account without Ultrafast sees none. A `:ultrafast` request for a model the catalog doesn't advertise it for is sent as a standard request.
 
 ### Authentication priority for anthropic
 
