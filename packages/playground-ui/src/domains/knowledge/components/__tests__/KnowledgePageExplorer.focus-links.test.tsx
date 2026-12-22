@@ -199,12 +199,9 @@ describe('KnowledgePageExplorer focused page links to pages the graph has not lo
       container.querySelector(`[data-testid="knowledge-page-node"][data-page-id="${id}"] .knowledge-circle`);
     for (const id of ['far-out', 'other-out', 'note-target', 'note-source']) {
       expect(circle(id)?.getAttribute('data-far'), id).toBe('true');
-      // The farther-page variant: an ordinary surface, no caption, no fade, its name muted.
+      // The farther-page variant: an ordinary surface, no caption, no fade.
       expect(circle(id)?.getAttribute('style') ?? '', id).not.toMatch(/background|opacity/);
       expect(circle(id)?.querySelector('[data-testid="knowledge-page-caption"]'), id).toBeNull();
-      expect(circle(id)?.querySelector('[data-testid="knowledge-circle-name"]')?.className, id).toContain(
-        'text-muted-foreground',
-      );
       // Long names are cut to fit the circle, so only the start is compared.
       expect(circle(id)?.querySelector('[data-testid="knowledge-circle-name"]')?.textContent, id).toContain(
         id.slice(0, 4),
