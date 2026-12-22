@@ -362,7 +362,7 @@ class ReportingPubSub extends RedisStreamsPubSub {
   }
   // With FAIL_ROOT_FINISH, the broker refuses the outcome of a turn's root run on `workflows-finish`, every time and
   // marked as not worth redelivering, so the processor abandons the run's terminal delivery after its end was saved.
-  override async publish(topic: string, event: any) {
+  override async publish(topic: string, event: any, options?: { localOnly?: boolean }) {
     if (
       env.FAIL_ROOT_FINISH &&
       topic === 'workflows-finish' &&
@@ -381,12 +381,12 @@ class ReportingPubSub extends RedisStreamsPubSub {
         emit('park-repeat-held', { runId: event.data.runId });
         void (async () => {
           while (!existsSync(file('release-park-repeat'))) await sleep(20);
-          await super.publish(topic, event);
+          await super.publish(topic, event, options);
         })();
         return;
       }
     }
-    return super.publish(topic, event);
+    return super.publish(topic, event, options);
   }
   #parks = new Map<string, number>();
   override async acquireLease(key: string, owner: string, ttlMs: number) {
