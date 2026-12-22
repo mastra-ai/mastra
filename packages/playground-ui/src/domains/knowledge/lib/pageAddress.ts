@@ -64,7 +64,8 @@ function sharesImporterName(
   rootName: string | undefined,
   scopeName: string,
 ): boolean {
-  return scope.isScope && root?.parentId === scope.id && importerRootKey(root) !== undefined && rootName === scopeName;
+  if (!scope.isScope || root?.parentId !== scope.id || root.isScope) return false;
+  return scopeSource(root) !== undefined && rootName === scopeName;
 }
 
 /** The page's place from its root scope down, through the pages the graph holds. */

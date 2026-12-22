@@ -146,4 +146,12 @@ describe('pagePath with an importer root', () => {
     const byId = new Map([acme, outer, inner, faq].map(each => [each.id, each]));
     expect(pagePath(faq, byId)).toBe('Acme › Support › Support');
   });
+
+  it('keeps an ordinary page named like the scope it sits in', () => {
+    const acme: KnowledgePagePayload = { ...scope('org:acme', 'Acme'), id: 'acme' };
+    const about = { ...acme, id: 'about', parentId: 'acme', isScope: false, address: undefined, key: 'acme' };
+    const faq = { ...about, id: 'faq', parentId: 'about', name: 'FAQ', key: 'faq' };
+    const byId = new Map([acme, about, faq].map(each => [each.id, each]));
+    expect(pagePath(faq, byId)).toBe('Acme › Acme');
+  });
 });
