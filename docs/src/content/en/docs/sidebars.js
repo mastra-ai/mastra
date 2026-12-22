@@ -940,6 +940,22 @@ const sidebars = {
     },
     {
       type: 'category',
+      label: 'Knowledge',
+      link: { type: 'doc', id: 'mastra-platform/knowledge/overview' },
+      collapsed: true,
+      customProps: {
+        contextualSidebar: true,
+        tags: ['beta'],
+      },
+      items: [
+        { type: 'doc', id: 'mastra-platform/knowledge/setup-mcp', label: 'Setup MCP' },
+        { type: 'doc', id: 'mastra-platform/knowledge/connect-agents', label: 'Use with agents' },
+        { type: 'doc', id: 'mastra-platform/knowledge/importers', label: 'Importers' },
+        { type: 'doc', id: 'mastra-platform/knowledge/curators', label: 'Curators' },
+      ],
+    },
+    {
+      type: 'category',
       label: 'Services',
       collapsed: false,
       collapsible: false,

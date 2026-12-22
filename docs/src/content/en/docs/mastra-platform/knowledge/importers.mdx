@@ -1,0 +1,112 @@
+---
+title: "Importers"
+description: "Sync documents from Notion, Linear, Zendesk, and other tools into hosted Knowledge on a schedule, or run your own importer from your app."
+packages:
+  - "@mastra/core"
+  - "@mastra/platform"
+---
+
+# Importers
+
+Importers keep [Knowledge on Mastra platform](/docs/mastra-platform/knowledge/overview) pages in sync with another tool. [How an import run works](/docs/knowledge/importers#how-an-import-run-works) explains the shared import behavior. This page covers the importers and scheduling that Mastra platform provides.
+
+Mastra platform includes importers for these tools:
+
+- Attio
+- Confluence
+- Fathom
+- Fireflies
+- Google Drive
+- Granola
+- HubSpot
+- Linear
+- Notion
+- PostHog
+- Pylon
+- Zendesk
+
+For any other tool, [run your own importer](#run-your-own-importers) from your app.
+
+## Add an importer
+
+Each importer reads through a [Connect](/docs/mastra-platform/connect) connection, so connect the tool's account first. You can also connect it while adding the importer.
+
+Add an importer in the project's Knowledge area. Choose the source and account to read from, choose a schedule, and run the first import.
+
+Pages show up after the first run finishes. An importer you add in Studio writes under a page named after its source in your organization's scope, for example `org:<orgId>#notion`. Organization members can read those pages in Studio. An agent can read them only when its run holds `org:<orgId>`, and a coding agent connected through MCP only when its agent scope is granted access. To send an importer's pages to another scope, such as a team or customer scope, set it up with the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp).
+
+PostHog also needs the IDs of the projects to import. Find each one in the project's PostHog URL, after `/project/`.
+
+Google Drive can import Docs, Sheets, Slides, PDFs, text files, and Office documents, limited by the importer's `fileTypes` setting. If a file can't be read, the importer may create a metadata-only page that records why it was skipped.
+
+Before a run starts, the platform checks that the importer's Connect connection is usable and still linked to the project. A connection that needs reconnecting or was unlinked fails the run without importing.
+
+## Schedule runs
+
+An importer can run manually, hourly, daily, weekly, or on a custom cron schedule. Schedules use UTC, and an importer can run at most every 5 minutes. When [plan limits](/docs/mastra-platform/knowledge/overview#plan-limits) arrive, an importer on the Free plan can run at most hourly.
+
+Pausing refuses both scheduled and manual runs until you resume the importer. An active run can finish. Resuming doesn't replay runs skipped while paused.
+
+## Watch and stop runs
+
+An importer's run history lists each run with the pages it created, updated, and removed. Each run has a log. Long histories can be read in pages, and an importer's page list shows the pages currently mapped to it.
+
+Start a run manually or stop a run in progress. By default, stopping a run also pauses the importer's schedule. The setup MCP can stop a run without changing the schedule.
+
+## Change or remove an importer
+
+An importer always writes to the place it was set up with. To move its pages somewhere else, remove the importer and add a new one with the new target. The new importer imports everything again, and the pages the old one wrote stay where they are.
+
+Removing an importer deletes its schedule and run history. Pages it already imported stay in Knowledge.
+
+## Run your own importers
+
+:::note
+Custom importers are experimental. Their API may change between releases.
+:::
+
+Your app can bring its own importer classes for a tool the platform doesn't support. [Write an importer](/docs/knowledge/importers#write-an-importer) shows how to write one. Pass them to `PlatformKnowledge` and add the route the platform calls to start a run:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { registerApiRoute } from '@mastra/core/server'
+import { PlatformKnowledge } from '@mastra/platform'
+import { HelpSpotImporter } from './importers/helpspot'
+
+const knowledge = new PlatformKnowledge({ importers: [HelpSpotImporter] })
+
+export const mastra = new Mastra({
+  knowledge,
+  server: {
+    apiRoutes: [
+      registerApiRoute('/_mastra/knowledge-importers/run', {
+        method: 'POST',
+        // The platform signs each request with a token for that one run.
+        requiresAuth: false,
+        handler: c => knowledge.handleImporterRun(c.req.raw),
+      }),
+    ],
+  },
+})
+```
+
+Deploy the app to your project. Then add your importer to the project's Knowledge area and choose the environment it runs in.
+
+The platform sends a token for one run. `handleImporterRun()` uses it to claim the run, read the importer's settings, and write pages back to this instance. It answers at once and runs the import in the background. Credentials stay in your app: the platform names an environment variable for each one, and the app reads its value. A run whose variable isn't set fails with a missing-credential error.
+
+An importer never reads the app's own `MASTRA_KNOWLEDGE_ACCESS_TOKEN`, `MASTRA_PLATFORM_ACCESS_TOKEN` or `MASTRA_PLATFORM_SECRET_KEY`. To keep other variables away from importers, list them in `deniedCredentialEnv`:
+
+```typescript
+const knowledge = new PlatformKnowledge({
+  importers: [HelpSpotImporter],
+  deniedCredentialEnv: ['DATABASE_URL'],
+})
+```
+
+A run that asks for a denied variable fails with a missing-credential error, and the app logs a warning with the variable's name.
+
+## Related
+
+- [Curators](/docs/mastra-platform/knowledge/curators)
+- [Importers in open source Knowledge](/docs/knowledge/importers)
+- [Connect](/docs/mastra-platform/connect)

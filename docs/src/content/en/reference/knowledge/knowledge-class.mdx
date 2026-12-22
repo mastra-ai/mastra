@@ -82,7 +82,7 @@ export const knowledge = new Knowledge({
       name: 'tools',
       type: 'boolean | { read?: boolean | { maxTokens?: number }; write?: boolean | { allowBulkEdits?: boolean } }',
       description:
-        'Tools an attached agent gets. `true` gives all six: `knowledge_list`, `knowledge_search`, `knowledge_read`, `knowledge_activity`, `knowledge_page` and `knowledge_note`. `{ read: true }` gives the first four. `{ write: true }` gives the last two. `{ read: { maxTokens } }` turns on read and caps each `knowledge_read` body or `match` result, each `knowledge_list` result, and each `knowledge_activity` result, at `maxTokens`: 1,000 by default, at least 100. See [Read pages](/docs/knowledge/agents-and-tools#read-pages). `{ write: { allowBulkEdits: true } }` turns on write and lets `knowledge_page` delete a page with every page under it, up to 10,000 pages, in one call. See [`knowledge_page`](/reference/knowledge/knowledge-tools#knowledge_page).',
+        'Tools an attached agent gets. `true` gives all seven: `knowledge_list`, `knowledge_search`, `knowledge_read`, `knowledge_activity`, `knowledge_page`, `knowledge_note` and `knowledge_sequence`. `{ read: true }` gives the first four. `{ write: true }` gives the last three. `{ read: { maxTokens } }` turns on read and caps each `knowledge_read` body or `match` result, each `knowledge_list` result, and each `knowledge_activity` result, at `maxTokens`: 1,000 by default, at least 100. See [Read tools](/docs/knowledge/agents-and-tools#read-tools). `{ write: { allowBulkEdits: true } }` turns on write and lets `knowledge_page` delete a page with every page under it, up to 10,000 pages, in one call. See [`knowledge_page`](/reference/knowledge/knowledge-tools#knowledge_page).',
       isOptional: true,
       defaultValue: 'false',
     },
@@ -617,6 +617,7 @@ Events carry IDs, not content or access, so anything that relays them to people 
 | `page` | `create`, `update`, `move`, `merge`, `delete` | `pageId`, `scopeId`; `fromScopeId` for `move` and `merge`; `sourceId` (the page merged away) for `merge` |
 | `note` | `add`, `restamp`, `remove`, `restore` | `pageId`, `noteId` |
 | `pin` | `add`, `remove` | `pageId` |
+| `item` | `create`, `update`, `remove` | `pageId`, `itemId` (on the sequence page `pageId`) |
 
 Every event also has `knowledgeId` and `at`. Creating a scope emits one `scope` event, not one per child scope or template page, so re-list the scope when it arrives. A listener that throws is logged and doesn't fail the write.
 

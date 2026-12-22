@@ -1,6 +1,6 @@
 ---
 title: 'Reference: Knowledge tools | Knowledge'
-description: 'Arguments, operations, required roles and errors of the eight Knowledge tools.'
+description: 'Arguments, operations, required roles, and errors for the eight Knowledge tools.'
 packages:
   - '@mastra/core'
 ---
@@ -53,6 +53,8 @@ Tool results name each page by `ref`, which any of these arguments accepts:
 - The page ID, otherwise.
 
 A read of a page that doesn't exist lists up to three close matches by `ref`.
+
+Page bodies and notes can link to other pages. See [Titles and keys that contain `|`](/docs/knowledge/importers#titles-and-keys-that-contain-) for page-link syntax, labels, and escaping `|`.
 
 ## `knowledge_search`
 
@@ -276,7 +278,7 @@ knowledge_read: read notes or mentionedIn on their own, without outline, section
 
 ## `knowledge_activity`
 
-Lists what changed in Knowledge over a period, newest first by default, so an agent can answer questions like "what changed since Q3?". It covers page creates, edits, moves, merges and deletes, and notes added, restamped, removed or restored. It shows only changes to pages and notes the run can read now.
+Lists what changed in Knowledge over a period, newest first by default, so an agent can answer questions like "what changed since Q3?". It covers scope creation, page creates, edits, moves, merges and deletes, notes added, restamped, removed or restored, pin additions and removals, and sequence item changes, which appear as one `sequence-updated` event per write call. It shows only changes to pages and notes the run can read now.
 
 <PropertiesTable
   content={[
@@ -313,9 +315,9 @@ Lists what changed in Knowledge over a period, newest first by default, so an ag
   ]}
 />
 
-Returns `{ from?, changes, more?, cursor? }`. Each change is `{ at, action, page, author, note? }`:
+Returns `{ from?, changes, more?, cursor? }`. Each change is `{ at, action, page, author, note? }`. `action` is one of `scope-created`, `page-created`, `page-updated`, `page-moved`, `page-merged`, `page-deleted`, `note-added`, `note-restamped`, `note-removed`, `note-restored`, `pin-added`, `pin-removed`, or `sequence-updated`.
 
-- `page` is `{ ref, name }` with the page's current name, plus `deleted: true` when it has since been deleted.
+- `page` is `{ ref, name }` with the page's current name, plus `deleted: true` when it has since been deleted. For `scope-created`, it identifies the scope page; for `sequence-updated`, it identifies the sequence page.
 - `note`, on a note change, is `{ ref, text, current: true }` with the note's **current** text, not its text when the change happened. A note that has since been removed shows `{ ref, removed: true }` and no text.
 
 A change to a page or note the run can no longer read is left out. A result stops at `limit` changes, at the read cap, or after scanning eight batches, whichever comes first. The read cap never excludes the first readable change in those batches. When it stops early, `more` is `true` and `cursor` continues after the last change it consumed, including changes left out because they became unreadable. A result can contain no changes and still have `more: true` when it reaches the scan cap. Continue with its cursor to read the next changes: older ones, or newer ones with `order: 'oldest'`. A single note too large for the read cap comes back cut short with `truncated: true`.
@@ -577,7 +579,7 @@ Appending an item needs contributor on "org:acme"; this run has viewer there.
 
 ## `knowledge_note`
 
-Adds, restamps and removes notes. A note is one durable fact on a page. Link a page with the `ref` a Knowledge result or pinned page shows for it, as in `[[org:acme#policies/refund]]`. Never invent a scope address or write a bare `[[a/b]]` path. Its stamp scopes say who can see it: a run reads a note when it can read the page and at least one stamp scope.
+Adds, restamps and removes notes. A note is one durable fact on a page. Use the [page-link syntax](/docs/knowledge/importers#titles-and-keys-that-contain-) with the `ref` a Knowledge result or pinned page shows for it. Never invent a scope address or write a bare `[[a/b]]` path. Its stamp scopes say who can see it: a run reads a note when it can read the page and at least one stamp scope.
 
 <PropertiesTable
   content={[
@@ -661,7 +663,7 @@ Pinning for "role:acme:sales" needs holding it or editor on it; this run has nei
 Pin audience "project:x" does not match a declared scope type.
 ```
 
-## What each operation needs
+## Roles by operation
 
 | Operation | Role | On |
 | - | - | - |

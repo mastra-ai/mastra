@@ -1,5 +1,5 @@
 ---
-title: "Load your content"
+title: "Load your content | Knowledge"
 description: "Load your own content, such as product docs or policies, into Knowledge so agents can search and read it."
 packages:
   - "@mastra/core"
@@ -90,6 +90,8 @@ Run the seed again when your source changes. `upsertPage()` updates changed page
 `addNote()` adds a new note on every call. Running the seed twice leaves duplicate notes. Add notes once, or change an existing note with [`updateNote()`](/reference/knowledge/knowledge-class#updatenote).
 
 A document you delete from your source stays in Knowledge. Remove it with [`removePage()`](/reference/knowledge/knowledge-class#removepage). A page with child pages can't be removed until its children are.
+
+For content that changes often in another tool, an [importer](/docs/knowledge/importers) keeps it in sync for you. [Knowledge on Mastra platform](/docs/mastra-platform/knowledge/importers) includes importers for Notion, Linear, Zendesk, and other tools.
 
 ## Next steps
 

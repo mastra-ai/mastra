@@ -1,5 +1,5 @@
 ---
-title: "Scopes and access"
+title: "Scopes and access | Knowledge"
 description: "Declare the scopes Knowledge content lives in, set which scopes each run holds, and check what a run can reach."
 packages:
   - "@mastra/core"
@@ -11,7 +11,7 @@ Scopes control what an agent can see and change in Knowledge. You decide what ea
 
 :::alpha
 
-Knowledge is in alpha. Its API may change between releases. To keep one customer's data away from another's, read [Keep scopes apart](#keep-scopes-apart).
+Knowledge is in alpha. Its API may change between releases.
 
 :::
 
@@ -272,7 +272,7 @@ scopes: {
 
 A run holding `org:acme` edits `team:acme:eng`. A run holding `org:acme` and `audience:acme:public` can't see it: its pages, notes, search hits, links, counts and pins are gone, and a write into it fails as if the scope didn't exist. Scopes declared under it with `children` keep the parent's `none` rules.
 
-### Refuse a run that holds two of a kind with `exclusive`
+### Refuse overlapping scopes with `exclusive`
 
 `exclusive` puts every scope of a type in one group. A run that reaches more than one of them is refused before it reads anything:
 
