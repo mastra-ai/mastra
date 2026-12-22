@@ -668,3 +668,19 @@ it('round-trips seeded recursive schemas with unions, intersections, optional fi
     }
   }
 });
+
+it('bounds legacy Google expansion of layered shared definitions', () => {
+  const legacy = new GoogleSchemaCompatLayer({ ...layer.getModel(), specificationVersion: 'v1' });
+  const ref = (index: number) => ({ $ref: `#/definitions/T${index}` });
+  const definitions: Record<string, JSONSchema7> = { T12: { type: 'number' } };
+  for (let i = 0; i < 12; i++)
+    definitions[`T${i}`] = { type: 'object', properties: { left: ref(i + 1), right: ref(i + 1) } };
+  const schema: JSONSchema7 = { type: 'object', properties: { tree: ref(0) }, definitions };
+  const wire = legacy.processToJSONSchema(toStandardSchema(schema));
+  expect(JSON.stringify(wire).length).toBeLessThan(262144);
+  expect(wire).toHaveProperty(
+    ['properties', 'tree', ...Array(12).fill(['properties', 'left']).flat(), 'type'],
+    'number',
+  );
+  expect(JSON.stringify(wire)).toContain('"right":{"type":"object"}');
+});
