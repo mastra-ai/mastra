@@ -225,7 +225,7 @@ async function connectBy(pool: Pool, deadlineAt: number | undefined): Promise<Po
  * Transaction client interface for executing queries within a transaction.
  */
 export interface TxClient {
-  /** Statements sent by the transaction, excluding setup, timeout settings and cleanup. */
+  /** Application statements dispatched, including failures but excluding internal transaction control and timeout settings. */
   readonly statementCount?: number;
   none(query: string, values?: QueryValues): Promise<null>;
   one<T = any>(query: string, values?: QueryValues): Promise<T>;
@@ -651,7 +651,7 @@ export class TransactionClient implements TxClient {
     const statement =
       <T>(read: (result: QueryResult, query: string) => T) =>
       (query: string, values?: QueryValues): Promise<T> =>
-        this.#statement(query, values, read, true);
+        this.#statement(query, values, read, 'trusted');
     const trusted = {
       none: statement(() => null),
       one: statement(oneRow),
@@ -681,13 +681,13 @@ export class TransactionClient implements TxClient {
   }
 
   /** One statement, bounded by what is left of the deadline (statement time and lock waits). */
-  async #run(query: string, values?: QueryValues, trusted = false): Promise<QueryResult> {
-    if (this.deadlineAt === undefined) return this.#send(query, values);
+  async #run(query: string, values?: QueryValues, kind: StatementKind = 'caller'): Promise<QueryResult> {
+    if (this.deadlineAt === undefined) return this.#send(query, values, kind);
     if (!this.#timeoutsReusable()) await this.#setTimeouts(this.deadlineAt);
     // Setting the timeouts is itself a round trip; don't send the statement if it used up the rest.
     this.assertWithinDeadline();
     try {
-      this.#statementCount++;
+      if (kind !== 'control') this.#statementCount++;
       return await this.client.query(query, values);
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code;
@@ -697,7 +697,7 @@ export class TransactionClient implements TxClient {
     } finally {
       // A caller's SQL may change the timeouts where no text shows it (a function, a `DO` block),
       // so only this package's own SQL reuses them, and not after its own rollback or reset.
-      if (!trusted || MAY_CHANGE_TIMEOUTS.test(query)) this.#timeoutsReadAt = undefined;
+      if (kind === 'caller' || MAY_CHANGE_TIMEOUTS.test(query)) this.#timeoutsReadAt = undefined;
     }
   }
 
@@ -707,9 +707,9 @@ export class TransactionClient implements TxClient {
    * arrives first, so the wait costs nothing. Once `BEGIN` failed, nothing more is sent: a statement
    * queued behind the first ones would run, and commit, outside any transaction.
    */
-  #send(query: string, values?: QueryValues): Promise<QueryResult> {
+  #send(query: string, values: QueryValues | undefined, kind: StatementKind): Promise<QueryResult> {
     if (this.#beginFailure) return Promise.reject(this.#beginFailure.error);
-    this.#statementCount++;
+    if (kind !== 'control') this.#statementCount++;
     const sent = this.client.query(query, values);
     const begin = this.#begin;
     if (!begin) return sent;
@@ -778,11 +778,11 @@ export class TransactionClient implements TxClient {
     this.#openSavepoints++;
     try {
       await this.drain();
-      await trustedViews.get(this)!.none(`SAVEPOINT ${name}`);
+      await this.#statement(`SAVEPOINT ${name}`, undefined, () => null, 'control');
       try {
         const result = await callback();
         await this.drain();
-        await trustedViews.get(this)!.none(`RELEASE SAVEPOINT ${name}`);
+        await this.#statement(`RELEASE SAVEPOINT ${name}`, undefined, () => null, 'control');
         return result;
       } catch (error) {
         await this.drain().catch(() => undefined);
@@ -809,7 +809,7 @@ export class TransactionClient implements TxClient {
     query: string,
     values: QueryValues | undefined,
     read: (result: QueryResult, query: string) => T,
-    trusted = false,
+    kind: StatementKind = 'caller',
   ): Promise<T> {
     if (this.#flightCommit) throw new Error('A commit flight ended this transaction; it takes no more statements.');
     const flight = this.#flight;
@@ -827,9 +827,9 @@ export class TransactionClient implements TxClient {
       values = checked.values;
     }
     let result: Promise<T>;
-    if (flight?.direct) result = this.#send(query, values).then(queryResult => read(queryResult, query));
-    else if (flight) result = this.#enqueue(() => this.#runFlightMember(flight, query, values, read, trusted));
-    else result = this.#enqueue(async () => read(await this.#run(query, values, trusted), query));
+    if (flight?.direct) result = this.#send(query, values, kind).then(queryResult => read(queryResult, query));
+    else if (flight) result = this.#enqueue(() => this.#runFlightMember(flight, query, values, read, kind));
+    else result = this.#enqueue(async () => read(await this.#run(query, values, kind), query));
     flight?.statements.push(result);
     return result;
   }
@@ -844,11 +844,11 @@ export class TransactionClient implements TxClient {
     query: string,
     values: QueryValues | undefined,
     read: (result: QueryResult, query: string) => T,
-    trusted: boolean,
+    kind: StatementKind,
   ): Promise<T> {
     if (flight.failure) throw flight.failure.error;
     try {
-      return read(await this.#run(query, values, trusted), query);
+      return read(await this.#run(query, values, kind), query);
     } catch (error) {
       flight.failure ??= { error };
       throw error;
@@ -995,7 +995,9 @@ export class TransactionClient implements TxClient {
 
   /** Sends a commit flight's `COMMIT` behind its statements; from then on the transaction takes no statement. */
   #sendCommit(): Promise<CommitReply> {
-    const sent = this.#direct ? this.#send('COMMIT') : this.#enqueue(() => this.#send('COMMIT'));
+    const sent = this.#direct
+      ? this.#send('COMMIT', undefined, 'control')
+      : this.#enqueue(() => this.#send('COMMIT', undefined, 'control'));
     const reply = sent.then(
       (result): CommitReply => ({ result }),
       (error: unknown): CommitReply => ({ error }),
@@ -1004,6 +1006,8 @@ export class TransactionClient implements TxClient {
     return reply;
   }
 }
+
+type StatementKind = 'caller' | 'trusted' | 'control';
 
 /** A flight in progress: whether it still takes statements, how they are sent, and the ones it issued. */
 type Flight = {

@@ -1199,6 +1199,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
         key: `~absorbing-${randomUUID()}`,
         provenance,
       });
+      if (input.work) input.work.moves++;
     }
     // The children end at the same paths once the item's page is at the folder's, so their links stand.
     for (const child of children.filter(child => child.id !== page.id)) {
@@ -1210,6 +1211,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
         parentId: page.id,
         provenance,
       });
+      if (input.work) input.work.moves++;
       const node = await importers.getNodeByPage(child.id);
       if (node?.bindingId === binding.id && node.parentSourceId === holder.sourceId) {
         await importers.saveNode({ ...node, parentSourceId: self });
@@ -1974,6 +1976,13 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
           try {
             await decide();
           } catch (error) {
+            // A new gather can time out before reset runs again.
+            if (
+              input.work &&
+              (error instanceof KnowledgeImportNotGatheredError || error instanceof KnowledgeImportRereadRequiredError)
+            ) {
+              Object.assign(input.work, workBefore);
+            }
             if (error instanceof KnowledgeImportNotGatheredError) {
               for (const [name, set] of Object.entries(working.missing)) {
                 const into = missing[name as keyof ImportOverlayMissing];
