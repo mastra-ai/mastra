@@ -204,18 +204,18 @@ function withoutStaleToolStates(stored: MastraDBMessage, live: MastraDBMessage):
 }
 
 /**
- * Moves the background results that finished in `stored` into `listed`, whose copy still says they are running.
- * Both are stored as results, so the copies otherwise count as unchanged. Every other difference is ignored:
- * the stored copy can be older than a change made in this run.
+ * Moves the background results that finished in `source` into `target`, whose copy still says they are running.
+ * Both are kept as results, so the copies otherwise count as unchanged. Every other difference is ignored:
+ * either copy can be older than a change made in this run.
  */
-function takeFinishedBackgroundResults(listed: MastraDBMessage, stored: MastraDBMessage): void {
+function takeFinishedBackgroundResults(target: MastraDBMessage, source: MastraDBMessage): void {
   const taskStatus = (part: MastraToolInvocationPart) =>
     (part.providerMetadata?.mastra?.backgroundTask as { status?: string } | undefined)?.status;
 
-  for (const part of listed.content.parts) {
+  for (const part of target.content.parts) {
     if (part.type !== 'tool-invocation' || taskStatus(part) !== 'running') continue;
     const { toolCallId } = part.toolInvocation;
-    const finished = stored.content.parts.find(
+    const finished = source.content.parts.find(
       (candidate): candidate is MastraToolInvocationPart =>
         candidate.type === 'tool-invocation' &&
         candidate.toolInvocation.toolCallId === toolCallId &&
@@ -224,9 +224,9 @@ function takeFinishedBackgroundResults(listed: MastraDBMessage, stored: MastraDB
     if (!finished) continue;
     part.toolInvocation = finished.toolInvocation;
     part.providerMetadata = finished.providerMetadata;
-    listed.content.toolInvocations = listed.content.toolInvocations?.map(
+    target.content.toolInvocations = target.content.toolInvocations?.map(
       invocation =>
-        stored.content.toolInvocations?.find(
+        source.content.toolInvocations?.find(
           candidate => candidate.toolCallId === toolCallId && invocation.toolCallId === toolCallId,
         ) ?? invocation,
     );
@@ -3196,6 +3196,8 @@ export class MessageList {
         const listed = this.getMessageById(messageV2.id) ?? messageV2;
         const isTracked =
           this.memoryMessages.has(listed) || this.newUserMessages.has(listed) || this.newResponseMessages.has(listed);
+        // A background call can finish in the listed copy after a processor cloned it, so that result survives.
+        if (listed !== messageV2) takeFinishedBackgroundResults(messageV2, listed);
         // Messages count as unchanged when their tool calls share an id and a state, so a copy can still carry
         // another result or other arguments, such as a processor's edited clone. The later content is kept,
         // except that input can't overwrite a stored or generated result, and an observed message stays fixed.
