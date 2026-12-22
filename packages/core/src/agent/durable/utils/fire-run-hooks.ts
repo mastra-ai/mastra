@@ -289,11 +289,18 @@ export async function fireDurableErrorHooks(
   await fireDefaultReportCallback('onError', { eventId, ...event }, lookup, () => ({ error: reportedError(error) }));
 }
 
-/** A failure as `onError` receives it: an Error, or the string the run failed with. */
+/**
+ * A failure as `onError` receives it: an Error, or the string the run failed with. The run's usage the failure
+ * carries is only for the run hooks, so it's hidden from the error's enumerable fields.
+ */
 function reportedError(error: unknown): Error | string {
-  if (error instanceof Error || typeof error === 'string') return error;
+  if (typeof error === 'string') return error;
   const message = (error as { message?: unknown } | undefined)?.message;
-  return Object.assign(new Error(typeof message === 'string' ? message : String(error)), error);
+  const reported =
+    error instanceof Error
+      ? error
+      : Object.assign(new Error(typeof message === 'string' ? message : String(error)), error);
+  return withRunUsage(reported, runUsageOf(reported), false);
 }
 
 /**
