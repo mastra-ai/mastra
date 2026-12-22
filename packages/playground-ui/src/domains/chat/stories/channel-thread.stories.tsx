@@ -53,6 +53,14 @@ export const StartMarker: Story = {
   ),
 };
 
+/** A managed agent's thread only knows the platform it came from. */
+export const StartMarkerPlatformOnly: Story = {
+  render: () => <ChannelThreadStart platform="slack" />,
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByRole('note')).toHaveTextContent('Started in Slack');
+  },
+};
+
 export const ReplyFailed: Story = {
   render: () => (
     <TranscriptSlotsProvider
@@ -87,4 +95,20 @@ export const ReplyFailed: Story = {
 
 export const ReplySent: Story = {
   render: () => <Reply posted />,
+};
+
+/** The reply draws while the agent is still writing it. */
+export const ReplySending: Story = {
+  render: () => (
+    <ToolFactory
+      toolName="reply_in_thread"
+      toolCallId="call-1"
+      argsText='{"text":"Here’s a draft: “Hi Lee, the pilot results are in.'
+      status="running"
+      fallback={() => null}
+    />
+  ),
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByRole('status')).toHaveTextContent('Sending to Slack…');
+  },
 };
