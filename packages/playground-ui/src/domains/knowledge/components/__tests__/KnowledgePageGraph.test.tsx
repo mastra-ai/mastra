@@ -292,7 +292,7 @@ describe('KnowledgePageGraph', () => {
     it('is joined to the focus by the same quiet dashed line as every other parent and child', async () => {
       renderGraph({ selectedPageId: 'refunds' });
       await screen.findAllByTestId('knowledge-page-node');
-      const path = (line('parent:org->refunds') as SVGElement | null)?.querySelector('path');
+      const path = document.querySelector<SVGPathElement>('[data-id="parent:org->refunds"] path');
       expect(path?.style.strokeDasharray).toBe('4 4');
       expect(screen.getByTestId('knowledge-legend-hierarchy').textContent).toBe('Parent and child');
     });

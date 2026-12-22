@@ -1929,6 +1929,7 @@ function KnowledgePageGraphInner({
       const from = previous.get(id);
       if (!from || (from.x === to.x && from.y === to.y)) continue;
       const element = root.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`);
+      // jsdom has no Web Animations; there the circle simply lands.
       if (typeof element?.animate !== 'function') continue;
       element.animate(
         arcPoints(from, to).map(point => ({ transform: `translate(${point.x}px, ${point.y}px)` })),

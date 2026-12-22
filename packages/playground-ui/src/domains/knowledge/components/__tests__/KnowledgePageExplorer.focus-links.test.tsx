@@ -200,8 +200,7 @@ describe('KnowledgePageExplorer focused page links to pages the graph has not lo
     for (const id of ['far-out', 'other-out', 'note-target', 'note-source']) {
       expect(circle(id)?.getAttribute('data-far'), id).toBe('true');
       // The farther-page variant: an ordinary surface, no caption, no fade, its name muted.
-      expect((circle(id) as HTMLElement).style.background, id).toBe('');
-      expect((circle(id) as HTMLElement).style.opacity, id).toBe('');
+      expect(circle(id)?.getAttribute('style') ?? '', id).not.toMatch(/background|opacity/);
       expect(circle(id)?.querySelector('[data-testid="knowledge-page-caption"]'), id).toBeNull();
       expect(circle(id)?.querySelector('[data-testid="knowledge-circle-name"]')?.className, id).toContain(
         'text-muted-foreground',
