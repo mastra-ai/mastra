@@ -30,6 +30,8 @@ const refunds = page('refunds', 'org', { name: 'Refunds', body: 'Refunds take 5 
 const archived = page('archived', 'outside', { name: 'Archived' });
 const graph = { pages: [org, refunds], edges: [], pinnedIds: [], truncated: true };
 
+type SearchAnswer = NonNullable<ReturnType<KnowledgeExplorerSource['useSearch']>['data']>;
+
 const source: KnowledgeExplorerSource = {
   usePage: pageId =>
     pageId === null
@@ -90,7 +92,7 @@ describe('KnowledgePageExplorer', () => {
   });
 
   it('shows the host note under search results and says when nothing matches', () => {
-    const answers: Record<string, { results: Array<{ page: KnowledgePagePayload }>; note?: string }> = {
+    const answers: Record<string, SearchAnswer> = {
       arch: { results: [{ page: archived }], note: 'Ranked by meaning' },
       zzz: { results: [], note: 'Ranked by meaning' },
       qq: { results: [] },
@@ -124,6 +126,34 @@ describe('KnowledgePageExplorer', () => {
     expect(screen.queryByText('No pages match')).toBeNull();
 
     fireEvent.change(input, { target: { value: 'z' } });
+    expect(screen.queryByText('No pages match')).toBeNull();
+    expect(screen.queryByText('Ranked by meaning')).toBeNull();
+  });
+
+  it('waits for the current query before saying nothing matches', () => {
+    const answers: Record<string, SearchAnswer> = { zzz: { results: [], note: 'Ranked by meaning' } };
+    let last: SearchAnswer | undefined;
+    // Like a host that keeps the previous answer while the next query loads.
+    const useSearch: KnowledgeExplorerSource['useSearch'] = query => {
+      const answer = answers[query];
+      if (answer) last = answer;
+      return answer ? { data: answer } : { data: last, isPlaceholderData: last !== undefined };
+    };
+    renderWithProviders(
+      <KnowledgePageExplorer
+        graph={graph}
+        source={{ ...source, useSearch }}
+        selectedPageId={null}
+        onSelect={() => {}}
+        view="tree"
+        onViewChange={() => {}}
+      />,
+    );
+    const input = screen.getByLabelText('Search knowledge');
+    fireEvent.change(input, { target: { value: 'zzz' } });
+    expect(screen.getByText('No pages match')).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: 'loading' } });
     expect(screen.queryByText('No pages match')).toBeNull();
     expect(screen.queryByText('Ranked by meaning')).toBeNull();
   });
