@@ -161,10 +161,20 @@ describe('ctx.vault.fetch', () => {
   });
 
   it('refuses a revoked grant', async () => {
-    const { vault, grant, run } = await setup();
+    const { vault, grant, run, events } = await setup();
     const { id } = await grant({ userId: 'u1' });
     await vault.grants.revoke({ orgId: 'default', userId: 'u1', grantId: id });
     expect(await run({ userId: 'u1' })).toMatchObject({ status: 403, body: expect.stringContaining('no_credential') });
+    expect(events.at(-1)).toMatchObject({ status: 403, context: { toolName: 'call-api' } });
+  });
+
+  it('keeps the tool result when ending the session fails', async () => {
+    const { vault, grant, run } = await setup();
+    await grant({ userId: 'u1' });
+    vault.endSession = async () => {
+      throw new Error('storage down');
+    };
+    expect(await run({ userId: 'u1' })).toEqual({ status: 200, body: '{"ok":true}' });
   });
 
   it('fails closed with no authenticated user or agent', async () => {

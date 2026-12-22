@@ -669,7 +669,13 @@ export class Tool<
         try {
           output = await originalExecute(data as any, organizedContext);
         } finally {
-          await vault?.close();
+          // Ending the session must never replace the tool's own result or error.
+          await vault?.close().catch((error: unknown) => {
+            (organizedContext.mastra?.getLogger?.() ?? this.mastra?.getLogger?.())?.warn(
+              'Failed to end Vault session for tool call',
+              { toolId: this.id, error },
+            );
+          });
         }
 
         if (suspendData) {

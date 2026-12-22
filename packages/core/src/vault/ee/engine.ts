@@ -385,7 +385,7 @@ export class Vault implements VaultBroker {
           if (closed) throw new Error('Vault session for this tool call has ended');
           const session = await (opened ??= open());
           if (!session) throw new VaultUnavailableError();
-          return this.fetch({ token: session.token, request: new Request(resource, init) });
+          return this.#fetch(session.token, new Request(resource, init), context);
         },
       },
       close: async () => {
@@ -836,7 +836,11 @@ export class Vault implements VaultBroker {
   }
 
   /** Forward `request` upstream with the session's credential attached. */
-  async fetch({ token, request }: { token: string | null | undefined; request: Request }): Promise<Response> {
+  fetch({ token, request }: { token: string | null | undefined; request: Request }): Promise<Response> {
+    return this.#fetch(token, request);
+  }
+
+  async #fetch(token: string | null | undefined, request: Request, context?: VaultToolContext): Promise<Response> {
     const url = new URL(request.url);
     const target = { method: request.method, url };
     const audit = (status: number, extra: Partial<VaultAuditRecord>) =>
@@ -846,6 +850,7 @@ export class Vault implements VaultBroker {
         host: url.host,
         path: url.pathname,
         status,
+        ...(context && Object.keys(context).length && { context }),
         ...extra,
       });
 
