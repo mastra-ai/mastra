@@ -1,4 +1,3 @@
-import type { KnowledgeTreeResponse } from '@mastra/client-js';
 import { KnowledgeLinksProvider } from '@mastra/playground-ui/domains/chat/knowledge/knowledge-links';
 import type { KnowledgePageTarget } from '@mastra/playground-ui/domains/chat/knowledge/knowledge-links';
 import { knowledgePageHref } from '@mastra/playground-ui/domains/chat/knowledge/pinned-knowledge-data';
