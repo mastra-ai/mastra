@@ -203,6 +203,17 @@ function withoutStaleToolStates(stored: MastraDBMessage, live: MastraDBMessage):
   return changed ? { ...live, content: { ...live.content, parts } } : live;
 }
 
+/** Whether two copies of a message with matching parts differ in what their tool calls hold. */
+function toolContentDiffers(one: MastraDBMessage, two: MastraDBMessage): boolean {
+  const toolContent = (message: MastraDBMessage) =>
+    safeStringify(
+      message.content.parts.flatMap(part =>
+        part.type === 'tool-invocation' ? [[part.toolInvocation, part.providerMetadata]] : [],
+      ),
+    );
+  return toolContent(one) !== toolContent(two);
+}
+
 /**
  * Returns only the tool parts of a client-sent assistant message that move a stored call
  * forward with a state a client produces (an approval answer or an outcome). The client's text,
@@ -3154,7 +3165,22 @@ export class MessageList {
         const listed = this.getMessageById(messageV2.id) ?? messageV2;
         const isTracked =
           this.memoryMessages.has(listed) || this.newUserMessages.has(listed) || this.newResponseMessages.has(listed);
-        if (listed === messageV2 || !isTracked) this.pushMessageToSource(listed, messageSource);
+        // Messages count as unchanged when their tool calls share an id and a state, so a copy can still carry
+        // another result or other arguments, such as a processor's edited clone. The later content is kept,
+        // except that input can't overwrite a stored or generated result, and an observed message stays fixed.
+        const isLaterToolContent =
+          listed !== messageV2 &&
+          !MessageMerger.isSealed(listed) &&
+          (messageSource === 'response' ||
+            !(this.memoryMessages.has(listed) || this.newResponseMessages.has(listed))) &&
+          toolContentDiffers(listed, messageV2);
+        if (isLaterToolContent) {
+          listed.content = {
+            ...messageV2.content,
+            metadata: { ...listed.content.metadata, ...messageV2.content.metadata },
+          };
+        }
+        if (listed === messageV2 || !isTracked || isLaterToolContent) this.pushMessageToSource(listed, messageSource);
         return this;
       }
 
