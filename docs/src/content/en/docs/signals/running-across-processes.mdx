@@ -12,7 +12,7 @@ packages:
 
 When you run more than one Mastra process, a signal may arrive at a different process from the one running the agent. The processes need to pass input to each other and agree on which one may run a [thread](/docs/memory/message-history#threads-and-resources).
 
-Mastra carries signals between processes over a shared [PubSub](/docs/server/pubsub) backend and keeps the conversation history in shared storage. A [lease](/reference/pubsub/lease-provider), a time-limited ownership claim, tells the processes which one is responsible for a thread. [Some durable agents](#durable-agents-on-postgresql) record that in their memory storage instead.
+Mastra carries signals between processes over a shared [PubSub](/docs/server/pubsub) backend and keeps the conversation history in shared storage. A [lease](/reference/pubsub/lease-provider), a time-limited ownership claim, tells the processes which one is responsible for a thread. [Durable agents on shared storage](#durable-agents-on-shared-storage) record that in the database instead.
 
 ## Why you need a shared backend
 
@@ -39,13 +39,13 @@ Choose a backend based on where the processes run.
 
 This table covers signal delivery and thread leases. Evented workflows and agents that run on several processes have stricter requirements, which `EventEmitterPubSub` and `UnixSocketPubSub` don't meet. See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents).
 
-[`GoogleCloudPubSub`](/reference/pubsub/google-cloud-pubsub) delivers events across processes but doesn't implement leases. Use it with [durable agents on shared storage](#durable-agents-on-postgresql), which take no thread lease. For other runs, Mastra can't tell which instance owns a thread, so any instance receiving a signal can try to run it, and another layer has to guarantee one process per thread.
+[`GoogleCloudPubSub`](/reference/pubsub/google-cloud-pubsub) delivers events across processes but doesn't implement leases. Use it with [durable agents on shared storage](#durable-agents-on-shared-storage), which don't need a lease. For other agents, any instance that receives a signal can try to run the thread, so ensure that only one process handles each thread.
 
 ## Thread ownership and leases
 
-A run on a thread takes the thread's lease, except for the runs described in [durable agents on shared storage](#durable-agents-on-postgresql). Other processes route signals to the holder.
+A run takes its thread's lease, and other processes route signals to it. [Durable agents on shared storage](#durable-agents-on-shared-storage) don't use this lease.
 
-Thread leases are legacy. Durable and evented agents coordinate threads through memory storage instead. Leases remain for plain agents and for setups that storage coordination doesn't support yet. For new apps that run on several processes, use [durable agents](/docs/harness/durable-agents).
+Thread leases are legacy. They remain for agents that aren't durable and for storage that can't coordinate threads yet. For new apps that run on several processes, use [durable agents](/docs/harness/durable-agents).
 
 By default, a lease lasts 15 seconds and the owner renews it every 5 seconds. The renewal interval is one-third of the lease's time to live (TTL). This gives the owner time to recover from a missed renewal before its claim expires. See [Configuration](#configuration) to change these values.
 
@@ -53,31 +53,45 @@ If renewal fails and the local deadline passes, the owner stops the run. It can 
 
 [Durable agents](/docs/harness/durable-agents#run-ownership) use the same lease when their workflows store doesn't support run fencing. Stores that support fencing record the claim and reject writes from an execution that lost it. The [`LeaseProvider` reference](/reference/pubsub/lease-provider) documents the contract.
 
-## Durable agents on shared storage {/* #durable-agents-on-postgresql */}
+## Durable agents on shared storage
 
-A durable agent run takes no thread lease when all of these are true:
+A durable agent can record in its memory storage which run has a thread, instead of taking a lease. A new run then waits for the current one, on any server, and reads its messages before it answers.
 
-- The agent is registered with Mastra, and its resolved execution engine is `'default'` or `'evented'`. The engine comes from the agent's own `durable.executionEngine` or from a Mastra `durable.executionEngine` default it inherits. Inngest agents aren't included.
-- Mastra's workflows storage supports [run fencing](/docs/harness/durable-agents#run-ownership), and the agent's own `memory` is a `Memory` instance, or a function that returns one, on one of these stores:
-  - `PostgresStore` from `@mastra/pg`.
-  - `LibSQLStore` from `@mastra/libsql` with a database file or a remote database. A LibSQL in-memory database, an embedded replica (`syncUrl`), and a local database passed in as `client` keep the thread lease.
-  - The same `InMemoryStore` as Mastra, when Mastra's pubsub, the agent's pubsub, and its `durable.pubsub` all stay in the process, as the default `EventEmitterPubSub` does. Mastra instances in one process that share the store then run one turn at a time on a thread.
+Mastra does this when all of these are true:
+
+- The agent is registered with Mastra and runs on the `'default'` or `'evented'` execution engine. Inngest agents aren't included.
+- Mastra's workflows storage supports [run fencing](/docs/harness/durable-agents#run-ownership).
+- The agent has its own `memory`, a `Memory` instance or a function that returns one, on a store from the following table.
 - The call has a `threadId` and a `resourceId`.
 
-When `memory` is a function, Mastra calls it with the request context of the call: the one passed to `stream()`, `subscribeToThread()`, or `abortThreadStream()`, or `ifIdle.streamOptions.requestContext` for a signal. Every server must resolve a thread to the same database.
+| Store | When it applies |
+| - | - |
+| `PostgresStore` | Always |
+| `LibSQLStore` | With a database file or a remote database, but not with an in-memory database, an embedded replica (`syncUrl`), or a local database passed in as `client` |
+| `InMemoryStore` | When Mastra uses the same store and every PubSub backend stays in the process |
 
-A run whose memory is `readOnly` writes nothing to the thread, so it runs beside the thread's run: it doesn't wait for that run, and runs on other servers don't wait for it.
+### Start a run on a busy thread
 
-Memory storage records which run holds the thread. A new run checks that record before it reads the thread's history, and a resumed run checks it before it continues an approval. While the holder executes on any process, the new run waits for it to end, then reads its messages. Pass an `abortSignal` to stop waiting. When the holder ended, the new run starts. A run started directly while a run of any agent is parked on an approval also starts, and the approval stays answerable.
+A new run waits while another run executes on the thread. Pass an `abortSignal` to stop waiting.
 
-Mastra stores a signal sent to the holder in memory storage, on both engines. An executing holder takes the signal at its next model request. A holder parked on an approval takes the signal when it resumes. When the holder ended before the signal was stored, the signal starts a new turn. [`abortThreadStream()`](/reference/agents/durable-agent#abortthreadstream-threadid-resourceid-expectedrunid-) finds the holder through the same record.
+If the other run waits for an approval, a new `stream()` call starts at once, and the approval can still be answered. The approved run then waits its turn if the thread is busy.
+
+Runs with `readOnly` memory write nothing to the thread. They don't wait for its current run, and runs on other servers don't wait for them.
+
+### Reach the current run
+
+Mastra saves a signal for the current run in memory storage. The run reads it at its next model request, or when it resumes after an approval. If the run has already ended, the signal starts a new one.
+
+[`abortThreadStream()`](/reference/agents/durable-agent#abortthreadstream-threadid-resourceid-expectedrunid-) finds the current run in the same storage.
+
+When `memory` is a function, Mastra calls it with the request context of the call. For a signal, that is `ifIdle.streamOptions.requestContext`. Every server must resolve a thread to the same database.
 
 ### Crashes and recovery
 
-When the holder's process crashes, new runs wait until its claim lapses. See [run ownership](/docs/harness/durable-agents#run-ownership). The next run that takes no thread lease, of the same or another durable agent, then:
+When a server crashes, new runs on its threads wait until the crashed run's [claim](/docs/harness/durable-agents#run-ownership) expires. What follows depends on `recovery.durableAgents`:
 
-- Takes over the thread when the crashed run saved no checkpoint, when `recovery.durableAgents` isn't `'auto'`, or when the crashed run can't be recovered on this process, for example because its agent isn't registered there.
-- Otherwise starts the existing recovery of the crashed run through that run's agent, waits for it to end, then runs.
+- With `'auto'`, Mastra recovers the crashed run first, then starts the new one. If the crashed run saved no checkpoint or can't be recovered on this server, the new run takes over the thread.
+- Without it, the new run takes over the thread.
 
 ## Route signals to another process
 

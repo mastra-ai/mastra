@@ -283,12 +283,8 @@ export abstract class PubSub {
  * falls back to {@link NoopLeaseProvider} (always-win / no-op), preserving
  * single-process behavior.
  *
- * Thread leases, one use of this interface, are legacy. Durable and evented
- * agents coordinate threads through memory storage instead. Thread leases
- * remain for plain agents and for setups that storage coordination doesn't
- * support yet. The interface itself is not legacy: it also holds a durable
- * run's claim when the workflows store can't fence run writes, and the claim
- * on an idle thread that `claimThreadOwnership()` takes.
+ * Only its use for thread leases is legacy: durable agents hold threads
+ * through memory storage where the store supports it.
  */
 export interface LeaseProvider {
   /**

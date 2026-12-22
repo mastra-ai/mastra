@@ -2,6 +2,13 @@
 '@mastra/core': patch
 ---
 
-Fixed durable agents running two turns on the same thread at once. When a durable agent with the default or evented engine keeps its memory on PostgreSQL, on a LibSQL database file or remote database, or in the same `InMemoryStore` as Mastra with every pubsub staying in the process, a new turn on a thread now waits for the turn already running there, on any server that shares the storage, then reads its messages. Resumed approvals, signals and `abortThreadStream()` follow the same rule. Such runs store the signals sent to them, so a signal reaches the run from any server. A message stored for the thread's next turn is answered once, even when a turn from another server takes it first, and can be cancelled until a turn takes it. A run with `memory.options.readOnly` runs beside the thread's run on every server: it doesn't wait for that run, doesn't block it, and isn't reported as the thread's active run, and two such runs of an evented agent can run on one thread at once. Other agents and storage adapters keep using the thread lease. See [running across processes](https://mastra.ai/docs/signals/running-across-processes#durable-agents-on-postgresql).
+Fixed durable agents answering two messages on one thread at the same time when several servers share a database.
 
-A turn waits for another agent's run on the thread too, instead of failing. It runs while another agent's run is parked on an approval, and the approval stays answerable. After a server crash it recovers the crashed run through that run's own agent when `recovery.durableAgents` is `'auto'`, then runs; when the run can't be recovered on this server, or recovery is off, it takes the thread over. A waiting turn starts soon after the thread changes hands, also on a pubsub without leases such as Google Cloud Pub/Sub.
+- A new message waits for the current answer, on any server. The agent then reads that answer before it replies.
+- While a run waits for an approval, a new `stream()` call can start. The approval can still be answered.
+- After a server crash, the next run recovers the crashed one first when `recovery.durableAgents` is `'auto'`. Otherwise it takes over the thread.
+- Signals and `abortThreadStream()` reach the current run on any server.
+- A queued message is answered once.
+- Runs with `memory.options.readOnly` run beside the thread's current run.
+
+This applies to durable agents on the default or evented engine, with PostgreSQL, LibSQL or a shared `InMemoryStore`. Other agents and stores work as before. See [durable agents on shared storage](https://mastra.ai/docs/signals/running-across-processes#durable-agents-on-shared-storage).

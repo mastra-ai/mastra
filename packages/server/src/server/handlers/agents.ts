@@ -3612,6 +3612,7 @@ export const SUBSCRIBE_AGENT_THREAD_ROUTE = createRoute({
       const subscription = await agent.subscribeToThread({
         resourceId: effectiveResourceId,
         threadId: effectiveThreadId,
+        // A memory function needs it to find the thread's run on another server.
         requestContext: serverRequestContext,
         ...(withInitialHistory ? { withInitialHistory } : {}),
         ...(withRunStatus ? { withRunStatus } : {}),

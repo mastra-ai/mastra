@@ -809,6 +809,37 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     }, 30_000);
   });
 
+  // Without an answer from the store, another server's reply may have the thread, so the approval must stay.
+  it.each(['the abort route', 'abortThreadStream', 'subscription'])(
+    'a stop through %s that cannot read who holds the thread fails and leaves the approval answerable',
+    async via => {
+      const storage = new InMemoryStore();
+      const refunds: string[] = [];
+      const agent = startRefundMastra(engine, storage, refunds);
+      const { store } = await watchAdmissions(storage);
+      const runId = await parkOnRefund(agent, storage);
+      const target = { resourceId: memory.resource, threadId: memory.thread };
+      const subscription = await agent.subscribeToThread(target);
+      const warn = vi.spyOn(agent.getMastraInstance()!.getLogger()!, 'warn');
+      const read = vi.spyOn(store, 'getSignalRun').mockRejectedValueOnce(new Error('storage unavailable'));
+
+      if (via === 'the abort route') {
+        await expect(agent.__abortThreadStreamAcrossProcesses(target)).rejects.toThrow('storage unavailable');
+      } else {
+        expect(via === 'subscription' ? subscription.abort() : agent.abortThreadStream(target)).toBe(true);
+        await expect.poll(() => JSON.stringify(warn.mock.calls)).toContain('storage unavailable');
+      }
+      expect(read).toHaveBeenCalled();
+      subscription.unsubscribe();
+      warn.mockRestore();
+
+      const resumed = await agent.approveToolCall({ runId, toolCallId: 'call-refund', memory });
+      expect(await textOf(resumed)).toBe('refunded');
+      expect(refunds).toEqual(['A-1']);
+    },
+    30_000,
+  );
+
   // A run parked long enough loses its registry entry here, and the approval rebuilds it from the stored run.
   it('an approval whose run lost its registry entry refunds once and frees the thread', async () => {
     const storage = new InMemoryStore();

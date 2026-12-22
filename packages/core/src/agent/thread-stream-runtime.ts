@@ -5162,29 +5162,35 @@ export class AgentThreadStreamRuntime {
     return this.#isParkedRun(this.#getState(pubsub), runId);
   }
 
-  /**
-   * Starts a stop of the thread while an admitted run is parked here, unless the stop names a run or is a local
-   * teardown. That run gave up its claim, so a turn of another process may hold the thread by now, and the caller asks
-   * the store. What must not wait for the answer is done here: the approval can't be answered meanwhile
-   * (`keepAnswerable` undoes that), and queued input is cleared before the caller can send more.
-   * @internal
-   */
-  beginParkedStop(options: AgentAbortThreadOptions, pubsub?: PubSub) {
+  /** The run parked here that a stop concerns, when another run may have taken its thread over without a lease. */
+  #parkedRunToStop(options: AgentAbortThreadOptions, pubsub?: PubSub): AgentThreadRunRecord<any> | undefined {
     if (options.expectedRunId !== undefined || options.localOnly) return undefined;
+
     const state = this.#getState(pubsub);
     const record = state.threadRunsById.get(this.getActiveThreadRunId(options, pubsub) ?? '');
-    if (!record || record.hold.usesLease || !this.#isParkedRun(state, record.runId)) return undefined;
-    const { runId, agent, streamOptions } = record;
+    if (!record || record.hold.usesLease) return undefined;
+
+    return this.#isParkedRun(state, record.runId) ? record : undefined;
+  }
+
+  /** @internal Does what can't wait for storage: blocks the approval and clears queued input, before the caller goes on. */
+  beginParkedStop(options: AgentAbortThreadOptions, pubsub?: PubSub) {
+    const record = this.#parkedRunToStop(options, pubsub);
+    if (!record) return undefined;
+
+    const state = this.#getState(pubsub);
+    const { runId, agent, hold } = record;
     this.#fenceResume(state, runId);
     if (options.clearPendingSignals) {
       const key = this.#threadKey(options.resourceId, options.threadId);
       this.#cancelPendingSignals(state, key, undefined, pubsub, this.#threadSignalsStore(state, key), runId);
       this.#notifyThreadEvents(state);
     }
+
     return {
       runId,
       agent,
-      requestContext: streamOptions.requestContext,
+      hold,
       isRunHere: (id: string) => state.threadRunsById.has(id),
       keepAnswerable: () => state.resumeFencedRunIds.delete(runId),
     };
@@ -5736,8 +5742,10 @@ export class AgentThreadStreamRuntime {
       this.#cancelPendingSignals(state, key, undefined, pubsub, this.#threadSignalsStore(state, key), forRunId);
     }
     try {
+      if (!runId) return false;
       // A run that still waits for the thread is not its running reply: the agent stops the run it waits for.
-      if (!runId || (!options.expectedRunId && !options.localOnly && state.awaitedRunIds.has(runId))) return false;
+      const stopsReply = !options.expectedRunId && !options.localOnly;
+      if (stopsReply && state.awaitedRunIds.has(runId)) return false;
       if (options.localOnly && this.#isParkedRun(state, runId) && !state.preparedRunsById.has(runId)) {
         this.#releaseSupersededParkedRun(state, resolvedPubSub, key, runId);
         return true;
@@ -9320,8 +9328,9 @@ export class AgentThreadStreamRuntime {
     });
   }
 
-  /** The run whose thread `runId` waits for. */
-  awaitedRunOf(runId: string | undefined, pubsub?: PubSub): string | undefined {
+  /** The run that this process's run on the thread waits for. */
+  awaitedRunOn(thread: AgentThreadIdentityOptions, pubsub?: PubSub): string | undefined {
+    const runId = this.getActiveThreadRunId(thread, pubsub);
     return runId === undefined ? undefined : this.#getState(pubsub).awaitedRunIds.get(runId);
   }
 
@@ -10870,13 +10879,12 @@ export class AgentThreadStreamRuntime {
       },
       abort: abortOptions => {
         const abort = { ...options, ...abortOptions };
-        // Only the agent reaches the run a run started here waits for.
-        if (this.awaitedRunOf(this.getActiveThreadRunId(abort, resolvedPubSub), resolvedPubSub)) {
-          return agent.abortThreadStream(abort);
-        }
+        // The run to stop may be on another server, and only an agent reaches it there.
+        if (this.awaitedRunOn(abort, resolvedPubSub)) return agent.abortThreadStream(abort);
+        const parked = this.#parkedRunToStop(abort, resolvedPubSub);
+        if (parked) return parked.agent.abortThreadStream(abort);
+
         // A parked storage-backed run is closed as the agent's own abort closes it.
-        const active = state.threadRunsById.get(this.getActiveThreadRunId(abort, resolvedPubSub) ?? '');
-        if (active?.agent.__abortParkedOrItsSuccessor?.(abort)) return true;
         return this.abortThread(
           abort,
           resolvedPubSub,

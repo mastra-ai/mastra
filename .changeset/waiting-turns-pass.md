@@ -2,4 +2,4 @@
 '@mastra/core': patch
 ---
 
-Fixed `stream()` on a durable agent waiting until an approval was answered when the thread's running turn asked for that approval while the new turn was already waiting. The new turn now starts as soon as the running turn pauses, and the approval can still be answered afterwards. This applies to durable agents that coordinate threads through memory storage.
+Fixed a waiting `stream()` call on a durable agent not starting until someone answered the current run's approval. It now starts as soon as the current run pauses, and the approval can still be answered. This applies to [durable agents on shared storage](https://mastra.ai/docs/signals/running-across-processes#durable-agents-on-shared-storage).

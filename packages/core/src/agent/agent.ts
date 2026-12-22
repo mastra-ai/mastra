@@ -10966,63 +10966,95 @@ export class Agent<
     }
   }
 
-  /** `options` for the run holding the thread, named when the thread's run here only waits for it to end. */
-  #abortOfThreadHolder(options: AgentAbortThreadOptions): AgentAbortThreadOptions {
-    if (options.expectedRunId !== undefined || options.localOnly) return options;
-    const pubsub = this.getPubSub();
-    const activeRunId = agentThreadStreamRuntime.getActiveThreadRunId(options, pubsub);
-    const expectedRunId = agentThreadStreamRuntime.awaitedRunOf(activeRunId, pubsub);
-    return expectedRunId ? { ...options, expectedRunId } : options;
-  }
-
   abortThreadStream(options: AgentAbortThreadOptions): boolean {
-    if (this.__abortParkedOrItsSuccessor(options)) return true;
-    const holderOptions = this.#abortOfThreadHolder(options);
-    const aborted = this.#abortThreadStreamLocally(options);
-    // The synchronous API cannot report the asynchronous lease-owner lookup.
-    if (!aborted && !options.localOnly && this.#engine().abortsRemoteExecutors) {
-      void this.#abortThreadLeaseOwner(holderOptions).catch(error => {
-        this.#mastra?.getLogger?.()?.warn?.('Failed to abort durable agent thread run on another process', {
-          agentId: this.id,
-          threadId: options.threadId,
-          error: error instanceof Error ? error.message : String(error),
-        });
+    const { stopped, pending } = this.#stopThread(options);
+    // The synchronous API can only log what fails after it returned.
+    pending?.catch(error => {
+      this.#mastra?.getLogger?.()?.warn?.('Failed to abort durable agent thread run on another process', {
+        agentId: this.id,
+        threadId: options.threadId,
+        error: error instanceof Error ? error.message : String(error),
       });
-    }
-    return aborted;
+    });
+    return stopped;
   }
 
-  /**
-   * Stops an admitted run parked here or, when another run took the thread over from it, that one: it is the running
-   * reply then, and stopping the parked one would cancel its approval. Only the store tells, since this process may not
-   * have heard of the takeover, so the stop goes on in the background. A turn started here after the stop takes the
-   * thread over from the parked run too, and is no target. `undefined` without a parked run here.
-   * @internal
-   */
-  __abortParkedOrItsSuccessor(options: AgentAbortThreadOptions): Promise<boolean> | undefined {
+  /** @internal Abort the thread's run even when another process executes it, reporting whether one was asked to stop. */
+  async __abortThreadStreamAcrossProcesses(options: AgentAbortThreadOptions): Promise<boolean> {
+    if (!this.#engine().abortsRemoteExecutors) return this.abortThreadStream(options);
+    const { stopped, pending } = this.#stopThread(options);
+    return pending ?? stopped;
+  }
+
+  /** `stopped` is what this process knows at once. `pending` is set when storage or another server decides the rest. */
+  #stopThread(options: AgentAbortThreadOptions): { stopped: boolean; pending?: Promise<boolean> } {
     const pubsub = this.getPubSub();
+
     const parked = agentThreadStreamRuntime.beginParkedStop(options, pubsub);
-    if (!parked) return undefined;
-    const before = ExecutionFence.localRunIds();
-    const startedSince = (runId: string) =>
-      !before.has(runId) && (!!ExecutionFence.getLocalActive(runId) || parked.isRunHere(runId));
-    const requestContext = options.requestContext ?? parked.requestContext;
-    return this.#threadHolderRunId({ ...options, requestContext })
-      .catch(() => undefined)
-      .then(holder => {
-        if (!holder || holder === parked.runId || startedSince(holder))
-          return parked.agent.abortRunStream(parked.runId);
+    if (parked) return { stopped: true, pending: this.#stopParkedThread(parked, options) };
+
+    // Named, so that the stop never hits the run here that gets the thread once the awaited one ends.
+    const expectedRunId = options.expectedRunId ?? agentThreadStreamRuntime.awaitedRunOn(options, pubsub);
+    const stopped = this.#abortThreadStreamLocally(options);
+    if (stopped || options.localOnly) return { stopped };
+
+    if (!this.#engine().abortsRemoteExecutors) return { stopped };
+    return { stopped, pending: this.#stopThreadHolder({ ...options, expectedRunId }) };
+  }
+
+  /** Stopping the parked run cancels its approval, so a newer reply that took the thread over is stopped instead. */
+  async #stopParkedThread(
+    parked: NonNullable<ReturnType<typeof agentThreadStreamRuntime.beginParkedStop>>,
+    options: AgentAbortThreadOptions,
+  ): Promise<boolean> {
+    const runsBefore = ExecutionFence.localRunIds();
+    let holder: string | undefined;
+    try {
+      holder = await parked.hold.runToStop();
+    } catch (error) {
+      parked.keepAnswerable();
+      throw error;
+    }
+
+    if (holder && holder !== parked.runId) {
+      // A turn the caller started here after the stop is not what it wanted to stop.
+      const isHere = ExecutionFence.getLocalActive(holder) !== undefined || parked.isRunHere(holder);
+      const startedAfterStop = isHere && !runsBefore.has(holder);
+      if (!startedAfterStop) {
         parked.keepAnswerable();
-        return this.#abortThreadHolder(holder, options);
-      })
-      .catch(error => {
-        this.logger.warn('Failed to abort the run of a thread with a parked run', {
-          agentId: this.id,
-          threadId: options.threadId,
-          error,
-        });
-        return false;
-      });
+        return this.#requestRunStop(holder, options);
+      }
+    }
+
+    return parked.agent.abortRunStream(parked.runId);
+  }
+
+  /** Stops the run that holds the thread, even when this process has no thread subscription. */
+  async #stopThreadHolder(options: AgentAbortThreadOptions): Promise<boolean> {
+    const memory = new CallMemory(this, options.requestContext ?? new RequestContext());
+    const runId = await this.#threadHold(options, memory).runToStop();
+    if (!runId) return false;
+    // Never stop a successor run the caller didn't mean (#24422).
+    if (options.expectedRunId !== undefined && options.expectedRunId !== runId) return false;
+    return this.#requestRunStop(runId, options);
+  }
+
+  async #requestRunStop(runId: string, options: AgentAbortThreadOptions): Promise<true> {
+    // Only the thread request clears queued input before the run drains it.
+    const pubsub = this.__getStreamBus(true)!.forRun(this.__usesSharedRunLog()).pubsub;
+    // A produced run's starting process may be gone, and only it acts on the thread request, so the workers are
+    // asked directly whatever the request clears.
+    const produced = this.#producesThreadStream(false);
+    // Started first: the workers' stop uses the run's own bus and must not depend on the thread request going out.
+    // It returns once the run leaves running, which includes parking on an approval; a parked run keeps the thread
+    // lease, so its holder may be gone too, and the run is canceled here. The cancel only takes a still-parked run:
+    // a holder acting on the thread request, or a resume elsewhere, that got there first leaves it alone.
+    if (produced) void this.#stopRunOnWorkers(runId).then(() => this.#stopParkedProducedRun(runId));
+    await Promise.all([
+      agentThreadStreamRuntime.requestThreadRunAbort(this.getPubSub(), options, runId),
+      options.clearPendingSignals || produced ? undefined : publishAbortRequest(pubsub, runId),
+    ]);
+    return true;
   }
 
   #abortThreadStreamLocally(options: AgentAbortThreadOptions): boolean {
@@ -11169,51 +11201,6 @@ export class Agent<
     for (const release of [...(this.#durableRunReleases.get(runId) ?? [])]) release();
     // The close reads the run's snapshot, so the caller deletes the snapshot only after this settles.
     if (closing) await closing;
-  }
-
-  /** @internal Abort the thread's run even when another process executes it, reporting whether one was asked to stop. */
-  async __abortThreadStreamAcrossProcesses(options: AgentAbortThreadOptions): Promise<boolean> {
-    if (!this.#engine().abortsRemoteExecutors) return this.abortThreadStream(options);
-    const stopping = this.__abortParkedOrItsSuccessor(options);
-    if (stopping) return stopping;
-    const holderOptions = this.#abortOfThreadHolder(options);
-    const aborted = this.#abortThreadStreamLocally(options);
-    if (aborted || options.localOnly) return aborted;
-    return this.#abortThreadLeaseOwner(holderOptions);
-  }
-
-  /** The run that holds the thread, on any server. */
-  #threadHolderRunId(options: AgentAbortThreadOptions): Promise<string | undefined> {
-    const memory = new CallMemory(this, options.requestContext ?? new RequestContext());
-    return this.#threadHold(options, memory).runToStop();
-  }
-
-  /** Stop the lease owner even when this process has no thread subscription. */
-  async #abortThreadLeaseOwner(options: AgentAbortThreadOptions): Promise<boolean> {
-    const runId = await this.#threadHolderRunId(options);
-    if (!runId) return false;
-    // Never stop a successor run the caller didn't mean (#24422).
-    if (options.expectedRunId !== undefined && options.expectedRunId !== runId) return false;
-    return this.#abortThreadHolder(runId, options);
-  }
-
-  /** Asks `runId`, which holds the thread in any process, to stop. */
-  async #abortThreadHolder(runId: string, options: AgentAbortThreadOptions): Promise<true> {
-    // Only the thread request clears queued input before the run drains it.
-    const pubsub = this.__getStreamBus(true)!.forRun(this.__usesSharedRunLog()).pubsub;
-    // A produced run's starting process may be gone, and only it acts on the thread request, so the workers are
-    // asked directly whatever the request clears.
-    const produced = this.#producesThreadStream(false);
-    // Started first: the workers' stop uses the run's own bus and must not depend on the thread request going out.
-    // It returns once the run leaves running, which includes parking on an approval; a parked run keeps the thread
-    // lease, so its holder may be gone too, and the run is canceled here. The cancel only takes a still-parked run:
-    // a holder acting on the thread request, or a resume elsewhere, that got there first leaves it alone.
-    if (produced) void this.#stopRunOnWorkers(runId).then(() => this.#stopParkedProducedRun(runId));
-    await Promise.all([
-      agentThreadStreamRuntime.requestThreadRunAbort(this.getPubSub(), options, runId),
-      options.clearPendingSignals || produced ? undefined : publishAbortRequest(pubsub, runId),
-    ]);
-    return true;
   }
 
   abortRunStream(runId: string): boolean {

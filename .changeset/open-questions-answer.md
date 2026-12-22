@@ -2,4 +2,4 @@
 '@mastra/core': patch
 ---
 
-Fixed a message that was never answered when a durable agent with `autoResumeSuspendedTools` waited on a tool's `suspend()` and the server that ran it had stopped, for example after a deploy. For durable agents that coordinate threads through memory storage, `sendMessage()` and `queueMessage()` from a server that followed the thread now start the next turn, which answers the tool with the message.
+Fixed a durable agent with `autoResumeSuspendedTools` never replying when the server that asked the user a question had stopped, for example after a deploy. `sendMessage()` and `queueMessage()` from another server that followed the thread now start the run that answers. This applies to [durable agents on shared storage](https://mastra.ai/docs/signals/running-across-processes#durable-agents-on-shared-storage).

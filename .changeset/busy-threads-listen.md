@@ -2,4 +2,4 @@
 '@mastra/core': patch
 ---
 
-Fixed `sendSignal` and `sendMessage` with `ifIdle: { behavior: 'persist' }` or `'discard'` treating a thread as idle when its turn runs on another server. For durable agents that coordinate threads through memory storage, the message now reaches the running turn, or the turn waiting for an approval, and `accepted` resolves to `deliver` with its `runId`. Fixes [#31495](https://github.com/mastra-ai/mastra/issues/31495).
+Fixed `sendSignal` and `sendMessage` with `ifIdle: { behavior: 'persist' }` or `'discard'` treating a thread as idle when its run is on another server. The message now reaches that run, and `accepted` resolves to `deliver` with its `runId`. This applies to [durable agents on shared storage](https://mastra.ai/docs/signals/running-across-processes#durable-agents-on-shared-storage). Fixes [#31495](https://github.com/mastra-ai/mastra/issues/31495).

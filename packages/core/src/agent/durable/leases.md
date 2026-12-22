@@ -7,7 +7,7 @@ They protect different things and react differently when lost, so they are not i
 | Lease                 | Protects                                                      | Lives in                                           | Key                                                                             | Owner                                               | TTL / renewal                                   | When lost                                                          |
 | --------------------- | ------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------ |
 | Run ownership         | One execution drives a durable run; stale writes are rejected | Workflows store, or the agent's pubsub as fallback | `runId` (storage), `mastra:durable-agent-execution:v1:[agentId,runId]` (pubsub) | Execution id                                        | 15s / 5s (thread lease TTL)                     | Execution aborts; its writes and publishes are rejected or dropped |
-| Thread lease (legacy) | One active run per memory thread, without storage admission   | Agent's pubsub                                     | `resourceId` + NUL + `threadId`                                                 | Run id, or a qualified `mastra:thread-lease:` token | 15s / 5s (env-configurable)                     | Renewal stops; the current run still finishes                      |
+| Thread lease (legacy) | One active run per memory thread, where storage can't hold it | Agent's pubsub                                     | `resourceId` + NUL + `threadId`                                                 | Run id, or a qualified `mastra:thread-lease:` token | 15s / 5s (env-configurable)                     | Renewal stops; the current run still finishes                      |
 | Thread claim lease    | One process owns a claimed thread                             | Agent's pubsub                                     | `thread-claim:` + thread key                                                    | Process source id                                   | Same as thread lease                            | Claim unsubscribes and calls `onOwnershipLost`                     |
 | Background task lease | One worker runs a background tool call                        | The task row in storage                            | Task id                                                                         | Worker id                                           | `leaseDurationMs` (default 30s) / a third of it | The worker aborts its local run once another worker reclaims it    |
 
@@ -76,19 +76,20 @@ Storage-backed fencing rejects stale writes; invocation cancellation also asks c
 
 ## Holding a thread through storage
 
-Files: `thread-admission.ts`, `execution-engine.ts`.
+Files: `../thread-hold.ts` (the interface and the lease), `durable-thread-hold.ts`, `thread-turn.ts` (how a run waits for or takes over a thread), `thread-admission.ts` (which stores can do it).
 
-A durable or evented run that its memory store admits holds its thread without a lease:
+Durable and evented runs hold their thread through its row in memory storage, where the store supports it:
 
-- `signalRunId` on the thread row names the run that holds the thread. `tryAdmitSignalRun` sets it in the same atomic step that checks the run's memory fence, and closing the run clears it.
-- The holder's own run claim says whether it is alive. Once a dead holder's claim lapses, the next run either recovers it or claims it at the next generation and takes its place on the thread.
-- Taking a holder's place raises its memory fence to that generation, so its stale writes are rejected.
+- `signalRunId` on the row names the run that has the thread. `tryAdmitSignalRun` sets it in one atomic step, and the run clears it when it ends.
+- That run's ownership claim says whether it is alive. It has no second heartbeat.
+- After a crash, the next run waits for the claim to expire. It then recovers the crashed run or takes over the thread.
+- A takeover raises the old run's memory fence, so the store rejects its late writes.
 
 ## Thread lease
 
 File: `../thread-stream-runtime.ts`.
 
-Thread leases are legacy. Durable and evented agents coordinate threads through memory storage instead. Leases remain for plain agents and for setups that storage coordination doesn't support yet. New features should build on durable agents rather than on thread leases.
+Legacy. It remains for plain agents and for setups where storage can't hold threads yet. Build new features on durable agents.
 
 Thread-bound runs (signals, `subscribeToThread`, idle wakes) allow at most one active run per memory thread across processes. A message for a busy thread is folded into the running run or queued behind it instead of starting a competing run.
 

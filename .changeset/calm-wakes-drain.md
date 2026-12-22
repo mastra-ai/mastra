@@ -2,4 +2,4 @@
 '@mastra/core': patch
 ---
 
-Fixed a message lost when `mastra.shutdown()` starts while `sendSignal()` is still waking a durable agent. Shutdown now waits, within `drainTimeout`, for that signal to be accepted and for the turn it started, so the message is answered and the thread is free for the next turn. This applies to durable agents that coordinate threads through memory storage. See [#31622](https://github.com/mastra-ai/mastra/issues/31622).
+Fixed a message being lost when `mastra.shutdown()` starts while `sendSignal()` is still waking a durable agent. Shutdown now waits for the message to be answered, up to `drainTimeout`. This applies to [durable agents on shared storage](https://mastra.ai/docs/signals/running-across-processes#durable-agents-on-shared-storage). See [#31622](https://github.com/mastra-ai/mastra/issues/31622).
