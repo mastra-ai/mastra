@@ -3615,6 +3615,7 @@ export const SUBSCRIBE_AGENT_THREAD_ROUTE = createRoute({
         requestContext: serverRequestContext,
         ...(withInitialHistory ? { withInitialHistory } : {}),
         ...(withRunStatus ? { withRunStatus } : {}),
+        abortSignal,
       });
 
       let cleanedUp = false;
@@ -3654,6 +3655,11 @@ export const SUBSCRIBE_AGENT_THREAD_ROUTE = createRoute({
               scheduleHeartbeat();
             }, 25_000);
           };
+          // The client may have disconnected while subscribeToThread was loading history.
+          if (abortSignal?.aborted) {
+            cleanup(controller);
+            return;
+          }
           const abortCleanup = () => cleanup(controller);
           abortSignal?.addEventListener('abort', abortCleanup, { once: true });
           scheduleHeartbeat();
@@ -3677,6 +3683,8 @@ export const SUBSCRIBE_AGENT_THREAD_ROUTE = createRoute({
         },
       });
     } catch (error) {
+      // The client disconnected during setup, so there is nobody to report an error to.
+      if (abortSignal?.aborted) return new ReadableStream({ start: controller => controller.close() });
       return handleError(error, 'error subscribing to agent thread');
     }
   },

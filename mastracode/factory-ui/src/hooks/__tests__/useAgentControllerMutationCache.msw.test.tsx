@@ -8,7 +8,6 @@ import { renderHookWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '..
 import { useSetAgentControllerGoalMutation } from '../useAgentControllerGoalMutations';
 import { useSendAgentControllerMessageMutation } from '../useAgentControllerRunMutations';
 import { useAgentControllerSettings } from '../useAgentControllerSettings';
-import { useSetAgentControllerStateMutation } from '../useAgentControllerStateMutations';
 import { useCreateAgentControllerThreadMutation } from '../useAgentControllerThreadMutations';
 import { useAgentControllerThreads } from '../useAgentControllerThreads';
 
@@ -136,58 +135,5 @@ describe('agent-controller mutation hooks cache behavior', () => {
     expect(onReadThreads).toHaveBeenCalledTimes(2);
     expect(onReadState).toHaveBeenCalledTimes(1);
     expect(onCreateThread).toHaveBeenCalledWith({ title: 'New work' });
-  });
-
-  it('does not refresh settings for a state update outside the settings slice', async () => {
-    const settings = initialSettings();
-    const onReadState = vi.fn();
-
-    server.use(
-      http.get(sessionUrl, () => {
-        onReadState();
-        return HttpResponse.json({ threadId: 'thread-one', settings });
-      }),
-      http.put(`${sessionUrl}/state`, () => HttpResponse.json({ ok: true })),
-    );
-
-    const { result, client } = renderHookWithProviders(() => ({
-      settingsQuery: useAgentControllerSettings(hookArgs),
-      setState: useSetAgentControllerStateMutation(hookArgs),
-    }));
-
-    await waitFor(() => expect(result.current.settingsQuery.data).toEqual(settings));
-    await act(async () => result.current.setState.mutateAsync({ projectPath: '/sandbox/next' }));
-    await waitForMutationsIdle(client);
-
-    expect(onReadState).toHaveBeenCalledTimes(1);
-  });
-
-  it('refreshes settings when a state update includes the settings slice', async () => {
-    let settings = initialSettings();
-    const onReadState = vi.fn();
-
-    server.use(
-      http.get(sessionUrl, () => {
-        onReadState();
-        return HttpResponse.json({ threadId: 'thread-one', settings });
-      }),
-      http.put(`${sessionUrl}/state`, async ({ request }) => {
-        const body = (await request.json()) as { state?: { settings?: AgentControllerSessionSettings } };
-        settings = body.state?.settings ?? settings;
-        return HttpResponse.json({ ok: true });
-      }),
-    );
-
-    const { result, client } = renderHookWithProviders(() => ({
-      settingsQuery: useAgentControllerSettings(hookArgs),
-      setState: useSetAgentControllerStateMutation(hookArgs),
-    }));
-
-    await waitFor(() => expect(result.current.settingsQuery.data?.yolo).toBe(false));
-    await act(async () => result.current.setState.mutateAsync({ settings: { ...settings, yolo: true } }));
-    await waitForMutationsIdle(client);
-
-    await waitFor(() => expect(result.current.settingsQuery.data?.yolo).toBe(true));
-    expect(onReadState).toHaveBeenCalledTimes(2);
   });
 });

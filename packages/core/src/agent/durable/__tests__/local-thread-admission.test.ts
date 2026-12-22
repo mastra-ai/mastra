@@ -324,6 +324,33 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     30_000,
   );
 
+  // The thread's run is read from the store after its history: a client gone by then must not wait for a slow store.
+  it('a client that disconnects while the thread run is read ends its subscription at once', async () => {
+    const storage = new InMemoryStore();
+    const agent = startMastra(engine, storage, [], new Map());
+    const { store } = await watchAdmissions(storage);
+    await textOf(await agent.stream('first question', { memory }));
+    const client = new AbortController();
+    let reading!: () => void;
+    const read = new Promise<void>(resolve => (reading = resolve));
+    vi.spyOn(store, 'getSignalRun').mockImplementation(() => {
+      reading();
+      return new Promise(() => {});
+    });
+    const subscribing = agent.subscribeToThread({
+      resourceId: memory.resource,
+      threadId: memory.thread,
+      withInitialHistory: true,
+      abortSignal: client.signal,
+    });
+    void subscribing.catch(() => {});
+    await read;
+    const goneAt = Date.now();
+    client.abort(new Error('the client left'));
+    await expect(subscribing).rejects.toThrow('the client left');
+    expect(Date.now() - goneAt).toBeLessThan(1_000);
+  }, 30_000);
+
   // Two approvals with a message, answered while a turn runs, each start a turn after it. The first one fails to start.
   it('queued continuations never touch the thread lease, also after one failed to start', async () => {
     const storage = new InMemoryStore();

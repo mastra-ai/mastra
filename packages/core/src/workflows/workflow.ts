@@ -3700,6 +3700,10 @@ export class Workflow<
       const reused = this.liveRun(runIdToUse);
       // A cached run takes a lease passed here for its next claim; a claim it holds keeps its length.
       if (reused && options?.leaseTtlMs !== undefined) setRunLeaseTtlMs(reused, leaseTtlMs);
+      // A cached run takes the resourceId passed here, as a rebuilt one does.
+      if (reused && options?.resourceId !== undefined) {
+        (reused as { resourceId?: string }).resourceId = options.resourceId;
+      }
       const run: Run<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext, TStorageVersion, TStartInput> =
         reused ??
         new Run({
@@ -3729,20 +3733,6 @@ export class Workflow<
             this.engineType === 'default' && this.#options.autoRestartActiveRuns !== false && this.type !== 'processor',
           leaseTtlMs,
         });
-
-      const wasCached = this.runs.get(runIdToUse) === run;
-      this.cacheRun(run);
-
-      if (options?.shouldPersistSnapshot) {
-        this.executionEngine.setRunPersistenceOverride(runIdToUse, options.shouldPersistSnapshot);
-      }
-
-      if (stored) {
-        run.workflowRunStatus = stored.status;
-        run.parentWorkflow = stored.parentWorkflow ?? run.parentWorkflow;
-      }
-      // A reopen does not execute, so no later settle would evict a run stored as suspended.
-      if (stored?.status === 'suspended' && !wasCached) hooks.registration.evict();
 
       if (!existsInStorage && shouldPersistSnapshot) {
         const initialSnapshot: WorkflowRunState = {
@@ -3777,6 +3767,25 @@ export class Workflow<
         );
         if (nestedRun) nestedRun.inserted = true;
       }
+
+      // A cancel during the write above already released this handle, so do not cache it again.
+      if (reused && this.liveRun(runIdToUse) !== reused) return reused;
+
+      // Publish the handle only once its initial write succeeds. A failed open must not
+      // leave a pending run or a persistence override behind for the next caller.
+      const wasCached = this.runs.get(runIdToUse) === run;
+      this.cacheRun(run);
+
+      if (options?.shouldPersistSnapshot) {
+        this.executionEngine.setRunPersistenceOverride(runIdToUse, options.shouldPersistSnapshot);
+      }
+
+      if (stored) {
+        run.workflowRunStatus = stored.status;
+        run.parentWorkflow = stored.parentWorkflow ?? run.parentWorkflow;
+      }
+      // A reopen does not execute, so no later settle would evict a run stored as suspended.
+      if (stored?.status === 'suspended' && !wasCached) hooks.registration.evict();
 
       run.inheritedState = nestedRunStart?.inheritedState;
       return run;

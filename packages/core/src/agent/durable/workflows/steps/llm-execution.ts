@@ -112,7 +112,7 @@ import {
   emitIterationStartEvent,
   publishStepStartChunk,
 } from '../../stream-adapter';
-import { toLiveStructuredOutputSchema } from '../../structured-output-null-transform';
+import { restoreStructuredOutputSchema, toLiveStructuredOutputSchema } from '../../structured-output-null-transform';
 import type {
   DurableAgenticWorkflowInput,
   DurableLLMStepOutput,
@@ -1281,7 +1281,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // Build structured output for AI SDK if configured. Held in a `let`
             // because `composeStepInput` (driven by input processors / prepareStep)
             // is allowed to replace `structuredOutput` for this iteration.
-            const structuredOutputConfig = execOptions.structuredOutput;
+            const structuredOutputConfig = restoreStructuredOutputSchema(execOptions.structuredOutput);
             let structuredOutput =
               structuredOutputConfig?.schema &&
               !structuredOutputConfig?.structuringModelConfig &&
