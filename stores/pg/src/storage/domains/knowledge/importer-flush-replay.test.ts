@@ -346,3 +346,24 @@ describe('importer flush replay (PostgreSQL, frozen crawl corpus)', () => {
     }
   }
 });
+
+it('batches incoming links when a late parent moves sixty children', async () => {
+  const children: KnowledgeImporterOp[] = Array.from({ length: 60 }, (_, i) => ({
+    op: 'upsert',
+    item: { sourceId: `child-${i}`, title: `Child ${i}`, body: 'Child' },
+  }));
+  const references: KnowledgeImporterOp[] = children.map((_, i) => ({
+    op: 'upsert',
+    item: { sourceId: `ref-${i}`, title: `Reference ${i}`, body: 'Reference', links: [{ sourceId: `child-${i}` }] },
+  }));
+  const { results } = await replay('late_parent', [
+    { ops: [...children, ...references] },
+    { ops: [{ op: 'upsert', item: { sourceId: 'parent', title: 'Parent', body: 'Parent' } }] },
+    { ops: children.map(op => (op.op === 'upsert' ? { ...op, item: { ...op.item, parent: 'parent' } } : op)) },
+  ]);
+  const save = results.find(row => row.ops === 60)!;
+  expect(save.receipt.moved).toBe(60);
+  expect(save.receipt.refused).toEqual([]);
+  expect(save.receipt).not.toHaveProperty('fallback');
+  expect(save.statements).toBeLessThan(250);
+});
