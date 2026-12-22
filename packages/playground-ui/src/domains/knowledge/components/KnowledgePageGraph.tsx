@@ -2291,6 +2291,18 @@ function KnowledgePageGraphInner({
     if (latest.current.laidOut.shape.form.get(node.id) === 'dot') latest.current.onPreview?.(node.data.page);
   }, []);
   const onNodeMouseLeave = useCallback(() => setHoveredId(null), []);
+  // A node the keyboard lands on is treated as hovered, so its name and highlight match what a pointer gets.
+  const focusedNode = (target: EventTarget) => {
+    if (!(target instanceof HTMLElement) || !target.matches('.react-flow__node')) return undefined;
+    return latest.current.laidOut.nodes.find(node => node.id === target.dataset.id);
+  };
+  const onNodeFocus = (event: React.FocusEvent) => {
+    const node = focusedNode(event.target);
+    if (node) onNodeMouseEnter(event, node);
+  };
+  const onNodeBlur = (event: React.FocusEvent) => {
+    if (focusedNode(event.target)) setHoveredId(null);
+  };
   const onNodeClick = useCallback((_: unknown, node: PageFlowNode) => {
     if (node.type === 'itemTag') {
       const tag = node.data as PageFlowNode['data'] & Partial<ItemTagData>;
@@ -2345,6 +2357,8 @@ function KnowledgePageGraphInner({
       data-emphasis={neighbours ? 'on' : undefined}
       data-testid="knowledge-page-graph"
       onKeyDown={onKeyDown}
+      onFocus={onNodeFocus}
+      onBlur={onNodeBlur}
       onWheelCapture={stopSettling}
       onPointerDownCapture={event => {
         stopSettling();
