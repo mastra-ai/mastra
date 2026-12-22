@@ -7,8 +7,10 @@ function letterWidth(letter: string): number {
   if (/[mM]/.test(letter)) return 0.92;
   if (/[W@%]/.test(letter)) return 1;
   if (/[A-Zw&\u2026]/.test(letter)) return 0.74;
-  // Past Greek, a letter can be as wide as the type is tall.
-  if (letter.charCodeAt(0) > 0x3ff) return 1;
+  // Cyrillic, Hebrew and Arabic run a little wider than Latin; from Hangul on, a letter can be as wide as it is tall.
+  const code = letter.charCodeAt(0);
+  if (code >= 0x1100) return 1;
+  if (code >= 0x400) return 0.7;
   return 0.57;
 }
 
