@@ -1486,6 +1486,8 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         delegatedToolName?: string;
         approvalToolName?: string;
         approvalArgs?: unknown;
+        /** The schema is the tool's own, not one passed to `suspend()`; resume validates it differently. */
+        toolResumeSchema?: boolean;
       }) => {
         const metadataMessageList = messageList ?? resumeMessageList;
         if (!metadataMessageList) return;
@@ -1509,6 +1511,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             ? { suspendPayload: opts.suspendPayload }
             : {}),
           ...(opts.resumeSchema ? { resumeSchema: opts.resumeSchema } : {}),
+          ...(opts.toolResumeSchema ? { __toolResumeSchema: true } : {}),
         };
 
         const carriesToolCall = (msg: any) =>
@@ -2209,6 +2212,49 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         };
       };
 
+      // The options a background task's suspension was raised with, from the entry `suspendToolCall`
+      // stored and flushed before the task was stored as suspended. The task keeps only the payload.
+      const storedSuspendOptions = async (): Promise<SuspendOptions | undefined> => {
+        const findEntry = (messages: MastraDBMessage[]) => {
+          for (const message of [...messages].reverse()) {
+            if (message.role !== 'assistant') continue;
+            const metadata = message.content.metadata as Record<string, any> | undefined;
+            const approval = metadata?.pendingToolApprovals?.[toolCallId];
+            const suspension = metadata?.suspendedTools?.[toolCallId];
+            if (approval || suspension) return { approval, entry: approval ?? suspension };
+          }
+          return undefined;
+        };
+        let found = findEntry((messageList ?? resumeMessageList)?.get.all.db() ?? []);
+        // A cold replay has no in-memory history; the entry was persisted with the conversation.
+        if (!found && memory && state?.threadId) {
+          const { messages } = await memory.recall({
+            threadId: state.threadId,
+            resourceId: state.resourceId,
+            perPage: false,
+          });
+          found = findEntry(messages);
+        }
+        if (!found) return undefined;
+        const { approval, entry } = found;
+        return {
+          ...(entry.delegatedRunId ? { runId: entry.delegatedRunId } : {}),
+          ...(entry.delegatedToolCallId || entry.delegatedToolName
+            ? {
+                isAgentSuspend: true,
+                delegatedToolCallId: entry.delegatedToolCallId,
+                delegatedToolName: entry.delegatedToolName,
+              }
+            : {}),
+          ...(approval
+            ? { requireToolApproval: entry.parentToolName ? { toolName: entry.toolName, args: entry.args } : true }
+            : {
+                resumeSchema: toResumeJsonSchema(entry.resumeSchema),
+                ...(entry.__toolResumeSchema ? { __toolResumeSchema: true } : {}),
+              }),
+        };
+      };
+
       const suspendToolCall = async (
         suspendPayload: any,
         suspendOptions: SuspendOptions | undefined,
@@ -2341,10 +2387,14 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         };
 
         // Add suspension metadata to message before persisting
+        // Stored as a JSON string: a schema object passed to `suspend()` doesn't survive persistence,
+        // and a replayed step rebuilds this suspension from the stored entry.
+        const storedResumeSchema = toResumeJsonSchema(suspendOptions?.resumeSchema);
         addToolMetadata({
           type: 'suspension',
           suspendPayload,
-          resumeSchema: suspendOptions?.resumeSchema,
+          resumeSchema: storedResumeSchema ? JSON.stringify(storedResumeSchema) : undefined,
+          toolResumeSchema: (suspendOptions as { __toolResumeSchema?: boolean } | undefined)?.__toolResumeSchema,
           delegatedRunId,
           delegatedToolCallId,
           delegatedToolName,
@@ -3027,7 +3077,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             // A replayed step adopts a task that suspended earlier without running the tool, so it
             // raises the stored suspension itself to pause the run again.
             if (!wasSuspended) {
-              await suspendToolCall(completedTask.suspendPayload, undefined, assertOwned);
+              await suspendToolCall(completedTask.suspendPayload, await storedSuspendOptions(), assertOwned);
             }
             return { ...typedInput, args: cleanedArgs };
           }
