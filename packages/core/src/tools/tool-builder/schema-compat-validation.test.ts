@@ -890,6 +890,58 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
     });
 
     const groq = { ...openaiModelConfig, provider: 'groq', modelId: 'openai/gpt-oss-120b' };
+    it('reads Groq dates and optional nulls in nested oneOf branches', async () => {
+      const schema = z.object({
+        event: z.discriminatedUnion('kind', [
+          z.object({ kind: z.literal('text'), text: z.string() }),
+          z.object({ kind: z.literal('date'), when: z.date(), note: z.string().optional() }),
+        ]),
+      });
+      const tool = createTool({
+        id: 'event',
+        description: 'event',
+        inputSchema: schema,
+        execute: async input => input,
+      });
+      const built = buildCoreTool(tool, 'event', groq);
+      const when = '2026-01-01T00:00:00Z';
+      expect(await (built.parameters as any).validate({ event: { kind: 'date', when, note: null } })).toMatchObject({
+        success: true,
+        value: { event: { kind: 'date', when: new Date(when) } },
+      });
+    });
+    it('reads Groq dates in tuple positions', async () => {
+      const tool = createTool({
+        id: 'event',
+        description: 'event',
+        inputSchema: z.object({ dates: z.tuple([z.date()]) }),
+        execute: async input => input,
+      });
+      const built = buildCoreTool(tool, 'event', groq);
+      const when = '2026-01-01T00:00:00Z';
+      expect(await (built.parameters as any).validate({ dates: [when] })).toMatchObject({
+        success: true,
+        value: { dates: [new Date(when)] },
+      });
+    });
+    it('reads Groq overlapping intersections when strict is false', async () => {
+      const inputSchema = {
+        type: 'object',
+        allOf: [
+          { type: 'object', properties: { label: { type: 'string' } } },
+          { type: 'object', properties: { label: { type: 'string', minLength: 1 } } },
+        ],
+      } as const;
+      const built = buildCoreTool(
+        { id: 'label', description: 'label', strict: false, inputSchema, execute: async input => input },
+        'label',
+        groq,
+      );
+      const options = { toolCallId: 'label', messages: [], abortSignal: new AbortController().signal };
+      expect(await built.execute?.({ label: 'ok' }, options)).toEqual({ label: 'ok' });
+      expect(await built.execute?.({ label: '' }, options)).toHaveProperty('error', true);
+    });
+
     it('keeps Groq lookup options optional unless the tool requests strict generation', async () => {
       expect(buildFor(true, groq)).toEqual({ required: ['name', 'city'], strict: true });
       const execute = vi.fn(async (input: unknown) => input);
