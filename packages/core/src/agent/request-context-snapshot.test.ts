@@ -79,4 +79,16 @@ describe('restoreRequestContext', () => {
 
     expect(restored.get('user')).toBe('app-value');
   });
+
+  it("keeps the run's memory context the snapshot leaves out (COR-1795)", () => {
+    // A worker that rebuilds a run's processors from the snapshot must still find the run's thread:
+    // a channel processor posts the approval card to it.
+    const memory = { thread: { id: 'thread-1' }, resourceId: 'user-1' };
+    const runLevel = new RequestContext<unknown>([['MastraMemory', memory]]);
+
+    const restored = restoreRequestContext({ tenant: 't' }, runLevel);
+
+    expect(restored.get('MastraMemory')).toBe(memory);
+    expect(restored.get('tenant')).toBe('t');
+  });
 });
