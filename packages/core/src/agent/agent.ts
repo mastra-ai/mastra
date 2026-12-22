@@ -12120,8 +12120,14 @@ export class Agent<
       toolCallId?: string;
     } & { model?: DynamicArgument<MastraModelConfig> },
   ): Promise<MastraModelOutput<OUTPUT> | MastraModelOutput<TOutput>> {
-    if (this.#resolveExecutionEngine())
-      return this.#resumeDurableStream(resumeData, streamOptions as DurableAgentResumeOptions<TOutput>);
+    if (this.#resolveExecutionEngine()) {
+      try {
+        return await this.#resumeDurableStream(resumeData, streamOptions as DurableAgentResumeOptions<TOutput>);
+      } catch (error) {
+        if (!(await this.#isSuspendedPlainRun(error, streamOptions?.runId))) throw error;
+        // Falls through: the run was suspended before this agent ran on a durable engine.
+      }
+    }
     const releaseResumeHold = agentThreadStreamRuntime.holdParkedRunForResume(
       streamOptions?.runId ?? '',
       this.getPubSub(),
@@ -12131,6 +12137,17 @@ export class Agent<
     } finally {
       releaseResumeHold();
     }
+  }
+
+  /**
+   * Whether a durable resume failed only because the plain engine suspended the run, before this
+   * agent moved to a durable one. Such a run finishes on the plain engine.
+   */
+  async #isSuspendedPlainRun(error: unknown, runId: string | undefined): Promise<boolean> {
+    if (!runId || !(error instanceof MastraError) || error.id !== 'AGENT_RESUME_NO_SNAPSHOT_FOUND') return false;
+    const workflowsStore = await this.#plainEngine().workflowsStore(this.#mastra);
+    const status = await workflowsStore?.loadWorkflowRunStatus({ workflowName: AGENTIC_LOOP_WORKFLOW_ID, runId });
+    return status === 'suspended';
   }
 
   async #resumeDurableStream(

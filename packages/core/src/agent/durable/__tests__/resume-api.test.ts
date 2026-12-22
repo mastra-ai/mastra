@@ -405,6 +405,44 @@ describe('Resume API', () => {
       });
     });
 
+    it.each([true, false])('finishes a run the plain engine suspended (approved: %s)', async approved => {
+      const storage = new InMemoryStore();
+      const execute = vi.fn(async () => ({ ok: true }));
+      const config = {
+        id: 'moved-to-durable-agent',
+        name: 'Moved To Durable Agent',
+        instructions: 'Test resuming across engines',
+        tools: {
+          gated: createTool({
+            id: 'gated',
+            description: 'Needs approval',
+            inputSchema: z.object({}),
+            requireApproval: true,
+            execute,
+          }),
+        },
+      };
+      const plainAgent = new Agent({ ...config, model: createSuspendingToolModel('gated', {}) as LanguageModelV2 });
+      void new Mastra({ agents: { agent: plainAgent }, storage, logger: false });
+      const suspended = await plainAgent.stream('Go');
+      await suspended.consumeStream();
+      expect((await plainAgent.listSuspendedRuns()).total).toBe(1);
+
+      const durableAgent = createDurableAgent({
+        agent: new Agent({ ...config, model: createTextModel('Done') as LanguageModelV2 }),
+        pubsub,
+      });
+      void new Mastra({ agents: { agent: durableAgent }, storage, logger: false });
+      const resumed = await durableAgent.resumeStream({ approved }, { runId: suspended.runId });
+      expect(await resumed.text).toContain('Done');
+      expect(execute).toHaveBeenCalledTimes(approved ? 1 : 0);
+      expect((await durableAgent.listSuspendedRuns()).total).toBe(0);
+
+      await expect(durableAgent.resumeStream({ approved }, { runId: suspended.runId })).rejects.toMatchObject({
+        id: 'AGENT_RESUME_NO_SNAPSHOT_FOUND',
+      });
+    });
+
     it('does not rehydrate a persisted run owned by another agent', async () => {
       const store = new InMemoryStore();
       const baseAgent = new Agent({
