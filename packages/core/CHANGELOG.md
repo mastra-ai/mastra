@@ -1,5 +1,360 @@
 # @mastra/core
 
+## 1.92.0-alpha.9
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`0476b34`](https://github.com/mastra-ai/mastra/commit/0476b34f2a02e878ca9bffefc0a2e587c3da07cb))
+
+- Keep page text in pinned Knowledge context when several pages share a token budget. Long pages now share space for excerpts instead of leaving only a list of titles. ([#34127](https://github.com/mastra-ai/mastra/pull/34127))
+
+- Fixed knowledge links losing their label when a link was rewritten to a page whose key ends in `\`. The rewritten link used to read the label's `|` as escaped, so it pointed at the wrong ref. ([#34116](https://github.com/mastra-ai/mastra/pull/34116))
+
+- In mixed AI SDK v5 OpenAI requests, one strict tool no longer forces other tools to require optional arguments. Strict tools keep their prepared schemas and local validation. ([#33964](https://github.com/mastra-ai/mastra/pull/33964))
+
+  Mastra infers strict mode from tools only when every function tool sets `strict: true`. Native OpenAI structured output also enables strict mode for the whole request, even with mixed tools, when you use a fixed object schema without JSON prompt injection. An explicit `providerOptions.openai.strictJsonSchema` setting takes precedence.
+
+- Log elapsed time by transaction stage when a Knowledge importer flush times out. The warning includes no page or item content. ([#34113](https://github.com/mastra-ai/mastra/pull/34113))
+- Updated dependencies [[`f1524d3`](https://github.com/mastra-ai/mastra/commit/f1524d392b261e0ab31a8445ec2991bd9f376870)]:
+  - @mastra/schema-compat@1.5.0-alpha.1
+
+## 1.92.0-alpha.8
+
+### Minor Changes
+
+- Filter Knowledge pages by exact top-level `properties` in `listPages` and `searchPages`. Use an empty query to match properties alone. This search requires both values: ([#34086](https://github.com/mastra-ai/mastra/pull/34086))
+
+  ```ts
+  await knowledge.searchPages({ query: '', read: 'all', properties: { status: 'open', threadId: 't1' } });
+  ```
+
+  The `knowledge_search` tool accepts `pageProperties` separately from its sequence item `properties` filter.
+
+### Patch Changes
+
+- Fixed `run.start({ inputData })` types so callers can omit fields that have a `.default()`. `getInitData()` and steps still see the parsed input, with defaults applied. ([#34037](https://github.com/mastra-ai/mastra/pull/34037))
+
+- Fixed `sendMessage`/`sendSignal` with a `runId` delivering into whichever run is active on the thread. When a different run of the same agent is active, or wins the thread while the signal is waking it, a signal pinned to another run now resolves `{ action: 'discard' }` instead of joining that run. On an idle thread a pinned signal still follows `ifIdle` (default `wake`). ([#34045](https://github.com/mastra-ai/mastra/pull/34045))
+
+  If you passed a `runId` only to reach the thread, drop it to target whatever run is active:
+
+  ```ts
+  // Before: runId pointed at an earlier run but landed in the active one
+  agent.sendMessage('follow-up', { resourceId, threadId, runId: earlierRunId });
+
+  // After: target the thread
+  agent.sendMessage('follow-up', { resourceId, threadId });
+  ```
+
+- `result.object` from `structuredOutput` is now typed with the schema's parsed output, so `.default()` fields are no longer optional. ([#34038](https://github.com/mastra-ai/mastra/pull/34038))
+
+## 1.92.0-alpha.7
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`7c6156e`](https://github.com/mastra-ai/mastra/commit/7c6156e34b097c1bcfc70e801663b1f5feba9a8f))
+
+- Fixed `MessageHistory.persistMessages` never notifying the thread when the save went through a `persistMessagesHook`. Hook-backed saves (used by Observational Memory, which saves each step of a run) now report the save like the plain storage path does, so the parts a step save already holds are trimmed from the run's live buffer instead of being replayed to subscribers that join during a later step. ([#34043](https://github.com/mastra-ai/mastra/pull/34043))
+
+- Knowledge page tools now identify these input failures with `MastraError`. Use `error.id` (`code` in JSON) instead of matching message text. The thrown message retains recovery hints. Serialized messages use the ID. ([#34089](https://github.com/mastra-ai/mastra/pull/34089))
+
+  - Missing or unreadable pages, missing notes and section lookup failures: `KNOWLEDGE_PAGE_NOT_FOUND`, `KNOWLEDGE_NOTE_NOT_FOUND`, `KNOWLEDGE_SECTION_NOT_FOUND`, `KNOWLEDGE_SECTION_START_OUT_OF_RANGE`.
+  - Undeclared write targets and pin audiences: `KNOWLEDGE_UNDECLARED_SCOPE`. Other declaration errors default to `KNOWLEDGE_INVALID_DECLARATION`.
+  - Non-sequence targets for search, read and sequence writes: `KNOWLEDGE_SEARCH_NOT_SEQUENCE`, `KNOWLEDGE_READ_NOT_SEQUENCE`, `KNOWLEDGE_WRITE_NOT_SEQUENCE`.
+  - Incompatible page read options, including time filters on position-ordered sequences: `KNOWLEDGE_INCOMPATIBLE_READ_OPTIONS`.
+  - Missing or malformed activity bounds and reversed or empty time ranges: `KNOWLEDGE_ACTIVITY_BOUND_REQUIRED`, `KNOWLEDGE_ACTIVITY_BOUND_INVALID`, `KNOWLEDGE_ACTIVITY_RANGE_INVALID`.
+  - Invalid list, activity and read link cursors: `KNOWLEDGE_CURSOR_INVALID`.
+
+- Fixed evented workflow traces that split when a run starts in one process and workers in other processes execute it. The step and agent spans now nest under the workflow run span of the run, so the run shows as one trace. This also applies to a run that is resumed, restarted or time traveled from another process. ([#33849](https://github.com/mastra-ai/mastra/pull/33849))
+
+  Update `@mastra/observability` and your exporter packages together with `@mastra/core`. Older versions of some exporters, such as LangSmith, Braintrust and PostHog, drop the step spans of these runs.
+
+## 1.92.0-alpha.6
+
+### Minor Changes
+
+- Added `userId`, `organizationId`, and `sessionId` to the columns supported by `count_distinct` in metric queries, so you can count active users, organizations, and sessions directly instead of fetching one breakdown row per value. See [#33653](https://github.com/mastra-ai/mastra/issues/33653). ([#33871](https://github.com/mastra-ai/mastra/pull/33871))
+
+  ```ts
+  const activeUsers = await storage.getMetricAggregate({
+    name: ['mastra_agent_duration_ms'],
+    aggregation: 'count_distinct',
+    distinctColumn: 'userId',
+    filters: { organizationId: 'org-1' },
+  });
+  ```
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`be820d4`](https://github.com/mastra-ai/mastra/commit/be820d4b0979aa3ec1da78f06148b702f16fdf51))
+
+- Fixed `CachingPubSub.subscribeFromOffset()` delivering events after the caller unsubscribed. Unsubscribing while the subscription is still being set up now stops the history replay and removes the transport subscription, instead of leaving the callback registered. ([#34024](https://github.com/mastra-ai/mastra/pull/34024))
+
+- Fixed missing workflow traces for evented workflows started with `run.startAsync()` or by a schedule. These runs now record a workflow run span with their step and agent spans nested under it, so the whole run shows as one trace in Studio and in exporters such as Langfuse and LangSmith. ([#33843](https://github.com/mastra-ai/mastra/pull/33843))
+
+- Added an optional `onSpanRebuilt` hook to `ObservabilityExporter`. Observability calls it when a span is rebuilt from a snapshot, so exporters that track span parents in memory can attach the spans started in this process to a parent that started in another one. ([#33848](https://github.com/mastra-ai/mastra/pull/33848))
+
+- Fixed `resumeStream()` and `resumeGenerate()` validating against the tool's `resumeSchema` when the run was suspended with a different schema, for example by an `afterToolCall` hook calling `suspend(payload, { resumeSchema })`. Resume data is now checked against the schema the suspension advertised, so a valid reply to the hook's question is accepted and an invalid one is rejected with the run still suspended. `listSuspendedRuns()` tool calls now include that `resumeSchema`. ([#34017](https://github.com/mastra-ai/mastra/pull/34017))
+
+## 1.92.0-alpha.5
+
+### Minor Changes
+
+- Vault bindings can now borrow an agent's project-level grant, not only a user's. An agent can bind a server in any environment of the same project to the grant it was given, and revoking that grant cuts the server off on its next request. Agent grants never reach across projects: an agent's org-level grant does not back bindings inside a project, while user grants keep inheriting from the project and org as before. ([#33997](https://github.com/mastra-ai/mastra/pull/33997))
+
+  ```ts
+  const grant = await vault.grants.create({ orgId, projectId, agentId, label: 'platform', credential });
+
+  const server = await vault.bind({
+    orgId,
+    projectId,
+    environmentId,
+    agentId,
+    target: { type: 'server', serverId: environmentId },
+    proxyUrl,
+  });
+  // Save server.id with the environment so you can recover or shut it down later.
+  await server.grants.add({ label: 'platform', credential: { type: 'parent', grantId: grant.id } });
+  ```
+
+- Added `vault.grants.links()` to list the active bindings that borrow a grant, oldest first. Use it to find and shut down workloads, such as servers an agent deployed, when you revoke the grant behind them. Links stay listed after the parent is revoked, until the borrowing grant itself is revoked. ([#33998](https://github.com/mastra-ai/mastra/pull/33998))
+
+  ```ts
+  await vault.grants.revoke({ orgId, projectId, agentId, grantId });
+
+  for (const link of await vault.grants.links({ orgId, grantId })) {
+    if (link.target !== 'server') continue;
+    // Look up the server by the binding.id you saved when you called vault.bind() for it.
+    const server = await servers.findByBindingId(link.bindingId);
+    if (server) await servers.stop(server.id);
+  }
+  ```
+
+### Patch Changes
+
+- Fixed durable agents skipping tool payload transforms on streamed tool input. `tool-call-delta` chunks now carry the `input-delta` transform result, as on regular agents, so display redaction covers tool arguments while they stream. ([#34019](https://github.com/mastra-ai/mastra/pull/34019))
+
+- Fixed durable agents dropping `status`, `code` and `expose` from errors that fail a run. An error thrown from memory or storage (for example a 403 refusal) now reaches `generate()` and the stream's error chunk with those fields, so a server can tell a refusal from an internal crash, as it can with a regular agent. ([#34021](https://github.com/mastra-ai/mastra/pull/34021))
+
+- Fixed semantic recall skipping messages that contain only a tool result. A message with no text is now embedded from its tool results (tool name plus result), so it can be recalled. Messages with text are embedded exactly as before. ([#34010](https://github.com/mastra-ai/mastra/pull/34010))
+
+- Fixed OpenAI reasoning models sometimes writing broken tool calls after seeing earlier calls in history. Earlier tool-call inputs are now sent with their keys in the order of the tool's input schema (keys the schema doesn't declare come last) instead of alphabetical order. ([#34007](https://github.com/mastra-ai/mastra/pull/34007))
+
+- Fixed Gemini 3 tool calls failing on the second step when served through an OpenAI-compatible provider such as Cloudflare AI Gateway. The thought signature from the first step is now sent back with the replayed tool call, so Gemini no longer rejects the request with "missing a thought_signature". ([#34023](https://github.com/mastra-ai/mastra/pull/34023))
+
+- Fixed `agent.stream()` failing silently when saving the reply to memory throws. A failed `saveMessages` (for example a lock timeout or dropped connection) now calls your `onError` callback once, and `result.error` holds the store error. Before, the run ended with empty text and neither `onFinish` nor `onError` was called. ([#34016](https://github.com/mastra-ai/mastra/pull/34016))
+
+## 1.92.0-alpha.4
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`a1ead48`](https://github.com/mastra-ai/mastra/commit/a1ead487f053cd59b82f494082b21b2e25179d6c))
+
+- Fixed suspended storage v1 workflow runs reading their whole snapshot just to check the status before being evicted from memory. Eviction now reads only the status. `loadWorkflowRunStatus` accepts an optional `storageVersion` to look in one store, as `loadWorkflowSnapshot` does. ([#34004](https://github.com/mastra-ai/mastra/pull/34004))
+
+  Adapters report whether their status reads honor `storageVersion` with `supportsVersionedRunStatus()`. Older adapters that don't fall back to the full v1 snapshot read, so a v2 run with the same id can't change the result.
+
+- Fixed agents ignoring `readOnly` set on the Memory constructor. With `new Memory({ options: { readOnly: true } })`, `generate()` and `stream()` recall history but no longer save the new turn. A per-call `memory.options.readOnly` still takes precedence. ([#33989](https://github.com/mastra-ai/mastra/pull/33989))
+
+- Fixed Gemini and Vertex requests failing with "must include at least one parts field" after switching a chat from an OpenAI model. When `ProviderHistoryCompat` strips a foreign hosted tool call (such as OpenAI's `web_search`) from a step that otherwise only held reasoning, it now drops that step instead of leaving a reasoning-only turn. ([#34000](https://github.com/mastra-ai/mastra/pull/34000))
+
+- Fixed long semantic recall queries exceeding the embedder's input limit. Recall queries are now split the same way saved messages are, using the embedder's `maxInputTokens` (or `semanticRecall.maxChunkChars`), instead of a fixed 4,096-token chunk size. When the embedder declares `maxInputTokens`, a larger `maxChunkChars` is now capped at the matching character estimate. This is an estimate, so unusually dense text can still exceed the limit. Observation chunks are unchanged, so re-indexing an observation replaces its existing rows. ([#33994](https://github.com/mastra-ai/mastra/pull/33994))
+
+- Fixed type errors when returning `abort()` from a step with an `outputSchema`. `abort()` now has the same return type as `suspend()` and `bail()`. ([#33983](https://github.com/mastra-ai/mastra/pull/33983))
+
+- `agent.subscribeToThread({ threadId, withInitialHistory: { perPage: false } })` now typechecks, so you can load a thread's whole history when subscribing, the same as `memory.recall({ perPage: false })`. This already worked at runtime. ([#33982](https://github.com/mastra-ai/mastra/pull/33982))
+
+- Added `deleteAllStates({ threadId })` to thread state storage, so deleting a thread removes every kind of state it has (tasks, goals, workspace reads and any other type) on the in-memory, PostgreSQL and libSQL stores. Custom thread state adapters that don't override `deleteAllStates` fall back to clearing only tasks and goals; override it to clear every type. Deleting a thread from an agent controller without a configured Memory now clears that state too, and a failed cleanup leaves the thread in place so the delete can be retried. ([#33988](https://github.com/mastra-ai/mastra/pull/33988))
+
+- Added an optional third argument to `onValidationError` hooks containing the original request body for body validation errors, so a hook can build its response from the original request. Query and path validation errors receive `undefined`. ([#33996](https://github.com/mastra-ai/mastra/pull/33996))
+
+  ```ts
+  onValidationError: (error, context, input) => ({
+    status: 400,
+    body: { error: 'Invalid request', id: (input as { id?: string } | undefined)?.id },
+  }),
+  ```
+
+## 1.92.0-alpha.3
+
+### Minor Changes
+
+- Vault binding grants can now borrow a credential from a live user- or agent-owned grant with `credential: { type: 'parent', grantId }` instead of copying it. Revoking the parent cuts off every binding that borrows it on the next request. ([#33902](https://github.com/mastra-ai/mastra/pull/33902))
+
+  Source grants can also store an encrypted `secret` (for example a service-account key). The source receives the decrypted value as `secret` in `resolve()`.
+
+  **Breaking (Enterprise Vault, alpha):** the `authorization` option is removed, and passing it now throws. Every request is now checked against stored, signed grants, so grant signatures, linked grants, and host rules always apply. Grants delegated to an agent are also kept separate from the user's own grants: a user acting alone uses only grants without a `delegateAgentId`, and an agent uses only grants delegated to it.
+
+  ```ts
+  // Before
+  new Vault({ storage, encryptionKey, signer, sources, authorization: { authorize } });
+
+  // After: create grants instead of approving requests in a hook
+  const vault = new Vault({ storage, encryptionKey, signer, sources, onAudit: record => log(record) });
+  const grant = await vault.grants.create({
+    orgId,
+    userId,
+    label: 'Acme',
+    hosts: ['api.acme.com'],
+    credential: { type: 'source', source: 'acme' },
+  });
+
+  // Source grants can carry an encrypted secret (needs `encryptionKey`)
+  await vault.grants.create({
+    orgId,
+    userId,
+    label: 'GCP',
+    credential: { type: 'source', source: 'gcp', secret: serviceAccountJson },
+  });
+  ```
+
+  Link a sandbox binding to that grant (bindings require `onAudit`):
+
+  ```ts
+  const binding = await vault.bind({
+    orgId,
+    userId,
+    proxyUrl,
+    delivery: { type: 'remote' },
+    target: { type: 'sandbox', sandboxId },
+  });
+  await binding.grants.add({ label: 'Acme', credential: { type: 'parent', grantId: grant.id } });
+  ```
+
+  Static grants now require a non-empty `secret` when they are created.
+
+- Added `validateKnowledgePageRecord` and `PageRecordInvalidError` to `@mastra/core/knowledge`. Server writers can validate page properties and resolve their schema binding without creating pages or requiring a path, and read `field` from a refused record to see which page field to fix. ([#33943](https://github.com/mastra-ai/mastra/pull/33943))
+
+- **Breaking (Enterprise Vault, alpha):** credential sources are now created with `new CredentialSource({...})` instead of plain objects. A source now declares its own parameter and secret schemas, can compute hosts from a grant's parameters, and says which runtimes (server, sandbox) it supports. Vault validates grants against these schemas when they are created. ([#33946](https://github.com/mastra-ai/mastra/pull/33946))
+
+  ```ts
+  // Before
+  const source = { id: 'acme', hosts: ['api.acme.com'], authorize, resolve };
+
+  // After
+  const source = new CredentialSource({
+    id: 'acme',
+    params: z.object({ host: z.string() }),
+    hosts: params => [params.host],
+    authorize,
+    resolve,
+    runtimes: { server: {} },
+  });
+  ```
+
+  Sandbox sources can also list setup commands (for example installing a CLI) that run when the sandbox template is built. Bare hostnames such as `localhost` are now accepted as source hosts.
+
+- **Breaking (Enterprise Vault, alpha):** `Vault` now requires an `encryption` option, and `encryptionKey` is removed. Pass `LocalEncryption` for a local key ring, or your own `VaultEncryption` subclass to use a key service such as a cloud KMS. A secret that can't be decrypted (for example because the key service is down or access is denied) is now denied with a 502 instead of throwing. ([#33968](https://github.com/mastra-ai/mastra/pull/33968))
+
+  ```ts
+  // Before
+  new Vault({ storage, signer, encryptionKey: process.env.VAULT_KEY });
+
+  // After
+  import { LocalEncryption, Vault } from '@mastra/core/vault/ee';
+
+  new Vault({
+    storage,
+    signer,
+    encryption: new LocalEncryption({ keys: [{ id: 'default', secret: process.env.VAULT_KEY! }] }),
+  });
+  ```
+
+  Keep the id `'default'` for a key you previously passed as a single `encryptionKey` string, or existing secrets will not decrypt.
+
+  To use a key service, extend `VaultEncryption` and implement `seal()` and `open()`. An optional `verify()` runs once before first use so misconfiguration fails early.
+
+- Added more ways to own and scope Enterprise Vault grants. ([#33947](https://github.com/mastra-ai/mastra/pull/33947))
+
+  - **Environment grants:** create a grant with `environmentOwned: true` and every agent in that environment can use it. An agent's own grant still takes priority.
+  - **Scoped user grants:** bindings inside an org, project, or environment can link a user grant created at that wider scope as a parent grant. Direct sessions still only see grants at their exact scope.
+  - **One grant per host:** each owner can have only one live grant per host. Creating a second one fails, and if more than one grant could match a request, Vault refuses it with `ambiguous_credential` instead of guessing. To replace a grant, revoke the old one before creating the new one (previously you could create first). Access to those hosts is unavailable in between.
+  - **Expiry on checks:** successful `vault.check()` results now include when the source credential expires, so callers know when to refresh.
+
+  ```ts
+  await vault.grants.create({
+    orgId,
+    projectId,
+    environmentId,
+    environmentOwned: true,
+    label: 'Shared Acme key',
+    credential: { type: 'source', source: 'acme' },
+  });
+  ```
+
+- **Breaking (Enterprise Vault, alpha):** Vault encryption keys can now be rotated. Pass `encryptionKey` as a list of keys; the first key encrypts new secrets and the others are still used to read existing ones. Secrets are now stored in a new format that records the key used, so secrets encrypted by earlier alpha versions can no longer be read and must be re-created. ([#33948](https://github.com/mastra-ai/mastra/pull/33948))
+
+  ```ts
+  // Before
+  new Vault({ storage, encryptionKey: process.env.VAULT_KEY });
+
+  // After. A single string still works and is the key with id 'default',
+  // so keep that id for your existing key when you add a new one.
+  new Vault({
+    storage,
+    encryptionKey: [
+      { id: '2026-12', secret: process.env.VAULT_KEY_NEXT! },
+      { id: 'default', secret: process.env.VAULT_KEY! },
+    ],
+  });
+  ```
+
+### Patch Changes
+
+- Fixed `instructions: ''` on `generate()`, `stream()`, `generateLegacy()` and `streamLegacy()` falling back to the agent's default instructions. An explicit empty string now overrides the default for that call, on `Agent` and `DurableAgent`. Omitting `instructions` still uses the default. ([#33954](https://github.com/mastra-ai/mastra/pull/33954))
+
+- Update provider registry and model documentation with latest models and providers ([`e6a46fa`](https://github.com/mastra-ai/mastra/commit/e6a46fabee375fe45e24d8db276f2a6463fe41a5))
+
+- Fixed Code Mode tool declarations dropping members of a JSON Schema `type` array. `{ type: ['string', 'null'] }` now declares `string | null` instead of `string`, and nullable objects and arrays keep their `| null`. ([#33961](https://github.com/mastra-ai/mastra/pull/33961))
+
+- Fixed `deepEqual` reporting different values as equal. Sparse arrays now compare holes in both operand orders, and `Map`, `Set` and `RegExp` values are compared by their contents (entries, members, or source and flags) instead of always matching each other and `{}`. ([#33957](https://github.com/mastra-ai/mastra/pull/33957))
+
+- Fixed `DurableAgent` behaving differently from `Agent` in two failure cases: ([#33951](https://github.com/mastra-ai/mastra/pull/33951))
+
+  - A failing output processor now fails the turn instead of being logged and returning the unchecked answer. A failed message history save is still retried.
+  - A model error marked non-retryable (for example a 401) now moves straight to the next fallback model instead of being retried `maxRetries` times.
+
+- Fixed a tool returning a bare `bigint` leaving an unserializable result. A top-level `bigint` is now converted to a string, the same as nested ones. ([#33952](https://github.com/mastra-ai/mastra/pull/33952))
+
+- Fixed `maskStreamTags` leaking the masked text when an opening tag was split across chunks and the chunk completing it also carried content, for example `['Hello <sec', 'ret>hidden</secret> world']`. A partial opening tag at the very end of a stream is now kept instead of dropped. ([#33960](https://github.com/mastra-ai/mastra/pull/33960))
+
+- Fixed one failed embedder call disabling semantic recall until restart. `Memory` cached a failed embedding dimension probe, so every later call returned the same error. A failed probe is now retried on the next call; a successful one is still cached. ([#33953](https://github.com/mastra-ai/mastra/pull/33953))
+
+- Fixed `PIIDetector` streaming custom `detectionTypes` (for example `'aadhaar'`) to the client unredacted. Custom types have no regex, so they were only checked after the stream ended. Streamed text is now held and checked by the model before release, as it already is for `name` and `address`. ([#33949](https://github.com/mastra-ai/mastra/pull/33949))
+
+- Fixed a type error when passing a Vault credential source with typed params to `sources`. Sources declared with a params schema now type-check: ([#33980](https://github.com/mastra-ai/mastra/pull/33980))
+
+  ```ts
+  const regional = new CredentialSource({
+    id: 'regional',
+    hosts: (params: { region: string }) => [`${params.region}.api.example.com`],
+    params: z.object({ region: z.string() }),
+    runtimes: { server: {} },
+    authorize: async ({ params }) => params.region.length > 0,
+    resolve: async ({ params }) => ({ headers: { 'x-region': params.region } }),
+  });
+
+  new Vault({ storage, encryption, sources: [regional] });
+  ```
+
+## 1.92.0-alpha.2
+
+### Minor Changes
+
+- Added strict validation and reviewed revisions to Knowledge property schemas. Importers can pin a definition so later runs reject conflicting changes instead of reinterpreting stored records. ([#33201](https://github.com/mastra-ai/mastra/pull/33201))
+
+- Hosted Knowledge importers with a `replay` method can re-read selected refused records without moving their cursor. Update both packages and redeploy the app to advertise support. If `replay` is a class field instead of a method, declare `static readonly supportsReplay = true` on the importer. ([#33935](https://github.com/mastra-ai/mastra/pull/33935))
+
+- Write and read structured Knowledge pages through scoped tools and importers. Hosts can reorder a child in a position sequence using its expected identity and version. ([#33201](https://github.com/mastra-ai/mastra/pull/33201))
+
+- Hosts can inspect or refresh a single Knowledge page, note or sequence item without embedding completed chunks again. `knowledge.reconcileSearchSource({ source: { kind: 'page', id }, isCurrent })` checks your async revision guard before publication. Check the revision again before recording completion. Retry the same reference after a pause. This experimental method does not replace a full backfill for a new index. ([#33809](https://github.com/mastra-ai/mastra/pull/33809))
+
+- Added structured Knowledge pages and strict child collections to the in-memory store. Hosts can replace page properties at an expected version while keeping page and sequence item schemas independent. Upgrade the adapter alongside core and check `pageRecordsV1` before enabling structured writes. Existing pages need no schema. New or replaced page properties accept up to 16 KiB of UTF-8 JSON. ([#33201](https://github.com/mastra-ai/mastra/pull/33201))
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`d388b35`](https://github.com/mastra-ai/mastra/commit/d388b359e9960fc0b1db41be0d65cba3b6fb0fce))
+
 ## 1.92.0-alpha.1
 
 ### Minor Changes

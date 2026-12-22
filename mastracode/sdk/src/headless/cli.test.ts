@@ -257,31 +257,15 @@ describe('runMCCli process memory diagnostics lifecycle', () => {
   });
 
   it('starts diagnostics before Mastra Code and stops them before exit', async () => {
-    const controller = {
-      getMastra: vi.fn(() => ({ stopWorkers: vi.fn(async () => void lifecycleMocks.order.push('workers-stop')) })),
-      stopIntervals: vi.fn(async () => void lifecycleMocks.order.push('intervals-stop')),
-    };
+    const controller = {};
+    const shutdown = vi.fn(async () => void lifecycleMocks.order.push('shutdown'));
     lifecycleMocks.createMastraCode.mockImplementation(async () => {
       lifecycleMocks.order.push('mastracode-create');
       return {
         controller,
         session: {},
-        mcpManager: {
-          hasServers: () => false,
-          disconnect: vi.fn(async () => void lifecycleMocks.order.push('mcp-stop')),
-        },
-        effectiveDefaults: { build: 'openai/gpt-5.5' },
-        // close() reads `this` like the real pubsub, so a detached call is caught.
-        signalsPubSub: {
-          closed: false,
-          async close() {
-            this.closed = true;
-            lifecycleMocks.order.push('signals-stop');
-          },
-        },
-        stopNotificationDispatch: vi.fn(async () => void lifecycleMocks.order.push('dispatch-stop')),
-        stopPluginSignalProviders: vi.fn(() => lifecycleMocks.order.push('providers-stop')),
-        releaseThreadClaims: vi.fn(() => lifecycleMocks.order.push('claims-release')),
+        mcpManager: { hasServers: () => false },
+        shutdown,
       };
     });
     lifecycleMocks.runMC.mockReturnValue({
@@ -310,25 +294,16 @@ describe('runMCCli process memory diagnostics lifecycle', () => {
       expect.objectContaining({ modeDefaults: { build: 'anthropic/claude-opus-4-6' } }),
     );
     expect(lifecycleMocks.order).toEqual(
-      expect.arrayContaining(['diagnostics-start', 'mastracode-create', 'intervals-stop', 'diagnostics-stop']),
+      expect.arrayContaining(['diagnostics-start', 'mastracode-create', 'shutdown', 'diagnostics-stop']),
     );
     expect(lifecycleMocks.order.indexOf('diagnostics-start')).toBeLessThan(
       lifecycleMocks.order.indexOf('mastracode-create'),
     );
-    expect(lifecycleMocks.order.indexOf('diagnostics-stop')).toBeGreaterThan(
-      lifecycleMocks.order.indexOf('intervals-stop'),
-    );
+    expect(lifecycleMocks.order.indexOf('diagnostics-stop')).toBeGreaterThan(lifecycleMocks.order.indexOf('shutdown'));
     expect(lifecycleMocks.order.at(-1)).toBe('exit-0');
     expect(lifecycleMocks.diagnostics.stop).toHaveBeenCalledOnce();
-    // Dispatch leases are released first; the pubsub closes only after the workers stop.
-    const at = (step: string) => lifecycleMocks.order.indexOf(step);
-    expect(at('dispatch-stop')).toBeGreaterThan(-1);
-    expect(at('dispatch-stop')).toBeLessThan(at('workers-stop'));
-    expect(at('signals-stop')).toBeGreaterThan(at('workers-stop'));
-    // Thread claims are released before any slow teardown step.
-    expect(at('claims-release')).toBeGreaterThan(-1);
-    expect(at('claims-release')).toBeLessThan(at('providers-stop'));
-    expect(at('claims-release')).toBeLessThan(at('dispatch-stop'));
+    // A stalled dispatch gets two seconds; headless has no other shutdown deadline.
+    expect(shutdown).toHaveBeenCalledExactlyOnceWith({ notificationDispatchTimeoutMs: 2_000 });
   });
 
   it.each([false, true])('passes explicit workspace trust to SDK boot: %s', async trusted => {
@@ -344,13 +319,10 @@ describe('runMCCli process memory diagnostics lifecycle', () => {
       preferences: { subagentsEnabled: true },
     });
     lifecycleMocks.createMastraCode.mockImplementation(async () => ({
-      controller: {
-        getMastra: vi.fn(() => ({ stopWorkers: vi.fn(async () => {}) })),
-        stopIntervals: vi.fn(async () => {}),
-      },
+      controller: {},
       session: {},
-      mcpManager: { hasServers: () => false, disconnect: vi.fn(async () => {}) },
-      signalsPubSub: { async close() {} },
+      mcpManager: { hasServers: () => false },
+      shutdown: vi.fn(async () => {}),
     }));
     lifecycleMocks.runMC.mockReturnValue({
       async *[Symbol.asyncIterator]() {},
@@ -371,13 +343,10 @@ describe('runMCCli process memory diagnostics lifecycle', () => {
     };
     lifecycleMocks.loadSettings.mockReturnValue(settings);
     lifecycleMocks.createMastraCode.mockImplementation(async () => ({
-      controller: {
-        getMastra: vi.fn(() => ({ stopWorkers: vi.fn(async () => {}) })),
-        stopIntervals: vi.fn(async () => {}),
-      },
+      controller: {},
       session: { mode: { get: () => 'build' } },
-      mcpManager: { hasServers: () => false, disconnect: vi.fn(async () => {}) },
-      signalsPubSub: { async close() {} },
+      mcpManager: { hasServers: () => false },
+      shutdown: vi.fn(async () => {}),
     }));
     // runMC resolves the pack against the post-resume mode and calls
     // onApplied only once it has applied the selection to the session.
@@ -412,13 +381,10 @@ describe('runMCCli process memory diagnostics lifecycle', () => {
       preferences: { subagentsEnabled: false },
     });
     lifecycleMocks.createMastraCode.mockImplementation(async () => ({
-      controller: {
-        getMastra: vi.fn(() => ({ stopWorkers: vi.fn(async () => {}) })),
-        stopIntervals: vi.fn(async () => {}),
-      },
+      controller: {},
       session: { mode: { get: () => 'build' } },
-      mcpManager: { hasServers: () => false, disconnect: vi.fn(async () => {}) },
-      signalsPubSub: { async close() {} },
+      mcpManager: { hasServers: () => false },
+      shutdown: vi.fn(async () => {}),
     }));
     // The real runMC fails the run when the pack has no model for the mode it
     // ended up in; onApplied is never called, so settings stay untouched.
@@ -445,20 +411,14 @@ describe('runMCCli process memory diagnostics lifecycle', () => {
     expect(lifecycleMocks.order).toContain('diagnostics-stop');
   });
 
-  it('exits even when notification dispatch never finishes stopping', async () => {
-    const pubsub = { close: vi.fn(async () => void lifecycleMocks.order.push('signals-stop')) };
+  it('reports a failed shutdown and still exits', async () => {
     lifecycleMocks.createMastraCode.mockImplementation(async () => ({
-      controller: {
-        getMastra: vi.fn(() => ({ stopWorkers: vi.fn(async () => {}) })),
-        stopIntervals: vi.fn(async () => {}),
-      },
+      controller: {},
       session: {},
-      mcpManager: { hasServers: () => false, disconnect: vi.fn(async () => {}) },
-      effectiveDefaults: {},
-      signalsPubSub: pubsub,
-      stopNotificationDispatch: vi.fn(() => new Promise<void>(() => {})),
-      stopPluginSignalProviders: vi.fn(),
-      releaseThreadClaims: vi.fn(),
+      mcpManager: { hasServers: () => false },
+      shutdown: vi.fn(async () => {
+        throw new AggregateError([new Error('storage close failed')], 'shutdown failed');
+      }),
     }));
     lifecycleMocks.runMC.mockReturnValue({
       async *[Symbol.asyncIterator]() {},
@@ -467,22 +427,17 @@ describe('runMCCli process memory diagnostics lifecycle', () => {
 
     await expect(runMCCli('do it')).rejects.toThrow('EXIT:0');
 
-    expect(pubsub.close).toHaveBeenCalledOnce();
+    expect(stderrSpy).toHaveBeenCalledWith('Warning: shutdown did not finish cleanly: shutdown failed\n');
     expect(lifecycleMocks.order.at(-1)).toBe('exit-0');
-  }, 10_000);
+  });
 
   /** Run `--output json` against a stdout that behaves like a slow pipe. */
   async function runWithPipedStdout(status: string, exitCode: number, writeError?: Error) {
     lifecycleMocks.createMastraCode.mockImplementation(async () => ({
-      controller: {
-        getMastra: vi.fn(() => ({ stopWorkers: vi.fn(async () => {}) })),
-        stopIntervals: vi.fn(async () => {}),
-      },
+      controller: {},
       session: {},
-      mcpManager: { hasServers: () => false, disconnect: vi.fn(async () => {}) },
-      signalsPubSub: { close: vi.fn(async () => {}) },
-      stopPluginSignalProviders: vi.fn(),
-      releaseThreadClaims: vi.fn(),
+      mcpManager: { hasServers: () => false },
+      shutdown: vi.fn(async () => {}),
     }));
     lifecycleMocks.runMC.mockReturnValue({
       async *[Symbol.asyncIterator]() {},
@@ -538,15 +493,10 @@ describe('runMCCli process memory diagnostics lifecycle', () => {
 
   it('streams controller events but not display snapshots in jsonl mode', async () => {
     lifecycleMocks.createMastraCode.mockImplementation(async () => ({
-      controller: {
-        getMastra: vi.fn(() => ({ stopWorkers: vi.fn(async () => {}) })),
-        stopIntervals: vi.fn(async () => {}),
-      },
+      controller: {},
       session: {},
-      mcpManager: { hasServers: () => false, disconnect: vi.fn(async () => {}) },
-      signalsPubSub: { close: vi.fn(async () => {}) },
-      stopPluginSignalProviders: vi.fn(),
-      releaseThreadClaims: vi.fn(),
+      mcpManager: { hasServers: () => false },
+      shutdown: vi.fn(async () => {}),
     }));
     // A snapshot that holds a large tool result, re-sent after each event the
     // way the session bus does.

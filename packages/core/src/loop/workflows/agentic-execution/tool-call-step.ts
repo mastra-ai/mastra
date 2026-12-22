@@ -57,7 +57,7 @@ import {
   TOOL_APPROVAL_VERDICTS_KEY,
   TOOL_PAYLOAD_TRANSFORM_KEY,
 } from '../../run-scope-keys';
-import { approvalResumeSchema } from '../../shared/approval-schema';
+import { approvalResumeSchema, toResumeJsonSchema } from '../../shared/approval-schema';
 import { dispatchBackgroundTool } from '../../shared/steps/background-dispatch-core';
 import {
   applyBackgroundToolExecution,
@@ -130,6 +130,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
   returnScorerData,
   autoResumeSuspendedTools,
   mastra,
+  snapshotMastra,
   requireToolApproval: requireToolApprovalFromFactory,
   actor,
   mcp,
@@ -156,7 +157,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
           : (callerAbortSignal ?? options?.abortSignal);
       // Resolve run-scoped state from either the Mastra-managed RunScope (production
       // path via loop.ts hydration) or the legacy `_internal` bag (tests).
-      const scopeCtx: RunScopeContext = { mastra, runId, _internal };
+      const scopeCtx: RunScopeContext = { mastra: mastra ?? snapshotMastra, runId, _internal };
       const isEagerExecution = Boolean((executionContext as any)[EAGER_TOOL_EXECUTION_MARKER]);
       // Present only on an eager dispatch. Marked before bailing out, so the dispatcher
       // can reject a settlement whose bailout the tool swallowed.
@@ -892,6 +893,12 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
               toolName: inputData.toolName,
               resumeLabel: options?.resumeLabel,
               suspendedToolRunId: options?.runId,
+              // The schema this suspension advertised, so resume validates against it
+              // instead of the tool's own resumeSchema (a hook can ask its own question). (#33166)
+              ...(options?.resumeSchema !== undefined &&
+              !(options as { __toolResumeSchema?: boolean }).__toolResumeSchema
+                ? { __resumeSchema: toResumeJsonSchema(options.resumeSchema) }
+                : {}),
             },
             {
               resumeLabel: inputData.toolCallId,
@@ -1121,6 +1128,9 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
                   resumeSchema: options?.resumeSchema,
                   runId: options?.runId,
                   requireToolApproval: options?.requireToolApproval,
+                  ...((options as { __toolResumeSchema?: boolean } | undefined)?.__toolResumeSchema
+                    ? { __toolResumeSchema: true }
+                    : {}),
                 },
               };
               if (eagerBailout) {

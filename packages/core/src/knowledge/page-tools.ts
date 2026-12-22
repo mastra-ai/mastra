@@ -77,6 +77,7 @@ import {
   knowledgePageKeySeparatorProblem,
   knowledgePagePathProblem,
 } from './page-path';
+import { hasPageFacts, pageRecord } from './page-record';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgePageRefs } from './page-refs';
 import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
@@ -95,6 +96,7 @@ import type { SearchHit } from './search';
 import { knowledgeBodyHit, knowledgeSearchQuery } from './search-snippet';
 import { knowledgeEmbedFailedWarning, itemDigest } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
+import { KnowledgeToolInputError } from './tool-input-error';
 
 /** What the page tools need from their Knowledge. @internal */
 export interface KnowledgePageToolHost {
@@ -204,6 +206,9 @@ function pageSummary(page: KnowledgePage, { refs, scopes }: KnowledgePageRefs) {
     ref: refs.get(page.id) ?? page.id,
     ...(page.isScope ? { address: page.address } : { scope: scopes.get(page.scopeId) }),
     ...(page.description ? { description: page.description } : {}),
+    ...(page.schema !== undefined && { schema: page.schema }),
+    ...(page.type !== undefined && { type: page.type }),
+    ...(page.properties !== undefined && { properties: page.properties }),
     ...(page.occurredAt ? { occurredAt: page.occurredAt.toISOString() } : {}),
   };
 }
@@ -275,7 +280,10 @@ function linksCursorAfter(
     typeof end?.pageId !== 'string' ||
     (end.itemId !== null && typeof end.itemId !== 'string')
   ) {
-    throw new Error('knowledge_read: this linksCursor belongs to another read; pass it with the ref it came from.');
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_CURSOR_INVALID',
+      'knowledge_read: this linksCursor belongs to another read; pass it with the ref it came from.',
+    );
   }
   return { kind: cursor.kind as LinksCursorKind, end: { pageId: end.pageId, itemId: end.itemId as string | null } };
 }
@@ -683,7 +691,14 @@ const MAX_KNOWLEDGE_PAGE_KEY_LENGTH = 255;
 async function createKnowledgePageAtPath(
   run: KnowledgeRun,
   parent: KnowledgePage | string,
-  args: { name: string; key?: string; description?: string; body?: string; occurredAt?: Date },
+  args: {
+    record?: Awaited<ReturnType<typeof pageRecord>>;
+    name: string;
+    key?: string;
+    description?: string;
+    body?: string;
+    occurredAt?: Date;
+  },
   sequence?: { orderBy: KnowledgeSequenceOrderBy; itemSchema: string | null },
 ): Promise<{ created: KnowledgePage; made: KnowledgePage[] }> {
   const { provenance } = run;
@@ -776,6 +791,7 @@ async function createKnowledgePageAtPath(
     });
     try {
       const leaf = {
+        ...(args.record && { record: args.record }),
         parentId: at.page.id,
         key: leafKey,
         name: titles.at(-1)!,
@@ -799,7 +815,8 @@ async function createKnowledgePageAtPath(
 async function visibleNote(run: KnowledgeRun, id: string): Promise<{ note: KnowledgeNote; page: KnowledgePage }> {
   const note = await run.storage.getNote({ id, read: run.read });
   const page = note ? await run.storage.getPage({ id: note.pageId, read: run.read }) : null;
-  if (!note || !page) throw new Error(`Knowledge note "${id}" not found.`);
+  if (!note || !page)
+    throw new KnowledgeToolInputError('KNOWLEDGE_NOTE_NOT_FOUND', `Knowledge note "${id}" not found.`);
   return { note, page };
 }
 
@@ -812,7 +829,10 @@ async function requireAudienceAuthority(run: KnowledgeRun, audience: string[]): 
       match.compiled.pattern.params.some(param => param === 'role' || param === 'teamId');
     if (run.principals.includes(address) && !sharedPersona) continue;
     if (!match) {
-      throw new Error(`Pin audience "${address}" does not match a declared scope type.`);
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_UNDECLARED_SCOPE',
+        `Pin audience "${address}" does not match a declared scope type.`,
+      );
     }
     const [scope] = await run.storage.getScopesByAddress([address]);
     const role = scope ? await run.roleOn(scope) : knowledgeRoleOn(run.runtime.compiled, run.principals, { address });
@@ -827,14 +847,22 @@ function searchTool(host: KnowledgePageToolHost) {
     id: 'knowledge_search',
     description:
       'Search the knowledge this run can read: page names, descriptions, bodies, notes and sequence items (dated entries, e.g. events or messages). A page hit whose body contains a matched word carries a short `snippet` around it, numbered line by line like knowledge_read (with the heading it sits under when that is out of view), the `line` the snippet is centred on and `matchingLines`, how many lines match; read from that line, or with `match`, before relying on a snippet. Optional `scope` narrows to pages in those scopes. ' +
-      (host.semantic ? 'Items match by keyword and by meaning. ' : 'Items match by keyword only, not by meaning. ') +
       '`in` (a sequence page), `since`, `until`, `types` or `untyped` search items alone. ' +
-      'For paged keyword search of items, set `properties` ({} for all). Repeat the same search with `cursor` set to `nextCursor` until absent. ' +
+      'For paged search of items, set `properties` ({} for all). Repeat the same search with `cursor` set to `nextCursor` until absent. Paged search can return fewer items than an unpaged search for the same query. ' +
       'Results are the best matches up to `limit`; more may match, so narrow the query or raise `limit` when a list looks short.',
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', minLength: 1, description: 'What to look for.' },
+        query: {
+          type: 'string',
+          description: 'A search term or short phrase. Use an empty string with pageProperties to filter without text.',
+        },
+        pageProperties: {
+          type: 'object',
+          additionalProperties: { type: ['string', 'number', 'boolean', 'null'] },
+          description:
+            'Only pages and their notes matching all top-level page properties exactly. Do not combine with item filters.',
+        },
         scope: { ...scopeListSchema, description: 'Only search pages in these scopes (addresses).' },
         limit: { ...limitSchema, description: 'Maximum results. Defaults to 10.' },
         in: { type: 'string', minLength: 1, description: 'Only items of this sequence page (a page ref).' },
@@ -854,7 +882,7 @@ function searchTool(host: KnowledgePageToolHost) {
           type: 'object',
           additionalProperties: { type: ['string', 'number', 'boolean', 'null'] },
           description:
-            'Only keyword item hits matching every top-level property exactly, including its JSON type. Null requires a present null.',
+            'Only item hits matching every top-level property exactly, including its JSON type. Null requires a present null.',
         },
         cursor: {
           type: 'string',
@@ -876,6 +904,7 @@ function searchTool(host: KnowledgePageToolHost) {
         since: sinceInput,
         until: untilInput,
         properties,
+        pageProperties,
         cursor,
         types,
         untyped,
@@ -886,6 +915,7 @@ function searchTool(host: KnowledgePageToolHost) {
         in?: string;
         since?: string;
         until?: string;
+        pageProperties?: SearchKnowledgeSequenceItemsInput['properties'];
         properties?: SearchKnowledgeSequenceItemsInput['properties'];
         cursor?: string;
         types?: string[];
@@ -902,10 +932,17 @@ function searchTool(host: KnowledgePageToolHost) {
         throw new KnowledgeUnsupportedCapabilityError('item search property filters and cursors');
       }
       const itemsOnly = paged || !!(inRef || since || until || types || untyped);
+      if (pageProperties !== undefined && itemsOnly)
+        throw new Error('knowledge_search: pageProperties cannot be combined with item filters.');
+      if (!query && pageProperties === undefined) throw new Error('knowledge_search: provide query or pageProperties.');
       let sequenceIds: string[] | undefined;
       if (inRef) {
         const page = await run.pageOrCloseMatches(inRef);
-        if (!(await isSequence(run, page))) throw new Error(`knowledge_search: "${inRef}" is not a sequence.`);
+        if (!(await isSequence(run, page)))
+          throw new KnowledgeToolInputError(
+            'KNOWLEDGE_SEARCH_NOT_SEQUENCE',
+            `knowledge_search: "${inRef}" is not a sequence.`,
+          );
         sequenceIds = [page.id];
       }
       // Keyword search has no quoting: a quote mark would be matched as a literal character, so
@@ -915,7 +952,7 @@ function searchTool(host: KnowledgePageToolHost) {
       const none = scopeIds?.length === 0;
       const sequences = run.storage.sequences;
       const candidates =
-        words && sequences && !none
+        words && pageProperties === undefined && sequences && !none
           ? await sequences.searchItems({
               query: words,
               read: run.read,
@@ -942,14 +979,20 @@ function searchTool(host: KnowledgePageToolHost) {
         return page ? [{ type: 'item' as const, item, page }] : [];
       });
       const lexical: SearchHit[] =
-        words && !itemsOnly && !none
-          ? await run.storage.searchPages({ query: words, read: run.read, scopeIds, limit: max })
+        (words || pageProperties !== undefined) && !itemsOnly && !none
+          ? await run.storage.searchPages({
+              query: words,
+              read: run.read,
+              scopeIds,
+              limit: max,
+              ...(pageProperties !== undefined && { properties: pageProperties }),
+            })
           : [];
       let semanticTruncated = false;
       let semanticWarning: string | undefined;
       let hits = lexical;
       let itemList = itemHits;
-      if (host.semantic && !none && !paged) {
+      if (host.semantic && words && !none && !paged) {
         const inScope = (page: KnowledgePage) => !scopeIds || scopeIds.includes(page.scopeId);
         // Built here, outside the vector callback, so a malformed type key throws to the caller.
         const typeFilter = knowledgeSequenceTypeFilter({ types, untyped });
@@ -967,7 +1010,7 @@ function searchTool(host: KnowledgePageToolHost) {
             max,
             async candidate => {
               if (candidate.kind === 'item') {
-                if (!sequences) return null;
+                if (!sequences || pageProperties !== undefined) return null;
                 const item = await sequences.getItem({
                   sequenceId: candidate.sequenceId,
                   id: candidate.id,
@@ -978,7 +1021,7 @@ function searchTool(host: KnowledgePageToolHost) {
                 return page && !page.deletedAt && inScope(page) ? { type: 'item', item, page } : null;
               }
               if (itemsOnly) return null;
-              return readSemanticPageHit(run.storage, candidate, run.read, scopeIds);
+              return readSemanticPageHit(run.storage, candidate, run.read, scopeIds, pageProperties);
             },
             () => {
               semanticTruncated = true;
@@ -1039,7 +1082,11 @@ function searchTool(host: KnowledgePageToolHost) {
           ? []
           : hits.length === 0
             ? [
-                `results: no page or note contains any word of ${JSON.stringify(words || query)}. Search again with different key words, or browse with knowledge_list.`,
+                pageProperties === undefined
+                  ? `results: no page or note contains any word of ${JSON.stringify(words || query)}. Search again with different key words, or browse with knowledge_list.`
+                  : words
+                    ? `results: no page matching these properties, or its notes, contains any word of ${JSON.stringify(words)}. Try different key words, different values or fewer properties.`
+                    : 'results: no pages match these properties. Try different values or fewer properties.',
               ]
             : hits.length === max
               ? [
@@ -1161,14 +1208,16 @@ function bodyView(
     const found = knowledgeBodySection(body, input.section);
     if ('candidates' in found) {
       const headings = found.candidates.map(title => `"${title}"`).join(', ');
-      throw new Error(
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_SECTION_NOT_FOUND',
         `knowledge_read: no section titled "${input.section}". ${headings ? `Headings include: ${headings}.` : 'The body has no headings.'}`,
       );
     }
     limit = found.section.end;
     if (body.endsWith('\n', limit) && limit > found.section.start) limit--;
     if (from > limit) {
-      throw new Error(
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_SECTION_START_OUT_OF_RANGE',
         `knowledge_read: line ${input.from!.line} is past the end of section "${found.section.title}", which ends at line ${lines.lineAt(limit)}.`,
       );
     }
@@ -1383,23 +1432,33 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
       };
       const match = matchInput === undefined ? undefined : typeof matchInput === 'string' ? [matchInput] : matchInput;
       if ([outline, section, match].filter(Boolean).length > 1) {
-        throw new Error('knowledge_read: pass at most one of outline, section and match.');
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_INCOMPATIBLE_READ_OPTIONS',
+          'knowledge_read: pass at most one of outline, section and match.',
+        );
       }
       const wantNotes = !!(notesOnly || cursor);
       const wantMentions = !!(mentionedInOnly || mentionedInCursor);
       if ((wantNotes || wantMentions) && (outline || section || match || from)) {
-        throw new Error(
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_INCOMPATIBLE_READ_OPTIONS',
           'knowledge_read: read notes or mentionedIn on their own, without outline, section, match or from.',
         );
       }
-      if (outline && from) throw new Error('knowledge_read: an outline covers the whole body; pass it without from.');
+      if (outline && from)
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_INCOMPATIBLE_READ_OPTIONS',
+          'knowledge_read: an outline covers the whole body; pass it without from.',
+        );
       if (sequenceArgs && (outline || section || match || from || wantNotes || wantMentions)) {
-        throw new Error(
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_INCOMPATIBLE_READ_OPTIONS',
           'knowledge_read: read a sequence on its own, without outline, section, match, from, notes or mentionedIn.',
         );
       }
       if (linksCursor && (outline || section || match || from || wantNotes || wantMentions || sequenceArgs)) {
-        throw new Error(
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_INCOMPATIBLE_READ_OPTIONS',
           'knowledge_read: read on with linksCursor on its own, without outline, section, match, from, notes, mentionedIn or sequence.',
         );
       }
@@ -1478,9 +1537,14 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
           limit: items,
         });
       if (sequenceArgs) {
-        if (!sequence) throw new Error(`knowledge_read: "${ref}" is not a sequence.`);
+        if (!sequence)
+          throw new KnowledgeToolInputError(
+            'KNOWLEDGE_READ_NOT_SEQUENCE',
+            `knowledge_read: "${ref}" is not a sequence.`,
+          );
         if (sequence.orderBy === 'position' && (sequenceSince || sequenceUntil)) {
-          throw new Error(
+          throw new KnowledgeToolInputError(
+            'KNOWLEDGE_INCOMPATIBLE_READ_OPTIONS',
             `knowledge_read: "${ref}" orders its items by position, not time; read it without since or until.`,
           );
         }
@@ -1788,14 +1852,22 @@ export async function listKnowledgeTree(
 
   // Cursors are ours: `s<n>` continues the scopes at this level from the n-th, `p<store cursor>`
   // continues the child pages (`p` alone starts them).
-  if (cursor && !/^[sp]/.test(cursor)) throw new Error('knowledge_list: that cursor did not come from knowledge_list.');
+  if (cursor && !/^[sp]/.test(cursor))
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_CURSOR_INVALID',
+      'knowledge_list: that cursor did not come from knowledge_list.',
+    );
   const scopeOffset = cursor?.startsWith('s') ? Number(cursor.slice(1)) || 0 : 0;
   const pageCursor = cursor?.startsWith('p') ? cursor.slice(1) || undefined : undefined;
   let originRef: string | undefined;
   // Without `from`: every scope the run holds, those without a readable page yet included.
   let scopes: Array<{ page?: KnowledgePage; held?: HeldScope }> = [];
   if (!origin) {
-    if (cursor?.startsWith('p')) throw new Error('knowledge_list: a page cursor needs the `from` it came from.');
+    if (cursor?.startsWith('p'))
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_CURSOR_INVALID',
+        'knowledge_list: a page cursor needs the `from` it came from.',
+      );
     scopes = (await heldScopes(run)).map(held => ({ ...(held.page ? { page: held.page } : {}), held }));
   } else {
     originRef = (await pageRefs(run, [origin])).refs.get(origin.id) ?? origin.id;
@@ -1993,7 +2065,11 @@ function listTool(host: KnowledgePageToolHost) {
       let skip = 0;
       if (cursor?.startsWith('t')) {
         const match = /^t(\d+)\.(\d+)\.(\d+)\.(.*)$/s.exec(cursor);
-        if (!match) throw new Error('knowledge_list: that cursor did not come from knowledge_list.');
+        if (!match)
+          throw new KnowledgeToolInputError(
+            'KNOWLEDGE_CURSOR_INVALID',
+            'knowledge_list: that cursor did not come from knowledge_list.',
+          );
         depth = Math.min(Math.max(Number(match[1]), 1), LIST_MAX_DEPTH);
         limit = Math.min(Math.max(Number(match[2]), 1), LIST_MAX_LIMIT);
         skip = Number(match[3]);
@@ -2125,6 +2201,9 @@ function writtenBody(
 }
 
 type PageInput = {
+  schema?: string;
+  type?: string;
+  properties?: Record<string, unknown>;
   range?: KnowledgeLineRange;
   op: 'write' | 'move' | 'merge' | 'delete';
   page?: string;
@@ -2188,6 +2267,13 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           minLength: 1,
           description:
             'The page\'s title. On create, a path like "a/b/c" nests the page: it is titled "c" and goes under "a/b" (below `parent`, or the scope), whose pages are reused or created empty; the result lists the ones it created in `createdParents`.',
+        },
+        schema: { type: 'string', pattern: KNOWLEDGE_SCHEMA_REF.source },
+        type: { type: 'string', minLength: 1 },
+        properties: {
+          type: 'object',
+          additionalProperties: true,
+          description: 'Page facts. Replacing them requires expectedVersion.',
         },
         description: { type: 'string', description: 'A short synopsis (about 100 tokens). Empty clears it.' },
         occurredAt: {
@@ -2253,6 +2339,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           `op "${args.op}" on an existing page needs expectedVersion: read the page first and pass the version you read.`,
         );
       }
+      if (hasPageFacts(args) && args.op !== 'write') throw new Error('Page facts require a write.');
       if (args.sequence && (args.op !== 'write' || args.page)) {
         throw new Error('knowledge_page: sequence is taken only when creating a page.');
       }
@@ -2343,7 +2430,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             args.name === undefined &&
             args.description === undefined &&
             args.body === undefined &&
-            occurredAt === undefined
+            occurredAt === undefined &&
+            !hasPageFacts(args)
           ) {
             throw new Error('Editing a page needs at least one of name, description, body or occurredAt.');
           }
@@ -2380,12 +2468,23 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           const home = await run.scopeOf(page);
           await run.require(home, 'editor', 'Editing a page');
           await checkScope(home);
-          if (page.isScope && (args.name !== undefined || args.description !== undefined || occurredAt !== undefined)) {
+          if (
+            page.isScope &&
+            (hasPageFacts(args) ||
+              args.name !== undefined ||
+              args.description !== undefined ||
+              occurredAt !== undefined)
+          ) {
             throw new Error(
               `"${args.page}" is a scope page; its name and description come from config, so only its body can be written.`,
             );
           }
+          const record = await pageRecord(storage, host.schemas, args, {
+            current: page,
+            expectedVersion: args.expectedVersion,
+          });
           const updated = await storage.updatePage({
+            ...(record && { record }),
             id: page.id,
             expectedVersion: args.expectedVersion ?? page.version,
             name: args.name,
@@ -2411,6 +2510,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         const isPath = args.name.includes('/');
         // A path create into a held scope not created yet creates it in the path's own write, so a refused
         // path leaves no empty scope behind.
+        const record = await pageRecord(storage, host.schemas, args);
         const deferredHome =
           isPath &&
           (!args.parent || args.parent === args.scope) &&
@@ -2440,6 +2540,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         const pageInput =
           parent && !isPath
             ? {
+                ...(record && { record }),
                 parentId: parent.id,
                 key: args.key,
                 name: args.name,
@@ -2457,7 +2558,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           ? await createKnowledgePageAtPath(
               run,
               parent ?? args.scope,
-              { ...args, name: args.name, occurredAt: occurredAt ?? undefined },
+              { ...args, record, name: args.name, occurredAt: occurredAt ?? undefined },
               sequence,
             )
           : {
@@ -2541,7 +2642,9 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         if (parent.id !== destination.id && parent.scopeId !== destination.id) {
           throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
         }
+        const record = await pageRecord(storage, host.schemas, {}, { current: page, parent });
         const moved = await moveKnowledgePageAndRelink(storage, host.warn, {
+          ...(record && { record }),
           id: page.id,
           expectedVersion: args.expectedVersion ?? page.version,
           parentId: parent.id,
@@ -2771,7 +2874,8 @@ const ACTIVITY_DATE_TIME =
 function activityDate(name: 'since' | 'until', value: string): Date {
   const trimmed = value.trim();
   const refuse = (): never => {
-    throw new Error(
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_ACTIVITY_BOUND_INVALID',
       `${name} must be a date like "2026-07-01" or a date-time with a zone like "2026-07-01T09:30:00Z" or "2026-07-01T09:30:00+02:00"; got "${value}".`,
     );
   };
@@ -2850,7 +2954,10 @@ function decodeActivityCursor(value: string): ActivityCursor {
   } catch {
     // Falls through to the refusal below.
   }
-  throw new Error('knowledge_activity: that cursor did not come from knowledge_activity.');
+  throw new KnowledgeToolInputError(
+    'KNOWLEDGE_CURSOR_INVALID',
+    'knowledge_activity: that cursor did not come from knowledge_activity.',
+  );
 }
 
 type ActivityEntry = {
@@ -2919,12 +3026,18 @@ function activityTool(host: KnowledgePageToolHost) {
       };
       const oldest = args.order === 'oldest';
       if (args.since === undefined && args.until === undefined) {
-        throw new Error('knowledge_activity needs since or until, e.g. since: "2026-07-01".');
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_ACTIVITY_BOUND_REQUIRED',
+          'knowledge_activity needs since or until, e.g. since: "2026-07-01".',
+        );
       }
       const since = args.since === undefined ? undefined : activityDate('since', args.since);
       const until = args.until === undefined ? undefined : activityDate('until', args.until);
       if (since && until && since.getTime() >= until.getTime()) {
-        throw new Error('knowledge_activity: since must be earlier than until.');
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_ACTIVITY_RANGE_INVALID',
+          'knowledge_activity: since must be earlier than until.',
+        );
       }
       const limit = Math.min(Math.max(args.limit ?? ACTIVITY_DEFAULT_LIMIT, 1), ACTIVITY_MAX_LIMIT);
       // Refused before any listing: an adapter without date support can't serve a dated read or its continuation.
@@ -2937,7 +3050,8 @@ function activityTool(host: KnowledgePageToolHost) {
       }
       const cursor = args.cursor === undefined ? undefined : decodeActivityCursor(args.cursor);
       if (cursor && (cursor.v === 2) !== oldest) {
-        throw new Error(
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_CURSOR_INVALID',
           'knowledge_activity: this cursor came from a call with different since, until, from or order. Pass the same ones as the call that returned it.',
         );
       }
@@ -2954,7 +3068,8 @@ function activityTool(host: KnowledgePageToolHost) {
         ...(oldest ? ['oldest'] : []),
       ]);
       if (cursor && cursor.bind !== bind) {
-        throw new Error(
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_CURSOR_INVALID',
           'knowledge_activity: this cursor came from a call with different since, until, from or order. Pass the same ones as the call that returned it.',
         );
       }
@@ -3243,7 +3358,11 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const sequencePage = async (ref: string) => {
         const page = await run.page(ref);
         const sequence = await sequenceOf(run, page);
-        if (!sequence) throw new Error(`Knowledge page "${ref}" is not a sequence.`);
+        if (!sequence)
+          throw new KnowledgeToolInputError(
+            'KNOWLEDGE_WRITE_NOT_SEQUENCE',
+            `Knowledge page "${ref}" is not a sequence.`,
+          );
         return { page, sequence };
       };
       // An item by its ref, on `page` when given; unknown and unreadable read the same.

@@ -8,6 +8,7 @@ import { matchesRunFence } from '../../storage/run-fencing';
 import { isWorkflowStepConflictError } from '../../storage/workflow-step-guard';
 import type { Agent } from '../agent';
 import { AgentStreamEventTypes } from '../streams/constants';
+import { errorEventFieldsOf } from '../streams/events';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { DURABLE_STOP_WHEN_ERROR_ID, DurableStepIds } from './constants';
 import {
@@ -392,7 +393,7 @@ function failurePartOf(runId: string, failure: unknown, generation: number | und
     type: AgentStreamEventTypes.ERROR,
     runId,
     data: {
-      error: { ...(error instanceof MastraError ? { id: error.id } : {}), name: error.name, message: error.message },
+      error: errorEventFieldsOf(error),
       ...(reject ? { delivery: 'reject' as const } : {}),
     },
     ...(generation === undefined ? {} : { generation }),

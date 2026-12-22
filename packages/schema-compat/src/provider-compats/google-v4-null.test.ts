@@ -20,20 +20,39 @@ describe('GoogleSchemaCompatLayer for AI SDK 7 models (#33577)', () => {
     when: z.date().nullable(),
   });
 
-  it('accepts null at every depth without OpenAPI keywords', () => {
-    const ajv = new Ajv({ strict: false, validateFormats: false });
+  it('writes null as JSON Schema at every depth', () => {
     for (const json of [
       standardSchemaToJSONSchema(layer.processToCompatSchema(schema), { io: 'input' }),
       layer.processToAISDKSchema(schema).jsonSchema,
     ]) {
       expect(JSON.stringify(json)).not.toContain('"nullable":true');
-      const validate = ajv.compile(json);
+      expect(json.properties).toMatchObject({
+        nullable: { type: 'boolean' },
+      });
+      const validate = new Ajv({ strict: false, validateFormats: false }).compile(json);
       const input = { nullable: true, list: [{ note: null }], either: null, when: null };
       expect(validate(input)).toBe(true);
       expect(validate({ ...input, list: null })).toBe(true);
-      expect(validate({ ...input, nullable: null })).toBe(false);
+      expect(validate({ ...input, list: [{ note: 'ok' }], either: 'text', when: '2026-01-02T00:00:00Z' })).toBe(true);
+      expect(validate({ ...input, either: 42 })).toBe(true);
+      expect(validate({ ...input, either: true })).toBe(false);
       expect(validate({ ...input, list: [{ note: 42 }] })).toBe(false);
+      expect(validate({ ...input, when: 42 })).toBe(false);
     }
+  });
+
+  it('lets null through a type set beside anyOf', () => {
+    const target = z.union([z.object({ id: z.string() }), z.object({ url: z.string() })]).meta({ type: 'object' });
+    const json = standardSchemaToJSONSchema(layer.processToCompatSchema(z.object({ target: target.nullable() })), {
+      io: 'input',
+    });
+
+    const validate = new Ajv({ strict: false }).compile(json);
+    expect(validate({ target: null })).toBe(true);
+    expect(validate({ target: { id: '123' } })).toBe(true);
+    expect(validate({ target: { url: 'https://example.com' } })).toBe(true);
+    expect(validate({ target: {} })).toBe(false);
+    expect(validate({ target: 'not an object' })).toBe(false);
   });
 
   it('validates unrestricted arrays without changing nested values', async () => {
@@ -44,6 +63,7 @@ describe('GoogleSchemaCompatLayer for AI SDK 7 models (#33577)', () => {
     const input = { payload: data, nested: { payload: data }, resumeData: data };
     expect(await compat['~standard'].validate(structuredClone(input))).toEqual({ value: input });
   });
+
   it('still validates null and converts dates', async () => {
     const validate = layer.processToCompatSchema(schema)['~standard'].validate;
     const input = { nullable: true, list: [{ note: null }], either: null, when: '2026-01-02T00:00:00.000Z' };

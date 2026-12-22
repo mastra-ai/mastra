@@ -136,32 +136,50 @@ async function createPgStorage(config: PgStorageConfig): Promise<StorageResult> 
 /**
  * Create a vector store for recall search.
  * Uses a separate LibSQL file to avoid bloating the main storage DB with embedding data.
- * For PG backends, reuses the same connection (PG handles the extra tables fine).
+ * For PG backends, the tables live in the same database, but the returned `PgVector`
+ * opens its own connection pool; release it with {@link closeVectorStore}.
  */
 export async function createVectorStore(
   config: StorageConfig,
   effectiveBackend: 'libsql' | 'pg' = config.backend,
 ): Promise<MastraVector | undefined> {
   if (effectiveBackend === 'pg') {
-    // PG can handle vector tables in the same database
     const pgConfig = config as PgStorageConfig;
     if (!pgConfig.connectionString && !pgConfig.host) return undefined;
 
     const { PgVector } = await import('@mastra/pg');
-    return new PgVector({
+    const pgVector = new PgVector({
       id: 'mastra-code-vectors',
       connectionString:
         pgConfig.connectionString ??
         `postgresql://${pgConfig.user}:${pgConfig.password}@${pgConfig.host}:${pgConfig.port ?? 5432}/${pgConfig.database}`,
     });
+    vectorClosers.set(pgVector, () => pgVector.disconnect());
+    return pgVector;
   }
 
   // LibSQL: separate file for vectors. Per-tenant configs supply an explicit
   // vectorUrl so each tenant's recall vectors are isolated; otherwise use the
   // shared default file.
   const libsqlConfig = config as { vectorUrl?: string; vectorAuthToken?: string };
-  return buildLibSQLVector({
+  const libsqlVector = buildLibSQLVector({
     url: libsqlConfig.vectorUrl ?? `file:${getVectorDatabasePath()}`,
     authToken: libsqlConfig.vectorAuthToken,
   });
+  vectorClosers.set(libsqlVector, async () => {
+    if (libsqlVector instanceof LibSQLVector) await libsqlVector.close();
+  });
+  return libsqlVector;
+}
+
+const vectorClosers = new WeakMap<MastraVector, () => Promise<void>>();
+
+/**
+ * Releases the connection of a vector store made by {@link createVectorStore}.
+ * A no-op for any other vector store, so a caller-supplied one stays open.
+ */
+export async function closeVectorStore(vector: MastraVector): Promise<void> {
+  const close = vectorClosers.get(vector);
+  vectorClosers.delete(vector);
+  await close?.();
 }

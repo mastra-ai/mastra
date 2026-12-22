@@ -5,7 +5,7 @@
 
 Fixed Gemini tool calls that returned empty objects for recursive child nodes. Mastra changes only what Gemini, or the AI SDK's Gemini conversion, rejects or ignores. Before, every schema was rewritten: `additionalProperties` and `$schema` were removed, type arrays became `nullable`, `z.any()` became a long `anyOf`, and every constraint was moved into description text.
 
-AI SDK 7 now sends nullable fields as JSON Schema null unions, including the fields added by `autoResumeSuspendedTools`. AI SDK 6 converts them to OpenAPI `nullable`. Unrestricted fields such as `z.any()` and `resumeData` explicitly include arrays so tool preparation does not exclude them.
+AI SDK 6 now preserves nullability when converting to OpenAPI. Unrestricted fields such as `z.any()` and `resumeData` accept arrays containing nulls or nested arrays.
 
 What still changes, and why:
 

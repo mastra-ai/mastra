@@ -68,7 +68,7 @@ import type { KnowledgeInstructionsOption } from './instructions';
 import { knowledgeListedItemTypes } from './item-types';
 import { reindexKnowledgeLinks } from './links';
 import { buildKnowledgePageTools, heldScopes } from './page-tools';
-import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, knowledgeDeliveredPins } from './pinned';
+import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, MIN_PIN_EXCERPT_TOKENS, knowledgeDeliveredPins } from './pinned';
 import type { PinBudget, PinEntry } from './pinned';
 import { PINNED_READ_MEMO_KEY } from './pinned-state-processor';
 import { pauseReason, reembedKnowledge } from './reembed';
@@ -93,9 +93,6 @@ function resolvePins(pins: KnowledgeConfig['pinnedContext']): false | PinBudget 
     maxTokens: options.maxTokens ?? DEFAULT_PINNED_MAX_TOKENS,
   };
 }
-
-/** Below this share of the pin budget each, config pins are too cut down to be useful. */
-const MIN_TOKENS_PER_CONFIG_PIN = 50;
 
 /** Overrides which tool groups `createTools` and `getInstructions` cover. */
 type KnowledgeToolSelection = { read?: boolean; write?: boolean; pinnedContext?: boolean };
@@ -152,7 +149,7 @@ export class Knowledge extends MastraBase {
     for (const [key, pins] of entries) {
       const count = pins?.length ?? 0;
       if (count === 0) continue;
-      if (count > budget.maxPins || budget.maxTokens / count < MIN_TOKENS_PER_CONFIG_PIN) {
+      if (count > budget.maxPins || budget.maxTokens / count < MIN_PIN_EXCERPT_TOKENS) {
         this.logger.warn(
           `Knowledge scope "${key}" has ${count} pinnedContext pages for a budget of ${budget.maxPins} pins / ${budget.maxTokens} tokens; pinnedContext pages are never dropped, so each will be cut to about ${Math.floor(budget.maxTokens / count)} tokens and stored pins won't fit. Pin fewer pages or raise pinnedContext.maxTokens.`,
         );
@@ -388,7 +385,9 @@ export class Knowledge extends MastraBase {
       !input.query.trim()
         ? Promise.resolve([])
         : this.#semantic
-            .search(input.query, max, candidate => readSemanticPageHit(store, candidate, input.read, input.scopeIds))
+            .search(input.query, max, candidate =>
+              readSemanticPageHit(store, candidate, input.read, input.scopeIds, input.properties),
+            )
             .catch(error => {
               this.logger.warn(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
               return [];
@@ -552,6 +551,7 @@ export class Knowledge extends MastraBase {
       getStorage: () => this.getStorage(),
       semantic: this.#semantic,
       warn: (message: string) => this.logger.warn(message),
+      schemas: this.#schemas,
       schema: name => this.#schemas.schema(name),
       invalidateSchemas: () => this.#schemas.invalidate(),
     };
@@ -565,6 +565,47 @@ export class Knowledge extends MastraBase {
    */
   async reindexLinks(): Promise<number> {
     return reindexKnowledgeLinks(await this.getStorage());
+  }
+
+  /**
+   * Reconcile one host-owned source, or inspect its eligibility without paying for embeddings.
+   * Serialize calls for the same source. With inspectOnly, missing work returns retry without mutation.
+   * pauseOnError follows reembed semantics; 429 returns rateLimited, other unhandled errors throw.
+   * Retry the same reference after a pause. The manifest records the completed chunk prefix.
+   * Check the caller's generation and revision in isCurrent, then compare-and-set them again
+   * when acknowledging the result. This call does not activate a replacement index.
+   * Retirement calls isCurrent while holding source locks. Keep it nonblocking and independent
+   * of the storage pool and locked rows so it cannot wait on its own transaction.
+   * @experimental
+   */
+  async reconcileSearchSource(options: {
+    source: import('./semantic-manifest').Source;
+    isCurrent: () => Promise<boolean>;
+    inspectOnly?: boolean;
+    pauseOnError?: KnowledgeReembedOptions['pauseOnError'];
+  }): Promise<{
+    status: 'retry' | 'removed' | 'indexed' | 'unchanged';
+    storedChunks: number;
+    eligible: boolean;
+    digest?: string;
+    overChunkCap: boolean;
+    paused?: true;
+    rateLimited?: true;
+  }> {
+    if (!this.#semantic) throw new Error('Knowledge has no semantic index configured.');
+    await this.getStorage();
+    const index = this.#semantic.forBackfill(false, options.pauseOnError);
+    try {
+      return await index.reconcileSource(options.source, options.isCurrent, !!options.inspectOnly);
+    } catch (error) {
+      const reason = pauseReason(error);
+      if (!reason) throw error;
+      return {
+        ...(await index.reconcileSource(options.source, options.isCurrent, true)),
+        status: 'retry' as const,
+        [reason]: true,
+      };
+    }
   }
 
   /**
@@ -935,6 +976,7 @@ export { knowledgeItemBodyLinks } from './links';
 export { knowledgeAgentScopes, knowledgePersonaScopes } from './agent-scopes';
 export { knowledgeScopeAddress, knowledgeMemoryScopes, KnowledgeDeclarationError } from './declarations';
 export { decodeKnowledgeScopeId, encodeKnowledgeScopeId } from './scope-address';
+export { PageRecordInvalidError, validateKnowledgePageRecord } from './page-record';
 export type { KnowledgeResolvedItemSchema } from './schema-runtime';
 export type {
   KnowledgePageTemplate,

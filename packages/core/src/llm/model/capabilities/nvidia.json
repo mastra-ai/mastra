@@ -1,20 +1,14 @@
 {
   "attachment": [
-    "black-forest-labs/flux_2-klein-4b",
-    "google/google-paligemma",
     "minimaxai/minimax-m3.1-flash",
     "moonshotai/kimi-k3.1-pro",
     "nvidia/active-speaker-detection",
-    "nvidia/bevformer",
     "nvidia/ising-calibration-1.5-31b",
     "nvidia/magpie-tts-zeroshot",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
     "nvidia/nemotron-3.5-super-vl-120b-a12b",
-    "nvidia/sparsedrive",
-    "nvidia/streampetr",
     "nvidia/studiovoice",
     "nvidia/synthetic-video-detector",
-    "openai/whisper-large-v3",
     "qwen/qwen-image-edit",
     "qwen/qwen4-35b-a3b",
     "stepfun-ai/step-5-preview",
@@ -22,7 +16,6 @@
     "z-ai/glm-5.3-flash"
   ],
   "temperature": [
-    "google/google-paligemma",
     "minimaxai/minimax-m3.1-flash",
     "nvidia/ising-calibration-1.5-31b",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
@@ -31,7 +24,6 @@
     "nvidia/nemotron-3.5-lightning-30b-a3b",
     "nvidia/nemotron-3.5-super-vl-120b-a12b",
     "nvidia/riva-translate-4b-instruct-v2",
-    "openai/whisper-large-v3",
     "poolside/laguna-xs-2.1",
     "qwen/qwen4-35b-a3b",
     "stepfun-ai/step-5-preview",
@@ -46,19 +38,15 @@
     "nvidia/nemotron-3-ultra-550b-a55b",
     "nvidia/nemotron-3.5-bolt-e4b",
     "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "poolside/laguna-xs-2.1",
     "qwen/qwen4-35b-a3b",
     "thinkingmachines/inkling-2-mini",
     "thinkingmachines/inkling-2-small",
     "z-ai/glm-5.3-flash"
   ],
   "reasoning": {
-    "z-ai/glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "nvidia/nemotron-3.5-lightning-30b-a3b": [
+    "qwen/qwen4-35b-a3b": [
       {
         "type": "toggle"
       }
@@ -74,14 +62,10 @@
         "max": 32768
       }
     ],
-    "nvidia/nemotron-3.5-bolt-e4b": [
-      {
-        "type": "toggle"
-      }
-    ],
     "nvidia/nemotron-3.5-super-vl-120b-a12b": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "low", "high"]
       }
     ],
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": [
@@ -94,9 +78,36 @@
         "max": 32768
       }
     ],
-    "qwen/qwen4-35b-a3b": [
+    "nvidia/nemotron-3.5-lightning-30b-a3b": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "budget_tokens",
+        "min": -1,
+        "max": 32768
+      }
+    ],
+    "nvidia/nemotron-3.5-bolt-e4b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "poolside/laguna-xs-2.1": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "moonshotai/kimi-k3.1-pro": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "stepfun-ai/step-5-preview": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
     "thinkingmachines/inkling-2-small": [
@@ -111,22 +122,16 @@
         "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "stepfun-ai/step-5-preview": [
+    "z-ai/glm-5.3-flash": [
       {
         "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        "values": ["low", "high", "max"]
       }
     ],
     "minimaxai/minimax-m3.1-flash": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "moonshotai/kimi-k3.1-pro": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ]
   }

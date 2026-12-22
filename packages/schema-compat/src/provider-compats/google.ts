@@ -8,7 +8,6 @@ import { SchemaCompatLayer } from '../schema-compatibility';
 import type { PublicSchema } from '../schema.types';
 import { standardSchemaToJSONSchema, toStandardSchema } from '../standard-schema/standard-schema';
 import type { StandardSchemaWithJSON } from '../standard-schema/standard-schema.types';
-import type { ModelInformation } from '../types';
 import { derefLocal, inlineLegacyReferences, toGeminiJSONSchema, toGeminiWireSchema } from './google-schema';
 
 /** Whether `schema` accepts `null`. */
@@ -38,13 +37,6 @@ function allowsNull(schema: Record<string, unknown>, root: Record<string, unknow
  * ignores (see `google-schema.ts`). Arguments are still validated against the original schema.
  */
 export class GoogleSchemaCompatLayer extends SchemaCompatLayer {
-  readonly #specificationVersion?: string;
-
-  constructor(model: ModelInformation & { specificationVersion?: string }) {
-    super(model);
-    this.#specificationVersion = model.specificationVersion;
-  }
-
   getSchemaTarget(): Targets | undefined {
     return 'jsonSchema7';
   }
@@ -73,8 +65,9 @@ export class GoogleSchemaCompatLayer extends SchemaCompatLayer {
   }
 
   #wireSchema(marked: JSONSchema7): JSONSchema7 {
-    const schema = toGeminiWireSchema(marked, this.#specificationVersion);
-    return this.#specificationVersion === 'v1' ? inlineLegacyReferences(schema) : schema;
+    const { specificationVersion } = this.getModel();
+    const schema = toGeminiWireSchema(marked, specificationVersion);
+    return specificationVersion === 'v1' ? inlineLegacyReferences(schema) : schema;
   }
 
   /** The schema to send, still carrying Mastra's markers for reading the model's arguments. */

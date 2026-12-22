@@ -876,6 +876,13 @@ Subscribes to raw stream chunks for a memory thread. Use this before calling `se
                 'Use true to hide all recognized signals, false to show all, or an array to hide selected types from this subscription, including live, idle-persisted, and replayed signals. Other subscribers and the initiating stream keep their own policies.',
             },
             {
+              name: 'abortSignal',
+              type: 'AbortSignal',
+              isOptional: true,
+              description:
+                'Ends the subscription when aborted. If history is still loading, `subscribeToThread()` rejects with the abort reason. Runs on the thread keep going.',
+            },
+            {
               name: 'withRunStatus',
               type: 'boolean',
               isOptional: true,
@@ -885,11 +892,11 @@ Subscribes to raw stream chunks for a memory thread. Use this before calling `se
             },
             {
               name: 'withInitialHistory',
-              type: 'boolean | { perPage?: number }',
+              type: 'boolean | { perPage?: number | false }',
               isOptional: true,
               defaultValue: 'false',
               description:
-                "Emit the stored thread messages as one `thread-history` chunk first, then only retained parts newer than that history, then live parts. Completed runs already in storage aren't replayed; pending tool approvals are still emitted. `perPage` limits how many recent messages are loaded (default 40). Without agent memory, or when the thread has no stored messages yet, the history chunk is emitted with an empty `messages` array.",
+                "Emit the stored thread messages as one `thread-history` chunk first, then only retained parts newer than that history, then live parts. Completed runs already in storage aren't replayed; pending tool approvals are still emitted. `perPage` limits how many recent messages are loaded (default 40); pass `false` to load the whole thread. Without agent memory, or when the thread has no stored messages yet, the history chunk is emitted with an empty `messages` array.",
             },
           ],
         },

@@ -39,26 +39,38 @@ async function sentDeclaration(createGoogle: typeof createGoogleV6 | typeof crea
   return sent[0].tools[0].functionDeclarations[0];
 }
 
-describe('Gemini tool fields with automatic resume (#33577)', () => {
+describe('nullable tool fields sent to Gemini (#33577)', () => {
+  it('sends JSON Schema null unions with AI SDK 7', async () => {
+    const { parametersJsonSchema } = await sentDeclaration(createGoogleV7);
+
+    expect(JSON.stringify(parametersJsonSchema)).not.toContain('nullable');
+    expect(parametersJsonSchema.properties).toMatchObject({
+      city: { type: ['string', 'null'] },
+      unit: { anyOf: [{ type: 'string', enum: ['c', 'f'] }, { type: 'null' }] },
+      resumeData: { anyOf: expect.arrayContaining([{ type: 'null' }]) },
+    });
+    for (const field of [
+      parametersJsonSchema.properties.suspendedToolCallId,
+      parametersJsonSchema.properties.suspendedToolRunId,
+    ]) {
+      const types = field.anyOf?.map((branch: { type: string }) => branch.type) ?? field.type;
+      expect(types).toEqual(expect.arrayContaining(['string', 'null']));
+    }
+  });
+
+  it('keeps sending OpenAPI nullable with AI SDK 6', async () => {
+    const { parameters } = await sentDeclaration(createGoogleV6);
+
+    expect(JSON.stringify(parameters)).not.toContain('"null"');
+    for (const key of ['city', 'unit', 'suspendedToolCallId', 'suspendedToolRunId', 'resumeData']) {
+      expect(parameters.properties[key].nullable).toBe(true);
+    }
+  });
+
   for (const [sdk, createGoogle] of [
     [6, createGoogleV6],
     [7, createGoogleV7],
   ] as const) {
-    it(`expresses null in the AI SDK ${sdk} dialect`, async () => {
-      const declaration = await sentDeclaration(createGoogle);
-      const schema = sdk === 7 ? declaration.parametersJsonSchema : declaration.parameters;
-      const { city, unit, suspendedToolCallId, suspendedToolRunId, resumeData } = schema.properties;
-      if (sdk === 7) expect(JSON.stringify(schema)).not.toContain('"nullable":true');
-      for (const field of [city, unit, suspendedToolCallId, suspendedToolRunId, resumeData]) {
-        if (sdk === 6) expect(field.nullable).toBe(true);
-        else
-          expect([field.type, ...(field.anyOf ?? []).map((branch: { type: string }) => branch.type)].flat()).toContain(
-            'null',
-          );
-      }
-      expect(unit.enum ?? unit.anyOf.find((branch: { enum?: string[] }) => branch.enum)?.enum).toEqual(['c', 'f']);
-    });
-
     it(`keeps arrays available for unrestricted fields with AI SDK ${sdk}`, async () => {
       const declaration = await sentDeclaration(createGoogle);
       const { properties } = declaration.parametersJsonSchema ?? declaration.parameters;

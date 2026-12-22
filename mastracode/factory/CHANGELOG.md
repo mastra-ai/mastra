@@ -1,5 +1,117 @@
 # @mastra/factory
 
+## 0.36.0-alpha.9
+
+### Patch Changes
+
+- Fixed Factory card runs and side sessions starting on a built-in model nobody chose. When no default model is set and no usable provider is connected, the run now stops before it starts and says what to change in **Settings → Models**. Before, it tried the built-in model, retried, and failed with a missing credential error for a provider you may never have set up. ([#34101](https://github.com/mastra-ai/mastra/pull/34101))
+
+  This also covers cards the Factory started before model routing was switched to personal models: they now say to switch the routing instead of naming an unfamiliar model.
+
+- Updated dependencies [[`0476b34`](https://github.com/mastra-ai/mastra/commit/0476b34f2a02e878ca9bffefc0a2e587c3da07cb), [`89c1c35`](https://github.com/mastra-ai/mastra/commit/89c1c35f175a77e782af0bb13e9117bc188637d5), [`1191a39`](https://github.com/mastra-ai/mastra/commit/1191a39690676e4fd0df9c2179a7f13a02a822ed), [`73b5127`](https://github.com/mastra-ai/mastra/commit/73b5127192192bbd847324955e8a755f911eaedd), [`cdbed79`](https://github.com/mastra-ai/mastra/commit/cdbed79a244648988a10184dec4b88b34883a284), [`2429bb9`](https://github.com/mastra-ai/mastra/commit/2429bb9935ba6c097065aee8ef4e6ba3d37d4388)]:
+  - @mastra/core@1.92.0-alpha.9
+  - @mastra/platform-workspace@2.2.1-alpha.1
+  - @mastra/code-sdk@1.25.0-alpha.9
+  - @mastra/mcp@2.13.3-alpha.3
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/server@1.92.0-alpha.9
+
+## 0.36.0-alpha.8
+
+### Patch Changes
+
+- Fixed Factory UI polling session state every second forever while the live stream was down. Polling now backs off (1s, 2s, 4s … up to 30s) until the stream reconnects, which cuts battery and network use on mobile. ([#34041](https://github.com/mastra-ai/mastra/pull/34041))
+- Updated dependencies [[`93186c7`](https://github.com/mastra-ai/mastra/commit/93186c79ed2bd08121ae3b597158da1455cb5f16), [`62686bf`](https://github.com/mastra-ai/mastra/commit/62686bfe5d039137f5e3f9306a2d19b16e446730), [`01d1ba5`](https://github.com/mastra-ai/mastra/commit/01d1ba5215eff3bfb6e46f8be9c67c04871ea99d), [`9e629f3`](https://github.com/mastra-ai/mastra/commit/9e629f3bb48fffad98bcdfa81c9267ccda866adb)]:
+  - @mastra/core@1.92.0-alpha.8
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/code-sdk@1.25.0-alpha.8
+  - @mastra/mcp@2.13.3-alpha.2
+  - @mastra/server@1.92.0-alpha.8
+
+## 0.36.0-alpha.7
+
+### Minor Changes
+
+- Added `sessionStatuses` to `GET /web/factory/projects/:id/session-activity`. It maps each session the reader can see to its own status (`waiting`, `working` or `initializing`), by the id its row goes by, and leaves out idle and finished sessions. A host whose sidebar lists its own sessions can read statuses there, so its rows and the board's cards come from the same answer. ([#33877](https://github.com/mastra-ai/mastra/pull/33877))
+
+  ```ts
+  const response = await fetch(`/web/factory/projects/${factoryProjectId}/session-activity`);
+  const { sessionStatuses } = await response.json();
+  // { "session-1": "waiting", "session-2": "working" }
+  ```
+
+  `sessionActivity()` from `@mastra/factory/session/session-row-view` takes an optional `sessionStatuses` fact. A caller that passes none gets an empty map. A host that mounts the session row routes doesn't call it.
+
+### Patch Changes
+
+- Fixed a session going silent while its side session kept working. Progress reports never woke an idle follower, so a Slack thread waiting on a side session posted nothing until someone nudged it, even after the side session had reported "Draft PR is open". Now: ([#33926](https://github.com/mastra-ai/mastra/pull/33926))
+
+  - A side session's progress report sent while its origin waits on an answer (the origin messaged it and hasn't heard back since) wakes the origin. It is sent as high-priority progress, so the message can still be answered with `inReplyTo` and the report stays outside the signal rate cap.
+  - A progress report wakes a person's session (not a side session, not a work-item run) when no session has woken it for 15 minutes, so these check-ins wake it at most four times an hour. Progress that answers a waiting origin (above) isn't held to that interval. Updates in between still replace each other quietly.
+
+- Updated dependencies [[`7c6156e`](https://github.com/mastra-ai/mastra/commit/7c6156e34b097c1bcfc70e801663b1f5feba9a8f), [`ce654f1`](https://github.com/mastra-ai/mastra/commit/ce654f18ebd5668d0e288d72629905898d3ffb86), [`35d3300`](https://github.com/mastra-ai/mastra/commit/35d3300934aa922020472d971d916aa99cd863f8), [`7e8f030`](https://github.com/mastra-ai/mastra/commit/7e8f03099fb2df723f43233fe7e44009d188115c)]:
+  - @mastra/core@1.92.0-alpha.7
+  - @mastra/code-sdk@1.25.0-alpha.7
+  - @mastra/mcp@2.13.3-alpha.2
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/server@1.92.0-alpha.7
+
+## 0.36.0-alpha.6
+
+### Patch Changes
+
+- Updated dependencies [[`ce324e9`](https://github.com/mastra-ai/mastra/commit/ce324e933194467bb703b6dc26c7de09962cccaf), [`be820d4`](https://github.com/mastra-ai/mastra/commit/be820d4b0979aa3ec1da78f06148b702f16fdf51), [`ce2e3bc`](https://github.com/mastra-ai/mastra/commit/ce2e3bc1b45ebcf4b001e3c389df1fd6d7519cfe), [`d6c64de`](https://github.com/mastra-ai/mastra/commit/d6c64de6ca1d540daa03ff5272733c93cd600e23), [`e88824d`](https://github.com/mastra-ai/mastra/commit/e88824d2abe86cb6d28138ad90b1c5d862331d0b), [`45ebb38`](https://github.com/mastra-ai/mastra/commit/45ebb38a9d48ce747f661ed35532e1f26510d98b), [`f3cc1e5`](https://github.com/mastra-ai/mastra/commit/f3cc1e582848a1251a5f6a4f3ccbc447e17df839), [`22c0056`](https://github.com/mastra-ai/mastra/commit/22c00563ae5289e788f27e323b8ad622e5e292c0)]:
+  - @mastra/core@1.92.0-alpha.6
+  - @mastra/server@1.92.0-alpha.6
+  - @mastra/code-sdk@1.25.0-alpha.6
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/mcp@2.13.3-alpha.2
+
+## 0.36.0-alpha.5
+
+### Patch Changes
+
+- Updated dependencies [[`2471ff7`](https://github.com/mastra-ai/mastra/commit/2471ff73f040f53c0fc7ebcfaf8f8a3d34f7647d), [`32a8dd9`](https://github.com/mastra-ai/mastra/commit/32a8dd91cca18d23599df3ca19c4faab128301b0), [`54b4cd4`](https://github.com/mastra-ai/mastra/commit/54b4cd4a74fab55d495ab9aab039b486197c170d), [`8e2b4e7`](https://github.com/mastra-ai/mastra/commit/8e2b4e7e13b242c457314d31706d159d95a4beff), [`6b459e8`](https://github.com/mastra-ai/mastra/commit/6b459e8b5f8cf6c85a99a66f4ee972847dc33279), [`5859db7`](https://github.com/mastra-ai/mastra/commit/5859db7ac00644491721074566deb2d6bb3fbef6), [`bb6140c`](https://github.com/mastra-ai/mastra/commit/bb6140c7d8314b2ceb1895860465c1089333ea31), [`4c3aabe`](https://github.com/mastra-ai/mastra/commit/4c3aabecd8d80f6402909619c186f808a6d5e55f), [`229f47c`](https://github.com/mastra-ai/mastra/commit/229f47c308b4567edf6fa053c97ccc9eee8ea1c1)]:
+  - @mastra/core@1.92.0-alpha.5
+  - @mastra/platform-workspace@2.2.1-alpha.0
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/code-sdk@1.25.0-alpha.5
+  - @mastra/mcp@2.13.3-alpha.2
+  - @mastra/server@1.92.0-alpha.5
+
+## 0.36.0-alpha.4
+
+### Patch Changes
+
+- Updated dependencies [[`e3642b1`](https://github.com/mastra-ai/mastra/commit/e3642b1784d48bac1fd2aae46c77fd3a534e0ed8), [`7bd94e0`](https://github.com/mastra-ai/mastra/commit/7bd94e0e5733ec8fbc8043832043c8a280afc30e), [`f7871aa`](https://github.com/mastra-ai/mastra/commit/f7871aa6a0088cc19e241176b8f6c2a778e92de8), [`eaee8e6`](https://github.com/mastra-ai/mastra/commit/eaee8e608c29dd334dd828ed70097d77b31d8b6c), [`747e23d`](https://github.com/mastra-ai/mastra/commit/747e23de6cc6afb6365f32c3b2e520b072cfc72e), [`446c2c5`](https://github.com/mastra-ai/mastra/commit/446c2c5f563f762732b5d530f0b21b96a1c1d641), [`a1ead48`](https://github.com/mastra-ai/mastra/commit/a1ead487f053cd59b82f494082b21b2e25179d6c), [`066faef`](https://github.com/mastra-ai/mastra/commit/066faef86099106c8d3637e22b8a473f46c79351), [`13b529c`](https://github.com/mastra-ai/mastra/commit/13b529c8e3d53546a483927831f6a20f71c1d161), [`bff3caf`](https://github.com/mastra-ai/mastra/commit/bff3cafb9fd454c9492e4b79e480bda84afb6036), [`3406d56`](https://github.com/mastra-ai/mastra/commit/3406d5652f8cbfbdd0cceeca6c5edcecc7ce442a), [`1920a8c`](https://github.com/mastra-ai/mastra/commit/1920a8cd5c38d1d293c3f84d452901dad43b86fb), [`6745d20`](https://github.com/mastra-ai/mastra/commit/6745d20b23b363cba6a690d94abe25523cb1057b), [`440c5be`](https://github.com/mastra-ai/mastra/commit/440c5be411bd813cc24918cda448a1df51d39132), [`b28c443`](https://github.com/mastra-ai/mastra/commit/b28c443d3ee9b34e2e3a6e18ce2a40b261e6bdd9), [`7bd94e0`](https://github.com/mastra-ai/mastra/commit/7bd94e0e5733ec8fbc8043832043c8a280afc30e)]:
+  - @mastra/server@1.92.0-alpha.4
+  - @mastra/code-sdk@1.25.0-alpha.4
+  - @mastra/core@1.92.0-alpha.4
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/mcp@2.13.3-alpha.2
+
+## 0.36.0-alpha.3
+
+### Patch Changes
+
+- Updated dependencies [[`a903b9d`](https://github.com/mastra-ai/mastra/commit/a903b9d94623587c5d0c89a49ba930f1d441e032), [`e6a46fa`](https://github.com/mastra-ai/mastra/commit/e6a46fabee375fe45e24d8db276f2a6463fe41a5), [`54666df`](https://github.com/mastra-ai/mastra/commit/54666df01889252ba76a47c6e2581a10161df290), [`631294a`](https://github.com/mastra-ai/mastra/commit/631294afe782fd8a04022cd6ad7fc61507bee676), [`58b26b1`](https://github.com/mastra-ai/mastra/commit/58b26b1e4272943233759c4fd8d7be6b0df94505), [`e5f9341`](https://github.com/mastra-ai/mastra/commit/e5f93418a0e437b6e59b88ae496730bd1db197d3), [`2dae48d`](https://github.com/mastra-ai/mastra/commit/2dae48d477cebed4ceffa26ba0032b957b4035b4), [`7e29d72`](https://github.com/mastra-ai/mastra/commit/7e29d72cbe009cbda52de55fc366327cf90f2963), [`26ed42e`](https://github.com/mastra-ai/mastra/commit/26ed42e552dc33ebb371ead6a36f74d1b50bdb3c), [`0d28026`](https://github.com/mastra-ai/mastra/commit/0d28026c0795defac952c983a47733c5b06e8580), [`85d90a9`](https://github.com/mastra-ai/mastra/commit/85d90a9151a447ff6d382fbf5f707adb41be65af), [`7ba23ac`](https://github.com/mastra-ai/mastra/commit/7ba23acfa729dd8b50be832cff50a3ad807b5de5), [`4615e9b`](https://github.com/mastra-ai/mastra/commit/4615e9b0847f74c75996ae7300608d6d2eb96f21), [`65f2498`](https://github.com/mastra-ai/mastra/commit/65f249844594b40d7ca7935fbe63430935bd83a3), [`0acaef9`](https://github.com/mastra-ai/mastra/commit/0acaef95b6bc87404a68100831a3e2e8dd55b8b1), [`4a200f6`](https://github.com/mastra-ai/mastra/commit/4a200f6341c1f88ffd110cc164d94b29ea60c0db), [`0370bdb`](https://github.com/mastra-ai/mastra/commit/0370bdbeaee9109e37c0aa41d3609caf669430de)]:
+  - @mastra/core@1.92.0-alpha.3
+  - @mastra/mcp@2.13.3-alpha.2
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/code-sdk@1.25.0-alpha.3
+  - @mastra/server@1.92.0-alpha.3
+
+## 0.36.0-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [[`d388b35`](https://github.com/mastra-ai/mastra/commit/d388b359e9960fc0b1db41be0d65cba3b6fb0fce), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`89148aa`](https://github.com/mastra-ai/mastra/commit/89148aae999bcfa2d479ba62ae53e5ec0737690e), [`54c80a6`](https://github.com/mastra-ai/mastra/commit/54c80a6c2df7ea01c6bc9383baa86bffd6683260), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`a7e6614`](https://github.com/mastra-ai/mastra/commit/a7e6614cbc58bd2a8167dab2bd3caff41fd7c249), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8)]:
+  - @mastra/core@1.92.0-alpha.2
+  - @mastra/mcp@2.13.3-alpha.1
+  - @mastra/server@1.92.0-alpha.2
+  - @mastra/code-sdk@1.25.0-alpha.2
+  - @mastra/auth-workos@1.9.0-alpha.0
+
 ## 0.36.0-alpha.1
 
 ### Minor Changes

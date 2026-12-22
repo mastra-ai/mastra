@@ -824,6 +824,9 @@ export class CoreToolBuilder extends MastraBase {
                   (resumeSchema
                     ? JSON.stringify(standardSchemaToJSONSchema(toStandardSchema(resumeSchema), { io: 'input' }))
                     : undefined),
+                // The tool's own schema stays validated by the tool (refinements, rebuilt tools); only a
+                // schema the caller chose is persisted for resume validation. (#33166)
+                ...(suspendOptions?.resumeSchema === undefined && resumeSchema ? { __toolResumeSchema: true } : {}),
               };
               return execOptions.suspend?.(args, newSuspendOptions);
             },
@@ -1228,6 +1231,7 @@ export class CoreToolBuilder extends MastraBase {
         modelId: model.modelId,
         supportsStructuredOutputs,
         provider: model.provider,
+        specificationVersion: model.specificationVersion,
       };
 
       // OpenAI only needs every field listed as required (nullable) in strict mode. Without strict, that rewrite
@@ -1246,7 +1250,7 @@ export class CoreToolBuilder extends MastraBase {
       schemaCompatLayers.push(
         new OpenAIReasoningSchemaCompatLayer(modelInfo, openAIOptions),
         new OpenAISchemaCompatLayer(modelInfo, openAIOptions),
-        new GoogleSchemaCompatLayer({ ...modelInfo, specificationVersion: model.specificationVersion }),
+        new GoogleSchemaCompatLayer(modelInfo),
         new AnthropicSchemaCompatLayer(modelInfo),
         new DeepSeekSchemaCompatLayer(modelInfo),
         new MetaSchemaCompatLayer(modelInfo),
@@ -1260,7 +1264,7 @@ export class CoreToolBuilder extends MastraBase {
       parameters && !isZodType(parameters) && !isStandardSchemaWithJSON(parameters)
         ? toStandardSchema(parameters)
         : parameters;
-    // A `strict: false` tool is sent as written, but an AI SDK v5 OpenAI request made strict by another tool sends it
+    // A `strict: false` tool is sent as written, but an explicitly strict AI SDK v5 OpenAI request sends it
     // with the strict rewrite anyway (maps as key/value entries, null for left-out fields). Its schema may not be the
     // user's to change, so its arguments are read the way OpenAI sends them; the schema sent is unchanged.
     const validationLayers =

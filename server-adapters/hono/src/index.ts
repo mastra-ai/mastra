@@ -625,13 +625,8 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
 
         // Return 400 Bad Request if body parsing failed (e.g., malformed JSON)
         if (params.bodyParseError) {
-          return c.json(
-            {
-              error: 'Invalid request body',
-              issues: [{ field: 'body', message: params.bodyParseError.message }],
-            },
-            400,
-          );
+          const { status, body } = this.resolveBodyParseError(route, params.bodyParseError);
+          return c.json(body as any, status as any);
         }
 
         if (params.queryParams) {
@@ -663,7 +658,7 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
               error: error instanceof Error ? { message: error.message, stack: error.stack } : error,
             });
             if (isZodError(error)) {
-              const { status, body } = this.resolveValidationError(route, error, 'body');
+              const { status, body } = this.resolveValidationError(route, error, 'body', params.body);
               return c.json(body as any, status as any);
             }
             return c.json(

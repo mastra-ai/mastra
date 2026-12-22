@@ -387,7 +387,10 @@ export class KnowledgeScopeRuntime {
     let page: KnowledgePage | null = null;
     if ('scope' in target) {
       if (!this.compiled.match(target.scope)) {
-        throw new KnowledgeDeclarationError(`Knowledge scope "${target.scope}" does not match a declared scope type.`);
+        throw new KnowledgeDeclarationError(
+          `Knowledge scope "${target.scope}" does not match a declared scope type.`,
+          'KNOWLEDGE_UNDECLARED_SCOPE',
+        );
       }
       [scope] = await storage.getScopesByAddress([target.scope]);
     } else {
@@ -626,7 +629,10 @@ export class KnowledgeScopeRuntime {
   ): Promise<KnowledgePage> {
     const match = this.compiled.match(address);
     if (!match)
-      throw new KnowledgeDeclarationError(`Knowledge scope "${address}" does not match a declared scope type.`);
+      throw new KnowledgeDeclarationError(
+        `Knowledge scope "${address}" does not match a declared scope type.`,
+        'KNOWLEDGE_UNDECLARED_SCOPE',
+      );
     if (ancestors.includes(address))
       throw new KnowledgeDeclarationError(`Knowledge scope placement cycle at "${address}".`);
     // Parent-bound rules need the owner's placement before a template child can be checked.

@@ -8,7 +8,7 @@
     "minimax-m3.1-flash"
   ],
   "reasoning": {
-    "glm-5.3-abliterated": [
+    "minimax-m3.1-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -32,7 +32,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "minimax-m3.1-flash": [
+    "glm-5.3-abliterated": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
