@@ -204,11 +204,7 @@ export function MessageBubble({
       if (!hasVisibleText(part.text)) return null;
       if (entry.message.role === 'user') {
         const activation = parseSkillActivation(part.text);
-        return activation ? (
-          <SkillMessage activation={activation} appearance="inline" />
-        ) : (
-          <MarkdownRenderer>{part.text}</MarkdownRenderer>
-        );
+        return activation ? <SkillMessage activation={activation} /> : <MarkdownRenderer>{part.text}</MarkdownRenderer>;
       }
 
       return (
@@ -277,7 +273,7 @@ export function MessageBubble({
   const view = messageEntryView(entry, parts);
   switch (view.kind) {
     case 'skill':
-      return <SkillMessage activation={view.activation} appearance="inline" />;
+      return <SkillMessage activation={view.activation} />;
     case 'hidden':
       return null;
     case 'notifications':
@@ -299,9 +295,7 @@ export function MessageBubble({
       const { row } = view;
       if (row.kind === 'pinned') return <PinnedKnowledgeActivity pinned={row.pinned} />;
       if (row.kind === 'state') {
-        return (
-          <SignalActivity kind="state" label={row.stateId} mode={row.mode} message={row.text} appearance="inline" />
-        );
+        return <SignalActivity kind="state" label={row.stateId} mode={row.mode} message={row.text} />;
       }
       if (row.kind === 'divider') return <TranscriptDivider label={row.label} />;
       if (row.kind === 'reminder') {
@@ -311,11 +305,10 @@ export function MessageBubble({
             label={row.loadedFile ? 'Project instructions' : 'System reminder'}
             detail={row.loadedFile}
             message={row.text}
-            appearance="inline"
           />
         );
       }
-      return <SignalActivity kind="reactive" label={row.tagName} message={row.text} appearance="inline" />;
+      return <SignalActivity kind="reactive" label={row.tagName} message={row.text} />;
     }
     case 'status':
       return <StatusMetadataCard status={view.status} />;

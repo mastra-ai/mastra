@@ -109,27 +109,27 @@ Creates or resumes the session.
 
 <PropertiesTable
   content={[
-  {
-    name: 'resourceId',
-    type: 'string',
-    isOptional: true,
-    description:
-      "Memory resource that owns the session's threads. When omitted, a session that already exists, or a stored thread with the session id, keeps its resource. Otherwise it defaults to the session id, so a new session created with only an id keeps one resource of its own.",
-  },
-  {
-    name: 'tags',
-    type: 'Record<string, string>',
-    isOptional: true,
-    description:
-      'Scopes initial thread selection. A thread is a resume candidate only when its metadata matches every tag.',
-  },
-  {
-    name: 'threadId',
-    type: 'string',
-    isOptional: true,
-    description: 'Binds the session to one exact thread, creating it with that ID when it does not exist.',
-  },
-]}
+    {
+      name: 'resourceId',
+      type: 'string',
+      isOptional: true,
+      description:
+        "Memory resource that owns the session's threads. When omitted, a session that already exists, or a stored thread with the session id, keeps its resource. Otherwise it defaults to the session id, so a new session created with only an id keeps one resource of its own.",
+    },
+    {
+      name: 'tags',
+      type: 'Record<string, string>',
+      isOptional: true,
+      description:
+        'Scopes initial thread selection. A thread is a resume candidate only when its metadata matches every tag.',
+    },
+    {
+      name: 'threadId',
+      type: 'string',
+      isOptional: true,
+      description: 'Binds the session to one exact thread, creating it with that ID when it does not exist.',
+    },
+  ]}
 />
 
 Returns: `Promise<CreateAgentControllerSessionResponse>`
@@ -140,57 +140,57 @@ Subscribes to the session's event stream over SSE. The promise resolves once the
 
 <PropertiesTable
   content={[
-  {
-    name: 'onEvent',
-    type: '(event: AgentControllerEvent) => void',
-    description: 'Called for each event received over the stream. See Events for the event types.',
-  },
-  {
-    name: 'onError',
-    type: '(error: unknown) => void',
-    isOptional: true,
-    description:
-      'Called when the stream errors or ends and no further reconnect will be attempted. The subscription is dead after this fires.',
-  },
-  {
-    name: 'onReconnect',
-    type: '() => void',
-    isOptional: true,
-    description:
-      'Called each time the stream is re-established after a drop. The server does not replay events missed while disconnected, so re-sync from here with `session.state()` and, for the message gap, `session.listMessages()`.',
-  },
-  {
-    name: 'reconnect',
-    type: 'boolean | { maxRetries?: number; delayMs?: number; maxDelayMs?: number }',
-    isOptional: true,
-    description:
-      'Re-establishes the stream after an established stream drops. Retries back off exponentially from `delayMs` (default `1000`) up to `maxDelayMs` (default `30000`). `maxRetries` (default `Infinity`) bounds the attempts per outage and resets once a connection is re-established. When retries are exhausted, `onError` fires. A reconnect request that fails with a 4xx (other than `408` and `429`) or `501` stops reconnecting immediately and passes that `MastraClientError` to `onError`.',
-  },
-  {
-    name: 'idleTimeoutMs',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '60000',
-    description:
-      'Treats the stream as dropped after this many milliseconds without receiving any data. Server heartbeats, sent every 25 seconds, reset the timer, so only a silent connection, such as one left half-open by laptop sleep or a proxy timeout, trips it. A timeout is handled like any other drop: it triggers `reconnect` and `onReconnect` when reconnect is enabled, otherwise `onError`. Also bounds opening the stream: `subscribe()` rejects, and a reconnect attempt counts as failed, when no response arrives in time. Set to `0` to disable.',
-  },
-  {
-    name: 'withRunStatus',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      'Set to `true` to receive `run_status` events with the run ID, status, and failure details when available. The option applies only to this subscription and stays enabled on reconnect.',
-  },
-  {
-    name: 'displayState',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'true',
-    description:
-      'Set to `false` to receive no `display_state_changed` snapshots, including the one that opens the stream. The stream then opens with the session state as ordinary events instead: a `message_start` for the reply in flight, the latest `om_status`, and a `usage_update` carrying the token total. Use this when the client keeps its own state from events, since each snapshot carries the whole display state.',
-  },
-]}
+    {
+      name: 'onEvent',
+      type: '(event: AgentControllerEvent) => void',
+      description: 'Called for each event received over the stream. See Events for the event types.',
+    },
+    {
+      name: 'onError',
+      type: '(error: unknown) => void',
+      isOptional: true,
+      description:
+        'Called when the stream errors or ends and no further reconnect will be attempted. The subscription is dead after this fires.',
+    },
+    {
+      name: 'onReconnect',
+      type: '() => void',
+      isOptional: true,
+      description:
+        'Called each time the stream is re-established after a drop. The server does not replay events missed while disconnected, so re-sync from here with `session.state()` and, for the message gap, `session.listMessages()`.',
+    },
+    {
+      name: 'reconnect',
+      type: 'boolean | { maxRetries?: number; delayMs?: number; maxDelayMs?: number }',
+      isOptional: true,
+      description:
+        'Re-establishes the stream after an established stream drops. Retries back off exponentially from `delayMs` (default `1000`) up to `maxDelayMs` (default `30000`). `maxRetries` (default `Infinity`) bounds the attempts per outage and resets once a connection is re-established. When retries are exhausted, `onError` fires. A reconnect request that fails with a 4xx (other than `408` and `429`) or `501` stops reconnecting immediately and passes that `MastraClientError` to `onError`.',
+    },
+    {
+      name: 'idleTimeoutMs',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '60000',
+      description:
+        'Treats the stream as dropped after this many milliseconds without receiving any data. Server heartbeats, sent every 25 seconds, reset the timer, so only a silent connection, such as one left half-open by laptop sleep or a proxy timeout, trips it. A timeout is handled like any other drop: it triggers `reconnect` and `onReconnect` when reconnect is enabled, otherwise `onError`. Also bounds opening the stream: `subscribe()` rejects, and a reconnect attempt counts as failed, when no response arrives in time. Set to `0` to disable.',
+    },
+    {
+      name: 'withRunStatus',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        'Set to `true` to receive `run_status` events with the run ID, status, and failure details when available. The option applies only to this subscription and stays enabled on reconnect.',
+    },
+    {
+      name: 'displayState',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'true',
+      description:
+        'Set to `false` to receive no `display_state_changed` snapshots, including the one that opens the stream. The stream then opens with the session state as ordinary events instead: a `message_start` for the reply in flight, the latest `om_status`, and a `usage_update` carrying the token total. Use this when the client keeps its own state from events, since each snapshot carries the whole display state.',
+    },
+  ]}
 />
 
 Returns: `Promise<AgentControllerSubscription>`, an object with an `unsubscribe()` method that stops reading and releases the stream.

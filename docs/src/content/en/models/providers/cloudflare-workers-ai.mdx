@@ -59,18 +59,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.555
   },
   {
-    "model": "cloudflare-workers-ai/@cf/cloudflare/clairic-flash",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": 65536,
-    "maxOutput": 65536,
-    "inputCost": 0.1,
-    "outputCost": null
-  },
-  {
     "model": "cloudflare-workers-ai/@cf/daily-co/phonellm-mini-alpha-2",
     "imageInput": false,
     "audioInput": false,
@@ -79,8 +67,20 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": false,
     "contextWindow": 262140,
     "maxOutput": 262140,
-    "inputCost": 0.06,
-    "outputCost": 0.24
+    "inputCost": 0.0011,
+    "outputCost": 0.0011
+  },
+  {
+    "model": "cloudflare-workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 384000,
+    "inputCost": 0.3,
+    "outputCost": 1.2
   },
   {
     "model": "cloudflare-workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214",
@@ -165,6 +165,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.484,
     "outputCost": 0.03
+  },
+  {
+    "model": "cloudflare-workers-ai/@cf/mistral/mistral-7b-instruct-v0.2-lora",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 15000,
+    "maxOutput": 15000,
+    "inputCost": null,
+    "outputCost": 0.0001
   },
   {
     "model": "cloudflare-workers-ai/@cf/mistralai/mistral-small-3.1-24b-instruct",

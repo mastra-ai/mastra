@@ -20,6 +20,7 @@ import type { Agent } from '../agent';
 import { whenRunStepsSettle } from '../run-lease-fence';
 import type { AgentStreamBus } from '../streams/bus';
 import { AGENT_STREAM_TOPIC } from '../streams/constants';
+import { errorEventFieldsOf } from '../streams/events';
 import { releaseRemoteAbortListener } from './abort-transport';
 import { AgentStreamEventTypes, DurableStepIds, shouldRejectStream } from './constants';
 import type { DefaultAgentExecutionEngine, TerminalPublishWrapper } from './execution-engine';
@@ -672,7 +673,7 @@ export class DurableRunRuntime {
       type: AgentStreamEventTypes.ERROR,
       runId,
       data: {
-        error: { ...(error instanceof MastraError ? { id: error.id } : {}), name: error.name, message: error.message },
+        error: errorEventFieldsOf(error),
         ...(delivery ? { delivery } : {}),
       },
     };

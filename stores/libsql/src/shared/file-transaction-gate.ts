@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import type { Client, Transaction, TransactionMode } from '@libsql/client';
+import { markReadsGated } from './single-connection-client';
 
 interface OpenTransaction {
   owner: Client;
@@ -155,7 +156,7 @@ export function gateLocalFileClient(client: Client, key: string, { maxWaitMs = 5
       }
     },
   });
-  return gated;
+  return markReadsGated(gated);
 }
 
 /** Applies {@link gateLocalFileClient} when `url` is a local database file; returns `client` otherwise. */

@@ -169,4 +169,16 @@ describe('Malformed JSON Body Handling', () => {
       }
     });
   });
+  it('answers malformed JSON on the A2A endpoint with a JSON-RPC parse error', async () => {
+    const response = await app.fetch(
+      new Request('http://localhost/api/a2a/test-agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{"jsonrpc":"2.0","id":1,',
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ jsonrpc: '2.0', id: null, error: { code: -32700 } });
+  });
 });

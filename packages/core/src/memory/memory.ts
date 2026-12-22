@@ -383,7 +383,7 @@ https://mastra.ai/en/docs/memory/overview`,
 
   /**
    * Determine the embedder's output dimension: the configured `embeddingDimension` when set,
-   * otherwise probe the embedder. The probe result is cached so subsequent calls are free.
+   * otherwise probe the embedder. A successful probe is cached so subsequent calls are free.
    */
   protected async getEmbeddingDimension(): Promise<number | undefined> {
     if (!this.embedder) return undefined;
@@ -415,6 +415,12 @@ https://mastra.ai/en/docs/memory/overview`,
           );
         }
       })();
+      // A failed probe (rate limit, 503, cold start) must not disable semantic recall for the
+      // life of this instance, so drop it and let the next call probe again.
+      const probe = this._embeddingDimensionPromise;
+      probe.catch(() => {
+        if (this._embeddingDimensionPromise === probe) this._embeddingDimensionPromise = undefined;
+      });
     }
     return this._embeddingDimensionPromise;
   }
