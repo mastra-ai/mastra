@@ -47,6 +47,11 @@ export interface IssueReconcilerOptions<TScope = void> {
     dispatch: ResolvedIntakeDispatch,
   ): Record<string, unknown> | Promise<Record<string, unknown>>;
   /**
+   * The title the stored card should take, or undefined to keep its own. Asked
+   * only when `metadata` changed, so the metadata must include the issue's title.
+   */
+  title?(card: Card, issue: IntakeIssue): string | undefined;
+  /**
    * Called when a closed issue (stateType 'completed' or 'canceled') is detected
    * on a non-terminal work item. Use this to replay the close event through
    * the provider's rules ingress.
@@ -131,18 +136,17 @@ function cardMetadata(item: Card): Record<string, unknown> {
 }
 
 /**
- * The metadata a write of `item` builds on. A kept card may be older than the
+ * The card a write of `item` builds on. A kept card may be older than the
  * stored one, and writing its metadata back would undo what changed since, so
  * the card is read again. Null when the card is gone.
  */
-async function storedCardMetadata<TScope>(
+async function storedCard<TScope>(
   options: IssueReconcilerOptions<TScope>,
   project: FactoryProject,
   item: Card,
-): Promise<Record<string, unknown> | null> {
-  if (!options.cards) return cardMetadata(item);
-  const stored = await options.storage.get({ orgId: project.orgId, id: item.id });
-  return stored ? cardMetadata(stored) : null;
+): Promise<Card | null> {
+  if (!options.cards) return item;
+  return options.storage.get({ orgId: project.orgId, id: item.id });
 }
 
 export function createIssueReconciler<TScope = void>(options: IssueReconcilerOptions<TScope>): IssueReconciler<TScope> {
@@ -225,15 +229,15 @@ export function createIssueReconciler<TScope = void>(options: IssueReconcilerOpt
           if (isClosed && !options.isTerminal(item) && options.onClosed) {
             const closedMetadata = withoutUndefined((await options.onClosed(item, issue, project, resolved)) ?? {});
             if (hadMissingMarker || !metadataMatches(baseMetadata, closedMetadata)) {
-              const storedMetadata = await storedCardMetadata(options, project, item);
-              if (!storedMetadata) continue;
+              const stored = await storedCard(options, project, item);
+              if (!stored) continue;
               await options.storage.syncCard({
                 orgId: project.orgId,
                 id: item.id,
                 userId: 'factory-rule-dispatcher',
                 patch: {
                   metadata: {
-                    ...storedMetadata,
+                    ...cardMetadata(stored),
                     ...closedMetadata,
                     ...(hadMissingMarker ? { [EXTERNAL_SOURCE_MISSING_KEY]: undefined } : {}),
                   },
@@ -247,15 +251,17 @@ export function createIssueReconciler<TScope = void>(options: IssueReconcilerOpt
 
           const metadata = withoutUndefined(await options.metadata(item, issue, resolved));
           if (!hadMissingMarker && metadataMatches(baseMetadata, metadata)) continue;
-          const storedMetadata = await storedCardMetadata(options, project, item);
-          if (!storedMetadata) continue;
+          const stored = await storedCard(options, project, item);
+          if (!stored) continue;
+          const title = options.title?.(stored, issue);
           await options.storage.syncCard({
             orgId: project.orgId,
             id: item.id,
             userId: 'factory-rule-dispatcher',
             patch: {
+              ...(title !== undefined ? { title } : {}),
               metadata: {
-                ...storedMetadata,
+                ...cardMetadata(stored),
                 ...metadata,
                 ...(hadMissingMarker ? { [EXTERNAL_SOURCE_MISSING_KEY]: undefined } : {}),
               },

@@ -3,6 +3,7 @@ import { toBoardSource } from '../../boards/project-boards.js';
 import type { IntegrationContext } from '../base.js';
 import { createIssueReconciler } from '../issue-reconciler.js';
 import type { IssueReconcileSummary } from '../issue-reconciler.js';
+import { linearCardTitle } from './default-rules.js';
 import { createLinearIntakeDiscovery, issueToIngress } from './intake-discovery.js';
 import type { LinearIntegration } from './integration.js';
 import { LinearRules } from './rules.js';
@@ -52,6 +53,7 @@ export function attachLinearIssueReconciler(
       // Persist explicit removal too; omitting the key would retain stale membership.
       linearProjectId: issue.projectId ?? null,
       identifier: issue.identifier,
+      linearTitle: linearCardTitle(issue),
       linearState: issue.state,
       linearStateType: issue.stateType,
       linearPriority: issue.priority,
@@ -63,6 +65,13 @@ export function attachLinearIssueReconciler(
       author: issue.author,
       labels: issue.labels ?? [],
     }),
+    // A title that is no longer the last synced one was edited by a user, so it stays.
+    title: (card, issue) => {
+      const synced = card.metadata?.linearTitle;
+      const untouched =
+        typeof synced === 'string' ? card.title === synced : card.title.startsWith(`${issue.identifier}: `);
+      return untouched ? linearCardTitle(issue) : undefined;
+    },
     onClosed: async (item, issue, project) => {
       await rules.ingest({
         orgId: project.orgId,
