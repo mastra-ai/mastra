@@ -1,6 +1,6 @@
 {
   "name": "@mastra/core",
-  "version": "1.92.0-alpha.9",
+  "version": "1.92.0-alpha.10",
   "license": "Apache-2.0",
   "type": "module",
   "main": "dist/index.js",
@@ -360,6 +360,16 @@
       "require": {
         "types": "./dist/llm/reasoning/index.d.ts",
         "default": "./dist/llm/reasoning/index.cjs"
+      }
+    },
+    "./llm/model-order": {
+      "import": {
+        "types": "./dist/llm/model-order.d.ts",
+        "default": "./dist/llm/model-order.js"
+      },
+      "require": {
+        "types": "./dist/llm/model-order.d.ts",
+        "default": "./dist/llm/model-order.cjs"
       }
     },
     "./memory/om-events": {

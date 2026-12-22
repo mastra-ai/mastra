@@ -1,5 +1,37 @@
 # mastra
 
+## 1.45.0-alpha.10
+
+### Minor Changes
+
+- Added `mastra agents team` to show a project's agent team: its guidance, its agents, and the groups their connection allowlists form. Pass `--agent <id>` to see one agent's group, who it can reach and who can reach it. Also added `mastra agents relationship get|list|set|clear` to read and manage the notes agents keep about each other, and `mastra agents guidance get|set` to manage the team guidance. ([#34097](https://github.com/mastra-ai/mastra/pull/34097))
+
+  ```bash
+  mastra agents team
+  mastra agents team --agent triage
+  mastra agents relationship get triage billing
+  mastra agents relationship list triage
+  mastra agents relationship set triage billing --note "Hand refund questions to Billing."
+  mastra agents guidance set --file guidance.md
+  ```
+
+### Patch Changes
+
+- Improved the "Provider sign-in required" error in Factory chats. You can now sign in to the provider or add an API key right from the error, then continue the run. When the Factory started the session itself, the error links to the model routing settings instead of saying that "Factory needs to reconnect". ([#34236](https://github.com/mastra-ai/mastra/pull/34236))
+
+- Fixed `mastra scorers add` generating scorers that use `gpt-4o-mini`, which OpenAI shuts down on January 14, 2027. New scorers now use `gpt-6-luna`. Scorers you already generated are not changed, so update their `model` before that date. ([#34154](https://github.com/mastra-ai/mastra/pull/34154))
+
+- Fixed `mastra dev` and `mastra build` getting slow when a standalone app has a `pnpm-workspace.yaml` without a `packages` list, or with a pattern like `**`, and a large data folder. They no longer search the whole project for workspace packages when the app only uses installed packages. ([#34219](https://github.com/mastra-ai/mastra/pull/34219))
+
+- Added `POST /vault/requests/submit`, which saves the credential a user enters when an agent asks for one. Only the signed-in user who was asked can answer, and the response returns the grant ID and hosts, never the values. ([#34200](https://github.com/mastra-ai/mastra/pull/34200))
+
+  Any role that can run agents (`agents:execute`) can answer a request; no new permission is needed.
+
+- Updated dependencies [[`0f06e84`](https://github.com/mastra-ai/mastra/commit/0f06e842854f46569941537aa2f87e5c973f3eb0), [`823093f`](https://github.com/mastra-ai/mastra/commit/823093f2f4ad3d96b4582e0eb26281e281d580af), [`236d3f9`](https://github.com/mastra-ai/mastra/commit/236d3f9829301774615d73a201b8bf29400b020f), [`5a82aae`](https://github.com/mastra-ai/mastra/commit/5a82aae7807eb40f0181dfad8819dee354fef2d6), [`2b07e29`](https://github.com/mastra-ai/mastra/commit/2b07e290531a34d7877bd0c13ed88db1b1d94b86), [`9b4bb7d`](https://github.com/mastra-ai/mastra/commit/9b4bb7dc795cd4c59891448348b13bf51977c060), [`d98a50b`](https://github.com/mastra-ai/mastra/commit/d98a50b2dce824e493670a088481b4d5e53dae66), [`339a939`](https://github.com/mastra-ai/mastra/commit/339a939d3144f845884ffa20ef6626c5b7411b5a), [`8df87e8`](https://github.com/mastra-ai/mastra/commit/8df87e8441295f77c50628d4119a82e80aa88a45), [`f29fe03`](https://github.com/mastra-ai/mastra/commit/f29fe03f8157046c0c4c77b8cdf941c00c4e3d57), [`fdd1d2d`](https://github.com/mastra-ai/mastra/commit/fdd1d2d6716538dd7b185ab1eaae85d19f2b5254), [`c86aad2`](https://github.com/mastra-ai/mastra/commit/c86aad2c0be3d3d71802099f7f237f41c4fabf2e), [`2772dc2`](https://github.com/mastra-ai/mastra/commit/2772dc2de133adcde3febf3ebc4992a5f6f24c99), [`157425a`](https://github.com/mastra-ai/mastra/commit/157425a4cb4fd3247bcf4ae52441fd591b762879), [`d7ce95a`](https://github.com/mastra-ai/mastra/commit/d7ce95a763e560ad10639d827c43534f58d752d9), [`051bd55`](https://github.com/mastra-ai/mastra/commit/051bd5523c46330fa93a1319654f5b0d78c6321f), [`53d1439`](https://github.com/mastra-ai/mastra/commit/53d14394c85401f176af4ef2502bf5abf98a8f97), [`997586a`](https://github.com/mastra-ai/mastra/commit/997586a7126e7f3edcb86e2564a2bb10ebd23d55), [`ea93c63`](https://github.com/mastra-ai/mastra/commit/ea93c6399f56f17a0481447b40c2463cb6f55d44), [`da9c22b`](https://github.com/mastra-ai/mastra/commit/da9c22bd974d7ac1fd245645220f0497a97f9ab0), [`520b73e`](https://github.com/mastra-ai/mastra/commit/520b73ee6b774d1ab53c35a06767e9d2285ce3a6), [`4f59d91`](https://github.com/mastra-ai/mastra/commit/4f59d9121de1b7ef1536eb1f5f85150c999739a9), [`c803749`](https://github.com/mastra-ai/mastra/commit/c803749d7577628dd1f48549bcd7eac2f8d7eb55), [`827c228`](https://github.com/mastra-ai/mastra/commit/827c2282eca1a3afd4a7850862ab7306ab094b33), [`baa654f`](https://github.com/mastra-ai/mastra/commit/baa654f9bdca3b4d7d09f87b2ae0bfe247b10dbe), [`f12dc21`](https://github.com/mastra-ai/mastra/commit/f12dc218b26384f46b640fcf8eb64f71848e26c3), [`c985913`](https://github.com/mastra-ai/mastra/commit/c98591370bce09f0821a00eb9b5974886e5b819e), [`e9aac71`](https://github.com/mastra-ai/mastra/commit/e9aac71b17a276b0ba3538737fe42530470eca75), [`ba3f866`](https://github.com/mastra-ai/mastra/commit/ba3f866abb53494830d089f90ffce09c1683e9b9), [`b861414`](https://github.com/mastra-ai/mastra/commit/b861414164c32cbd7bc1b06b833a4b9fbef568cc), [`01c7687`](https://github.com/mastra-ai/mastra/commit/01c7687fa5a404b60bb3e80e59d7578702a64ccc), [`7bd1fce`](https://github.com/mastra-ai/mastra/commit/7bd1fceff42ae97372a2c0bfed66cda638ac8d44), [`41cbad8`](https://github.com/mastra-ai/mastra/commit/41cbad871952c5723584a10c123e04413ea51117), [`f453c7e`](https://github.com/mastra-ai/mastra/commit/f453c7e02ca800ecd9b79efc369672f199afd987), [`e42c3a9`](https://github.com/mastra-ai/mastra/commit/e42c3a9fb180f72ccfd755bcf272ff1f238b5b7d), [`fbcc359`](https://github.com/mastra-ai/mastra/commit/fbcc359e993033a3f1580f8283feab642768ed9f), [`5298ca1`](https://github.com/mastra-ai/mastra/commit/5298ca15bef345fe401000f29d28bd916ba77aa6), [`aaf0582`](https://github.com/mastra-ai/mastra/commit/aaf0582482c3ae2e9f9d474082f348d4340f3fb7), [`f1a4cb1`](https://github.com/mastra-ai/mastra/commit/f1a4cb14edbd8336f458227e130496410308fdf4)]:
+  - @mastra/core@1.92.0-alpha.10
+  - @mastra/platform@0.6.0-alpha.10
+  - @mastra/deployer@1.92.0-alpha.10
+
 ## 1.44.2-alpha.9
 
 ### Patch Changes

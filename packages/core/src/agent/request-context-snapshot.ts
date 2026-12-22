@@ -133,6 +133,11 @@ export function restoreRequestContext(
     if (isRestoredWorkerControllerContext(controller)) {
       restored.set('controller', controller);
     }
+    // The snapshot leaves out the run's memory context; the engine rebuilds it on the run-level context.
+    // Processors that find the run's thread through it (a channel posting to the thread) need it.
+    if (runLevel?.has('MastraMemory')) {
+      restored.set('MastraMemory', runLevel.get('MastraMemory'));
+    }
     restoreRunAgentScopes(restored, scopeGrant);
     return restored;
   }

@@ -24,6 +24,7 @@ import { buildMemoryHeaders, mergeLlmCallHeaders } from '../../../../loop/shared
 import { persistUnavailableAttachments } from '../../../../loop/shared/persist-unavailable-attachments';
 import { readToolResultFromMessageList } from '../../../../loop/shared/read-tool-result';
 import { recordTerminalErrorMessage } from '../../../../loop/shared/record-terminal-error-message';
+import { remapReusedToolCallIds } from '../../../../loop/shared/remap-reused-tool-call-ids';
 import { snapshotSignalOutcome } from '../../../../loop/shared/signal-outcome';
 import { STEP_CONTENT_CHUNK_TYPES } from '../../../../loop/shared/step-content-chunk-types';
 import { processAndEmitChunk } from '../../../../loop/shared/steps/process-chunk-core';
@@ -2262,14 +2263,19 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               }
             }
 
+            const modelStream = remapReusedToolCallIds(
+              modelResult as unknown as NodeReadableStream<ChunkType>,
+              messageList,
+              resolveToolDef,
+            );
             const providerStream =
               listensForSignals && !cachedResponse
                 ? watchInterruptibleStream(
-                    modelResult as unknown as NodeReadableStream<ChunkType>,
+                    modelStream as unknown as NodeReadableStream<ChunkType>,
                     interruption.signal,
                     () => (interruptible = false),
                   )
-                : modelResult;
+                : modelStream;
 
             // 10. Create output stream to process chunks
             // Note: We cast through any to handle the web/node ReadableStream type mismatch

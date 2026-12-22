@@ -1,5 +1,11 @@
 # @mastra/schema-compat
 
+## 1.5.0-alpha.2
+
+### Patch Changes
+
+- Fixed nullable tool fields being sent to Gemini with the unsupported `nullable` keyword when using AI SDK 7 Google models. They are now sent as standard JSON Schema null types. This also covers the fields that `autoResumeSuspendedTools` adds to every tool. Older AI SDK versions are unchanged. ([#34226](https://github.com/mastra-ai/mastra/pull/34226))
+
 ## 1.5.0-alpha.1
 
 ### Patch Changes
