@@ -291,10 +291,10 @@ class TemporalExecutionEngine {
     return payload;
   }
 
-  // The run is suspended while a step waits for its resume, also after a parallel step next to it
-  // ended or resumed. A client that waits for the run reads this status.
-  reportStatus(stepResults) {
-    const suspended = [...this.suspendedSteps];
+  // The run is suspended when a step waits for its resume and no parallel step next to it still
+  // runs or has failed. A client that waits for the run reads this status.
+  reportStatus(stepResults, group) {
+    const suspended = group?.running > 0 || group?.failed ? [] : [...this.suspendedSteps];
     this.currentResult = {
       status: suspended.length > 0 ? 'suspended' : 'running',
       input: this.initData,
@@ -340,10 +340,10 @@ class TemporalExecutionEngine {
         }
       }
       this.suspendedSteps.add(id);
-      this.reportStatus(stepResults);
       if (group) {
         group.running--;
       }
+      this.reportStatus(stepResults, group);
       try {
         // The run is suspended only when nothing in it still runs. A sibling branch that still runs
         // keeps the run span open, so its failure still fails the run span.
@@ -372,7 +372,7 @@ class TemporalExecutionEngine {
           }
         }
       }
-      this.reportStatus(stepResults);
+      this.reportStatus(stepResults, group);
       if (this.suspendedSpan) {
         const suspendedSpan = this.suspendedSpan;
         this.suspendedSpan = undefined;
@@ -405,7 +405,7 @@ class TemporalExecutionEngine {
       startedAt,
       endedAt: Date.now()
     };
-    this.reportStatus(stepResults);
+    this.reportStatus(stepResults, group);
     return output;
   }
   activityParams(inputData, extra = {}) {
@@ -527,6 +527,7 @@ class TemporalExecutionEngine {
           };
           const settled = await Promise.allSettled(entry.steps.map(step => this.executeEntry(step, inputData, stepResults, group).then(output => {
             group.running--;
+            this.reportStatus(stepResults, group);
             // The last running branch ended while another waits for its resume.
             if (this.runSpan?.snapshot && group.running === 0 && this.suspendedSteps.size > 0) {
               return this.suspendRunSpan().then(() => output);

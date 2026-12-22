@@ -260,12 +260,14 @@ describe('temporal workflow runtime helper module', () => {
   });
 
   // A client waits for this status: `start()` and `resume()` return when the run is suspended.
-  it('stays suspended when a parallel step ends or resumes next to a suspended one', async () => {
+  it('is suspended while a parallel step waits for its resume and none next to it runs', async () => {
     const suspension = { __temporalSuspension: true, suspendPayload: { reason: 'approval' } };
     const approval = vi.fn().mockResolvedValueOnce(suspension).mockResolvedValueOnce({ approved: true });
     const review = vi.fn().mockResolvedValueOnce(suspension).mockResolvedValueOnce({ reviewed: true });
+    let statusWhileCheckRuns: unknown;
     const check = vi.fn(async () => {
       await vi.waitFor(() => expect(condition).toHaveBeenCalledTimes(2));
+      statusWhileCheckRuns = signalHandlers.get('mastra.status')?.().status;
       return { checked: true };
     });
     proxyActivities.mockReturnValue({ approval, review, check });
@@ -281,15 +283,43 @@ describe('temporal workflow runtime helper module', () => {
     const run = workflow({ inputData: {} });
     const status = () => signalHandlers.get('mastra.status')?.();
 
-    await vi.waitFor(() => expect(status()).toMatchObject({ steps: { check: { status: 'success' } } }));
-    expect(status()).toMatchObject({ status: 'suspended', suspended: [['approval'], ['review']] });
+    await vi.waitFor(() =>
+      expect(status()).toMatchObject({ status: 'suspended', suspended: [['approval'], ['review']] }),
+    );
+    expect(statusWhileCheckRuns).toBe('running');
 
     signalHandlers.get('mastra.resume')?.({ step: 'approval', resumeData: { approved: true } });
     await vi.waitFor(() => expect(status()).toMatchObject({ steps: { approval: { status: 'success' } } }));
-    expect(status()).toMatchObject({ status: 'suspended', suspended: [['review']] });
+    await vi.waitFor(() => expect(status()).toMatchObject({ status: 'suspended', suspended: [['review']] }));
 
     signalHandlers.get('mastra.resume')?.({ step: 'review', resumeData: { reviewed: true } });
     await expect(run).resolves.toMatchObject({ status: 'success' });
+  });
+
+  it('is not suspended after a resumed parallel step fails', async () => {
+    const suspension = { __temporalSuspension: true, suspendPayload: { reason: 'approval' } };
+    const approval = vi
+      .fn()
+      .mockResolvedValueOnce(suspension)
+      .mockRejectedValueOnce(ApplicationFailure.nonRetryable('approval failed'));
+    const review = vi.fn().mockResolvedValue(suspension);
+    proxyActivities.mockReturnValue({ approval, review });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('approval-workflow')
+      .parallel([
+        { type: 'step', step: { id: 'approval' } },
+        { type: 'step', step: { id: 'review' } },
+      ])
+      .commit();
+    const run = workflow({ inputData: {} });
+    const status = () => signalHandlers.get('mastra.status')?.();
+
+    await vi.waitFor(() => expect(status()).toMatchObject({ status: 'suspended' }));
+    signalHandlers.get('mastra.resume')?.({ step: 'approval', resumeData: { approved: true } });
+
+    await expect(run).rejects.toMatchObject({ message: 'approval failed' });
+    expect(status()).toMatchObject({ status: 'running', steps: { approval: { status: 'failed' } } });
   });
 
   // A local run fails a `.parallel()` with a failed branch even when another branch suspended.
