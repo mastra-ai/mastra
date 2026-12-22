@@ -747,6 +747,42 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     expect(abort.eventId).toBe(`${output.runId}:abort`);
   });
 
+  // A durable run reports its abort after its stream ends, in the step that ends the run, which its worker waits for.
+  (isDurableEngineVariant(engine) ? it.skip : it)(
+    'report a run aborted while it streams before its stream ends',
+    async () => {
+      const log: Logged[] = [];
+      const llm = getMock();
+      llm.on({ endpoint: 'chat' }, { content: LONG_REPLY }, { chunkSize: 4, latency: 30 });
+      const hooks = recordingHooks('agent', log);
+      const { agent } = await createSharedAgent(llm, {
+        engine,
+        runHooks: {
+          ...hooks,
+          onAbort: async (event: any) => {
+            await new Promise(resolve => setTimeout(resolve, 300));
+            await hooks.onAbort!(event);
+          },
+        },
+      });
+      const controller = new AbortController();
+
+      const result: any = await agent.stream('What is the status of alpha?', { abortSignal: controller.signal });
+      const output = result.output ?? result;
+      try {
+        for await (const chunk of output.fullStream) {
+          if (chunk.type === 'text-delta') controller.abort();
+        }
+      } catch {
+        // Durable streams can reject with AbortError after the abort chunk.
+      }
+      result.cleanup?.();
+
+      // A short-lived process may exit once the stream ends, so the hook must have run by then.
+      expect(sequence(log)).toEqual(['agent:onAbort']);
+    },
+  );
+
   it.each(['runHooks.onAbort', "the call's onAbort"])(
     'report a run aborted before its deadline as aborted, when %s outlasts the deadline',
     async slow => {
