@@ -4,7 +4,7 @@ import { z } from 'zod/v4';
 import { standardSchemaToJSONSchema } from '../standard-schema/standard-schema';
 import type { ModelInformation } from '../types';
 import { AnthropicSchemaCompatLayer } from './anthropic';
-import { createSuite } from './test-suite';
+import { createSuite, testArrayWithoutItems } from './test-suite';
 
 describe('AnthropicSchemaCompatLayer', () => {
   const modelInfo: ModelInformation = {
@@ -15,17 +15,7 @@ describe('AnthropicSchemaCompatLayer', () => {
 
   const layer = new AnthropicSchemaCompatLayer(modelInfo);
   createSuite(layer);
-
-  it('validates array arguments without an items schema', async () => {
-    const compat = layer.processToCompatSchema({
-      type: 'object',
-      properties: { values: { type: 'array' } },
-      required: ['values'],
-    });
-    const value = { values: ['x', null, { nested: 1 }] };
-    expect(await compat['~standard'].validate(value)).toEqual({ value });
-    expect((await compat['~standard'].validate({ values: 'x' })).issues).toBeDefined();
-  });
+  testArrayWithoutItems(layer);
 
   describe('shouldApply', () => {
     it.each([
