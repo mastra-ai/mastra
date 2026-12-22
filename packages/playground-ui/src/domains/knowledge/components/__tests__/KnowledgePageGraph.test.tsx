@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, fireEvent, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '../../../../test/render';
@@ -222,6 +223,27 @@ describe('KnowledgePageGraph', () => {
       expect(fitWords('Get a custom demo', 8)).toBe('Get a custom demo');
     });
 
+    it('shows a hover card only when the circle cuts the name short, and then with the whole name', async () => {
+      const user = userEvent.setup();
+      renderGraph({
+        pages: [
+          page('org', null, { name: 'Acme' }),
+          page('long', 'org', { name: 'Internationalisation-and-localisation' }),
+          page('short', 'org', { name: 'FAQ', position: 'b' }),
+        ],
+        selectedPageId: 'org',
+      });
+      const circle = (id: string) =>
+        document.querySelector<HTMLElement>(
+          `[data-testid="knowledge-page-node"][data-page-id="${id}"] .knowledge-circle`,
+        );
+      await user.hover(circle('short') ?? document.body);
+      // Tooltips open after a delay, so wait past it before saying none came.
+      await expect(screen.findByRole('tooltip', undefined, { timeout: 1500 })).rejects.toThrow();
+      await user.hover(circle('long') ?? document.body);
+      expect((await screen.findByRole('tooltip')).textContent).toBe('Internationalisation-and-localisation');
+    });
+
     it('keeps the whole page name in the tooltip, and the circle text to the circle', () => {
       renderGraph({
         pages: [
@@ -382,7 +404,7 @@ describe('KnowledgePageGraph', () => {
     it("describes what Enter does, not React Flow's delete and move keys", async () => {
       renderGraph();
       await screen.findAllByTestId('knowledge-page-node');
-      expect(screen.getByText(/Enter to focus this page in the graph, then Enter again to open it/)).toBeTruthy();
+      expect(screen.getByText('Press Enter or Space to activate it.')).toBeTruthy();
       expect(screen.queryByText(/Press delete/i)).toBeNull();
     });
   });
@@ -429,15 +451,19 @@ describe('KnowledgePageGraph', () => {
       expect(parent?.style.strokeDasharray).toBe('4 4');
     });
 
-    it('draws parent lines with no head, and keeps the head on a mention', async () => {
+    it('points each parent line at its child with an open chevron, unlike the filled head on a mention', async () => {
       const { container } = renderGraph({ pages: withBilling, edges: mention });
       await screen.findAllByTestId('knowledge-page-node');
-      const head = (edgeId: string) =>
-        container
-          .querySelector<SVGPathElement>(`[data-id="${edgeId}"] path.react-flow__edge-path`)
-          ?.getAttribute('marker-end');
-      expect(head('parent:org->refunds')).toBeFalsy();
-      expect(head('mention:refunds->billing')).toBeTruthy();
+      const markerOf = (edgeId: string) => {
+        const path = container.querySelector<SVGPathElement>(`[data-id="${edgeId}"] path.react-flow__edge-path`);
+        const ref = path?.getAttribute('marker-end')?.match(/^url\('#(.*)'\)$/)?.[1];
+        return [...container.querySelectorAll('marker')].find(marker => marker.id === ref);
+      };
+      const parent = markerOf('parent:org->refunds');
+      const mentionHead = markerOf('mention:refunds->billing');
+      expect(parent?.querySelector('polyline')?.getAttribute('fill')).toBe('none');
+      expect(mentionHead).toBeTruthy();
+      expect(mentionHead?.id).not.toBe(parent?.id);
     });
 
     it('reports both ends and where it was clicked when a mention line is clicked', async () => {
@@ -614,6 +640,8 @@ describe('KnowledgePageGraph', () => {
         expect(within(dot('ticket')).getByRole('tooltip').textContent).toContain(
           '1 link in, 7 links out (6 not shown)',
         );
+        // The node's own name says the same, so a screen reader hears it too.
+        expect(dot('ticket').closest('.react-flow__node')?.getAttribute('aria-label')).toContain('(6 not shown)');
         expect(onHover).toHaveBeenLastCalledWith('ticket');
         fireEvent.mouseLeave(dot('ticket'));
         expect(onHover).toHaveBeenLastCalledWith(null);
