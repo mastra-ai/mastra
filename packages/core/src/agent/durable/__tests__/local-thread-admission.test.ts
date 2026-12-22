@@ -343,6 +343,72 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     30_000,
   );
 
+  // Their senders were told `deliver`, and both the turn they joined and the turn started for them fail, as in a short
+  // database outage.
+  it.each([
+    ['a turn that fails to start', 'waits', ['joined question', 'later question']],
+    ['a read-only turn that ends unread', 'waits', ['joined question', 'later question']],
+    ['a turn that fails to start', 'is cleared by a stop', null],
+  ])(
+    'a message that joined %s %s when the turn started for it cannot start either',
+    async (joinedTurn, _, answered) => {
+      const storage = new InMemoryStore();
+      const prompts: Prompt[] = [];
+      let failModel!: () => void;
+      const failing = new Promise<void>((_, reject) => (failModel = () => reject(new Error('model down'))));
+      failing.catch(() => {});
+      const agent = startMastra(engine, storage, prompts, new Map([['first question', failing]]));
+      const { store } = await watchAdmissions(storage);
+      const target = { resourceId: memory.resource, threadId: memory.thread };
+      const send = (contents: string) => agent.sendSignal({ type: 'user', contents }, target).accepted;
+
+      let isDown = false;
+      let failedStarts = 0;
+      const list = store.listMessages.bind(store);
+      vi.spyOn(store, 'listMessages').mockImplementation(async args => {
+        if (!isDown) return list(args);
+        failedStarts++;
+        if (joinedTurn === 'a turn that fails to start' && failedStarts === 1) {
+          expect(await send('joined question')).toMatchObject({ action: 'deliver' });
+          expect(await send('later question')).toMatchObject({ action: 'deliver' });
+        } else if (!answered) {
+          agent.abortThreadStream({ ...target, clearPendingSignals: true });
+        }
+        throw new Error('database unavailable');
+      });
+
+      if (joinedTurn === 'a read-only turn that ends unread') {
+        const caller = new AbortController();
+        const turn = await agent.stream('first question', {
+          memory: { ...memory, options: { readOnly: true } },
+          abortSignal: caller.signal,
+        });
+        const drained = turn.consumeStream();
+        await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(1);
+        expect(await send('joined question')).toMatchObject({ action: 'deliver' });
+        expect(await send('later question')).toMatchObject({ action: 'deliver' });
+        isDown = true;
+        caller.abort(new Error('the caller left'));
+        failModel();
+        await drained;
+        await expect.poll(() => failedStarts, { timeout: 10_000 }).toBe(1);
+      } else {
+        isDown = true;
+        await expect(agent.stream('failed question', { memory })).rejects.toThrow();
+        await expect.poll(() => failedStarts, { timeout: 10_000 }).toBe(2);
+      }
+      const startsBefore = prompts.length;
+      isDown = false;
+
+      await textOf(await agent.stream('next question', { memory }));
+      await expect.poll(() => store.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+      const asked = prompts.slice(startsBefore).map(prompt => JSON.stringify(prompt).match(/(joined|later) question/g));
+      expect(asked).toEqual([answered]);
+      expect(await store.listPendingSignals({ threadId: memory.thread })).toEqual([]);
+    },
+    30_000,
+  );
+
   // A closed tab must not leave a subscription and a timer behind for as long as the running turn takes.
   it('a waiting turn whose caller aborts stops listening while the other turn still runs', async () => {
     const storage = new InMemoryStore();

@@ -8472,14 +8472,17 @@ export class AgentThreadStreamRuntime {
     if (signal) {
       this.#recordStartedSignals(state, key, [signal]);
       state.signalQueues.batchPendingIntoPreRun(key);
-      this.#startContinuation(state, pubsub, key, {
+      const draining = { signal, cancelled: false, handedOff: true };
+      state.drainingPendingSignalsByThread.set(key, draining);
+      const next = {
         agent: run.agent,
         messages: signal,
         runId: globalThis.crypto.randomUUID(),
         resourceId: run.resourceId ?? '',
         threadId: run.threadId,
         streamOptions: { ...run.streamOptions, abortSignal: undefined },
-      });
+      };
+      this.#startContinuation(state, pubsub, key, next, draining);
       return;
     }
 
@@ -8819,9 +8822,14 @@ export class AgentThreadStreamRuntime {
     pubsub: PubSub | undefined,
     key: string,
     pending: PendingContinuation<any>,
+    /** The queued message this turn answers. It returns to the queue when the turn can't start. */
+    draining?: DrainingSignal,
   ) {
     state.activeThreadRunIds.set(key, pending.runId);
     state.threadKeysByRunId.set(pending.runId, key);
+    const settleDraining = () => {
+      if (state.drainingPendingSignalsByThread.get(key) === draining) state.drainingPendingSignalsByThread.delete(key);
+    };
     void pending.agent
       .stream(pending.messages, {
         ...(pending.streamOptions as any),
@@ -8829,6 +8837,7 @@ export class AgentThreadStreamRuntime {
         memory: withThreadMemory(pending.streamOptions?.memory, pending.resourceId, pending.threadId),
       })
       .then(output => {
+        settleDraining();
         if ((state.pendingContinuationsByThread.get(key)?.length ?? 0) > 0) {
           const nextRecord = state.threadRunsById.get(output.runId);
           if (nextRecord) {
@@ -8841,6 +8850,12 @@ export class AgentThreadStreamRuntime {
         this.#cleanupPreparedRun(state, pending.runId);
         if (state.activeThreadRunIds.get(key) === pending.runId) {
           state.activeThreadRunIds.delete(key);
+        }
+        settleDraining();
+        if (draining) {
+          // Not started again here, or it would loop while storage is down.
+          state.signalQueues.restoreAfterFailedStart(key, draining.cancelled ? undefined : draining.signal);
+          this.#forgetStartedSignals(state, key, [draining.signal]);
         }
         this.#publish(pubsub, key, {
           type: 'run-failed',
