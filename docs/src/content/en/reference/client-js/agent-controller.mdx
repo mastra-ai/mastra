@@ -175,6 +175,14 @@ Subscribes to the session's event stream over SSE. The promise resolves once the
       'Treats the stream as dropped after this many milliseconds without receiving any data. Server heartbeats, sent every 25 seconds, reset the timer, so only a silent connection, such as one left half-open by laptop sleep or a proxy timeout, trips it. A timeout is handled like any other drop: it triggers `reconnect` and `onReconnect` when reconnect is enabled, otherwise `onError`. Also bounds opening the stream: `subscribe()` rejects, and a reconnect attempt counts as failed, when no response arrives in time. Set to `0` to disable.',
   },
   {
+    name: 'withRunStatus',
+    type: 'boolean',
+    isOptional: true,
+    defaultValue: 'false',
+    description:
+      'Set to `true` to receive `run_status` events with the run ID, status, and failure details when available. The option applies only to this subscription and stays enabled on reconnect.',
+  },
+  {
     name: 'displayState',
     type: 'boolean',
     isOptional: true,

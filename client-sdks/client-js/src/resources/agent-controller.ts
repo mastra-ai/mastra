@@ -284,6 +284,8 @@ export interface SubscribeAgentControllerSessionOptions {
    * `om_status`. Defaults to true.
    */
   displayState?: boolean;
+  /** Include `run_status` events for this subscription. Defaults to false. */
+  withRunStatus?: boolean;
   /** Called for each event received over the stream. */
   onEvent: (event: AgentControllerEvent) => void;
   /**
@@ -440,17 +442,19 @@ export class AgentControllerSession extends BaseResource {
       return error;
     };
 
+    const query = new URLSearchParams();
+    if (options.displayState === false) query.set('displayState', 'false');
+    if (options.withRunStatus) query.set('withRunStatus', 'true');
+    const suffix = query.toString();
+
     const requestStream = async (): Promise<Response> => {
       const abort = new AbortController();
       currentAbort = abort;
       let openTimer: ReturnType<typeof setTimeout> | undefined;
-      const request = this.request(
-        `${this.base()}/stream${options.displayState === false ? '?displayState=false' : ''}`,
-        {
-          stream: true,
-          signal: abort.signal,
-        },
-      ) as Promise<Response>;
+      const request = this.request(`${this.base()}/stream${suffix ? `?${suffix}` : ''}`, {
+        stream: true,
+        signal: abort.signal,
+      }) as Promise<Response>;
       // If the timeout wins the race, a late response must be cancelled and a late
       // rejection must not surface as unhandled.
       request

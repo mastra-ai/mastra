@@ -432,17 +432,18 @@ describe('AgentController Resource', () => {
     });
   });
 
-  it('passes displayState=false to the session stream', async () => {
+  it.each([undefined, false, true])('combines displayState=false with withRunStatus=%s', async withRunStatus => {
     mockSse([]);
     const sub = await client
       .getAgentController('code')
       .session('user-1')
       .subscribe({
         displayState: false,
+        withRunStatus,
         onEvent: () => {},
       });
     expect(lastCall()[0]).toBe(
-      'http://localhost:4111/api/agent-controller/code/sessions/user-1/stream?displayState=false',
+      `http://localhost:4111/api/agent-controller/code/sessions/user-1/stream?displayState=false${withRunStatus ? '&withRunStatus=true' : ''}`,
     );
     sub.unsubscribe();
   });

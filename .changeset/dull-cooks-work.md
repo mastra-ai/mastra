@@ -2,4 +2,4 @@
 '@mastra/client-js': patch
 ---
 
-Recognize `run_status` events in AgentController client subscriptions.
+Pass `withRunStatus: true` to `session.subscribe()` to receive `run_status` events from a remote AgentController session. Existing subscriptions keep their default behavior.

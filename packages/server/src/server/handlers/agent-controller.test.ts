@@ -1252,6 +1252,34 @@ describe('agent-controller routes', () => {
       );
     });
 
+    it.each([undefined, 'false', 'true'])(
+      'streams run status only on opt-in (withRunStatus=%s)',
+      async withRunStatus => {
+        const controller = mastra.getAgentController('code')!;
+        await controller.init();
+        const sessionId = `status-${withRunStatus}`;
+        const session = await controller.createSession({ id: sessionId, resourceId: sessionId, ownerId: 'code' });
+        const query = STREAM_AGENT_CONTROLLER_SESSION_ROUTE.queryParamSchema.parse({
+          displayState: 'false',
+          withRunStatus,
+        });
+        const stream = (await STREAM_AGENT_CONTROLLER_SESSION_ROUTE.handler({
+          mastra,
+          controllerId: 'code',
+          sessionId,
+          ...query,
+          abortSignal: new AbortController().signal,
+        } as any)) as ReadableStream<unknown>;
+        const reader = stream.getReader();
+        const status = { type: 'run_status', runId: 'order-1', status: 'success' } as const;
+        session.emit(status);
+        session.emit({ type: 'agent_start' });
+        const first = await reader.read();
+        await reader.cancel();
+        expect(first.value).toEqual(withRunStatus === 'true' ? status : { type: 'agent_start' });
+      },
+    );
+
     it('omits display state snapshots when displayState=false but preserves other events', async () => {
       const controller = mastra.getAgentController('code')!;
       await controller.init();
