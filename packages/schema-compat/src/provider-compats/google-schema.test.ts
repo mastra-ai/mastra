@@ -571,3 +571,26 @@ it('keeps explicit null in the matching Gemini object branch', async () => {
   const result = await layer.processToCompatSchema(schema)['~standard'].validate({ action: { kind: 'b', note: null } });
   expect(result).toEqual({ value: { action: { kind: 'b', note: null } } });
 });
+
+it('expands independent legacy Google references and cuts only the open cycle', () => {
+  const legacy = new GoogleSchemaCompatLayer({ ...layer.getModel(), specificationVersion: 'v1' });
+  const category = { $ref: '#/definitions/Category' };
+  const count = { $ref: '#/definitions/Count' };
+  const schema: JSONSchema7 = {
+    type: 'object',
+    properties: { first: category, second: category },
+    definitions: {
+      Category: { type: 'object', properties: { count, detail: { $ref: '#/definitions/Detail' } } },
+      Detail: { type: 'object', properties: { count, parent: category } },
+      Count: { type: 'number' },
+    },
+  };
+  const wire = legacy.processToJSONSchema(toStandardSchema(schema));
+  for (const field of ['first', 'second'])
+    expect(wire.properties?.[field]).toMatchObject({
+      properties: {
+        count: { type: 'number' },
+        detail: { properties: { count: { type: 'number' }, parent: { type: 'object' } } },
+      },
+    });
+});
