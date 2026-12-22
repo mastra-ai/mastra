@@ -218,18 +218,16 @@ describe('KnowledgePG importer thread pages on the channel timeline', () => {
       });
       Chat.ops = [
         { op: 'upsert', item: { sourceId: 'channel', title: 'Channel', body: '', sequence: { orderBy: 'timeline' } } },
-        ...['2024-03-01', '2024-01-01', '2024-02-01'].map(
-          (day, i): KnowledgeImporterOp => ({
-            op: 'upsert',
-            item: {
-              sourceId: `t${i}`,
-              title: `t${i}`,
-              body: 'thread',
-              parent: 'channel',
-              occurredAt: `${day}T00:00:00.000Z`,
-            },
-          }),
-        ),
+        ...['2024-03-01', '2024-01-01', '2024-02-01'].map((day, i): KnowledgeImporterOp => ({
+          op: 'upsert',
+          item: {
+            sourceId: `t${i}`,
+            title: `t${i}`,
+            body: 'thread',
+            parent: 'channel',
+            occurredAt: `${day}T00:00:00.000Z`,
+          },
+        })),
       ];
       expect(await knowledge.importers!.run('b1')).toMatchObject({ outcome: 'succeeded' });
       const storage = await knowledge.getStorage();
@@ -832,7 +830,10 @@ describe('KnowledgePG a batch that deadlocks with another writer', () => {
       // The other writer waits long before it looks for cycles, so the batch is the one rolled back.
       await other.query('BEGIN');
       await other.query(`SET LOCAL deadlock_timeout = '10s'`);
-      await other.query(`SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE`, [doomed.id]);
+      // The batch locks the destination and the deleted page together, in id order. The other writer
+      // takes the later one first and the earlier one once the batch waits, closing the cycle.
+      const [first, last] = [doomed.id, destination.id].sort();
+      await other.query(`SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE`, [last]);
       const batch = store.applyPageWrites({
         writes: [
           {
@@ -849,11 +850,8 @@ describe('KnowledgePG a batch that deadlocks with another writer', () => {
           { op: 'delete', id: doomed.id, scopeId: scope.id, expectedVersion: doomed.version, deletedBy: 'alex' },
         ],
       });
-      // The batch holds the destination and waits on the page; taking the destination closes the cycle.
       await waitsOnLock(other);
-      await other.query(`SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE`, [
-        destination.id,
-      ]);
+      await other.query(`SELECT 1 FROM ${schemaName}.mastra_knowledge_pages WHERE "id" = $1 FOR UPDATE`, [first]);
       await other.query('COMMIT');
       await batch;
     } finally {
