@@ -647,6 +647,8 @@ type AgentThreadRunRecord<OUTPUT = unknown> = {
   suspendedAt?: number;
   /** Called once the run parks, for turns that may take its thread over then. */
   parkWaiters?: Array<() => void>;
+  /** Set while a stop finds out whether it is for this run or for one that took its thread over. */
+  pendingStop?: Promise<unknown>;
   threadId: string;
   resourceId?: string;
   streamOptions: AgentExecutionOptions<OUTPUT>;
@@ -5171,14 +5173,20 @@ export class AgentThreadStreamRuntime {
     return this.#isParkedRun(state, record.runId) ? record : undefined;
   }
 
-  /** @internal Does what can't wait for storage: blocks the approval and clears queued input, before the caller goes on. */
+  /**
+   * @internal Does what can't wait for storage, before the caller goes on: holds back an approval and clears queued
+   * input. Call `settle` once it is known whether the stop is for this run.
+   */
   beginParkedStop(options: AgentAbortThreadOptions, pubsub?: PubSub) {
     const record = this.#parkedRunToStop(options, pubsub);
     if (!record) return undefined;
 
     const state = this.#getState(pubsub);
     const { runId, agent, hold } = record;
-    this.#fenceResume(state, runId);
+    let decided!: () => void;
+    const decision = new Promise<void>(resolve => (decided = resolve));
+    const pendingStop = Promise.all([record.pendingStop, decision]);
+    record.pendingStop = pendingStop;
     if (options.clearPendingSignals) {
       const key = this.#threadKey(options.resourceId, options.threadId);
       this.#cancelPendingSignals(state, key, undefined, pubsub, this.#threadSignalsStore(state, key), runId);
@@ -5190,8 +5198,17 @@ export class AgentThreadStreamRuntime {
       agent,
       hold,
       isRunHere: (id: string) => state.threadRunsById.has(id),
-      keepAnswerable: () => state.resumeFencedRunIds.delete(runId),
+      settle: (stopsThisRun: boolean) => {
+        if (stopsThisRun) this.#fenceResume(state, runId);
+        if (record.pendingStop === pendingStop) record.pendingStop = undefined;
+        decided();
+      },
     };
+  }
+
+  /** @internal Set while a stop finds out whether it is for the parked run `runId`. A resume waits for it. */
+  pendingStopOf(runId: string, pubsub?: PubSub): Promise<unknown> | undefined {
+    return this.#getState(pubsub).threadRunsById.get(runId)?.pendingStop;
   }
 
   #isParkedRun(state: AgentThreadRuntimeState, runId: string): boolean {

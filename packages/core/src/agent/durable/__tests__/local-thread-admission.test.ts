@@ -974,6 +974,66 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     }, 30_000);
   });
 
+  // The approval is given while the stop still asks who has the thread. The other Mastra took it over meanwhile, which
+  // this one has not seen.
+  it.each(['another run', 'the parked run'])(
+    'an approval given while a stop finds out that it is for %s waits for that answer',
+    async stopped => {
+      const storage = new InMemoryStore();
+      const refunds: string[] = [];
+      const pubsub = new EventEmitterPubSub();
+      let finishOtherTurn!: () => void;
+      const otherTurns = new Promise<void>(resolve => (finishOtherTurn = resolve));
+      const agent = startRefundMastra(engine, storage, refunds, { pubsub });
+      const { store, admit } = await watchAdmissions(storage);
+      const runId = await parkOnRefund(agent, storage);
+      const workflows = (await storage.getStore('workflows'))!;
+      const isSaved = async () =>
+        (await workflows.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId })) !== null;
+
+      let otherTypes: Promise<string[]> | undefined;
+      if (stopped === 'another run') {
+        const other = startRefundMastra(engine, storage, refunds, { otherTurns, pubsub });
+        const admissions = admit.mock.results.length;
+        const output = await other.stream('Hello', { memory });
+        expect((await admit.mock.results.slice(admissions).at(-1)?.value)?.acquired).toBe(true);
+        otherTypes = (async () => {
+          const types: string[] = [];
+          for await (const chunk of output.fullStream as AsyncIterable<any>) types.push(chunk.type);
+          return types;
+        })();
+      }
+
+      let answer!: () => void;
+      const held = new Promise<void>(resolve => (answer = resolve));
+      const read = store.getSignalRun.bind(store);
+      vi.spyOn(store, 'getSignalRun').mockImplementationOnce(async args => {
+        await held;
+        return read(args);
+      });
+      expect(agent.abortThreadStream({ resourceId: memory.resource, threadId: memory.thread })).toBe(true);
+      const approving = agent.approveToolCall({ runId, toolCallId: 'call-refund', memory }).then(textOf);
+      void approving.catch(() => {});
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(await isSaved()).toBe(true);
+      answer();
+
+      if (otherTypes) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        finishOtherTurn();
+        expect(await otherTypes).toContain('abort');
+        expect(await approving).toBe('refunded');
+        expect(refunds).toEqual(['A-1']);
+      } else {
+        await expect(approving).rejects.toMatchObject({ id: 'AGENT_RESUME_ABORTED_RUN' });
+        await expect.poll(isSaved, { timeout: 10_000 }).toBe(false);
+        expect(refunds).toEqual([]);
+      }
+      await expect.poll(() => read({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+    },
+    30_000,
+  );
+
   // Without an answer from the store, another server's reply may have the thread, so the approval must stay.
   it.each(['the abort route', 'abortThreadStream', 'subscription'])(
     'a stop through %s that cannot read who holds the thread fails and leaves the approval answerable',

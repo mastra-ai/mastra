@@ -10991,7 +10991,7 @@ export class Agent<
     try {
       holder = await parked.hold.runToStop();
     } catch (error) {
-      parked.keepAnswerable();
+      parked.settle(false);
       throw error;
     }
 
@@ -11000,11 +11000,12 @@ export class Agent<
       const isHere = ExecutionFence.getLocalActive(holder) !== undefined || parked.isRunHere(holder);
       const startedAfterStop = isHere && !runsBefore.has(holder);
       if (!startedAfterStop) {
-        parked.keepAnswerable();
+        parked.settle(false);
         return this.#requestRunStop(holder, options);
       }
     }
 
+    parked.settle(true);
     return parked.agent.abortRunStream(parked.runId);
   }
 
@@ -15527,6 +15528,12 @@ export class Agent<
         text: `DurableAgent "${this.name}" cannot resume aborted run "${runId}".`,
         details: { agentName: this.name, runId },
       });
+    // The stop may be for another run, and then this one can still be answered.
+    let pendingStop = agentThreadStreamRuntime.pendingStopOf(runId, this.getPubSub());
+    while (pendingStop) {
+      await pendingStop;
+      pendingStop = agentThreadStreamRuntime.pendingStopOf(runId, this.getPubSub());
+    }
     if (agentThreadStreamRuntime.isResumeFenced(runId, this.getPubSub())) {
       // The fenced run can never continue, so the rejected caller must not find it in
       // listSuspendedRuns() afterwards (#27619).
