@@ -446,6 +446,38 @@ describeForAllEngines('AIMock loop scenario: callbacks from defaultOptions', eng
     expect(errors[0].eventId).toEqual(isDurableEngineVariant(engine) ? expect.stringMatching(':error$') : undefined);
   });
 
+  it('defaultOptions.onError receives the error an output processor threw on a tool result, with no fields added', async () => {
+    const llm = getMock();
+    llm.on({ endpoint: 'chat', hasToolResult: false }, { toolCalls: [lookupCall] });
+    llm.on({ endpoint: 'chat', hasToolResult: true }, { content: REPLY });
+    const rejectResult: OutputProcessor = {
+      id: 'reject-lookup-result',
+      processOutputStream: async ({ part }) => {
+        if (part.type === 'tool-result') throw new Error('Lookup result rejected');
+        return part;
+      },
+    };
+    const errors: any[] = [];
+    const { agent } = await createSharedAgent(llm, {
+      engine,
+      tools: { lookup: lookupTool() },
+      defaultOptions: {
+        maxSteps: 5,
+        outputProcessors: [rejectResult],
+        onError: (event: any) => void errors.push(event),
+      } as AgentExecutionOptions,
+    });
+
+    const result = await agent.stream('Look up alpha.');
+    await result.consumeStream?.();
+    result.cleanup?.();
+
+    await vi.waitFor(() => expect(errors).toHaveLength(1));
+    expect(errors[0].error).toBeInstanceOf(Error);
+    expect(errors[0].error.message).toContain('Lookup result rejected');
+    expect(Object.keys(errors[0].error)).not.toContain('mastraRunUsage');
+  });
+
   it('generate() rejects with the provider error message', async () => {
     const llm = getMock();
     llm.on({ endpoint: 'chat' }, { error: { message: 'model exploded', type: 'invalid_request_error' }, status: 400 });
