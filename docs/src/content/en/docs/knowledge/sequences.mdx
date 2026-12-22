@@ -26,6 +26,8 @@ Knowledge is in alpha. Its API may change between releases.
 
 ## What an item holds
 
+A child page keeps its own `schema`, `type` and `properties`. The sequence applies `itemSchema` to standalone items. To reorder a child page, pass `position: knowledgePositionBetween(undefined, first.position)` and `expected: { id, version }` to `knowledge.movePage()`. Import `knowledgePositionBetween` from `@mastra/core/knowledge`. The child keeps its ID and the sequence reflects the new position.
+
 Each item has at least one of these fields:
 
 - `title`: one line.

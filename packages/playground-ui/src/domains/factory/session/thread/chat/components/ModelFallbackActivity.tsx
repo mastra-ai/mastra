@@ -9,7 +9,6 @@ export function ModelFallbackActivity({ fallback }: { fallback: ModelFallbackPar
   const label = modelFallbackNoticeText(fallback, formatModelName);
   return (
     <ActivityItem
-      appearance="inline"
       icon={<IconArrowsRepeatRightLeft aria-hidden />}
       label={label}
       aria-label={label}

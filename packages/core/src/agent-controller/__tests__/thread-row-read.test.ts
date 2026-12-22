@@ -114,6 +114,64 @@ describe('AgentController thread row reads', () => {
     expect(factoryCallsWithoutCaller).toBe(0);
   });
 
+  it('reads a thread first user message from a session-created hook without resolving a memory factory that needs a caller', async () => {
+    // Hosts seed a session's default model from onSessionCreated, before any
+    // caller is bound, and check firstUserMessage to decide whether a thread
+    // keeps its saved model.
+    let callerBound = true;
+    let factoryCallsWithoutCaller = 0;
+    const memory = new MockMemory();
+    const storage = new InMemoryStore();
+    const agent = new Agent({
+      id: 'thread-row-agent',
+      name: 'Thread row agent',
+      instructions: 'Answer directly.',
+      model: new MastraLanguageModelV2Mock({}),
+    });
+    const controller = new AgentController({
+      workspace: createMockWorkspace(),
+      id: 'thread-row-controller',
+      storage,
+      memory: () => {
+        if (callerBound) return memory;
+        factoryCallsWithoutCaller++;
+        throw new Error('Tenant model credential policy could not be resolved: the request has no authenticated user.');
+      },
+      modes: [{ id: 'default', name: 'Default', default: true, defaultModelId: 'openai/gpt-5.5', agent }],
+    });
+    const memoryStore = await storage.getStore('memory');
+    await memoryStore!.saveThread({
+      thread: { id: 'thread-a', resourceId: 'owner-a', title: 'A', createdAt: new Date(), updatedAt: new Date() },
+    });
+    await memoryStore!.saveMessages({
+      messages: [
+        {
+          id: 'first-user',
+          threadId: 'thread-a',
+          resourceId: 'owner-a',
+          role: 'user' as const,
+          createdAt: new Date(Date.UTC(2026, 0, 1)),
+          content: { format: 2 as const, parts: [{ type: 'text' as const, text: 'hello' }] },
+        },
+      ],
+    });
+    const seen: Array<string | undefined> = [];
+    controller.onSessionCreated(
+      async session => {
+        callerBound = false;
+        seen.push((await session.thread.firstUserMessage({ threadId: 'thread-a' }))?.id);
+        callerBound = true;
+      },
+      { blocking: true },
+    );
+    await controller.init();
+
+    await controller.createSession({ id: 'session-a', ownerId: 'owner-a' });
+
+    expect(seen).toEqual(['first-user']);
+    expect(factoryCallsWithoutCaller).toBe(0);
+  });
+
   it('renames a thread whose stored metadata carries the memory token limiter boundary', async () => {
     const storage = new InMemoryStore();
     const agent = new Agent({

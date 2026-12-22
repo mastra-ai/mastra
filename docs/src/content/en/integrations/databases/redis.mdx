@@ -199,51 +199,51 @@ The script prints `Storage works`. If it throws, check `REDIS_URL` and that the 
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for the storage instance',
-    isOptional: false,
-  },
-  {
-    name: 'connectionString',
-    type: 'string',
-    description: 'Redis connection URL (e.g., `redis://localhost:6379` or `redis://:password@localhost:6379`)',
-    isOptional: true,
-  },
-  {
-    name: 'host',
-    type: 'string',
-    description: 'Redis host address',
-    isOptional: true,
-  },
-  {
-    name: 'port',
-    type: 'number',
-    description: 'Redis port number',
-    isOptional: true,
-    defaultValue: '6379',
-  },
-  {
-    name: 'password',
-    type: 'string',
-    description: 'Redis password for authentication',
-    isOptional: true,
-  },
-  {
-    name: 'db',
-    type: 'number',
-    description: 'Redis database number',
-    isOptional: true,
-    defaultValue: '0',
-  },
-  {
-    name: 'client',
-    type: 'RedisClient',
-    description: 'Pre-configured redis client (from the `redis` package) for advanced setups',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for the storage instance',
+      isOptional: false,
+    },
+    {
+      name: 'connectionString',
+      type: 'string',
+      description: 'Redis connection URL (e.g., `redis://localhost:6379` or `redis://:password@localhost:6379`)',
+      isOptional: true,
+    },
+    {
+      name: 'host',
+      type: 'string',
+      description: 'Redis host address',
+      isOptional: true,
+    },
+    {
+      name: 'port',
+      type: 'number',
+      description: 'Redis port number',
+      isOptional: true,
+      defaultValue: '6379',
+    },
+    {
+      name: 'password',
+      type: 'string',
+      description: 'Redis password for authentication',
+      isOptional: true,
+    },
+    {
+      name: 'db',
+      type: 'number',
+      description: 'Redis database number',
+      isOptional: true,
+      defaultValue: '0',
+    },
+    {
+      name: 'client',
+      type: 'RedisClient',
+      description: 'Pre-configured redis client (from the `redis` package) for advanced setups',
+      isOptional: true,
+    },
+  ]}
 />
 
 :::note

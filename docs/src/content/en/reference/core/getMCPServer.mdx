@@ -37,25 +37,25 @@ const serverById = mastra.getMCPServerById('my-mcp-server')
 
 <PropertiesTable
   content={[
-  {
-    name: 'registryKey',
-    type: 'string',
-    description:
-      "The registry key used when registering the MCP server in the mcpServers configuration object. It is the configuration key in the key-value pair, not the server's intrinsic id property.",
-  },
-]}
+    {
+      name: 'registryKey',
+      type: 'string',
+      description:
+        "The registry key used when registering the MCP server in the mcpServers configuration object. It is the configuration key in the key-value pair, not the server's intrinsic id property.",
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'server',
-    type: 'MCPServerBase | undefined',
-    description: 'The MCP server instance with the specified registry key, or undefined if not found.',
-  },
-]}
+    {
+      name: 'server',
+      type: 'MCPServerBase | undefined',
+      description: 'The MCP server instance with the specified registry key, or undefined if not found.',
+    },
+  ]}
 />
 
 ## The `MCPServerBase` contract

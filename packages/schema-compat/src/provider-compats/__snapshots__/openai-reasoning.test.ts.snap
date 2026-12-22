@@ -137,26 +137,22 @@ exports[`OpenAIReasoningSchemaCompatLayer > ZodIntersection > should handle opti
   "additionalProperties": false,
   "properties": {
     "data": {
-      "anyOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "a": {
-              "type": "string",
-            },
-            "b": {
-              "type": "number",
-            },
-          },
-          "required": [
-            "a",
-            "b",
-          ],
-          "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "a": {
+          "type": "string",
         },
-        {
-          "type": "null",
+        "b": {
+          "type": "number",
         },
+      },
+      "required": [
+        "a",
+        "b",
+      ],
+      "type": [
+        "object",
+        "null",
       ],
     },
   },
@@ -164,8 +160,5 @@ exports[`OpenAIReasoningSchemaCompatLayer > ZodIntersection > should handle opti
     "data",
   ],
   "type": "object",
-  "x-optional": [
-    "data",
-  ],
 }
 `;

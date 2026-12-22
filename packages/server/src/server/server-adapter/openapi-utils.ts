@@ -22,6 +22,8 @@ interface RouteOpenAPIConfig {
   queryParamSchema?: PublicSchema<unknown>;
   bodySchema?: PublicSchema<unknown>;
   responseSchema?: PublicSchema<unknown>;
+  /** Non-2xx responses the route documents, keyed by status code. */
+  errorResponses?: Record<number, { description: string; schema: PublicSchema<unknown> }>;
   deprecated?: boolean;
 }
 
@@ -67,6 +69,7 @@ export function generateRouteOpenAPI({
   queryParamSchema,
   bodySchema,
   responseSchema,
+  errorResponses,
   deprecated,
 }: RouteOpenAPIConfig): OpenAPIRoute {
   const route: OpenAPIRoute = {
@@ -115,6 +118,10 @@ export function generateRouteOpenAPI({
         },
       },
     };
+  }
+
+  for (const [status, { description, schema }] of Object.entries(errorResponses ?? {})) {
+    route.responses[status] = { description, content: { 'application/json': { schema } } };
   }
 
   return route;

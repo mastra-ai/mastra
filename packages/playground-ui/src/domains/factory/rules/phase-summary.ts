@@ -22,16 +22,26 @@ export function approvalText(exitTool: ExitTool): string {
 }
 
 /**
- * The agent a phase names when it is not the default: its name, or its id when the host gave it
- * none. The catalog lists the default agent first, and a server older than phase agents lists none.
+ * The agent that works a phase: the one it names, else the default. Its name, or its id when the host
+ * gave it none. The catalog lists the default agent first, and a server older than phase agents lists none.
  */
-export function phaseAgentName(
+export function phaseRunnerName(
   phase: Pick<InstalledPhaseInfo, 'agentId'>,
   agents: BoardCatalogResponse['agents'],
 ): string | undefined {
   const defaultAgent = agents?.[0];
-  if (!defaultAgent || !phase.agentId || phase.agentId === defaultAgent.id) return undefined;
-  return agents?.find(agent => agent.id === phase.agentId)?.name || phase.agentId;
+  if (!defaultAgent) return undefined;
+  const agentId = phase.agentId ?? defaultAgent.id;
+  return agents?.find(agent => agent.id === agentId)?.name || agentId;
+}
+
+/** The agent a phase names when it is not the default, as `phaseRunnerName` words it. */
+export function phaseAgentName(
+  phase: Pick<InstalledPhaseInfo, 'agentId'>,
+  agents: BoardCatalogResponse['agents'],
+): string | undefined {
+  if (!phase.agentId || phase.agentId === agents?.[0]?.id) return undefined;
+  return phaseRunnerName(phase, agents);
 }
 
 /**

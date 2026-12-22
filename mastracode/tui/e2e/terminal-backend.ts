@@ -475,6 +475,7 @@ async function startMastraCodeApp(
       ? { ...(envInitialState ?? {}), ...(configuredInitialState ?? {}) }
       : undefined;
   const result = await createMastraCode({
+    trustWorkspace: true,
     createInitialThread: false,
     unixSocketPubSub: !isTruthyEnv('MASTRACODE_DISABLE_UNIX_SOCKET_PUBSUB'),
     disableMcp: isTruthyEnv('MASTRACODE_DISABLE_MCP'),
@@ -495,6 +496,7 @@ async function startMastraCodeApp(
   const tui = new MastraTUI({
     controller: result.controller,
     session: result.session,
+    workspaceTrust: result.workspaceTrust,
     hookManager: result.hookManager,
     authStorage: result.authStorage,
     mcpManager: result.mcpManager,
@@ -538,28 +540,11 @@ async function startMastraCodeApp(
       if (stopped) return;
       stopped = true;
       tui.stop();
-      result.threadScheduler.stop();
-      // As in the production asyncCleanup(): stop delivering notifications and
-      // release the dispatch leases before storage and the pubsub close.
-      await result.stopNotificationDispatch?.().catch(() => {});
-      await Promise.allSettled([
-        result.mcpManager?.disconnect(),
-        result.controller.getMastra()?.stopWorkers(),
-        result.controller.stopIntervals(),
-      ]);
       // Let background memory work (buffered observations, indexing) finish before storage
       // closes and the scenario's temp HOME is deleted, so none of it leaks into later scenarios.
       if (result.memory && 'settled' in result.memory) await result.memory.settled();
-      // The signals pubsub is Mastra's event bus, so close it after the workers
-      // stop (as the production asyncCleanup() does after Mastra shutdown). Call
-      // close() on the object; a detached method loses `this` and rejects silently.
-      const signalsPubSub = result.signalsPubSub as { close?: () => Promise<void> | void } | undefined;
-      await Promise.allSettled([signalsPubSub?.close?.()]);
-      // Close storage last — checkpoints WAL and switches to DELETE journal
-      // mode for local libsql, mirroring the production asyncCleanup() path.
-      await result.storageMaintenance?.closeStorage?.().catch(() => {
-        // Best-effort during test shutdown.
-      });
+      // The same teardown as the production asyncCleanup(); best-effort during test shutdown.
+      await result.shutdown().catch(() => {});
     },
   };
 }
