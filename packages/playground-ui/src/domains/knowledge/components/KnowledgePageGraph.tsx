@@ -1528,7 +1528,11 @@ function KnowledgePageGraphInner({
     );
   }, [graphPages]);
   // The page under the pointer, if any: its own lines show and the rest of the graph fades.
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  // The page under the pointer, else the one keyboard focus is on. Each is cleared only by its own events, so
+  // a blur never wipes a pointer hover and a pointer leaving never wipes a focused node's information.
+  const [pointerId, setPointerId] = useState<string | null>(null);
+  const [keyboardId, setKeyboardId] = useState<string | null>(null);
+  const hoveredId = pointerId ?? keyboardId;
   useEffect(() => onHover?.(hoveredId), [hoveredId, onHover]);
   // The open card's item whose lines stand out: the row or line under the mouse, else the row last tapped.
   const [pointedItemId, setPointedItemId] = useState<string | null>(null);
@@ -2314,23 +2318,28 @@ function KnowledgePageGraphInner({
   // pages whose own props changed.
   const latest = useRef({ activate, onPreview, onMentionSelect, onClearSelection, onOpenItem, laidOut, pagesById });
   latest.current = { activate, onPreview, onMentionSelect, onClearSelection, onOpenItem, laidOut, pagesById };
+  const previewDot = (node: PageFlowNode) => {
+    if (latest.current.laidOut.shape.form.get(node.id) === 'dot') latest.current.onPreview?.(node.data.page);
+  };
   const onNodeMouseEnter = useCallback((_: unknown, node: PageFlowNode) => {
     if (node.type === 'itemTag') return;
-    setHoveredId(node.id);
-    if (latest.current.laidOut.shape.form.get(node.id) === 'dot') latest.current.onPreview?.(node.data.page);
+    setPointerId(node.id);
+    previewDot(node);
   }, []);
-  const onNodeMouseLeave = useCallback(() => setHoveredId(null), []);
-  // A node the keyboard lands on is treated as hovered, so its name and highlight match what a pointer gets.
+  const onNodeMouseLeave = useCallback(() => setPointerId(null), []);
+  // A node the keyboard lands on gets the same name and highlight a pointer gets.
   const focusedNode = (target: EventTarget) => {
     if (!(target instanceof HTMLElement) || !target.matches('.react-flow__node')) return undefined;
     return latest.current.laidOut.nodes.find(node => node.id === target.dataset.id);
   };
   const onNodeFocus = (event: React.FocusEvent) => {
     const node = focusedNode(event.target);
-    if (node) onNodeMouseEnter(event, node);
+    if (!node || node.type === 'itemTag') return;
+    setKeyboardId(node.id);
+    previewDot(node);
   };
   const onNodeBlur = (event: React.FocusEvent) => {
-    if (focusedNode(event.target)) setHoveredId(null);
+    if (focusedNode(event.target)) setKeyboardId(null);
   };
   const onNodeClick = useCallback((_: unknown, node: PageFlowNode) => {
     if (node.type === 'itemTag') {
