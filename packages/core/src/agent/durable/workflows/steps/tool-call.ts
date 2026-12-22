@@ -79,7 +79,7 @@ import { createStep } from '../../../../workflows/workflow';
 import { stopGoalActivity } from '../../../goal';
 import type { MessageList } from '../../../message-list';
 import type { MastraDBMessage } from '../../../message-list/state/types';
-import { runHookEventId } from '../../../run-hooks';
+import { runHookEventId, runHookUsage } from '../../../run-hooks';
 import { startRunStep } from '../../../run-lease-fence';
 import type { SaveQueueManager } from '../../../save-queue';
 import {
@@ -137,7 +137,7 @@ import type {
   RunRegistryEntry,
 } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
-import { fireCapturedSuspendHooks, fireDurableRunHooks } from '../../utils/fire-run-hooks';
+import { fireCapturedSuspendHooks, fireDurableRunHooks, withRunUsage } from '../../utils/fire-run-hooks';
 import type { CapturedSuspendHooks } from '../../utils/fire-run-hooks';
 import {
   hasRunEndedInStorage,
@@ -679,6 +679,13 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       }>();
 
       const { runId, options: agentOptions, state } = initData;
+      // A failure that ends the run takes the run's usage, this step's model call included, to `onError`.
+      const endingRun = (error: Error) =>
+        withRunUsage(
+          error,
+          initData.accumulatedUsage &&
+            runHookUsage(calculateAccumulatedUsage(initData.accumulatedUsage, typedInput.stepUsage)),
+        );
       const runSpans = { ...initData, agentSpanData: (await loadRunConstants(params, initData)).agentSpanData };
       const liveContext = getLiveRunRequestContext(
         getRunRegistryEntry(params.runId, mastra as Mastra | undefined),
@@ -1805,7 +1812,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
               );
             } catch (emitError) {
               if (emitError instanceof DurableOutputProcessorError) {
-                throw emitError;
+                throw endingRun(emitError);
               }
               logger?.warn?.(`[DurableAgent] Failed to emit tool-result chunk for ${toolName}: ${emitError}`);
             }
@@ -1980,7 +1987,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
               );
             } catch (emitError) {
               if (emitError instanceof DurableOutputProcessorError) {
-                throw emitError;
+                throw endingRun(emitError);
               }
               logger?.warn?.(`[DurableAgent] Failed to emit tool-output-denied chunk for ${toolName}: ${emitError}`);
             }
@@ -3647,7 +3654,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           } catch (emitError) {
             ownership?.throwIfLost();
             if (emitError instanceof DurableOutputProcessorError) {
-              throw emitError;
+              throw endingRun(emitError);
             }
             logger?.warn?.(`[DurableAgent] Failed to emit tool-result chunk for ${toolName}: ${emitError}`);
           }
@@ -3724,7 +3731,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           error instanceof DurableOutputProcessorError ||
           (error instanceof Error && error.name === 'FGADeniedError')
         ) {
-          throw error;
+          throw endingRun(error);
         }
         const toolError = serializeError(error);
 
@@ -3772,7 +3779,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           } catch (emitError) {
             ownership?.throwIfLost();
             if (emitError instanceof DurableOutputProcessorError) {
-              throw emitError;
+              throw endingRun(emitError);
             }
             logger?.warn?.(`[DurableAgent] Failed to emit tool-error chunk for ${toolName}: ${emitError}`);
           }
