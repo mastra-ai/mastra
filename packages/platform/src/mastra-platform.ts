@@ -426,8 +426,9 @@ export class MastraProject {
    * no `author`.
    *
    * The server calls it from its observability routes after `server.auth` and permission checks
-   * (`observability:read`). With auth configured it only answers signed-in users. Without
-   * `server.auth` it answers every caller, so anyone who can reach the app can read the whole project.
+   * (`observability:read`). With auth configured it only answers signed-in users. Without auth
+   * (neither `server.auth` nor `studio.auth`) it answers every caller, so anyone who can reach the
+   * app can read the whole project.
    * It's for self-hosted apps; apps deployed on Mastra Platform already show the project's
    * observability in Studio. Requests go to `MASTRA_CLOUD_TRACES_ENDPOINT`, then `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`,
    * else `https://observability.mastra.ai` (an `endpoint` passed to `new MastraPlatformExporter()` isn't

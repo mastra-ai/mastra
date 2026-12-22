@@ -152,7 +152,7 @@ The reader only answers reads. The server calls it after its own auth and permis
 
 :::warning
 
-Without `server.auth`, anyone who can reach your app can read the whole project through the reader, including traces from other environments. Set `server.auth` before your app is reachable beyond your machine.
+With no auth configured (neither `server.auth` nor `studio.auth`), anyone who can reach your app can read the whole project through the reader, including traces from other environments. Set `server.auth` before your app is reachable beyond your machine.
 
 :::
 

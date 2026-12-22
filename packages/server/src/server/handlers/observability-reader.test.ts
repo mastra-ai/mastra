@@ -913,7 +913,7 @@ describe('observability reader', () => {
     const signedOut = (s: Setup) => s.requestContext.delete(MASTRA_USER_KEY);
     const auth = { authenticateToken: async () => null };
     const WARNING =
-      'The observability reader answers anyone who can reach this server, because it has no server.auth. Add server.auth before exposing it.';
+      'The observability reader answers anyone who can reach this server, because it has no auth (server.auth or studio.auth). Add server.auth before exposing it.';
 
     it('answers a caller without a user when the app has no auth, and warns once', async () => {
       const s = setup();

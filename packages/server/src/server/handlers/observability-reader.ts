@@ -239,7 +239,7 @@ function refuseWithoutUser(mastra: Mastra, requestContext: RequestContext | unde
   mastra
     .getLogger()
     ?.warn(
-      'The observability reader answers anyone who can reach this server, because it has no server.auth. Add server.auth before exposing it.',
+      'The observability reader answers anyone who can reach this server, because it has no auth (server.auth or studio.auth). Add server.auth before exposing it.',
     );
 }
 
