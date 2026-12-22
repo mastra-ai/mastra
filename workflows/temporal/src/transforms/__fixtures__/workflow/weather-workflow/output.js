@@ -34,7 +34,7 @@ function controlFlowSpan(entry) {
         name: `parallel: '${entry.steps.length} branches'`,
         attributes: {
           branchCount: entry.steps.length,
-          parallelSteps: entry.steps.map(step => step.workflowType ?? step.step.id)
+          parallelSteps: entry.steps.map(step => step.id ?? step.workflowType ?? step.step.id)
         }
       };
     case 'conditional':
@@ -725,7 +725,12 @@ class TemporalExecutionEngine {
           log.info('conditional', {
             conditions: entry.serializedConditions.map(condition => condition.id)
           });
-          const condResults = await Promise.all(entry.serializedConditions.map((condition, conditionIndex) => this.evaluate(condition.id, inputData, `condition '${conditionIndex}'`, conditionIndex)));
+          const evaluations = entry.serializedConditions.map((condition, conditionIndex) => this.evaluate(condition.id, inputData, `condition '${conditionIndex}'`, conditionIndex));
+          // A failed condition waits for the others, so their spans end before the run does.
+          if (this.controlFlow?.open) {
+            await Promise.allSettled(evaluations);
+          }
+          const condResults = await Promise.all(evaluations);
           const out = {};
           for (let i = 0; i < entry.steps.length; i++) {
             if (condResults[i]) {

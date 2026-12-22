@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { Mastra } from '@mastra/core/mastra';
 import { resolveCurrentSpan } from '@mastra/core/observability';
 import { Observability, TestExporter } from '@mastra/observability';
-import { CancelledFailure } from '@temporalio/activity';
+import { ApplicationFailure, CancelledFailure } from '@temporalio/activity';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BuildBundler } from './mastra-deployer';
 import { MastraPlugin } from './plugin';
@@ -515,6 +515,11 @@ describe('Temporal prebuild integration', () => {
         const count = createStep({ id: 'count', execute: async ({ inputData }) => ({ count: (inputData.count ?? 0) + 1 }) });
         const done = createStep({ id: 'done', execute: async ({ inputData }) => inputData });
         const counted = async ({ inputData }) => inputData.count === 2;
+        const broken = async () => false;
+        const late = async () => true;
+        export const brokenBranchWorkflow = createWorkflow({ id: 'broken-branch-workflow' })
+          .branch([[broken, done], [late, small]])
+          .commit();
         export const controlFlowWorkflow = createWorkflow({ id: 'control-flow-workflow' })
           .parallel([pack, small])
           .sleep(10)
@@ -708,6 +713,20 @@ describe('Temporal prebuild integration', () => {
       finishExport();
 
       await expect(run).resolves.toMatchObject({ status: 'success' });
+    });
+
+    it('ends the span of every condition before a failed condition fails the run', async () => {
+      const { workflows, activities, exporter } = await buildWorker();
+      activities.broken = async () => {
+        throw ApplicationFailure.nonRetryable('boom');
+      };
+      activities.late = async () => {
+        await new Promise(resolve => setTimeout(resolve, 20));
+        return true;
+      };
+
+      await expect(workflows.brokenBranchWorkflow!({ inputData: {}, tracing: {} })).rejects.toThrow('boom');
+      expect(exporter.getIncompleteSpans()).toEqual([]);
     });
 
     it('records parallel steps that resume together under the resumed run span', async () => {
