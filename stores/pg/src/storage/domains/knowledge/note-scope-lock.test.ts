@@ -16,8 +16,11 @@ vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
  */
 const connectionString = process.env.KNOWLEDGE_PG_URL ?? defaultConnectionString;
 const schemaName = 'knowledge_note_scope_lock_test';
-const pool = new Pool({ connectionString });
-const otherPool = new Pool({ connectionString });
+/** Each writer pool names its sessions, so a test can wait for one writer to block on the other. */
+const STORE = `${schemaName}:store`;
+const OTHER = `${schemaName}:other`;
+const pool = new Pool({ connectionString, application_name: STORE });
+const otherPool = new Pool({ connectionString, application_name: OTHER });
 const observer = new Pool({ connectionString, max: 1 });
 /** Reads outside the writers' pools, so a check inside a held transaction never waits for one of them. */
 const reader = new Pool({ connectionString, max: 4 });
@@ -52,16 +55,19 @@ function gate() {
   return { opened, open };
 }
 
-/** Waits until some session in this database waits on a row lock another one holds. */
-async function waitForLockWait(): Promise<void> {
+/** Waits until a session of the `waiter` pool is blocked by a session of the `holder` pool. */
+async function waitForLockWait(waiter: string, holder: string): Promise<void> {
   for (let i = 0; i < 1000; i++) {
     const { rows } = await observer.query(
-      `SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+      `SELECT count(*) AS n FROM pg_stat_activity w
+       JOIN pg_stat_activity h ON h.pid = ANY(pg_blocking_pids(w.pid))
+       WHERE w.datname = current_database() AND w.application_name = $1 AND h.application_name = $2`,
+      [waiter, holder],
     );
     if (Number(rows[0].n) > 0) return;
     await new Promise(resolve => setTimeout(resolve, 5));
   }
-  throw new Error('no session waited on a lock');
+  throw new Error(`no ${waiter} session waited on a lock ${holder} holds`);
 }
 
 /** Holds a transaction on `store` open after `work` until the returned gate opens. */
@@ -75,6 +81,25 @@ async function held(on: KnowledgePG, work: (tx: KnowledgeStorage) => Promise<unk
   });
   await reached.opened;
   return { release: release.open, done };
+}
+
+/**
+ * Lets the held transaction commit once the competing write waits on it, and always releases it,
+ * so a failed wait never leaves the transaction open.
+ */
+async function commitWhenBlocked(
+  holding: Awaited<ReturnType<typeof held>>,
+  pending: Promise<unknown>,
+  waiter: string,
+  holder: string,
+) {
+  try {
+    await waitForLockWait(waiter, holder);
+  } finally {
+    holding.release();
+    await Promise.allSettled([holding.done, pending]);
+  }
+  await holding.done;
 }
 
 const liveNotes = async (pageId: string) =>
@@ -111,9 +136,7 @@ describe('notes racing the deletion of their page or stamp scope', () => {
       () => 'saved',
       error => error,
     );
-    await waitForLockWait();
-    retiring.release();
-    await retiring.done;
+    await commitWhenBlocked(retiring, outcome, OTHER, STORE);
     expect(await outcome).toBeInstanceOf(KnowledgeNotFoundError);
     expect(await liveNotes(target.id)).toEqual([]);
   });
@@ -128,9 +151,7 @@ describe('notes racing the deletion of their page or stamp scope', () => {
         () => 'saved',
         error => error,
       );
-    await waitForLockWait();
-    retiring.release();
-    await retiring.done;
+    await commitWhenBlocked(retiring, outcome, OTHER, STORE);
     expect(await outcome).toBeInstanceOf(KnowledgeNotFoundError);
     expect(await liveNotes(page.id)).toEqual([]);
   });
@@ -148,9 +169,7 @@ describe('notes racing the deletion of their page or stamp scope', () => {
         }),
       );
       const retire = store.transaction(tx => retireUnused(tx, target.id));
-      await waitForLockWait();
-      writing.release();
-      await writing.done;
+      await commitWhenBlocked(writing, retire, STORE, OTHER);
       expect(await retire).toBe('in use');
       expect((await store.getScopesByAddress([target.address!]))[0]?.deletedAt).toBeFalsy();
     }
@@ -167,9 +186,7 @@ describe('notes racing the deletion of their page or stamp scope', () => {
         () => 'saved',
         error => error,
       );
-    await waitForLockWait();
-    retiring.release();
-    await retiring.done;
+    await commitWhenBlocked(retiring, outcome, OTHER, STORE);
     expect(await outcome).toBeInstanceOf(KnowledgeNotFoundError);
     expect(await stampedWith(target.id)).toBe(0);
   });
@@ -199,9 +216,7 @@ describe('notes racing the deletion of their page or stamp scope', () => {
         () => 'saved',
         error => error,
       );
-    await waitForLockWait();
-    deleting.release();
-    await deleting.done;
+    await commitWhenBlocked(deleting, outcome, OTHER, STORE);
     expect(await outcome).toBeInstanceOf(KnowledgeNotFoundError);
     expect(await liveNotes(page.id)).toEqual([]);
   });
@@ -214,9 +229,7 @@ describe('notes racing the deletion of their page or stamp scope', () => {
       tx.movePage({ id: page.id, expectedVersion: page.version, parentId: to.id, provenance }),
     );
     const note = other.addNote({ pageId: page.id, text: 'kept', stampScopeIds: [to.id], provenance });
-    await waitForLockWait();
-    moving.release();
-    await moving.done;
+    await commitWhenBlocked(moving, note, OTHER, STORE);
     await note;
     expect((await liveNotes(page.id)).map(note => note.text)).toEqual(['kept']);
   });
@@ -256,9 +269,7 @@ describe('notes racing the deletion of their page or stamp scope', () => {
       () => 'saved',
       error => error,
     );
-    await waitForLockWait();
-    deleting.release();
-    await deleting.done;
+    await commitWhenBlocked(deleting, outcome, OTHER, STORE);
     expect(await outcome).toBeInstanceOf(KnowledgeNotFoundError);
     expect(await liveNotes(page.id)).toEqual([]);
   });
@@ -274,9 +285,7 @@ describe('notes racing the deletion of their page or stamp scope', () => {
       () => 'saved',
       error => error,
     );
-    await waitForLockWait();
-    merging.release();
-    await merging.done;
+    await commitWhenBlocked(merging, outcome, OTHER, STORE);
     expect(await outcome).toBeInstanceOf(KnowledgeNotFoundError);
   });
 });
