@@ -113,8 +113,16 @@ function startMastra(
   return mastra.getAgent('support');
 }
 
-/** A support agent whose refund tool waits for approval, then answers "refunded". Other turns answer "noted". */
-function startRefundMastra(engine: Engine, storage: InMemoryStore, refunds: string[]) {
+/**
+ * A support agent whose refund tool waits for approval, then answers "refunded". Other turns answer "noted", after
+ * `otherTurns` settled.
+ */
+function startRefundMastra(
+  engine: Engine,
+  storage: InMemoryStore,
+  refunds: string[],
+  { otherTurns, pubsub = new EventEmitterPubSub() }: { otherTurns?: Promise<void>; pubsub?: PubSub } = {},
+) {
   const refund = createTool({
     id: 'refund',
     description: 'Refund the order.',
@@ -129,6 +137,7 @@ function startRefundMastra(engine: Engine, storage: InMemoryStore, refunds: stri
     doStream: async ({ prompt }: { prompt: Prompt }) => {
       const answered = prompt.at(-1)?.role === 'tool';
       const asksRefund = JSON.stringify(prompt.filter(m => m.role === 'user').at(-1)?.content ?? '').includes('Refund');
+      if (!answered && !asksRefund) await otherTurns;
       return {
         rawCall: { rawPrompt: null, rawSettings: {} },
         warnings: [],
@@ -160,7 +169,6 @@ function startRefundMastra(engine: Engine, storage: InMemoryStore, refunds: stri
     memory: new MockMemory({ storage, options: { lastMessages: 20 } }),
     durable: { executionEngine: executionEngineOf(engine) },
   });
-  const pubsub = new EventEmitterPubSub();
   const mastra = new Mastra({ logger: false, agents: { support: agent }, storage, pubsub, ...recoveryOf(engine) });
   instances.push(mastra);
   return mastra.getAgent('support');
@@ -863,18 +871,23 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     const parkedAndFollowed = async () => {
       const storage = new InMemoryStore();
       const refunds: string[] = [];
-      const agent = startRefundMastra(engine, storage, refunds);
+      let finishOtherTurns!: () => void;
+      const otherTurns = new Promise<void>(resolve => (finishOtherTurns = resolve));
+      const agent = startRefundMastra(engine, storage, refunds, { otherTurns });
       const { store, admit } = await watchAdmissions(storage);
       const runId = await parkOnRefund(agent, storage);
       const subscription = await agent.subscribeToThread(target);
       let answer!: () => void;
       const held = new Promise<void>(resolve => (answer = resolve));
       const read = store.getSignalRun.bind(store);
+      const holdersSeenByStop: (string | null)[] = [];
       const stop = (options: { clearPendingSignals?: boolean } = {}) => {
         // Only the stop's own read waits.
         vi.spyOn(store, 'getSignalRun').mockImplementationOnce(async args => {
           await held;
-          return read(args);
+          const holder = await read(args);
+          holdersSeenByStop.push(holder);
+          return holder;
         });
         return via === 'subscription'
           ? subscription.abort(options)
@@ -889,19 +902,44 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
         expect(await store.listPendingSignals({ threadId: memory.thread })).toEqual([]);
         subscription.unsubscribe();
       };
-      return { agent, store, admit, stop, answer, approvalIsGone };
+      /** The stop is done: the parked run is no longer saved. */
+      const stopIsDone = async () => {
+        const workflows = (await storage.getStore('workflows'))!;
+        const parked = { workflowName: DurableStepIds.AGENTIC_LOOP, runId };
+        await expect
+          .poll(async () => (await workflows.loadWorkflowSnapshot(parked))?.status, { timeout: 10_000 })
+          .not.toBe('suspended');
+      };
+      return {
+        agent,
+        admit,
+        stop,
+        answer,
+        approvalIsGone,
+        stopIsDone,
+        holdersSeenByStop,
+        finishOtherTurns,
+        store,
+        runId,
+      };
     };
 
     it('followed at once by a new turn cancels the approval and not that turn', async () => {
-      const { agent, admit, stop, answer, approvalIsGone } = await parkedAndFollowed();
+      const scenario = await parkedAndFollowed();
+      const { agent, admit, stop, answer, approvalIsGone } = scenario;
       const admissions = admit.mock.results.length;
       expect(stop()).toBe(true);
-      const next = agent.stream('Hello', { memory });
+      const starting = agent.stream('Hello', { memory });
       await expect
         .poll(async () => (await admit.mock.results.slice(admissions).at(-1)?.value)?.acquired, { timeout: 10_000 })
         .toBe(true);
+      const next = await starting;
       answer();
-      expect(await textOf(await next)).toBe('noted');
+      // The turn still has the thread when the stop looks, and is not stopped in place of the approval.
+      await scenario.stopIsDone();
+      expect(scenario.holdersSeenByStop).toEqual([next.runId]);
+      scenario.finishOtherTurns();
+      expect(await textOf(next)).toBe('noted');
       await approvalIsGone();
     }, 30_000);
 
@@ -916,12 +954,17 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     }, 30_000);
 
     it('followed at once by a message cancels the approval, and the message is answered', async () => {
-      const { agent, store, stop, answer, approvalIsGone } = await parkedAndFollowed();
+      const scenario = await parkedAndFollowed();
+      const { agent, store, stop, answer, approvalIsGone } = scenario;
       expect(stop({ clearPendingSignals: true })).toBe(true);
       const sent = agent.sendMessage('Hello', target);
       void sent.accepted.catch(() => {});
       await new Promise(resolve => setTimeout(resolve, 100));
       answer();
+      await scenario.stopIsDone();
+      // The message waits for the approval, so no other turn could have the thread yet.
+      expect(scenario.holdersSeenByStop).toEqual([scenario.runId]);
+      scenario.finishOtherTurns();
       await expect
         .poll(async () => JSON.stringify((await store.listMessages({ ...target, perPage: false })).messages), {
           timeout: 10_000,
