@@ -2547,20 +2547,21 @@ export class MemoryPG extends MemoryStorage {
           `SELECT "resourceId", "signalRunId" FROM ${threadsTable} WHERE id = $1 FOR UPDATE`,
           [threadId],
         );
-        if (!thread || thread.resourceId !== resourceId) {
-          throw new MastraError({
+        const notFound = () =>
+          new MastraError({
             id: createStorageErrorId('PG', 'TRY_ADMIT_SIGNAL_RUN', 'THREAD_NOT_FOUND'),
             domain: ErrorDomain.STORAGE,
             category: ErrorCategory.USER,
             text: `Thread ${threadId} not found for resource ${resourceId}`,
             details: { threadId, resourceId },
           });
-        }
+        if (!thread) throw notFound();
         const holder = thread.signalRunId ?? null;
-        // Already the signal run (a retry of an admission that committed): answered as admitted below, with
-        // nothing checked or moved, so rows sent to it meanwhile stay claimable. Throwing rolls back a
-        // predecessor raise.
+        // Already the signal run (a retry of an admission that committed, or a resume of a run whose thread has
+        // since moved to another resource): answered as admitted below, with nothing checked or moved, so rows
+        // sent to it meanwhile stay claimable. Throwing rolls back a predecessor raise.
         if (holder === fence.runId) throw new SignalRunAdmissionRefused(holder);
+        if (thread.resourceId !== resourceId) throw notFound();
         if (predecessor) {
           // A refused raise must not survive either: throwing rolls back the raise of a run that moved on.
           if (!raised || holder !== predecessor.fence.runId) throw new SignalRunAdmissionRefused(holder);

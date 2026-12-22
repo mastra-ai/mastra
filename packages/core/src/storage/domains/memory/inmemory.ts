@@ -908,12 +908,13 @@ export class InMemoryMemory extends MemoryStorage {
       throw new RunFenceConflictError(fence, 'tryAdmitSignalRun');
     }
     const thread = this.db.threads.get(threadId);
-    if (!thread || thread.resourceId !== resourceId) {
-      throw new Error(`Thread ${threadId} not found for resource ${resourceId}`);
-    }
+    const notFound = () => new Error(`Thread ${threadId} not found for resource ${resourceId}`);
+    if (!thread) throw notFound();
     const holder = this.db.signalRunIds.get(threadId) ?? null;
-    // Already the signal run (a retry of an admission that committed): admitted with nothing checked or moved.
+    // Already the signal run (a retry of an admission that committed, or a resume of a run whose thread has since
+    // moved to another resource): admitted with nothing checked or moved.
     if (holder === fence.runId) return { acquired: true };
+    if (thread.resourceId !== resourceId) throw notFound();
     if (predecessor) {
       if (holder !== predecessor.fence.runId || !this.canRaiseFence(predecessor.fence)) {
         return { acquired: false, holder };

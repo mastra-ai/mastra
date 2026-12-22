@@ -2145,19 +2145,21 @@ export class MemoryLibSQL extends MemoryStorage {
               args: [threadId],
             });
             const thread = threadResult.rows[0];
-            if (!thread || thread.resourceId !== resourceId) {
-              throw new MastraError({
+            const notFound = () =>
+              new MastraError({
                 id: createStorageErrorId('LIBSQL', 'TRY_ADMIT_SIGNAL_RUN', 'THREAD_NOT_FOUND'),
                 domain: ErrorDomain.STORAGE,
                 category: ErrorCategory.USER,
                 text: `Thread ${threadId} not found for resource ${resourceId}`,
                 details: { threadId, resourceId },
               });
-            }
+            if (!thread) throw notFound();
             const holder = typeof thread.signalRunId === 'string' ? thread.signalRunId : null;
-            // Already the signal run (a retry of an admission that committed): admitted with nothing checked
-            // or moved, so rows sent to it meanwhile stay claimable.
+            // Already the signal run (a retry of an admission that committed, or a resume of a run whose thread
+            // has since moved to another resource): admitted with nothing checked or moved, so rows sent to it
+            // meanwhile stay claimable.
             if (holder === fence.runId) throw new SignalRunAdmissionRefused(holder);
+            if (thread.resourceId !== resourceId) throw notFound();
             if (predecessor) {
               if (!raised || holder !== predecessor.fence.runId) throw new SignalRunAdmissionRefused(holder);
               // The predecessor's close: its consumed rows go, its other taken rows go back to pending.

@@ -137,6 +137,26 @@ export function createSignalAdmissionTest({
       expect(await memory.getSignalRun({ threadId: thread.id })).toBeNull();
     });
 
+    // A run parked on an approval holds its thread; the thread then moves to another resource. Approving the run
+    // re-admits it with the resource it started under, which is admitted; any other run still needs the new one.
+    it('admits the run that already holds a thread moved to another resource, and only that run', async () => {
+      const thread = await newThread();
+      const startedUnder = thread.resourceId;
+      const moved = `moved-${randomUUID()}`;
+      const a = await claimed(newRun(), 1);
+      expect(await admit(memory, thread, a)).toEqual({ acquired: true });
+      await peer.updateThreadResourceId({ threadId: thread.id, resourceId: moved });
+      expect((await memory.getThreadById({ threadId: thread.id }))?.resourceId).toBe(moved);
+      const admitUnder = (resourceId: string, fence: RunFence) =>
+        memory.tryAdmitSignalRun!({ threadId: thread.id, resourceId, fence, resume: true });
+      const resumed = await claimed(a.runId, 2);
+      expect(await admitUnder(startedUnder, resumed)).toEqual({ acquired: true });
+      const other = await claimed(newRun(), 1);
+      await expect(admitUnder(startedUnder, other)).rejects.toThrow(/not found/);
+      expect(await admitUnder(moved, other)).toEqual({ acquired: false, holder: a.runId });
+      expect(await memory.getSignalRun({ threadId: thread.id })).toBe(a.runId);
+    });
+
     it('refuses a late admission of an execution that settled while another run came and went', async () => {
       const thread = await newThread();
       const a = await claimed(newRun(), 1);

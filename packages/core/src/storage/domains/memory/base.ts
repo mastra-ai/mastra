@@ -418,11 +418,12 @@ export abstract class MemoryStorage extends StorageDomain {
    * stay on `setSignalRun`.
    *
    * Rejects with `RunFenceConflictError` unless `fence` is the run's current, unretired memory fence,
-   * and rejects when the thread does not exist or its `resourceId` is not `resourceId`.
+   * and rejects when the thread does not exist.
    *
    * When the thread already names the run, answers `{ acquired: true }` and changes nothing, whatever
    * the other arguments: that is a retry of an admission that committed, whose input may since have
-   * been consumed.
+   * been consumed, or the resume of a run whose thread has since moved to another resource
+   * (`updateThreadResourceId`). Otherwise it rejects when the thread's `resourceId` is not `resourceId`.
    *
    * Without `predecessor`, records the run when the thread has no signal run (queued rows move to
    * pending, as `setSignalRun` does). With `predecessor`, only when the thread's signal run is exactly
