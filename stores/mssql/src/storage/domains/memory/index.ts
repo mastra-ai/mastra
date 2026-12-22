@@ -706,6 +706,64 @@ export class MemoryMSSQL extends MemoryStorage {
     }
   }
 
+  /**
+   * Cross-process atomic metadata read-modify-write: the thread row stays locked from the
+   * read through the write, so writers from any process serialize.
+   */
+  override async updateThreadMetadata({
+    id,
+    resourceId,
+    update,
+    fence,
+  }: {
+    id: string;
+    resourceId?: string;
+    update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
+    fence?: RunFence;
+  }): Promise<StorageThreadType | null> {
+    try {
+      const table = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.schema) });
+      return await inTransaction(this.pool, async tx => {
+        await this.#assertFence(tx, fence, 'updateThreadMetadata');
+        const existing = await tx
+          .request()
+          .input('id', id)
+          .query(
+            `SELECT id, [resourceId], title, metadata, [createdAt], [updatedAt] FROM ${table} WITH (UPDLOCK, HOLDLOCK) WHERE id = @id`,
+          );
+        const row = existing.recordset[0];
+        if (!row || (resourceId !== undefined && row.resourceId !== resourceId)) return null;
+        const thread: StorageThreadType = {
+          ...row,
+          metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata,
+        };
+        const metadata = update(thread);
+        if (!metadata) return thread;
+
+        const merged = { ...thread.metadata, ...metadata };
+        const updatedAt = new Date();
+        await tx
+          .request()
+          .input('id', id)
+          .input('metadata', JSON.stringify(merged))
+          .input('updatedAt', updatedAt)
+          .query(`UPDATE ${table} SET metadata = @metadata, [updatedAt] = @updatedAt WHERE id = @id`);
+        return { ...thread, metadata: merged, updatedAt };
+      });
+    } catch (error) {
+      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('MSSQL', 'UPDATE_THREAD_METADATA', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { threadId: id },
+        },
+        error,
+      );
+    }
+  }
+
   async deleteThread({ threadId }: { threadId: string }): Promise<void> {
     const messagesTable = getTableName({ indexName: TABLE_MESSAGES, schemaName: getSchemaName(this.schema) });
     const threadsTable = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.schema) });

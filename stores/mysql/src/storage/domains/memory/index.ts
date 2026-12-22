@@ -1120,6 +1120,53 @@ export class MemoryMySQL extends MemoryStorage {
     }
   }
 
+  /**
+   * Cross-process atomic metadata read-modify-write: the thread row stays locked from the
+   * read through the write, so writers from any process serialize.
+   */
+  override async updateThreadMetadata({
+    id,
+    resourceId,
+    update,
+    fence,
+  }: {
+    id: string;
+    resourceId?: string;
+    update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
+    fence?: RunFence;
+  }): Promise<StorageThreadType | null> {
+    try {
+      return await inTransaction(this.pool, async q => {
+        await this.#assertFence(q, fence, 'updateThreadMetadata');
+        const thread = await this.#readThread(q, id, resourceId, true);
+        if (!thread) return null;
+        const metadata = update(thread);
+        if (!metadata) return thread;
+
+        const merged = { ...(thread.metadata ?? {}), ...metadata };
+        const updatedAt = new Date();
+        const statement = prepareUpdateStatement({
+          tableName: TABLE_THREADS,
+          keys: { id },
+          updates: { metadata: JSON.stringify(merged), updatedAt },
+        });
+        await q.execute(statement.sql, statement.args);
+        return { ...thread, metadata: merged, updatedAt };
+      });
+    } catch (error) {
+      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('MYSQL', 'UPDATE_THREAD_METADATA', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { threadId: id },
+        },
+        error,
+      );
+    }
+  }
+
   async deleteThread({ threadId }: { threadId: string }): Promise<void> {
     try {
       await this.operations.batchDelete({

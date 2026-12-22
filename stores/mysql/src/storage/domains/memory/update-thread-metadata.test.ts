@@ -115,4 +115,42 @@ describe('MemoryMySQL.updateThread metadata', () => {
     expect(updated.title).toBe('Original title');
     expect((await a.getThreadById({ threadId: 'thread-null-title' }))?.title).toBe('Original title');
   });
+
+  it('keeps every nested key when two processes call updateThreadMetadata concurrently (#32651)', async () => {
+    await seed('thread-nested');
+    const writes = 20;
+    const writer = async (store: MemoryStorage, prefix: string) => {
+      for (let i = 0; i < writes; i++) {
+        await store.updateThreadMetadata({
+          id: 'thread-nested',
+          resourceId: 'resource-1',
+          update: thread => ({
+            mastra: { ...(thread.metadata?.mastra as Record<string, unknown> | undefined), [`${prefix}${i}`]: i },
+          }),
+        });
+      }
+    };
+    await Promise.all([writer(a, 'a'), writer(b, 'b')]);
+
+    const mastra: Record<string, unknown> = {};
+    for (let i = 0; i < writes; i++) {
+      mastra[`a${i}`] = i;
+      mastra[`b${i}`] = i;
+    }
+    expect((await a.getThreadById({ threadId: 'thread-nested' }))?.metadata).toEqual({ seeded: true, mastra });
+  });
+
+  it('updateThreadMetadata returns null for a missing thread or another resource, and skips the write when update returns undefined', async () => {
+    await seed('thread-noop');
+    const update = vi.fn(() => ({ changed: true }));
+    expect(await a.updateThreadMetadata({ id: 'missing', update })).toBeNull();
+    expect(await a.updateThreadMetadata({ id: 'thread-noop', resourceId: 'other', update })).toBeNull();
+    expect(update).not.toHaveBeenCalled();
+
+    const unchanged = await a.updateThreadMetadata({ id: 'thread-noop', update: () => undefined });
+    expect(unchanged?.metadata).toEqual({ seeded: true });
+    expect((await a.getThreadById({ threadId: 'thread-noop' }))?.updatedAt).toEqual(
+      new Date('2025-01-01T00:00:00.000Z'),
+    );
+  });
 });
