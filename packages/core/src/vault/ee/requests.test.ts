@@ -132,6 +132,52 @@ describe('Vault credential requests', () => {
     await expect(short.submit({ id: req.id, userId: 'u', values })).rejects.toThrow('expired');
   });
 
+  it('replaces a rejected credential when the user submits a new one', async () => {
+    const vault = await setup();
+    const key = {
+      label: 'Key',
+      hosts: ['api.acme.test'],
+      fields: [{ name: 'token' }],
+      header: 'Authorization',
+      format: 'Bearer {{token}}',
+    };
+    const answer = async (token: string) => {
+      const req = await vault.requests.create(caller, key);
+      return vault.requests.submit({ id: req.id, userId: 'u', values: { token } });
+    };
+    await answer('wrong');
+    await expect(answer('bad\nvalue')).rejects.toThrow('valid HTTP header');
+    expect(await vault.grants.list({ orgId: 'o', userId: 'u' })).toHaveLength(1);
+
+    const second = await answer('right');
+    expect((await vault.grants.list({ orgId: 'o', userId: 'u' })).map(g => g.id)).toEqual([second.grantId]);
+    const token = await vault.startSession({
+      orgId: 'o',
+      sessionId: 's',
+      principal: caller.principal,
+      target: { type: 'server', serverId: 's' },
+      ttlMs: 60_000,
+    });
+    expect(
+      await vault.check({ token, request: { method: 'GET', url: new URL('https://api.acme.test/') } }),
+    ).toMatchObject({ ok: true, headers: { Authorization: 'Bearer right' } });
+  });
+
+  it('does not replace a grant the user set up another way', async () => {
+    const vault = await setup();
+    const kept = await vault.grants.create({
+      orgId: 'o',
+      userId: 'u',
+      delegateAgentId: 'a',
+      label: 'Manual key',
+      hosts: ['api.acme.test'],
+      credential: { type: 'static', secret: 'manual' },
+    });
+    const req = await vault.requests.create(caller, ask);
+    await expect(vault.requests.submit({ id: req.id, userId: 'u', values })).rejects.toThrow('already exists');
+    expect((await vault.grants.list({ orgId: 'o', userId: 'u' })).map(g => g.id)).toEqual([kept.id]);
+  });
+
   it('declines without creating a grant', async () => {
     const vault = await setup();
     const req = await vault.requests.create(caller, ask);

@@ -15,7 +15,7 @@ const fieldSchema = z.object({
 export const requestCredentialTool = createTool({
   id: 'request_credential',
   description:
-    'Ask the user for a credential such as an API key or login. The user enters it in a secure form and you get back a reference, never the value. List only the hosts the credential is needed for. Never ask the user to paste a credential into the chat.',
+    'Ask the user for a credential such as an API key or login. The user enters it in a secure form and you get back a reference, never the value. If a saved credential is rejected, call this again to replace it. List only the hosts the credential is needed for. Never ask the user to paste a credential into the chat.',
   inputSchema: z.object({
     label: z.string().min(1).describe('Short name for the credential, e.g. "Acme login"'),
     reason: z.string().optional().describe('Why the credential is needed'),

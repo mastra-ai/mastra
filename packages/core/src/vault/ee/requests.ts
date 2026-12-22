@@ -55,7 +55,10 @@ export interface VaultRequests {
   create(caller: VaultCaller, input: NewVaultCredentialRequest): Promise<VaultCredentialRequest>;
   /** Returns the request only to the user it was made for. */
   get(input: { id: string; userId: string }): Promise<VaultCredentialRequest | null>;
-  /** Stores the values as a grant owned by the user and delegated to the requesting agent. One use only. */
+  /**
+   * Stores the values as a grant owned by the user and delegated to the requesting agent. One use only.
+   * Replaces field credentials the same agent already holds from this user for any of the same hosts.
+   */
   submit(input: {
     id: string;
     userId: string;

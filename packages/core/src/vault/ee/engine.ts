@@ -394,7 +394,10 @@ export class Vault implements VaultBroker {
   /** Asks a signed-in user for a credential; the submitted values become a grant delegated to the agent. */
   readonly requests: VaultRequests = createVaultRequests({
     createGrant: ({ values, header, format, ...input }) =>
-      this.grants.create({ ...input, credential: { type: 'fields', values, header, format } }),
+      this.#grants(undefined, undefined, true).create({
+        ...input,
+        credential: { type: 'fields', values, header, format },
+      }),
   });
 
   /** Resolves who a tool call acts as. `null` means the call gets no Vault access. */
@@ -452,7 +455,8 @@ export class Vault implements VaultBroker {
       },
     };
   }
-  #grants(bound?: VaultSubject, principal?: VaultPrincipal): VaultBroker['grants'] {
+  /** `replaceFields` lets a new grant take over the hosts of the same user and agent's earlier `fields` grants. */
+  #grants(bound?: VaultSubject, principal?: VaultPrincipal, replaceFields = false): VaultBroker['grants'] {
     return {
       create: async input => {
         requireLicense();
@@ -528,15 +532,16 @@ export class Vault implements VaultBroker {
         }
         // One live grant per owner, scope, delegate and host, so a request never has two credentials to choose from.
         const ownerKey = { orgId, projectId, environmentId, ownerKind: owner.kind, ownerId: owner.id };
-        const clash = (rows: StorageVaultGrant[]) =>
-          rows.find(
+        const clashes = (rows: StorageVaultGrant[]) =>
+          rows.filter(
             g =>
               g.id !== id &&
               !g.revokedAt &&
               g.delegateAgentId === delegateAgentId &&
               g.hosts.some(a => grantHosts.some(b => hostCovers(a, b) || hostCovers(b, a))),
           );
-        const taken = clash(await this.#opts.storage.listActiveGrants(ownerKey));
+        const existing = clashes(await this.#opts.storage.listActiveGrants(ownerKey));
+        const taken = existing.find(g => !replaceFields || g.credential.type !== 'fields');
         if (taken) throw new Error(`A Vault grant for these hosts already exists: ${taken.label}`);
         const row: Omit<StorageVaultGrant, keyof VaultAuthority> = {
           id,
@@ -564,6 +569,8 @@ export class Vault implements VaultBroker {
           secretCiphertext: secret === undefined ? undefined : await this.#sealSecret(secret, id),
         };
         const signed = { ...row, ...(await this.#sign('grant', row)) };
+        // Revoked only once the new grant is fully validated, so a malformed submission keeps the old credential.
+        for (const old of existing) await this.grants.revoke({ ...input, grantId: old.id });
         await this.#opts.storage.insertGrant(signed);
         // A concurrent create can pass the check above too. Each create re-reads after inserting, so the later
         // read always sees the other row; whoever sees a clash withdraws its own grant. At most one survives.
@@ -577,9 +584,9 @@ export class Vault implements VaultBroker {
             ...(await this.#sign('grant', { ...signed, revokedAt })),
           });
         };
-        let raced: ReturnType<typeof clash>;
+        let raced: StorageVaultGrant | undefined;
         try {
-          raced = clash(await this.#opts.storage.listActiveGrants(ownerKey));
+          raced = clashes(await this.#opts.storage.listActiveGrants(ownerKey))[0];
         } catch (error) {
           await withdraw();
           throw error;
