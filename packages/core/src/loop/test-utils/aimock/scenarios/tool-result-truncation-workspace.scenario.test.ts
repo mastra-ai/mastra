@@ -61,7 +61,6 @@ const queryDatabase = createTool({
   execute: async () => ROWS,
 });
 
-/** No `storage`: the processor picks the workspace file because the agent has a workspace. */
 /** A log that is one 50,000-character line: more than the workspace read tool returns in one call. */
 const LOG = 'word '.repeat(10000) + 'TAIL';
 
@@ -76,6 +75,7 @@ const readLog = createTool({
   execute: async () => LOG,
 });
 
+/** No `storage`: the processor picks the workspace file because the agent has a workspace. */
 function truncation(storage?: 'in-memory' | 'workspace') {
   return new ToolResultTruncationProcessor({ maxTokens: 300, previewLines: 3, storage });
 }

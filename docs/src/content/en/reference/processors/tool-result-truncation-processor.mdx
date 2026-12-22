@@ -232,7 +232,7 @@ Read it with mastra_workspace_read_file (path, offset, limit) or search it with 
      3→{"total":200,"vendor":"Vendor 1"},
 ```
 
-The file holds the value the model would have seen, laid out the same way as the in-memory preview but without soft wraps. Its line numbers match what the read tool returns. Keep these points in mind:
+The file holds the value the model would have seen, laid out the same way as the in-memory preview. Its line numbers match what the read tool returns. Keep these points in mind:
 
 - **File names**: A file is named after the tool and a hash of its content. A result is written once, identical results share one file, and different results never do.
 - **Missing files**: When a file is gone on a later step or turn, for example because the sandbox was replaced, the processor writes it again from the stored result.

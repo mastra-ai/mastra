@@ -13,8 +13,10 @@ import { ToolResultTruncationProcessor } from './tool-result-truncation';
 import type { ToolResultTruncationProcessorOptions } from './tool-result-truncation';
 
 /**
- * The scenario suite (`tool-result-truncation.scenario.test.ts`) covers the processor inside a
- * real agent loop. These cases cover the line layout and paging edge cases a model can hit.
+ * The scenario suites (`tool-result-truncation.scenario.test.ts` and
+ * `tool-result-truncation-workspace.scenario.test.ts`) cover the processor inside a real agent
+ * loop. These cases cover the line layout and paging edge cases a model can hit, and where the
+ * rest of a result goes for each kind of workspace.
  */
 
 type Reader = { execute: (input: Record<string, unknown>, context: unknown) => Promise<string> };
@@ -325,10 +327,7 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
     ];
     const result = await processor.processLLMRequest({
       prompt,
-      workspace:
-        'workspace' in step
-          ? step.workspace
-          : new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir }) }),
+      workspace: 'workspace' in step ? step.workspace : localWorkspace(),
       tools: step.tools ?? fileTools,
       activeTools: step.activeTools,
       state: step.state ?? {},
@@ -338,6 +337,8 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
   }
 
   const savedPath = (preview: string) => /^Full result saved to (\S+)\. Lines: \d+\n/.exec(preview)![1]!;
+  /** The file a preview points at, as it is on disk. */
+  const saved = (preview: string) => fs.readFile(path.join(tempDir, savedPath(preview)), 'utf8');
   const files = () => fs.readdir(path.join(tempDir, 'tool-results')).catch(() => [] as string[]);
   const rows = (name: string) => Array.from({ length: 300 }, (_, i) => `${name} ${i}`).join('\n');
 
@@ -364,68 +365,82 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
   const localWorkspace = (config = {}) =>
     new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir }), ...config });
 
-  it('picks the workspace file by default when the agent has a workspace, and adds no reader tool', async () => {
-    const { toolNames, sent } = await step(new ToolResultTruncationProcessor({ maxTokens: 50 }), localWorkspace());
+  const mounted = (readOnly = false) =>
+    new Workspace({ mounts: { '/data': new LocalFilesystem({ basePath: tempDir, readOnly }) } });
+  const readOnlyWorkspace = () =>
+    new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir, readOnly: true }) });
+  const noReadTool = () => localWorkspace({ tools: { mastra_workspace_read_file: { enabled: false } } });
+  const inMounts = { directory: '/data/tool-results' };
 
-    expect(toolNames).not.toContain('readToolResult');
-    expect(sent).toMatch(/^Full result saved to tool-results\/fetch-[0-9a-f]{12}\.txt\. Lines: 300\n/);
-    expect(await files()).toHaveLength(1);
-  });
+  // Where the rest of a large result goes, for each `storage` and kind of workspace. A file means
+  // no reader tool is added; the reader means no file is written.
+  it.each<
+    [
+      name: string,
+      options: ToolResultTruncationProcessorOptions,
+      workspace: () => AnyWorkspace | undefined,
+      tools: Record<string, unknown>,
+      goesTo: 'file' | 'reader',
+    ]
+  >([
+    ['by default, to a file when the agent has a workspace', {}, () => localWorkspace(), fileTools, 'file'],
+    ['by default, to the reader when the agent has no workspace', {}, () => undefined, { fetch: {} }, 'reader'],
+    ['by default, to the reader when the workspace is read-only', {}, readOnlyWorkspace, fileTools, 'reader'],
+    [
+      'by default, to the reader when the workspace read tool is off',
+      {},
+      noReadTool,
+      { mastra_workspace_grep: {} },
+      'reader',
+    ],
+    ['by default, to the reader when the directory is outside every mount', {}, () => mounted(), fileTools, 'reader'],
+    [
+      'by default, to the reader when the directory is in a read-only mount',
+      inMounts,
+      () => mounted(true),
+      fileTools,
+      'reader',
+    ],
+    ['by default, to a file when the directory is in a writable mount', inMounts, () => mounted(), fileTools, 'file'],
+    [
+      "with storage: 'in-memory', to the reader though the agent has a workspace",
+      { storage: 'in-memory' },
+      () => localWorkspace(),
+      fileTools,
+      'reader',
+    ],
+    ["with storage: 'workspace', to a file", { storage: 'workspace' }, () => localWorkspace(), fileTools, 'file'],
+  ])('sends the rest of a result, %s', async (_name, options, workspace, tools, goesTo) => {
+    const processor = new ToolResultTruncationProcessor({ maxTokens: 50, ...options });
 
-  it('picks the in-memory reader by default when the agent has no workspace', async () => {
-    const { toolNames, sent } = await step(new ToolResultTruncationProcessor({ maxTokens: 50 }), undefined, {
-      fetch: {},
-    });
+    const { toolNames, sent } = await step(processor, workspace(), tools);
 
-    expect(toolNames).toContain('readToolResult');
-    expect(sent).toMatch(/^Use readToolResult with toolCallId="call_1" and optional pattern\. Lines: 300\n/);
-  });
-
-  it('picks the in-memory reader by default when the workspace cannot be written to or read with a tool', async () => {
-    const processor = new ToolResultTruncationProcessor({ maxTokens: 50 });
-    const readOnly = new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir, readOnly: true }) });
-    const noReadTool = localWorkspace({ tools: { mastra_workspace_read_file: { enabled: false } } });
-
-    for (const [workspace, tools] of [
-      [readOnly, fileTools],
-      [noReadTool, { mastra_workspace_grep: {} }],
-    ] as const) {
-      const { toolNames, sent } = await step(processor, workspace, tools);
+    if (goesTo === 'file') {
+      const directory = (options.directory ?? 'tool-results').replace(/\//g, '\\/');
+      expect(toolNames).not.toContain('readToolResult');
+      expect(sent).toMatch(
+        new RegExp(`^Full result saved to ${directory}\\/fetch-[0-9a-f]{12}\\.txt\\. Lines: 300\\n`),
+      );
+      expect(await files()).toHaveLength(1);
+    } else {
       expect(toolNames).toContain('readToolResult');
-      expect(sent).toMatch(/^Use readToolResult with toolCallId="call_1"/);
+      expect(sent).toMatch(/^Use readToolResult with toolCallId="call_1" and optional pattern\. Lines: 300\n/);
+      expect(await files()).toEqual([]);
     }
-    expect(await files()).toEqual([]);
   });
 
-  it("keeps results in memory with storage: 'in-memory', even when the agent has a workspace", async () => {
-    const { toolNames, sent } = await step(
-      new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'in-memory' }),
-      localWorkspace(),
-    );
-
-    expect(toolNames).toContain('readToolResult');
-    expect(sent).toMatch(/^Use readToolResult with toolCallId="call_1"/);
-    expect(await files()).toEqual([]);
-  });
-
-  it("adds no reader tool with storage: 'workspace'", async () => {
-    const { toolNames, sent } = await step(
-      new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' }),
-      localWorkspace(),
-    );
-
-    expect(toolNames).not.toContain('readToolResult');
-    expect(sent).toMatch(/^Full result saved to tool-results\/fetch-[0-9a-f]{12}\.txt/);
-  });
-
-  it("fails with a clear error with storage: 'workspace' when the agent has no workspace to write to", async () => {
+  it.each<[name: string, workspace: () => AnyWorkspace | undefined]>([
+    ['the agent has no workspace', () => undefined],
+    ['the workspace is read-only', readOnlyWorkspace],
+    ['the directory is outside every mount', () => mounted()],
+  ])("fails with a clear error with storage: 'workspace' when %s", async (_name, workspace) => {
     const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
 
-    await expect(request(processor, rows('row'), { workspace: undefined })).rejects.toThrow(
+    await expect(request(processor, rows('row'), { workspace: workspace() })).rejects.toThrow(
       `storage 'workspace' needs an agent workspace that can write to "tool-results"`,
     );
     // A result within budget needs no workspace.
-    expect(await request(processor, 'small', { workspace: undefined })).toBe('small');
+    expect(await request(processor, 'small', { workspace: workspace() })).toBe('small');
   });
 
   it('keeps two results that share a tool call id in separate files', async () => {
@@ -472,7 +487,7 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
     expect(preview).toMatch(
       /^Full result saved to scratch\/results\/fetch-[0-9a-f]{12}\.txt\. Lines: 300\nRead it with view \(path, offset, limit\) or search it with search\.\n {5}1→row 0$/,
     );
-    expect(await fs.readFile(path.join(tempDir, savedPath(preview)), 'utf8')).toBe(rows('row'));
+    expect(await saved(preview)).toBe(rows('row'));
   });
 
   it('sends the full result when the model cannot call the read tool on this step', async () => {
@@ -501,7 +516,7 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
 
     const result = await processor.processLLMRequest({
       prompt,
-      workspace: new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir }) }),
+      workspace: localWorkspace(),
       tools: fileTools,
       state: {},
     } as unknown as ProcessLLMRequestArgs);
@@ -518,7 +533,7 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
     const preview = await request(processor, `${long}\nsecond line`);
 
     expect(estimateTokenCount(preview)).toBeLessThanOrEqual(maxTokens);
-    const lines = (await fs.readFile(path.join(tempDir, savedPath(preview)), 'utf8')).split('\n');
+    const lines = (await saved(preview)).split('\n');
     expect(preview).toContain(`Lines: ${lines.length}\n`);
     expect(lines.at(-1)).toBe('second line');
     expect(lines.slice(0, -1).join('')).toBe(long);
@@ -531,7 +546,7 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
 
     const preview = await request(processor, long);
 
-    const lines = (await fs.readFile(path.join(tempDir, savedPath(preview)), 'utf8')).split('\n');
+    const lines = (await saved(preview)).split('\n');
     expect(lines.join('')).toBe(long);
     expect(lines.length).toBeGreaterThan(1);
     // No word is cut: every line holds whole words and ends on the space after one.
@@ -560,7 +575,7 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
 
     const preview = await request(processor, long, { workspace: smallReads });
 
-    const lines = (await fs.readFile(path.join(tempDir, savedPath(preview)), 'utf8')).split('\n');
+    const lines = (await saved(preview)).split('\n');
     expect(lines.join('')).toBe(long);
     expect(Math.max(...lines.map(line => estimateTokenCount(line)))).toBeLessThanOrEqual(200);
   });
@@ -584,7 +599,7 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
     const second = await request(processor, rows('row'), { state });
 
     expect(second).toBe(first);
-    expect(await fs.readFile(path.join(tempDir, savedPath(second)), 'utf8')).toBe(rows('row'));
+    expect(await saved(second)).toBe(rows('row'));
   });
 
   it('stops naming the search tool on a step where the model can no longer call it', async () => {
@@ -597,45 +612,5 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
     expect(both).toContain('or search it with mastra_workspace_grep.');
     expect(readOnly).toContain('Read it with mastra_workspace_read_file (path, offset, limit).\n');
     expect(savedPath(readOnly)).toBe(savedPath(both));
-  });
-
-  describe('in a workspace with mounts', () => {
-    const mounted = (readOnly = false) =>
-      new Workspace({ mounts: { '/data': new LocalFilesystem({ basePath: tempDir, readOnly }) } });
-
-    it('keeps results in memory by default when the directory is outside every mount', async () => {
-      const { toolNames, sent } = await step(new ToolResultTruncationProcessor({ maxTokens: 50 }), mounted());
-
-      expect(toolNames).toContain('readToolResult');
-      expect(sent).toMatch(/^Use readToolResult with toolCallId="call_1"/);
-    });
-
-    it('keeps results in memory by default when the directory is in a read-only mount', async () => {
-      const processor = new ToolResultTruncationProcessor({ maxTokens: 50, directory: '/data/tool-results' });
-
-      const { toolNames, sent } = await step(processor, mounted(true));
-
-      expect(toolNames).toContain('readToolResult');
-      expect(sent).toMatch(/^Use readToolResult with toolCallId="call_1"/);
-      expect(await files()).toEqual([]);
-    });
-
-    it('writes the file when the directory is in a writable mount', async () => {
-      const processor = new ToolResultTruncationProcessor({ maxTokens: 50, directory: '/data/tool-results' });
-
-      const { toolNames, sent } = await step(processor, mounted());
-
-      expect(toolNames).not.toContain('readToolResult');
-      expect(sent).toMatch(/^Full result saved to \/data\/tool-results\/fetch-[0-9a-f]{12}\.txt\. Lines: 300\n/);
-      expect(await files()).toHaveLength(1);
-    });
-
-    it("fails with a clear error with storage: 'workspace' when the directory is outside every mount", async () => {
-      const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
-
-      await expect(request(processor, rows('row'), { workspace: mounted() })).rejects.toThrow(
-        `storage 'workspace' needs an agent workspace that can write to "tool-results"`,
-      );
-    });
   });
 });

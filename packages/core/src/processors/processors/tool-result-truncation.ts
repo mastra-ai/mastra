@@ -7,10 +7,10 @@ import type {
 import { estimateTokenCount } from 'tokenx';
 import { z } from 'zod/v4';
 import type { MastraDBMessage } from '../../agent/message-list';
+import { readModelOutput } from '../../loop/shared/steps/tool-result-commit-core';
 import { createTool } from '../../tools';
 import { WORKSPACE_TOOLS } from '../../workspace/constants';
-import type { CompositeFilesystem } from '../../workspace/filesystem/composite-filesystem';
-import type { WorkspaceFilesystem } from '../../workspace/filesystem/filesystem';
+import { CompositeFilesystem } from '../../workspace/filesystem/composite-filesystem';
 import { formatWithLineNumbers } from '../../workspace/line-utils';
 import { DEFAULT_MAX_OUTPUT_TOKENS } from '../../workspace/tools/output-helpers';
 import type { AnyWorkspace } from '../../workspace/workspace';
@@ -31,9 +31,9 @@ const FOOTER_TOKEN_RESERVE = 12;
 export interface ToolResultTruncationProcessorOptions {
   /**
    * Token budget for one tool result in the prompt. A result over it is replaced with a
-   * preview, and the model reads the rest with `readToolResult`. Each `readToolResult` page
-   * with a `limit` stays within the same budget, except that a page always returns at least
-   * one line. A read without `limit` returns everything from `offset` on.
+   * preview, and the model reads the rest with `readToolResult` or from a workspace file. Each
+   * `readToolResult` page with a `limit` stays within the same budget, except that a page always
+   * returns at least one line. A read without `limit` returns everything from `offset` on.
    * @default 2000
    */
   maxTokens?: number;
@@ -80,9 +80,9 @@ type TruncationState = {
    */
   results?: Map<string, ResultLine[]>;
   /**
-   * Workspace mode: the preview of each result written in this request, by tool call id, with the
-   * text it was made from. A later step reuses it without laying the result out or touching the
-   * filesystem again.
+   * The preview of each result written to a workspace file in this request, by tool call id. A
+   * later step sends it again, without laying the result out again, while the result, the tools
+   * on offer and the file are unchanged.
    */
   files?: Map<string, ResultFile>;
 };
@@ -92,17 +92,16 @@ type LargeResult = { part: LanguageModelV2ToolResultPart; serialized: string; va
 
 /**
  * Keeps large tool results out of the prompt. A tool result over `maxTokens` is replaced, in the
- * prompt sent to the model only, with a numbered preview of its first lines. The model reads the
- * rest with a `readToolResult` tool this processor adds, by line offset or by a literal search.
- * Leaving out `limit` reads every line from `offset` to the end in one call.
+ * prompt sent to the model only, with a numbered preview of its first lines.
  *
- * The reader sees the value the model would have seen: after redaction and `toModelOutput`. The
- * app, the stream and stored history keep the full original result.
+ * For an agent without a workspace, the lines are held in memory for the current step and the
+ * model reads them with a `readToolResult` tool this processor adds: by line offset, to the end
+ * by leaving out `limit`, or by a literal search. For an agent with a workspace, the result is
+ * written to a workspace file instead and the model reads it with the workspace file tools.
+ * `storage` forces one or the other.
  *
- * For an agent without a workspace, lines are held in memory for the current step only and the
- * model reads them with a `readToolResult` tool this processor adds. For an agent with a
- * workspace, the result is written to a workspace file instead and the model reads it with the
- * workspace file tools. `storage` forces one or the other.
+ * Either way the model reads the value it would have seen: after redaction and `toModelOutput`.
+ * The app, the stream and stored history keep the full original result.
  *
  * @example
  * ```ts
@@ -121,7 +120,7 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
   private readonly maxTokens: number;
   private readonly previewLines: number;
   private readonly enableSearch: boolean;
-  private readonly storage: 'auto' | 'in-memory' | 'workspace';
+  private readonly storage: NonNullable<ToolResultTruncationProcessorOptions['storage']>;
   private readonly directory: string;
   /** Longest line, in characters, before it is soft-wrapped. */
   private readonly lineWidth: number;
@@ -169,8 +168,8 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
     if (this.storage === 'workspace') return;
     if (!this.hasLargeResult(messages)) return;
     if (this.storage === 'auto') {
-      const access = fileAccess(await agent?.getWorkspace({ requestContext }), tools, activeTools, this.directory);
-      if (access.filesystem && access.canRead) return;
+      const { filesystem, readTool } = fileAccess(await agent?.getWorkspace({ requestContext }), this.directory);
+      if (filesystem && isOffered(readTool, tools, activeTools)) return;
     }
     // A tool of the same name is the app's own: never shadow it.
     if (tools && READ_TOOL_RESULT_TOOL_NAME in tools) return;
@@ -189,20 +188,19 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
 
   processLLMRequest(args: ProcessLLMRequestArgs): Promise<ProcessLLMRequestResult> | ProcessLLMRequestResult {
     const { prompt, tools, activeTools, state } = args;
-    // Set only when this step added the reader, which processInputStep never does over an app tool
-    // of the same name, or when the step's results go to a workspace file.
+    // Set only when this step added the reader. Without it the result goes to a workspace file,
+    // unless results are to stay in memory.
     const { results } = state as TruncationState;
-    if (this.storage === 'workspace' || (this.storage === 'auto' && !results)) return this.offloadToWorkspace(args);
-    if (!results) return;
+    if (!results) return this.storage === 'in-memory' ? undefined : this.offloadToWorkspace(args);
     // Truncate only when the model will be offered the reader: a later processor or prepareStep
     // may have removed it or left it out of activeTools.
     if (!isOffered(READ_TOOL_RESULT_TOOL_NAME, tools, activeTools)) return;
 
     const previews = new Map<LanguageModelV2ToolResultPart, string>();
-    for (const { part, value } of this.largeResults(prompt, [READ_TOOL_RESULT_TOOL_NAME])) {
-      const lines = this.toLines(value);
-      results.set(part.toolCallId, lines);
-      previews.set(part, this.preview(part.toolCallId, lines));
+    for (const result of this.largeResults(prompt, [READ_TOOL_RESULT_TOOL_NAME])) {
+      const lines = this.toLines(result);
+      results.set(result.part.toolCallId, lines);
+      previews.set(result.part, this.preview(result.part.toolCallId, lines));
     }
     return withPreviews(prompt, previews);
   }
@@ -218,29 +216,30 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
     workspace,
     state,
   }: ProcessLLMRequestArgs): Promise<ProcessLLMRequestResult> {
-    const access = fileAccess(workspace, tools, activeTools, this.directory);
-    const { filesystem, readTool, grepTool } = access;
+    const { filesystem, readTool, grepTool, readTokens } = fileAccess(workspace, this.directory);
+    // The model must be able to read the file, or a truncated result is lost to it.
+    const canRead = isOffered(readTool, tools, activeTools);
+    if (this.storage === 'auto' && !(filesystem && canRead)) return;
 
     // What the model reads back from a result file is never itself written to a file.
     const large = this.largeResults(prompt, [readTool, grepTool]);
     if (large.length === 0) return;
 
     if (!filesystem) {
-      if (this.storage === 'auto') return;
       throw new Error(
         `ToolResultTruncationProcessor: storage 'workspace' needs an agent workspace that can write to "${this.directory}"`,
       );
     }
-    // The model must be able to read the file, or a truncated result is lost to it.
-    if (!access.canRead) return;
-    const searchTool = access.canSearch ? grepTool : undefined;
+    if (!canRead) return;
+    const searchTool = isOffered(grepTool, tools, activeTools) ? grepTool : undefined;
     // A line the read tool could not return whole would be lost past its cut, so wrap it sooner.
-    const lineTokens = Math.max(1, Math.min(this.lineTokens, Math.floor(access.readTokens / 2)));
+    const lineTokens = Math.max(1, Math.min(this.lineTokens, Math.floor(readTokens / 2)));
 
     const stepState = state as TruncationState;
     const files = (stepState.files ??= new Map());
     const previews = new Map<LanguageModelV2ToolResultPart, string>();
-    for (const { part, serialized, value } of large) {
+    for (const result of large) {
+      const { part, serialized } = result;
       let file = files.get(part.toolCallId);
       // The preview is sent again only while it is still true: same result, same tools, file in place.
       const current =
@@ -249,8 +248,9 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
         file.searchTool === searchTool &&
         (await filesystem.exists(file.path));
       if (!file || !current) {
-        const logical = logicalLines(value, this.lineWidth);
-        const lines = logical.flatMap(line => wrapAtSpaces(line, this.lineWidth, lineTokens));
+        const logical = logicalLines(result, this.lineWidth);
+        // A split falls after a space where it can, so a search of the file still finds whole words.
+        const lines = logical.flatMap(line => wrap(line, this.lineWidth, lineTokens, true));
         const split = lines.length > logical.length;
         const content = lines.join('\n');
         const path = `${this.directory}/${resultFileName(part.toolName, content)}`;
@@ -295,8 +295,7 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
         if (part.type !== 'tool-invocation') continue;
         const invocation = part.toolInvocation;
         if (invocation.state !== 'result' || invocation.toolName === READ_TOOL_RESULT_TOOL_NAME) continue;
-        const modelOutput = (part.providerMetadata?.mastra as { modelOutput?: unknown } | undefined)?.modelOutput;
-        const value = modelOutput ?? invocation.result;
+        const value = readModelOutput(part.providerMetadata) ?? invocation.result;
         const serialized = typeof value === 'string' ? value : safeStringify(value);
         if (serialized && estimateTokenCount(serialized) > this.maxTokens) return true;
       }
@@ -349,7 +348,7 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
         }
         return search && input.pattern
           ? this.searchPage(lines, offset, input.limit, input.pattern)
-          : this.readPage(lines, offset, input.limit);
+          : this.page(lines, offset, input.limit);
       },
     });
   }
@@ -359,13 +358,7 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
       `Use ${READ_TOOL_RESULT_TOOL_NAME} with toolCallId="${toolCallId}"` +
       (this.enableSearch ? ' and optional pattern' : '') +
       `. Lines: ${lines.length}`;
-    const indexes = this.fitPage(
-      lines,
-      lineIndexesFrom(0, lines.length),
-      this.previewLines,
-      estimateTokenCount(header),
-    );
-    return [header, ...indexes.map(i => renderLine(lines, i)), this.readFooter(lines, indexes)].join('\n');
+    return `${header}\n${this.page(lines, 1, this.previewLines, undefined, estimateTokenCount(header))}`;
   }
 
   /**
@@ -398,16 +391,11 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
     }
     // Not even the first line fits beside the header: show its start. The file holds all of it.
     const room = this.maxTokens - estimateTokenCount(header) - 4;
-    if (shown.length === 0 && lines.length > 0 && room > 0) {
-      const start = `${fitTokens(lines[0]!, room)[0]}…`;
+    if (shown.length === 0 && room > 0) {
+      const start = `${fitPrefix(lines[0]!, room)}…`;
       if (fits([start])) shown.push(start);
     }
     return render(shown);
-  }
-
-  private readPage(lines: ResultLine[], offset: number, limit: number | undefined): string {
-    const indexes = this.fitPage(lines, lineIndexesFrom(offset - 1, lines.length), limit, 0);
-    return [...indexes.map(i => renderLine(lines, i)), this.readFooter(lines, indexes)].join('\n');
   }
 
   private searchPage(lines: ResultLine[], offset: number, limit: number | undefined, pattern: string): string {
@@ -426,12 +414,30 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
         if (at !== -1 && at < own.length) yield i;
       }
     };
-    const indexes = this.fitPage(lines, matchesFrom(offset - 1), limit, 0);
+    return this.page(lines, offset, limit, matchesFrom);
+  }
+
+  /**
+   * One page of a result: the lines from `offset` that fit `limit` and the token budget, then
+   * where to carry on, or that this is the end. `matchesFrom` narrows the lines to a search's
+   * matches. `usedTokens` is what the caller has already spent of the budget.
+   */
+  private page(
+    lines: ResultLine[],
+    offset: number,
+    limit: number | undefined,
+    matchesFrom?: (start: number) => Generator<number>,
+    usedTokens = 0,
+  ): string {
+    const from = matchesFrom ?? ((start: number) => lineIndexesFrom(start, lines.length));
+    const indexes = this.fitPage(lines, from(offset - 1), limit, usedTokens);
+    // Only a search comes up empty: a read always takes a line.
     if (indexes.length === 0) return 'No matches.';
 
     const last = indexes[indexes.length - 1]!;
-    const more = !matchesFrom(last + 1).next().done;
-    return [...indexes.map(i => renderLine(lines, i)), more ? `Next offset=${last + 2}` : 'End of matches.'].join('\n');
+    const more = !from(last + 1).next().done;
+    const end = matchesFrom ? 'End of matches.' : 'End of result.';
+    return [...indexes.map(i => renderLine(lines, i)), more ? `Next offset=${last + 2}` : end].join('\n');
   }
 
   /**
@@ -458,18 +464,11 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
     return taken;
   }
 
-  private readFooter(lines: ResultLine[], indexes: number[]): string {
-    const next = indexes.length > 0 ? indexes[indexes.length - 1]! + 1 : 0;
-    return next < lines.length ? `Next offset=${next + 1}` : 'End of result.';
-  }
-
-  /** Splits a model-visible value into numbered lines, soft-wrapping any line over `lineWidth` or `lineTokens`. */
-  private toLines(value: unknown): ResultLine[] {
-    const lines: ResultLine[] = [];
-    for (const line of logicalLines(value, this.lineWidth)) {
-      wrap(line, this.lineWidth, this.lineTokens).forEach((text, i) => lines.push({ text, continued: i > 0 }));
-    }
-    return lines;
+  /** Splits a result into numbered lines, soft-wrapping any line over `lineWidth` or `lineTokens`. */
+  private toLines(result: LargeResult): ResultLine[] {
+    return logicalLines(result, this.lineWidth).flatMap(line =>
+      wrap(line, this.lineWidth, this.lineTokens).map((text, i) => ({ text, continued: i > 0 })),
+    );
   }
 }
 
@@ -483,39 +482,24 @@ function isOffered(
 }
 
 /**
- * How a result file in `directory` of `workspace` would be written and read on this step.
- * `filesystem` is set only when the workspace can write there.
+ * Where a result file in `directory` of `workspace` would be written, and the workspace tools
+ * that read it. `filesystem` is set only when the workspace can write there.
  */
-function fileAccess(
-  workspace: AnyWorkspace | undefined,
-  tools: Record<string, unknown> | undefined,
-  activeTools: string[] | undefined,
-  directory: string,
-) {
+function fileAccess(workspace: AnyWorkspace | undefined, directory: string) {
   // A workspace can rename its tools, so ask it what the model calls them.
   const toolsConfig = workspace?.getToolsConfig();
   const read = toolsConfig?.[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE];
-  const readTool = read?.name ?? WORKSPACE_TOOLS.FILESYSTEM.READ_FILE;
-  const grepTool = toolsConfig?.[WORKSPACE_TOOLS.FILESYSTEM.GREP]?.name ?? WORKSPACE_TOOLS.FILESYSTEM.GREP;
   const filesystem = workspace?.filesystem;
   // A workspace with mounts sends each path to one of them. The directory may sit outside them
   // all, or in one that is read-only.
-  const target = filesystem && hasMounts(filesystem) ? filesystem.getFilesystemForPath(directory) : filesystem;
+  const target = filesystem instanceof CompositeFilesystem ? filesystem.getFilesystemForPath(directory) : filesystem;
   return {
     filesystem: filesystem && target && !target.readOnly ? filesystem : undefined,
-    readTool,
-    grepTool,
+    readTool: read?.name ?? WORKSPACE_TOOLS.FILESYSTEM.READ_FILE,
+    grepTool: toolsConfig?.[WORKSPACE_TOOLS.FILESYSTEM.GREP]?.name ?? WORKSPACE_TOOLS.FILESYSTEM.GREP,
     /** Most tokens the read tool returns in one call. */
     readTokens: read?.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
-    canRead: isOffered(readTool, tools, activeTools),
-    canSearch: isOffered(grepTool, tools, activeTools),
   };
-}
-
-function hasMounts(
-  filesystem: WorkspaceFilesystem,
-): filesystem is WorkspaceFilesystem & Pick<CompositeFilesystem, 'getFilesystemForPath'> {
-  return typeof (filesystem as Partial<CompositeFilesystem>).getFilesystemForPath === 'function';
 }
 
 /** A copy of `prompt` with each tool result in `previews` replaced by its preview. An error result stays an error. */
@@ -549,9 +533,15 @@ function resultFileName(toolName: string, content: string): string {
   return `${name}-${hash}.txt`;
 }
 
-/** Lines of a model-visible value before any soft wrap: text on its line breaks, JSON one entry per line. */
-function logicalLines(value: unknown, width: number): string[] {
-  return typeof value === 'string' ? textLines(value, width) : jsonLines(value, width);
+/** Lines of a result before any soft wrap: text on its line breaks, JSON one entry per line. */
+function logicalLines({ value, serialized }: Pick<LargeResult, 'value' | 'serialized'>, width: number): string[] {
+  if (typeof value === 'string') return textLines(value, width);
+  try {
+    return layoutJson(serialized, width);
+  } catch {
+    // Nested too deep to walk: one line, soft-wrapped.
+    return [serialized];
+  }
 }
 
 /**
@@ -593,18 +583,6 @@ function textLines(text: string, width: number): string[] {
     }
   }
   return text.split(/\r?\n/);
-}
-
-/** Lines of a JSON result, laid out from the text the model would have been sent. */
-function jsonLines(value: unknown, width: number): string[] {
-  if (typeof value === 'string') return textLines(value, width);
-  const text = safeStringify(value) ?? 'null';
-  try {
-    return layoutJson(text, width);
-  } catch {
-    // Nested too deep to walk: one line, soft-wrapped.
-    return [text];
-  }
 }
 
 /**
@@ -699,30 +677,16 @@ function scanJson(text: string): JsonNode {
 
 /**
  * Splits a line into pieces of at most `width` characters and `tokens` estimated tokens, without
- * breaking a surrogate pair.
+ * breaking a surrogate pair. With `atSpaces`, a piece ends after its last whitespace when it has
+ * any in its second half, so no word is cut.
  */
-function wrap(line: string, width: number, tokens: number): string[] {
+function wrap(line: string, width: number, tokens: number, atSpaces = false): string[] {
   const pieces: string[] = [];
   let start = 0;
   do {
     const end = pairBoundary(line, Math.min(start + width, line.length));
-    pieces.push(...fitTokens(line.slice(start, end), tokens));
-    start = end;
-  } while (start < line.length);
-  return pieces;
-}
-
-/**
- * Splits a line as `wrap` does, for a file: a piece ends after its last whitespace when it has
- * any in its second half, so a search of the file still finds whole words.
- */
-function wrapAtSpaces(line: string, width: number, tokens: number): string[] {
-  const pieces: string[] = [];
-  let start = 0;
-  do {
-    const end = pairBoundary(line, Math.min(start + width, line.length));
-    let piece = fitTokens(line.slice(start, end), tokens)[0]!;
-    if (start + piece.length < line.length) {
+    let piece = fitPrefix(line.slice(start, end), tokens);
+    if (atSpaces && start + piece.length < line.length) {
       const space = piece.search(/\s\S*$/);
       if (space >= piece.length / 2) piece = piece.slice(0, space + 1);
     }
@@ -732,14 +696,16 @@ function wrapAtSpaces(line: string, width: number, tokens: number): string[] {
   return pieces;
 }
 
-/** Halves `piece` until each part is within `tokens` estimated tokens. */
-function fitTokens(piece: string, tokens: number): string[] {
+/** The start of `text`, halved until it is within `tokens` estimated tokens. */
+function fitPrefix(text: string, tokens: number): string {
   // The estimate is at most two tokens a character, so a short piece needs no estimate.
-  if (piece.length * 2 <= tokens || estimateTokenCount(piece) <= tokens) return [piece];
-  const middle = pairBoundary(piece, Math.ceil(piece.length / 2));
-  // One character, or a lone surrogate pair, cannot be split: it stays whole, over the budget.
-  if (middle === 0 || middle === piece.length) return [piece];
-  return [...fitTokens(piece.slice(0, middle), tokens), ...fitTokens(piece.slice(middle), tokens)];
+  while (text.length * 2 > tokens && estimateTokenCount(text) > tokens) {
+    const middle = pairBoundary(text, Math.ceil(text.length / 2));
+    // One character, or a lone surrogate pair, cannot be split: it stays whole, over the budget.
+    if (middle === 0 || middle === text.length) break;
+    text = text.slice(0, middle);
+  }
+  return text;
 }
 
 /** `end`, moved back one character when a cut there would split a surrogate pair. */
