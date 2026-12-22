@@ -1109,7 +1109,10 @@ export class BackgroundTaskManager {
           }
         };
 
-        await pubsub.subscribe(TOPIC_RESULT, handler);
+        // Live events only: tasks that already exist come from the `includeExisting` snapshot. A
+        // retaining transport (Redis Streams) would otherwise replay an earlier run's completion
+        // into this stream and trigger an extra continuation turn.
+        await pubsub.subscribe(TOPIC_RESULT, handler, { startFrom: 'latest' });
 
         const close = () => {
           void pubsub.unsubscribe(TOPIC_RESULT, handler);

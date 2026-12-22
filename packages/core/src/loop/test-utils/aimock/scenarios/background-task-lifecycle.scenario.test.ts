@@ -17,7 +17,9 @@ import {
 } from '../aimock-scenario';
 import { ExecutionFence, executionLeaseKey, resolveLeaseProvider } from '../../../../agent/durable/execution-fence';
 import { BackgroundTaskManager } from '../../../../background-tasks/manager';
+import { EventEmitterPubSub } from '../../../../events/event-emitter';
 import type { PubSub } from '../../../../events/pubsub';
+import type { Event, EventCallback, SubscribeOptions } from '../../../../events/types';
 import type { Mastra } from '../../../../mastra';
 import { sharedBroker } from '../../../../mastra/test-utils/shared-broker';
 import type { MemoryStorage } from '../../../../storage/domains/memory/base';
@@ -44,6 +46,27 @@ import { SCENARIO_MODEL_ID } from '../types';
  */
 
 const BG_CONFIG = { enabled: true, globalConcurrency: 5, perAgentConcurrency: 3 };
+
+// Keeps every published event and replays it to a new ungrouped subscriber unless it asks for
+// `startFrom: 'latest'`, like a fresh Redis Streams fan-out reader anchored at the stream start.
+class RetainingPubSub extends EventEmitterPubSub {
+  #history = new Map<string, Event[]>();
+  override async publish(
+    topic: string,
+    event: Omit<Event, 'id' | 'createdAt'>,
+    options?: { localOnly?: boolean },
+  ): Promise<void> {
+    const retained = this.#history.get(topic) ?? [];
+    retained.push({ ...event, id: crypto.randomUUID(), createdAt: new Date() });
+    this.#history.set(topic, retained);
+    return super.publish(topic, event, options);
+  }
+  override async subscribe(topic: string, cb: EventCallback, options?: SubscribeOptions): Promise<void> {
+    await super.subscribe(topic, cb, options);
+    if (options?.group || options?.startFrom === 'latest') return;
+    for (const event of this.#history.get(topic) ?? []) void cb(event, async () => {});
+  }
+}
 
 type Chunk = { type: string; payload?: any };
 
@@ -399,6 +422,60 @@ describeForAllEngines(
       await new Promise(resolve => setTimeout(resolve, 500));
       expect(llm.getRequests()).toHaveLength(3);
       expect(JSON.stringify(llm.getRequests().map(r => r.body))).not.toContain('It ran as a background task');
+    }, 30_000);
+
+    it('streamUntilIdle does not rerun the next turn for a result the previous run already used', async () => {
+      const llm = getMock();
+      const memory = new MockMemory();
+      const thread = { threadId: 'bg-idle-replay-thread', resourceId: 'bg-idle-replay-user' };
+      const shared = await createSharedAgent(llm, {
+        tools: { research: makeResearchTool() },
+        agentBackgroundTasks: { tools: { research: true } },
+        backgroundTasks: BG_CONFIG,
+        memory,
+        engine,
+        pubsub: new RetainingPubSub(),
+      });
+      const isUser = (req: any, text: string) =>
+        (req?.messages ?? []).some((m: any) => m.role === 'user' && m.content === text);
+      const hasTool = (req: any) => (req?.messages ?? []).some((m: any) => m.role === 'tool');
+      llm.on(
+        { endpoint: 'chat', predicate: (req: any) => isUser(req, 'Research qubits') && !hasTool(req) },
+        { toolCalls: [{ id: 'call-bg-1', name: 'research', arguments: { topic: 'qubits' } }] },
+      );
+      llm.on(
+        {
+          endpoint: 'chat',
+          predicate: (req: any) => isUser(req, 'Research qubits') && hasTool(req) && !isUser(req, 'Thanks'),
+        },
+        { content: 'Qubits research is done.' },
+      );
+      llm.on({ endpoint: 'chat', predicate: (req: any) => isUser(req, 'Thanks') }, { content: 'You are welcome.' });
+
+      const run = (prompt: string) =>
+        runLoopScenario({
+          engine,
+          llm,
+          prompt,
+          sharedAgent: shared,
+          fixtures: () => {},
+          memory,
+          ...thread,
+          streamUntilIdle: true,
+          manualStreamConsumption: true,
+        });
+
+      const first = await collect((await run('Research qubits')).output.fullStream as AsyncIterable<unknown>);
+      expect(first.filter(c => c.type === 'background-task-completed')).toHaveLength(1);
+      expect(textOf(first)).toContain('Qubits research is done.');
+      const afterFirst = llm.getRequests().length;
+
+      // The retained completion from the first run must not reach the next turn's stream.
+      const second = await collect((await run('Thanks')).output.fullStream as AsyncIterable<unknown>);
+      await new Promise(resolve => setTimeout(resolve, 500));
+      expect(second.filter(c => c.type.startsWith('background-task-'))).toEqual([]);
+      expect(textOf(second)).toBe('You are welcome.');
+      expect(llm.getRequests().length - afterFirst).toBe(1);
     }, 30_000);
 
     it('streamUntilIdle closes after one turn when no background task is dispatched', async () => {
