@@ -487,7 +487,8 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
     emit('approved', await drain(out));
   },
   // `active` and `idle` name the `ifActive` and `ifIdle` behaviors, and `pin` the run the signal is meant for; `billing`
-  // sends it to the other agent. A signal that starts a run is reported as `done` like a streamed one.
+  // sends it to the other agent. A signal that starts a run is reported as `done` like a streamed one. With `shutdown`,
+  // the server starts to shut down in the same tick and exits after it, as when a deploy stops it.
   async signal(cmd) {
     const sent = (cmd.billing ? billing : agent).sendSignal(
       { type: 'user', contents: cmd.text, ...(cmd.transient ? { transient: true } : {}) },
@@ -498,10 +499,14 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
         ...(cmd.idle ? { ifIdle: { behavior: cmd.idle } } : {}),
       },
     );
+    const shutdown = cmd.shutdown ? mastra.shutdown() : undefined;
     const accepted = await sent.accepted;
     await sent.persisted;
     emit('signal', { text: cmd.text, accepted: decision(accepted) });
     if (accepted.action === 'wake') emit('done', { runId: accepted.runId, ...(await drain(accepted.output)) });
+    if (!shutdown) return;
+    await shutdown;
+    process.stdout.write('', () => process.exit(0));
   },
   async queue(cmd) {
     const queued = agent.queueMessage(cmd.text, target);

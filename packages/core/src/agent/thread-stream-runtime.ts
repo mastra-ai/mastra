@@ -12077,6 +12077,16 @@ export class AgentThreadStreamRuntime {
       () => state.reservedRunScopes.delete(reservedRunId),
       () => state.reservedRunScopes.delete(reservedRunId),
     );
+    // A shutdown that starts before an admitted wake is accepted waits for it, then drains the run it registered. (#31622)
+    const wakeInFlight = admittedOrLeased<unknown>(
+      agent,
+      () => accepted,
+      () => undefined,
+    );
+    if (wakeInFlight instanceof Promise) {
+      const releaseTracking = agent.getMastraInstance?.()?.__trackEventedRun(wakeInFlight) ?? (() => {});
+      void wakeInFlight.then(releaseTracking, releaseTracking);
+    }
     // Attach a detached no-op catch so that if stream setup throws (a misconfigured
     // agent: no/unsupported model, FGA denial) and the caller never awaits
     // `result.accepted`, the rejection does not surface as an unhandled rejection.

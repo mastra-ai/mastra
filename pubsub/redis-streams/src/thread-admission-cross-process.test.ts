@@ -1364,6 +1364,42 @@ describe('a thread runs one turn at a time across servers', () => {
       expect(await watcher.next('history')).toMatchObject({ activeRunId: null });
     }, 180_000);
 
+    // #31622: a deploy stops a server in the same tick a message woke the thread there, before the send was answered.
+    // Shutdown waits for that wake and drains the turn it started, so the message is answered and the thread is free.
+    it('a message that woke a turn as its server began to shut down is answered once, and the next turn on another server reads it', async () => {
+      const d = await start(engine);
+      const [stopping, other] = await Promise.all([d.server('stopping'), d.server('other')]);
+      for (const server of [stopping, other]) {
+        server.send({ cmd: 'subscribe' });
+        await server.next('sub');
+      }
+      stopping.send({ cmd: 'signal', idle: 'wake', shutdown: true, text: 'name: my name is Arthur' });
+      const { accepted } = await stopping.next('signal');
+      expect(accepted).toMatchObject({ action: 'wake' });
+      await until(() => stopping.exited, 'the stopping server to exit');
+
+      const { runId } = accepted;
+      const memory = (await d.store.getStore('memory'))!;
+      const workflows = (await d.store.getStore('workflows'))!;
+      expect(await memory.getSignalRun({ threadId: d.thread.threadId })).toBeNull();
+      expect((await workflows.getRunOwnership({ runId }))?.live ?? false).toBe(false);
+      await until(
+        () => endsOf(other, runId).some(event => event.part === 'thread-run-status'),
+        'the client on the other server to see the end',
+      );
+      expect(endsOf(other, runId).map(event => [event.part, event.status])).toEqual([
+        ['finish', undefined],
+        ['thread-run-status', 'success'],
+      ]);
+
+      other.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      expect(await other.next('done')).toMatchObject({ reply: 'name-known:true' });
+      expect(d.events('model-open', 'second').map(call => call.replies)).toEqual([['noted']]);
+      const stored = await d.storedTexts();
+      expect(stored.filter(text => text.includes('name: my name is Arthur'))).toHaveLength(1);
+      expect(stored.filter(text => text.startsWith('assistant:') && text.includes('noted'))).toHaveLength(1);
+    }, 180_000);
+
     // The turn's server dies mid-reply. While the run's claim is live something may still continue it, so the client
     // is told nothing about its end; it is told after the claim lapsed. The next turn runs, and where recovery is on
     // (default-auto) the dead turn's reply is recovered once and reaches the client. Whether the client is also told of
