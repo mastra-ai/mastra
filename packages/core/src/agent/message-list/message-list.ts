@@ -68,7 +68,7 @@ import type { MastraToolInvocation, MastraToolInvocationPart } from './state/typ
 import type { AIV5Type, AIV5ResponseMessage, AIV6Type, MessageInput, MessageListInput } from './types';
 import { dropCrossProviderExecutedParts, pruneOpenAICompactionHistory } from './utils/provider-compat';
 import { repairStoredToolModelOutput } from './utils/repair-stored-tool-model-output';
-import { preserveResponseItemIdsOnMerge } from './utils/response-item-metadata';
+import { mergeToolResultProviderMetadata } from './utils/response-item-metadata';
 import { stampPart, stampToolPartUpdate } from './utils/stamp-part';
 import {
   advancesToolInvocationState,
@@ -2399,28 +2399,7 @@ export class MessageList {
               string,
               Record<string, AIV5Type.JSONValue>
             >;
-            const merged: Record<string, Record<string, AIV5Type.JSONValue>> = { ...original };
-            for (const [namespace, values] of Object.entries(incoming)) {
-              const existing = merged[namespace];
-              // Only merge when both sides are plain objects; a namespace set to a
-              // non-object (or absent) is replaced wholesale, as before.
-              merged[namespace] =
-                existing &&
-                typeof existing === 'object' &&
-                !Array.isArray(existing) &&
-                values &&
-                typeof values === 'object' &&
-                !Array.isArray(values)
-                  ? { ...existing, ...values }
-                  : values;
-            }
-            // Some hosted tools (e.g. OpenAI `tool_search`) give the call and its
-            // output DIFFERENT Responses item ids (tsc_… / tso_…). The namespace
-            // merge above keeps only one `itemId`, so replay would reference the
-            // same item twice ("Duplicate item found"). Retain the call's id and
-            // stash the result's beside it; prompt conversion splits them back
-            // onto their own tool parts.
-            return preserveResponseItemIdsOnMerge(original, incoming, merged) as AIV5Type.ProviderMetadata;
+            return mergeToolResultProviderMetadata(original, incoming) as AIV5Type.ProviderMetadata;
           })()
         : undefined;
 

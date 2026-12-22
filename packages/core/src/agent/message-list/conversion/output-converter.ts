@@ -21,6 +21,7 @@ import {
   getResponseResultItemId,
   RESPONSE_ITEM_ID_PROVIDERS,
   RESPONSE_RESULT_ITEM_ID_KEY,
+  splitResultThoughtSignature,
 } from '../utils/response-item-metadata';
 import { normalizeToolOutput } from '../utils/unwrap-legacy-tool-output';
 
@@ -146,7 +147,8 @@ function isUnreplayableHostedToolSearchPart(part: AIV5Type.ToolUIPart): boolean 
 }
 
 /**
- * Splits merged Responses item ids back onto their own tool parts.
+ * Splits merged Responses item ids and Google server tool signatures back onto
+ * their own tool parts.
  *
  * A stored tool part holds the result's item id under `resultItemId` when it
  * differs from the call's (see {@link RESPONSE_RESULT_ITEM_ID_KEY}), and UI →
@@ -163,10 +165,11 @@ function splitResponsesToolItemReferences(modelMessages: AIV5Type.ModelMessage[]
     let modified = false;
     const content = msg.content.map(part => {
       if (part.type !== 'tool-call' && part.type !== 'tool-result') return part;
-      const providerOptions = (part as { providerOptions?: Record<string, Record<string, unknown>> }).providerOptions;
-      if (!providerOptions) return part;
+      const original = (part as { providerOptions?: Record<string, Record<string, unknown>> }).providerOptions;
+      if (!original) return part;
 
-      let rewritten: Record<string, Record<string, unknown>> | undefined;
+      const providerOptions = splitResultThoughtSignature(original, part.type);
+      let rewritten = providerOptions === original ? undefined : providerOptions;
       const split = new Set<string>();
       for (const provider of RESPONSE_ITEM_ID_PROVIDERS) {
         const namespace = providerOptions[provider];
@@ -187,7 +190,7 @@ function splitResponsesToolItemReferences(modelMessages: AIV5Type.ModelMessage[]
       // pair. On the call part that is correct; on the result part it is the
       // call's id a second time ("Duplicate item found"), so drop it and let
       // the split namespace carry the reference.
-      if (part.type === 'tool-result') {
+      if (part.type === 'tool-result' && split.size > 0) {
         for (const provider of RESPONSE_ITEM_ID_PROVIDERS) {
           if (split.has(provider)) continue;
           const leftover: Record<string, unknown> | undefined = rewritten[provider];

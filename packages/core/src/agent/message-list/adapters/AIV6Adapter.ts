@@ -14,7 +14,7 @@ import type { AIV5Type, AIV6Type, MessageSource } from '../types';
 import {
   getResponseResultProviderMetadata,
   omitResponseResultItemIds,
-  preserveResponseItemIdsOnMerge,
+  mergeToolResultProviderMetadata,
 } from '../utils/response-item-metadata';
 import { sanitizeToolName } from '../utils/tool-name';
 import { unwrapLegacyToolOutput } from '../utils/unwrap-legacy-tool-output';
@@ -101,18 +101,8 @@ function mergeToolUIPartProviderMetadata(
 
   // Merge per provider namespace so a result that only sets `mastra.modelOutput` keeps
   // the call-time keys sitting beside it.
-  const merged: AIV6Type.ProviderMetadata = { ...callMetadata };
-  for (const [providerKey, resultValue] of Object.entries(resultMetadata)) {
-    const callValue = merged[providerKey];
-    merged[providerKey] = callValue ? { ...callValue, ...resultValue } : resultValue;
-  }
-
   return toMastraProviderMetadata(
-    preserveResponseItemIdsOnMerge(
-      callMetadata as Record<string, unknown>,
-      resultMetadata as Record<string, unknown>,
-      merged as Record<string, unknown>,
-    ) as AIV6Type.ProviderMetadata,
+    mergeToolResultProviderMetadata(callMetadata, resultMetadata) as AIV6Type.ProviderMetadata,
   );
 }
 
