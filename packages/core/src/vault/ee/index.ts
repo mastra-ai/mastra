@@ -1,6 +1,7 @@
 /**
  * @license Mastra Enterprise License - see ee/LICENSE
  */
+import type { RequestContext } from '../../request-context';
 import type { VaultStorage } from '../../storage/domains/vault/base';
 import type { VaultEncryption } from './encryption';
 import type { CredentialSource } from './source';
@@ -256,7 +257,7 @@ export interface VaultSessionWrite {
 }
 
 export interface VaultCallerInput {
-  requestContext?: { get(key: string): unknown };
+  requestContext?: RequestContext<any>;
   agentId?: string;
   toolName?: string;
 }
@@ -275,7 +276,7 @@ export interface VaultOptions {
   orgId?: string;
   /**
    * Who a tool call acts as. Return `null` to deny Vault access for that call.
-   * Without it, the caller is the authenticated user (`requestContext.get('user').id`) and the running agent, in `orgId`.
+   * Without it, the caller is the user your auth provider authenticated and the running agent, in `orgId`.
    */
   scope?: (input: VaultCallerInput) => VaultCaller | null | Promise<VaultCaller | null>;
   signer?: GrantSigner;
