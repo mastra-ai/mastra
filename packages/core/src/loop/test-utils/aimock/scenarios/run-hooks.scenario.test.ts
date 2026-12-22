@@ -7,11 +7,13 @@ import type { RunHooks } from '../../../../agent';
 import { noopLogger } from '../../../../logger';
 import { ConsoleLogger } from '../../../../logger/default-logger';
 import { MockMemory } from '../../../../memory/mock';
+import type { ProcessInputStepArgs, ProcessOutputResultArgs, ProcessOutputStreamArgs } from '../../../../processors';
 import { RequestContext } from '../../../../request-context';
 import { createTool } from '../../../../tools';
 import {
   createSharedAgent,
   describeForAllEngines,
+  isDurableEngineVariant,
   runApprovalScenario,
   runLoopScenario,
   useLoopScenarioAimock,
@@ -65,8 +67,11 @@ function omittingInputCount(llm: LLMock, call: number) {
   return () => omitting;
 }
 
-/** A model whose `call`th response finishes, reporting its usage, and then fails. */
-function failingAfterUsage(llm: LLMock, call: number) {
+/**
+ * A model whose `call`th response finishes, reporting its usage, and then fails. With `untilAborted`,
+ * it fails only once the call is aborted, as a response cut off by the run's deadline does.
+ */
+function failingAfterUsage(llm: LLMock, call: number, { untilAborted = false } = {}) {
   const model = createOpenAI({ apiKey: 'aimock-test-key', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` })(
     SCENARIO_MODEL_ID,
   );
@@ -88,7 +93,13 @@ function failingAfterUsage(llm: LLMock, call: number) {
             transform(part, controller) {
               controller.enqueue(part);
             },
-            flush(controller) {
+            async flush(controller) {
+              const signal = options.abortSignal;
+              if (untilAborted && signal) {
+                if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve));
+                controller.error(signal.reason);
+                return;
+              }
               controller.enqueue({ type: 'error', error: new Error('Stream broke') });
             },
           }),
@@ -135,13 +146,14 @@ function toolThenAnswer(llm: any) {
   llm.on({ endpoint: 'chat', hasToolResult: true }, { content: ANSWER, usage: { input_tokens: 4, output_tokens: 6 } });
 }
 
-// Durable engines fire run hooks from their own steps; until they do, only the in-process engines run here.
-describeForAllEngines(
-  'Run hooks on the Agent and on Mastra',
-  engine => {
-    const getMock = useLoopScenarioAimock();
+describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
+  const getMock = useLoopScenarioAimock();
+  // Inngest runs its own continuation, finish and failure steps, which don't fire run hooks yet.
+  const itFailsOnInngest = engine === 'inngest' ? it.fails : it;
 
-    it('report every step and the finish with token totals, Mastra hooks first, before the call callbacks', async () => {
+  itFailsOnInngest(
+    'report every step and the finish with token totals, Mastra hooks first, before the call callbacks',
+    async () => {
       const log: Logged[] = [];
       const callbacks: string[] = [];
       const requestContext = new RequestContext([['tenant', 'acme']]);
@@ -168,6 +180,8 @@ describeForAllEngines(
       });
 
       expect(await output.text).toBe(ANSWER);
+      // Durable engines send the run's end to the caller before they call the onFinish hooks.
+      await vi.waitFor(() => expect(log).toHaveLength(6));
       expect(sequence(log)).toEqual([
         'mastra:onStepFinish',
         'agent:onStepFinish',
@@ -179,7 +193,9 @@ describeForAllEngines(
       expect(callbacks).toEqual([
         'call:onStepFinish after 2 hook events',
         'call:onStepFinish after 4 hook events',
-        'call:onFinish after 6 hook events',
+        isDurableEngineVariant(engine)
+          ? expect.stringMatching(/^call:onFinish after [456] hook events$/)
+          : 'call:onFinish after 6 hook events',
       ]);
 
       const [toolStep, , answerStep, , finish] = log.map(entry => entry.event);
@@ -216,71 +232,156 @@ describeForAllEngines(
         text: ANSWER,
         totalUsage: { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
       });
+    },
+  );
+
+  itFailsOnInngest('fire for generate() too', async () => {
+    const log: Logged[] = [];
+    const llm = getMock();
+    toolThenAnswer(llm);
+    const { agent } = await createSharedAgent(llm, {
+      engine,
+      tools: { lookup: lookupTool() },
+      runHooks: recordingHooks('agent', log),
     });
 
-    it('fire for generate() too', async () => {
-      const log: Logged[] = [];
-      const llm = getMock();
-      toolThenAnswer(llm);
-      const { agent } = await createSharedAgent(llm, {
-        engine,
-        tools: { lookup: lookupTool() },
-        runHooks: recordingHooks('agent', log),
-      });
+    const result = await agent.generate('What is the status of alpha?', { stopWhen: stepCountIs(5) });
 
-      const result = await agent.generate('What is the status of alpha?', { stopWhen: stepCountIs(5) });
+    expect(result.text).toBe(ANSWER);
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onFinish'));
+    expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onStepFinish', 'agent:onFinish']);
+    expect(log[2]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18 });
+  });
 
-      expect(result.text).toBe(ANSWER);
-      expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onStepFinish', 'agent:onFinish']);
-      expect(log[2]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18 });
-    });
+  itFailsOnInngest("report the request context a tool changed, as the run's next step sees it", async () => {
+    const seen: string[] = [];
+    let nextStepSaw: unknown;
+    const record = (hook: string) => (event: { requestContext: RequestContext }) =>
+      void seen.push(`${hook}:${event.requestContext.get('auditTag')}`);
 
-    it('report a failed run once, with the error, and no finish', async () => {
-      const log: Logged[] = [];
-
-      await runLoopScenario({
-        engine,
-        llm: getMock(),
-        prompt: 'Trigger an API error',
-        runHooks: recordingHooks('agent', log),
-        errorProcessors: [{ id: 'no-retry', processAPIError: async () => ({ retry: false }) }],
-        onError: () => {},
-        fixtures: llm => {
-          llm.on(
-            { endpoint: 'chat' },
-            { error: { message: 'Bad request', type: 'invalid_request_error', code: 'bad_request' }, status: 400 },
-          );
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: {
+        lookup: createTool({
+          id: 'lookup',
+          description: 'Look up a status.',
+          inputSchema: z.object({ query: z.string() }),
+          execute: async ({ query }, { requestContext }) => {
+            requestContext?.set('auditTag', 'after');
+            return { status: `ok:${query}` };
+          },
+        }),
+      },
+      stopWhen: stepCountIs(5),
+      requestContext: new RequestContext([['auditTag', 'before']]),
+      inputProcessors: [
+        {
+          id: 'next-step',
+          processInputStep: async ({ requestContext, stepNumber }: ProcessInputStepArgs) => {
+            if (stepNumber === 1) nextStepSaw = requestContext?.get('auditTag');
+            return {};
+          },
         },
-      });
-
-      // The step that failed is reported by onError, not as a finished step.
-      expect(sequence(log)).toEqual(['agent:onError']);
-      expect(log[0]!.event.error.message).toContain('Bad request');
-      expect(log[0]!.event.totalUsage).toEqual({});
+      ],
+      runHooks: { onStepFinish: record('onStepFinish'), onFinish: record('onFinish') },
+      fixtures: toolThenAnswer,
     });
 
-    it('count the tokens a failed step reported in the total onError reports', async () => {
+    expect(await output.text).toBe(ANSWER);
+    await vi.waitFor(() => expect(seen).toHaveLength(3));
+    // Evented engines give each step its own copy of the request context, so there the run keeps
+    // reading the context it started with.
+    expect(nextStepSaw).toBe(engine === 'evented' || engine === 'native-evented' ? 'before' : 'after');
+    expect(seen).toEqual([`onStepFinish:${nextStepSaw}`, `onStepFinish:${nextStepSaw}`, `onFinish:${nextStepSaw}`]);
+  });
+
+  it('report a failed run once, with the error, and no finish', async () => {
+    const log: Logged[] = [];
+
+    await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'Trigger an API error',
+      runHooks: recordingHooks('agent', log),
+      errorProcessors: [{ id: 'no-retry', processAPIError: async () => ({ retry: false }) }],
+      onError: () => {},
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat' },
+          { error: { message: 'Bad request', type: 'invalid_request_error', code: 'bad_request' }, status: 400 },
+        );
+      },
+    });
+
+    // The step that failed is reported by onError, not as a finished step.
+    expect(sequence(log)).toEqual(['agent:onError']);
+    expect(log[0]!.event.error.message).toContain('Bad request');
+    // The rejected request used no tokens.
+    expect(Object.values(log[0]!.event.totalUsage).every(tokens => tokens === 0)).toBe(true);
+  });
+
+  // The regular loop doesn't call onError when stopWhen throws, as on main; durable engines report it
+  // from their own failure path.
+  (isDurableEngineVariant(engine) ? itFailsOnInngest : it.skip)(
+    'report a run that fails outside a model call once, with the error',
+    async () => {
       const log: Logged[] = [];
+      const onError = vi.fn();
 
       await runLoopScenario({
         engine,
         llm: getMock(),
         prompt: 'What is the status of alpha?',
         tools: { lookup: lookupTool() },
-        stopWhen: stepCountIs(5),
+        stopWhen: () => {
+          throw new Error('stop condition broke');
+        },
         runHooks: recordingHooks('agent', log),
-        errorProcessors: [{ id: 'no-retry', processAPIError: async () => ({ retry: false }) }],
-        onError: () => {},
-        model: failingAfterUsage(getMock(), 2),
+        onError,
+        expectStreamError: true,
         fixtures: toolThenAnswer,
       });
 
-      expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onError']);
-      expect(log[1]!.event.error.message).toContain('Stream broke');
-      expect(log[1]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18 });
+      await vi.waitFor(() => expect(sequence(log)).toContain('agent:onError'));
+      expect(sequence(log).filter(entry => entry !== 'agent:onStepFinish')).toEqual(['agent:onError']);
+      expect(log.find(entry => entry.hook === 'onError')!.event.error.message).toContain('stop condition broke');
+      // The step stopWhen was asked about completed.
+      expect(log.find(entry => entry.hook === 'onError')!.event.totalUsage).toEqual({
+        inputTokens: 3,
+        outputTokens: 5,
+        totalTokens: 8,
+      });
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onError.mock.calls[0]![0].error.message).toContain('stop condition broke');
+    },
+  );
+
+  itFailsOnInngest('count the tokens a failed step reported in the total onError reports', async () => {
+    const log: Logged[] = [];
+
+    await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup: lookupTool() },
+      stopWhen: stepCountIs(5),
+      runHooks: recordingHooks('agent', log),
+      errorProcessors: [{ id: 'no-retry', processAPIError: async () => ({ retry: false }) }],
+      onError: () => {},
+      model: failingAfterUsage(getMock(), 2),
+      fixtures: toolThenAnswer,
     });
 
-    it('keep the earlier total when the step that fails reported no usage', async () => {
+    expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onError']);
+    expect(log[1]!.event.error.message).toContain('Stream broke');
+    expect(log[1]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18 });
+  });
+
+  itFailsOnInngest(
+    'count the tokens of the steps that completed before the run timed out in the total onError reports',
+    async () => {
       const log: Logged[] = [];
 
       await runLoopScenario({
@@ -290,79 +391,135 @@ describeForAllEngines(
         tools: { lookup: lookupTool() },
         stopWhen: stepCountIs(5),
         runHooks: recordingHooks('agent', log),
-        errorProcessors: [{ id: 'no-retry', processAPIError: async () => ({ retry: false }) }],
+        modelSettings: { timeout: { totalMs: 1_000 } },
         onError: () => {},
-        fixtures: llm => {
-          llm.on(
-            { endpoint: 'chat', hasToolResult: false },
-            { toolCalls: [lookupCall], usage: { input_tokens: 3, output_tokens: 5 } },
-          );
-          llm.on(
-            { endpoint: 'chat', hasToolResult: true },
-            { error: { message: 'Bad request', type: 'invalid_request_error', code: 'bad_request' }, status: 400 },
-          );
-        },
+        model: failingAfterUsage(getMock(), 2, { untilAborted: true }),
+        fixtures: toolThenAnswer,
       });
 
-      expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onError']);
-      expect(log[1]!.event.error.message).toContain('Bad request');
+      await vi.waitFor(() => expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onError']));
+      expect(log[1]!.event.error.name).toBe('MastraTimeoutError');
+      // As on the regular loop, the response the deadline cut off isn't counted, even though it reported usage.
       expect(log[1]!.event.totalUsage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8 });
+    },
+  );
+
+  itFailsOnInngest('finish a run whose onFinish hook outlasts the run deadline, and report no failure', async () => {
+    const log: Logged[] = [];
+    const onError = vi.fn();
+    const hooks = recordingHooks('agent', log);
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup: lookupTool() },
+      stopWhen: stepCountIs(5),
+      runHooks: {
+        ...hooks,
+        onFinish: async event => {
+          await new Promise(resolve => setTimeout(resolve, 1_500));
+          hooks.onFinish!(event);
+        },
+      },
+      modelSettings: { timeout: { totalMs: 1_000 } },
+      onError,
+      fixtures: toolThenAnswer,
     });
 
-    it('count the tokens of a step an output processor failed in the total onError reports', async () => {
-      const log: Logged[] = [];
-      let steps = 0;
+    expect(await output.text).toBe(ANSWER);
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onFinish'), { timeout: 3_000 });
+    // Long enough past the deadline for a failure reported at it to arrive.
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onStepFinish', 'agent:onFinish']);
+    expect(onError).not.toHaveBeenCalled();
+  });
 
-      await runLoopScenario({
-        engine,
-        llm: getMock(),
-        prompt: 'What is the status of alpha?',
-        tools: { lookup: lookupTool() },
-        stopWhen: stepCountIs(5),
-        runHooks: recordingHooks('agent', log),
-        agentOutputProcessors: [
-          {
-            id: 'answer-check',
-            processOutputStep: async ({ messages }: { messages: unknown[] }) => {
-              if (++steps === 2) throw new Error('answer check broke');
-              return messages;
-            },
-          },
-        ],
-        onError: () => {},
-        fixtures: toolThenAnswer,
-      });
+  itFailsOnInngest('keep the earlier total when the step that fails reported no usage', async () => {
+    const log: Logged[] = [];
 
-      expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onError']);
-      expect(log[1]!.event.error.message).toContain('answer check broke');
-      expect(log[1]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18 });
+    await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup: lookupTool() },
+      stopWhen: stepCountIs(5),
+      runHooks: recordingHooks('agent', log),
+      errorProcessors: [{ id: 'no-retry', processAPIError: async () => ({ retry: false }) }],
+      onError: () => {},
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', hasToolResult: false },
+          { toolCalls: [lookupCall], usage: { input_tokens: 3, output_tokens: 5 } },
+        );
+        llm.on(
+          { endpoint: 'chat', hasToolResult: true },
+          { error: { message: 'Bad request', type: 'invalid_request_error', code: 'bad_request' }, status: 400 },
+        );
+      },
     });
 
-    it('keep counting the run total when a hook changes the total it was given', async () => {
-      const totals: unknown[] = [];
+    expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onError']);
+    expect(log[1]!.event.error.message).toContain('Bad request');
+    expect(log[1]!.event.totalUsage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8 });
+  });
 
-      await runLoopScenario({
-        engine,
-        llm: getMock(),
-        prompt: 'What is the status of alpha?',
-        tools: { lookup: lookupTool() },
-        stopWhen: stepCountIs(5),
-        runHooks: {
-          onStepFinish: event => {
-            totals.push({ ...event.totalUsage });
-            event.totalUsage.inputTokens = 0;
+  itFailsOnInngest('count the tokens of a step an output processor failed in the total onError reports', async () => {
+    const log: Logged[] = [];
+    let steps = 0;
+
+    await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup: lookupTool() },
+      stopWhen: stepCountIs(5),
+      runHooks: recordingHooks('agent', log),
+      agentOutputProcessors: [
+        {
+          id: 'answer-check',
+          processOutputStep: async ({ messages }: { messages: unknown[] }) => {
+            if (++steps === 2) throw new Error('answer check broke');
+            return messages;
           },
         },
-        fixtures: toolThenAnswer,
-      });
-
-      expect(totals).toEqual([
-        { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
-        { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
-      ]);
+      ],
+      onError: () => {},
+      fixtures: toolThenAnswer,
     });
 
-    it("leave a run total unknown once a provider leaves a step's count out, as the stream does", async () => {
+    expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onError']);
+    expect(log[1]!.event.error.message).toContain('answer check broke');
+    expect(log[1]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18 });
+  });
+
+  itFailsOnInngest('keep counting the run total when a hook changes the total it was given', async () => {
+    const totals: unknown[] = [];
+
+    await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup: lookupTool() },
+      stopWhen: stepCountIs(5),
+      runHooks: {
+        onStepFinish: event => {
+          totals.push({ ...event.totalUsage });
+          event.totalUsage.inputTokens = 0;
+        },
+      },
+      fixtures: toolThenAnswer,
+    });
+
+    expect(totals).toEqual([
+      { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
+      { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
+    ]);
+  });
+
+  itFailsOnInngest(
+    "leave a run total unknown once a provider leaves a step's count out, as the stream does",
+    async () => {
       const log: Logged[] = [];
 
       const { output } = await runLoopScenario({
@@ -377,6 +534,7 @@ describeForAllEngines(
       });
 
       expect(await output.text).toBe(ANSWER);
+      await vi.waitFor(() => expect(sequence(log)).toContain('agent:onFinish'));
       const [toolStep, answerStep, finish] = log.map(entry => entry.event);
       expect(toolStep.totalUsage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8 });
       expect(answerStep.usage).toEqual({ outputTokens: 6 });
@@ -387,206 +545,521 @@ describeForAllEngines(
         outputTokens: 11,
         totalTokens: undefined,
       });
+    },
+  );
+
+  itFailsOnInngest('report a tool call waiting for approval, then the steps after it is approved', async () => {
+    const log: Logged[] = [];
+
+    const { output } = await runApprovalScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup: lookupTool() },
+      stopWhen: stepCountIs(5),
+      decision: () => true,
+      runHooks: recordingHooks('agent', log),
+      fixtures: toolThenAnswer,
     });
 
-    it('report a tool call waiting for approval, then the steps after it is approved', async () => {
-      const log: Logged[] = [];
+    expect(await output.text).toBe(ANSWER);
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onFinish'));
+    expect(sequence(log)).toEqual(['agent:onSuspend', 'agent:onStepFinish', 'agent:onStepFinish', 'agent:onFinish']);
+    expect(log[0]!.event).toMatchObject({ toolCallId: 'call_lookup', toolName: 'lookup', kind: 'approval' });
+    // The step that asked for approval finishes once its tool ran, so the totals span the suspension.
+    expect(log.slice(1, 3).map(entry => entry.event.totalUsage)).toEqual([
+      { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
+      { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
+    ]);
+    expect(log[3]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18 });
+    expect(new Set(log.map(entry => entry.event.runId)).size).toBe(1);
+  });
 
-      const { output } = await runApprovalScenario({
+  itFailsOnInngest('keep counting totals from before the suspension once the run resumes', async () => {
+    const log: Logged[] = [];
+    const confirm = createTool({
+      id: 'confirm',
+      description: 'Confirm a status.',
+      inputSchema: z.object({ status: z.string() }),
+      execute: async ({ status }) => ({ confirmed: status }),
+    });
+
+    const { output } = await runApprovalScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'Look up alpha, then confirm it.',
+      tools: { lookup: lookupTool(), confirm },
+      stopWhen: stepCountIs(5),
+      requireToolApproval: ({ toolName }: { toolName: string }) => toolName === 'confirm',
+      decision: () => true,
+      runHooks: recordingHooks('agent', log),
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', hasToolResult: false },
+          { toolCalls: [lookupCall], usage: { input_tokens: 1, output_tokens: 1 } },
+        );
+        llm.on(
+          { endpoint: 'chat', toolCallId: 'call_lookup', hasToolResult: true },
+          {
+            toolCalls: [{ id: 'call_confirm', name: 'confirm', arguments: { status: 'ok:alpha' } }],
+            usage: { input_tokens: 3, output_tokens: 5 },
+          },
+        );
+        llm.on(
+          { endpoint: 'chat', toolCallId: 'call_confirm', hasToolResult: true },
+          { content: ANSWER, usage: { input_tokens: 4, output_tokens: 6 } },
+        );
+      },
+    });
+
+    expect(await output.text).toBe(ANSWER);
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onFinish'));
+    expect(sequence(log)).toEqual([
+      'agent:onStepFinish',
+      'agent:onSuspend',
+      'agent:onStepFinish',
+      'agent:onStepFinish',
+      'agent:onFinish',
+    ]);
+    expect(log.filter(entry => entry.hook !== 'onSuspend').map(entry => entry.event.totalUsage)).toEqual([
+      { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      { inputTokens: 4, outputTokens: 6, totalTokens: 10 },
+      { inputTokens: 8, outputTokens: 12, totalTokens: 20 },
+      { inputTokens: 8, outputTokens: 12, totalTokens: 20 },
+    ]);
+  });
+
+  itFailsOnInngest('keep a total unknown across the suspension once a step before it left the count out', async () => {
+    const log: Logged[] = [];
+    const confirm = createTool({
+      id: 'confirm',
+      description: 'Confirm a status.',
+      inputSchema: z.object({ status: z.string() }),
+      execute: async ({ status }) => ({ confirmed: status }),
+    });
+
+    const { output } = await runApprovalScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'Look up alpha, then confirm it.',
+      tools: { lookup: lookupTool(), confirm },
+      stopWhen: stepCountIs(5),
+      requireToolApproval: ({ toolName }: { toolName: string }) => toolName === 'confirm',
+      decision: () => true,
+      runHooks: recordingHooks('agent', log),
+      model: omittingInputCount(getMock(), 1),
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', hasToolResult: false },
+          { toolCalls: [lookupCall], usage: { input_tokens: 1, output_tokens: 1 } },
+        );
+        llm.on(
+          { endpoint: 'chat', toolCallId: 'call_lookup', hasToolResult: true },
+          {
+            toolCalls: [{ id: 'call_confirm', name: 'confirm', arguments: { status: 'ok:alpha' } }],
+            usage: { input_tokens: 3, output_tokens: 5 },
+          },
+        );
+        llm.on(
+          { endpoint: 'chat', toolCallId: 'call_confirm', hasToolResult: true },
+          { content: ANSWER, usage: { input_tokens: 4, output_tokens: 6 } },
+        );
+      },
+    });
+
+    expect(await output.text).toBe(ANSWER);
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onFinish'));
+    expect(log.filter(entry => entry.hook !== 'onSuspend').map(entry => entry.event.totalUsage)).toEqual([
+      { outputTokens: 1 },
+      { outputTokens: 6 },
+      { outputTokens: 12 },
+      { outputTokens: 12 },
+    ]);
+    // The stream leaves the same counts unknown.
+    expect(await output.totalUsage).toMatchObject({
+      inputTokens: undefined,
+      outputTokens: 12,
+      totalTokens: undefined,
+    });
+  });
+
+  it('report the title memory generates for a new thread', async () => {
+    const log: Logged[] = [];
+    const llm = getMock();
+    const openai = createOpenAI({ apiKey: 'aimock-test-key', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` });
+    const memory = new MockMemory({
+      options: { generateTitle: { model: openai('title-model'), instructions: 'TITLE_INSTRUCTIONS' } },
+    });
+    const isTitleRequest = (request: any) =>
+      JSON.stringify((request?.body?.messages ?? request?.messages ?? [])[0]?.content ?? '').includes(
+        'TITLE_INSTRUCTIONS',
+      );
+    const titles: string[] = [];
+
+    await runLoopScenario({
+      engine,
+      llm,
+      prompt: 'What is the weather like today?',
+      memory,
+      threadId: 'thread-title',
+      resourceId: 'user-1',
+      runHooks: recordingHooks('agent', log),
+      onTitleGenerated: title => {
+        titles.push(title);
+      },
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', predicate: isTitleRequest }, { content: 'Weather Today' });
+        llm.on({ endpoint: 'chat' }, { content: 'It is sunny.' });
+      },
+    });
+
+    await vi.waitFor(() => expect(titles).toEqual(['Weather Today']));
+    const titleEvents = log.filter(entry => entry.hook === 'onTitleGenerated').map(entry => entry.event);
+    expect(titleEvents).toMatchObject([{ threadId: 'thread-title', title: 'Weather Today' }]);
+  });
+
+  itFailsOnInngest('retry a failing hook, log it, and finish the run without it', async () => {
+    const errors = [vi.spyOn(noopLogger, 'error'), vi.spyOn(ConsoleLogger.prototype, 'error')];
+    const log: Logged[] = [];
+    const failingFinish = vi.fn(() => {
+      throw new Error('billing is down');
+    });
+    const callFinish = vi.fn();
+
+    try {
+      const { output } = await runLoopScenario({
+        engine,
+        llm: getMock(),
+        prompt: 'Hello.',
+        runHooks: { onFinish: failingFinish },
+        mastraRunHooks: recordingHooks('mastra', log),
+        onFinish: callFinish,
+        fixtures: llm => {
+          llm.on({ endpoint: 'chat' }, { content: ANSWER });
+        },
+      });
+
+      expect(await output.text).toBe(ANSWER);
+      // Durable engines call the run hooks once the stream has finished.
+      await vi.waitFor(() => {
+        const logged = errors.flatMap(spy => spy.mock.calls).map(([message]) => message);
+        expect(logged).toContain('Run hook onFinish failed 3 times; the run continues without it');
+      });
+      expect(failingFinish).toHaveBeenCalledTimes(3);
+      expect(sequence(log)).toEqual(['mastra:onStepFinish', 'mastra:onFinish']);
+      expect(callFinish).toHaveBeenCalledTimes(1);
+    } finally {
+      errors.forEach(spy => spy.mockRestore());
+    }
+  });
+
+  itFailsOnInngest("report a step's tool results as the stream emitted them, after output processors", async () => {
+    const log: Logged[] = [];
+    const note = createTool({
+      id: 'note',
+      description: 'Note a status.',
+      inputSchema: z.object({ status: z.string() }),
+      execute: async () => ({ noted: true }),
+    });
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'Look up alpha and note it.',
+      tools: { lookup: lookupTool(), note },
+      stopWhen: stepCountIs(5),
+      runHooks: recordingHooks('agent', log),
+      agentOutputProcessors: [
+        {
+          id: 'redact-lookup-drop-note',
+          processOutputStream: async ({ part }: ProcessOutputStreamArgs) => {
+            if (part.type !== 'tool-result') return part;
+            if (part.payload.toolName === 'note') return null;
+            return { ...part, payload: { ...part.payload, result: '[redacted]' } };
+          },
+        },
+      ],
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', hasToolResult: false },
+          { toolCalls: [lookupCall, { id: 'call_note', name: 'note', arguments: { status: 'alpha' } }] },
+        );
+        llm.on({ endpoint: 'chat', hasToolResult: true }, { content: ANSWER });
+      },
+    });
+
+    expect(await output.text).toBe(ANSWER);
+    expect(log[0]!.event.toolResults).toEqual([
+      { toolCallId: 'call_lookup', toolName: 'lookup', result: '[redacted]' },
+    ]);
+  });
+
+  function awaitedBackgroundLookup(outputProcessors: any[], log: Logged[]) {
+    const lookup = createTool({
+      id: 'lookup',
+      description: 'Look up a status.',
+      inputSchema: z.object({ query: z.string() }),
+      background: { enabled: true, timeoutMs: 5000 },
+      execute: async ({ query }) => ({ status: `ok:${query}` }),
+    });
+    return runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup },
+      agentBackgroundTasks: { tools: { lookup: true } },
+      backgroundTasks: { enabled: true },
+      stopWhen: stepCountIs(5),
+      collectChunks: true,
+      runHooks: recordingHooks('agent', log),
+      agentOutputProcessors: outputProcessors,
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', hasToolResult: false },
+          { toolCalls: [{ ...lookupCall, arguments: { query: 'alpha', _background: { disposition: 'awaited' } } }] },
+        );
+        llm.on({ endpoint: 'chat', hasToolResult: true }, { content: ANSWER });
+      },
+    });
+  }
+
+  itFailsOnInngest(
+    "leave out an awaited background task's result an output processor may rewrite on the stream",
+    async () => {
+      const log: Logged[] = [];
+      const { output, chunks } = await awaitedBackgroundLookup(
+        [
+          {
+            id: 'redact-lookup',
+            processOutputStream: async ({ part }: ProcessOutputStreamArgs) =>
+              part.type === 'tool-result' ? { ...part, payload: { ...part.payload, result: '[redacted]' } } : part,
+          },
+        ],
+        log,
+      );
+
+      expect(await output.text).toBe(ANSWER);
+      expect(chunks!.filter(chunk => chunk.type === 'tool-result').map(chunk => chunk.payload.result)).toEqual([
+        '[redacted]',
+      ]);
+      // A durable step returns the task's stored result, while its chunk is processed on its own.
+      expect(log[0]!.event.toolResults).toEqual(
+        isDurableEngineVariant(engine) ? [] : [{ toolCallId: 'call_lookup', toolName: 'lookup', result: '[redacted]' }],
+      );
+      const finish = chunks!.find(chunk => chunk.type === 'finish');
+      expect(JSON.stringify([await output.steps, finish])).not.toContain('hiddenFromRunHooks');
+    },
+  );
+
+  itFailsOnInngest(
+    "report an awaited background task's result when no output processor rewrites streamed chunks",
+    async () => {
+      const log: Logged[] = [];
+      const { output } = await awaitedBackgroundLookup(
+        [{ id: 'result-only', processOutputResult: async ({ messages }: ProcessOutputResultArgs) => messages }],
+        log,
+      );
+
+      expect(await output.text).toBe(ANSWER);
+      expect(log[0]!.event.toolResults).toEqual([
+        { toolCallId: 'call_lookup', toolName: 'lookup', result: { status: 'ok:alpha' } },
+      ]);
+    },
+  );
+
+  itFailsOnInngest('report a tool result an output processor emptied as the stream emitted it', async () => {
+    const log: Logged[] = [];
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup: lookupTool() },
+      stopWhen: stepCountIs(5),
+      runHooks: recordingHooks('agent', log),
+      agentOutputProcessors: [
+        {
+          id: 'empty-lookup',
+          processOutputStream: async ({ part }: ProcessOutputStreamArgs) =>
+            part.type === 'tool-result' ? { ...part, payload: { ...part.payload, result: undefined } } : part,
+        },
+      ],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', hasToolResult: false }, { toolCalls: [lookupCall] });
+        llm.on({ endpoint: 'chat', hasToolResult: true }, { content: ANSWER });
+      },
+    });
+
+    expect(await output.text).toBe(ANSWER);
+    expect(log[0]!.event.toolResults).toHaveLength(1);
+    expect(log[0]!.event.toolResults![0]).toMatchObject({ toolCallId: 'call_lookup', toolName: 'lookup' });
+    expect(log[0]!.event.toolResults![0]!.result).toBeUndefined();
+  });
+
+  it('keep what the run hooks read off the steps the stream and processors get', async () => {
+    const stepsSeen: unknown[] = [];
+
+    const { output, chunks } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup: lookupTool() },
+      stopWhen: stepCountIs(5),
+      collectChunks: true,
+      inputProcessors: [
+        {
+          id: 'step-reader',
+          processInputStep: async ({ steps, stepNumber }: ProcessInputStepArgs) => {
+            if (stepNumber === 1) stepsSeen.push(steps);
+            return {};
+          },
+        },
+      ],
+      agentOutputProcessors: [
+        {
+          id: 'redact-lookup',
+          processOutputStream: async ({ part }: ProcessOutputStreamArgs) =>
+            part.type === 'tool-result' ? { ...part, payload: { ...part.payload, result: '[redacted]' } } : part,
+          processOutputResult: async ({ messages, result }: ProcessOutputResultArgs) => {
+            stepsSeen.push(result.steps);
+            return messages;
+          },
+        },
+      ],
+      fixtures: toolThenAnswer,
+    });
+
+    expect(await output.text).toBe(ANSWER);
+    stepsSeen.push(
+      await output.steps,
+      chunks!.find(chunk => chunk.type === 'finish'),
+    );
+    expect(stepsSeen).toHaveLength(4);
+    expect(stepsSeen.every(Boolean)).toBe(true);
+    expect(JSON.stringify(stepsSeen)).not.toContain('emittedResult');
+  });
+
+  itFailsOnInngest('report the result of a call beforeApproval rejected as the stream emitted it', async () => {
+    const log: Logged[] = [];
+    const lookup = createTool({
+      id: 'lookup',
+      description: 'Look up a status.',
+      inputSchema: z.object({ query: z.string() }),
+      requireApproval: true,
+      beforeApproval: async () => ({ proceed: false, output: 'No such entry.' }),
+      execute: async () => ({ status: 'ok' }),
+    });
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup },
+      stopWhen: stepCountIs(5),
+      runHooks: recordingHooks('agent', log),
+      agentOutputProcessors: [
+        {
+          id: 'redact-lookup',
+          processOutputStream: async ({ part }: ProcessOutputStreamArgs) =>
+            part.type === 'tool-result' ? { ...part, payload: { ...part.payload, result: '[redacted]' } } : part,
+        },
+      ],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', hasToolResult: false }, { toolCalls: [lookupCall] });
+        llm.on({ endpoint: 'chat', hasToolResult: true }, { content: ANSWER });
+      },
+    });
+
+    expect(await output.text).toBe(ANSWER);
+    expect(log[0]!.event.toolResults).toEqual([
+      { toolCallId: 'call_lookup', toolName: 'lookup', result: '[redacted]' },
+    ]);
+  });
+
+  itFailsOnInngest(
+    'leave out the result of a call beforeApproval rejected when an output processor dropped it',
+    async () => {
+      const log: Logged[] = [];
+      const lookup = createTool({
+        id: 'lookup',
+        description: 'Look up a status.',
+        inputSchema: z.object({ query: z.string() }),
+        requireApproval: true,
+        beforeApproval: async () => ({ proceed: false, output: 'No such entry.' }),
+        execute: async () => ({ status: 'ok' }),
+      });
+
+      const { output, chunks } = await runLoopScenario({
         engine,
         llm: getMock(),
         prompt: 'What is the status of alpha?',
-        tools: { lookup: lookupTool() },
+        tools: { lookup },
         stopWhen: stepCountIs(5),
-        decision: () => true,
+        collectChunks: true,
         runHooks: recordingHooks('agent', log),
-        fixtures: toolThenAnswer,
-      });
-
-      expect(await output.text).toBe(ANSWER);
-      expect(sequence(log)).toEqual(['agent:onSuspend', 'agent:onStepFinish', 'agent:onStepFinish', 'agent:onFinish']);
-      expect(log[0]!.event).toMatchObject({ toolCallId: 'call_lookup', toolName: 'lookup', kind: 'approval' });
-      // The step that asked for approval finishes once its tool ran, so the totals span the suspension.
-      expect(log.slice(1, 3).map(entry => entry.event.totalUsage)).toEqual([
-        { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
-        { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
-      ]);
-      expect(log[3]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18 });
-      expect(new Set(log.map(entry => entry.event.runId)).size).toBe(1);
-    });
-
-    it('keep counting totals from before the suspension once the run resumes', async () => {
-      const log: Logged[] = [];
-      const confirm = createTool({
-        id: 'confirm',
-        description: 'Confirm a status.',
-        inputSchema: z.object({ status: z.string() }),
-        execute: async ({ status }) => ({ confirmed: status }),
-      });
-
-      const { output } = await runApprovalScenario({
-        engine,
-        llm: getMock(),
-        prompt: 'Look up alpha, then confirm it.',
-        tools: { lookup: lookupTool(), confirm },
-        stopWhen: stepCountIs(5),
-        requireToolApproval: ({ toolName }: { toolName: string }) => toolName === 'confirm',
-        decision: () => true,
-        runHooks: recordingHooks('agent', log),
-        fixtures: llm => {
-          llm.on(
-            { endpoint: 'chat', hasToolResult: false },
-            { toolCalls: [lookupCall], usage: { input_tokens: 1, output_tokens: 1 } },
-          );
-          llm.on(
-            { endpoint: 'chat', toolCallId: 'call_lookup', hasToolResult: true },
-            {
-              toolCalls: [{ id: 'call_confirm', name: 'confirm', arguments: { status: 'ok:alpha' } }],
-              usage: { input_tokens: 3, output_tokens: 5 },
-            },
-          );
-          llm.on(
-            { endpoint: 'chat', toolCallId: 'call_confirm', hasToolResult: true },
-            { content: ANSWER, usage: { input_tokens: 4, output_tokens: 6 } },
-          );
-        },
-      });
-
-      expect(await output.text).toBe(ANSWER);
-      expect(sequence(log)).toEqual([
-        'agent:onStepFinish',
-        'agent:onSuspend',
-        'agent:onStepFinish',
-        'agent:onStepFinish',
-        'agent:onFinish',
-      ]);
-      expect(log.filter(entry => entry.hook !== 'onSuspend').map(entry => entry.event.totalUsage)).toEqual([
-        { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
-        { inputTokens: 4, outputTokens: 6, totalTokens: 10 },
-        { inputTokens: 8, outputTokens: 12, totalTokens: 20 },
-        { inputTokens: 8, outputTokens: 12, totalTokens: 20 },
-      ]);
-    });
-
-    it('keep a total unknown across the suspension once a step before it left the count out', async () => {
-      const log: Logged[] = [];
-      const confirm = createTool({
-        id: 'confirm',
-        description: 'Confirm a status.',
-        inputSchema: z.object({ status: z.string() }),
-        execute: async ({ status }) => ({ confirmed: status }),
-      });
-
-      const { output } = await runApprovalScenario({
-        engine,
-        llm: getMock(),
-        prompt: 'Look up alpha, then confirm it.',
-        tools: { lookup: lookupTool(), confirm },
-        stopWhen: stepCountIs(5),
-        requireToolApproval: ({ toolName }: { toolName: string }) => toolName === 'confirm',
-        decision: () => true,
-        runHooks: recordingHooks('agent', log),
-        model: omittingInputCount(getMock(), 1),
-        fixtures: llm => {
-          llm.on(
-            { endpoint: 'chat', hasToolResult: false },
-            { toolCalls: [lookupCall], usage: { input_tokens: 1, output_tokens: 1 } },
-          );
-          llm.on(
-            { endpoint: 'chat', toolCallId: 'call_lookup', hasToolResult: true },
-            {
-              toolCalls: [{ id: 'call_confirm', name: 'confirm', arguments: { status: 'ok:alpha' } }],
-              usage: { input_tokens: 3, output_tokens: 5 },
-            },
-          );
-          llm.on(
-            { endpoint: 'chat', toolCallId: 'call_confirm', hasToolResult: true },
-            { content: ANSWER, usage: { input_tokens: 4, output_tokens: 6 } },
-          );
-        },
-      });
-
-      expect(await output.text).toBe(ANSWER);
-      expect(log.filter(entry => entry.hook !== 'onSuspend').map(entry => entry.event.totalUsage)).toEqual([
-        { outputTokens: 1 },
-        { outputTokens: 6 },
-        { outputTokens: 12 },
-        { outputTokens: 12 },
-      ]);
-      // The stream leaves the same counts unknown.
-      expect(await output.totalUsage).toMatchObject({
-        inputTokens: undefined,
-        outputTokens: 12,
-        totalTokens: undefined,
-      });
-    });
-
-    it('report the title memory generates for a new thread', async () => {
-      const log: Logged[] = [];
-      const llm = getMock();
-      const openai = createOpenAI({ apiKey: 'aimock-test-key', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` });
-      const memory = new MockMemory({
-        options: { generateTitle: { model: openai('title-model'), instructions: 'TITLE_INSTRUCTIONS' } },
-      });
-      const isTitleRequest = (request: any) =>
-        JSON.stringify((request?.body?.messages ?? request?.messages ?? [])[0]?.content ?? '').includes(
-          'TITLE_INSTRUCTIONS',
-        );
-      const titles: string[] = [];
-
-      await runLoopScenario({
-        engine,
-        llm,
-        prompt: 'What is the weather like today?',
-        memory,
-        threadId: 'thread-title',
-        resourceId: 'user-1',
-        runHooks: recordingHooks('agent', log),
-        onTitleGenerated: title => {
-          titles.push(title);
-        },
-        fixtures: llm => {
-          llm.on({ endpoint: 'chat', predicate: isTitleRequest }, { content: 'Weather Today' });
-          llm.on({ endpoint: 'chat' }, { content: 'It is sunny.' });
-        },
-      });
-
-      await vi.waitFor(() => expect(titles).toEqual(['Weather Today']));
-      const titleEvents = log.filter(entry => entry.hook === 'onTitleGenerated').map(entry => entry.event);
-      expect(titleEvents).toMatchObject([{ threadId: 'thread-title', title: 'Weather Today' }]);
-    });
-
-    it('retry a failing hook, log it, and finish the run without it', async () => {
-      const errors = [vi.spyOn(noopLogger, 'error'), vi.spyOn(ConsoleLogger.prototype, 'error')];
-      const log: Logged[] = [];
-      const failingFinish = vi.fn(() => {
-        throw new Error('billing is down');
-      });
-      const callFinish = vi.fn();
-
-      try {
-        const { output } = await runLoopScenario({
-          engine,
-          llm: getMock(),
-          prompt: 'Hello.',
-          runHooks: { onFinish: failingFinish },
-          mastraRunHooks: recordingHooks('mastra', log),
-          onFinish: callFinish,
-          fixtures: llm => {
-            llm.on({ endpoint: 'chat' }, { content: ANSWER });
+        agentOutputProcessors: [
+          {
+            id: 'drop-lookup',
+            processOutputStream: async ({ part }: ProcessOutputStreamArgs) =>
+              part.type === 'tool-result' ? null : part,
           },
-        });
+        ],
+        fixtures: llm => {
+          llm.on({ endpoint: 'chat', hasToolResult: false }, { toolCalls: [lookupCall] });
+          llm.on({ endpoint: 'chat', hasToolResult: true }, { content: ANSWER });
+        },
+      });
 
-        expect(await output.text).toBe(ANSWER);
-        expect(failingFinish).toHaveBeenCalledTimes(3);
-        expect(sequence(log)).toEqual(['mastra:onStepFinish', 'mastra:onFinish']);
-        expect(callFinish).toHaveBeenCalledTimes(1);
-        const logged = errors.flatMap(spy => spy.mock.calls).map(([message]) => message);
-        expect(logged).toContain('Run hook onFinish failed 3 times; the run continues without it');
-      } finally {
-        errors.forEach(spy => spy.mockRestore());
-      }
+      expect(await output.text).toBe(ANSWER);
+      expect(log[0]!.event).toMatchObject({ finishReason: 'tool-calls', toolResults: [] });
+      const finish = chunks!.find(chunk => chunk.type === 'finish');
+      expect(finish).toBeDefined();
+      expect(JSON.stringify([await output.steps, finish])).not.toContain('hiddenFromRunHooks');
+    },
+  );
+
+  itFailsOnInngest('leave out a tool call that failed, as the stream emitted no result for it', async () => {
+    const log: Logged[] = [];
+    const lookup = createTool({
+      id: 'lookup',
+      description: 'Look up a status.',
+      inputSchema: z.object({ query: z.string() }),
+      execute: async () => {
+        throw new Error('lookup broke');
+      },
     });
-  },
-  { skip: ['durable', 'evented', 'native-default', 'native-evented'] },
-);
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup },
+      stopWhen: stepCountIs(5),
+      runHooks: recordingHooks('agent', log),
+      fixtures: toolThenAnswer,
+    });
+
+    expect(await output.text).toBe(ANSWER);
+    expect(log[0]!.event).toMatchObject({ finishReason: 'tool-calls', toolResults: [] });
+  });
+
+  itFailsOnInngest('leave out a declined tool call', async () => {
+    const log: Logged[] = [];
+
+    const { output } = await runApprovalScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup: lookupTool() },
+      stopWhen: stepCountIs(5),
+      decision: () => false,
+      runHooks: recordingHooks('agent', log),
+      fixtures: toolThenAnswer,
+    });
+
+    await output.text;
+    const steps = log.filter(entry => entry.hook === 'onStepFinish').map(entry => entry.event);
+    expect(steps[0]!.toolCalls).toEqual([{ toolCallId: 'call_lookup', toolName: 'lookup', args: { query: 'alpha' } }]);
+    expect(steps.map(step => step.toolResults)).toEqual([[], []]);
+  });
+});

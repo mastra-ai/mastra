@@ -305,6 +305,7 @@ import type {
   RunRegistryEntry,
   SerializableModelListEntry,
 } from './durable/types';
+import { fireDurableRunHooks, runUsageOf } from './durable/utils/fire-run-hooks';
 import { DurableProcessorRebuildError } from './durable/utils/resolve-runtime';
 import { restoreCompletionPolicy } from './durable/utils/restore-completion';
 import { normalizeResumeGenerateArgs } from './durable/utils/resume-generate-args';
@@ -337,6 +338,7 @@ import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
 import { validateAgentRequestContext } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
+import { runHookError, runHookEventId } from './run-hooks';
 import type { RunHooks } from './run-hooks';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
 import { openAgentRunSpan } from './run-span';
@@ -462,6 +464,26 @@ interface RehydratedRecoveryState {
  * fresh uuid and lands in the positional residue — an inherent limit of the
  * persisted contract.)
  */
+/** A run's registry state, read before the run's registry entries are cleaned up. */
+type ReportedRun = {
+  entry: Pick<RunRegistryEntry, 'requestContext' | 'completedStepsUsage'> | undefined;
+  memoryInfo: { threadId?: string; resourceId?: string } | undefined;
+};
+
+/**
+ * A recovering run's context and thread, read from its persisted input, for a failure reported
+ * before the run was rebuilt. Its scopes stay out: only the run's checkpoint restores them.
+ */
+function persistedRunReport(workflowInput: DurableAgenticWorkflowInput): ReportedRun {
+  const requestContext: RequestContext = workflowInput.requestContextEntries
+    ? new RequestContext(Object.entries(workflowInput.requestContextEntries) as Iterable<readonly [string, unknown]>)
+    : new RequestContext();
+  restoreRunAgentScopes(requestContext, undefined);
+  const memoryInfo = readRunThread(workflowInput);
+  restoreRunMemoryContext(requestContext, workflowInput, memoryInfo);
+  return { entry: { requestContext }, memoryInfo };
+}
+
 interface RebindModelListResult {
   modelList: RegistryModelListEntry[] | undefined;
   boundById: number;
@@ -13299,7 +13321,8 @@ export class Agent<
       guardrailLogger: () => this.guardrailLogger,
       workflow: () => this.getWorkflow(),
       hooks: {
-        emitError: (runId, error, generation, thread) => this.emitError(runId, error, generation, thread),
+        emitError: (runId, error, generation, thread, runHooks) =>
+          this.emitError(runId, error, generation, thread, runHooks),
         settleExecution: (runId, fence, outcome) => this.settleExecution(runId, fence, outcome),
         deleteRunSnapshots: runId => this.deleteRunSnapshots(runId),
       },
@@ -13490,6 +13513,11 @@ export class Agent<
         agentThreadStreamRuntime.closeRunContinuation(streamOutput, this.getPubSub());
       }
       streamCleanup?.();
+      // Read before the run's registry entries go, so its run hooks get the run's context.
+      const reported = {
+        entry: getRunRegistryEntry(runId, this.#mastra),
+        memoryInfo: this.executionRunRegistry.getMemoryInfo(runId),
+      };
       if (this.#durableRuntime.registry.get(runId) === registryEntry) {
         this.#durableRuntime.registry.cleanup(runId);
       }
@@ -13497,13 +13525,18 @@ export class Agent<
         deleteRunRegistryEntry(runId, this.#mastra);
       }
       if (settlement !== 'superseded') {
-        await this.#reportRecoveryFailure(runId, error, executionFence.generation);
+        await this.#reportRecoveryFailure(runId, error, executionFence.generation, reported);
       }
       throw error;
     }
   }
 
-  async #reportRecoveryFailure(runId: string, error: unknown, generation: number | undefined): Promise<boolean> {
+  async #reportRecoveryFailure(
+    runId: string,
+    error: unknown,
+    generation: number | undefined,
+    reported?: ReportedRun,
+  ): Promise<boolean> {
     // Late setup can fail after pubsub teardown; preserve the failure outcome without publishing.
     if (this.#mastra?.__shuttingDown || !this.executionEngine.shouldReportRecoveryFailure(error)) return false;
     const normalizedError = error instanceof Error ? error : new Error(String(error));
@@ -13512,7 +13545,7 @@ export class Agent<
     }
 
     try {
-      await this.emitError(runId, normalizedError, generation);
+      await this.emitError(runId, normalizedError, generation, 'end', 'fire', reported);
       return true;
     } catch (reportingError) {
       this.#mastra
@@ -13874,6 +13907,8 @@ export class Agent<
    * @param generation - Claim generation of the execution reporting the error
    * @param thread - Whether this error ends a produced thread stream; ending it twice would put the end before the
    *   worker's last parts or give followers two error parts
+   * @param runHooks - Whether this error ends the run. `'skip'` reports it only to the caller: its workers still own the
+   *   run and report how it ends
    * @internal
    */
   protected async emitError(
@@ -13881,7 +13916,33 @@ export class Agent<
     error: Error,
     generation?: number,
     thread: 'end' | 'none' = 'end',
+    runHooks: 'fire' | 'skip' = 'fire',
+    /** The run's registry state, when it was read before the run was cleaned up. */
+    reported?: ReportedRun,
   ): Promise<void> {
+    // Before the ERROR event reports the failure to the caller, as on the regular loop.
+    const { entry, memoryInfo } = reported ?? {
+      entry: getRunRegistryEntry(runId, this.#mastra),
+      memoryInfo: this.executionRunRegistry.getMemoryInfo(runId),
+    };
+    const claim = getExecutionClaim(entry?.requestContext, runId);
+    if (runHooks === 'fire') {
+      await fireDurableRunHooks(
+        'onError',
+        {
+          eventId: runHookEventId(runId, 'error'),
+          mastra: this.#mastra,
+          agentId: this.id,
+          runId,
+          threadId: memoryInfo?.threadId ?? claim?.threadId,
+          resourceId: memoryInfo?.resourceId ?? claim?.resourceId,
+          requestContext: entry?.requestContext ?? new RequestContext(),
+          error: runHookError(error),
+          totalUsage: runUsageOf(error) ?? entry?.completedStepsUsage ?? {},
+        },
+        { agent: this, logger: this.logger },
+      );
+    }
     return this.#durableRuntime.publishError(
       runId,
       error,
@@ -14112,7 +14173,7 @@ export class Agent<
       try {
         const settlement = await executionFence?.settle(async () => {});
         if (executionFence && settlement !== 'superseded' && this.executionEngine.shouldReportRecoveryFailure(error)) {
-          await this.#reportRecoveryFailure(runId, error, executionFence.generation);
+          await this.#reportRecoveryFailure(runId, error, executionFence.generation, persistedRunReport(workflowInput));
         }
       } finally {
         // The report itself can throw — a logger that fails must not skip the
@@ -14205,7 +14266,11 @@ export class Agent<
       } catch (error) {
         const settlement = await executionFence.settle(async () => {});
         if (settlement !== 'superseded' && this.executionEngine.shouldReportRecoveryFailure(error)) {
-          await this.#reportRecoveryFailure(runId, error, executionFence.generation);
+          // The run isn't registered yet, so its rebuilt entry is the one to report from.
+          await this.#reportRecoveryFailure(runId, error, executionFence.generation, {
+            entry: registryEntry,
+            memoryInfo: { threadId, resourceId },
+          });
         }
         releaseRecovery();
         throw error;
@@ -14526,7 +14591,7 @@ export class Agent<
       if (outcome.owner === 'agent') {
         await this.settleExecution(runId, executionFence, { ...outcome, ran });
       } else if (outcome.error) {
-        await this.emitError(runId, outcome.error, executionFence?.generation).catch(publishError =>
+        await this.emitError(runId, outcome.error, executionFence?.generation, 'end', 'skip').catch(publishError =>
           this.logger.warn(`Failed to publish error event for run ${runId}`, { runId, error: publishError }),
         );
       }

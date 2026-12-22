@@ -59,6 +59,7 @@ import type { Agent } from '../agent';
 import type { AgentExecutionOptions } from '../agent.types';
 import type { AIV5ResponseMessage, MessageList } from '../message-list';
 import type { SerializedMessageListState } from '../message-list/state';
+import type { RunHookUsage } from '../run-hooks';
 import type { SaveQueueManager } from '../save-queue';
 import type { DurableRunScopeGrant } from '../scopes';
 import type { PendingSignalListener, AgentSignalInput, CreatedAgentSignal } from '../signals';
@@ -564,6 +565,18 @@ export interface DurableToolCallOutput extends DurableToolCallInput {
    */
   resultHidden?: boolean;
   /**
+   * The result as the stream emitted it, set only when an output processor changed it. Run hooks
+   * report this value, as plain reports the emitted tool-result chunk. It's wrapped so a result a
+   * processor emptied stays set once serialized.
+   */
+  emittedResult?: { value: unknown };
+  /**
+   * Set when the stream may not show the result as recorded: an output processor dropped the result of a call
+   * `beforeApproval` rejected, or may rewrite an awaited background task's result. Callbacks still report the
+   * recorded result, as they do on main; run hooks leave it out.
+   */
+  hiddenFromRunHooks?: boolean;
+  /**
    * Non-transient data-* chunks emitted by output processors via
    * writer.custom() during this tool call. The tool-call step's messageList
    * is a local copy whose mutations don't cross the step boundary, so parts
@@ -928,6 +941,8 @@ export interface RunRegistryEntry {
   messageList?: MessageList;
   /** Message list as of the last completed step; memory saves this when a total deadline ends the run */
   completedStepsState?: SerializedMessageListState;
+  /** Total usage of the steps this process completed; `onError` run hooks report it when this process ends the run */
+  completedStepsUsage?: RunHookUsage;
   /**
    * Text the step in flight has streamed (as published) before a total deadline cut it off; cleared once the
    * step completes. Only kept for runs with a total deadline.

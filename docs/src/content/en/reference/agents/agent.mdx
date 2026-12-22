@@ -1048,6 +1048,13 @@ Returns an `AgentThreadSubscription` object with these members:
       ],
     },
     {
+      name: 'runHooks',
+      type: 'RunHooks',
+      isOptional: true,
+      description:
+        "Callbacks for this agent's runs: step finish, finish, error, suspend, and generated title. On durable engines they run in whichever process runs the step, so they keep firing when the run continues in another process. Hooks set on `Mastra` run first, then these. See Run hooks below.",
+    },
+    {
       name: 'transform',
       type: 'ToolPayloadTransformPolicy',
       isOptional: true,
@@ -1279,6 +1286,123 @@ const result = await agent.generate('Clean up old records', {
 ```
 
 The hook context `metadata` includes `agentId` and `agentName`. Per-execution hooks passed to `generate()` or `stream()` override matching agent-level hooks. When a [workspace](/reference/workspace/workspace-class) also defines `tools.hooks`, workspace hooks run inside the agent hook wrapper.
+
+## Run hooks
+
+Use `runHooks` to run logic at points in the agent's runs. Unlike callbacks passed to `generate()` or `stream()`, run hooks are part of the agent's configuration. On durable engines, they run in whichever process runs the step, so they keep firing when the run continues in another process or the process that started it stops. See [Report on runs](/docs/harness/durable-agents#report-on-runs).
+
+```typescript title="src/mastra/agents/support-agent.ts"
+import { Agent } from '@mastra/core/agent'
+
+export const agent = new Agent({
+  id: 'support-agent',
+  name: 'support-agent',
+  instructions: 'Help users with their questions.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  // highlight-start
+  runHooks: {
+    onStepFinish: ({ runId, usage }) => {
+      console.log(`Run ${runId} step used ${usage.totalTokens} tokens`)
+    },
+    onError: ({ runId, error }) => {
+      console.error(`Run ${runId} failed: ${error.message}`)
+    },
+  },
+  // highlight-end
+})
+```
+
+Set `runHooks` on [`Mastra`](/reference/core/mastra-class) to run hooks for every agent registered on it, sub-agents included. Mastra's hooks run first, then the agent's. Each event carries `agentId`, so branch on it when a hook applies to some agents only.
+
+The step that reaches an event waits for its hooks. A hook that throws is tried up to 3 times. After that, Mastra logs the failure and the run continues. A hook that hasn't settled within 30 seconds isn't tried again: Mastra logs it and the run continues without waiting for it, while that call keeps running. A durable engine can deliver the same event more than once, so make hooks idempotent: every delivery of an event has the same `eventId`.
+
+<PropertiesTable
+  content={[
+    {
+      name: 'onStepFinish',
+      type: '(event: RunStepFinishEvent) => void | Promise<void>',
+      isOptional: true,
+      description:
+        "Called after each model step. Receives `finishReason`, `text`, `toolCalls`, `toolResults`, the step's `usage`, the run's `totalUsage` so far, and `model`. On durable engines, `toolResults` leaves out the result of an awaited background task when an output processor with `processOutputStream` could change it. A step that fails is reported by `onError` instead.",
+    },
+    {
+      name: 'onFinish',
+      type: '(event: RunFinishEvent) => void | Promise<void>',
+      isOptional: true,
+      description:
+        "Called when the run finishes, after it tries to save its messages. A failed save is logged and doesn't stop the hook. Receives `finishReason`, `text`, and `totalUsage`. Not called when the run fails, suspends, or is aborted.",
+    },
+    {
+      name: 'onError',
+      type: '(event: RunErrorEvent) => void | Promise<void>',
+      isOptional: true,
+      description:
+        "Called when the run fails. Receives `error` as `{ name, message, id? }` and `totalUsage`, the usage of the run's steps, including what the step that failed reported. On durable engines, when an output processor or an authorization check fails the run during a tool call, the total includes that step's model call, whichever process reports it. Other failures outside a model step, such as the run's deadline, report the total as of the last step the reporting process ran. It's empty when that process ran none of them, for example when other workers ran every step of an evented run.",
+    },
+    {
+      name: 'onSuspend',
+      type: '(event: RunSuspendEvent) => void | Promise<void>',
+      isOptional: true,
+      description:
+        "Called when the run suspends. Receives `toolCallId`, `toolName`, and `kind`: `'approval'` when the tool call waits for approval, `'suspend'` when the tool suspended itself. On durable agents, the hook runs before the suspending step finishes, and `resume()` waits for that step. Start a resume of the same run from the hook without awaiting it.",
+    },
+    {
+      name: 'onTitleGenerated',
+      type: '(event: RunTitleGeneratedEvent) => void | Promise<void>',
+      isOptional: true,
+      description:
+        "Called after memory generates and saves a title for the run's thread. Receives `threadId` and `title`.",
+    },
+  ]}
+/>
+
+Every event also includes these fields:
+
+<PropertiesTable
+  content={[
+    {
+      name: 'eventId',
+      type: 'string',
+      description:
+        'Identifies the event. Redelivering an event, for example after another process takes over a step, passes the same `eventId`.',
+    },
+    {
+      name: 'agentId',
+      type: 'string',
+      description: 'ID of the agent that runs.',
+    },
+    {
+      name: 'runId',
+      type: 'string',
+      description: 'ID of the run.',
+    },
+    {
+      name: 'threadId',
+      type: 'string',
+      isOptional: true,
+      description: "ID of the run's memory thread.",
+    },
+    {
+      name: 'resourceId',
+      type: 'string',
+      isOptional: true,
+      description: "ID of the run's memory resource.",
+    },
+    {
+      name: 'requestContext',
+      type: 'RequestContext',
+      description: "The run's request context. Read per-call values, such as a user or tenant ID, from it.",
+    },
+    {
+      name: 'mastra',
+      type: 'Mastra',
+      isOptional: true,
+      description: 'The Mastra instance the agent is registered on.',
+    },
+  ]}
+/>
+
+Token counts in `usage` and `totalUsage` are `inputTokens`, `outputTokens`, `totalTokens`, `cachedInputTokens`, `cacheCreationInputTokens`, and `reasoningTokens`. A count is absent when the provider didn't report it.
 
 ## Editor overrides
 
