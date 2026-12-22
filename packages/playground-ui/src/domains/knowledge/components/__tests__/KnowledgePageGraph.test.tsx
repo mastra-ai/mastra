@@ -223,6 +223,27 @@ describe('KnowledgePageGraph', () => {
       expect(fitWords('Get a custom demo', 8)).toBe('Get a custom demo');
     });
 
+    it('shows a hover card only when the circle cuts the name short, and then with the whole name', async () => {
+      const user = userEvent.setup();
+      renderGraph({
+        pages: [
+          page('org', null, { name: 'Acme' }),
+          page('long', 'org', { name: 'Internationalisation-and-localisation' }),
+          page('short', 'org', { name: 'FAQ', position: 'b' }),
+        ],
+        selectedPageId: 'org',
+      });
+      const circle = (id: string) =>
+        document.querySelector<HTMLElement>(
+          `[data-testid="knowledge-page-node"][data-page-id="${id}"] .knowledge-circle`,
+        );
+      await user.hover(circle('short') ?? document.body);
+      // Tooltips open after a delay, so wait past it before saying none came.
+      await expect(screen.findByRole('tooltip', undefined, { timeout: 1500 })).rejects.toThrow();
+      await user.hover(circle('long') ?? document.body);
+      expect((await screen.findByRole('tooltip')).textContent).toBe('Internationalisation-and-localisation');
+    });
+
     it('keeps the whole page name in the tooltip, and the circle text to the circle', () => {
       renderGraph({
         pages: [

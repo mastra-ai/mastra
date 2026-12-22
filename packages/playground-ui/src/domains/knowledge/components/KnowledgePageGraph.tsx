@@ -10,7 +10,7 @@ import {
   useStore,
 } from '@xyflow/react';
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties, ReactElement, ReactNode } from 'react';
 
 import { fitWords } from '../lib/circleText';
 import {
@@ -480,23 +480,7 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
             />
           ))
         : null}
-      <KnowledgeTooltip
-        label={
-          placeholder || rest || group ? (
-            tip
-          ) : (
-            <KnowledgePageCard
-              name={scopeTitle(page)}
-              kind={kind}
-              pageRef={data.ref}
-              path={data.path}
-              childCount={page.childCount ? childCountLabel(page) : undefined}
-              links={data.links}
-              notShown={data.notShown}
-            />
-          )
-        }
-      >
+      <CircleTooltip label={circleHoverLabel(data, kind, fit, compact)}>
         <div
           className={cn(
             'knowledge-circle flex size-full flex-col items-center justify-center gap-0.5 overflow-hidden rounded-full text-center [overflow-wrap:normal]',
@@ -557,7 +541,7 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
             </Txt>
           ) : null}
         </div>
-      </KnowledgeTooltip>
+      </CircleTooltip>
       {pinned ? <PinBadge size={size} /> : null}
       {data.hiddenLinks && (data.hiddenLinks.in > 0 || data.hiddenLinks.out > 0) ? (
         <KnowledgeTooltip label={linkCountsText(data.hiddenLinks)}>
@@ -640,6 +624,24 @@ function circleName(page: KnowledgePagePayload, kind: string): string {
   }
   const items = page.isScope ? undefined : sequenceItemCountLabel(page);
   return items ? `${kind}: ${page.name}, ${items}` : page.name;
+}
+
+/**
+ * What hovering a circle adds. A placeholder, "More" or group circle says what a click does; a page's circle
+ * already shows its kind, name and counts, so it only adds the full name when the circle cuts it short.
+ */
+function circleHoverLabel(data: PageNodeData, kind: string, fit: number, compact: boolean): string | undefined {
+  const { page } = data;
+  if (isPlaceholder(page) || isRestCircle(page) || isScopeGroup(page)) return circleTooltip(data, kind);
+  const name = scopeTitle(page);
+  const lines = compact ? 2 : 3;
+  const cut = fitWords(name, fit) !== name || name.length > fit * lines;
+  return cut ? name : undefined;
+}
+
+function CircleTooltip({ label, children }: { label: string | undefined; children: ReactElement }) {
+  if (!label) return children;
+  return <KnowledgeTooltip label={label}>{children}</KnowledgeTooltip>;
 }
 
 /** What a page node is called for keyboard and screen readers: what its hover card says. */
