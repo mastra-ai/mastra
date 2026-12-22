@@ -69,6 +69,10 @@ export async function startPlatformApi() {
   const relationshipNotes = new Map<string, string>();
   const guidance = new Map<string, string>();
   const withoutKnowledge = new Set<string>();
+  /** Page details of notes written through the API; notes seeded into `relationshipNotes` read back as legacy notes without them. */
+  const relationshipNoteDetails = new Map<string, { version: number; updatedAt: string; author: string }>();
+  /** Projects whose Knowledge reads fail with a 503. */
+  const knowledgeReadFailures = new Set<string>();
   let nextId = 1;
   let url = '';
 
@@ -532,6 +536,40 @@ export async function startPlatformApi() {
         guidance: guidance.get(projectId) ?? '',
       });
     }
+    if (
+      method === 'GET' &&
+      (m =
+        rest.match(/^\/agents\/relationships\/([^/]+)\/([^/]+)$/) ?? rest.match(/^\/agents\/([^/]+)\/relationships$/))
+    ) {
+      const one = m.length === 3;
+      const ids = m.slice(1).map(id => decodeURIComponent(id!));
+      if (one && ids[0] === ids[1]) return send(400, { error: 'An agent keeps no note about itself' });
+      const managed = (id: string) => agents.get(id)?.projectId === projectId;
+      if (ids.some(id => !managed(id) && !id.startsWith('deploy:'))) return send(404, { error: 'Agent not found' });
+      if (withoutKnowledge.has(projectId)) return send(409, { error: 'Set up Knowledge for this project first' });
+      if (knowledgeReadFailures.has(projectId)) return send(503, { error: 'Reading Knowledge failed. Please retry.' });
+      const view = (from: string, to: string) => {
+        const key = `${projectId}/${from}#${to}`;
+        const note = managed(from) ? relationshipNotes.get(key) : undefined;
+        return note === undefined ? { from, to, note: null } : { from, to, note, ...relationshipNoteDetails.get(key) };
+      };
+      if (one) return send(200, view(ids[0]!, ids[1]!));
+      const id = ids[0]!;
+      const pairs = [...relationshipNotes.keys()]
+        .filter(key => key.startsWith(`${projectId}/`))
+        .map(key => key.slice(projectId.length + 1).split('#') as [string, string]);
+      return send(200, {
+        agentId: id,
+        own: pairs
+          .filter(([from]) => from === id)
+          .map(([from, to]) => view(from, to))
+          .filter(v => v.note !== null),
+        about: pairs
+          .filter(([, to]) => to === id)
+          .map(([from, to]) => view(from, to))
+          .filter(v => v.note !== null),
+      });
+    }
     if ((m = rest.match(/^\/agents\/relationships\/([^/]+)\/([^/]+)$/)) && method === 'PUT') {
       const [from, to] = [decodeURIComponent(m[1]!), decodeURIComponent(m[2]!)];
       const note = body?.note as string | null | undefined;
@@ -546,8 +584,11 @@ export async function startPlatformApi() {
       const exists = (id: string) => agents.get(id)?.projectId === projectId;
       if (!exists(from) || (note !== null && !exists(to))) return send(404, { error: 'Agent not found' });
       if (withoutKnowledge.has(projectId)) return send(409, { error: 'Set up Knowledge for this project first' });
-      if (note === null) relationshipNotes.delete(`${projectId}/${from}#${to}`);
-      else relationshipNotes.set(`${projectId}/${from}#${to}`, note);
+      const key = `${projectId}/${from}#${to}`;
+      const version = (relationshipNoteDetails.get(key)?.version ?? 0) + 1;
+      relationshipNoteDetails.set(key, { version, updatedAt: '2026-12-20T10:00:00.000Z', author: 'user:user_1' });
+      if (note === null) relationshipNotes.delete(key);
+      else relationshipNotes.set(key, note);
       return send(204);
     }
     if (rest === '/agents/guidance' && method === 'PUT') {
@@ -757,8 +798,10 @@ export async function startPlatformApi() {
     resources,
     agents,
     relationshipNotes,
+    relationshipNoteDetails,
     guidance,
     withoutKnowledge,
+    knowledgeReadFailures,
     sandboxes,
     commands,
     threads,

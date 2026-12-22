@@ -61,6 +61,8 @@ export { PlatformDatasetsStorageBatchError, PlatformDatasetsStorageError } from 
 export { PlatformAgent } from './agents/platform-agent';
 export { PlatformAgentTeamClient } from './agents/team';
 export type {
+  PlatformAgentRelationshipNote,
+  PlatformAgentRelationships,
   PlatformAgentTeam,
   PlatformAgentTeamAgent,
   PlatformAgentTeamDeployedAgent,

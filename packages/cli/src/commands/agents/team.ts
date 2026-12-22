@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import type { PlatformAgentTeam, PlatformAgentTeamAgent } from '@mastra/platform';
+import type { PlatformAgentRelationshipNote, PlatformAgentTeam, PlatformAgentTeamAgent } from '@mastra/platform';
 import type { Command } from 'commander';
 import pc from 'picocolors';
 import { options, print, projectClient } from '../platform/shared.js';
@@ -25,7 +25,39 @@ export function registerAgentTeamCommands(agents: Command) {
 
   const relationship = agents
     .command('relationship')
-    .description('Manage the note one agent keeps about another, kept in the project Knowledge');
+    .description('Read and manage the notes agents keep about each other, kept in the project Knowledge');
+
+  relationship
+    .command('get <from> <to>')
+    .description('Print the note agent <from> keeps about agent <to>')
+    .action(
+      wrapAction(async (from: string, to: string, _opts, command: Command) => {
+        const opts = options(command);
+        const view = await (await projectClient(opts)).agentTeam.getRelationshipNote(from, to);
+        print(opts, view, () =>
+          view.note === null ? pc.dim('No note.') : [view.note, ...noteDetails(view)].join('\n'),
+        );
+      }),
+    );
+
+  relationship
+    .command('list <agentId>')
+    .description('List the notes an agent keeps about others and the notes others keep about it')
+    .action(
+      wrapAction(async (agentId: string, _opts, command: Command) => {
+        const opts = options(command);
+        const view = await (await projectClient(opts)).agentTeam.listRelationshipNotes(agentId);
+        print(opts, view, () =>
+          [
+            pc.bold(`Notes ${agentId} keeps`),
+            ...noteList(view.own, note => `About ${note.to}`),
+            '',
+            pc.bold(`Notes about ${agentId}`),
+            ...noteList(view.about, note => `By ${note.from}`),
+          ].join('\n'),
+        );
+      }),
+    );
 
   relationship
     .command('set <from> <to>')
@@ -85,6 +117,20 @@ export function registerAgentTeamCommands(agents: Command) {
 async function textFrom(inline: string | undefined, file: string | undefined, flag: string) {
   if ((inline === undefined) === (file === undefined)) throw new Error(`Pass either ${flag} or --file`);
   return inline ?? (await readFile(file!, 'utf8'));
+}
+
+function noteDetails(note: PlatformAgentRelationshipNote) {
+  const details = [note.author && `by ${note.author}`, note.updatedAt && `updated ${note.updatedAt}`].filter(Boolean);
+  return details.length ? [pc.dim(details.join(' · '))] : [];
+}
+
+function noteList(notes: PlatformAgentRelationshipNote[], heading: (note: PlatformAgentRelationshipNote) => string) {
+  if (!notes.length) return [pc.dim('  No notes.')];
+  return notes.flatMap(note => [
+    `  ${pc.cyan(heading(note))}`,
+    ...note.note!.split('\n').map(line => `    ${line}`),
+    ...noteDetails(note).map(line => `    ${line}`),
+  ]);
 }
 
 /** One agent's place in the team, as `mastra agents team --agent` prints it. */

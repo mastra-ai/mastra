@@ -1339,7 +1339,31 @@ Shows one agent: its group, the agents it can reach and the managed agents that 
 
 Prints the team as JSON: `guidance`, `knowledge`, `agents` (each with `id`, `kind` and `name`; agents with `kind: "managed"` also carry `connections` and `settings`, where `connections: null` means the agent can message every agent, and agents with `kind: "deployed"` carry neither) and `components`, the groups of agent IDs, largest first. With `--agent`, prints the agent, its `group`, `reaches` and `reachedBy`.
 
-Relationship notes and team guidance are stored in the project's Knowledge. Without Knowledge set up for the project, the commands that write them exit with an error.
+Relationship notes and team guidance are stored in the project's Knowledge. Without Knowledge set up for the project, the commands that read or write them exit with an error.
+
+### `mastra agents relationship get`
+
+Prints the note one agent keeps about another, with who last wrote it and when. Prints `No note.` when there is none, including when `<fromAgentId>` is a deployed agent, since deployed agents keep no notes. If reading Knowledge fails, the command exits with an error; run it again.
+
+```bash
+mastra agents relationship get <fromAgentId> <toAgentId>
+```
+
+#### `--json`
+
+Prints the note as JSON: `from`, `to`, `note` (`null` when there is none) and, for notes that have them, `version`, `updatedAt` and `author` (`user:<id>`, `agent:<id>` or `platform`).
+
+### `mastra agents relationship list`
+
+Lists the notes an agent keeps about other agents (`Notes <agentId> keeps`) and the notes other agents keep about it (`Notes about <agentId>`). Only notes with text are listed.
+
+```bash
+mastra agents relationship list <agentId>
+```
+
+#### `--json`
+
+Prints `agentId`, `own` and `about`, each a list of notes in the `relationship get --json` shape.
 
 ### `mastra agents relationship set`
 

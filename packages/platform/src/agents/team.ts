@@ -48,6 +48,32 @@ export interface PlatformAgentTeam {
   components: string[][];
 }
 
+/**
+ * The note agent `from` keeps about agent `to`. `note` is `null` when there is none, it was
+ * cleared, or `from` is a deployed agent. `version`, `updatedAt` and `author` come from the
+ * note's Knowledge page; older notes kept in agent metadata have none of them.
+ */
+export interface PlatformAgentRelationshipNote {
+  from: string;
+  to: string;
+  note: string | null;
+  /** The note page's version. */
+  version?: number;
+  /** When the note was last written, as an ISO 8601 date-time. */
+  updatedAt?: string;
+  /** Who last wrote it: `user:<id>`, `agent:<id>` or `platform`. */
+  author?: string;
+}
+
+/** Every relationship note with text that involves one agent. */
+export interface PlatformAgentRelationships {
+  agentId: string;
+  /** The notes the agent keeps about other agents; empty for a deployed agent. */
+  own: PlatformAgentRelationshipNote[];
+  /** The notes managed agents keep about it. */
+  about: PlatformAgentRelationshipNote[];
+}
+
 /** The Platform's `GET /agents/teams` response, which lists each connected component as a team. */
 interface TeamsResponse {
   teams: { members: { id: string; kind: 'managed' | 'deployed'; name: string }[] }[];
@@ -64,9 +90,10 @@ interface TeamsResponse {
  * project's Knowledge, so writing them needs Knowledge set up for the project.
  *
  * Failed requests throw `MastraPlatformError` with the HTTP `status`, such as 400 (invalid input,
- * such as a note longer than 2,000 characters or guidance longer than 16,000), 401 (not signed in),
- * 403 (no `agents:write` permission), 404 (agent not found), 409 (no Knowledge), 413 (request
- * too large) or 429 (rate limited).
+ * such as a note longer than 2,000 characters, guidance longer than 16,000, or a note about the
+ * agent itself), 401 (not signed in), 403 (no `agents:write` permission), 404 (agent not found),
+ * 409 (no Knowledge), 413 (request too large), 429 (rate limited) or 503 (a Knowledge read failed;
+ * retry).
  */
 export class PlatformAgentTeamClient {
   readonly #api: PlatformApi;
@@ -95,6 +122,19 @@ export class PlatformAgentTeamClient {
     };
   }
 
+  /** Reads the note agent `from` keeps about agent `to`. */
+  async getRelationshipNote(from: string, to: string): Promise<PlatformAgentRelationshipNote> {
+    return this.#api.request<PlatformAgentRelationshipNote>('GET', this.#notePath(from, to));
+  }
+
+  /** Lists the notes agent `agentId` keeps about others and the notes others keep about it. */
+  async listRelationshipNotes(agentId: string): Promise<PlatformAgentRelationships> {
+    return this.#api.request<PlatformAgentRelationships>(
+      'GET',
+      `${this.#path}/${encodeURIComponent(agentId)}/relationships`,
+    );
+  }
+
   /** Sets the note agent `from` keeps about agent `to`, in markdown. `from` must be a managed agent. */
   async setRelationshipNote(from: string, to: string, note: string): Promise<void> {
     await this.#putNote(from, to, note);
@@ -111,10 +151,10 @@ export class PlatformAgentTeamClient {
   }
 
   #putNote(from: string, to: string, note: string | null) {
-    return this.#api.request(
-      'PUT',
-      `${this.#path}/relationships/${encodeURIComponent(from)}/${encodeURIComponent(to)}`,
-      { note },
-    );
+    return this.#api.request('PUT', this.#notePath(from, to), { note });
+  }
+
+  #notePath(from: string, to: string) {
+    return `${this.#path}/relationships/${encodeURIComponent(from)}/${encodeURIComponent(to)}`;
   }
 }

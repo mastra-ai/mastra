@@ -14,7 +14,7 @@ const BODY_LIMIT = 64 * 1024;
 
 /**
  * A stand-in for the Platform's agent team routes (`/v1/server/projects/:projectId/agents/...`).
- * Like the real API, `GET /teams` lists each connected group as a `teams` entry, writes need `agents:write`, notes and guidance live in Knowledge (409 without
+ * Like the real API, `GET /teams` lists each connected group as a `teams` entry, note reads need only read access, writes need `agents:write`, notes and guidance live in Knowledge (409 without
  * it), a note is written only by an existing managed agent about an existing agent, but clearing a
  * note about a missing agent succeeds. Bodies are strict and length-limited.
  */
@@ -25,7 +25,20 @@ function teamApi() {
     ['intake', { name: 'Intake', kind: 'managed' as const, connections: ['deploy:env_web:triage'] as string[] | null }],
     ['deploy:env_web:triage', { name: 'triage', kind: 'deployed' as const, connections: null }],
   ]);
-  const state = { knowledge: true, guidance: '', notes: new Map<string, string>() };
+  // `legacy` holds notes kept in agent metadata, which the Platform reads back without page details.
+  const state = {
+    knowledge: true,
+    knowledgeReadFails: false,
+    guidance: '',
+    notes: new Map<string, string>(),
+    legacy: new Set<string>(),
+  };
+  const noteView = (from: string, to: string) => {
+    const note = agents.get(from)?.kind === 'deployed' ? undefined : state.notes.get(`${from}#${to}`);
+    if (note === undefined) return { from, to, note: null };
+    if (state.legacy.has(`${from}#${to}`)) return { from, to, note };
+    return { from, to, note, version: 2, updatedAt: '2026-12-20T10:00:00.000Z', author: 'user:u1' };
+  };
   const requests: { method: string; path: string; body: unknown }[] = [];
 
   const server = createServer(async (req, res) => {
@@ -70,6 +83,24 @@ function teamApi() {
         knowledge: state.knowledge,
         projectScopeId: state.knowledge && (state.guidance || state.notes.size) ? 'page_project' : null,
         guidance: state.guidance,
+      });
+    }
+    if (method === 'GET') {
+      const one = rest.match(/^\/relationships\/([^/]+)\/([^/]+)$/);
+      const all = rest.match(/^\/([^/]+)\/relationships$/);
+      if (!one && !all) return send(404, { error: 'Not found' });
+      const ids = (one ? [one[1]!, one[2]!] : [all![1]!]).map(decodeURIComponent);
+      if (one && ids[0] === ids[1]) return send(400, { error: 'An agent keeps no note about itself' });
+      if (ids.some(id => !agents.has(id))) return send(404, { error: 'Agent not found' });
+      if (!state.knowledge) return send(409, { error: 'Set up Knowledge for this project first' });
+      if (state.knowledgeReadFails) return send(503, { error: 'Reading Knowledge failed. Please retry.' });
+      if (one) return send(200, noteView(ids[0]!, ids[1]!));
+      const id = ids[0]!;
+      const others = [...agents.keys()].filter(other => other !== id);
+      return send(200, {
+        agentId: id,
+        own: others.map(to => noteView(id, to)).filter(v => v.note !== null),
+        about: others.map(from => noteView(from, id)).filter(v => v.note !== null),
       });
     }
     if (method !== 'PUT') return send(404, { error: 'Not found' });
@@ -117,8 +148,10 @@ beforeAll(() => new Promise<void>(resolve => api.server.listen(0, '127.0.0.1', r
 afterAll(() => new Promise(resolve => api.server.close(resolve)));
 beforeEach(() => {
   api.state.knowledge = true;
+  api.state.knowledgeReadFails = false;
   api.state.guidance = '';
   api.state.notes.clear();
+  api.state.legacy.clear();
   api.requests.length = 0;
 });
 
@@ -173,6 +206,75 @@ describe('MastraProject.agentTeam', () => {
 
     // Clearing a note about an agent that is gone still succeeds.
     await team().clearRelationshipNote('support', 'agent_deleted');
+  });
+
+  it('reads one relationship note with its page details, or null when there is none', async () => {
+    await team().setRelationshipNote('support', 'deploy:env_web:triage', 'Escalate outages here.');
+    api.requests.length = 0;
+    expect(await team().getRelationshipNote('support', 'deploy:env_web:triage')).toEqual({
+      from: 'support',
+      to: 'deploy:env_web:triage',
+      note: 'Escalate outages here.',
+      version: 2,
+      updatedAt: '2026-12-20T10:00:00.000Z',
+      author: 'user:u1',
+    });
+    expect(api.requests).toEqual([
+      {
+        method: 'GET',
+        path: '/v1/server/projects/proj%2F1/agents/relationships/support/deploy%3Aenv_web%3Atriage',
+        body: undefined,
+      },
+    ]);
+    expect(await team().getRelationshipNote('billing', 'support')).toEqual({
+      from: 'billing',
+      to: 'support',
+      note: null,
+    });
+
+    // Older notes kept in agent metadata come back without page details.
+    api.state.notes.set('billing#support', 'Sends refunds back.');
+    api.state.legacy.add('billing#support');
+    expect(await team().getRelationshipNote('billing', 'support')).toEqual({
+      from: 'billing',
+      to: 'support',
+      note: 'Sends refunds back.',
+    });
+  });
+
+  it('lists the notes an agent keeps and the notes others keep about it', async () => {
+    await team().setRelationshipNote('support', 'billing', 'Owns refunds.');
+    await team().setRelationshipNote('billing', 'support', 'Owns outages.');
+    await team().setRelationshipNote('intake', 'support', 'Send tickets here.');
+    api.requests.length = 0;
+    const view = await team(READ_ONLY_TOKEN).listRelationshipNotes('support');
+    expect(view.agentId).toBe('support');
+    expect(view.own.map(n => [n.to, n.note])).toEqual([['billing', 'Owns refunds.']]);
+    expect(view.about.map(n => [n.from, n.note])).toEqual([
+      ['billing', 'Owns outages.'],
+      ['intake', 'Send tickets here.'],
+    ]);
+    expect(api.requests[0]?.path).toBe('/v1/server/projects/proj%2F1/agents/support/relationships');
+
+    expect(await team().listRelationshipNotes('deploy:env_web:triage')).toEqual({
+      agentId: 'deploy:env_web:triage',
+      own: [],
+      about: [],
+    });
+  });
+
+  it('refuses note reads without Knowledge, on a failed Knowledge read, for unknown agents and self-notes', async () => {
+    expect((await failure(team().getRelationshipNote('support', 'support'))).status).toBe(400);
+    expect((await failure(team().listRelationshipNotes('agent_missing'))).status).toBe(404);
+
+    api.state.knowledgeReadFails = true;
+    const unavailable = await failure(team().listRelationshipNotes('support'));
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.message).toContain('Please retry');
+
+    api.state.knowledge = false;
+    const noKnowledge = await failure(team().getRelationshipNote('support', 'billing'));
+    expect(noKnowledge.status).toBe(409);
   });
 
   it('replaces and clears the project guidance', async () => {

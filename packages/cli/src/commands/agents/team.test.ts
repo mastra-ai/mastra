@@ -125,6 +125,88 @@ describe('mastra agents team', () => {
     expect(platform.relationshipNotes.has(key)).toBe(false);
   }, 120_000);
 
+  it('reads one note and lists the notes an agent keeps and the notes about it', async () => {
+    const triage = await createAgent('Triage');
+    const billing = await createAgent('Billing');
+    const intake = await createAgent('Intake');
+    await cli.run(['agents', 'relationship', 'set', triage, billing, '--note', 'Hand off refunds.']);
+    await cli.run(['agents', 'relationship', 'set', intake, triage, '--note', 'Send new tickets here.']);
+    platform.relationshipNotes.set(`${projectId}/${billing}#${triage}`, 'Legacy note.');
+
+    const one = await cli.run(['agents', 'relationship', 'get', triage, billing]);
+    expect(one.exitCode).toBe(0);
+    expect(plain(one.stdout).trim()).toBe('Hand off refunds.\nby user:user_1 · updated 2026-12-20T10:00:00.000Z');
+    expect(await cli.json(['agents', 'relationship', 'get', triage, billing])).toEqual({
+      from: triage,
+      to: billing,
+      note: 'Hand off refunds.',
+      version: 1,
+      updatedAt: '2026-12-20T10:00:00.000Z',
+      author: 'user:user_1',
+    });
+    expect(await cli.json(['agents', 'relationship', 'get', billing, triage])).toEqual({
+      from: billing,
+      to: triage,
+      note: 'Legacy note.',
+    });
+    expect(plain((await cli.run(['agents', 'relationship', 'get', billing, intake])).stdout).trim()).toBe('No note.');
+
+    const list = await cli.run(['agents', 'relationship', 'list', triage]);
+    expect(list.exitCode).toBe(0);
+    expect(plain(list.stdout).trimEnd().split('\n')).toEqual([
+      `Notes ${triage} keeps`,
+      `  About ${billing}`,
+      '    Hand off refunds.',
+      '    by user:user_1 · updated 2026-12-20T10:00:00.000Z',
+      '',
+      `Notes about ${triage}`,
+      `  By ${intake}`,
+      '    Send new tickets here.',
+      '    by user:user_1 · updated 2026-12-20T10:00:00.000Z',
+      `  By ${billing}`,
+      '    Legacy note.',
+    ]);
+    const empty = await cli.run(['agents', 'relationship', 'list', 'deploy:env_web:support']);
+    expect(plain(empty.stdout).trimEnd().split('\n')).toEqual([
+      'Notes deploy:env_web:support keeps',
+      '  No notes.',
+      '',
+      'Notes about deploy:env_web:support',
+      '  No notes.',
+    ]);
+    expect(await cli.json(['agents', 'relationship', 'list', intake])).toEqual({
+      agentId: intake,
+      own: [expect.objectContaining({ from: intake, to: triage, note: 'Send new tickets here.' })],
+      about: [],
+    });
+  }, 120_000);
+
+  it('reports refusals when reading notes', async () => {
+    const triage = await createAgent('Triage');
+
+    const self = await cli.run(['agents', 'relationship', 'get', triage, triage]);
+    expect(self.exitCode).toBe(1);
+    expect(self.stderr).toContain('failed (400): An agent keeps no note about itself');
+
+    const missing = await cli.run(['agents', 'relationship', 'list', 'agent_x']);
+    expect(missing.exitCode).toBe(1);
+    expect(missing.stderr).toContain('failed (404): Agent not found');
+
+    platform.knowledgeReadFailures.add(projectId);
+    const failed = await cli.run(['agents', 'relationship', 'list', triage]);
+    expect(failed.exitCode).toBe(1);
+    expect(failed.stderr).toContain('failed (503): Reading Knowledge failed. Please retry.');
+    platform.knowledgeReadFailures.delete(projectId);
+
+    platform.withoutKnowledge.add(projectId);
+    const noKnowledge = await cli.run(['agents', 'relationship', 'get', triage, 'agent_x']);
+    expect(noKnowledge.exitCode).toBe(1);
+    expect(noKnowledge.stderr).toContain('failed (404)');
+    const noKnowledgeList = await cli.run(['agents', 'relationship', 'list', triage]);
+    expect(noKnowledgeList.exitCode).toBe(1);
+    expect(noKnowledgeList.stderr).toContain('failed (409): Set up Knowledge');
+  }, 120_000);
+
   it('needs exactly one source for a note and reports server refusals', async () => {
     const triage = await createAgent('Triage');
 
