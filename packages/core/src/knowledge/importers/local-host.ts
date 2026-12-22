@@ -45,7 +45,7 @@ import {
   knowledgeImportBodyHash,
   parseKnowledgeImportTarget,
 } from './sink';
-import type { KnowledgeImportEmbedJob } from './sink';
+import type { ImportWork, KnowledgeImportEmbedJob } from './sink';
 import { isKnowledgeImporterSequenceOp } from './types';
 import type {
   KnowledgeImportCounts,
@@ -787,14 +787,19 @@ export function createLocalKnowledgeImporterHost(
         since = now;
         stage = next;
       };
+      // Keep the last write attempt's counters outside its transaction so rollback cannot erase them.
+      let currentWrite: { tx: KnowledgeStorage; work: ImportWork } | undefined;
       const warnTimeout = (error: unknown, failedStage = stage) => {
         if (timedOut(error)) {
           enter(stage);
           const timings = Object.entries(elapsed)
             .map(([name, ms]) => `${name}Ms=${Math.round(ms)}`)
             .join(' ');
+          const counters = currentWrite
+            ? ` fallbackReason=${currentWrite.work.fallbackReason} moves=${currentWrite.work.moves} linkingVisits=${currentWrite.work.linkingVisits} sqlStatements=${currentWrite.tx.getTransactionStatementCount?.() ?? 'unknown'}`
+            : '';
           writer.warn(
-            `Knowledge importer flush timeout: run=${flush.runId} seq=${flush.seq} stage=${failedStage} ${timings}`,
+            `Knowledge importer flush timeout: run=${flush.runId} seq=${flush.seq} stage=${failedStage} ${timings}${counters}`,
           );
         }
       };
@@ -866,6 +871,8 @@ export function createLocalKnowledgeImporterHost(
         const write = (deadlineAt: number) =>
           storage.transaction(
             async tx => {
+              const work: ImportWork = { moves: 0, linkingVisits: 0, fallbackReason: 'none' };
+              currentWrite = { tx: unwrapKnowledgeStorage(tx), work };
               enter('locks');
               await tx.lockStructure();
               fallbackWarning = undefined;
@@ -910,6 +917,7 @@ export function createLocalKnowledgeImporterHost(
               const declared = options.propertySchemas?.(binding.importer);
               enter('pages');
               const applied = await applyKnowledgeImportFlush({
+                work,
                 schemas: writer.schemas,
                 storage: tx,
                 importers,
@@ -1055,6 +1063,7 @@ export function createLocalKnowledgeImporterHost(
         let receipt: KnowledgeImporterFlushReceipt | undefined;
         for (let attempt = 1; receipt === undefined; attempt++) {
           try {
+            currentWrite = undefined;
             enter('begin');
             receipt = await write(deadlineAt);
           } catch (error) {

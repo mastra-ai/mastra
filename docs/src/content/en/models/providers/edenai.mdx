@@ -7,7 +7,7 @@ description: "Browse Eden AI model IDs, capabilities, context windows, and prici
 
 # <img src="https://models.dev/logos/edenai.svg" alt="Eden AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Eden AI
 
-Access 273 Eden AI models through Mastra's model router. Authentication is handled automatically using the `EDENAI_API_KEY` environment variable.
+Access 274 Eden AI models through Mastra's model router. Authentication is handled automatically using the `EDENAI_API_KEY` environment variable.
 
 Learn more in the [Eden AI documentation](https://docs.edenai.co).
 
@@ -2152,7 +2152,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 262144,
+    "contextWindow": 1000000,
     "maxOutput": 262144,
     "inputCost": 0.64242,
     "outputCost": 3.212101
@@ -2164,7 +2164,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 262144,
+    "contextWindow": 1000000,
     "maxOutput": 262144,
     "inputCost": 0.68,
     "outputCost": 3.4
@@ -2190,8 +2190,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 2.85,
-    "outputCost": 14.25
+    "inputCost": 2.312713,
+    "outputCost": 11.563565
   },
   {
     "model": "edenai/kimi-k3.1-pro",
@@ -2418,8 +2418,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 524288,
-    "inputCost": 0.075,
-    "outputCost": 0.3
+    "inputCost": 0.135,
+    "outputCost": 0.54
   },
   {
     "model": "edenai/minimax-m4",
@@ -2864,6 +2864,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 16384,
     "inputCost": 0.07,
     "outputCost": 0.14
+  },
+  {
+    "model": "edenai/phonellm-mini-alpha-2",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 262140,
+    "maxOutput": 262140,
+    "inputCost": 0.0011,
+    "outputCost": 0.0011
   },
   {
     "model": "edenai/pixtral-large-2502",

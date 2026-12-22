@@ -1,6 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { RequestContext } from '@mastra/core/di';
 import { getErrorFromUnknown } from '@mastra/core/error';
+import { getWorkflowResumeTracingContext } from '@mastra/core/observability';
+import type { SpanSnapshot, SpanType } from '@mastra/core/observability';
 import { Run } from '@mastra/core/workflows';
 import type { Step, WorkflowResult, WorkflowRunStartOptions } from '@mastra/core/workflows';
 import {
@@ -10,7 +12,7 @@ import {
   WorkflowFailedError,
 } from '@temporalio/client';
 import type { Client, WorkflowHandle } from '@temporalio/client';
-import type { WorkflowFailureDetails } from './transforms/temporal-workflow-runtime';
+import type { TracingParams, WorkflowFailureDetails } from './transforms/temporal-workflow-runtime';
 import type { TemporalEngineType } from './types';
 import { toWorkflowType } from './utils';
 
@@ -33,6 +35,11 @@ type TemporalRunStartArgs<TState, TInput, TRequestContext> = {
   initialState?: TState;
   requestContext?: RequestContext<TRequestContext>;
 } & WorkflowRunStartOptions;
+
+/** The caller's span without its data, which the run span needs only as its parent. */
+function withoutData({ input, output, attributes, ...snapshot }: SpanSnapshot<SpanType>) {
+  return snapshot;
+}
 
 export class TemporalWorkflowStatusUnknownError extends Error {
   constructor(runId: string, cause: unknown, afterResumeSignal = false) {
@@ -118,9 +125,31 @@ export class TemporalRun<
           tracingOptions: args.tracingOptions,
           perStep: args.perStep,
           validateInputs: this.validateInputs,
+          tracing: this.tracingParams(args, requestContext),
         },
       ],
     });
+  }
+
+  /** Asks the Worker for a trace when this Mastra instance has observability. Never fails a start. */
+  private tracingParams(
+    args: TemporalRunStartArgs<TState, TInput, TRequestContext>,
+    requestContext: RequestContext,
+  ): TracingParams | undefined {
+    try {
+      if (!this.executionEngine.mastra?.observability.getSelectedInstance({ requestContext })) {
+        return undefined;
+      }
+      const caller = args.tracingContext?.currentSpan;
+      const callerSnapshot = caller?.isValid ? caller.snapshot() : undefined;
+      return {
+        tracingPolicy: this.tracingPolicy,
+        parent: getWorkflowResumeTracingContext(caller),
+        ...(callerSnapshot && { parentSnapshot: withoutData(callerSnapshot) }),
+      };
+    } catch {
+      return undefined;
+    }
   }
 
   private async awaitResult(
@@ -211,10 +240,11 @@ export class TemporalRun<
 
       if (failure) {
         const steps = toStepResults(input, failure.steps);
+        const trace = failure.traceId ? { traceId: failure.traceId, spanId: failure.spanId } : undefined;
         return (
           failure.tripwire
-            ? { status: 'tripwire', input, tripwire: failure.tripwire, state: initialState, steps }
-            : { status: 'failed', input, error: toError(failure.error), state: initialState, steps }
+            ? { status: 'tripwire', input, tripwire: failure.tripwire, state: initialState, steps, ...trace }
+            : { status: 'failed', input, error: toError(failure.error), state: initialState, steps, ...trace }
         ) as WorkflowResult<TState, TInput, TOutput, TSteps>;
       }
 
