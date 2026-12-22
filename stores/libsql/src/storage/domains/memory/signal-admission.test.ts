@@ -185,7 +185,7 @@ function stallingClient(url: string) {
   };
 }
 
-// The admission, a fenced claim and a fenced close each run as one write transaction over several requests. sqld
+// The admission runs as one write transaction over several requests (a fenced claim or close is one batch). sqld
 // rolls back a write transaction that has held the lock for 5 s once another connection waits for it, so a stalled
 // client delays other writers by at most that long, and its own call then fails having written nothing.
 describe.skipIf(!remoteUrl).each(remoteUrls)('LibSQL signal run admission over %s, when a client stalls', (_, url) => {
@@ -256,43 +256,5 @@ describe.skipIf(!remoteUrl).each(remoteUrls)('LibSQL signal run admission over %
     setTimeout(resume, 500);
     expect(await first).toEqual({ acquired: true });
     expect(await second).toEqual({ acquired: false, holder: stalled.runId });
-  }, 30_000);
-
-  it('a stalled claim fails without taking the signal, which a retry then claims', async () => {
-    const thread = await newThread();
-    const run = await claimed();
-    expect(await admit(memory, thread, run)).toEqual({ acquired: true });
-    const message = createSignal({ type: 'user', contents: 'a signal' }).toDBMessage({
-      threadId: thread.id,
-      resourceId: thread.resourceId,
-    });
-    expect(await peer.enqueuePendingSignal({ message, toRunId: run.runId })).toBe('accepted');
-    const claim = () =>
-      memory.claimPendingSignals({ threadId: thread.id, runId: run.runId, consumedIds: [], fence: run });
-    const { holding, resume } = stalling.stallNext();
-    const late = settled(claim());
-    await holding;
-
-    expect(await otherWriterProgresses()).toBeLessThan(6_000);
-    resume();
-    expect(await late).toHaveProperty('error');
-    expect((await claim()).map(m => m.id)).toEqual([message.id]);
-  }, 30_000);
-
-  it('a stalled close fails and keeps the thread, which a retry then releases', async () => {
-    const thread = await newThread();
-    const run = await claimed();
-    expect(await admit(memory, thread, run)).toEqual({ acquired: true });
-    const close = () => memory.closeSignalRun({ threadId: thread.id, runId: run.runId, consumedIds: [], fence: run });
-    const { holding, resume } = stalling.stallNext();
-    const late = settled(close());
-    await holding;
-
-    expect(await otherWriterProgresses()).toBeLessThan(6_000);
-    resume();
-    expect(await late).toHaveProperty('error');
-    expect(await peer.getSignalRun({ threadId: thread.id })).toBe(run.runId);
-    await close();
-    expect(await peer.getSignalRun({ threadId: thread.id })).toBeNull();
   }, 30_000);
 });

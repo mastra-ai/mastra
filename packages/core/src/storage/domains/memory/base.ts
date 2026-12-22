@@ -174,9 +174,9 @@ export abstract class MemoryStorage extends StorageDomain {
    * Mark `fence` as retired once the execution holding it has settled, by
    * setting `retiredAt` from the store's clock. Only takes effect while
    * `fence` is still the run's current fence, so a late retire cannot mark a
-   * newer execution's fence. Returns whether it took effect. Retiring does not
-   * change which writes are accepted; it only makes the fence eligible for
-   * `memory.runFences` retention.
+   * newer execution's fence. Returns whether it took effect. Retiring makes
+   * the fence eligible for `memory.runFences` retention, and makes
+   * `tryAdmitSignalRun` refuse it; every other write still accepts it.
    */
   async retireRunFence(_fence: RunFence): Promise<boolean> {
     throw runFencingNotSupportedError('memory', this.constructor.name);
@@ -332,9 +332,10 @@ export abstract class MemoryStorage extends StorageDomain {
   //   signal run, and not claimable until that run closes or another run
   //   replaces it, which moves the row to pending.
   // - message: under T, saved like any other message.
-  // Taken rows belong to T, not to the run that took them. The thread lease, or the run fence a claim carries, lets one run of T take signals at a time. So a claim
-  // by T's signal run also returns rows that an earlier run took and never
-  // closed. The thread row records T's signal run, the only run allowed to
+  // Taken rows belong to T, not to the run that took them. The thread lease,
+  // or the run fence a claim carries, lets one run of T take signals at a
+  // time. So a claim by T's signal run also returns rows that an earlier run
+  // took and never closed. The thread row records T's signal run, the only run allowed to
   // insert for a run or claim. A signal sent to T belongs to T whatever
   // resource its message named.
   //
@@ -395,6 +396,10 @@ export abstract class MemoryStorage extends StorageDomain {
   //   SQL to tell them apart, and the layout has neither. A delete or update
   //   could test the thread id it read, but would then skip a write that races
   //   an ordinary move of the message to another thread, so it writes by id.
+  // - A thread deleted while a run holds it, whose id an app then reuses for a
+  //   new thread, is that app's choice and not guarded here. The old run's
+  //   claims and close find it is no longer the signal run and change nothing,
+  //   but a later admission of that run (a resume) records it on the new thread.
   // - No store filters queued rows out of reads by message id. A caller that
   //   must not treat one as a message checks
   //   `isQueueThreadId(message.threadId)`, as `dbMessagesToStateSignals` does.
@@ -418,11 +423,12 @@ export abstract class MemoryStorage extends StorageDomain {
    * stay on `setSignalRun`.
    *
    * Rejects with `RunFenceConflictError` unless `fence` is the run's current, unretired memory fence,
-   * and rejects when the thread does not exist or its `resourceId` is not `resourceId`.
+   * and rejects when the thread does not exist.
    *
    * When the thread already names the run, answers `{ acquired: true }` and changes nothing, whatever
    * the other arguments: that is a retry of an admission that committed, whose input may since have
-   * been consumed.
+   * been consumed, or the resume of a run whose thread has since moved to another resource
+   * (`updateThreadResourceId`). Otherwise it rejects when the thread's `resourceId` is not `resourceId`.
    *
    * Without `predecessor`, records the run when the thread has no signal run (queued rows move to
    * pending, as `setSignalRun` does). With `predecessor`, only when the thread's signal run is exactly
@@ -438,6 +444,24 @@ export abstract class MemoryStorage extends StorageDomain {
    * settlement returned, become queued in the same step: none was sent to this run, since a send to a
    * run needs it to be the signal run, so they wait for it to end and its close gives them to the
    * thread's next run.
+   *
+   * With `inputIds`, the caller starts the run with those stored rows as its input, for example a
+   * message stored for the thread's next turn. When the run is recorded anew, every id must still be a
+   * pending or queued row of the thread, checked after the predecessor's settlement, so a row that
+   * settlement returns to pending counts and a row it deletes as consumed does not. The rows then move
+   * to taken in the same step, as a claim would, so no other run claims them and a cancel no longer
+   * finds them. A row cancelled, consumed or taken by another run before the admission is gone: then
+   * nothing changes, and the answer is `{ acquired: false, holder, inputGone: true }`, with `holder`
+   * the thread's unchanged signal run (null, or the predecessor). The caller drops that start,
+   * since another run answered or will answer the row. A busy thread answers `{ acquired: false,
+   * holder }` without checking the input, and a retry of an admission that committed answers
+   * `{ acquired: true }` without checking it either.
+   *
+   * The admitted run lists its input ids in the `consumedIds` of its claims and of its close, as it
+   * does for any input it starts with: a claim then does not return them as signals, and the close
+   * deletes them. Like any taken row, the input of a run that never closes (its process died) stays
+   * taken, and the thread's next signal run receives it again unless that run's settlement of the
+   * dead run lists it in `consumedIds`: delivery is at least once, as for other taken rows.
    * @experimental
    */
   tryAdmitSignalRun?(args: {
@@ -446,7 +470,8 @@ export abstract class MemoryStorage extends StorageDomain {
     fence: RunFence;
     predecessor?: { fence: RunFence; consumedIds: string[] };
     resume?: boolean;
-  }): Promise<{ acquired: true } | { acquired: false; holder: string | null }>;
+    inputIds?: string[];
+  }): Promise<{ acquired: true } | { acquired: false; holder: string | null; inputGone?: true }>;
 
   /**
    * The thread's signal run, or null when it has none or the thread does not exist.
@@ -498,7 +523,8 @@ export abstract class MemoryStorage extends StorageDomain {
    *
    * With `fence` (for `runId`), on adapters that implement `tryAdmitSignalRun`: rejects with
    * `RunFenceConflictError` and changes nothing unless it is the run's current memory fence.
-   * Other adapters ignore it.
+   * Other adapters ignore it. A retired fence is not refused here or by `closeSignalRun`: an
+   * execution's fence is retired only once it has settled, after its last claim and close.
    * @experimental
    */
   async claimPendingSignals(_args: {
@@ -515,8 +541,9 @@ export abstract class MemoryStorage extends StorageDomain {
    * id never names a queued row: a run consumes a row by claiming it or by
    * starting with it, a claim never returns a queued row, and a run that
    * keeps its signals here named itself the signal run through
-   * `setSignalRun` before it started, which made the thread's queued rows
-   * pending. Then, if the
+   * `setSignalRun` or `tryAdmitSignalRun` before it started, which made the
+   * thread's queued rows pending (an admitted run's own input rows it took as
+   * taken). Then, if the
    * thread's signal run is still `runId`, move its other taken rows and its
    * queued rows to pending and clear the signal run. A close that comes after another run
    * became the signal run deletes only what it consumed and leaves the other
