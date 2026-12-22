@@ -27,7 +27,7 @@ export function LinearWorkspaceControl({
   const linear = useLinearConnect();
   const [open, setOpen] = useState(false);
   const reconnect = async () => {
-    const outcome = await linear.connect({ workspaceId: workspace.id });
+    const outcome = await linear.reconnect({ workspaceId: workspace.id });
     setOpen(false);
     onFinished?.(outcome);
   };

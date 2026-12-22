@@ -18,7 +18,7 @@ export function LinearConnectButton({
       icon={<IconChainLink3 />}
       aria-label={label}
       loading={linear.pending}
-      onClick={() => void linear.connect()}
+      onClick={() => void (action === 'Reconnect' ? linear.reconnect() : linear.connect())}
     >
       {action}
     </Button>

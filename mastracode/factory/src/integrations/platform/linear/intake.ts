@@ -77,10 +77,8 @@ export interface LinearDuplicateConnection {
 export interface LinearUnusableConnection {
   connectionId: string;
   accountLabel: string | null;
-  /** The workspace, when Factory has seen this connection working before. */
+  /** The workspace, when Factory has seen this connection working before or its label names a connected one. */
   linearWorkspaceId: string | null;
-  /** Nango can't reconnect an imported connection, so recovery is a fresh connect. */
-  requiresFreshConnect: true;
 }
 
 export interface LinearConnectionInventory {
@@ -116,6 +114,8 @@ const MAX_COMMENT_PAGES = 20;
 export class PlatformLinearIntake extends PlatformIntakeCapability {
   readonly #integration: PlatformConnectIntegration;
   readonly #identities = new Map<string, Promise<LinearIdentity>>();
+  /** Connections last seen unusable: a reconnect can authorize another workspace, so they are identified again. */
+  readonly #reidentify = new Set<string>();
   /** Workflow states per `${workspaceId}:${teamId}`, for the process lifetime. */
   readonly #workflowStatesByTeam = new Map<string, LinearGraphqlWorkflowState[]>();
 
@@ -151,6 +151,7 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
 
   clearCaches(): void {
     this.#identities.clear();
+    this.#reidentify.clear();
     this.#workflowStatesByTeam.clear();
   }
 
@@ -163,13 +164,17 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
     const connections = await this.#integration.listConnections();
     const keys = new Set(connections.map(identityKey));
     for (const key of this.#identities.keys()) if (!keys.has(key)) this.#identities.delete(key);
+    for (const key of this.#reidentify) if (!keys.has(key)) this.#reidentify.delete(key);
 
     const unusable: LinearUnusableConnection[] = [];
     const unidentified: LinearConnectionInventory['unidentified'] = [];
     const identified: Array<{ connection: PlatformConnection; identity: LinearIdentity }> = [];
     await Promise.all(
       connections.map(async connection => {
+        const key = identityKey(connection);
         if (connection.status === 'active') {
+          // The platform keeps `connectedAt` across a reconnect, so the key alone doesn't show one happened.
+          if (this.#reidentify.delete(key)) this.#identities.delete(key);
           try {
             identified.push({ connection, identity: await this.#identity(connection) });
             return;
@@ -185,12 +190,12 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
             }
           }
         }
+        this.#reidentify.add(key);
         unusable.push({
           connectionId: connection.id,
           accountLabel: connection.accountLabel,
           linearWorkspaceId:
             (await this.#cachedIdentity(connection))?.linearWorkspaceId ?? this.#knownWorkspace(connection.id),
-          requiresFreshConnect: true,
         });
       }),
     );
@@ -219,6 +224,13 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
       for (const other of rest) {
         duplicates.push({ connectionId: other.connection.id, linearWorkspaceId, duplicateOf: winner!.connection.id });
       }
+    }
+    // After a restart Factory no longer knows which workspace an expired connection served. The platform
+    // labels a connection with its workspace's name, so one named like a connected workspace is its leftover.
+    for (const connection of unusable) {
+      if (connection.linearWorkspaceId !== null || connection.accountLabel === null) continue;
+      const named = workspaces.filter(workspace => workspace.linearWorkspaceName === connection.accountLabel);
+      if (named.length === 1) connection.linearWorkspaceId = named[0]!.linearWorkspaceId;
     }
     unusable.sort((a, b) => a.connectionId.localeCompare(b.connectionId));
     unidentified.sort((a, b) => a.connectionId.localeCompare(b.connectionId));
@@ -723,7 +735,7 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
     unreachableBefore: string | null,
   ): void {
     const served = new Set(inventory.workspaces.map(workspace => workspace.linearWorkspaceId));
-    // A connection needing a fresh connect hides nothing once another connection serves its workspace.
+    // An expired connection hides nothing once another connection serves its workspace.
     const unusable = inventory.unusable.filter(
       connection => connection.linearWorkspaceId === null || !served.has(connection.linearWorkspaceId),
     ).length;
@@ -733,7 +745,7 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
       (inventory.unidentified.length > 0
         ? `${inventory.unidentified.length} Linear connection(s) didn't answer`
         : unusable > 0
-          ? `${unusable} Linear connection(s) need a fresh connect`
+          ? `${unusable} Linear connection(s) need to be reconnected`
           : null);
     if (!reason) return;
     throw Object.assign(new Error(`Linear issue ${issueId} was not found in a reachable workspace: ${reason}.`), {

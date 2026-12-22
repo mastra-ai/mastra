@@ -2,7 +2,7 @@
  * Which way `useLinearConnect` connects a workspace, driven through the real
  * services and React Query cache with only the network mocked (MSW).
  */
-import { act } from '@testing-library/react';
+import { act, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -125,5 +125,99 @@ describe('useLinearConnect', () => {
     await act(() => vi.advanceTimersByTimeAsync(61_000));
 
     await expect(outcome).resolves.toBe('activating');
+  });
+
+  describe('reconnect', () => {
+    /** Mastra Connect sessions that record whether each one was new or reauthorized a connection. */
+    function sessions() {
+      const minted: string[] = [];
+      const reply = (connectionId: string) => {
+        minted.push(connectionId);
+        return HttpResponse.json(
+          {
+            connectionId,
+            integrationId: 'linear',
+            connectUrl: 'https://example.com/consent',
+            sessionToken: 'session-token',
+            expiresAt: '2099-01-01T00:00:00.000Z',
+          },
+          { status: 201 },
+        );
+      };
+      server.use(
+        http.get(`${CONNECT_ROOT}/connections`, () =>
+          HttpResponse.json({
+            connections: minted.map(id => ({ id, integrationId: 'linear', status: 'active', accountLabel: 'Linear' })),
+          }),
+        ),
+        http.post(`${CONNECT_ROOT}/connect-session`, () => reply('new')),
+        http.post(`${CONNECT_ROOT}/connections/:id/reconnect-session`, ({ params }) => reply(String(params.id))),
+      );
+      return minted;
+    }
+    const expired = (connectionId: string, linearWorkspaceId: string | null, reconnectable = true) => ({
+      connectionId,
+      accountLabel: 'Acme',
+      linearWorkspaceId,
+      reconnectable,
+    });
+
+    it.each([
+      {
+        name: "reauthorizes the workspace's own connection",
+        connections: [expired('conn-a', 'a'), expired('conn-b', 'b')],
+        workspaceId: 'b',
+        used: 'conn-b',
+      },
+      {
+        name: 'reauthorizes an unidentified connection listed under its own id',
+        connections: [expired('conn-a', null), expired('conn-b', null)],
+        workspaceId: 'conn-b',
+        used: 'conn-b',
+      },
+      {
+        name: "reauthorizes an unidentified connection when the workspace's own isn't known",
+        connections: [expired('conn-a', 'a'), expired('conn-b', null)],
+        workspaceId: 'c',
+        used: 'conn-b',
+      },
+      {
+        name: 'reauthorizes the expired connection when no workspace is named',
+        connections: [expired('conn-a', 'a')],
+        workspaceId: undefined,
+        used: 'conn-a',
+      },
+      {
+        name: "connects afresh when the workspace's connection can't be reauthorized",
+        connections: [expired('conn-a', 'a', false), expired('conn-b', null)],
+        workspaceId: 'a',
+        used: 'new',
+      },
+      {
+        name: "connects afresh rather than taking another workspace's connection",
+        connections: [expired('conn-a', 'a')],
+        workspaceId: 'c',
+        used: 'new',
+      },
+    ])('$name', async ({ connections, workspaceId, used }) => {
+      statusReplies({ ...platformStatus, requiresReconnect: connections });
+      const minted = sessions();
+      const { result } = renderHookWithProviders(() => useLinearConnect());
+
+      await expect(result.current.reconnect({ workspaceId })).resolves.toBe('done');
+
+      expect(minted).toEqual([used]);
+    });
+
+    it('reauthorizes a connection that expired after the page loaded', async () => {
+      statusReplies(platformStatus, { ...platformStatus, requiresReconnect: [expired('conn-a', 'a')] });
+      const minted = sessions();
+      const { result } = renderHookWithProviders(() => useLinearConnect());
+      await waitFor(() => expect(result.current.platform).toBe(true));
+
+      await expect(result.current.reconnect()).resolves.toBe('done');
+
+      expect(minted).toEqual(['conn-a']);
+    });
   });
 });

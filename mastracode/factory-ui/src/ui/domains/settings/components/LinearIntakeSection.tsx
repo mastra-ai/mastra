@@ -90,7 +90,7 @@ export function LinearIntakeSection({
     if (reauthRequired) return 'Linear authorization expired. Reconnect to keep syncing issues.';
     if (!connected && paused.length > 0) return 'Intake is paused until you reconnect your Linear workspace.';
     if (!connected && status?.reason === 'migration_required') return 'Linear workspaces are moving to Mastra Connect.';
-    if (!connected && status?.requiresFreshConnect?.length) {
+    if (!connected && status?.requiresReconnect?.length) {
       return 'Linear access was revoked. Reconnect to keep syncing issues.';
     }
     if (!connected) return 'Connect a Linear workspace to sync its issues.';
@@ -125,7 +125,7 @@ export function LinearIntakeSection({
     if (!listed) return <LinearConnectButton />;
     if (reauthRequired) return <LinearConnectButton action="Reconnect" />;
     if (!connected && paused.length === 0) {
-      return <LinearConnectButton action={status?.requiresFreshConnect?.length ? 'Reconnect' : 'Connect'} />;
+      return <LinearConnectButton action={status?.requiresReconnect?.length ? 'Reconnect' : 'Connect'} />;
     }
     if (status?.mode === 'platform' && status.workspaces?.some(workspace => workspace.connected))
       return <AddLinearWorkspaceButton />;

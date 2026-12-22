@@ -400,7 +400,14 @@ export class PlatformLinearIntegration extends PlatformConnectIntegration {
           skipped,
           ...(lastError ? { lastError } : {}),
         },
-        ...(inventory.unusable.length > 0 ? { requiresFreshConnect: inventory.unusable } : {}),
+        ...(inventory.unusable.length > 0
+          ? {
+              requiresReconnect: inventory.unusable.map(connection => ({
+                ...connection,
+                reconnectable: this.#migration.reconnectable(connection.connectionId),
+              })),
+            }
+          : {}),
         ...(inventory.duplicates.length > 0 ? { duplicates: inventory.duplicates } : {}),
         ...(inventory.unidentified.length > 0 ? { unidentified: inventory.unidentified } : {}),
       },

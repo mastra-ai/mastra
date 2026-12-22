@@ -4,8 +4,9 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useApiConfig } from '../api/config';
 import { queryKeys } from '../api/keys';
 import { connectLinear, migrateLinearWorkspaces } from '../ui/domains/factory/services/linear';
+import type { LinearStatus } from '../ui/domains/factory/services/linear';
 import { linearStatusQueryOptions, useLinearStatusQuery } from './useLinearData';
-import { useConnectPlatformProviderMutation } from './usePlatformConnections';
+import { useConnectPlatformProviderMutation, useReconnectPlatformProviderMutation } from './usePlatformConnections';
 
 /**
  * `redirecting`: the page is leaving for Linear. `done`: the popup finished and the
@@ -15,24 +16,48 @@ import { useConnectPlatformProviderMutation } from './usePlatformConnections';
 export type LinearConnectOutcome = 'redirecting' | 'done' | 'activating' | 'failed';
 
 /**
+ * The expired connection a reconnect should reauthorize. Undefined when there is
+ * none, or when the workspace's own can't be reauthorized: that takes a new connection.
+ */
+function connectionToReconnect(status: LinearStatus, workspaceId?: string): string | undefined {
+  const expired = status.requiresReconnect ?? [];
+  // A workspace Factory couldn't identify is listed under its connection's id.
+  const own = expired.filter(connection => (connection.linearWorkspaceId ?? connection.connectionId) === workspaceId);
+  const candidates =
+    workspaceId === undefined
+      ? expired
+      : own.length > 0
+        ? own
+        : // Saved sources can name a workspace whose expired connection Factory hasn't matched to it.
+          expired.filter(connection => connection.linearWorkspaceId === null);
+  return candidates.find(connection => connection.reconnectable)?.connectionId;
+}
+
+/**
  * Connect a Linear workspace the way this server supports. A Platform server
  * connects through Mastra Connect in a popup and refreshes Linear's status
  * before resolving. A self-managed server leaves for its own OAuth flow.
  *
- * A Platform reconnect is a fresh connect too: workspaces moved onto Mastra
- * Connect were imported, and imported connections can't be reauthorized in
- * place.
+ * A Platform reconnect reauthorizes the expired connection, so the workspace
+ * keeps one connection. Workspaces moved onto Mastra Connect were imported, and
+ * imported connections can't be reauthorized: those get a new connection.
  */
 export function useLinearConnect() {
   const { baseUrl } = useApiConfig();
   const queryClient = useQueryClient();
   const platformConnect = useConnectPlatformProviderMutation('linear');
+  const platformReconnect = useReconnectPlatformProviderMutation('linear');
   const platform = useLinearStatusQuery().data?.mode === 'platform';
 
-  const connect = async (
-    options: { workspaceId?: string; beforeRedirect?: () => void } = {},
-  ): Promise<LinearConnectOutcome> => {
-    let status = await queryClient.query({ ...linearStatusQueryOptions(baseUrl), staleTime: 'static' });
+  const authorize = async (options: {
+    reconnect: boolean;
+    workspaceId?: string;
+    beforeRedirect?: () => void;
+  }): Promise<LinearConnectOutcome> => {
+    // A reconnect needs the connections that are expired now, not when the page loaded.
+    let status = options.reconnect
+      ? await queryClient.fetchQuery({ ...linearStatusQueryOptions(baseUrl), staleTime: 0 })
+      : await queryClient.query({ ...linearStatusQueryOptions(baseUrl), staleTime: 'static' });
     // Without a status the server's mode is unknown; leaving for self-managed OAuth would be a guess.
     if (status.mode !== 'platform' && (status.reason === 'unavailable' || status.reason === 'auth_required')) {
       status = await queryClient.fetchQuery({ ...linearStatusQueryOptions(baseUrl), staleTime: 0 });
@@ -51,12 +76,15 @@ export function useLinearConnect() {
       return 'redirecting';
     }
     try {
-      const connection = await platformConnect.mutateAsync({});
+      const connectionId = options.reconnect ? connectionToReconnect(status, options.workspaceId) : undefined;
+      const connection = connectionId
+        ? await platformReconnect.mutateAsync({ connectionId })
+        : await platformConnect.mutateAsync({});
       if (!connection) {
         toast.success('Linear authorization completed. The connection is activating.');
         return 'activating';
       }
-      toast.success('Linear connected');
+      toast.success(options.reconnect ? 'Linear reconnected' : 'Linear connected');
       return 'done';
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Failed to connect Linear');
@@ -64,7 +92,12 @@ export function useLinearConnect() {
     }
   };
 
-  return { connect, pending: platformConnect.isPending, platform };
+  return {
+    connect: (options: { beforeRedirect?: () => void } = {}) => authorize({ ...options, reconnect: false }),
+    reconnect: (options: { workspaceId?: string } = {}) => authorize({ ...options, reconnect: true }),
+    pending: platformConnect.isPending || platformReconnect.isPending,
+    platform,
+  };
 }
 
 /**
