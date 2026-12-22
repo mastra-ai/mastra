@@ -12,7 +12,7 @@ import {
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactElement, ReactNode } from 'react';
 
-import { fitWords } from '../lib/circleText';
+import { fitWords, wrappedLineCount } from '../lib/circleText';
 import {
   fitAllViewport,
   fitDuration,
@@ -627,15 +627,17 @@ function circleName(page: KnowledgePagePayload, kind: string): string {
 }
 
 /**
- * What hovering a circle adds. A placeholder, "More" or group circle says what a click does; a page's circle
- * already shows its kind, name and counts, so it only adds the full name when the circle cuts it short.
+ * What hovering a circle adds. A placeholder, "More" or group circle says what a click does; a scope adds its
+ * address; a page's circle already shows its kind, name and counts, so it only adds the full name when the circle
+ * cuts it short.
  */
 function circleHoverLabel(data: PageNodeData, kind: string, fit: number, compact: boolean): string | undefined {
   const { page } = data;
   if (isPlaceholder(page) || isRestCircle(page) || isScopeGroup(page)) return circleTooltip(data, kind);
   const name = scopeTitle(page);
-  const lines = compact ? 2 : 3;
-  const cut = fitWords(name, fit) !== name || name.length > fit * lines;
+  // Two scopes can share a name (Team at team:a and team:b); their addresses tell them apart.
+  if (page.isScope && page.address && name !== page.address) return `${name} (${page.address})`;
+  const cut = fitWords(name, fit) !== name || wrappedLineCount(name, fit) > (compact ? 2 : 3);
   return cut ? name : undefined;
 }
 

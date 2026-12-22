@@ -244,6 +244,14 @@ describe('KnowledgePageGraph', () => {
       expect((await screen.findByRole('tooltip')).textContent).toBe('Internationalisation-and-localisation');
     });
 
+    it('names a scope with its address on hover, so two scopes with one name can be told apart', async () => {
+      const user = userEvent.setup();
+      renderGraph({ pages: [page('team', null, { name: 'Team', address: 'team:support' })] });
+      const scope = document.querySelector<HTMLElement>('[data-page-id="team"] .knowledge-circle');
+      await user.hover(scope ?? document.body);
+      expect((await screen.findByRole('tooltip')).textContent).toBe('Team (team:support)');
+    });
+
     it('keeps the whole page name in the tooltip, and the circle text to the circle', () => {
       renderGraph({
         pages: [
