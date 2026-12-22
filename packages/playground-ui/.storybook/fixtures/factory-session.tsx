@@ -17,6 +17,7 @@ import { ChatSessionContext } from '@/domains/factory/session/thread/chat/contex
 import type { ChatSessionContextApi } from '@/domains/factory/session/thread/chat/context/ChatSessionContext';
 import { ChatThinkingContext } from '@/domains/factory/session/thread/chat/context/ChatThinkingContext';
 import type { ChatThinkingApi } from '@/domains/factory/session/thread/chat/context/ChatThinkingContext';
+import { ChatThreadMessagesContext } from '@/domains/factory/session/thread/chat/context/ChatThreadMessagesContext';
 import { ChatTranscriptContext } from '@/domains/factory/session/thread/chat/context/ChatTranscriptContext';
 import type { ChatTranscriptApi } from '@/domains/factory/session/thread/chat/context/ChatTranscriptContext';
 import { ComposerImagesContext } from '@/domains/factory/session/thread/chat/context/ComposerImagesContext';
@@ -138,6 +139,11 @@ export interface FactorySessionProps {
   /** Defaults to whether the phase is a live run. */
   busy?: boolean;
   entries?: TimelineEntry[];
+  tasks?: ChatTranscriptApi['transcript']['tasks'];
+  /** The thread's first messages are still loading. */
+  loadingHistory?: boolean;
+  /** Why the thread's messages couldn't be read. */
+  historyError?: Error;
   session?: Partial<ChatSessionContextApi>;
   runtime?: Partial<ChatRuntimeApi>;
   models?: Partial<ChatModelsApi>;
@@ -160,6 +166,9 @@ export function FactorySession({
   phase,
   busy = phase === 'working',
   entries = [],
+  tasks = [],
+  loadingHistory = false,
+  historyError,
   session,
   runtime,
   models,
@@ -210,12 +219,13 @@ export function FactorySession({
   };
 
   const transcript: ChatTranscriptApi = {
-    transcript: { entries, pending: false, tasks: [], threadId: SESSION_ID },
+    transcript: { entries, pending: false, tasks, threadId: SESSION_ID },
+    viewerId: 'user-dana',
     busy,
     phase,
     initializing: phase === 'initializing',
-    loadingHistory: false,
-    initialHistoryReady: true,
+    loadingHistory,
+    initialHistoryReady: !loadingHistory,
     loadMore: { hasMore: false, isLoading: false },
     ...spies.transcript,
   };
@@ -270,7 +280,11 @@ export function FactorySession({
                     <ChatSessionActionsContext.Provider value={spies.actions}>
                       <ComposerImagesContext.Provider value={{ images, setImages }}>
                         <ChatAnnotationsProvider>
-                          <ChatCommandsProvider initialDraft={initialDraft}>{children}</ChatCommandsProvider>
+                          <ChatThreadMessagesContext.Provider
+                            value={{ threadId: SESSION_ID, isPending: loadingHistory, error: historyError }}
+                          >
+                            <ChatCommandsProvider initialDraft={initialDraft}>{children}</ChatCommandsProvider>
+                          </ChatThreadMessagesContext.Provider>
                         </ChatAnnotationsProvider>
                       </ComposerImagesContext.Provider>
                     </ChatSessionActionsContext.Provider>
