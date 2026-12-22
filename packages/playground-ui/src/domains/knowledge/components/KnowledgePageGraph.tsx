@@ -268,16 +268,22 @@ function LevelIcon({ level }: { level: GraphLevel }) {
 }
 
 /** A group's count is already in its name; what it needs to say is how to see its members. */
-function dotHint(page: KnowledgePagePayload): string | null {
+function dotHint(page: KnowledgePagePayload): string | undefined {
   if (isChildPlaceholder(page)) return 'Hover or click to load them';
-  return isScopeGroup(page) ? 'Click to show them' : null;
+  if (isScopeGroup(page)) return 'Click to show them';
+  return undefined;
+}
+
+function childrenText(page: KnowledgePagePayload): string | undefined {
+  if (!page.childCount) return undefined;
+  const noun = page.childCount === 1 ? 'child' : 'children';
+  return `${childCountLabel(page)} ${noun}`;
 }
 
 function dotLabel({ page, path, links, notShown }: PageNodeData): string {
   const hint = dotHint(page);
-  const children =
-    !hint && page.childCount ? `${childCountLabel(page)} ${page.childCount === 1 ? 'child' : 'children'}` : null;
-  const linkText = links && (links.in > 0 || links.out > 0) ? linkCountsText(links, notShown) : null;
+  const children = hint ? undefined : childrenText(page);
+  const linkText = links && (links.in > 0 || links.out > 0) ? linkCountsText(links, notShown) : undefined;
   return [page.name, hint ?? path, children, linkText].filter(Boolean).join(', ');
 }
 
@@ -431,10 +437,8 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
   const compact = size < COMPACT_CIRCLE_SIZE;
   const fit = Math.max(4, Math.floor((size * CIRCLE_TEXT_SHARE) / (compact ? 7 : 7.5)));
   const tip = circleTooltip(data, kind);
-  // A plain page's surface already says Page, a scope's blue says Scope, and the parent's up icon and cyan line
-  // say Parent: writing them again crowds the name and truncates in a small circle. A scope's own display
-  // label (Organization, Team) says more than its colour, so it stays.
-  const caption = rest ? 'More' : (data.isParent && !page.isScope) || kind === 'Page' || kind === 'Scope' ? null : kind;
+  const caption = circleCaption(data, kind);
+  const showCaption = !data.far && (caption || data.level);
   return (
     <div
       data-testid="knowledge-page-node"
@@ -504,7 +508,7 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
             paddingInline: size * ((1 - CIRCLE_TEXT_SHARE) / 2),
           }}
         >
-          {data.far || (!caption && !data.level) ? null : (
+          {showCaption ? (
             <Txt
               as="span"
               variant="caption"
@@ -518,7 +522,7 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
                 {caption ? <span className="truncate">{caption}</span> : null}
               </span>
             </Txt>
-          )}
+          ) : null}
           <Txt
             as="span"
             variant={compact ? 'caption' : 'body-sm'}
@@ -582,6 +586,18 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
       <Handle type="source" position={Position.Bottom} className="invisible" />
     </div>
   );
+}
+
+/**
+ * The word above a circle's name, if any. A plain page's surface already says Page, a scope's blue says Scope,
+ * and a parent page's up icon says Parent: writing them again crowds the name and truncates in a small circle.
+ * A scope's own display label (Organization, Team) says more than its colour, so it stays.
+ */
+function circleCaption(data: PageNodeData, kind: string): string | undefined {
+  if (isRestCircle(data.page)) return 'More';
+  if (data.isParent && !data.page.isScope) return undefined;
+  if (kind === 'Page' || kind === 'Scope') return undefined;
+  return kind;
 }
 
 function circleTooltip(data: PageNodeData, kind: string): string {
