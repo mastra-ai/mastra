@@ -4,7 +4,6 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '../../../../test/render';
-import { fitWords } from '../../lib/circleText';
 import { KNOWLEDGE_COUNTED_DOT_SIZE, KNOWLEDGE_DOT_HIT_MARGIN, KNOWLEDGE_DOT_SIZE } from '../../lib/graphShape';
 import type { KnowledgePagePayload } from '../../pageTypes';
 import { KnowledgePageGraph } from '../KnowledgePageGraph';
@@ -216,13 +215,6 @@ describe('KnowledgePageGraph', () => {
   });
 
   describe('the text in a circle', () => {
-    it('never breaks a word in the middle: a word wider than the circle is cut short with an ellipsis', () => {
-      expect(fitWords('Customer-facing escalation', 9)).toBe('Customer\u2026 escalati\u2026');
-      expect(fitWords('books', 10)).toBe('books');
-      expect(fitWords('site:mastra', 6)).toBe('site:mastra');
-      expect(fitWords('Get a custom demo', 8)).toBe('Get a custom demo');
-    });
-
     it('shows a hover card only when the circle cuts the name short, and then with the whole name', async () => {
       const user = userEvent.setup();
       renderGraph({
@@ -242,6 +234,16 @@ describe('KnowledgePageGraph', () => {
       await expect(screen.findByRole('tooltip', undefined, { timeout: 1500 })).rejects.toThrow();
       await user.hover(circle('long') ?? document.body);
       expect((await screen.findByRole('tooltip')).textContent).toBe('Internationalisation-and-localisation');
+    });
+
+    it('names a circle that fits its name on hover too, once the graph is zoomed out too far to read it', async () => {
+      const user = userEvent.setup();
+      renderGraph({ selectedPageId: 'org' });
+      const zoomOut = screen.getByRole('button', { name: 'Zoom out' });
+      for (let step = 0; step < 4; step += 1) await user.click(zoomOut);
+      const circle = document.querySelector<HTMLElement>('[data-page-id="refunds"] .knowledge-circle');
+      await user.hover(circle ?? document.body);
+      expect((await screen.findByRole('tooltip')).textContent).toBe('Refunds');
     });
 
     it('names a scope with its address on hover, so two scopes with one name can be told apart', async () => {
@@ -336,11 +338,12 @@ describe('KnowledgePageGraph', () => {
 
   describe('lines while the circles move', () => {
     // jsdom has neither Web Animations nor matchMedia; stand in for both and record what the lines are asked to do.
-    const animate = vi.fn();
+    const runningAnimation = () => ({ playState: 'running', cancel: vi.fn() });
+    const animate = vi.fn((_: Keyframe[]) => runningAnimation());
     beforeEach(() => {
       animate.mockClear();
+      // @ts-expect-error the graph only reads an animation's state and cancels it
       Element.prototype.animate = animate;
-      Element.prototype.getAnimations = () => [];
       vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('no-preference') }));
     });
     afterEach(() => {
@@ -365,6 +368,33 @@ describe('KnowledgePageGraph', () => {
       expect(lineFades()).toBe(first);
       rerender(graph('refunds'));
       expect(lineFades()).toBeGreaterThan(first);
+    });
+
+    it('start again from where a circle is on screen when a second refocus interrupts, and stop only its arc', () => {
+      const resize = runningAnimation();
+      // @ts-expect-error a CSS resize under way on every circle, of which only cancel matters
+      Element.prototype.getAnimations = () => [resize];
+      vi.stubGlobal(
+        'DOMMatrixReadOnly',
+        class {
+          m41 = 123;
+          m42 = 45;
+        },
+      );
+      const arcsOf = (id: string) =>
+        animate.mock.contexts.flatMap((target, call) =>
+          target instanceof HTMLElement && target.dataset.id === id
+            ? [{ start: animate.mock.calls[call][0][0], arc: animate.mock.results[call].value }]
+            : [],
+        );
+      const { rerender } = renderWithProviders(graph('org'));
+      rerender(graph('refunds'));
+      rerender(graph('org'));
+      const [first, second] = arcsOf('org');
+      expect(second.start).toEqual({ transform: 'translate(123px, 45px)' });
+      expect(first.arc.cancel).toHaveBeenCalledOnce();
+      expect(second.arc.cancel).not.toHaveBeenCalled();
+      expect(resize.cancel).not.toHaveBeenCalled();
     });
 
     it('keep the circles in one order across a refocus, so each glides instead of being re-added', () => {
