@@ -41,7 +41,7 @@ function Search() {
 }
 
 const meta = {
-  title: 'Domains/Managed Agents/Threads Card',
+  title: 'Managed Agents/Threads Card',
   component: ThreadsCard,
   args: {
     action: (

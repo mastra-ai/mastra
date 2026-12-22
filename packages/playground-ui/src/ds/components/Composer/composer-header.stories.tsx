@@ -9,7 +9,7 @@ import { ComposerHeader, ComposerHeaderContent, ComposerHeaderRow } from './comp
 import { IconUser } from '@/ds/icons/central/IconUser';
 
 const meta: Meta<typeof ComposerHeader> = {
-  title: 'AI/Composer Header',
+  title: 'AI/Composer/Header',
   component: ComposerHeader,
   // The header floats above the composer, over whatever sits there, so leave it room.
   decorators: [

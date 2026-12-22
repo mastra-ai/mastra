@@ -11,7 +11,7 @@ const toolArguments = { path: 'src/agent.ts', content: 'export const agent = cre
 type ToolApprovalStoryArgs = ToolApprovalProps & Pick<ToolApprovalStatusProps, 'status'>;
 
 const meta = {
-  title: 'AI/Tool Approval',
+  title: 'AI/Tools/Approval',
   component: ToolApproval,
   args: {
     toolName: 'write_file',

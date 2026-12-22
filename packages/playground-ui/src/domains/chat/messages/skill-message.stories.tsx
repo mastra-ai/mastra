@@ -6,7 +6,7 @@ import { ActivityStretchLine } from '@/domains/chat/activity';
 import { SignalActivity } from '@/ds/components/ai/activity';
 
 const meta: Meta<typeof SkillMessage> = {
-  title: 'AI/Skill message',
+  title: 'AI/Messages/Skill Message',
   component: SkillMessage,
   parameters: { layout: 'padded' },
 };

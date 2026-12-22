@@ -17,7 +17,7 @@ import { IconArrowUp } from '@/ds/icons/central/IconArrowUp';
 import { IconPaperclip1 } from '@/ds/icons/central/IconPaperclip1';
 
 const meta = {
-  title: 'AI/Composer Attachments',
+  title: 'AI/Attachments/In the Composer',
   component: ComposerAttachmentList,
   parameters: {
     docs: {

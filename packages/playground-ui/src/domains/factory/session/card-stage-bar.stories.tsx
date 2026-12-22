@@ -25,7 +25,7 @@ const canceled: CardStagePhase = {
 };
 
 const meta: Meta<typeof CardStageBar> = {
-  title: 'Factory/CardStageBar',
+  title: 'Factory/Session/Card Stage Bar',
   component: CardStageBar,
   parameters: { layout: 'centered' },
   decorators: [

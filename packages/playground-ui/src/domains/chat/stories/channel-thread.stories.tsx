@@ -21,7 +21,7 @@ function Reply({ posted }: { posted: boolean }) {
 }
 
 const meta = {
-  title: 'AI/Channel thread',
+  title: 'AI/Messages/Channel Thread',
   parameters: {
     docs: {
       description: {

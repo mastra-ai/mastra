@@ -7,7 +7,7 @@ const actions = toolCallSpies();
 const toolCallId = 'call-ask';
 
 const meta = {
-  title: 'AI/Tool Badges/Ask User Badge',
+  title: 'AI/Tools/Badges/Ask User Badge',
   component: AskUserBadge,
   args: {
     toolCallId,

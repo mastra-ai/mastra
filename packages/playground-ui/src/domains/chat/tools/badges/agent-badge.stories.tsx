@@ -22,7 +22,7 @@ const messages: AgentMessage[] = [
 ];
 
 const meta = {
-  title: 'AI/Tool Badges/Agent Badge',
+  title: 'AI/Tools/Badges/Agent Badge',
   component: AgentBadge,
   args: {
     agentId: 'researcher',

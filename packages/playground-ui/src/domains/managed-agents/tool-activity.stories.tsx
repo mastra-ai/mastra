@@ -261,7 +261,7 @@ function ToolActivityReplay({
 }
 
 const meta = {
-  title: 'Managed Agents/Tool activity',
+  title: 'Managed Agents/Tool Activity',
   component: ToolActivityReplay,
   parameters: {
     layout: 'padded',

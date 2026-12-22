@@ -68,7 +68,7 @@ function AttachmentFocusChat({ factory = false, hiddenPanel = false }: { factory
 }
 
 const meta = {
-  title: 'AI/Attachment focus',
+  title: 'AI/Attachments/Focus',
   component: AttachmentFocusChat,
   parameters: {
     layout: 'fullscreen',

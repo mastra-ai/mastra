@@ -51,7 +51,7 @@ function ToolBlocksExample({
 }
 
 const meta = {
-  title: 'AI/Activity/With Tool Blocks',
+  title: 'AI/Tools/Call',
   component: ToolBlocksExample,
   decorators: [
     Story => (

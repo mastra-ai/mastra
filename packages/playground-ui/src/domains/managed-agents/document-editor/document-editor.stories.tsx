@@ -343,7 +343,7 @@ function Editor({ doc, mode = 'ready', save }: { doc: Doc; mode?: Mode; save?: S
 }
 
 const meta = {
-  title: 'Managed agents/Document editor',
+  title: 'Managed Agents/Document Editor',
   parameters: {
     layout: 'fullscreen',
     docs: {

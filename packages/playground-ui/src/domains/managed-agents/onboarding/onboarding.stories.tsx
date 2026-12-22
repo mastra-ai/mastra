@@ -296,7 +296,7 @@ function Onboarding() {
 }
 
 const meta = {
-  title: 'Managed agents/Onboarding',
+  title: 'Managed Agents/Onboarding',
   parameters: {
     layout: 'fullscreen',
     docs: {

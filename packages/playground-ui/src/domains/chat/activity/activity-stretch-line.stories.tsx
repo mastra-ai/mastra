@@ -7,7 +7,7 @@ import { ActivityWorkingDirectory } from '@/ds/components/ai/activity';
 import { Button } from '@/ds/components/Button';
 
 const meta: Meta<typeof ActivityStretchLine> = {
-  title: 'AI/ActivityStretchLine',
+  title: 'AI/Activity/Stretch Line',
   component: ActivityStretchLine,
   parameters: { layout: 'padded' },
 };

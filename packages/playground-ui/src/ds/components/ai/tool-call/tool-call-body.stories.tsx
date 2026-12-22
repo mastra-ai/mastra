@@ -32,7 +32,7 @@ function ToolCallLine(props: ToolCallBodyProps) {
 const command = 'pnpm test ledger';
 
 const meta = {
-  title: 'AI/Tool Call Body',
+  title: 'AI/Tools/Call Body',
   component: ToolCallBody,
   subcomponents: {
     ToolCallArguments,

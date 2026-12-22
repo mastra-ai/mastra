@@ -30,7 +30,7 @@ const scopes: SignalData = {
 };
 
 const meta = {
-  title: 'AI/Signal Badge',
+  title: 'AI/Messages/Signal Badge',
   component: SignalBadge,
   args: { signal: reviewRequested },
   argTypes: {

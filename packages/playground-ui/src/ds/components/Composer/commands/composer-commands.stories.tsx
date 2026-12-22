@@ -3,7 +3,7 @@ import { expect, within } from 'storybook/test';
 import { CommandComposer } from '../../../../../.storybook/fixtures/command-composer';
 
 const meta = {
-  title: 'AI/Composer Commands',
+  title: 'AI/Composer/Commands',
   component: CommandComposer,
   parameters: {
     docs: {

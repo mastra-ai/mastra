@@ -117,7 +117,7 @@ function ToolIconFamilies() {
 }
 
 const meta = {
-  title: 'AI/Activity/Tool Icon Families',
+  title: 'AI/Tools/Icon Families',
   component: ToolIconFamilies,
   parameters: { layout: 'fullscreen' },
 } satisfies Meta<typeof ToolIconFamilies>;

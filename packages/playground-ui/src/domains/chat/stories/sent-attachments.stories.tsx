@@ -6,7 +6,7 @@ import { MessageAttachments } from '../attachments/message-attachments';
 import { Message } from '@/ds/components/Message';
 
 const meta = {
-  title: 'AI/Sent Attachments',
+  title: 'AI/Attachments/Sent',
   component: MessageAttachment,
   args: { type: 'file' },
   parameters: {

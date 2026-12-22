@@ -7,7 +7,7 @@ import { ToolResumeAnswer } from './tool-resume-answer';
 const actions = toolCallSpies();
 
 const meta = {
-  title: 'AI/Tool Badges/Tool Badge',
+  title: 'AI/Tools/Badges/Tool Badge',
   component: ToolBadge,
   args: {
     toolName: 'get_order',

@@ -411,7 +411,7 @@ function AgentChat({ initiallyOpen }: { initiallyOpen: boolean }) {
 }
 
 const meta = {
-  title: 'Managed agents/Chat',
+  title: 'Managed Agents/Chat',
   parameters: {
     layout: 'fullscreen',
     docs: {

@@ -3,7 +3,7 @@ import { expect, fn, userEvent, within } from 'storybook/test';
 import { ToolApprovalCard } from './tool-approval-card';
 
 const meta = {
-  title: 'AI/Tool Approval Card',
+  title: 'AI/Tools/Approval Card',
   component: ToolApprovalCard,
   args: {
     toolName: 'slack_send_message',

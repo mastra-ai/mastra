@@ -39,7 +39,7 @@ const urlRequest: McpInputRequestPayload = {
 };
 
 const meta = {
-  title: 'AI/Tool Badges/MCP Input Request',
+  title: 'AI/Tools/Badges/MCP Input Request',
   component: ForegroundMcpInputRequest,
   args: { toolCallId, payload: formRequest },
   decorators: [

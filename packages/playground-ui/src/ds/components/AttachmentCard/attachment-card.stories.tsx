@@ -24,7 +24,7 @@ const meta = {
     docs: {
       description: {
         component:
-          'A file sent with a message. It opens a preview, links to the file, or only names it, depending on what the browser can show. How sent messages use it is under AI/Sent Attachments.',
+          'A file sent with a message. It opens a preview, links to the file, or only names it, depending on what the browser can show. See [Sent attachments](?path=/docs/ai-attachments-sent--docs) for how messages use it.',
       },
     },
   },

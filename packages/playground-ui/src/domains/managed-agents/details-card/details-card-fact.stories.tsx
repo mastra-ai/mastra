@@ -9,7 +9,7 @@ const longUrl = `https://example.com/${'a'.repeat(300)}`;
 const openProfile = fn();
 
 const meta = {
-  title: 'Domains/Managed Agents/Details Card/Fact',
+  title: 'Managed Agents/Details Card/Fact',
   component: DetailsCard.Fact,
   parameters: { layout: 'fullscreen' },
 } satisfies Meta<typeof DetailsCard.Fact>;

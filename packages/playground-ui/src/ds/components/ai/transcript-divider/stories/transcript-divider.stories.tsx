@@ -3,7 +3,7 @@ import { TranscriptDivider } from '../transcript-divider';
 import { Button } from '@/ds/components/Button';
 
 const meta = {
-  title: 'AI/Transcript divider',
+  title: 'AI/Transcript/Divider',
   component: TranscriptDivider,
   args: { label: '24 minutes later', title: 'Sep 17, 2026, 2:24 PM' },
   decorators: [

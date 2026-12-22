@@ -19,7 +19,7 @@ const tree = `src
 3 directories, 5 files`;
 
 const meta = {
-  title: 'AI/Tool Badges/File Tree Badge',
+  title: 'AI/Tools/Badges/File Tree Badge',
   component: FileTreeBadge,
   args: {
     toolName: 'mastra_workspace_list_files',
