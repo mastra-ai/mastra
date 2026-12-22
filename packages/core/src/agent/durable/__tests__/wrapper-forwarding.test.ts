@@ -31,7 +31,6 @@ const RUNS_ON_WRAPPER = new Set([
   '__registerExecutionEnginePolicy',
   '__registerPrimitives',
   '__releaseEndedDurableRun',
-  '__reportParkedRunAborted',
   '__runInputProcessors',
   '__runOutputProcessors',
   '__runProcessInputStep',
