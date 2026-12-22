@@ -68,7 +68,7 @@ import type { KnowledgeInstructionsOption } from './instructions';
 import { knowledgeListedItemTypes } from './item-types';
 import { reindexKnowledgeLinks } from './links';
 import { buildKnowledgePageTools, heldScopes } from './page-tools';
-import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, knowledgeDeliveredPins } from './pinned';
+import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, MIN_PIN_EXCERPT_TOKENS, knowledgeDeliveredPins } from './pinned';
 import type { PinBudget, PinEntry } from './pinned';
 import { PINNED_READ_MEMO_KEY } from './pinned-state-processor';
 import { pauseReason, reembedKnowledge } from './reembed';
@@ -93,9 +93,6 @@ function resolvePins(pins: KnowledgeConfig['pinnedContext']): false | PinBudget 
     maxTokens: options.maxTokens ?? DEFAULT_PINNED_MAX_TOKENS,
   };
 }
-
-/** Below this share of the pin budget each, config pins are too cut down to be useful. */
-const MIN_TOKENS_PER_CONFIG_PIN = 50;
 
 /** Overrides which tool groups `createTools` and `getInstructions` cover. */
 type KnowledgeToolSelection = { read?: boolean; write?: boolean; pinnedContext?: boolean };
@@ -152,7 +149,7 @@ export class Knowledge extends MastraBase {
     for (const [key, pins] of entries) {
       const count = pins?.length ?? 0;
       if (count === 0) continue;
-      if (count > budget.maxPins || budget.maxTokens / count < MIN_TOKENS_PER_CONFIG_PIN) {
+      if (count > budget.maxPins || budget.maxTokens / count < MIN_PIN_EXCERPT_TOKENS) {
         this.logger.warn(
           `Knowledge scope "${key}" has ${count} pinnedContext pages for a budget of ${budget.maxPins} pins / ${budget.maxTokens} tokens; pinnedContext pages are never dropped, so each will be cut to about ${Math.floor(budget.maxTokens / count)} tokens and stored pins won't fit. Pin fewer pages or raise pinnedContext.maxTokens.`,
         );
