@@ -1506,10 +1506,18 @@ export function KnowledgePageExplorer({
     onSelect(backTo);
   };
   // A page opened from a graph node (or its drawer) closes back to the graph on Escape, focused on its node.
-  // Every other way in clears it, so a page opened from the tree or a link never jumps to the graph.
-  const [openedFromGraph, setOpenedFromGraph] = useState(false);
+  // It holds only while that page stays on screen: the host can change the page or the view too (browser history,
+  // a link), and a page it brings up never jumps to the graph.
+  const openedFromGraph = useRef(false);
+  const shownPageId = showPage ? selectedPageId : undefined;
+  useEffect(() => {
+    if (!shownPageId) return;
+    return () => {
+      openedFromGraph.current = false;
+    };
+  }, [shownPageId]);
   const openPage = (pageId: string, itemId?: string) => {
-    setOpenedFromGraph(false);
+    openedFromGraph.current = false;
     if (itemId === undefined) onSelect(pageId);
     else onSelect(pageId, itemId);
     onViewChange('page');
@@ -1518,18 +1526,17 @@ export function KnowledgePageExplorer({
     // The node unmounts with the graph, so focus would fall to the body; it goes to the view tab instead.
     focusTabOnPageOpen.current = true;
     openPage(pageId);
-    setOpenedFromGraph(true);
+    openedFromGraph.current = true;
   };
   const returnToGraph = () => {
     const pageId = selectedPageId;
-    setOpenedFromGraph(false);
     flushSync(() => onViewChange('graph'));
     if (pageId && graphContainer.current) focusGraphNode(graphContainer.current, pageId);
   };
   const onPageKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
     // A mention popup on screen takes the Escape first, through its own listener. One hidden with the graph can't.
     const popupShown = !!mention && graphShown;
-    if (!showPage || !openedFromGraph || popupShown || !isPageEscape(event)) return;
+    if (!showPage || !openedFromGraph.current || popupShown || !isPageEscape(event)) return;
     event.preventDefault();
     returnToGraph();
   };
@@ -1734,10 +1741,7 @@ export function KnowledgePageExplorer({
                 ref={viewTabs}
                 value={tabValue}
                 defaultTab={tabValue}
-                onValueChange={next => {
-                  setOpenedFromGraph(false);
-                  onViewChange(next);
-                }}
+                onValueChange={onViewChange}
                 aria-label="View"
                 layout={floatingToolbar ? 'flow' : undefined}
                 className={floatingToolbar ? 'max-w-full min-w-0' : undefined}
@@ -2018,7 +2022,6 @@ export function KnowledgePageExplorer({
                           tooltip="Close"
                           onClick={() => {
                             focusViewTab();
-                            setOpenedFromGraph(false);
                             onViewChange('graph');
                           }}
                         />

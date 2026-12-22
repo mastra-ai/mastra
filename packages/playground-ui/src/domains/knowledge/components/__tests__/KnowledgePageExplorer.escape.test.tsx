@@ -87,6 +87,18 @@ function Host({
     <>
       <output data-testid="view">{view}</output>
       <output data-testid="selected">{selected ?? ''}</output>
+      <button type="button" onClick={() => setView('graph')}>
+        Host shows the graph
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          setSelected('billing');
+          setView('page');
+        }}
+      >
+        Host shows Billing
+      </button>
       <KnowledgePageExplorer
         graph={graph}
         source={source}
@@ -178,6 +190,24 @@ describe('KnowledgePageExplorer Escape from the page view', () => {
     renderWithProviders(<Host />);
     fireEvent.click(node('onboarding'));
     fireEvent.click(within(screen.getByRole('tree', { name: 'Knowledge pages' })).getByText('Billing and refunds'));
+    expect(screen.getByTestId('selected').textContent).toBe('billing');
+    fireEvent.keyDown(pageRegion(), { key: 'Escape' });
+    expect(view()).toBe('page');
+  });
+
+  it('stays on a page the host brings up after one opened from the graph, as browser history does', () => {
+    renderWithProviders(<Host />);
+    fireEvent.click(node('onboarding'));
+    fireEvent.click(screen.getByRole('button', { name: 'Host shows the graph' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Host shows Billing' }));
+    fireEvent.keyDown(pageRegion(), { key: 'Escape' });
+    expect(view()).toBe('page');
+  });
+
+  it('stays on a page the host swaps in for one opened from the graph', () => {
+    renderWithProviders(<Host />);
+    fireEvent.click(node('onboarding'));
+    fireEvent.click(screen.getByRole('button', { name: 'Host shows Billing' }));
     expect(screen.getByTestId('selected').textContent).toBe('billing');
     fireEvent.keyDown(pageRegion(), { key: 'Escape' });
     expect(view()).toBe('page');
