@@ -182,6 +182,26 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     await vi.waitFor(() => expect(frame(app)).toContain(`replied ${reply}`), { timeout: 10_000 });
   });
 
+  it('shows a delegated task at once, even when a read of that agent from before the send is still out', async () => {
+    await seedFleet();
+    const app = await openFleet();
+    await press(app, '', 'owes 1');
+    // A refresh reads Support's threads before the task is sent, and its answer is held up past the send.
+    let answer = () => {};
+    const held = new Promise<void>(resolve => (answer = resolve));
+    server!.afterNextThreadList('support', () => held);
+    const reads = server!.threadListReads('support');
+    app.stdin.write(keys.ctrlR);
+    await vi.waitFor(() => expect(server!.threadListReads('support')).toBe(reads + 1));
+
+    await press(app, 'd', 'Delegate to Support');
+    await press(app, 'Close the stuck refunds', 'Close the stuck refunds');
+    await press(app, '\r', /Sent to Support in thread delegation-/);
+    answer();
+    // Well inside a poll: the read after the send asks Support again rather than waiting on the old one.
+    await vi.waitFor(() => expect(frame(app)).toContain('you → Close the stuck refunds'), { timeout: POLL_MS / 3 });
+  });
+
   it("marks an agent whose threads can't be read and keeps the rest of the fleet", async () => {
     const platform = await seedFleet();
     platform.failThreadLists('support', 503);
