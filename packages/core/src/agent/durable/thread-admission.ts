@@ -1,6 +1,6 @@
 import type { MastraMemory } from '../../memory/memory';
 import type { MastraCompositeStore } from '../../storage/base';
-import { hasInMemoryBacking, sameInMemoryBacking } from '../../storage/domains/inmemory-backing';
+import { InMemoryDB } from '../../storage/domains/inmemory-db';
 import type { MemoryStorage } from '../../storage/domains/memory/base';
 import { pendingSignalsStoreOf } from '../stored-signals';
 import { supportsRunFencing } from './execution-fence';
@@ -15,28 +15,37 @@ export type StoredStartInput = { signal: { id: string }; gone?: boolean };
 
 export type FoundStore = { store: SignalRunAdmissionStore; inProcess: boolean } | 'none';
 
-// Kept per pair of storages, so that a swapped storage is looked up again.
-const foundStores = new WeakMap<object, WeakMap<object, FoundStore | Promise<FoundStore>>>();
+/** Remembers which store holds threads, for the last pair of storages it was asked about. */
+export class ThreadStoreLookup {
+  #last?: {
+    mastraStorage: MastraCompositeStore;
+    memoryStorage: MastraCompositeStore;
+    found: FoundStore | Promise<FoundStore>;
+  };
 
-export function findAdmissionStore(
-  mastraStorage: MastraCompositeStore,
-  memoryStorage: MastraCompositeStore,
-  resolveMemory: () => Promise<MastraMemory | undefined>,
-): FoundStore | Promise<FoundStore> {
-  const found = foundStores.get(mastraStorage) ?? new WeakMap<object, FoundStore | Promise<FoundStore>>();
-  foundStores.set(mastraStorage, found);
+  find(
+    mastraStorage: MastraCompositeStore,
+    memoryStorage: MastraCompositeStore,
+    resolveMemory: () => Promise<MastraMemory | undefined>,
+  ): FoundStore | Promise<FoundStore> {
+    // Either storage can be swapped, and a memory function can return another one for each call.
+    const isSamePair = this.#last?.mastraStorage === mastraStorage && this.#last.memoryStorage === memoryStorage;
+    if (this.#last && isSamePair) return this.#last.found;
 
-  const known = found.get(memoryStorage);
-  if (known) return known;
-
-  const lookup = readAdmissionStore(mastraStorage, resolveMemory);
-  found.set(memoryStorage, lookup);
-  // The next run looks again after a failure.
-  lookup.then(
-    store => found.set(memoryStorage, store),
-    () => found.delete(memoryStorage),
-  );
-  return lookup;
+    const reading = readAdmissionStore(mastraStorage, resolveMemory);
+    const lookup = { mastraStorage, memoryStorage, found: reading as FoundStore | Promise<FoundStore> };
+    this.#last = lookup;
+    reading.then(
+      found => {
+        lookup.found = found;
+      },
+      () => {
+        // The next run looks again after a failure.
+        if (this.#last === lookup) this.#last = undefined;
+      },
+    );
+    return reading;
+  }
 }
 
 async function readAdmissionStore(
@@ -53,11 +62,17 @@ async function readAdmissionStore(
   if (typeof store?.tryAdmitSignalRun !== 'function') return 'none';
 
   // An in-memory store knows only the runs of its own database, even when it says that it is shared.
-  const inProcess = hasInMemoryBacking(store);
+  const db = inMemoryDbOf(store);
   const shared = store.pendingSignalsSharedAcrossProcesses;
-  const seesEveryHolder = inProcess ? !shared && sameInMemoryBacking(store, workflowsStore) : shared;
+  const seesEveryHolder = db ? !shared && db === inMemoryDbOf(workflowsStore) : shared;
   if (!seesEveryHolder) return 'none';
 
   const fencesWrites = await supportsRunFencing(store);
-  return fencesWrites ? { store: store as SignalRunAdmissionStore, inProcess } : 'none';
+  return fencesWrites ? { store: store as SignalRunAdmissionStore, inProcess: db !== undefined } : 'none';
+}
+
+/** `undefined` for a store that isn't in memory, or that comes from another copy of this package. */
+function inMemoryDbOf(store: object | undefined): InMemoryDB | undefined {
+  const db = (store as { __inMemoryDb?: unknown } | undefined)?.__inMemoryDb;
+  return db instanceof InMemoryDB ? db : undefined;
 }

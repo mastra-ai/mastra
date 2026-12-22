@@ -55,7 +55,7 @@ import { getRunRegistryEntry } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun, savedWorkflowState } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
-import { findAdmissionStore } from './thread-admission';
+import { ThreadStoreLookup } from './thread-admission';
 import type { AdmissionAnswer, FoundStore, SignalRunAdmissionStore } from './thread-admission';
 import {
   isActiveSnapshot,
@@ -155,6 +155,7 @@ const WORKFLOW_INPUT_ERROR_IDS = {
 export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   #workflow: DurableWorkflow | null = null;
   #warnedPersistencePolicy = false;
+  readonly #threadStores = new ThreadStoreLookup();
 
   /**
    * Warnings for default options this engine cannot honor when the agent inherits it from
@@ -759,7 +760,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     const memoryStorage = memory.hasOwnStorage ? memoryStorageOf(memory) : mastraStorage;
     if (!memoryStorage) return undefined;
 
-    const found = findAdmissionStore(mastraStorage, memoryStorage, resolveMemory);
+    const found = this.#threadStores.find(mastraStorage, memoryStorage, resolveMemory);
     if (!(found instanceof Promise)) return this.#usableStore(found, buses);
 
     const pending = found.then(store => this.#usableStore(store, buses));
