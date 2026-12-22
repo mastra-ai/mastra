@@ -1237,6 +1237,38 @@ describe('BackgroundTaskManager', () => {
       expect(suspendedChunk.payload.suspendPayload).toEqual({ ask: 'pause' });
     });
 
+    it('includes already-suspended tasks in the existing-task snapshot', async () => {
+      const { task } = await manager.enqueue(
+        { toolName: 't', toolCallId: 'csusp-snap', args: {}, agentId: 'a1', runId: 'r-snap' },
+        ctx(
+          vi.fn(async (_args, opts: any) => {
+            await opts.suspend({ ask: 'later' });
+          }),
+        ),
+      );
+      await tick(200);
+      expect((await manager.getTask(task.id))?.status).toBe('suspended');
+
+      for (const options of [{ runId: 'r-snap' }, { taskId: task.id }]) {
+        const chunks: any[] = [];
+        const abortController = new AbortController();
+        const stream = manager.stream({ ...options, abortSignal: abortController.signal });
+        const consumer = (async () => {
+          for await (const chunk of stream as any) chunks.push(chunk);
+        })();
+        await tick(50);
+        abortController.abort();
+        await consumer;
+
+        expect(chunks).toEqual([
+          expect.objectContaining({
+            type: 'background-task-suspended',
+            payload: expect.objectContaining({ taskId: task.id, suspendPayload: { ask: 'later' } }),
+          }),
+        ]);
+      }
+    });
+
     it('resumes a suspended task with resumeData and the suspended tool run id', async () => {
       const executeFn = vi.fn(async (args, opts: any) => {
         if (!opts.resumeData) {

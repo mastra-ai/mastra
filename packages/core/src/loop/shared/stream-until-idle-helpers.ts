@@ -28,6 +28,8 @@ import { deepMerge } from '../../utils';
 
 /** Upper bound on the startup task-adoption lookup; past it the wrapper tracks events only. */
 const ADOPT_LOOKUP_TIMEOUT_MS = 5_000;
+/** Bound on waiting for the background-result subscription before the first turn. */
+const SUBSCRIBE_READY_TIMEOUT_MS = 5_000;
 
 /** Inner-run chunks after which the run is parked, waiting to be resumed. */
 const PARKING_CHUNKS = new Set(['tool-call-approval', 'tool-call-suspended']);
@@ -771,12 +773,20 @@ export async function runIdleLoop<
   });
 
   // --- Subscribe to background task events ---
+  // The subscription only sees events published after it is in place, so the
+  // first turn waits for it: a task dispatched and finished before then would
+  // otherwise never reach this wrapper.
+  let markSubscribed!: () => void;
+  const subscribed = new Promise<void>(resolve => {
+    markSubscribed = resolve;
+  });
   const bgStream = deps.bgManager.stream({
     agentId: agent.id,
     threadId,
     resourceId,
     abortSignal: outerAbort.signal,
     includeExisting: false,
+    onSubscribed: () => markSubscribed(),
   });
   const bgReader = bgStream.getReader();
   void (async () => {
@@ -881,6 +891,16 @@ export async function runIdleLoop<
 
   let first: TFirstResult;
   try {
+    // Bounded so a hung pubsub cannot block the turn; past the bound the
+    // wrapper behaves as if subscribed.
+    await Promise.race([
+      subscribed,
+      new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, SUBSCRIBE_READY_TIMEOUT_MS);
+        (timer as { unref?: () => void }).unref?.();
+        void subscribed.finally(() => clearTimeout(timer));
+      }),
+    ]);
     first = await firstTurn(initialStreamOpts);
   } catch (err) {
     forceClose();

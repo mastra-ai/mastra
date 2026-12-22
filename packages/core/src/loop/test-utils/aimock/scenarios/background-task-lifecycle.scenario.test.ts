@@ -51,6 +51,10 @@ const BG_CONFIG = { enabled: true, globalConcurrency: 5, perAgentConcurrency: 3 
 // `startFrom: 'latest'`, like a fresh Redis Streams fan-out reader anchored at the stream start.
 class RetainingPubSub extends EventEmitterPubSub {
   #history = new Map<string, Event[]>();
+  /** Delay before a live-tail subscription is anchored; events published meanwhile are missed, as on Redis Streams. */
+  constructor(private readonly latestAnchorDelayMs = 0) {
+    super();
+  }
   override async publish(
     topic: string,
     event: Omit<Event, 'id' | 'createdAt'>,
@@ -62,6 +66,9 @@ class RetainingPubSub extends EventEmitterPubSub {
     return super.publish(topic, event, options);
   }
   override async subscribe(topic: string, cb: EventCallback, options?: SubscribeOptions): Promise<void> {
+    if (options?.startFrom === 'latest' && this.latestAnchorDelayMs > 0) {
+      await new Promise(resolve => setTimeout(resolve, this.latestAnchorDelayMs));
+    }
     await super.subscribe(topic, cb, options);
     if (options?.group || options?.startFrom === 'latest') return;
     for (const event of this.#history.get(topic) ?? []) void cb(event, async () => {});
@@ -476,6 +483,50 @@ describeForAllEngines(
       expect(second.filter(c => c.type.startsWith('background-task-'))).toEqual([]);
       expect(textOf(second)).toBe('You are welcome.');
       expect(llm.getRequests().length - afterFirst).toBe(1);
+    }, 30_000);
+
+    it('streamUntilIdle receives a result that finishes before its subscription is anchored', async () => {
+      const llm = getMock();
+      const memory = new MockMemory();
+      const shared = await createSharedAgent(llm, {
+        tools: { research: makeResearchTool() },
+        agentBackgroundTasks: { tools: { research: true } },
+        backgroundTasks: BG_CONFIG,
+        memory,
+        engine,
+        pubsub: new RetainingPubSub(1_500),
+      });
+      const isUser = (req: any) =>
+        (req?.messages ?? []).some((m: any) => m.role === 'user' && m.content === 'Research ions');
+      const hasTool = (req: any) => (req?.messages ?? []).some((m: any) => m.role === 'tool');
+      llm.on(
+        { endpoint: 'chat', predicate: (req: any) => isUser(req) && !hasTool(req) },
+        { toolCalls: [{ id: 'call-bg-anchor', name: 'research', arguments: { topic: 'ions' } }] },
+      );
+      llm.on(
+        { endpoint: 'chat', predicate: (req: any) => isUser(req) && hasTool(req) },
+        { content: 'Ions research is done.' },
+      );
+
+      const { output } = await runLoopScenario({
+        engine,
+        llm,
+        prompt: 'Research ions',
+        sharedAgent: shared,
+        fixtures: () => {},
+        memory,
+        threadId: 'bg-idle-anchor-thread',
+        resourceId: 'bg-idle-anchor-user',
+        streamUntilIdle: true,
+        manualStreamConsumption: true,
+      });
+
+      const chunks = await Promise.race([
+        collect(output.fullStream as AsyncIterable<unknown>),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('wrapper never closed')), 15_000)),
+      ]);
+      expect(chunks.filter(c => c.type === 'background-task-completed')).toHaveLength(1);
+      expect(textOf(chunks)).toContain('Ions research is done.');
     }, 30_000);
 
     it('streamUntilIdle closes after one turn when no background task is dispatched', async () => {

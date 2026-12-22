@@ -1009,6 +1009,8 @@ export class BackgroundTaskManager {
     abortSignal?: AbortSignal;
     includeExisting?: boolean;
     allResources?: boolean;
+    /** Called once the live subscription is in place (or failed). Events published before this are not delivered. */
+    onSubscribed?: () => void;
   }): ReadableStream<Record<string, unknown>> {
     const manager = this;
     const pubsub = this.pubsub;
@@ -1021,6 +1023,7 @@ export class BackgroundTaskManager {
       taskId,
       includeExisting = true,
       allResources = false,
+      onSubscribed,
     } = options ?? {};
     const matchesResource = (taskResourceId: string | null | undefined) => {
       if (resourceId !== undefined) return taskResourceId === resourceId;
@@ -1112,7 +1115,11 @@ export class BackgroundTaskManager {
         // Live events only: tasks that already exist come from the `includeExisting` snapshot. A
         // retaining transport (Redis Streams) would otherwise replay an earlier run's completion
         // into this stream and trigger an extra continuation turn.
-        await pubsub.subscribe(TOPIC_RESULT, handler, { startFrom: 'latest' });
+        try {
+          await pubsub.subscribe(TOPIC_RESULT, handler, { startFrom: 'latest' });
+        } finally {
+          onSubscribed?.();
+        }
 
         const close = () => {
           void pubsub.unsubscribe(TOPIC_RESULT, handler);
@@ -1130,52 +1137,45 @@ export class BackgroundTaskManager {
 
         // 2. Emit snapshot of existing in-flight tasks (running + suspended).
         if (!includeExisting) return;
+        const snapshotChunk = (task: BackgroundTask) => {
+          const base = {
+            taskId: task.id,
+            toolName: task.toolName,
+            toolCallId: task.toolCallId,
+            agentId: task.agentId,
+            runId: task.runId,
+            args: task.args,
+          };
+          return task.status === 'suspended'
+            ? {
+                type: 'background-task-suspended',
+                payload: { ...base, suspendPayload: task.suspendPayload, suspendedAt: task.suspendedAt },
+              }
+            : { type: 'background-task-running', payload: { ...base, startedAt: task.startedAt } };
+        };
         try {
           const storage = await manager.getStorage();
-          if (taskId) {
-            const task = await storage.getTask(taskId);
-            if (task && task.status === 'running' && matchesResource(task.resourceId)) {
-              controller.enqueue({
-                type: 'background-task-running',
-                payload: {
-                  taskId: task.id,
-                  toolName: task.toolName,
-                  toolCallId: task.toolCallId,
-                  agentId: task.agentId,
-                  runId: task.runId,
-                  startedAt: task.startedAt,
-                  args: task.args,
-                },
-              });
-            }
-          } else {
-            const { tasks: existing } = await storage.listTasks({
-              agentId,
-              runId,
-              threadId,
-              resourceId,
-              status: ['running'],
-            });
+          const existing = taskId
+            ? [await storage.getTask(taskId)].filter(
+                (task): task is BackgroundTask => !!task && (task.status === 'running' || task.status === 'suspended'),
+              )
+            : (
+                await storage.listTasks({
+                  agentId,
+                  runId,
+                  threadId,
+                  resourceId,
+                  status: ['running', 'suspended'],
+                })
+              ).tasks;
 
-            for (const task of existing) {
-              if (abortSignal?.aborted) break;
-              if (!matchesResource(task.resourceId)) continue;
-              try {
-                controller.enqueue({
-                  type: 'background-task-running',
-                  payload: {
-                    taskId: task.id,
-                    toolName: task.toolName,
-                    toolCallId: task.toolCallId,
-                    agentId: task.agentId,
-                    runId: task.runId,
-                    startedAt: task.startedAt,
-                    args: task.args,
-                  },
-                });
-              } catch {
-                break;
-              }
+          for (const task of existing) {
+            if (abortSignal?.aborted) break;
+            if (!matchesResource(task.resourceId)) continue;
+            try {
+              controller.enqueue(snapshotChunk(task));
+            } catch {
+              break;
             }
           }
         } catch {

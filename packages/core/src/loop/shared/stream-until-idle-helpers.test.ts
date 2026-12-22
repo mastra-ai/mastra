@@ -63,7 +63,7 @@ const runIdleLoopWithDeps = (deps: {
       bgManager: {
         config: {},
         listTasks: deps.listTasks,
-        stream: () => deps.bgStream,
+        stream: (opts?: { onSubscribed?: () => void }) => (opts?.onSubscribed?.(), deps.bgStream),
       } as any,
     },
     deps.firstTurn ?? (async () => ({ fullStream: streamOf(textChunks('first answer')), runId: 'run-1' })),
@@ -108,7 +108,7 @@ describe('runIdleLoop detaches pending durable continuations (COR-1489)', () => 
           bgManager: {
             config: {},
             listTasks: async () => ({ tasks: [{ id: 'task-1' }], total: 1 }),
-            stream: () => bg.stream,
+            stream: (opts?: { onSubscribed?: () => void }) => (opts?.onSubscribed?.(), bg.stream),
           } as any,
         },
         async () => ({ fullStream: streamOf(textChunks('first answer')), runId: 'first-run' }),
@@ -274,7 +274,11 @@ describe('runIdleLoop adopts tasks started by a prior wrapper (#26841)', () => {
       {},
       {
         activeStreams: new Map(),
-        bgManager: { config: {}, listTasks, stream: () => bg.stream } as any,
+        bgManager: {
+          config: {},
+          listTasks,
+          stream: (opts?: { onSubscribed?: () => void }) => (opts?.onSubscribed?.(), bg.stream),
+        } as any,
       },
       async () => ({ fullStream: streamOf(textChunks('first answer')), runId: 'run-1' }),
       continuation,
@@ -327,7 +331,14 @@ describe('runIdleLoop adopts tasks started by a prior wrapper (#26841)', () => {
     const ctx = await runIdleLoop(
       makeAgent(),
       {},
-      { activeStreams: new Map(), bgManager: { config: {}, listTasks: vi.fn(), stream: () => bg.stream } as any },
+      {
+        activeStreams: new Map(),
+        bgManager: {
+          config: {},
+          listTasks: vi.fn(),
+          stream: (opts?: { onSubscribed?: () => void }) => (opts?.onSubscribed?.(), bg.stream),
+        } as any,
+      },
       async () => ({ fullStream: firstStream, runId: 'run-1' }),
       continuation,
       (_first: unknown, loopCtx: any) => loopCtx,
