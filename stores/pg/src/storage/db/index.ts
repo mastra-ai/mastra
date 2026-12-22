@@ -614,14 +614,15 @@ export class PgDB extends MastraBase {
     if (cached) return cached;
 
     const schema = this.schemaName || 'public';
-    const rows = await this.client.manyOrNone<{ column_name: string }>(
-      `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2`,
+    const rows = await this.client.manyOrNone<{ column_name: string; data_type: string }>(
+      `SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2`,
       [schema, tableName],
     );
 
     const columns = new Set(rows.map(r => r.column_name));
     if (columns.size > 0) {
       this.tableColumnsCache.set(tableName, columns);
+      this.columnTypeCache.set(tableName, new Map(rows.map(r => [r.column_name, r.data_type])));
     }
     return columns;
   }
@@ -2165,11 +2166,7 @@ export class PgDB extends MastraBase {
     }>;
   }): Promise<void> {
     try {
-      await this.client.tx(async tx => {
-        for (const { keys, data } of updates) {
-          await this.executeUpdate(tx, { tableName, keys, data });
-        }
-      });
+      await this.executeBatchUpdate({ tableName, updates });
     } catch (error) {
       throw new MastraError(
         {
@@ -2187,9 +2184,9 @@ export class PgDB extends MastraBase {
   }
 
   /**
-   * Runs one UPDATE per record in a transaction, changing a row only while every
-   * column in `nullColumns` is still NULL. Never inserts. Returns, in input order,
-   * whether each update changed a row.
+   * Updates records in a transaction, changing a row only while every column in
+   * `nullColumns` is still NULL. Never inserts. Returns, in input order, whether
+   * each update changed a row.
    */
   async batchUpdateWhereNull({
     tableName,
@@ -2203,23 +2200,8 @@ export class PgDB extends MastraBase {
     }>;
     nullColumns: string[];
   }): Promise<boolean[]> {
-    const nullConditions = nullColumns
-      .map(column => ` AND "${parseSqlIdentifier(column, 'column name')}" IS NULL`)
-      .join('');
     try {
-      return await this.client.tx(async tx => {
-        const applied: boolean[] = [];
-        for (const update of updates) {
-          const query = await this.buildUpdateQuery({ tableName, ...update });
-          if (!query) {
-            applied.push(false);
-            continue;
-          }
-          const rows = await tx.any(`${query.sql}${nullConditions} RETURNING 1`, query.values);
-          applied.push(rows.length > 0);
-        }
-        return applied;
-      });
+      return await this.executeBatchUpdate({ tableName, updates, nullColumns });
     } catch (error) {
       throw new MastraError(
         {
@@ -2416,6 +2398,92 @@ export class PgDB extends MastraBase {
     if (!query) return; // Nothing to update after filtering
 
     await client.none(query.sql, query.values);
+  }
+
+  /**
+   * Sends one multi-row UPDATE per group of records that set the same columns, instead of
+   * one UPDATE per record, in one transaction. A row that is updated again goes into a later
+   * statement, so its updates still apply in input order. Returns, in input order, whether
+   * each update changed a row.
+   */
+  private async executeBatchUpdate({
+    tableName,
+    updates,
+    nullColumns = [],
+  }: {
+    tableName: TABLE_NAMES;
+    updates: Array<{ keys: Record<string, any>; data: Record<string, any> }>;
+    nullColumns?: string[];
+  }): Promise<boolean[]> {
+    type Group = { keyColumns: string[]; setColumns: string[]; rows: QueryValues[] };
+    const updatesPerRow = new Map<string, number>();
+    const rounds: Map<string, Group>[] = [];
+
+    for (const [index, { keys, data }] of updates.entries()) {
+      const filteredData = await this.filterRecordToKnownColumns(tableName, data);
+      const setColumns = Object.keys(filteredData);
+      if (setColumns.length === 0) continue;
+
+      const keyColumns = Object.keys(keys);
+      const keyValues = keyColumns.map(column => this.prepareValue(keys[column], column, tableName));
+      const row = JSON.stringify([keyColumns, keyValues]);
+      const round = updatesPerRow.get(row) ?? 0;
+      updatesPerRow.set(row, round + 1);
+
+      const groups = (rounds[round] ??= new Map());
+      const shape = JSON.stringify([keyColumns, setColumns]);
+      let group = groups.get(shape);
+      if (!group) {
+        group = { keyColumns, setColumns, rows: [] };
+        groups.set(shape, group);
+      }
+      const setValues = setColumns.map(column => this.prepareValue(filteredData[column], column, tableName));
+      group.rows.push([index, ...keyValues, ...setValues]);
+    }
+
+    const fullTableName = getTableName({ indexName: tableName, schemaName: getSchemaName(this.schemaName) });
+    const nullConditions = nullColumns
+      .map(column => ` AND t."${parseSqlIdentifier(column, 'column name')}" IS NULL`)
+      .join('');
+    // The VALUES list carries every parameter as text, so each column is cast to its own type.
+    const cast = async (column: string) => {
+      const type = await this.getColumnType(tableName, column);
+      return type && /^[a-z ]+$/.test(type) ? `::${type}` : '';
+    };
+
+    const statements: { sql: string; values: QueryValues }[] = [];
+    for (const groups of rounds) {
+      for (const { keyColumns, setColumns, rows } of groups.values()) {
+        const keyConditions: string[] = [];
+        for (const [i, column] of keyColumns.entries()) {
+          keyConditions.push(`t."${parseSqlIdentifier(column, 'column name')}" = v.k${i}${await cast(column)}`);
+        }
+        const assignments: string[] = [];
+        for (const [i, column] of setColumns.entries()) {
+          assignments.push(`"${parseSqlIdentifier(column, 'column name')}" = v.c${i}${await cast(column)}`);
+        }
+        const aliases = ['i', ...keyColumns.map((_, i) => `k${i}`), ...setColumns.map((_, i) => `c${i}`)];
+
+        const chunkSize = this.getChunkRowLimit(aliases.length);
+        for (let start = 0; start < rows.length; start += chunkSize) {
+          const chunk = rows.slice(start, start + chunkSize);
+          let bindIndex = 1;
+          const tuples = chunk.map(row => `(${row.map(() => `$${bindIndex++}`).join(', ')})`);
+          statements.push({
+            sql: `UPDATE ${fullTableName} AS t SET ${assignments.join(', ')} FROM (VALUES ${tuples.join(', ')}) AS v(${aliases.join(', ')}) WHERE ${keyConditions.join(' AND ')}${nullConditions} RETURNING v.i::int AS i`,
+            values: chunk.flat(),
+          });
+        }
+      }
+    }
+
+    const applied = updates.map(() => false);
+    await this.client.tx(async tx => {
+      for (const { sql, values } of statements) {
+        for (const { i } of await tx.any<{ i: number }>(sql, values)) applied[i] = true;
+      }
+    });
+    return applied;
   }
 
   private async buildUpdateQuery({
