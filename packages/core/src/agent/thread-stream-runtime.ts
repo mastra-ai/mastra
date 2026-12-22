@@ -10015,6 +10015,7 @@ export class AgentThreadStreamRuntime {
           });
           // The stream ended here with no terminal event, so nothing else drops its tracker. A parked one keeps it.
           remoteStreams.forget(streamId);
+          readOnlyStreamIds.delete(streamId);
         }
         remoteRun.done = true;
         while (remoteRun.waiters.length) remoteRun.waiters.shift()?.();
