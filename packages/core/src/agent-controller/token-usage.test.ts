@@ -753,6 +753,53 @@ describe('step-finish token usage extraction', () => {
     },
   );
 
+  it.each([
+    ['a regular', undefined],
+    ['a durable', { executionEngine: 'evented' as const }],
+  ])(
+    "counts the tokens a model step reported before it failed in the thread's total, on %s run",
+    async (_, durable) => {
+      const storage = new InMemoryStore();
+      const agent = new Agent({
+        id: 'failed-step-usage',
+        name: 'Failed step usage',
+        instructions: 'Test',
+        model: new MockLanguageModelV2({
+          doStream: async () => ({
+            stream: convertArrayToReadableStream([
+              { type: 'text-start', id: 'answer' },
+              { type: 'text-delta', id: 'answer', delta: 'Partial' },
+              { type: 'text-end', id: 'answer' },
+              { type: 'finish', finishReason: 'stop', usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } },
+              { type: 'error', error: new Error('Stream broke') },
+            ]),
+          }),
+        }),
+        ...(durable && { durable }),
+      });
+      new Mastra({ agents: { agent }, storage, logger: false });
+      controller = new AgentController({
+        id: 'failed-step-usage-controller',
+        agent,
+        storage,
+        workspace: createMockWorkspace(),
+        modes: [{ id: 'default', name: 'Default', default: true }],
+      });
+      await controller.init();
+      session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+      const thread = await session.thread.create();
+
+      await session.sendMessage({ content: 'Answer' }).catch(() => {});
+
+      await expect
+        .poll(
+          async () =>
+            (await (await storage.getStore('memory'))?.getThreadById({ threadId: thread.id }))?.metadata?.tokenUsage,
+        )
+        .toMatchObject({ promptTokens: 5, completionTokens: 2, totalTokens: 7 });
+    },
+  );
+
   it("saves a step's usage when its event is delivered again after the first save failed", async () => {
     const storage = new InMemoryStore();
     controller = createController(storage);
@@ -776,6 +823,34 @@ describe('step-finish token usage extraction', () => {
       promptTokens: 5,
       completionTokens: 2,
       totalTokens: 7,
+    });
+  });
+
+  it('counts each step once when more steps waited for a save than the saved event ids hold', async () => {
+    const storage = new InMemoryStore();
+    controller = createController(storage);
+    await controller.init();
+    session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    const thread = await session.thread.create();
+    const memory = (await storage.getStore('memory'))!;
+    const save = memory.saveThread.bind(memory);
+    let failures = 0;
+    vi.spyOn(memory, 'saveThread').mockImplementation(async input => {
+      if (input.thread.metadata?.tokenUsage && failures++ < 100) throw new Error('Injected save failure');
+      return save(input);
+    });
+    const record = await runStepRecorder(session);
+    const step = (n: number) => ({
+      usage: { inputTokens: 1, outputTokens: 0, totalTokens: 1 },
+      eventId: `run-1:step:${n}`,
+    });
+
+    for (let n = 1; n <= 101; n++) await record(step(n));
+    await record(step(1));
+
+    expect((await memory.getThreadById({ threadId: thread.id }))?.metadata?.tokenUsage).toMatchObject({
+      promptTokens: 101,
+      totalTokens: 101,
     });
   });
 
