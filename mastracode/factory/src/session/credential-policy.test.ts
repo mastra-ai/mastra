@@ -22,7 +22,6 @@ import {
   resetTenantCredentialResolverForTests,
 } from '../routes/tenant-credentials.js';
 import { FactoryStartCoordinator } from '../rules/start-coordinator.js';
-import { factoryPrincipalId } from '../storage/domains/projects/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { resolveFactoryCredentialTenant } from './credential-policy.js';
 import { hydrateSessionDefaultModel } from './default-model-hydration.js';
@@ -243,28 +242,6 @@ describe('trusted Factory credential policy', () => {
       expect(resolveTenantFromRequestContext(ctx)).toEqual({ orgId: ORG, userId: OWNER, credentialScope: 'user' });
       expect(resolveCredentialStore(ctx)?.getStoredApiKey('openai-codex')).toBe('owner-key');
     }
-  });
-
-  it('says nobody can connect personal credentials for a session the Factory started itself', async () => {
-    const { seed, sourceControl, project, context } = await setup();
-    await seed.projects.update({ orgId: ORG, id: project.id, input: { modelScope: 'user' } });
-    const factoryId = factoryPrincipalId(project.id);
-    const { sessionId } = await ensureFactorySourceSession({
-      sourceControl,
-      orgId: ORG,
-      factoryProjectId: project.id,
-      branch: 'automatic-run',
-      attributeToUserId: factoryId,
-    });
-    const ctx = context(sessionId);
-    await prepareCredentialTenant(ctx);
-
-    expect(resolveTenantFromRequestContext(ctx)).toEqual({
-      orgId: ORG,
-      userId: factoryId,
-      credentialScope: 'user',
-      noPersonalCredentials: true,
-    });
   });
 
   it('finds the source session by its session id when the session runs under the Factory or user resource', async () => {

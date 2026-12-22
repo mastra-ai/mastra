@@ -1,6 +1,6 @@
 import type { FactoryProject, FactoryUserSession, LiveSessionResponse, WorkItem } from '@mastra/client-js';
 import { createContext, useContext } from 'react';
-import type { AnchorHTMLAttributes, ComponentType, ForwardRefExoticComponent, ReactNode, RefAttributes } from 'react';
+import type { AnchorHTMLAttributes, ComponentType, ForwardRefExoticComponent, RefAttributes } from 'react';
 
 import type { ModelDefaultsAnchor, SettingsSection, VOICE_INPUT_ANCHOR } from '../services/sessionSettings';
 
@@ -136,19 +136,7 @@ export interface SessionHostData {
   invalidateSessions(projectId: string | undefined): Promise<void>;
 }
 
-export interface SessionConnectProviderProps {
-  /** The provider the session's model runs on, e.g. `openai`. */
-  provider: string;
-  /** Whose credential the session runs on: the viewer's own, or the organization's. */
-  scope: 'user' | 'org';
-  /** Shown instead when the viewer can't connect the provider here, or it is connected already. */
-  fallback: ReactNode;
-  onConnected: () => void;
-}
-
 export interface SessionSlots {
-  /** Connects a stopped run's provider from its error card. Without it the card links to the credential settings. */
-  ConnectProvider?: ComponentType<SessionConnectProviderProps>;
   /**
    * The `submit_plan` card, reading the plan file the call points at. Compose it from
    * `SubmitPlanCard` and `SubmitPlanCardSkeleton`. Without it a plan shows only when the call carries it inline.

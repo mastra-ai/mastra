@@ -18,7 +18,7 @@ export interface ProviderConnectionDialogsProps {
   onCompleteOAuth: () => void;
 }
 
-/** The two ways a provider gets connected during Factory setup, and from a stopped run's error card. */
+/** The two ways a provider gets connected during Factory setup. */
 export function ProviderConnectionDialogs({
   keyProvider,
   oauth,

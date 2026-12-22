@@ -6,7 +6,7 @@ import type { RequestContext } from '@mastra/core/request-context';
 import { UUID_PATTERN } from '../routes/contracts.js';
 import { tenantOrgId } from '../routes/provider-credentials.js';
 import type { ModelDefaultRecord, ModelDefaultsStorage } from '../storage/domains/model-defaults/base.js';
-import { effectiveModelScope, isFactoryPrincipalId } from '../storage/domains/projects/base.js';
+import { effectiveModelScope } from '../storage/domains/projects/base.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { SourceControlSessionLookup } from './factory-session.js';
 import { threadRunBinding } from './session-threads.js';
@@ -89,8 +89,6 @@ export async function resolveFactoryModelPolicy(
       orgId: project.orgId,
       userId: sourceSession.userId,
       credentialScope: effectiveModelScope(project.modelScope, binding ? 'run' : 'session'),
-      // The Factory started this session itself, and nobody can sign in as the Factory.
-      ...(isFactoryPrincipalId(sourceSession.userId) ? { noPersonalCredentials: true as const } : {}),
     },
   };
 }

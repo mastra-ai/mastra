@@ -3,7 +3,6 @@ import { useChatConnection } from '../context/useChatConnection';
 import { useChatSessionActions } from '../context/useChatSessionActions';
 import { useChatSessionContext } from '../context/useChatSessionContext';
 import { useChatTranscript } from '../context/useChatTranscript';
-import { useIsLatestFailure } from '../hooks/useIsLatestFailure';
 import { Button } from '@/ds/components/Button';
 
 const CONTINUE_PROMPT = 'Continue from where you stopped.';
@@ -13,7 +12,9 @@ export function ContinueRunAction({ entryId }: { entryId: string }) {
   const transcript = useChatTranscript();
   const { status, threadId: boundThreadId } = useChatConnection();
   const { send, sending, switchingThread } = useChatSessionActions();
-  const latestFailure = useIsLatestFailure(entryId);
+  const latestFailure =
+    transcript.transcript.entries.findLast(entry => entry.kind !== 'notice' || entry.error !== undefined)?.id ===
+    entryId;
   // A message goes to the bound thread, which lags the displayed one while a thread switch is in flight.
   const displayedThreadIsBound = boundThreadId !== undefined && transcript.transcript.threadId === boundThreadId;
   if (!sessionEnabled || !latestFailure || !displayedThreadIsBound) return null;

@@ -26,8 +26,6 @@ export interface CredentialTenant {
   userId: string;
   /** Exclusive credential scope for this request. */
   credentialScope: CredentialScope;
-  /** No person is behind `userId`, so nobody can connect personal credentials for it. Set by the host. */
-  noPersonalCredentials?: true;
 }
 
 /**

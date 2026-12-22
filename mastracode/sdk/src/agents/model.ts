@@ -360,17 +360,7 @@ function resolveModelForRequest(modelId: string, options?: Parameters<typeof res
     // personal sign-in can't tell why an organization-scoped Factory fails.
     const factoryScope = resolveCredentialScope(options?.requestContext) === 'factory';
     // Nobody chose this model, so naming it would only confuse.
-    const unchosenModel = isUnchosenModel(options?.requestContext, modelId);
-    // Connecting a provider can't help here, whoever does it: only the routing decides which credentials apply.
-    if (!factoryScope && resolveTenantFromRequestContext(options?.requestContext)?.noPersonalCredentials) {
-      const missing = unchosenModel
-        ? 'No model is set for this chat.'
-        : `No usable ${providerId} credential is available for ${normalizedModelId}.`;
-      throw new ProviderAuthRequiredError(
-        `${missing} This session runs as the Factory, which has no personal credentials, but model routing sends it to personal ones. Switch model routing to Hybrid or Factory under Settings → Models, then try again.`,
-      );
-    }
-    if (unchosenModel) {
+    if (isUnchosenModel(options?.requestContext, modelId)) {
       throw new ProviderAuthRequiredError(
         factoryScope
           ? 'No model is set for this chat, and the organization has no usable model provider. Add one under Settings → Models, then start a new chat or pick a model in this one.'

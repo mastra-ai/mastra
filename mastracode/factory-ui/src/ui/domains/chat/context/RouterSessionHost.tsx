@@ -34,7 +34,6 @@ import type { FactoryUserSession } from '@internal/factory-contract';
 import { settingsSectionPath } from '../../settings/settingsSections';
 import { relationshipPath } from '../../factory/services/relationshipPath';
 import { cardPath, factoryHomePath, newUserSessionPath, threadPath } from '../../workspaces/services/factoryPaths';
-import { ConnectProviderAction } from '../components/ConnectProviderAction';
 import { FactorySubmitPlanCard } from '../components/FactorySubmitPlanCard';
 import { AGENT_CONTROLLER_ID } from '../services/constants';
 import { SessionHostContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
@@ -48,7 +47,6 @@ import type {
 } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
 
 export const FACTORY_SESSION_SLOTS: SessionSlots = {
-  ConnectProvider: ConnectProviderAction,
   SubmitPlan: FactorySubmitPlanCard,
 };
 
