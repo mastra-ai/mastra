@@ -7740,49 +7740,21 @@ export const API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
-  "GET /vault/requests/:requestId": {
-    "method": "GET",
-    "path": "/vault/requests/:requestId",
-    "pathParams": [
-      "requestId"
-    ],
-    "queryParams": [],
-    "bodyParams": [],
-    "hasQuery": false,
-    "hasBody": false,
-    "responseShape": {
-      "kind": "single"
-    }
-  },
-  "POST /vault/requests/:requestId/submit": {
+  "POST /vault/requests/submit": {
     "method": "POST",
-    "path": "/vault/requests/:requestId/submit",
-    "pathParams": [
-      "requestId"
-    ],
+    "path": "/vault/requests/submit",
+    "pathParams": [],
     "queryParams": [],
     "bodyParams": [
       "hosts",
+      "ticket",
       "values"
     ],
     "hasQuery": false,
     "hasBody": true,
     "responseShape": {
-      "kind": "single"
-    }
-  },
-  "POST /vault/requests/:requestId/decline": {
-    "method": "POST",
-    "path": "/vault/requests/:requestId/decline",
-    "pathParams": [
-      "requestId"
-    ],
-    "queryParams": [],
-    "bodyParams": [],
-    "hasQuery": false,
-    "hasBody": false,
-    "responseShape": {
-      "kind": "single"
+      "kind": "object-property",
+      "listProperty": "hosts"
     }
   }
 } as const;

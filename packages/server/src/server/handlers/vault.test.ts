@@ -5,7 +5,7 @@ import { HmacGrantSigner, LocalEncryption, Vault } from '@mastra/core/vault/ee';
 import { describe, expect, it } from 'vitest';
 import { MASTRA_NORMALIZED_USER_KEY } from '../constants';
 import { getEffectivePermission } from '../server-adapter/routes/permissions';
-import { DECLINE_VAULT_REQUEST_ROUTE, GET_VAULT_REQUEST_ROUTE, SUBMIT_VAULT_REQUEST_ROUTE } from './vault';
+import { SUBMIT_VAULT_REQUEST_ROUTE } from './vault';
 
 const values = { username: 'octo', password: 'hunter2-secret' };
 
@@ -19,6 +19,7 @@ async function setup() {
   const storage = new InMemoryStore();
   await storage.init();
   const vault = new Vault({
+    orgId: 'o',
     storage: (await storage.getStore('vault'))!,
     encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
     signer: new HmacGrantSigner([{ id: 'test', secret: 'x'.repeat(32) }]),
@@ -28,66 +29,49 @@ async function setup() {
     { orgId: 'o', principal: { userId: 'u', agentId: 'a' } },
     { label: 'Acme', hosts: ['api.acme.test'], fields: [{ name: 'username', secret: false }, { name: 'password' }] },
   );
-  const call = (route: any, requestContext: RequestContext, extra = {}) =>
-    route.handler({ mastra, requestContext, requestId: request.id, ...extra });
-  return { vault, call };
+  const submit = (requestContext: RequestContext, extra = {}) =>
+    (SUBMIT_VAULT_REQUEST_ROUTE as any).handler({ mastra, requestContext, ticket: request.ticket, values, ...extra });
+  return { vault, submit };
 }
 
-describe('Vault credential request routes', () => {
+describe('Vault credential submit route', () => {
   it('stores a submission as a grant without returning the values', async () => {
-    const { vault, call } = await setup();
-    expect(await call(GET_VAULT_REQUEST_ROUTE, as('u'))).toMatchObject({ status: 'pending', hosts: ['api.acme.test'] });
-
-    const done = await call(SUBMIT_VAULT_REQUEST_ROUTE, as('u'), { values });
-    expect(done.status).toBe('fulfilled');
-    expect(JSON.stringify(done)).not.toContain('hunter2');
+    const { vault, submit } = await setup();
+    const done = await submit(as('u'));
+    expect(done).toEqual({ grantId: expect.any(String), hosts: ['api.acme.test'] });
     expect(await vault.grants.list({ orgId: 'o', userId: 'u' })).toMatchObject([{ id: done.grantId }]);
-
-    await expect(call(SUBMIT_VAULT_REQUEST_ROUTE, as('u'), { values })).rejects.toMatchObject({ status: 409 });
+    await expect(submit(as('u'))).rejects.toMatchObject({ status: 409 });
   });
 
   it('requires a user set by server auth', async () => {
-    const { call } = await setup();
+    const { submit } = await setup();
     const forged = as();
     forged.set('user', { id: 'u' });
-    for (const route of [GET_VAULT_REQUEST_ROUTE, SUBMIT_VAULT_REQUEST_ROUTE, DECLINE_VAULT_REQUEST_ROUTE]) {
-      await expect(call(route, forged, { values })).rejects.toMatchObject({ status: 401 });
-    }
+    await expect(submit(forged)).rejects.toMatchObject({ status: 401 });
   });
 
-  it("reports another user's request as missing", async () => {
-    const { vault, call } = await setup();
-    for (const route of [GET_VAULT_REQUEST_ROUTE, SUBMIT_VAULT_REQUEST_ROUTE, DECLINE_VAULT_REQUEST_ROUTE]) {
-      await expect(call(route, as('mallory'), { values })).rejects.toMatchObject({ status: 404 });
-    }
+  it("reports another user's or a forged ticket as missing", async () => {
+    const { vault, submit } = await setup();
+    await expect(submit(as('mallory'))).rejects.toMatchObject({ status: 404 });
+    await expect(submit(as('u'), { ticket: 'a.b.c' })).rejects.toMatchObject({ status: 404 });
     expect(await vault.grants.list({ orgId: 'o', userId: 'u' })).toHaveLength(0);
   });
 
-  it('refuses hosts that were not requested', async () => {
-    const { call } = await setup();
-    await expect(call(SUBMIT_VAULT_REQUEST_ROUTE, as('u'), { values, hosts: ['evil.test'] })).rejects.toMatchObject({
-      status: 400,
-    });
-  });
-
-  it('declines, and then refuses a submission', async () => {
-    const { call } = await setup();
-    expect((await call(DECLINE_VAULT_REQUEST_ROUTE, as('u'))).status).toBe('declined');
-    await expect(call(SUBMIT_VAULT_REQUEST_ROUTE, as('u'), { values })).rejects.toMatchObject({ status: 409 });
+  it('never echoes a refused value', async () => {
+    const { submit } = await setup();
+    for (const extra of [{ hosts: ['evil.test'] }, { values: { ...values, 'hunter2-field': 'hunter2' } }]) {
+      const error = await submit(as('u'), extra).catch((e: unknown) => e);
+      expect(error).toMatchObject({ status: 400 });
+      expect(String(error.message)).not.toContain('hunter2');
+    }
   });
 
   it('returns 404 when no Vault is configured', async () => {
-    await expect(
-      (GET_VAULT_REQUEST_ROUTE as any).handler({
-        mastra: new Mastra({ logger: false }),
-        requestContext: as('u'),
-        requestId: 'x',
-      }),
-    ).rejects.toMatchObject({ status: 404 });
+    const { submit } = await setup();
+    await expect(submit(as('u'), { mastra: new Mastra({ logger: false }) })).rejects.toMatchObject({ status: 404 });
   });
 
-  it('uses one permission for submit and decline', () => {
+  it('needs the vault:write permission', () => {
     expect(getEffectivePermission(SUBMIT_VAULT_REQUEST_ROUTE)).toBe('vault:write');
-    expect(getEffectivePermission(DECLINE_VAULT_REQUEST_ROUTE)).toBe('vault:write');
   });
 });

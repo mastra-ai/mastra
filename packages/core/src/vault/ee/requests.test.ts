@@ -1,19 +1,29 @@
 import { describe, expect, it } from 'vitest';
+import { MASTRA_NORMALIZED_USER_KEY, RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage';
 import { LocalEncryption } from './encryption';
 import { HmacGrantSigner, Vault } from './index';
 
-async function setup() {
+async function store() {
   const db = new InMemoryStore();
   await db.init();
-  const storage = (await db.getStore('vault'))!;
+  return (await db.getStore('vault'))!;
+}
+
+async function setup(storage?: Awaited<ReturnType<typeof store>>, orgId = 'o') {
   return new Vault({
-    storage,
+    orgId,
+    storage: storage ?? (await store()),
     encryption: new LocalEncryption({ keys: [{ id: 'test', secret: 'e'.repeat(32) }] }),
     signer: new HmacGrantSigner([{ id: 'test', secret: 'x'.repeat(32) }]),
   });
 }
 
+const as = (id: string) => {
+  const rc = new RequestContext();
+  rc.set(MASTRA_NORMALIZED_USER_KEY, { id });
+  return rc;
+};
 const caller = { orgId: 'o', principal: { userId: 'u', agentId: 'a' } } as const;
 const ask = {
   label: 'Acme login',
@@ -26,17 +36,24 @@ describe('Vault credential requests', () => {
   it('turns a submission into a grant delegated to the asking agent, once', async () => {
     const vault = await setup();
     const req = await vault.requests.create(caller, ask);
-    expect(req).toMatchObject({ status: 'pending', userId: 'u', agentId: 'a' });
+    expect(req).toMatchObject({ userId: 'u', agentId: 'a' });
 
-    const done = await vault.requests.submit({ id: req.id, userId: 'u', values, hosts: ['api.acme.test'] });
-    expect(done).toMatchObject({ status: 'fulfilled', hosts: ['api.acme.test'] });
+    const done = await vault.requests.submit({
+      ticket: req.ticket,
+      requestContext: as('u'),
+      values,
+      hosts: ['api.acme.test'],
+    });
+    expect(done).toMatchObject({ id: req.id, hosts: ['api.acme.test'] });
     expect(JSON.stringify(done)).not.toContain('hunter2');
 
     const [grant] = await vault.grants.list({ orgId: 'o', userId: 'u' });
-    expect(grant).toMatchObject({ id: done.grantId, delegateAgentId: 'a', hosts: ['api.acme.test'] });
+    expect(grant).toMatchObject({ id: done.id, delegateAgentId: 'a', hosts: ['api.acme.test'] });
     expect(grant!.credential).toMatchObject({ type: 'fields', fields: ['username', 'password'] });
 
-    await expect(vault.requests.submit({ id: req.id, userId: 'u', values })).rejects.toThrow('no longer open');
+    await expect(vault.requests.submit({ ticket: req.ticket, requestContext: as('u'), values })).rejects.toThrow(
+      'already answered',
+    );
   });
 
   it('sends a requested key in its header without a reference', async () => {
@@ -48,7 +65,7 @@ describe('Vault credential requests', () => {
       header: 'Authorization',
       format: 'Bearer {{token}}',
     });
-    await vault.requests.submit({ id: req.id, userId: 'u', values: { token: 'ghp-secret' } });
+    await vault.requests.submit({ ticket: req.ticket, requestContext: as('u'), values: { token: 'ghp-secret' } });
     const token = await vault.startSession({
       orgId: 'o',
       sessionId: 's',
@@ -74,11 +91,54 @@ describe('Vault credential requests', () => {
     await expect(vault.requests.create(caller, { ...ask, ...extra })).rejects.toThrow(message);
   });
 
-  it('hides requests from other users', async () => {
+  it('works on another server that shares the store and signer', async () => {
+    const storage = await store();
+    const req = await (await setup(storage)).requests.create(caller, ask);
+    const other = await setup(storage);
+    const grant = await other.requests.submit({ ticket: req.ticket, requestContext: as('u'), values });
+    expect((await (await setup(storage)).requests.answer(req))?.id).toBe(grant.id);
+  });
+
+  it('only accepts a ticket from the user and org it was made for', async () => {
+    const storage = await store();
+    const vault = await setup(storage);
+    const { ticket } = await vault.requests.create(caller, ask);
+    const mallory = { ...caller, principal: { userId: 'mallory', agentId: 'a' } };
+    expect(await vault.requests.open({ ticket, caller: mallory })).toBeNull();
+    for (const requestContext of [as('mallory'), new RequestContext(), undefined])
+      await expect(vault.requests.submit({ ticket, requestContext, values })).rejects.toThrow('not found');
+    const otherOrg = await setup(storage, 'o2');
+    await expect(otherOrg.requests.submit({ ticket, requestContext: as('u'), values })).rejects.toThrow('not found');
+    expect(await vault.grants.list({ orgId: 'o', userId: 'u' })).toHaveLength(0);
+  });
+
+  it('refuses an edited ticket and other tokens signed with the same key', async () => {
     const vault = await setup();
-    const req = await vault.requests.create(caller, ask);
-    expect(await vault.requests.get({ id: req.id, userId: 'mallory' })).toBeNull();
-    await expect(vault.requests.submit({ id: req.id, userId: 'mallory', values })).rejects.toThrow('not found');
+    const { ticket } = await vault.requests.create(caller, ask);
+    const [kid, payload, mac] = ticket.split('.') as [string, string, string];
+    const claims = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    const edited = Buffer.from(JSON.stringify({ ...claims, hosts: ['evil.test'] })).toString('base64url');
+    const session = await vault.startSession({
+      orgId: 'o',
+      sessionId: 's',
+      principal: caller.principal,
+      target: { type: 'server', serverId: 's' },
+      ttlMs: 60_000,
+    });
+    for (const bad of [`${kid}.${edited}.${mac}`, session, session.split('.').slice(1).join('.'), '', 'a.b.c'])
+      await expect(vault.requests.submit({ ticket: bad, requestContext: as('u'), values })).rejects.toThrow(
+        'not found',
+      );
+  });
+
+  it('cannot replay a used ticket, before or after its grant is replaced', async () => {
+    const vault = await setup();
+    const first = await vault.requests.create(caller, ask);
+    await vault.requests.submit({ ticket: first.ticket, requestContext: as('u'), values });
+    const second = await vault.requests.create(caller, ask);
+    const live = await vault.requests.submit({ ticket: second.ticket, requestContext: as('u'), values });
+    await expect(vault.requests.submit({ ticket: first.ticket, requestContext: as('u'), values })).rejects.toThrow();
+    expect((await vault.grants.list({ orgId: 'o', userId: 'u' })).map(g => g.id)).toEqual([live.id]);
   });
 
   it('refuses agent-only callers', async () => {
@@ -91,21 +151,21 @@ describe('Vault credential requests', () => {
   it('never lets the user widen hosts or change fields', async () => {
     const vault = await setup();
     const req = await vault.requests.create(caller, ask);
-    await expect(vault.requests.submit({ id: req.id, userId: 'u', values, hosts: ['evil.test'] })).rejects.toThrow(
-      'not requested',
-    );
-    await expect(vault.requests.submit({ id: req.id, userId: 'u', values: { ...values, extra: 'x' } })).rejects.toThrow(
-      'exactly these fields',
-    );
-    expect((await vault.requests.get({ id: req.id, userId: 'u' }))!.status).toBe('pending');
+    await expect(
+      vault.requests.submit({ ticket: req.ticket, requestContext: as('u'), values, hosts: ['evil.test'] }),
+    ).rejects.toThrow('not requested');
+    await expect(
+      vault.requests.submit({ ticket: req.ticket, requestContext: as('u'), values: { ...values, extra: 'x' } }),
+    ).rejects.toThrow('exactly these fields');
+    expect(await vault.requests.answer(req)).toBeNull();
   });
 
   it('allows only one of two concurrent submits', async () => {
     const vault = await setup();
     const req = await vault.requests.create(caller, ask);
     const results = await Promise.allSettled([
-      vault.requests.submit({ id: req.id, userId: 'u', values }),
-      vault.requests.submit({ id: req.id, userId: 'u', values }),
+      vault.requests.submit({ ticket: req.ticket, requestContext: as('u'), values }),
+      vault.requests.submit({ ticket: req.ticket, requestContext: as('u'), values }),
     ]);
     expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
     expect(await vault.grants.list({ orgId: 'o', userId: 'u' })).toHaveLength(1);
@@ -121,15 +181,13 @@ describe('Vault credential requests', () => {
     await expect(vault.requests.create(caller, { ...ask, ...patch })).rejects.toThrow();
   });
 
-  it('caps open requests per user and expires stale ones', async () => {
+  it('expires', async () => {
     const vault = await setup();
-    for (let i = 0; i < 5; i++) await vault.requests.create(caller, ask);
-    await expect(vault.requests.create(caller, ask)).rejects.toThrow('Too many');
-
-    const short = await (await setup()).requests;
-    const req = await short.create(caller, { ...ask, ttlMs: 1 });
+    const req = await vault.requests.create(caller, { ...ask, ttlMs: 1 });
     await new Promise(r => setTimeout(r, 5));
-    await expect(short.submit({ id: req.id, userId: 'u', values })).rejects.toThrow('expired');
+    await expect(vault.requests.submit({ ticket: req.ticket, requestContext: as('u'), values })).rejects.toThrow(
+      'expired',
+    );
   });
 
   it('replaces a rejected credential when the user submits a new one', async () => {
@@ -143,14 +201,14 @@ describe('Vault credential requests', () => {
     };
     const answer = async (token: string) => {
       const req = await vault.requests.create(caller, key);
-      return vault.requests.submit({ id: req.id, userId: 'u', values: { token } });
+      return vault.requests.submit({ ticket: req.ticket, requestContext: as('u'), values: { token } });
     };
     await answer('wrong');
     await expect(answer('bad\nvalue')).rejects.toThrow('valid HTTP header');
     expect(await vault.grants.list({ orgId: 'o', userId: 'u' })).toHaveLength(1);
 
     const second = await answer('right');
-    expect((await vault.grants.list({ orgId: 'o', userId: 'u' })).map(g => g.id)).toEqual([second.grantId]);
+    expect((await vault.grants.list({ orgId: 'o', userId: 'u' })).map(g => g.id)).toEqual([second.id]);
     const token = await vault.startSession({
       orgId: 'o',
       sessionId: 's',
@@ -174,14 +232,9 @@ describe('Vault credential requests', () => {
       credential: { type: 'static', secret: 'manual' },
     });
     const req = await vault.requests.create(caller, ask);
-    await expect(vault.requests.submit({ id: req.id, userId: 'u', values })).rejects.toThrow('already exists');
+    await expect(vault.requests.submit({ ticket: req.ticket, requestContext: as('u'), values })).rejects.toThrow(
+      'already exists',
+    );
     expect((await vault.grants.list({ orgId: 'o', userId: 'u' })).map(g => g.id)).toEqual([kept.id]);
-  });
-
-  it('declines without creating a grant', async () => {
-    const vault = await setup();
-    const req = await vault.requests.create(caller, ask);
-    expect((await vault.requests.decline({ id: req.id, userId: 'u' })).status).toBe('declined');
-    expect(await vault.grants.list({ orgId: 'o', userId: 'u' })).toHaveLength(0);
   });
 });

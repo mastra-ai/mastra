@@ -63,7 +63,14 @@ describe('toolCardKind', () => {
         suspendedTools: {
           request_credential: {
             toolCallId,
-            suspendPayload: { type: 'vault_credential_request', requestId: 'req-1' },
+            suspendPayload: {
+              type: 'vault_credential_request',
+              ticket: 'ticket-1',
+              label: 'Acme login',
+              hosts: ['api.acme.com'],
+              fields: [{ name: 'token', secret: true }],
+              expiresAt: '2026-12-21T00:10:00.000Z',
+            },
           },
         },
       });

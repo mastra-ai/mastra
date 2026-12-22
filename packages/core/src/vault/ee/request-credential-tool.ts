@@ -10,7 +10,7 @@ const fieldSchema = z.object({
 
 /**
  * Asks the signed-in user for a credential. The user's form posts the values straight to Vault;
- * the run only ever holds the request ID and, once fulfilled, a grant reference.
+ * the run only ever holds the signed request and, once fulfilled, a grant reference.
  */
 export const requestCredentialTool = createTool({
   id: 'request_credential',
@@ -26,7 +26,7 @@ export const requestCredentialTool = createTool({
   }),
   suspendSchema: z.object({
     type: z.literal('vault_credential_request'),
-    requestId: z.string(),
+    ticket: z.string(),
     label: z.string(),
     reason: z.string().optional(),
     hosts: z.array(z.string()),
@@ -35,7 +35,7 @@ export const requestCredentialTool = createTool({
     expiresAt: z.string(),
   }),
   // Unknown keys are stripped, so a host can't put submitted values into the run by accident.
-  resumeSchema: z.object({ requestId: z.string() }),
+  resumeSchema: z.object({ ticket: z.string(), declined: z.boolean().optional() }),
   execute: async (input, context) => {
     const vault = context?.mastra?.getVault?.();
     if (!vault) return { status: 'unavailable' as const, message: 'Vault is not configured' };
@@ -52,26 +52,26 @@ export const requestCredentialTool = createTool({
     if (!caller || !userId)
       return { status: 'unavailable' as const, message: 'Only a signed-in user can be asked for credentials' };
 
-    const resume = agent.resumeData as { requestId: string } | undefined;
+    const resume = agent.resumeData as { ticket: string; declined?: boolean } | undefined;
     if (resume) {
-      const request = await vault.requests.get({ id: resume.requestId, userId });
-      const callerAgentId = 'agentId' in caller.principal ? caller.principal.agentId : undefined;
+      const request = await vault.requests.open({ ticket: resume.ticket, caller });
       // The request must be the one this exact tool call opened, not another one the user has answered.
-      if (
-        !request ||
-        request.orgId !== caller.orgId ||
-        request.agentId !== callerAgentId ||
-        request.toolCallId !== agent.toolCallId
-      )
+      if (!request || request.runId !== agent.runId || request.toolCallId !== agent.toolCallId)
         return { status: 'unavailable' as const, message: 'Credential request not found' };
-      if (request.status !== 'fulfilled' || !request.grantId)
-        return { status: request.status, message: `Credential request is ${request.status}` };
-      return {
-        status: 'fulfilled' as const,
-        ref: request.grantId,
-        fields: request.fields.map(f => f.name),
-        hosts: request.hosts,
-      };
+      const grant = await vault.requests.answer(request);
+      if (grant)
+        return {
+          status: 'fulfilled' as const,
+          ref: grant.id,
+          fields: request.fields.map(f => f.name),
+          hosts: grant.hosts,
+        };
+      const status = resume.declined
+        ? ('declined' as const)
+        : request.expiresAt.getTime() <= Date.now()
+          ? ('expired' as const)
+          : ('unanswered' as const);
+      return { status, message: `Credential request is ${status}` };
     }
 
     try {
@@ -83,7 +83,7 @@ export const requestCredentialTool = createTool({
       });
       await agent.suspend({
         type: 'vault_credential_request',
-        requestId: request.id,
+        ticket: request.ticket,
         label: request.label,
         reason: request.reason,
         hosts: request.hosts,

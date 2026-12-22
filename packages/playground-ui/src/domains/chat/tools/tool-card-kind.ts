@@ -6,7 +6,7 @@ import { KNOWLEDGE_TOOLS } from './badges/knowledge-card-data';
 import { sandboxExit } from './badges/workspace-data-parts';
 import { getCodeModeCall } from './code-mode';
 import { CONNECT_PROMPT_TOOL_NAME } from './connect-prompt-tool-id';
-import { credentialAnswerText, credentialRequestId, REQUEST_CREDENTIAL_TOOL_NAME } from './credential-request';
+import { credentialAnswerText, credentialRequest, REQUEST_CREDENTIAL_TOOL_NAME } from './credential-request';
 import { suspendedMcpInputRequest } from './mcp-input-request';
 import { SUBMIT_PLAN_TOOL_ID } from './submit-plan-tool-id';
 import type { DataMessagePart } from './tool-card';
@@ -157,7 +157,7 @@ export function toolCardKind(
   if (
     toolName === REQUEST_CREDENTIAL_TOOL_NAME &&
     !isSettledState(state) &&
-    credentialRequestId(ownSuspendPayload(suspended, toolCallId))
+    credentialRequest(ownSuspendPayload(suspended, toolCallId))
   ) {
     return 'credential_request';
   }

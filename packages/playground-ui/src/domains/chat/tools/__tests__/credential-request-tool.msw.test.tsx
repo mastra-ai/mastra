@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { VaultCredentialRequestResponse } from '@mastra/client-js';
+import type { SubmitVaultCredentialRequestResponse } from '@mastra/client-js';
 import { MastraReactProvider } from '@mastra/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -13,11 +13,12 @@ import { TooltipProvider } from '@/ds/components/Tooltip';
 import { server } from '@/test/msw-server';
 
 const BASE_URL = 'http://localhost:4111';
-const URL = `${BASE_URL}/api/vault/requests/req-1`;
+const URL = `${BASE_URL}/api/vault/requests/submit`;
 const SECRET = 'hunter2-secret';
 
-const pending: VaultCredentialRequestResponse = {
-  id: 'req-1',
+const pending = {
+  type: 'vault_credential_request',
+  ticket: 'ticket-1',
   agentId: 'support-agent',
   label: 'Acme login',
   reason: 'To read your invoices',
@@ -26,12 +27,12 @@ const pending: VaultCredentialRequestResponse = {
     { name: 'username', label: 'Username', secret: false },
     { name: 'password', label: 'Password', secret: true },
   ],
-  status: 'pending',
-  createdAt: '2026-12-21T00:00:00.000Z',
   expiresAt: '2026-12-21T00:10:00.000Z',
 };
 
-function renderCard() {
+const saved: SubmitVaultCredentialRequestResponse = { grantId: 'grant-1', hosts: ['api.acme.com'] };
+
+function renderCard(suspendPayload = pending) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const approveToolcall = vi.fn<(toolCallId: string, resumeData?: unknown) => void>();
   const tree = (isRunning: boolean) => (
@@ -60,7 +61,7 @@ function renderCard() {
                   suspendedTools: {
                     request_credential: {
                       toolCallId: 'call-1',
-                      suspendPayload: { type: 'vault_credential_request', requestId: 'req-1' },
+                      suspendPayload,
                     },
                   },
                 }}
@@ -97,13 +98,12 @@ describe('a paused request_credential call', () => {
     server.use(http.get(`${BASE_URL}/api/mcp/v0/servers`, () => HttpResponse.json({ servers: [], totalCount: 0 })));
   });
 
-  it('posts the values to Vault for the chosen hosts and resumes with only the request id', async () => {
+  it('posts the values to Vault for the chosen hosts and resumes with only the ticket', async () => {
     let body: unknown;
     server.use(
-      http.get(URL, () => HttpResponse.json(pending)),
-      http.post(`${URL}/submit`, async ({ request }) => {
+      http.post(URL, async ({ request }) => {
         body = await request.json();
-        return HttpResponse.json({ ...pending, status: 'fulfilled', grantId: 'grant-1' });
+        return HttpResponse.json(saved);
       }),
     );
     const { approveToolcall, queryClient } = renderCard();
@@ -113,13 +113,17 @@ describe('a paused request_credential call', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save and continue' }));
 
     await waitFor(() => expect(approveToolcall).toHaveBeenCalledTimes(1));
-    expect(approveToolcall).toHaveBeenCalledWith('call-1', { requestId: 'req-1' });
-    expect(body).toEqual({ values: { username: 'ada', password: SECRET }, hosts: ['api.acme.com'] });
+    expect(approveToolcall).toHaveBeenCalledWith('call-1', { ticket: 'ticket-1' });
+    expect(body).toEqual({
+      ticket: 'ticket-1',
+      values: { username: 'ada', password: SECRET },
+      hosts: ['api.acme.com'],
+    });
+    expect(screen.queryByLabelText('Password')).toBeNull();
     await waitFor(() => expect(cachedState(queryClient)).not.toContain(SECRET));
   });
 
   it('needs every field and at least one host', async () => {
-    server.use(http.get(URL, () => HttpResponse.json(pending)));
     renderCard();
     const save = await screen.findByRole<HTMLButtonElement>('button', { name: 'Save and continue' });
     expect(save.disabled).toBe(true);
@@ -129,41 +133,21 @@ describe('a paused request_credential call', () => {
     expect(save.disabled).toBe(true);
   });
 
-  it('names a single host without asking the user to choose, and saves for it', async () => {
-    let body: unknown;
-    const single = { ...pending, hosts: ['api.acme.com'] };
-    server.use(
-      http.get(URL, () => HttpResponse.json(single)),
-      http.post(`${URL}/submit`, async ({ request }) => {
-        body = await request.json();
-        return HttpResponse.json({ ...single, status: 'fulfilled', grantId: 'grant-1' });
-      }),
-    );
-    renderCard();
-    await fillIn();
-    expect(screen.getByText('api.acme.com')).toBeTruthy();
+  it('names a single host without asking the user to choose', async () => {
+    renderCard({ ...pending, hosts: ['api.acme.com'] });
+    expect(await screen.findByText('api.acme.com')).toBeTruthy();
     expect(screen.queryByRole('checkbox')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Save and continue' }));
-    await waitFor(() =>
-      expect(body).toEqual({ values: { username: 'ada', password: SECRET }, hosts: ['api.acme.com'] }),
-    );
   });
 
-  it('declines and resumes', async () => {
-    server.use(
-      http.get(URL, () => HttpResponse.json(pending)),
-      http.post(`${URL}/decline`, () => HttpResponse.json({ ...pending, status: 'declined' })),
-    );
+  it('declines without sending anything to Vault', async () => {
     const { approveToolcall } = renderCard();
-    fireEvent.click(await screen.findByRole('button', { name: 'Decline' }));
-    await waitFor(() => expect(approveToolcall).toHaveBeenCalledWith('call-1', { requestId: 'req-1' }));
+    await fillIn();
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }));
+    await waitFor(() => expect(approveToolcall).toHaveBeenCalledWith('call-1', { ticket: 'ticket-1', declined: true }));
   });
 
   it('keeps the form and does not resume when the save is refused', async () => {
-    server.use(
-      http.get(URL, () => HttpResponse.json(pending)),
-      http.post(`${URL}/submit`, () => HttpResponse.json({ error: 'Invalid host' }, { status: 400 })),
-    );
+    server.use(http.post(URL, () => HttpResponse.json({ error: 'Invalid host' }, { status: 400 })));
     const { approveToolcall, queryClient } = renderCard();
     await fillIn();
     fireEvent.click(screen.getByRole('button', { name: 'Save and continue' }));
@@ -173,20 +157,12 @@ describe('a paused request_credential call', () => {
     await waitFor(() => expect(cachedState(queryClient)).not.toContain(SECRET));
   });
 
-  it('lets the user continue when the request has expired', async () => {
-    server.use(http.get(URL, () => HttpResponse.json({ ...pending, status: 'expired' })));
+  it('resumes when the request was already answered, e.g. before a reload', async () => {
+    server.use(http.post(URL, () => HttpResponse.json({ error: 'already answered' }, { status: 409 })));
     const { approveToolcall } = renderCard();
-    const button = await screen.findByRole('button', { name: 'Continue without it' });
-    expect(approveToolcall).not.toHaveBeenCalled();
-    fireEvent.click(button);
-    expect(approveToolcall).toHaveBeenCalledWith('call-1', { requestId: 'req-1' });
-  });
-
-  it('shows why the request could not be read and lets the user continue', async () => {
-    server.use(http.get(URL, () => HttpResponse.json({ error: 'Credential request not found' }, { status: 404 })));
-    const { approveToolcall } = renderCard();
-    fireEvent.click(await screen.findByRole('button', { name: 'Continue without it' }));
-    expect(approveToolcall).toHaveBeenCalledWith('call-1', { requestId: 'req-1' });
+    await fillIn();
+    fireEvent.click(screen.getByRole('button', { name: 'Save and continue' }));
+    await waitFor(() => expect(approveToolcall).toHaveBeenCalledWith('call-1', { ticket: 'ticket-1' }));
   });
 });
 

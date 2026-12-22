@@ -265,7 +265,7 @@ import type {
   ListSchedulesResponse,
   ScheduleResponse,
   SubmitVaultCredentialRequestParams,
-  VaultCredentialRequestResponse,
+  SubmitVaultCredentialRequestResponse,
   ListScheduleTriggersParams,
   ListScheduleTriggersResponse,
   CreateScheduleInput,
@@ -2917,22 +2917,9 @@ export class MastraClient extends BaseResource {
     return this.request(`/schedules${qs ? `?${qs}` : ''}`);
   }
 
-  /** Reads a credential request made to the signed-in user. Never contains submitted values. */
-  public getVaultRequest(requestId: string): Promise<VaultCredentialRequestResponse> {
-    return this.request(`/vault/requests/${encodeURIComponent(requestId)}`);
-  }
-
-  /** Stores the values the user entered for a credential request. Each request can be answered once. */
-  public submitVaultRequest(
-    requestId: string,
-    body: SubmitVaultCredentialRequestParams,
-  ): Promise<VaultCredentialRequestResponse> {
-    return this.request(`/vault/requests/${encodeURIComponent(requestId)}/submit`, { method: 'POST', body });
-  }
-
-  /** Declines a credential request. */
-  public declineVaultRequest(requestId: string): Promise<VaultCredentialRequestResponse> {
-    return this.request(`/vault/requests/${encodeURIComponent(requestId)}/decline`, { method: 'POST' });
+  /** Stores what the user entered for a credential request. `ticket` comes from the suspended tool call. */
+  public submitVaultRequest(body: SubmitVaultCredentialRequestParams): Promise<SubmitVaultCredentialRequestResponse> {
+    return this.request('/vault/requests/submit', { method: 'POST', body });
   }
 
   /**

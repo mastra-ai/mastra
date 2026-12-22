@@ -106,13 +106,14 @@ describe('request_credential', () => {
         { name: 'password', secret: true },
       ],
     });
-    const { requestId } = suspended.suspendPayload;
-    const { grantId } = await t.vault.requests.submit({ id: requestId, userId: 'u1', values });
+    const { ticket } = suspended.suspendPayload;
+    const { id: grantId } = await t.vault.requests.submit({ ticket, requestContext: as('u1'), values });
     const workflows = (await t.storage.getStore('workflows'))!;
     const suspendedRuns = JSON.stringify(await workflows.listWorkflowRuns());
-    expect(suspendedRuns).toContain(requestId);
+    expect(suspendedRuns).toContain(ticket);
 
-    const { chunks, result } = await t.resume(runId, { requestId }, as('u1'));
+    // A host that wrongly sends the values here too must not get them into the run.
+    const { chunks, result } = await t.resume(runId, { ticket, values }, as('u1'));
     expect(result).toEqual({
       status: 'fulfilled',
       ref: grantId,
@@ -137,24 +138,23 @@ describe('request_credential', () => {
   it('does not return a reference when resumed before the user submits', async () => {
     const t = await setup();
     const { runId, suspended } = await t.start(as('u1'));
-    const { result } = await t.resume(runId, { requestId: suspended.suspendPayload.requestId }, as('u1'));
-    expect(result).toEqual({ status: 'pending', message: 'Credential request is pending' });
+    const { result } = await t.resume(runId, { ticket: suspended.suspendPayload.ticket }, as('u1'));
+    expect(result).toEqual({ status: 'unanswered', message: 'Credential request is unanswered' });
   });
 
   it('reports a declined request', async () => {
     const t = await setup();
     const { runId, suspended } = await t.start(as('u1'));
-    const { requestId } = suspended.suspendPayload;
-    await t.vault.requests.decline({ id: requestId, userId: 'u1' });
-    expect((await t.resume(runId, { requestId }, as('u1'))).result.status).toBe('declined');
+    const { ticket } = suspended.suspendPayload;
+    expect((await t.resume(runId, { ticket, declined: true }, as('u1'))).result.status).toBe('declined');
   });
 
   it('refuses a resume by another user', async () => {
     const t = await setup();
     const { runId, suspended } = await t.start(as('u1'));
-    const { requestId } = suspended.suspendPayload;
-    await t.vault.requests.submit({ id: requestId, userId: 'u1', values });
-    const { result } = await t.resume(runId, { requestId }, as('u2'));
+    const { ticket } = suspended.suspendPayload;
+    await t.vault.requests.submit({ ticket, requestContext: as('u1'), values });
+    const { result } = await t.resume(runId, { ticket }, as('u2'));
     expect(result).toEqual({ status: 'unavailable', message: 'Credential request not found' });
   });
 
@@ -165,8 +165,8 @@ describe('request_credential', () => {
       { orgId: 'default', principal: { userId: 'u1', agentId: 'helper' } },
       { label: 'Other', hosts: ['other.com'], fields: [{ name: 'key' }], toolCallId: 'call-2' },
     );
-    await t.vault.requests.submit({ id: other.id, userId: 'u1', values: { key: SECRET } });
-    const { result } = await t.resume(runId, { requestId: other.id }, as('u1'));
+    await t.vault.requests.submit({ ticket: other.ticket, requestContext: as('u1'), values: { key: SECRET } });
+    const { result } = await t.resume(runId, { ticket: other.ticket }, as('u1'));
     expect(result).toEqual({ status: 'unavailable', message: 'Credential request not found' });
   });
 

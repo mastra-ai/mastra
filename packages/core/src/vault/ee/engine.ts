@@ -393,11 +393,17 @@ export class Vault implements VaultBroker {
 
   /** Asks a signed-in user for a credential; the submitted values become a grant delegated to the agent. */
   readonly requests: VaultRequests = createVaultRequests({
-    createGrant: ({ values, header, format, ...input }) =>
-      this.#grants(undefined, undefined, true).create({
+    signer: {
+      sign: data => this.#signer.sign(data),
+      verify: (keyId, data, mac) => this.#signer.verify(keyId, data, mac),
+    },
+    caller: input => this.caller(input),
+    createGrant: ({ id, values, header, format, ...input }) =>
+      this.#grants(undefined, undefined, id).create({
         ...input,
         credential: { type: 'fields', values, header, format },
       }),
+    listGrants: input => this.grants.list(input),
   });
 
   /** Resolves who a tool call acts as. `null` means the call gets no Vault access. */
@@ -455,8 +461,8 @@ export class Vault implements VaultBroker {
       },
     };
   }
-  /** `replaceFields` lets a new grant take over the hosts of the same user and agent's earlier `fields` grants. */
-  #grants(bound?: VaultSubject, principal?: VaultPrincipal, replaceFields = false): VaultBroker['grants'] {
+  /** `requestId` becomes the grant ID, and the grant takes over the hosts of the same user and agent's earlier `fields` grants. */
+  #grants(bound?: VaultSubject, principal?: VaultPrincipal, requestId?: string): VaultBroker['grants'] {
     return {
       create: async input => {
         requireLicense();
@@ -467,7 +473,7 @@ export class Vault implements VaultBroker {
           if (typeof delegateAgentId !== 'string' || !delegateAgentId)
             throw new TypeError('Vault grant delegateAgentId must be a non-empty string');
         }
-        const id = crypto.randomUUID();
+        const id = requestId ?? crypto.randomUUID();
         let secret =
           credential.type === 'parent'
             ? undefined
@@ -546,7 +552,7 @@ export class Vault implements VaultBroker {
               g.hosts.some(a => grantHosts.some(b => hostCovers(a, b) || hostCovers(b, a))),
           );
         const existing = clashes(await this.#opts.storage.listActiveGrants(ownerKey));
-        const taken = existing.find(g => !replaceFields || g.credential.type !== 'fields');
+        const taken = existing.find(g => requestId === undefined || g.credential.type !== 'fields');
         if (taken) throw new Error(`A Vault grant for these hosts already exists: ${taken.label}`);
         const row: Omit<StorageVaultGrant, keyof VaultAuthority> = {
           id,
@@ -574,8 +580,6 @@ export class Vault implements VaultBroker {
           secretCiphertext: secret === undefined ? undefined : await this.#sealSecret(secret, id),
         };
         const signed = { ...row, ...(await this.#sign('grant', row)) };
-        // Revoked only once the new grant is fully validated, so a malformed submission keeps the old credential.
-        for (const old of existing) await this.grants.revoke({ ...input, grantId: old.id });
         await this.#opts.storage.insertGrant(signed);
         // A concurrent create can pass the check above too. Each create re-reads after inserting, so the later
         // read always sees the other row; whoever sees a clash withdraws its own grant. At most one survives.
@@ -591,6 +595,8 @@ export class Vault implements VaultBroker {
         };
         let raced: StorageVaultGrant | undefined;
         try {
+          // Revoked only once the new grant is stored, so a malformed or repeated submission keeps the old one.
+          for (const old of existing) await this.grants.revoke({ ...input, grantId: old.id });
           raced = clashes(await this.#opts.storage.listActiveGrants(ownerKey))[0];
         } catch (error) {
           await withdraw();

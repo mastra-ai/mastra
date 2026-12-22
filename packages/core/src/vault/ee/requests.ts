@@ -1,4 +1,5 @@
-import type { VaultCaller, VaultGrant } from './index';
+import { signTicket, verifyTicket } from './token';
+import type { GrantSigner, VaultCaller, VaultCallerInput, VaultGrant } from './index';
 
 /** One field the user is asked to fill in. Names are referenced as `{{vault:<ref>.<name>}}`. */
 export interface VaultRequestField {
@@ -9,12 +10,14 @@ export interface VaultRequestField {
   secret?: boolean;
 }
 
-export type VaultRequestStatus = 'pending' | 'submitting' | 'fulfilled' | 'declined' | 'expired';
-
 /** What a host needs to render the form. Never contains a submitted value. */
 export interface VaultCredentialRequest {
   id: string;
+  /** Signed copy of this request. Send it back with the answer; it holds no secret and only works for `userId`. */
+  ticket: string;
   orgId: string;
+  projectId?: string;
+  environmentId?: string;
   userId: string;
   agentId?: string;
   toolName?: string;
@@ -31,10 +34,7 @@ export interface VaultCredentialRequest {
   header?: string;
   /** Header value with `{{field}}` placeholders, e.g. `Bearer {{token}}`. */
   format?: string;
-  status: VaultRequestStatus;
-  createdAt: Date;
   expiresAt: Date;
-  grantId?: string;
 }
 
 export interface NewVaultCredentialRequest {
@@ -51,26 +51,29 @@ export interface NewVaultCredentialRequest {
 }
 
 export interface VaultRequests {
-  /** Opens a request for the authenticated caller. Agent-only callers can't ask a user for credentials. */
+  /**
+   * Opens a request for the authenticated caller. Agent-only callers can't ask a user for credentials.
+   * Nothing is stored: the suspended run holds the ticket, so any server sharing the signer can answer it.
+   */
   create(caller: VaultCaller, input: NewVaultCredentialRequest): Promise<VaultCredentialRequest>;
-  /** Returns the request only to the user it was made for. */
-  get(input: { id: string; userId: string }): Promise<VaultCredentialRequest | null>;
+  /** The request in `ticket`, or `null` unless Vault signed it for this caller. May have expired. */
+  open(input: { ticket: string; caller: VaultCaller }): Promise<VaultCredentialRequest | null>;
   /**
    * Stores the values as a grant owned by the user and delegated to the requesting agent. One use only.
    * Replaces field credentials the same agent already holds from this user for any of the same hosts.
    */
   submit(input: {
-    id: string;
-    userId: string;
+    ticket: string;
+    requestContext?: VaultCallerInput['requestContext'];
     values: Record<string, string>;
     hosts?: string[];
-  }): Promise<VaultCredentialRequest>;
-  decline(input: { id: string; userId: string }): Promise<VaultCredentialRequest>;
+  }): Promise<VaultGrant>;
+  /** The live grant that answered this request, if any. */
+  answer(request: VaultCredentialRequest): Promise<VaultGrant | null>;
 }
 
 export const DEFAULT_REQUEST_TTL_MS = 10 * 60_000;
 const MAX_REQUEST_TTL_MS = 60 * 60_000;
-const MAX_PENDING_PER_USER = 5;
 const MAX_LABEL = 120;
 const MAX_REASON = 500;
 const MAX_HOSTS = 10;
@@ -80,7 +83,7 @@ const HOST = /^((\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+\.?|[a-z0-9-]+|\[[0-9a-f:.]+\])$
 
 export class VaultRequestError extends Error {
   constructor(
-    readonly code: 'not_found' | 'invalid' | 'expired' | 'already_used' | 'quota' | 'forbidden',
+    readonly code: 'not_found' | 'invalid' | 'expired' | 'already_used' | 'forbidden',
     message: string,
   ) {
     super(message);
@@ -112,15 +115,15 @@ function assertHeaderFormat(header: unknown, format: unknown, names: Set<string>
   }
 }
 
-function publicCopy(r: VaultCredentialRequest): VaultCredentialRequest {
-  return structuredClone(r);
-}
+const userOf = ({ principal }: VaultCaller) => ('userId' in principal ? principal.userId : undefined);
+const agentOf = ({ principal }: VaultCaller) => ('agentId' in principal ? principal.agentId : undefined);
 
-/**
- * Prototype store: requests live in this process. A durable storage domain replaces it before this ships.
- */
 export function createVaultRequests(deps: {
+  signer: GrantSigner;
+  caller(input: VaultCallerInput): Promise<VaultCaller | null>;
+  /** Must fail without side effects when a grant with this `id` was ever stored. */
   createGrant(input: {
+    id: string;
     orgId: string;
     projectId?: string;
     environmentId?: string;
@@ -132,27 +135,41 @@ export function createVaultRequests(deps: {
     header?: string;
     format?: string;
   }): Promise<VaultGrant>;
-  now?: () => number;
+  listGrants(input: {
+    orgId: string;
+    projectId?: string;
+    environmentId?: string;
+    userId: string;
+  }): Promise<VaultGrant[]>;
 }): VaultRequests {
-  const now = deps.now ?? Date.now;
-  const requests = new Map<string, VaultCredentialRequest & { projectId?: string; environmentId?: string }>();
-
-  const expire = (r: VaultCredentialRequest) => {
-    if (r.status === 'pending' && r.expiresAt.getTime() <= now()) r.status = 'expired';
+  const read = async (ticket: string): Promise<VaultCredentialRequest | null> => {
+    const claims = (await verifyTicket(ticket, deps.signer)) as
+      | (Omit<VaultCredentialRequest, 'ticket' | 'expiresAt'> & { expiresAt: string })
+      | null;
+    return claims && { ...claims, ticket, expiresAt: new Date(claims.expiresAt) };
   };
-  const owned = (id: string, userId: string) => {
-    const r = typeof id === 'string' ? requests.get(id) : undefined;
-    // A request made for someone else looks the same as a missing one.
-    if (!r || !userId || r.userId !== userId) throw new VaultRequestError('not_found', 'Credential request not found');
-    expire(r);
-    return r;
-  };
+  const belongsTo = (r: VaultCredentialRequest, caller: VaultCaller) =>
+    r.userId === userOf(caller) &&
+    r.agentId === agentOf(caller) &&
+    r.orgId === caller.orgId &&
+    r.projectId === caller.projectId &&
+    r.environmentId === caller.environmentId;
+  const scopeOf = ({ orgId, projectId, environmentId, userId }: VaultCredentialRequest) => ({
+    orgId,
+    projectId,
+    environmentId,
+    userId,
+  });
+  const answer = async (r: VaultCredentialRequest) =>
+    (await deps.listGrants(scopeOf(r))).find(g => g.id === r.id) ?? null;
 
   return {
+    answer,
+
     async create(caller, input) {
-      const userId = 'userId' in caller.principal ? caller.principal.userId : undefined;
+      const userId = userOf(caller);
       if (!userId) throw new VaultRequestError('forbidden', 'Only a signed-in user can be asked for credentials');
-      const agentId = 'agentId' in caller.principal ? caller.principal.agentId : undefined;
+      const agentId = agentOf(caller);
       const { label, reason, fields } = input;
       if (typeof label !== 'string' || !label.trim() || label.length > MAX_LABEL)
         throw new VaultRequestError('invalid', `Credential request label must be 1 to ${MAX_LABEL} characters`);
@@ -174,20 +191,11 @@ export function createVaultRequests(deps: {
       if (!Number.isFinite(ttlMs) || ttlMs <= 0 || ttlMs > MAX_REQUEST_TTL_MS)
         throw new VaultRequestError('invalid', 'Credential request ttlMs is out of range');
 
-      let pending = 0;
-      for (const r of requests.values()) {
-        expire(r);
-        if (r.userId === userId && r.orgId === caller.orgId && r.status === 'pending') pending++;
-      }
-      if (pending >= MAX_PENDING_PER_USER)
-        throw new VaultRequestError('quota', 'Too many open credential requests for this user');
-
-      const created = now();
       const request = {
         id: crypto.randomUUID(),
         orgId: caller.orgId,
-        projectId: caller.projectId,
-        environmentId: caller.environmentId,
+        ...(caller.projectId !== undefined && { projectId: caller.projectId }),
+        ...(caller.environmentId !== undefined && { environmentId: caller.environmentId }),
         userId,
         ...(agentId && { agentId }),
         ...(input.toolName && { toolName: input.toolName }),
@@ -198,29 +206,24 @@ export function createVaultRequests(deps: {
         hosts: [...input.hosts],
         fields: fields.map(f => ({ name: f.name, ...(f.label && { label: f.label }), secret: f.secret !== false })),
         ...(input.header && { header: input.header, format: input.format }),
-        status: 'pending' as const,
-        createdAt: new Date(created),
-        expiresAt: new Date(created + ttlMs),
+        expiresAt: new Date(Date.now() + ttlMs),
       };
-      requests.set(request.id, request);
-      const { projectId: _p, environmentId: _e, ...out } = request;
-      return publicCopy(out);
+      return { ...request, ticket: await signTicket(request, deps.signer) };
     },
 
-    async get({ id, userId }) {
-      try {
-        const { projectId: _p, environmentId: _e, ...out } = owned(id, userId);
-        return publicCopy(out);
-      } catch (err) {
-        if (err instanceof VaultRequestError && err.code === 'not_found') return null;
-        throw err;
-      }
+    async open({ ticket, caller }) {
+      const r = await read(ticket);
+      return r && belongsTo(r, caller) ? r : null;
     },
 
-    async submit({ id, userId, values, hosts }) {
-      const r = owned(id, userId);
-      if (r.status === 'expired') throw new VaultRequestError('expired', 'Credential request has expired');
-      if (r.status !== 'pending') throw new VaultRequestError('already_used', 'Credential request is no longer open');
+    async submit({ ticket, requestContext, values, hosts }) {
+      const r = await read(ticket);
+      const caller = r && (await deps.caller({ requestContext, agentId: r.agentId, toolName: r.toolName }));
+      // A request made for someone else looks the same as a forged one.
+      if (!r || !caller || !belongsTo(r, caller))
+        throw new VaultRequestError('not_found', 'Credential request not found');
+      if (!(r.expiresAt.getTime() > Date.now()))
+        throw new VaultRequestError('expired', 'Credential request has expired');
       if (!values || typeof values !== 'object' || Array.isArray(values))
         throw new VaultRequestError('invalid', 'Submit the requested fields');
       const expected = r.fields.map(f => f.name);
@@ -232,40 +235,25 @@ export function createVaultRequests(deps: {
       const extra = chosen.filter(h => !r.hosts.includes(h));
       if (extra.length) throw new VaultRequestError('invalid', `Hosts were not requested: ${extra.join(', ')}`);
 
-      // Claim before the async grant write so a concurrent submit can't create a second grant.
-      r.status = 'submitting';
       try {
-        const grant = await deps.createGrant({
-          orgId: r.orgId,
-          projectId: r.projectId,
-          environmentId: r.environmentId,
-          userId,
+        return await deps.createGrant({
+          // The store refuses a repeated grant ID, even a revoked one, which makes the ticket single use.
+          id: r.id,
+          ...scopeOf(r),
           ...(r.agentId && { delegateAgentId: r.agentId }),
           label: r.label,
           hosts: chosen,
           values: { ...values },
           ...(r.header && { header: r.header, format: r.format }),
         });
-        r.status = 'fulfilled';
-        r.grantId = grant.id;
-        r.hosts = [...chosen];
       } catch (err) {
-        r.status = 'pending';
+        if (await answer(r).catch(() => null))
+          throw new VaultRequestError('already_used', 'Credential request was already answered');
         // Grant validation never echoes values; anything else is reported generically.
         if (err instanceof TypeError || (err instanceof Error && err.message.startsWith('A Vault grant')))
           throw new VaultRequestError('invalid', err.message);
         throw new VaultRequestError('invalid', 'Could not store the credential');
       }
-      const { projectId: _p, environmentId: _e, ...out } = r;
-      return publicCopy(out);
-    },
-
-    async decline({ id, userId }) {
-      const r = owned(id, userId);
-      if (r.status !== 'pending') throw new VaultRequestError('already_used', 'Credential request is no longer open');
-      r.status = 'declined';
-      const { projectId: _p, environmentId: _e, ...out } = r;
-      return publicCopy(out);
     },
   };
 }

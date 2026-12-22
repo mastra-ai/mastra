@@ -315,8 +315,6 @@ export const PERMISSION_PATTERNS = {
   'tools:execute': 'tools:execute',
   /** View tools */
   'tools:read': 'tools:read',
-  /** View vault */
-  'vault:read': 'vault:read',
   /** Create and modify vault */
   'vault:write': 'vault:write',
   /** Delete vector stores */
@@ -448,7 +446,6 @@ export const PERMISSIONS = [
   'tool-providers:write',
   'tools:execute',
   'tools:read',
-  'vault:read',
   'vault:write',
   'vector:delete',
   'vector:execute',
@@ -630,8 +627,6 @@ export const MastraFGAPermissions = {
   TOOLS_EXECUTE: 'tools:execute',
   /** View tools */
   TOOLS_READ: 'tools:read',
-  /** View vault */
-  VAULT_READ: 'vault:read',
   /** Create and modify vault */
   VAULT_WRITE: 'vault:write',
   /** Delete vector stores */
