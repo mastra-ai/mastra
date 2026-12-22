@@ -3010,7 +3010,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         if (bgOutcome.disposition === 'awaited') {
           let completedTask: Awaited<ReturnType<typeof bgOutcome.waitForCompletion>>;
           try {
-            completedTask = await bgOutcome.waitForCompletion({ abortSignal: toolAbortSignal });
+            completedTask = await bgOutcome.waitForCompletion({ abortSignal: toolAbortSignal, settleOnSuspend: true });
           } catch (error) {
             if (!toolAbortSignal?.aborted || error !== toolAbortSignal.reason) throw error;
             return {
@@ -3020,6 +3020,16 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
               aborted: true,
               ...runStopOf(toolAbortSignal, registryEntry?.abortSignal),
             };
+          }
+          // The tool asked for input: its `suspend()` already suspended this step the way an inline
+          // tool's does, so the run pauses here. Resuming the tool call resumes the parked task.
+          if (completedTask.status === 'suspended') {
+            // A replayed step adopts a task that suspended earlier without running the tool, so it
+            // raises the stored suspension itself to pause the run again.
+            if (!wasSuspended) {
+              await suspendToolCall(completedTask.suspendPayload, undefined, assertOwned);
+            }
+            return { ...typedInput, args: cleanedArgs };
           }
           // Cancellation deregisters the task context without calling onResult, so there is no reconciliation to await.
           let reconciledValidationError: ModelFacingValidationError | undefined;
