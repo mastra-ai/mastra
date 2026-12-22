@@ -280,8 +280,14 @@ export function radialLayout(
   const weight = new Map<string, number>();
   const weigh = (id: string): number => {
     const own = shape.form.get(id) === 'full' ? 4 : 1;
-    const below = (kids.get(id) ?? []).reduce((sum, kid) => sum + weigh(kid), 0);
-    const total = Math.max(own, below);
+    const under = kids.get(id) ?? [];
+    const below = under.reduce((sum, kid) => sum + weigh(kid), 0);
+    // A page with children drawn keeps room for them from its child count, not from what is drawn: a level
+    // that loads turns one stand-in dot into its children or a group circle without moving anything else.
+    const room = under.some(kid => byId.get(kid)?.parentId === id)
+      ? Math.min(byId.get(id)?.childCount ?? 0, PLACEHOLDER_CAP)
+      : 0;
+    const total = Math.max(own, below, room);
     weight.set(id, total);
     return total;
   };
@@ -433,7 +439,7 @@ export const READABLE_MIN_ZOOM = 0.7;
 export const GRAPH_CHILD_CAP = 48;
 /** How many more children a click on a "+N more" circle draws. */
 export const REST_BATCH = 12;
-/** Stand-in dots drawn at most for a page whose children haven't loaded yet. */
+/** Room, in dots, a page keeps for its children in the layout, so loading them never resizes its slice. */
 export const PLACEHOLDER_CAP = 8;
 /** Most circles whose children are loaded just to draw them as dots around it. */
 export const WANTED_CIRCLE_CAP = 24;
@@ -509,8 +515,7 @@ export interface LazyGraph {
  * What a lazily loaded graph draws: the focus (or the root scopes), everything within two parent links
  * of it, and the focus's path up to its root. A page's children are capped; sibling scopes of one type
  * past {@link SCOPE_GROUP_MIN} collapse into one group circle unless opened (never under the focus
- * itself); a full-circle page whose children haven't loaded gets stand-in dots, one per child up to
- * {@link PLACEHOLDER_CAP}.
+ * itself); a page whose children haven't loaded gets one stand-in dot for all of them.
  */
 export function lazyGraph(input: LazyGraphInput): LazyGraph {
   const cap = input.cap ?? GRAPH_CHILD_CAP;
@@ -584,10 +589,11 @@ export function lazyGraph(input: LazyGraphInput): LazyGraph {
     const kids = children.get(id) ?? [];
     if (!input.loadedParents.has(id)) {
       const count = page.childCount ?? 0;
-      // The graph can already contain cached children before the tree opens their parent.
-      const stand = Math.min(Math.max(0, count - kids.length), PLACEHOLDER_CAP);
-      for (let index = 0; index < stand; index++) {
-        const placeholder = syntheticPage(`${PLACEHOLDER_PREFIX}${id}:${index}`, page, {
+      // One dot stands in for every child not drawn yet (the graph can already hold cached children). Their
+      // types are unknown until they load, so it can't say how many circles they become; the layout keeps
+      // the parent's room the same either way.
+      if (count > kids.length) {
+        const placeholder = syntheticPage(`${PLACEHOLDER_PREFIX}${id}`, page, {
           name: `${page.childCountCapped ? `${count}+` : count} ${count === 1 ? 'page' : 'pages'} under ${page.name}`,
         });
         drawn.set(placeholder.id, placeholder);
