@@ -11282,7 +11282,7 @@ export class Agent<
 
   /**
    * Cancels a parked run. Only the call that wins the cancel, on any process, reports the abort to
-   * the run hooks, before the abort terminal goes out.
+   * the run hooks.
    */
   async #cancelParkedRun(runId: string): Promise<boolean> {
     if (!(await this.executionEngine.cancelParkedRun(runId))) return false;
@@ -11295,7 +11295,8 @@ export class Agent<
 
   /**
    * Fires `runHooks.onAbort` for a parked run, reading what this process lacks from its snapshot: a durable run's
-   * input, or the stored request context of a run on the regular loop, whose thread the caller passes.
+   * input, or the stored request context of a run on the regular loop, whose thread the caller passes. Resolves once
+   * the snapshot is read, so the caller may delete it; the hooks run on without holding up the abort.
    */
   async #reportParkedRunAborted(
     runId: string,
@@ -11324,7 +11325,8 @@ export class Agent<
       liveContext = new RequestContext([...liveContext.entries()]);
       restoreRunAgentScopes(liveContext, scopeGrant, true);
     }
-    await fireDurableAbortHooks(
+    // Best effort: neither the abort's caller nor the run's subscribers wait for a slow hook. Never rejects.
+    void fireDurableAbortHooks(
       {
         mastra: this.#mastra,
         agentId: durableInput?.agentId ?? this.id,
