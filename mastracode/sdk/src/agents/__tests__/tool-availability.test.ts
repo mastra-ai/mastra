@@ -1,6 +1,6 @@
 import { WORKSPACE_TOOLS } from '@mastra/core/workspace';
 import { describe, expect, it } from 'vitest';
-import { createMastraCodeWorkspaceTools } from '../tool-availability.js';
+import { createMastraCodeWorkspaceTools, FOREGROUND_DETACH_MS } from '../tool-availability.js';
 
 const BACKGROUND_ELIGIBLE_WORKSPACE_TOOLS = [
   WORKSPACE_TOOLS.FILESYSTEM.READ_FILE,
@@ -44,5 +44,19 @@ describe('MastraCode workspace tool background policy', () => {
     for (const toolName of FOREGROUND_ONLY_WORKSPACE_TOOLS) {
       expect(workspaceTools[toolName]?.background).toBeUndefined();
     }
+  });
+});
+
+describe('MastraCode execute_command foreground detach', () => {
+  it("leaves commands in the foreground by default, so a workflow step gets the command's output", () => {
+    expect(
+      createMastraCodeWorkspaceTools()[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]?.foregroundDetachMs,
+    ).toBeUndefined();
+  });
+
+  it('moves a command still running after 30s to the background when an agent workspace asks for it', () => {
+    const tools = createMastraCodeWorkspaceTools(false, undefined, { foregroundDetachMs: FOREGROUND_DETACH_MS });
+    expect(tools[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]?.foregroundDetachMs).toBe(30_000);
+    expect(tools[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]?.requireDescription).toBe(true);
   });
 });
