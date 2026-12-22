@@ -221,14 +221,18 @@ export class KnowledgeSemanticIndex {
     return manifest;
   }
   // Model IDs do not determine dimensions: providers also accept output-size options.
-  // Probe once before the first batch, without sending any Knowledge content.
-  private probedDimension?: number;
+  // Use a real publication when available, otherwise probe before reusing saved work.
+  private observedDimension?: number;
   async preflight(manifest: SemanticManifest, restarting = false) {
     if (manifest.vector.knowledgeIndexOptions || restarting) {
       const probe = await this.#retryEmbedding(() => this.#embed('dimension'));
       manifest.vector.knowledgeIndexOptions?.(probe.length);
-      this.probedDimension = probe.length;
+      this.observedDimension = probe.length;
     }
+  }
+  async verifyDimension(manifest: SemanticManifest, dimension: number) {
+    if (this.observedDimension === undefined) await this.preflight(manifest, true);
+    if (this.observedDimension !== dimension) throw new Error(MIGRATE);
   }
   async #publish(revision: Revision, embeddings: number[][], offset = 0) {
     const manifest = await this.manifest();
@@ -249,6 +253,7 @@ export class KnowledgeSemanticIndex {
       return !!item && !item.deletedAt && digest === itemDigest(item);
     };
     await this.#retry(() => manifest.publish(revision, embeddings, live, offset, this.inspectedGeneration));
+    if (this.backfill) this.observedDimension = embeddings[0]!.length;
   }
   async #retire(source: Source) {
     const manifest = await this.manifest();
@@ -276,6 +281,9 @@ export class KnowledgeSemanticIndex {
     // unfinished full scan, never a deliberate rebuild of an active index.
     const manifest = this.backfill ? await this.manifest() : undefined;
     const started = (await manifest?.state())?.state;
+    // A new scan may replace an earlier generation. A resumed scan with
+    // published pages cannot: it would leave the pages before the cursor behind.
+    const mayReplace = manifest?.awaitingFirstPublication;
     type Document = {
       revision: Revision;
       offset: number;
@@ -291,8 +299,15 @@ export class KnowledgeSemanticIndex {
       doc.failed = true;
       if (rejected && acceptRejected) {
         const { source, digest } = doc.revision;
-        const owner = await this.manifest();
-        await owner.discardRejected(doc.revision, async () => (await this.sourceInput(source))?.digest === digest);
+        try {
+          const owner = await this.manifest();
+          await owner.discardRejected(doc.revision, async () => (await this.sourceInput(source))?.digest === digest);
+        } catch (error) {
+          if (error instanceof Error && error.name === 'AbortError') throw error;
+          // Cleanup may already have detached the prefix. Resume at the start of this source.
+          doc.done({ cause: error, offset: 0, rejected: false });
+          return;
+        }
       }
       doc.done({ cause, offset: doc.offset, rejected });
     };
@@ -361,10 +376,24 @@ export class KnowledgeSemanticIndex {
             .map(chunk => [input!.head, chunk].filter(Boolean).join('\n'));
       if (manifest && started && !started.ready) {
         const { batch } = await manifest.active(revision.source, started.indexName);
-        from =
-          batch?.digest === revision.digest && (!this.probedDimension || started.dimension === this.probedDimension)
-            ? batch.ids.length
-            : 0;
+        from = 0;
+        if (batch?.digest === revision.digest) {
+          // Publish earlier inputs before a probe can pause at this position.
+          if (this.observedDimension === undefined && pending.length) await flush();
+          if (this.observedDimension === undefined) {
+            try {
+              await this.preflight(manifest, true);
+            } catch (cause) {
+              if (cause instanceof Error && cause.name === 'AbortError') throw cause;
+              done({ cause, offset: 0, rejected: false });
+              return texts.length;
+            }
+          }
+          if (started.dimension === this.observedDimension) {
+            from = batch.ids.length;
+            manifest.beginScan(started.generation, false);
+          } else if (!mayReplace) throw new Error(MIGRATE);
+        }
       }
       const doc: Document = { revision, offset: from, remaining: texts.length - from, done };
       if (doc.remaining <= 0) done();
