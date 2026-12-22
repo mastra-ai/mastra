@@ -14,12 +14,14 @@ import { createStep } from '../workflows/workflow';
 import { BaseAgenticLoopBuilder } from './base-loop-builder';
 import type { LoopContinuationPredicate, LoopStep, LoopWorkflow } from './base-loop-builder';
 import type { LoopRuntime, MainLoopIterationState } from './loop-runtime';
+import type { CreatedAgentSignal } from '../agent/signals';
 import type { RunScopeContext } from './run-scope-access';
 import { readScoped, writeScoped } from './run-scope-access';
 import {
   CONTINUATION_STOP_CAUSE_KEY,
   DELEGATION_BAILED_KEY,
   DRAIN_PENDING_SIGNALS_KEY,
+  RETURN_UNANSWERED_SIGNALS_KEY,
   RESOURCE_ID_KEY,
   STEP_ACTIVE_TOOLS_KEY,
   STEP_PROVIDER_METADATA_KEY,
@@ -81,6 +83,13 @@ export class AgenticLoopBuilder<Tools extends ToolSet = ToolSet, OUTPUT = undefi
   readonly #params?: AgenticLoopBuilderParams<Tools, OUTPUT>;
 
   /**
+   * Signals drained into the transcript this iteration (step ⑦ and the inline
+   * predicate drain). No model request has seen them yet, so a stop decision
+   * hands them back to the runtime for the next turn.
+   */
+  #unansweredSignals: CreatedAgentSignal[] = [];
+
+  /**
    * The main loop resolves everything from per-run params captured at
    * construction time. A subclass constructed without params throws on the
    * first method that touches `this.params`, so an incompletely-overridden
@@ -128,6 +137,7 @@ export class AgenticLoopBuilder<Tools extends ToolSet = ToolSet, OUTPUT = undefi
     const { _internal, runId, ...rest } = this.params;
     const scopeCtx: RunScopeContext = { mastra: rest.mastra, runId, _internal };
     const drainPendingSignals = readScoped(scopeCtx, DRAIN_PENDING_SIGNALS_KEY, 'drainPendingSignals');
+    const returnUnansweredSignals = readScoped(scopeCtx, RETURN_UNANSWERED_SIGNALS_KEY, 'returnUnansweredSignals');
     return {
       runId,
       agentId: rest.agentId,
@@ -140,6 +150,7 @@ export class AgenticLoopBuilder<Tools extends ToolSet = ToolSet, OUTPUT = undefi
       stopWhen: rest.stopWhen,
       onIterationComplete: rest.onIterationComplete,
       drainPendingSignals: drainPendingSignals ? scope => drainPendingSignals(runId, scope) : undefined,
+      returnUnansweredSignals: returnUnansweredSignals ? signals => returnUnansweredSignals(runId, signals) : undefined,
     };
   }
 
@@ -206,6 +217,7 @@ export class AgenticLoopBuilder<Tools extends ToolSet = ToolSet, OUTPUT = undefi
           errorPolicy: 'fatal',
           logger: rt.logger,
         });
+        this.#unansweredSignals = outcome.drained ? outcome.signals : [];
         if (!outcome.drained) {
           return typedInput;
         }
@@ -449,8 +461,7 @@ export class AgenticLoopBuilder<Tools extends ToolSet = ToolSet, OUTPUT = undefi
       resumeContinuationPending: !!rest.resumeContext,
     };
 
-    return async (predicateParams: any) => {
-      const rt = this.resolveRuntime(predicateParams);
+    const decide = async (predicateParams: any, rt: LoopRuntime): Promise<boolean> => {
       const typedInputData = predicateParams.inputData as LLMIterationData<Tools, OUTPUT>;
 
       // First loop-back after a resume: the suspended run flushed its
@@ -488,6 +499,7 @@ export class AgenticLoopBuilder<Tools extends ToolSet = ToolSet, OUTPUT = undefi
         logger: rt.logger,
       });
       if (drainOutcome.drained) {
+        this.#unansweredSignals.push(...drainOutcome.signals);
         typedInputData.messageId = drainOutcome.nextMessageId;
         if (typedInputData.stepResult) {
           typedInputData.stepResult.messageId = drainOutcome.nextMessageId;
@@ -691,6 +703,18 @@ export class AgenticLoopBuilder<Tools extends ToolSet = ToolSet, OUTPUT = undefi
       }
 
       return typedInputData.stepResult?.isContinued ?? false;
+    };
+
+    return async (predicateParams: any) => {
+      const rt = this.resolveRuntime(predicateParams);
+      const continues = await decide(predicateParams, rt);
+      const unanswered = this.#unansweredSignals;
+      this.#unansweredSignals = [];
+      // A stop condition, iteration hook, or step budget can end the run right
+      // after a drain; no request consumes those signals, so the runtime's
+      // end-of-run handoff answers them in a follow-up turn instead (#33381).
+      if (!continues && unanswered.length > 0) rt.returnUnansweredSignals?.(unanswered);
+      return continues;
     };
   }
 

@@ -87,6 +87,7 @@ export function loop<Tools extends ToolSet = ToolSet, OUTPUT = undefined>({
     skipBgTaskWait: _internal?.skipBgTaskWait,
     drainPendingSignals: _internal?.drainPendingSignals,
     subscribePendingSignals: _internal?.subscribePendingSignals,
+    returnUnansweredSignals: _internal?.returnUnansweredSignals,
     initialSignalEchoes: _internal?.initialSignalEchoes ? [..._internal.initialSignalEchoes] : undefined,
     // Forward the tool payload transform policy. Every other consumed field is
     // rebuilt here and this bag is what hydrates the run scope, so omitting it

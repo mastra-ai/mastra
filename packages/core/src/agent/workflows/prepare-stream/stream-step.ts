@@ -59,6 +59,7 @@ interface StreamStepOptions<OUTPUT = undefined> {
   skipBgTaskWait?: boolean;
   drainPendingSignals?: (runId: string, scope?: 'pending' | 'pre-run') => CreatedAgentSignal[];
   subscribePendingSignals?: (runId: string, listener: PendingSignalListener) => () => void;
+  returnUnansweredSignals?: (runId: string, signals: readonly CreatedAgentSignal[]) => void;
   runScope: PrepareStreamRunScope<OUTPUT>;
 }
 
@@ -91,6 +92,7 @@ export function createStreamStep<OUTPUT = undefined>({
   skipBgTaskWait,
   drainPendingSignals,
   subscribePendingSignals,
+  returnUnansweredSignals,
   runScope,
 }: StreamStepOptions<OUTPUT>) {
   return createStep({
@@ -148,6 +150,7 @@ export function createStreamStep<OUTPUT = undefined>({
           skipBgTaskWait,
           drainPendingSignals,
           subscribePendingSignals,
+          returnUnansweredSignals,
           initialSignalEchoes: loopOptions.initialSignalEchoes,
         },
         agentId,

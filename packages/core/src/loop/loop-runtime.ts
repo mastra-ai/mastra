@@ -105,4 +105,9 @@ export interface LoopRuntime {
    * runtime defaults `scope` to `'pending'`.
    */
   drainPendingSignals?: (scope?: 'pending' | 'pre-run') => CreatedAgentSignal[] | Promise<CreatedAgentSignal[]>;
+  /**
+   * Hands drained signals no model request saw back to the thread's follow-up
+   * queue when the run stops, so the next turn answers them.
+   */
+  returnUnansweredSignals?: (signals: readonly CreatedAgentSignal[]) => void;
 }

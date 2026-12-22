@@ -19,6 +19,7 @@ const RUNS_ON_WRAPPER = new Set([
   '__getPublishedRunOwner',
   '__getReplayOwner',
   '__getRunOwner',
+  '__getReturnUnansweredSignals',
   '__getRunRecord',
   '__getSubscribePendingSignals',
   '__getSuspendedRunRequestContextValue',

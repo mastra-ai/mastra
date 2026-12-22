@@ -8806,6 +8806,21 @@ export class AgentThreadStreamRuntime {
   }
 
   /**
+   * Hands signals a run drained into its transcript back to the thread's
+   * follow-up queue when the run ended before any model request saw them, so
+   * the end-of-run handoff answers them in the next turn.
+   */
+  returnUnansweredSignals(runId: string, signals: readonly CreatedAgentSignal[], pubsub?: PubSub): void {
+    if (signals.length === 0) return;
+    const state = this.#getState(pubsub);
+    const record = state.threadRunsById.get(runId);
+    const key = record ? this.#threadKey(record.resourceId, record.threadId) : state.threadKeysByRunId.get(runId);
+    if (!key) return;
+    for (const signal of [...signals].reverse()) state.signalQueues.returnToFront(key, signal);
+    this.#forgetStartedSignals(state, key, signals);
+  }
+
+  /**
    * Drains queued signals for a run.
    *
    * - `scope: 'pending'` (default) returns active-run follow-up signals — each
