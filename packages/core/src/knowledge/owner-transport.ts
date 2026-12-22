@@ -18,7 +18,7 @@ export type KnowledgeOwnerTicket = {
   invocationId: string;
   deadline: number;
 };
-type Payload = Omit<KnowledgeActionContext, 'knowledge' | 'signal' | 'submission' | 'delegate'>;
+type Payload = Omit<KnowledgeActionContext, 'knowledge' | 'signal' | 'submission' | 'delegate' | 'writer'>;
 type Send = (ticket: KnowledgeOwnerTicket, signal: AbortSignal) => Promise<unknown>;
 type Channel = { generation: string; send: Send; closed: AbortController };
 function check(valid: unknown): asserts valid {
