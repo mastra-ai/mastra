@@ -339,7 +339,7 @@ describe('KnowledgePageGraph', () => {
   describe('lines while the circles move', () => {
     // jsdom has neither Web Animations nor matchMedia; stand in for both and record what the lines are asked to do.
     const runningAnimation = () => ({ playState: 'running', cancel: vi.fn() });
-    const animate = vi.fn((_: Keyframe[]) => runningAnimation());
+    const animate = vi.fn<(path: Keyframe[]) => ReturnType<typeof runningAnimation>>(runningAnimation);
     beforeEach(() => {
       animate.mockClear();
       // @ts-expect-error the graph only reads an animation's state and cancels it
