@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { Agent, createSignal } from '@mastra/core/agent';
 import { Mastra } from '@mastra/core/mastra';
+import type { Processor } from '@mastra/core/processors';
 import { createTool } from '@mastra/core/tools';
 import { LibSQLStore } from '@mastra/libsql';
 import { Memory } from '@mastra/memory';
@@ -38,7 +39,15 @@ describe('a signal delivered twice to a run with Observational Memory', () => {
   });
 
   /** Runs three tool steps and an answer. `sendDuring[n]` lists the copies that arrive while tool call `n` runs. */
-  async function run({ wake = false, sendDuring }: { wake?: boolean; sendDuring: Record<number, string[]> }) {
+  async function run({
+    wake = false,
+    sendDuring,
+    inputProcessors = [],
+  }: {
+    wake?: boolean;
+    sendDuring: Record<number, string[]>;
+    inputProcessors?: Processor[];
+  }) {
     const threadId = randomUUID();
     const target = { resourceId: RESOURCE, threadId };
     const prompts: string[] = [];
@@ -91,6 +100,7 @@ describe('a signal delivered twice to a run with Observational Memory', () => {
       model,
       tools: { work },
       memory,
+      inputProcessors,
     });
     new Mastra({ agents: { worker: agent }, storage, logger: false });
 
@@ -124,6 +134,11 @@ describe('a signal delivered twice to a run with Observational Memory', () => {
         .map(message => message.content.parts.map(part => (part.type === 'text' ? part.text : part.type)).join()),
       messageIds: messages.map(message => message.id),
       toolResults,
+      firstResult: messages
+        .flatMap(message => message.content.parts)
+        .flatMap(part =>
+          part.type === 'tool-invocation' && part.toolInvocation.toolCallId === 'call-1' ? [part.toolInvocation] : [],
+        ),
       answer: JSON.stringify(messages.at(-1)?.content.parts).includes('all done'),
     };
   }
@@ -157,6 +172,31 @@ describe('a signal delivered twice to a run with Observational Memory', () => {
     expect(result.lastPrompt.match(/the build failed/g)).toHaveLength(1);
     expect(result.signals).toEqual(['the build failed']);
     expect(new Set(result.messageIds).size).toBe(result.messageIds.length);
+    expect(result.toolResults).toEqual(['call-1', 'call-2', 'call-3']);
+  });
+
+  it('shows and stores the later result when a processor adds an edited copy of a saved tool message', async () => {
+    const redact: Processor = {
+      id: 'redact',
+      processInputStep: ({ messageList, stepNumber }) => {
+        if (stepNumber !== 2) return messageList;
+        const copy = structuredClone(
+          messageList.get.all.db().find(message => JSON.stringify(message.content.parts).includes('call-1')),
+        )!;
+        for (const part of copy.content.parts) {
+          if (part.type === 'tool-invocation' && part.toolInvocation.toolCallId === 'call-1') {
+            part.toolInvocation = { ...part.toolInvocation, state: 'result', result: { finished: 'redacted' } };
+          }
+        }
+        return messageList.add(copy, 'response', { merge: false });
+      },
+    };
+    const result = await run({ sendDuring: {}, inputProcessors: [redact] });
+
+    expect(result.stoppedBy).toBeUndefined();
+    expect(result.modelCalls).toBe(TOOL_STEPS + 1);
+    expect(result.lastPrompt.match(/redacted/g)).toHaveLength(1);
+    expect(result.firstResult).toMatchObject([{ state: 'result', result: { finished: 'redacted' } }]);
     expect(result.toolResults).toEqual(['call-1', 'call-2', 'call-3']);
   });
 });

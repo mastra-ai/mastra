@@ -8,7 +8,7 @@ import { MessageList } from '../index';
 const message = (text = 'hello'): MastraDBMessage => ({
   id: 'repeated',
   role: 'user',
-  createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  createdAt: new Date('2026-01-01T00:00:01.000Z'),
   content: { format: 2, parts: [{ type: 'text', text }] },
 });
 
@@ -73,5 +73,47 @@ describe('a message added again with the same id and content', () => {
     const drained = list.clear.input.db();
     expect(drained).toHaveLength(1);
     expect(drained[0]!.content.parts).toMatchObject([{ type: 'text', text: 'changed' }]);
+  });
+});
+
+describe('a tool message added again with the same id, call and state but another result', () => {
+  const toolMessage = (result: string): MastraDBMessage => ({
+    id: 'tool-message',
+    role: 'assistant',
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    content: {
+      format: 2,
+      parts: [
+        { type: 'text', text: 'looking' },
+        {
+          type: 'tool-invocation',
+          toolInvocation: { state: 'result', toolCallId: 'call-1', toolName: 'lookup', args: { q: 'a' }, result },
+        },
+      ],
+    },
+  });
+
+  const results = (messages: MastraDBMessage[]) =>
+    messages.flatMap(m =>
+      m.content.parts.map(part => (part.type === 'tool-invocation' ? (part.toolInvocation as any).result : part.type)),
+    );
+
+  it.each(['memory', 'response'] as const)('keeps and saves the later result when the first is from %s', source => {
+    const list = new MessageList();
+    list.add(toolMessage('secret'), source);
+    list.add(message(), 'memory');
+    list.add(toolMessage('redacted'), 'response');
+
+    expect(results(list.get.all.db())).toEqual(['text', 'redacted', 'text']);
+    expect(results(list.clear.response.db())).toEqual(['text', 'redacted']);
+  });
+
+  it('keeps the stored result when the later copy is input, which a client can edit', () => {
+    const list = new MessageList();
+    list.add(toolMessage('stored'), 'memory');
+    list.add(toolMessage('edited by the client'), 'input', { merge: false });
+
+    expect(results(list.get.all.db())).toEqual(['text', 'stored']);
+    expect(list.clear.input.db()).toEqual([]);
   });
 });
