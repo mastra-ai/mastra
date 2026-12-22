@@ -7,8 +7,11 @@ import type { Schema } from '../json-schema';
 import { jsonSchema } from '../json-schema';
 import { SchemaCompatLayer } from '../schema-compatibility';
 import type { PublicSchema, ZodType } from '../schema.types';
+import { toStandardSchema as wrapLegacyZod } from '../standard-schema/adapters/zod-v4';
 import {
   JSON_SCHEMA_LIBRARY_OPTIONS,
+  isStandardSchema,
+  isStandardSchemaWithJSON,
   standardSchemaToJSONSchema,
   toStandardSchema,
 } from '../standard-schema/standard-schema';
@@ -23,6 +26,13 @@ import {
   toOpenAIJSONSchema,
   withoutMastraMarkers,
 } from './openai-schema';
+
+const groqOverride: typeof JSON_SCHEMA_LIBRARY_OPTIONS.override = ctx => {
+  const open = ctx.jsonSchema.additionalProperties === undefined;
+  JSON_SCHEMA_LIBRARY_OPTIONS.override(ctx);
+  if (open && ctx.jsonSchema.additionalProperties === false) delete ctx.jsonSchema.additionalProperties;
+  return undefined;
+};
 
 type GroqRead = {
   visited: WeakMap<object, { decoded: object; schemas: Set<object> }>;
@@ -134,17 +144,15 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
   #markedJSONSchema(schema: PublicSchema<any>, io: 'input' | 'output'): JSONSchema7 {
     const model = this.getModel();
     const groq = !this.strictMode && model.provider.includes('groq');
-    const jsonSchema = standardSchemaToJSONSchema(toStandardSchema(schema), {
+    // Zod 4.1 captures its override when the adapter is created, not at conversion time.
+    const standard =
+      groq && isStandardSchema(schema) && '_zod' in schema && !isStandardSchemaWithJSON(schema)
+        ? wrapLegacyZod(schema, { ...JSON_SCHEMA_LIBRARY_OPTIONS, override: groqOverride })
+        : toStandardSchema(schema);
+    const jsonSchema = standardSchemaToJSONSchema(standard, {
       target: 'draft-07',
       io,
-      override: groq
-        ? ctx => {
-            const open = ctx.jsonSchema.additionalProperties === undefined;
-            JSON_SCHEMA_LIBRARY_OPTIONS.override(ctx);
-            if (open && ctx.jsonSchema.additionalProperties === false) delete ctx.jsonSchema.additionalProperties;
-            return undefined;
-          }
-        : undefined,
+      override: groq ? groqOverride : undefined,
     });
     if (groq) prepareGroqObjects(jsonSchema);
     return toOpenAIJSONSchema(jsonSchema, {

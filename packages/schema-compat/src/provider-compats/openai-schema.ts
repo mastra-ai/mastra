@@ -369,40 +369,27 @@ function acceptsNull(schema: JSONSchema7Definition, root: JSONSchema7, walk: Nul
 
 const OPEN_OBJECT_KEYS = new Set(['type', 'properties', 'required', 'description']);
 
-/** Apply the usual object closure only after merging plain open intersections. */
-export function prepareGroqObjects(root: JSONSchema7): void {
-  const objects: JSONSchema7[] = [];
-  let keptIntersection = false;
-  function visit(node: JSONSchema7) {
-    if (node.allOf) {
-      const { allOf, ...parent } = node;
-      const plain = (part: JSONSchema7) => Object.keys(part).every(key => OPEN_OBJECT_KEYS.has(key));
-      if (
-        allOf.length &&
-        plain(parent) &&
-        (!parent.type || parent.type === 'object') &&
-        allOf.every(part => isSchemaObject(part) && part.type === 'object' && plain(part))
-      ) {
-        // Conflicting property definitions cannot be represented by one property.
-        try {
-          mergeAllOfSubschemas(parent, allOf.filter(isSchemaObject));
-          if (!parent.required?.some(key => !Object.hasOwn(parent.properties ?? {}, key))) {
-            delete node.allOf;
-            Object.assign(node, parent);
-          }
-        } catch {
-          // Keep the original conjunction.
-        }
+/** Keep caller-defined closures intact; merge only plain open object intersections. */
+export function prepareGroqObjects(node: JSONSchema7): void {
+  if (node.allOf) {
+    const { allOf, ...parent } = node;
+    const plain = (part: JSONSchema7) => Object.keys(part).every(key => OPEN_OBJECT_KEYS.has(key));
+    if (
+      allOf.length &&
+      plain(parent) &&
+      (!parent.type || parent.type === 'object') &&
+      allOf.every(part => isSchemaObject(part) && part.type === 'object' && plain(part))
+    ) {
+      try {
+        mergeAllOfSubschemas(parent, allOf.filter(isSchemaObject));
+        delete node.allOf;
+        Object.assign(node, parent);
+      } catch {
+        // Conflicting property definitions need the original conjunction.
       }
-      if (node.allOf) keptIntersection = true;
     }
-    if (node.type === 'object' && node.properties && node.additionalProperties === undefined) objects.push(node);
-    forEachSubschema(node, visit);
   }
-  visit(root);
-  // Even a definition outside allOf can participate through a reference. Closing
-  // it independently would forbid fields required by another branch.
-  if (!keptIntersection) for (const object of objects) object.additionalProperties = false;
+  forEachSubschema(node, prepareGroqObjects);
 }
 
 function mergeIntersection(node: JSONSchema7): void {
