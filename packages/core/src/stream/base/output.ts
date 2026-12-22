@@ -1201,19 +1201,28 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
 
     let structuredOutputErrored = false;
 
-    // However the `finish` chunk's lifecycle ends (memory save, processors, onFinish, cleanup),
-    // report it, so a caller holding the run's terminal can always publish it.
+    // Report, exactly once, how the output's finish handling ended — after the `finish` chunk's
+    // lifecycle (memory save, processors, onFinish, cleanup), or when the stream fails, is
+    // cancelled or ends before reaching it — so a caller holding the run's terminal can always
+    // publish it.
+    let finishSettled = false;
+    const settleOnce = (error?: unknown) => {
+      if (finishSettled || !onFinishSettled) return;
+      finishSettled = true;
+      if (error === undefined) onFinishSettled();
+      else onFinishSettled(getErrorFromUnknown(error, { fallbackMessage: 'Agent stream failed' }));
+    };
     const settleFinish =
       (transform: Transformer<ChunkType<OUTPUT>, ChunkType<OUTPUT>>['transform'] & {}) =>
       async (chunk: ChunkType<OUTPUT>, controller: TransformStreamDefaultController<ChunkType<OUTPUT>>) => {
-        if (chunk.type !== 'finish' || !onFinishSettled) return transform(chunk, controller);
+        if (!onFinishSettled) return transform(chunk, controller);
         try {
           await transform(chunk, controller);
         } catch (error) {
-          onFinishSettled(getErrorFromUnknown(error, { fallbackMessage: 'Agent stream failed to finish' }));
+          settleOnce(error);
           throw error;
         }
-        onFinishSettled();
+        if (chunk.type === 'finish') settleOnce();
       };
 
     this.#baseStream = processedStream.pipeThrough(
@@ -2472,7 +2481,9 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
           self.#emitChunk(chunk);
           controller.enqueue(chunk);
         }),
+        cancel: reason => settleOnce(reason ?? new Error('Agent stream was cancelled before it finished')),
         flush: () => {
+          settleOnce(finishSettled ? undefined : new Error('Agent stream ended before it finished'));
           if (self.#delayedPromises.object.status.type === 'pending') {
             // always resolve a pending object promise in flush (with the buffered object
             // if the stream produced one, otherwise undefined) if it hasn't been rejected
