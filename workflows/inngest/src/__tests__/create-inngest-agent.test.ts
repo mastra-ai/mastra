@@ -2895,7 +2895,7 @@ describe('InngestAgent parity surface', () => {
     // reports it. It runs on whichever worker Inngest picks, which knows the run only from its snapshot.
     async function parkResumedSegment(
       id: string,
-      { scopes }: { scopes?: { started: string[]; parked: string[] } } = {},
+      { scopes, hold }: { scopes?: { started: string[]; parked: string[] }; hold?: Promise<void> } = {},
     ) {
       const reports: { hook: string; event: any }[] = [];
       const storage = new InMemoryStore();
@@ -2906,8 +2906,14 @@ describe('InngestAgent parity surface', () => {
           instructions: 'Test',
           model: createMockModel() as any,
           runHooks: {
-            onAbort: event => void reports.push({ hook: 'onAbort', event }),
-            onError: event => void reports.push({ hook: 'onError', event }),
+            onAbort: async event => {
+              reports.push({ hook: 'onAbort', event });
+              await hold;
+            },
+            onError: async event => {
+              reports.push({ hook: 'onError', event });
+              await hold;
+            },
           },
         }),
         inngest,
@@ -3002,7 +3008,7 @@ describe('InngestAgent parity surface', () => {
             },
           },
         });
-      return { reports, runId, id, store, claim, end };
+      return { reports, runId, id, store, claim, end, durableAgent };
     }
 
     async function endResumedSegment(
@@ -3053,6 +3059,32 @@ describe('InngestAgent parity surface', () => {
       expect(load).toHaveBeenCalledTimes(2);
       expect(reports.map(report => report.hook)).toEqual(['onAbort']);
       expect(reports[0]!.event).toMatchObject({ eventId: `${runId}:abort`, runId });
+    });
+
+    it.each([
+      ['inngest/function.cancelled', 'onAbort'],
+      ['inngest/function.failed', 'onError'],
+    ] as const)('publishes the end of a run %s before its slow %s hook settles', async (eventName, hook) => {
+      let settleHook!: () => void;
+      const hold = new Promise<void>(resolve => (settleHook = resolve));
+      const { reports, runId, store, claim, end, durableAgent } = await parkResumedSegment(`release-slow-${hook}`, {
+        hold,
+      });
+      const publish = vi.spyOn(durableAgent.pubsub, 'publish');
+      let ended = false;
+      const ending = end(eventName).then(() => (ended = true));
+      try {
+        await vi.waitFor(() => expect(publish.mock.calls.some(([topic]) => topic.includes(runId))).toBe(true));
+        expect(reports.map(report => report.hook)).toEqual([hook]);
+        await new Promise(resolve => setTimeout(resolve, 50));
+        // The claim stays held while the hook runs, so a later resume can't start before it settles.
+        expect(ended).toBe(false);
+        expect((await store.getRunOwnership({ runId: claim.runId }))?.ownerId).toBe('resume');
+      } finally {
+        settleHook();
+        publish.mockRestore();
+      }
+      await ending;
     });
 
     it('reports a failed one to onError', async () => {

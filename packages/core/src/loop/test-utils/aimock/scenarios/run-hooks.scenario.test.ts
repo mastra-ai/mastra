@@ -893,6 +893,58 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     if (engine !== 'inngest') expect(getRunAgentScopes(log[1]!.event.requestContext)).toContain('org:a');
   }, 30_000);
 
+  it('end a run aborted while it waits for approval without waiting for a slow onAbort hook', async () => {
+    const log: string[] = [];
+    let settleHook!: () => void;
+    const hookHeld = new Promise<void>(resolve => (settleHook = resolve));
+    const llm = getMock();
+    toolThenAnswer(llm);
+    const { agent } = await createSharedAgent(llm, {
+      engine,
+      tools: { lookup: lookupTool() },
+      runHooks: {
+        onSuspend: () => void log.push('onSuspend'),
+        onAbort: async () => {
+          log.push('onAbort');
+          await hookHeld;
+        },
+      },
+    });
+
+    try {
+      const output = await agent.stream('What is the status of alpha?', {
+        requireToolApproval: true,
+        maxSteps: 5,
+        memory: { thread: `abort-parked-slow-hook-${engine}`, resource: 'user-1' },
+      });
+      const chunks = output.fullStream[Symbol.asyncIterator]();
+      for (let next = await chunks.next(); !next.done; next = await chunks.next()) {
+        if (next.value.type === 'tool-call-approval') break;
+      }
+      await vi.waitFor(() => expect(log).toContain('onSuspend'));
+
+      // As the server's abort route does.
+      const abort =
+        typeof agent.__abortRunAcknowledged === 'function'
+          ? agent.__abortRunAcknowledged(output.runId)
+          : Promise.resolve(agent.abortRunStream(output.runId));
+      const held = new Promise(resolve => setTimeout(() => resolve('held'), 5_000));
+      await expect(Promise.race([abort, held])).resolves.toBe(true);
+      // On Inngest the caller's stream doesn't receive the end of a run aborted while it waits suspended, hooks or not.
+      if (engine !== 'inngest') {
+        const ended = (async () => {
+          while (!(await chunks.next()).done);
+          return 'ended';
+        })();
+        await expect(Promise.race([ended, held])).resolves.toBe('ended');
+      }
+
+      await vi.waitFor(() => expect(log).toEqual(['onSuspend', 'onAbort']));
+    } finally {
+      settleHook();
+    }
+  }, 30_000);
+
   it("report a run aborted through its thread's subscription once its stream ended waiting for approval, when the abort ends it in storage", async () => {
     const log: Logged[] = [];
     const llm = getMock();

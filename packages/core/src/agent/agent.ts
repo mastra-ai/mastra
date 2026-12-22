@@ -11322,7 +11322,7 @@ export class Agent<
 
   /**
    * Cancels a parked run. Only the call that wins the cancel, on any process, reports the abort to
-   * the run hooks, before the abort terminal goes out.
+   * the run hooks.
    */
   async #cancelParkedRun(runId: string): Promise<boolean> {
     if (!(await this.executionEngine.cancelParkedRun(runId))) return false;
@@ -11335,7 +11335,8 @@ export class Agent<
 
   /**
    * Fires `runHooks.onAbort` for a parked run, reading what this process lacks from its snapshot: a durable run's
-   * input, or the stored request context of a run on the regular loop, whose thread the caller passes.
+   * input, or the stored request context of a run on the regular loop, whose thread the caller passes. Resolves once
+   * the snapshot is read, so the caller may delete it; the hooks run on without holding up the abort.
    */
   async #reportParkedRunAborted(
     runId: string,
@@ -11358,14 +11359,21 @@ export class Agent<
     const scopeGrant = durableInput
       ? await this.#loadParkedRunScopeGrant(loaded!)
       : snapshotScopes && { version: 1, scopes: snapshotScopes };
-    await fireDurableAbortHooks(
+    let liveContext = entry?.requestContext;
+    if (liveContext && durableInput) {
+      // The context this process holds has the scopes the run started with; a later checkpoint may have narrowed them.
+      liveContext = new RequestContext([...liveContext.entries()]);
+      restoreRunAgentScopes(liveContext, scopeGrant, true);
+    }
+    // Best effort: neither the abort's caller nor the run's subscribers wait for a slow hook. Never rejects.
+    void fireDurableAbortHooks(
       {
         mastra: this.#mastra,
         agentId: durableInput?.agentId ?? this.id,
         runId,
         threadId: memoryInfo?.threadId ?? durableInput?.state?.threadId ?? target?.threadId,
         resourceId: memoryInfo?.resourceId ?? durableInput?.state?.resourceId ?? target?.resourceId,
-        requestContext: restoreRequestContext(entries, undefined, entry?.requestContext, scopeGrant),
+        requestContext: restoreRequestContext(entries, undefined, liveContext, scopeGrant),
       },
       {
         agent: this,
