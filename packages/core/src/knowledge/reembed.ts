@@ -1,5 +1,5 @@
 import { encodeKnowledgeSequenceCursor } from '../storage/domains/knowledge';
-import type { KnowledgePage, KnowledgeStorage } from '../storage/domains/knowledge';
+import type { KnowledgeNote, KnowledgePage, KnowledgeStorage } from '../storage/domains/knowledge';
 import { EmbeddingPaused, KNOWLEDGE_MAX_PAGE_CHUNKS } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
 
@@ -15,7 +15,9 @@ export interface KnowledgeReembedOptions {
   /** Pages handled in this call, 1 to 500. A page's notes, and a sequence page's items, go with it; in a whole-store run, each scope whose page notes are embedded also counts as one. Default 50. */
   limit?: number;
   /** @experimental Return true to pause before SDK retries an embedding error. Only this call serializes embedding batches. */
-  pauseOnError?: (error: unknown) => boolean;
+  pauseOnError?: (error: unknown, batch?: { inputCount: number }) => boolean;
+  /** Accept a provider-rejected page or note as keyword-only instead of failing activation. Pauses take precedence. */
+  onRejectedInput?: (source: { kind: 'page' | 'note'; id: string; pageId?: string }) => void;
   /** `nextCursor` from the previous call. Omit to start. */
   cursor?: string;
 }
@@ -135,19 +137,39 @@ export async function reembedKnowledge(
   // starting the page over: a page with more notes than one quota window would never finish.
   let item: Progress = resumeItem ?? { body: false, ns: 0 };
 
+  const batch = await index.documentBatch();
+  // The walk may already be reading a later page when a request stops. Restore
+  // the exact source and listing position of the first unsent input.
+  const enqueue = async (source: KnowledgePage | KnowledgeNote) => {
+    const at = position;
+    const progress = item;
+    const kind = 'text' in source ? 'note' : 'page';
+    const count = await batch.add(source, kind === 'page' ? (item.bc ?? 0) : 0, failure => {
+      if (!failure) {
+        result.embedded[kind === 'page' ? 'pages' : 'notes']++;
+        return;
+      }
+      const reason = pauseReason(failure.cause);
+      if (reason) {
+        position = at;
+        item = kind === 'page' ? { ...progress, bc: failure.offset } : progress;
+        throw new Paused(reason);
+      }
+      if (failure.rejected && options.onRejectedInput) {
+        options.onRejectedInput({ kind, id: source.id, ...('text' in source ? { pageId: source.pageId } : {}) });
+        return;
+      }
+      result.failed.push({ kind, id: source.id, error: message(failure.cause) });
+    });
+    if (count > KNOWLEDGE_MAX_PAGE_CHUNKS) result.overChunkCap.push({ pageId: source.id, chunks: count });
+  };
+
   /** Notes on one page, from where `item` says the last call stopped. */
   const notesOn = async (pageId: string) => {
     do {
       const page = await storage.listNotes({ pageId, read: 'all', cursor: item.nc, limit: NOTE_PAGE });
       for (const note of page.notes.slice(item.ns)) {
-        try {
-          await index.indexNote(note);
-          result.embedded.notes++;
-        } catch (error) {
-          const reason = pauseReason(error);
-          if (reason) throw new Paused(reason);
-          result.failed.push({ kind: 'note', id: note.id, error: message(error) });
-        }
+        await enqueue(note);
         item = { ...item, ns: item.ns + 1 };
       }
       if (!page.nextCursor) break;
@@ -159,6 +181,7 @@ export async function reembedKnowledge(
   const itemsOn = async (pageId: string) => {
     const sequences = storage.sequences;
     if (!sequences || !(await sequences.getSequence({ pageId }))) return;
+    await batch.flush();
     do {
       const listing = await sequences.listItems({ sequenceId: pageId, read: 'all', limit: ITEM_PAGE, cursor: item.ic });
       const items = listing.items;
@@ -202,19 +225,7 @@ export async function reembedKnowledge(
   /** One ordinary page with its notes and, on a sequence page, its items. */
   const handlePage = async (page: KnowledgePage) => {
     if (!item.body) {
-      try {
-        const chunks = await index.indexPage(page, item.bc ?? 0);
-        result.embedded.pages++;
-        if (chunks > KNOWLEDGE_MAX_PAGE_CHUNKS) result.overChunkCap.push({ pageId: page.id, chunks });
-      } catch (error) {
-        const reason = pauseReason(error);
-        if (reason) {
-          const stored = (error as { knowledgeStoredChunks?: number }).knowledgeStoredChunks;
-          if (stored) item = { ...item, bc: stored };
-          throw new Paused(reason);
-        }
-        result.failed.push({ kind: 'page', id: page.id, error: message(error) });
-      }
+      await enqueue(page);
       item = { ...item, body: true, bc: undefined };
     }
     if (!item.notes) {
@@ -280,6 +291,7 @@ export async function reembedKnowledge(
       }
       handled++;
     }
+    await batch.flush();
   } catch (error) {
     if (!(error instanceof Paused)) throw error;
     result[error.reason] = true;
