@@ -196,6 +196,69 @@ describe('Knowledge reembed()', () => {
     return (await store.listPages({ read: 'all', scopeId: s!.id })).pages;
   };
 
+  describe('mixed embedding batches', () => {
+    const scope = 'org:acme';
+    const batches: string[][] = [];
+    const make = (limit = 3, bytes = 1000) => {
+      const model = embedder(state);
+      return new Knowledge({storage, scopes:knowledgeMemoryScopes(),vector,embedder:{...model,maxEmbeddingsPerCall:limit,
+        [Symbol.for('vercel.ai.embeddingModel.maxInputBytesPerCall')]:bytes,
+        doEmbed(options){batches.push(options.values);return model.doEmbed(options)}}, embedderOptions:{maxRetries:0}});
+    };
+    beforeEach(()=>{batches.length=0});
+    it('packs mixed sources within the count and UTF-8 budgets', async()=>{
+      await plain.addNote({scope,path:'p1',text:'é'.repeat(15)});
+      const result=await make(3,48).reembed({scope,pauseOnError:shouldPause});
+      expect(result.embedded).toMatchObject({pages:5,notes:2});
+      expect(batches.some(b=>b.length>1 && b.some(x=>x.startsWith('A note')))).toBe(true);
+      expect(batches.flat()).toHaveLength(7);
+      for(const b of batches){expect(b.length).toBeLessThanOrEqual(3);expect(Buffer.byteLength(b.join(''))).toBeLessThanOrEqual(48)}
+    });
+    it('resumes a mixed request after restart without replaying a saved batch',async()=>{
+      state.pauseAt=2;
+      const first=await make().reembed({scope,pauseOnError:shouldPause});
+      expect(first.paused).toBe(true);
+      expect(batches.map(b=>b.length)).toEqual([3,3]);
+      expect(vector.ids()).toHaveLength(3);
+      await make().reembed({scope,cursor:first.nextCursor,pauseOnError:shouldPause});
+      expect(batches.slice(2)).toEqual([batches[1]]);
+      expect(vector.ids()).toHaveLength(6);
+    });
+    it('isolates one refused input without blocking other sources',async()=>{
+      state.reject='A note';
+      const result=await make(8).reembed({scope,pauseOnError:shouldPause});
+      expect(batches[0]).toHaveLength(6);
+      expect(result.failed).toMatchObject([{kind:'note'}]);
+      expect(vector.ids()).toHaveLength(5);
+    });
+    it('never splits a refusal when an older caller requests a pause',async()=>{
+      state.reject='A note';
+      expect((await make(8).reembed({scope,pauseOnError:()=>true})).paused).toBe(true);
+      expect(batches.map(b=>b.length)).toEqual([6]);
+      expect(vector.ids()).toEqual([]);
+    });
+    it('checks edited and deleted sources after the provider returns',async()=>{
+      const [a,b]=await pageIds(scope);
+      state.beforeEmbed=async()=>{state.beforeEmbed=undefined;
+        await plain.upsertPage({scope,path:a!.key,name:'Changed',body:'Changed'});
+        const store=(await storage.getStore('knowledge'))!;
+        await store.deletePage({id:b!.id,expectedVersion:b!.version,deletedBy:'host'});
+      };
+      await make(8).reembed({scope});
+      expect(batches[0]).toHaveLength(6);
+      expect(vector.sources()).not.toContain(`page:${a!.id}`);
+      expect(vector.sources()).not.toContain(`page:${b!.id}`);
+    });
+    it('batches one reconciled page and resumes from its published chunk prefix',async()=>{
+      await seedLongPage();const [page]=await pageIds('org:busy');
+      const input={source:{kind:'page' as const,id:page!.id},isCurrent:async()=>true,pauseOnError:shouldPause};
+      state.pauseAt=2;
+      expect(await make(2,100000).reconcileSearchSource(input)).toMatchObject({paused:true,storedChunks:2});
+      expect((await make(2,100000).reconcileSearchSource(input)).status).toBe('indexed');
+      expect(batches[2]).toEqual(batches[1]);
+    });
+  });
+
   it('embeds pages and notes written before an embedder was configured, without changing them', async () => {
     const before = await pageIds('org:acme');
     expect(vector.sources()).toEqual([]);
