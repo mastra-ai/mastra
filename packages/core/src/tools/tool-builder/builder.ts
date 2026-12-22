@@ -1246,7 +1246,7 @@ export class CoreToolBuilder extends MastraBase {
       schemaCompatLayers.push(
         new OpenAIReasoningSchemaCompatLayer(modelInfo, openAIOptions),
         new OpenAISchemaCompatLayer(modelInfo, openAIOptions),
-        new GoogleSchemaCompatLayer(modelInfo),
+        new GoogleSchemaCompatLayer({ ...modelInfo, specificationVersion: model.specificationVersion }),
         new AnthropicSchemaCompatLayer(modelInfo),
         new DeepSeekSchemaCompatLayer(modelInfo),
         new MetaSchemaCompatLayer(modelInfo),

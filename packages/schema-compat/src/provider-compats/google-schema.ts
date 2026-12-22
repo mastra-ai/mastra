@@ -460,6 +460,26 @@ export function toGeminiJSONSchema(schema: JSONSchema7): JSONSchema7 {
   return result as JSONSchema7;
 }
 
+/** Google provider 1.x ignores references. Inline one level on the wire only, as in the legacy adapter. */
+export function inlineLegacyReferences(schema: JSONSchema7): JSONSchema7 {
+  const root = schema as Node;
+  const result = { ...root };
+  delete result.definitions;
+  delete result.$defs;
+  const expand = (node: Node, nested: boolean) => {
+    if (typeof node.$ref === 'string') {
+      const target = nested ? undefined : derefLocal(node, root);
+      delete node.$ref;
+      const fields = target && target !== node && !target.$ref ? structuredClone(target) : { type: 'object' };
+      Object.assign(node, fields, { ...node });
+      nested = true;
+    }
+    forEachSubschema(node, child => expand(child, nested));
+  };
+  expand(result, false);
+  return result as JSONSchema7;
+}
+
 /** Returns a copy of `schema` without Mastra's validation markers, ready to send. */
 export function withoutMastraMarkers(schema: JSONSchema7): JSONSchema7 {
   const copy = structuredClone(schema) as Node;

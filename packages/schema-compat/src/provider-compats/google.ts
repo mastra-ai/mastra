@@ -9,7 +9,7 @@ import type { PublicSchema } from '../schema.types';
 import { standardSchemaToJSONSchema, toStandardSchema } from '../standard-schema/standard-schema';
 import type { StandardSchemaWithJSON } from '../standard-schema/standard-schema.types';
 import type { ModelInformation } from '../types';
-import { derefLocal, toGeminiJSONSchema, withoutMastraMarkers } from './google-schema';
+import { derefLocal, inlineLegacyReferences, toGeminiJSONSchema, withoutMastraMarkers } from './google-schema';
 
 /** Whether `schema` accepts `null`. */
 function allowsNull(schema: Record<string, unknown>, root: Record<string, unknown>): boolean {
@@ -26,8 +26,11 @@ function allowsNull(schema: Record<string, unknown>, root: Record<string, unknow
  * ignores (see `google-schema.ts`). Arguments are still validated against the original schema.
  */
 export class GoogleSchemaCompatLayer extends SchemaCompatLayer {
-  constructor(model: ModelInformation) {
+  readonly #specificationVersion?: string;
+
+  constructor(model: ModelInformation & { specificationVersion?: string }) {
     super(model);
+    this.#specificationVersion = model.specificationVersion;
   }
 
   getSchemaTarget(): Targets | undefined {
@@ -54,7 +57,12 @@ export class GoogleSchemaCompatLayer extends SchemaCompatLayer {
   }
 
   public processToJSONSchema(schema: PublicSchema<any>, io: 'input' | 'output' = 'input'): JSONSchema7 {
-    return withoutMastraMarkers(this.#markedJSONSchema(schema, io));
+    return this.#wireSchema(this.#markedJSONSchema(schema, io));
+  }
+
+  #wireSchema(marked: JSONSchema7): JSONSchema7 {
+    const schema = withoutMastraMarkers(marked);
+    return this.#specificationVersion === 'v1' ? inlineLegacyReferences(schema) : schema;
   }
 
   /** The schema to send, still carrying Mastra's markers for reading the model's arguments. */
@@ -65,7 +73,7 @@ export class GoogleSchemaCompatLayer extends SchemaCompatLayer {
   processToAISDKSchema(zodSchema: ZodTypeV3 | ZodTypeV4): Schema {
     const marked = this.#markedJSONSchema(zodSchema, 'input') as Record<string, unknown>;
 
-    return jsonSchema(withoutMastraMarkers(marked), {
+    return jsonSchema(this.#wireSchema(marked), {
       validate: (value: unknown) => {
         const transformed = this.#traverse(value, marked, marked);
         const result = zodSchema.safeParse(transformed);
@@ -160,10 +168,19 @@ export class GoogleSchemaCompatLayer extends SchemaCompatLayer {
 
     const type = Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value;
     const branches = (schema.anyOf as Record<string, unknown>[]).map(branch => derefLocal(branch, root));
-    const match = branches.find(branch => {
+    const matches = branches.filter(branch => {
       const types = Array.isArray(branch.type) ? branch.type : [branch.type];
       return types.includes(type) || (Number.isInteger(value) && types.includes('integer'));
     });
-    return match ?? branches.find(branch => branch.type !== 'null') ?? schema;
+    if (type === 'object' && matches.length > 1) {
+      const fields = value as Record<string, unknown>;
+      for (const branch of matches) {
+        const properties = branch.properties as Record<string, Record<string, unknown>> | undefined;
+        if (!properties) continue;
+        const literals = Object.entries(properties).filter(([, property]) => typeof property.const === 'string');
+        if (literals.length && literals.every(([key, property]) => fields[key] === property.const)) return branch;
+      }
+    }
+    return matches[0] ?? branches.find(branch => branch.type !== 'null') ?? schema;
   }
 }
