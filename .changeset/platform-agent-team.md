@@ -2,7 +2,7 @@
 '@mastra/platform': minor
 ---
 
-Added `project.agentTeam` to read a project's agent team and manage it. A project has one team, and its guidance applies to the whole team. `get()` returns the guidance, every agent with its connections and settings, and the groups of agents that can reach each other. You can also set the notes agents keep about each other and the team guidance.
+Added `project.agentTeam` to read a project's agent team and manage it. A project has one team, and its guidance applies to the whole team. `get()` returns the guidance, every agent (managed agents with their connections and settings), and the groups of agents that can reach each other. You can also set the notes agents keep about each other and the team guidance.
 
 ```ts
 import { MastraProject } from '@mastra/platform';

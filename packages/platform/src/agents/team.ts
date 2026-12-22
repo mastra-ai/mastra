@@ -77,7 +77,7 @@ export class PlatformAgentTeamClient {
     this.#path = `/v1/server/projects/${encodeURIComponent(projectId)}/agents`;
   }
 
-  /** Reads the project team: its guidance, its agents with their connections and settings, and its groups. */
+  /** Reads the project team: its guidance, its agents (managed ones with their connections and settings), and its groups. */
   async get(): Promise<PlatformAgentTeam> {
     const view = await this.#api.request<TeamsResponse>('GET', `${this.#path}/teams`);
     return {

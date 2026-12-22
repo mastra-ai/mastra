@@ -1337,7 +1337,7 @@ Shows one agent: its group, the agents it can reach and the managed agents that 
 
 #### `--json`
 
-Prints the team as JSON: `guidance`, `knowledge`, `agents` (each with its `connections` and `settings`; `connections: null` means it can message every agent) and `components`, the groups of agent IDs, largest first. With `--agent`, prints the agent, its `group`, `reaches` and `reachedBy`.
+Prints the team as JSON: `guidance`, `knowledge`, `agents` (each with `id`, `kind` and `name`; agents with `kind: "managed"` also carry `connections` and `settings`, where `connections: null` means the agent can message every agent, and agents with `kind: "deployed"` carry neither) and `components`, the groups of agent IDs, largest first. With `--agent`, prints the agent, its `group`, `reaches` and `reachedBy`.
 
 Relationship notes and team guidance are stored in the project's Knowledge. Without Knowledge set up for the project, the commands that write them exit with an error.
 
