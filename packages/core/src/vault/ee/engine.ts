@@ -393,7 +393,8 @@ export class Vault implements VaultBroker {
 
   /** Asks a signed-in user for a credential; the submitted values become a grant delegated to the agent. */
   readonly requests: VaultRequests = createVaultRequests({
-    createGrant: ({ values, ...input }) => this.grants.create({ ...input, credential: { type: 'fields', values } }),
+    createGrant: ({ values, header, format, ...input }) =>
+      this.grants.create({ ...input, credential: { type: 'fields', values, header, format } }),
   });
 
   /** Resolves who a tool call acts as. `null` means the call gets no Vault access. */

@@ -21,6 +21,8 @@ export const requestCredentialTool = createTool({
     reason: z.string().optional().describe('Why the credential is needed'),
     hosts: z.array(z.string()).min(1).describe('Hostnames the credential may be used on, e.g. "api.acme.com"'),
     fields: z.array(fieldSchema).min(1).max(10),
+    header: z.string().optional().describe('Header the credential is sent in, e.g. "Authorization"'),
+    format: z.string().optional().describe('Header value with field placeholders, e.g. "Bearer {{token}}"'),
   }),
   suspendSchema: z.object({
     type: z.literal('vault_credential_request'),

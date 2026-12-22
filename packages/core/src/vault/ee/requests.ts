@@ -27,6 +27,10 @@ export interface VaultCredentialRequest {
   /** Destinations the credential will be usable on. The user may remove hosts but never add one. */
   hosts: string[];
   fields: VaultRequestField[];
+  /** With `format`, `ctx.vault.fetch` sends the stored credential in this header by itself. */
+  header?: string;
+  /** Header value with `{{field}}` placeholders, e.g. `Bearer {{token}}`. */
+  format?: string;
   status: VaultRequestStatus;
   createdAt: Date;
   expiresAt: Date;
@@ -38,6 +42,8 @@ export interface NewVaultCredentialRequest {
   reason?: string;
   hosts: string[];
   fields: VaultRequestField[];
+  header?: string;
+  format?: string;
   toolName?: string;
   runId?: string;
   toolCallId?: string;
@@ -88,6 +94,21 @@ function assertHosts(hosts: unknown): asserts hosts is string[] {
   }
 }
 
+/** Checked when the request opens, so a bad format never costs the user a filled-in form. */
+function assertHeaderFormat(header: unknown, format: unknown, names: Set<string>) {
+  if (header === undefined && format === undefined) return;
+  if (typeof header !== 'string' || typeof format !== 'string')
+    throw new VaultRequestError('invalid', 'A credential request needs both header and format, or neither');
+  const used = [...format.matchAll(/\{\{([^{}]*)\}\}/g)].map(m => m[1]!);
+  if (used.length === 0 || used.some(name => !names.has(name)))
+    throw new VaultRequestError('invalid', 'Credential request format must use the requested fields as {{field}}');
+  try {
+    new Headers([[header, format]]);
+  } catch {
+    throw new VaultRequestError('invalid', 'Credential request header is not a valid HTTP header');
+  }
+}
+
 function publicCopy(r: VaultCredentialRequest): VaultCredentialRequest {
   return structuredClone(r);
 }
@@ -105,6 +126,8 @@ export function createVaultRequests(deps: {
     label: string;
     hosts: string[];
     values: Record<string, string>;
+    header?: string;
+    format?: string;
   }): Promise<VaultGrant>;
   now?: () => number;
 }): VaultRequests {
@@ -143,6 +166,7 @@ export function createVaultRequests(deps: {
           throw new VaultRequestError('invalid', `Field label must be up to ${MAX_LABEL} characters`);
         names.add(f.name);
       }
+      assertHeaderFormat(input.header, input.format, names);
       const ttlMs = input.ttlMs ?? DEFAULT_REQUEST_TTL_MS;
       if (!Number.isFinite(ttlMs) || ttlMs <= 0 || ttlMs > MAX_REQUEST_TTL_MS)
         throw new VaultRequestError('invalid', 'Credential request ttlMs is out of range');
@@ -170,6 +194,7 @@ export function createVaultRequests(deps: {
         ...(reason && { reason }),
         hosts: [...input.hosts],
         fields: fields.map(f => ({ name: f.name, ...(f.label && { label: f.label }), secret: f.secret !== false })),
+        ...(input.header && { header: input.header, format: input.format }),
         status: 'pending' as const,
         createdAt: new Date(created),
         expiresAt: new Date(created + ttlMs),
@@ -216,6 +241,7 @@ export function createVaultRequests(deps: {
           label: r.label,
           hosts: chosen,
           values: { ...values },
+          ...(r.header && { header: r.header, format: r.format }),
         });
         r.status = 'fulfilled';
         r.grantId = grant.id;

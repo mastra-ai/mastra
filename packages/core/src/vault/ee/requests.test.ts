@@ -39,6 +39,41 @@ describe('Vault credential requests', () => {
     await expect(vault.requests.submit({ id: req.id, userId: 'u', values })).rejects.toThrow('no longer open');
   });
 
+  it('sends a requested key in its header without a reference', async () => {
+    const vault = await setup();
+    const req = await vault.requests.create(caller, {
+      label: 'GitHub token',
+      hosts: ['api.github.test'],
+      fields: [{ name: 'token' }],
+      header: 'Authorization',
+      format: 'Bearer {{token}}',
+    });
+    await vault.requests.submit({ id: req.id, userId: 'u', values: { token: 'ghp-secret' } });
+    const token = await vault.startSession({
+      orgId: 'o',
+      sessionId: 's',
+      principal: caller.principal,
+      target: { type: 'server', serverId: 's' },
+      ttlMs: 60_000,
+    });
+    const check = (url: string) => vault.check({ token, request: { method: 'GET', url: new URL(url) } });
+    expect(await check('https://api.github.test/issues')).toMatchObject({
+      ok: true,
+      headers: { Authorization: 'Bearer ghp-secret' },
+    });
+    expect(await check('https://evil.test/')).toMatchObject({ ok: false, rejection: 'no_credential' });
+  });
+
+  it.each([
+    [{ header: 'Authorization' }, 'both header and format'],
+    [{ header: 'Authorization', format: 'Bearer {{other}}' }, 'requested fields'],
+    [{ header: 'Authorization', format: 'Bearer' }, 'requested fields'],
+    [{ header: 'bad header', format: '{{password}}' }, 'valid HTTP header'],
+  ])('refuses the header format %j before asking the user', async (extra, message) => {
+    const vault = await setup();
+    await expect(vault.requests.create(caller, { ...ask, ...extra })).rejects.toThrow(message);
+  });
+
   it('hides requests from other users', async () => {
     const vault = await setup();
     const req = await vault.requests.create(caller, ask);
