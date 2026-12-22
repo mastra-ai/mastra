@@ -1638,8 +1638,13 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
     route: ServerRoute,
     error: ZodError,
     context: ValidationErrorContext,
+    input?: unknown,
   ): ValidationErrorResponse {
-    return resolveRouteValidationError(this.mastra, route, error, context);
+    return resolveRouteValidationError(this.mastra, route, error, context, input);
+  }
+
+  protected resolveBodyParseError(route: ServerRoute, error: { message: string }): ValidationErrorResponse {
+    return resolveRouteBodyParseError(route, error);
   }
 }
 
@@ -1758,12 +1763,13 @@ export function resolveRouteValidationError(
   route: ServerRoute,
   error: ZodError,
   context: ValidationErrorContext,
+  input?: unknown,
 ): ValidationErrorResponse {
   const hook = route.onValidationError ?? mastra.getServer()?.onValidationError;
 
   if (hook) {
     try {
-      const result = hook(error, context);
+      const result = hook(error, context, input);
       if (result) {
         return result;
       }
@@ -1778,6 +1784,15 @@ export function resolveRouteValidationError(
     status: 400,
     body: formatZodError(error, VALIDATION_CONTEXT_LABELS[context]),
   };
+}
+
+export function resolveRouteBodyParseError(route: ServerRoute, error: { message: string }): ValidationErrorResponse {
+  return (
+    route.onBodyParseError?.(error) ?? {
+      status: 400,
+      body: { error: 'Invalid request body', issues: [{ field: 'body', message: error.message }] },
+    }
+  );
 }
 
 type RouteAuthorizationError = { status: number; error: string; message: string };
@@ -2138,7 +2153,13 @@ async function runRoutePipeline(
       return { value: await parse() };
     } catch (error) {
       if (isZodError(error)) {
-        const { status, body } = resolveRouteValidationError(mastra, route, error, kind);
+        const { status, body } = resolveRouteValidationError(
+          mastra,
+          route,
+          error,
+          kind,
+          kind === 'body' ? input.body : undefined,
+        );
         return { error: { ok: false, status, body } };
       }
       if (policy.nonZodParseError === 'throw') {

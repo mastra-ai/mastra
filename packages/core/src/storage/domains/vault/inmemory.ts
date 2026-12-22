@@ -1,4 +1,4 @@
-import type { VaultSession, VaultScope, VaultSubject } from '../../../vault/ee/index';
+import type { VaultAuthority, VaultSessionWrite, VaultScope, VaultSubject } from '../../../vault/ee/index';
 import type { InMemoryDB } from '../inmemory-db';
 import { VaultStorage } from './base';
 import type { StorageVaultGrant, StorageVaultOwnerKey } from './base';
@@ -39,8 +39,15 @@ export class InMemoryVaultStorage extends VaultStorage {
     return s ? structuredClone(s) : null;
   }
 
-  async saveSession(session: VaultSession) {
+  async compareAndSetSession({ session, expectedMac }: VaultSessionWrite) {
+    const current = this.db.vaultSessions.get(session.sessionId);
+    if (current ? !current.active || current.mac !== expectedMac : expectedMac !== null) return false;
+    const now = Date.now();
+    if (!Number.isFinite(session.expiresAt.getTime())) return false;
+    if (session.active && (session.expiresAt.getTime() <= now || (current && !(current.expiresAt.getTime() > now))))
+      return false;
     this.db.vaultSessions.set(session.sessionId, structuredClone(session));
+    return true;
   }
 
   async insertGrant(grant: StorageVaultGrant) {
@@ -62,10 +69,29 @@ export class InMemoryVaultStorage extends VaultStorage {
     );
   }
 
-  async revokeGrant({ id, revokedAt, ...owner }: StorageVaultOwnerKey & { id: string; revokedAt: Date }) {
+  async listActiveLinkedGrants({ orgId, parentGrantId }: { orgId: string; parentGrantId: string }) {
+    return [...this.db.vaultGrants.values()]
+      .filter(
+        g =>
+          !g.revokedAt && g.orgId === orgId && g.credential.type === 'parent' && g.credential.grantId === parentGrantId,
+      )
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+      .map(g => structuredClone(g));
+  }
+
+  async revokeGrant({
+    id,
+    revokedAt,
+    expectedMac,
+    keyId,
+    mac,
+    ...owner
+  }: StorageVaultOwnerKey & VaultAuthority & { id: string; revokedAt: Date; expectedMac: string }) {
     const g = this.db.vaultGrants.get(id);
-    if (!g || g.revokedAt || !isOwner(g, owner)) return false;
+    if (!g || g.mac !== expectedMac || g.revokedAt || !isOwner(g, owner)) return false;
     g.revokedAt = new Date(revokedAt);
+    g.keyId = keyId;
+    g.mac = mac;
     return true;
   }
 }

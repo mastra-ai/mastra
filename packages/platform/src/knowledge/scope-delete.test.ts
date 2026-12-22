@@ -48,6 +48,29 @@ const input = {
   deletedBy: 'host',
 };
 
+describe('internal index records through PlatformKnowledge', () => {
+  it('keeps manifest records private to the service', async () => {
+    const { storage, calls } = await service(() => ({
+      status: 404,
+      body: { title: 'Not Found', detail: 'Knowledge operation not found' },
+    }));
+    expect(storage.getCapabilities().supportsIndexRecords).toBe(false);
+    await expect(storage.readIndexRecords({ namespace: 'krev1', keys: ['hit:ab'] })).rejects.toBeInstanceOf(
+      KnowledgeUnsupportedCapabilityError,
+    );
+    await expect(storage.listIndexRecords({ namespace: 'krev1', prefix: 'hit:', limit: 5 })).rejects.toBeInstanceOf(
+      KnowledgeUnsupportedCapabilityError,
+    );
+    await expect(
+      storage.commitIndexRecords({
+        namespace: 'krev1',
+        changes: [{ key: 'hit:ab', expected: null, value: 'pending:1' }],
+      }),
+    ).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
+    expect(calls).toEqual([]);
+  });
+});
+
 describe('scope deletion through PlatformKnowledge', () => {
   it('sends each chunk to the service as one operation', async () => {
     const result = { deleted: ['p1'], kept: [], found: [], notes: [{ id: 'n1', pageId: 'p1' }], itemRefs: [] };

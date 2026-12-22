@@ -566,7 +566,7 @@ export const mastra = new Mastra({
         exporters: [new MastraStorageExporter(), new LangfuseExporter()],
         excludeSpanTypes: [SpanType.MODEL_CHUNK, SpanType.MODEL_STEP],
         spanFilter: span => {
-          if (span.type === SpanType.TOOL_CALL && span.attributes?.success) {
+          if (span.type === SpanType.TOOL_CALL && span.entityId === 'get-time') {
             return false
           }
 

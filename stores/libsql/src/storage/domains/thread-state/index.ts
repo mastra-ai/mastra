@@ -146,4 +146,22 @@ export class ThreadStateLibSQL extends ThreadStateStorage {
       );
     }
   }
+
+  async deleteAllStates({ threadId }: { threadId: string }): Promise<void> {
+    try {
+      await withClientWriteLock(this.#client, () =>
+        this.#client.execute({ sql: `DELETE FROM "${TABLE_THREAD_STATE}" WHERE "threadId" = ?`, args: [threadId] }),
+      );
+    } catch (error) {
+      throw new MastraError(
+        {
+          id: createStorageErrorId('LIBSQL', 'THREAD_STATE_DELETE_ALL', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { threadId },
+        },
+        error,
+      );
+    }
+  }
 }

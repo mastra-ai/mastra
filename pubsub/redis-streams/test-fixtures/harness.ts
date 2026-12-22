@@ -207,14 +207,18 @@ function replyWith(reply: string): string {
  * `-LOADING Redis is loading the dataset in memory` per command, exactly like a
  * real server replaying a large RDB/AOF. Connection-setup commands Redis
  * allows while loading (CLIENT, HELLO, AUTH, SELECT) reach the real server, so
- * the connection keeps the protocol version HELLO negotiated. Every other
+ * the connection keeps the protocol version HELLO negotiated. `errorReply`
+ * swaps the LOADING reply for another, such as a failover `READONLY`. Every other
  * command is swapped for a script that makes the real server send the reply a
  * loading one would, which keeps replies in command order. When the window
  * closes, every connection opened during it starts forwarding as is, with its
  * unanswered bytes intact. Data in the backing Redis survives, as it does
  * after a persisted restart.
  */
-export function makeLoadingProxy(target: { host: string; port: number }) {
+export function makeLoadingProxy(
+  target: { host: string; port: number },
+  errorReply = 'LOADING Redis is loading the dataset in memory',
+) {
   const sockets = new Set<Socket>();
   const loadingClients = new Set<{ attach: () => void }>();
   let loadingUntil = 0;
@@ -248,7 +252,7 @@ export function makeLoadingProxy(target: { host: string; port: number }) {
           upstream.write(replyWith(`redis.error_reply('EXECABORT Transaction discarded because of previous errors.')`));
         } else {
           loadingReplies += 1;
-          upstream.write(replyWith(`redis.error_reply('LOADING Redis is loading the dataset in memory')`));
+          upstream.write(replyWith(`redis.error_reply('${errorReply}')`));
         }
       }
     };

@@ -1357,11 +1357,20 @@ export class MemoryPG extends MemoryStorage {
     const tableName = getTableName({ indexName: TABLE_MESSAGES, schemaName: getSchemaName(this.#schema) });
     const selectColumns = `id, content, role, type, "createdAt", "createdAtZ", thread_id AS "threadId", "resourceId"`;
 
-    // Phase 1: Batch-fetch metadata for all target messages in a single query.
-    // This eliminates the correlated subselects that previously ran per-subquery.
     const targetIds = include.map(inc => inc.id).filter(Boolean);
     if (targetIds.length === 0) return null;
 
+    // No include asks for surrounding messages: read the named rows by id in one query. (#33098)
+    if (include.every(inc => !inc.withPreviousMessages && !inc.withNextMessages)) {
+      const rows = await this.#db.readClient.manyOrNone(
+        `SELECT ${selectColumns} FROM ${tableName} WHERE id = ANY($1::text[])${resourceId ? ` AND "resourceId" = $2` : ''} ORDER BY "createdAt" ASC, id ASC`,
+        resourceId ? [targetIds, resourceId] : [targetIds],
+      );
+      return rows.length === 0 ? null : rows;
+    }
+
+    // Phase 1: Batch-fetch metadata for all target messages in a single query.
+    // This eliminates the correlated subselects that previously ran per-subquery.
     const idPlaceholders = targetIds.map((_, i) => '$' + (i + 1)).join(', ');
     const targetResourceCondition = resourceId ? ` AND "resourceId" = $${targetIds.length + 1}` : '';
     // Found by message id, so without a resource a queued row named here is returned as stored.
@@ -3193,6 +3202,23 @@ export class MemoryPG extends MemoryStorage {
   }
 
   /**
+   * Writes `assignments` to OM record `id` in one statement when that record is still live.
+   * Postgres row-locks the row for the statement, and a row a concurrent rollover is retiring is
+   * re-checked against `"supersededBy" IS NULL` once the rollover commits, so a retired row is
+   * never written. Returns false when nothing was written (retired or missing); the caller then
+   * takes the locked path that redirects to the head.
+   */
+  async #updateLiveOMRow(tableName: string, id: string, assignments: string, params: unknown[]): Promise<boolean> {
+    const nowStr = new Date().toISOString();
+    const n = params.length;
+    const result = await this.#db.client.query(
+      `UPDATE ${tableName} SET ${assignments}, "updatedAt" = $${n + 1}, "updatedAtZ" = $${n + 2} WHERE id = $${n + 3} AND "supersededBy" IS NULL`,
+      [...params, nowStr, nowStr, id],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  /**
    * The live, row-locked record a lifecycle write aimed at `row` lands on: `row` itself while
    * live, otherwise the head of its lookup key (locked, then re-checked — a rollover may retire
    * it between the head read and the lock).
@@ -3851,6 +3877,14 @@ export class MemoryPG extends MemoryStorage {
   async setBufferingObservationFlag(id: string, isBuffering: boolean, lastBufferedAtTokens?: number): Promise<void> {
     try {
       const tableName = this.#omTableName();
+      const written =
+        lastBufferedAtTokens !== undefined
+          ? await this.#updateLiveOMRow(tableName, id, `"isBufferingObservation" = $1, "lastBufferedAtTokens" = $2`, [
+              isBuffering,
+              Math.round(lastBufferedAtTokens),
+            ])
+          : await this.#updateLiveOMRow(tableName, id, `"isBufferingObservation" = $1`, [isBuffering]);
+      if (written) return;
       const nowStr = new Date().toISOString();
       await this.#db.client.tx(async t => {
         const row = await this.#lockOMRow(t, tableName, id);
@@ -3954,6 +3988,7 @@ export class MemoryPG extends MemoryStorage {
   async setPendingMessageTokens(id: string, tokenCount: number): Promise<void> {
     try {
       const tableName = this.#omTableName();
+      if (await this.#updateLiveOMRow(tableName, id, `"pendingMessageTokens" = $1`, [Math.round(tokenCount)])) return;
       const nowStr = new Date().toISOString();
       await this.#db.client.tx(async t => {
         const row = await this.#lockOMRow(t, tableName, id);

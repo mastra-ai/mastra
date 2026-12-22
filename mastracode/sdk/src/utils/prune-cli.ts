@@ -18,7 +18,6 @@
 import path from 'node:path';
 
 import type { MastraVector } from '@mastra/core/vector';
-import { LibSQLVector } from '@mastra/libsql';
 
 import { DEFAULT_CONFIG_DIR } from '../constants.js';
 import { loadSettings } from '../onboarding/settings.js';
@@ -26,7 +25,7 @@ import { loadSettings } from '../onboarding/settings.js';
 import { acquireMaintenanceLock } from './maintenance-lock.js';
 import { detectProject, getStorageConfig } from './project.js';
 import type { StorageConfig } from './project.js';
-import { createStorage, createVectorStore } from './storage-factory.js';
+import { closeVectorStore, createStorage, createVectorStore } from './storage-factory.js';
 import {
   DEFAULT_RETENTION,
   createStorageMaintenance,
@@ -119,14 +118,14 @@ async function prune({ vacuum, keepMemory }: { vacuum: boolean; keepMemory: bool
     if (vacuum && localDbFiles.length > 0) {
       vector = await createVectorStore(storageConfig, backend);
     }
-    const libsqlVector = vector instanceof LibSQLVector ? vector : undefined;
+    const openedVector = vector;
 
     const maintenance = createStorageMaintenance({
       storage,
       backend,
       retention: DEFAULT_RETENTION,
       localDbFiles,
-      ...(libsqlVector ? { closeVector: () => libsqlVector.close() } : {}),
+      ...(openedVector ? { closeVector: () => closeVectorStore(openedVector) } : {}),
     });
 
     await runStorageMaintenance({ maintenance, vacuum, keepMemory, log: line => console.log(line) });
@@ -139,7 +138,7 @@ async function prune({ vacuum, keepMemory }: { vacuum: boolean; keepMemory: bool
     // open handles. Best effort — the original failure is what matters.
     try {
       await storage.close?.();
-      if (vector instanceof LibSQLVector) await vector.close();
+      if (vector) await closeVectorStore(vector);
     } catch {
       // ignore cleanup errors
     }

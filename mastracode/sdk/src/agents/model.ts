@@ -23,7 +23,7 @@ import {
 import { AMAZON_BEDROCK_GATEWAY_ID, createAmazonBedrockGateway } from '../providers/amazon-bedrock-gateway.js';
 import { GOOGLE_VERTEX_GATEWAY_ID, createGoogleVertexGateway } from '../providers/google-vertex-gateway.js';
 import { findRouteModelIndex, normalizeLegacyModelId, parseCodexModelSelection } from '../providers/model-ids.js';
-import type { ModelRoute, ModelRouteEntry } from '../schema.js';
+import type { MastraCodeState, ModelRoute, ModelRouteEntry } from '../schema.js';
 import { isThinkingLevelSetting } from '../thinking.js';
 import type { ThinkingLevelSetting } from '../thinking.js';
 import {
@@ -358,8 +358,17 @@ function resolveModelForRequest(modelId: string, options?: Parameters<typeof res
   if (!auth && credentialStore?.allowEnvironmentFallback === false) {
     // Scopes are exclusive, so name the one in effect: otherwise a user with a
     // personal sign-in can't tell why an organization-scoped Factory fails.
+    const factoryScope = resolveCredentialScope(options?.requestContext) === 'factory';
+    // Nobody chose this model, so naming it would only confuse.
+    if (isUnchosenModel(options?.requestContext, modelId)) {
+      throw new ProviderAuthRequiredError(
+        factoryScope
+          ? 'No model is set for this chat, and the organization has no usable model provider. Add one under Settings → Models, then start a new chat or pick a model in this one.'
+          : 'No model is set for this chat, and its owner has no usable model provider. Connect one under Settings → Models, then start a new chat or pick a model in this one.',
+      );
+    }
     throw new ProviderAuthRequiredError(
-      resolveCredentialScope(options?.requestContext) === 'factory'
+      factoryScope
         ? `No usable ${providerId} credential is available for ${normalizedModelId}. This Factory uses organization credentials only, so personal provider sign-ins don't apply. Add an organization credential, then try again.`
         : `No usable ${providerId} credential is available for ${normalizedModelId}. This Factory uses personal credentials only, so organization credentials don't apply. Connect the provider, then try again.`,
     );
@@ -372,6 +381,12 @@ function resolveModelForRequest(modelId: string, options?: Parameters<typeof res
     headers,
     codexServiceTier,
   });
+}
+
+/** Whether the session started on this built-in model because nobody had chosen one. */
+function isUnchosenModel(requestContext: RequestContext | undefined, modelId: string): boolean {
+  const controller = requestContext?.get('controller') as { state?: Partial<MastraCodeState> } | undefined;
+  return controller?.state?.factoryUnchosenModelId === modelId;
 }
 
 /** A tenant's own gateway key wins over the server's, so each org is billed to its own Mastra account. */

@@ -117,44 +117,44 @@ The script prints `Storage works`. If it throws, check `CLOUDFLARE_ACCOUNT_ID` a
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this storage instance.',
-    isOptional: false,
-  },
-  {
-    name: 'bindings',
-    type: '{ [key in TABLE_NAMES]: KVNamespace }',
-    description:
-      'Cloudflare Workers KV bindings, keyed by Mastra table name. Required for the Workers runtime instead of `accountId` and `apiToken`. See the Workers example above for the bindings to pass.',
-    isOptional: true,
-  },
-  {
-    name: 'accountId',
-    type: 'string',
-    description: 'Cloudflare Account ID (for REST API)',
-    isOptional: true,
-  },
-  {
-    name: 'apiToken',
-    type: 'string',
-    description: 'Cloudflare API Token (for REST API)',
-    isOptional: true,
-  },
-  {
-    name: 'namespacePrefix',
-    type: 'string',
-    description: 'Optional prefix for all namespace names (useful for environment isolation)',
-    isOptional: true,
-  },
-  {
-    name: 'keyPrefix',
-    type: 'string',
-    description: 'Optional prefix for all keys (useful for environment isolation)',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this storage instance.',
+      isOptional: false,
+    },
+    {
+      name: 'bindings',
+      type: '{ [key in TABLE_NAMES]: KVNamespace }',
+      description:
+        'Cloudflare Workers KV bindings, keyed by Mastra table name. Required for the Workers runtime instead of `accountId` and `apiToken`. See the Workers example above for the bindings to pass.',
+      isOptional: true,
+    },
+    {
+      name: 'accountId',
+      type: 'string',
+      description: 'Cloudflare Account ID (for REST API)',
+      isOptional: true,
+    },
+    {
+      name: 'apiToken',
+      type: 'string',
+      description: 'Cloudflare API Token (for REST API)',
+      isOptional: true,
+    },
+    {
+      name: 'namespacePrefix',
+      type: 'string',
+      description: 'Optional prefix for all namespace names (useful for environment isolation)',
+      isOptional: true,
+    },
+    {
+      name: 'keyPrefix',
+      type: 'string',
+      description: 'Optional prefix for all keys (useful for environment isolation)',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### Schema management
@@ -219,27 +219,27 @@ class AgentDurableObject extends DurableObject<Env> {
 
 <PropertiesTable
   content={[
-  {
-    name: 'sql',
-    type: 'SqlStorage',
-    description: 'SqlStorage instance from Durable Objects ctx.storage.sql',
-    isOptional: false,
-  },
-  {
-    name: 'tablePrefix',
-    type: 'string',
-    description:
-      'Optional prefix for table names. Must start with a letter or underscore and contain only letters, numbers, and underscores.',
-    isOptional: true,
-  },
-  {
-    name: 'disableInit',
-    type: 'boolean',
-    description:
-      'When true, automatic table creation/migrations are disabled. Useful for CI/CD pipelines where migrations run separately.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'sql',
+      type: 'SqlStorage',
+      description: 'SqlStorage instance from Durable Objects ctx.storage.sql',
+      isOptional: false,
+    },
+    {
+      name: 'tablePrefix',
+      type: 'string',
+      description:
+        'Optional prefix for table names. Must start with a letter or underscore and contain only letters, numbers, and underscores.',
+      isOptional: true,
+    },
+    {
+      name: 'disableInit',
+      type: 'boolean',
+      description:
+        'When true, automatic table creation/migrations are disabled. Useful for CI/CD pipelines where migrations run separately.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### Strong consistency

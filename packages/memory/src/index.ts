@@ -22,6 +22,7 @@ import {
   normalizeMessageHistoryConfig,
   resolveMaxChunkChars,
   upsertMessageVectors,
+  extractMessageEmbeddingText,
 } from '@mastra/core/memory';
 import type {
   MessageEmbeddingItem,
@@ -62,7 +63,7 @@ import type {
 } from '@mastra/core/storage';
 import type { ToolAction } from '@mastra/core/tools';
 import { generateEmptyFromSchema } from '@mastra/core/utils';
-import type { VectorFilter } from '@mastra/core/vector';
+import type { QueryResult, VectorFilter } from '@mastra/core/vector';
 import { isStandardSchemaWithJSON, toStandardSchema } from '@mastra/schema-compat/schema';
 import { Mutex } from 'async-mutex';
 import type { JSONSchema7 } from 'json-schema';
@@ -107,7 +108,7 @@ import {
   resolveThreadBranchSegments,
 } from './branching/query';
 import type { ThreadBranchSegment } from './branching/query';
-import { queryReachableVectorResults } from './branching/semantic-recall';
+import { queryDistinctMessages, queryReachableVectorResults } from './branching/semantic-recall';
 import type { ObservationalMemory, ObservationalMemoryConfig } from './processors/observational-memory';
 import { withDurableObservationCursor } from './processors/observational-memory/message-utils';
 import { remapObservationalMemoryRecord } from './processors/observational-memory/remap-record';
@@ -1052,18 +1053,24 @@ export class Memory extends MastraMemory {
         const scopeFilter = resourceScope ? { resource_id: resourceId } : { thread_id: threadId };
         const userFilter = typeof config.semanticRecall === 'object' ? config.semanticRecall.filter : undefined;
         const combinedFilter = userFilter ? { $and: [scopeFilter, userFilter] } : scopeFilter;
+        const recallThreshold = typeof config.semanticRecall === 'object' ? config.semanticRecall.threshold : undefined;
+        // Checked before counting toward topK, so a store that ignores filters cannot let an
+        // out-of-scope or below-threshold hit take an eligible message's slot.
+        const isEligibleHit = (r: QueryResult) =>
+          (recallThreshold === undefined || r.score >= recallThreshold) &&
+          (resourceScope ? r.metadata?.resource_id === resourceId : r.metadata?.thread_id === threadId);
 
         if (this.isSelfEmbedding) {
           const { indexName } = await this.createEmbeddingIndex(undefined, config);
           // `queryText` is accepted only by self-embedding stores, which is the only kind
           // reached here, so it is not on the shared QueryVectorParams.
           vectorResults.push(
-            ...(await this.vector.query({
-              indexName,
-              queryText: vectorSearchString,
-              topK: vectorConfig.topK,
-              filter: combinedFilter,
-            } as never)),
+            ...(await queryDistinctMessages(
+              vectorConfig.topK,
+              topK =>
+                this.vector!.query({ indexName, queryText: vectorSearchString, topK, filter: combinedFilter } as never),
+              isEligibleHit,
+            )),
           );
         } else {
           const result = await this.embedMessageContent(vectorSearchString!);
@@ -1101,12 +1108,11 @@ export class Memory extends MastraMemory {
                 );
               } else {
                 vectorResults.push(
-                  ...(await this.vector.query({
-                    indexName,
-                    queryVector: embedding,
-                    topK: vectorConfig.topK,
-                    filter: combinedFilter,
-                  })),
+                  ...(await queryDistinctMessages(
+                    vectorConfig.topK,
+                    topK => this.vector!.query({ indexName, queryVector: embedding, topK, filter: combinedFilter }),
+                    isEligibleHit,
+                  )),
                 );
               }
             }),
@@ -2620,6 +2626,28 @@ export class Memory extends MastraMemory {
     if (this.vector) {
       this.trackVectorCleanup(this.deleteThreadVectors(threadId));
     }
+    await this.deleteThreadState(threadId);
+  }
+
+  /**
+   * Thread state is its own domain, so the memory store's deleteThread cannot reach it. Agents
+   * write it to the Mastra store, which can differ from this memory's store, so clear both.
+   */
+  private async deleteThreadState(threadId: string): Promise<void> {
+    const stores = new Set(
+      await Promise.all([
+        this.storage.getStore('threadState'),
+        this._mastraInstance?.getStorage()?.getStore('threadState'),
+      ]),
+    );
+    await Promise.all(
+      [...stores].map(store => {
+        if (!store) return;
+        // The peer range still admits @mastra/core versions without deleteAllStates.
+        if (typeof store.deleteAllStates === 'function') return store.deleteAllStates({ threadId });
+        return Promise.all(['task', 'goal'].map(type => store.deleteState({ threadId, type })));
+      }),
+    );
   }
 
   /**
@@ -2999,6 +3027,14 @@ ${workingMemory}`;
     return chunkMessageText(text, tokenSize * MESSAGE_EMBEDDING_CHARS_PER_TOKEN);
   }
 
+  /** Splits text the way message saves do, so each chunk fits the embedder's input limit. */
+  private chunkForEmbedder(text: string) {
+    return chunkMessageText(
+      text,
+      resolveMaxChunkChars({ maxChunkChars: this.configuredMaxChunkChars, embedder: this.embedder }),
+    );
+  }
+
   private hasher = xxhash();
 
   // Embedding is computationally expensive, so cache content -> embeddings/chunks.
@@ -3014,17 +3050,18 @@ ${workingMemory}`;
     }
   >({ max: DEFAULT_EMBEDDING_CACHE_MAX_SIZE });
   private firstEmbed: Promise<any> | undefined;
-  protected async embedMessageContent(content: string) {
+  protected async embedMessageContent(content: string, { observationChunks = false } = {}) {
     // Key by the content hash (not the content itself) to keep keys small. Use the
     // 64-bit hash: h32 is only 32 bits, so distinct contents collide after ~tens of
     // thousands of entries, which would return another message's cached embeddings.
-    const key = (await this.hasher).h64(content);
+    // Observation rows keep their original fixed-size chunks so replays overwrite the same rows.
+    const key = (await this.hasher).h64(JSON.stringify([observationChunks, content]));
     const cached = this.embeddingCache.get(key);
     if (cached) {
       this.logger.debug('Embedding cache hit', { contentHash: key.toString(), chunks: cached.chunks.length });
       return cached;
     }
-    const chunks = this.chunkText(content);
+    const chunks = observationChunks ? this.chunkText(content) : this.chunkForEmbedder(content);
     const { embeddings, usage } = await this.embedValues(chunks);
 
     const result = {
@@ -3742,7 +3779,8 @@ ${workingMemory}`;
     let messages: MastraDBMessage[];
     if (omEngine && omRecord) {
       const boundary = omRecord.lastObservedAt ? new Date(omRecord.lastObservedAt).toISOString() : '';
-      const loadMessages = () => omEngine.loadUnobservedMessages({ threadId, resourceId });
+      const record = omRecord;
+      const loadMessages = () => omEngine.loadUnobservedMessages({ threadId, resourceId, record });
       const scopeKey =
         omEngine.scope === 'resource' && resourceId
           ? `resource:${resourceId}:thread:${threadId}`
@@ -4356,7 +4394,7 @@ Notes:
         return;
       }
     } else {
-      const embedResult = await this.embedMessageContent(text);
+      const embedResult = await this.embedMessageContent(text, { observationChunks: true });
       ({ chunks, embeddings, dimension } = embedResult);
       if (embeddings.length === 0 || dimension === undefined) {
         return;
@@ -4710,7 +4748,18 @@ Notes:
           const text =
             textOf(projected.content, patched) ??
             (textOf(update.content, patched) ? textOf(projected.content, omitted) : null);
-          textForEmbeddingById.set(update.id, text);
+          // A message with no text is indexed by its tool results, as on save (#33674).
+          const toolText =
+            text === null
+              ? extractMessageEmbeddingText({
+                  ...effective,
+                  content: {
+                    format: 2,
+                    parts: (projected.content.parts ?? []).filter(part => part.type === 'tool-invocation'),
+                  },
+                } as MastraDBMessage)
+              : null;
+          textForEmbeddingById.set(update.id, text ?? toolText);
         }
         return [{ ...update, content }];
       });

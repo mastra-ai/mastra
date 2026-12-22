@@ -4,16 +4,37 @@ import { KnowledgeStorage } from '@mastra/core/storage';
 import type { KnowledgePage, KnowledgePageStore, KnowledgeTransactionOptions } from '@mastra/core/storage';
 import { defaults as pgDefaults } from 'pg';
 
+import type { PostgresBaseConfig } from '../../../shared/config';
 import { TransactionClient, TransactionDeadlineError, trustedTransactionClient } from '../../client';
 import type { TxClient } from '../../client';
 import type { DbClient, PgDomainConfig } from '../../db';
 import { resolvePgConfig } from '../../db';
 import { PgKnowledgeImporters, pgKnowledgeImportersDDL } from './importers';
+import {
+  admitLegacyLayout,
+  knowledgeClient,
+  KnowledgeCompatibilityError,
+  migrateLinkIndexes,
+  verifiedLinkIndexes,
+  upgradeInBackground,
+} from './link-indexes';
 import { PgKnowledgePages, pgKnowledgePagesDDL } from './pages';
-import { inspectPgKnowledgePagesSchema, initPgKnowledgePagesSchema, resetPgKnowledgePagesSchema } from './pages-schema';
+import {
+  inspectPgKnowledgePagesSchema,
+  initPgKnowledgePagesSchema,
+  pgKnowledgeStateInsert,
+  resetPgKnowledgePagesSchema,
+} from './pages-schema';
 import { PG_KNOWLEDGE_SEQUENCE_TABLES, PgKnowledgeSequences, pgKnowledgeSequencesDDL } from './sequences';
+import { runKnowledgeSetup } from './setup';
 
 const loadKnowledgePagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
+
+type KnowledgeConfig = PgDomainConfig &
+  Pick<
+    PostgresBaseConfig,
+    'knowledgeSetupLockTimeoutMs' | 'autoMigrateKnowledgeLinkIndexes' | 'knowledgeLinkIndexBuild'
+  >;
 
 type PgKnowledgeIsolationConfig = {
   schemaName?: string;
@@ -169,11 +190,15 @@ type PageStoreMethod = {
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export class KnowledgePG extends KnowledgeStorage {
   static getExportDDL(schemaName?: string): string[] {
-    return [...pgKnowledgePagesDDL(schemaName), ...pgKnowledgeSequencesDDL(schemaName)].map(
-      statement => `${statement};`,
-    );
+    return [
+      ...pgKnowledgePagesDDL(schemaName),
+      ...pgKnowledgeSequencesDDL(schemaName),
+      pgKnowledgeStateInsert(schemaName),
+    ].map(statement => `${statement};`);
   }
 
+  readonly #raw: DbClient;
+  readonly #setupLockTimeoutMs?: number;
   readonly #client: DbClient;
   readonly #schemaName?: string;
   readonly #pages: PgKnowledgePages;
@@ -185,12 +210,20 @@ export class KnowledgePG extends KnowledgeStorage {
     return pgKnowledgeImportersDDL(schemaName).map(statement => `${statement};`);
   }
 
-  constructor(config: PgDomainConfig) {
+  readonly #autoMigrate?: boolean;
+  readonly #build: KnowledgeConfig['knowledgeLinkIndexBuild'];
+  constructor(config: KnowledgeConfig) {
     super({ storageIsolationKey: config.storageIsolationKey ?? getPgKnowledgeIsolationKey(config) });
-    const { client, schemaName } = resolvePgConfig(config);
+    const { client: raw, schemaName } = resolvePgConfig(config);
+    this.#raw = raw;
+    this.#setupLockTimeoutMs = config.knowledgeSetupLockTimeoutMs;
+    const client = raw instanceof TransactionDbClient ? raw : knowledgeClient(raw, schemaName);
     this.#client = client;
     this.#schemaName = schemaName;
-    if (coreFeatures.has('knowledge-importers')) this.#importers = new PgKnowledgeImporters({ client, schemaName });
+    this.#build = config.knowledgeLinkIndexBuild;
+    this.#autoMigrate = config.autoMigrateKnowledgeLinkIndexes;
+    if (coreFeatures.has('knowledge-importers'))
+      this.#importers = new PgKnowledgeImporters({ client, schemaName, setupLockTimeoutMs: this.#setupLockTimeoutMs });
     this.#pages = new PgKnowledgePages({
       client,
       schemaName,
@@ -220,23 +253,40 @@ export class KnowledgePG extends KnowledgeStorage {
     });
     if (coreFeatures.has('knowledge-sequences')) {
       this.#sequences = new PgKnowledgeSequences({
+        setupLockTimeoutMs: this.#setupLockTimeoutMs,
         client,
         schemaName,
       });
     }
   }
 
+  override readIndexRecords(input: Parameters<KnowledgeStorage['readIndexRecords']>[0]) {
+    return this.#pages.readIndexRecords(input);
+  }
+  override listIndexRecords(input: Parameters<KnowledgeStorage['listIndexRecords']>[0]) {
+    return this.#pages.listIndexRecords(input);
+  }
+  async lockEmbeddingSource(pageId: string, noteId?: string, itemId?: string) {
+    await this.#pages.lockEmbeddingSource(pageId, noteId);
+    if (itemId) await this.#sequences?.lockEmbeddingItem(pageId, itemId);
+  }
+  override commitIndexRecords(input: Parameters<KnowledgeStorage['commitIndexRecords']>[0]) {
+    return this.#pages.commitIndexRecords(input);
+  }
   override getCapabilities() {
     return {
       ...super.getCapabilities(),
       schemaVersion: KNOWLEDGE_PAGES_SCHEMA_VERSION,
+      supportsIndexRecords: true,
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
+      pageRecordsV1: coreFeatures.has('knowledge-page-records-v1'),
       supportsExpectedParent: true,
       supportsTransactions: true,
       enforcesTransactionDeadline: true,
       supportsActivityDateRange: true,
+      supportsItemSearchOptions: true,
       supportsActivityAscending: true,
       supportsPageRekey: true,
     } as const;
@@ -252,9 +302,90 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#importers;
   }
 
+  override get knowledgeLimits() {
+    return this.#pages.pageDepth === 100 ? { pageDepth: 100, linkRefLength: 8192 } : undefined;
+  }
+  /** Run outside request handling, after draining legacy clients. Reopen stores after activation. */
+  static async migrateKnowledgeLinkIndexes(
+    config: PgDomainConfig & Pick<PostgresBaseConfig, 'knowledgeLinkIndexBuild'>,
+    options: {
+      activate: boolean;
+      /** Maximum wait per PostgreSQL lock, in milliseconds. Defaults to 5000. */ lockTimeoutMs?: number;
+    },
+  ) {
+    const { client, schemaName } = resolvePgConfig(config);
+    if (!coreFeatures.has('knowledge-page-limits')) throw new KnowledgeCompatibilityError();
+    await migrateLinkIndexes(
+      client,
+      schemaName,
+      options.activate,
+      options.lockTimeoutMs,
+      false,
+      config.knowledgeLinkIndexBuild,
+    );
+  }
+  #verification?: Promise<void>;
+  override verifyKnowledgeLimits() {
+    return this.#checkLimits(this.#autoMigrate === true);
+  }
+  #checkLimits(migrate: boolean) {
+    if (!coreFeatures.has('knowledge-page-limits'))
+      return admitLegacyLayout(this.#raw, this.#schemaName, this.#setupLockTimeoutMs, true);
+    return (this.#verification ??= this.#verify(migrate).catch(error => {
+      this.#verification = undefined;
+      throw error;
+    }));
+  }
+  async #verify(migrate: boolean) {
+    this.#pages.pageDepth = 10;
+    // A caller's transaction keeps its own lock settings; otherwise bound the read-only check like setup DDL.
+    const active =
+      this.#client instanceof TransactionDbClient
+        ? await verifiedLinkIndexes(this.#client, this.#schemaName)
+        : await runKnowledgeSetup(this.#client, this.#setupLockTimeoutMs, async tx => {
+            await tx.query('SET TRANSACTION READ ONLY');
+            return verifiedLinkIndexes(tx, this.#schemaName);
+          });
+    if (active) {
+      if (!coreFeatures.has('knowledge-page-limits'))
+        throw new Error('Upgrade Core before using extended Knowledge limits');
+      this.#pages.pageDepth = 100;
+    } else if (
+      active === false &&
+      migrate &&
+      coreFeatures.has('knowledge-page-limits') &&
+      !(this.#client instanceof TransactionDbClient)
+    ) {
+      // Limits are a snapshot for this handle and its transactions. Only a new open can promote them.
+      upgradeInBackground(this.#client, this.#schemaName, this.#build, () =>
+        this.logger.warn(
+          'Knowledge link upgrade stopped. Reopen to retry or run migrateKnowledgeLinkIndexes for details.',
+        ),
+      );
+    }
+  }
   async init(): Promise<void> {
-    await initPgKnowledgePagesSchema(this.#client, this.#schemaName);
-    await this.#sequences?.init();
+    await admitLegacyLayout(this.#raw, this.#schemaName, this.#setupLockTimeoutMs);
+    if (this.#sequences && this.#raw !== this.#client) {
+      // Legacy admission requires both layouts. Never commit page tables alone on a failed first attempt.
+      const sequences = await runKnowledgeSetup(this.#raw, this.#setupLockTimeoutMs, async tx => {
+        const client = new TransactionDbClient(tx);
+        await initPgKnowledgePagesSchema(client, this.#schemaName, this.#setupLockTimeoutMs);
+        const view = new PgKnowledgeSequences({
+          client,
+          schemaName: this.#schemaName,
+          setupLockTimeoutMs: this.#setupLockTimeoutMs,
+        });
+        await view.init();
+        return view;
+      });
+      this.#sequences.sharesTablesWith(sequences);
+    } else {
+      await initPgKnowledgePagesSchema(this.#raw, this.#schemaName, this.#setupLockTimeoutMs);
+      await this.#sequences?.init();
+    }
+    this.#verification = undefined;
+    await this.#checkLimits(this.#autoMigrate !== false);
   }
 
   override async transaction<T>(
@@ -269,9 +400,11 @@ export class KnowledgePG extends KnowledgeStorage {
           const view = new KnowledgePG({
             client: new TransactionDbClient(tx),
             schemaName: this.#schemaName,
+            knowledgeSetupLockTimeoutMs: this.#setupLockTimeoutMs,
             storageIsolationKey: this.getStorageIsolationKey(),
           });
           if (this.#sequences) view.#sequences?.sharesTablesWith(this.#sequences);
+          view.#pages.pageDepth = this.#pages.pageDepth;
           transactionClients.set(view, tx);
           return operation(view);
         },
@@ -295,16 +428,22 @@ export class KnowledgePG extends KnowledgeStorage {
 
   /** Pages and importer rows go together, in one transaction: no node map outlives its pages. */
   override async dangerouslyReset(): Promise<void> {
-    await this.#client.tx(async tx => {
+    await runKnowledgeSetup(this.#client, this.#setupLockTimeoutMs, async tx => {
       const client = new TransactionDbClient(tx);
       if (this.#importers) await new PgKnowledgeImporters({ client, schemaName: this.#schemaName }).clearOnReset();
       const sequences = this.#sequences
-        ? new PgKnowledgeSequences({ client, schemaName: this.#schemaName }).sharesTablesWith(this.#sequences)
+        ? new PgKnowledgeSequences({
+            client,
+            schemaName: this.#schemaName,
+            setupLockTimeoutMs: this.#setupLockTimeoutMs,
+          }).sharesTablesWith(this.#sequences)
         : undefined;
       await sequences?.dropOnReset();
-      await resetPgKnowledgePagesSchema(client, this.#schemaName);
+      await resetPgKnowledgePagesSchema(client, this.#schemaName, this.#setupLockTimeoutMs);
       await sequences?.init();
     });
+    this.#verification = undefined;
+    await this.verifyKnowledgeLimits();
   }
 
   async dangerouslyClearAll(): Promise<void> {
@@ -592,6 +731,10 @@ export class KnowledgePG extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['searchPages']>[0],
   ): ReturnType<KnowledgePageStore['searchPages']> {
     return this.#pages.searchPages(input);
+  }
+
+  override getPageActivityBoundary(input: Parameters<NonNullable<KnowledgeStorage['getPageActivityBoundary']>>[0]) {
+    return this.#pages.getPageActivityBoundary(input);
   }
 
   override listPageActivity(
