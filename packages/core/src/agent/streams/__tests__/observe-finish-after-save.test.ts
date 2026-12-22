@@ -82,4 +82,38 @@ describe('agent.observe(runId) and memory persistence', () => {
     for await (const chunk of observed.fullStream) types.push(chunk.type);
     expect(types.at(-1)).toBe('finish');
   });
+
+  it('ends with an error when the caller onFinish throws', async () => {
+    getMock().on({ endpoint: 'chat' }, { content: 'Hello there.' });
+    const openai = createOpenAI({ apiKey: 'aimock-test-key', baseURL: `${getMock().url}/v1` });
+    const agent = new Agent({
+      id: 'observe-agent',
+      name: 'observe-agent',
+      instructions: 'Be brief.',
+      model: openai(SCENARIO_MODEL_ID),
+    });
+    new Mastra({ agents: { agent }, logger: false });
+
+    const output = await agent.stream('Say hello.', {
+      onFinish: () => {
+        throw new Error('onFinish failed');
+      },
+    });
+    const observed = await agent.observe(output.runId);
+    const readObserved = (async () => {
+      const types: string[] = [];
+      try {
+        for await (const chunk of observed.fullStream) types.push(chunk.type);
+      } catch {
+        types.push('thrown');
+      }
+      return types;
+    })();
+    await output.consumeStream().catch(() => {});
+    const timeout = new Promise<'hung'>(resolve => setTimeout(() => resolve('hung'), 3_000).unref());
+    const types = await Promise.race([readObserved, timeout]);
+    expect(types).not.toBe('hung');
+    expect((types as string[]).at(-1)).not.toBe('finish');
+    expect(types as string[]).toEqual(expect.arrayContaining([expect.stringMatching(/^(error|thrown)$/)]));
+  });
 });

@@ -2230,10 +2230,15 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
 
                 if (!self.#finishCallbackSent) {
                   self.#finishCallbackSent = true;
-                  await options?.onFinish?.(onFinishPayload, {
-                    writer: outputResultWriter,
-                    ...(outputResultTripwire && { outputResultTripwire }),
-                  });
+                  try {
+                    await options?.onFinish?.(onFinishPayload, {
+                      writer: outputResultWriter,
+                      ...(outputResultTripwire && { outputResultTripwire }),
+                    });
+                  } catch (error) {
+                    onFinishFailed?.(getErrorFromUnknown(error, { fallbackMessage: 'onFinish failed' }));
+                    throw error;
+                  }
                 }
               }
 

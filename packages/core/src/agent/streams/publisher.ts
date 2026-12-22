@@ -366,7 +366,7 @@ function createOwnerHandle(
   publications.initialize(writeRecord('running')());
   const enqueue = publications.enqueue;
   let finished = false;
-  /** A held `finish`, and whether the loop already ended and left its cleanup to the release. */
+  /** A held `finish`, and whether the loop already ended and left its release and cleanup to it. */
   let finishHold: { data?: ReturnType<typeof toStreamFinish>; ended?: boolean } | undefined;
   /** Tool calls of the step in progress, which the run's messages need to tell its content apart. */
   let stepToolCallIds: string[] = [];
@@ -481,7 +481,12 @@ function createOwnerHandle(
     if (runningRetryTimer) clearTimeout(runningRetryTimer);
     runningRetryTimer = undefined;
     void stopAbortListener();
-    onEnd?.();
+    // A held `finish` keeps the run claimed until it is published, so a run reusing the id
+    // can't clear the topic underneath it.
+    // An aborted run skips its output's finish lifecycle, so nothing would release the hold.
+    if (finishHold && controller.signal.aborted) releaseHeldFinish();
+    const holding = finished && finishHold;
+    if (!holding) onEnd?.();
     if (!finished) {
       if (suspended) {
         const data = suspended;
@@ -495,13 +500,33 @@ function createOwnerHandle(
       await enqueue(() => emitErrorEvent(pubsub, runId, error));
     }
     await enqueue(writeRecord('finished'));
-    if (finished && finishHold) finishHold.ended = true;
+    if (holding) holding.ended = true;
     else scheduleCleanup();
   };
 
   const initialized = Promise.all([ready, publications.flush()]).then(() => {});
   // Chunk producers need not await readiness; subscription failures are logged above.
   void initialized.catch(() => {});
+
+  function releaseHeldFinish(error?: unknown) {
+    const hold = finishHold;
+    finishHold = undefined;
+    const data = hold?.data;
+    if (!data) return;
+    const reason = error === undefined ? undefined : toError(error);
+    const published = enqueue(() =>
+      reason ? emitErrorEvent(pubsub, runId, reason) : emitFinishEvent(pubsub, runId, data),
+    );
+    // The loop ended while `finish` was held and left ending the run to its publication.
+    if (hold.ended) {
+      void published
+        .catch(() => {})
+        .then(() => {
+          onEnd?.();
+          scheduleCleanup();
+        });
+    } else void published.catch(() => {});
+  }
 
   return {
     runId,
@@ -600,19 +625,7 @@ function createOwnerHandle(
     holdFinish() {
       if (!finished) finishHold ??= {};
     },
-    releaseFinish(error) {
-      const hold = finishHold;
-      finishHold = undefined;
-      const data = hold?.data;
-      if (!data) return;
-      const reason = error === undefined ? undefined : toError(error);
-      const published = enqueue(() =>
-        reason ? emitErrorEvent(pubsub, runId, reason) : emitFinishEvent(pubsub, runId, data),
-      );
-      // The loop ended while `finish` was held and left the delayed cleanup to run after it.
-      if (hold.ended) void published.then(scheduleCleanup, () => {});
-      else void published.catch(() => {});
-    },
+    releaseFinish: releaseHeldFinish,
   };
 }
 
