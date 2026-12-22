@@ -42,11 +42,19 @@ function backgroundTaskModel() {
 async function readAll(stream: ReadableStream<any>, ms = 3000) {
   const reader = stream.getReader();
   const types: string[] = [];
-  const deadline = setTimeout(() => void reader.cancel(), ms);
+  let timedOut = false;
+  const deadline = setTimeout(() => {
+    timedOut = true;
+    void reader.cancel();
+  }, ms);
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) return types;
+      if (done) {
+        // A replay that never closes must fail, even if it already sent `finish`.
+        if (timedOut) throw new Error(`replay did not close within ${ms}ms (got ${types.join(', ')})`);
+        return types;
+      }
       types.push(value.type);
     }
   } finally {
