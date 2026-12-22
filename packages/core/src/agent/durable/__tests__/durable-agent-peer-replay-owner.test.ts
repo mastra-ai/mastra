@@ -133,4 +133,37 @@ describe('replay ownership of a run whose output another process produced (COR-1
       deleteRunRegistryEntry(runId, worker.mastra);
     }
   });
+
+  it('still publishes when recording the replay owner fails, and records it on a later frame', async () => {
+    const pubsub = new EventEmitterPubSub();
+    const storage = new InMemoryStore();
+    const workerCache = new InMemoryServerCache();
+    const starter = startProcess(pubsub, storage, new InMemoryServerCache());
+    const worker = startProcess(pubsub, storage, workerCache);
+    const runId = crypto.randomUUID();
+    const claim = await claimRun(pubsub, storage, runId);
+    const set = workerCache.set.bind(workerCache);
+    let failures = 1;
+    vi.spyOn(workerCache, 'set').mockImplementation(async (key, ...rest) => {
+      if (key === durableReplayProducerKey(agentId, runId) && failures-- > 0) throw new Error('cache unavailable');
+      return set(key, ...rest);
+    });
+
+    const reader = getExecutionStreamOwner({ runId, agentId, mastra: starter.mastra, claim })!;
+    const producer = getExecutionStreamProducer({ runId, agentId, mastra: worker.mastra, claim })!;
+    try {
+      await reader.ready;
+      // A rejected publish would leave the frame's thread part written without its run-stream event.
+      await expect(producer.publishEvent({ type: 'iteration-start', runId, data: {} })).resolves.toBeUndefined();
+      expect(await worker.agent.__getReplayOwner(runId)).toBeUndefined();
+
+      await producer.publishEvent({ type: 'iteration-start', runId, data: {} });
+      expect(await worker.agent.__getReplayOwner(runId)).toEqual(owner);
+    } finally {
+      await producer.detach();
+      await reader.detach();
+      deleteRunRegistryEntry(runId, starter.mastra);
+      deleteRunRegistryEntry(runId, worker.mastra);
+    }
+  });
 });

@@ -1,6 +1,7 @@
 import { currentDeliveryOwnership } from '../../events/delivery-ownership';
 import type { PubSub } from '../../events/pubsub';
 import type { Event } from '../../events/types';
+import type { IMastraLogger } from '../../logger';
 import type { Mastra } from '../../mastra';
 import { createRunScope, createRunScopeKey } from '../../mastra/run-scope';
 import { RequestContext } from '../../request-context';
@@ -121,6 +122,7 @@ function recordingProducer(
   context: ResolvedExecutionPublisher,
   runId: string,
   agentId: string,
+  logger: IMastraLogger | undefined,
 ): AgentStreamProducer {
   const existing = recordingProducers.get(attached);
   if (existing) return existing;
@@ -138,13 +140,18 @@ function recordingProducer(
       attached.publishEvent(event, transport, publishOptions, async () => {
         await beforePublish?.();
         if (recorded) return;
-        await writeDurableReplayProducer(cache, {
-          agentId,
-          runId,
-          resourceId: owner.resourceId,
-          threadId: owner.threadId,
-        });
-        recorded = true;
+        // The thread part is already written, so a failed write must not hold back the event; the next frame retries.
+        try {
+          await writeDurableReplayProducer(cache, {
+            agentId,
+            runId,
+            resourceId: owner.resourceId,
+            threadId: owner.threadId,
+          });
+          recorded = true;
+        } catch (error) {
+          logger?.warn?.(`[AgentStream:${runId}] failed to record the replay owner`, { error });
+        }
       }),
     detach: () => attached.detach(),
   };
@@ -163,7 +170,7 @@ export function getExecutionStreamProducer(options: ExecutionPublisherOptions): 
     pubsub: runBus.pubsub,
     assertOwnership: () => assertExecutionNotSuperseded({ runId, agentId, mastra, requestContext }),
   });
-  const producer = recordingProducer(attached, context, runId, agentId);
+  const producer = recordingProducer(attached, context, runId, agentId, mastra?.getLogger());
   if (!createdPlaceholder) return producer;
   return {
     async publishEvent(event, transport, publishOptions, beforePublish) {
