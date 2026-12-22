@@ -69,3 +69,24 @@ describe('GroqSchemaCompatLayer', () => {
     });
   });
 });
+
+it.each(['groq.chat', 'openai.responses'])(
+  'keeps enclosing and branch optionals when reading oneOf on %s',
+  async provider => {
+    const layer = new OpenAISchemaCompatLayer(
+      { provider, modelId: 'gpt-4.1', supportsStructuredOutputs: false },
+      { strict: false },
+    );
+    const schema = layer.processToCompatSchema({
+      type: 'object',
+      properties: { note: { type: 'string' } },
+      oneOf: ['a', 'b'].map(kind => ({
+        type: 'object',
+        properties: { kind: { const: kind }, [kind]: { type: 'number' } },
+        required: ['kind'],
+      })),
+    });
+    const result = await schema['~standard'].validate({ kind: 'b', note: null, b: null });
+    expect(result).toEqual({ value: { kind: 'b', note: undefined, b: undefined } });
+  },
+);
