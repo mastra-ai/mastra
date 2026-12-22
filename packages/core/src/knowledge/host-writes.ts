@@ -29,6 +29,7 @@ import type { KnowledgeSchemaRuntime } from './schema-runtime';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
 import { knowledgeEmbedFailedWarning } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
+import { KnowledgeToolInputError } from './tool-input-error';
 
 /**
  * A page an app writes from outside an agent run, e.g. a doc synced from a docs site.
@@ -209,7 +210,11 @@ const MAX_ATTEMPTS = 8;
 
 function splitPath(path: string): string[] {
   const keys = knowledgePagePath(path);
-  if (keys.length === 0) throw new Error(`Knowledge page path "${path}" needs at least one key.`);
+  if (keys.length === 0)
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_PAGE_PATH_INVALID',
+      `Knowledge page path "${path}" needs at least one key.`,
+    );
   return keys;
 }
 
@@ -260,7 +265,7 @@ async function upsertAt(
   for (let attempt = 1; ; attempt++) {
     const existing = await storage.getPageByPath({ scopeId, path, read: 'all' });
     const problem = !existing && knowledgePageKeySeparatorProblem(path.at(-1)!);
-    if (problem) throw new Error(problem);
+    if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_KEY_INVALID', problem);
     try {
       const record = write
         ? await pageRecord(storage, write.host.schemas, write.input, {
@@ -445,7 +450,10 @@ export async function removeKnowledgePage(
 ): Promise<KnowledgePage | null> {
   await host.runtime.resolve();
   if (input.withChildren && input.expectedPages === undefined) {
-    throw new Error('withChildren needs expectedPages: how many pages you expect to delete, the page itself included.');
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_BULK_DELETE_COUNT_REQUIRED',
+      'withChildren needs expectedPages: how many pages you expect to delete, the page itself included.',
+    );
   }
   await host.runtime.checkDeclarations();
   const storage = await host.getStorage();
@@ -468,7 +476,11 @@ export async function removeKnowledgePage(
   }
   if (!page) return null;
   const template = await host.runtime.templatePageRef(page);
-  if (template) throw new Error(`"${template}" is declared in config; change the scope's pages to remove it.`);
+  if (template)
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_DECLARED_PAGE_FIXED',
+      `"${template}" is declared in config; change the scope's pages to remove it.`,
+    );
   const deletedBy = input.author ?? 'host';
   if (input.withChildren) {
     const deleted = await deleteKnowledgePageTree(
@@ -486,7 +498,10 @@ export async function removeKnowledgePage(
       throw new KnowledgeConflictError(expected.id);
     }
     if ((error as Error | undefined)?.name === 'KnowledgePageHasChildrenError') {
-      throw new Error(await knowledgePageHasChildrenMessage(storage, page, ref));
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_PAGE_HAS_CHILDREN',
+        await knowledgePageHasChildrenMessage(storage, page, ref),
+      );
     }
     throw error;
   }
@@ -566,13 +581,20 @@ export async function moveKnowledgePage(
   }
   if (!scope || !page) throw new KnowledgeNotFoundError('page', ref);
   const template = await host.runtime.templatePageRef(page);
-  if (template) throw new Error(`"${template}" is declared in config; change the scope's pages to move it.`);
+  if (template)
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_DECLARED_PAGE_FIXED',
+      `"${template}" is declared in config; change the scope's pages to move it.`,
+    );
 
   const provenance: KnowledgeProvenance = { author: input.author ?? 'host' };
   const toAddress = input.toScope ?? input.scope;
   const parentKeys = knowledgePagePath(input.parent ?? '');
   if (toAddress === input.scope && keys.every((key, i) => parentKeys[i] === key)) {
-    throw new Error(`"${ref}" can't move under itself or its own subtree.`);
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_PAGE_MOVE_CYCLE',
+      `"${ref}" can't move under itself or its own subtree.`,
+    );
   }
   if (toAddress !== input.scope) await pageRecord(storage, host.schemas, {}, { current: page });
   const destination =
@@ -623,7 +645,10 @@ export async function moveKnowledgePage(
       throw error;
     }
     if ((error as Error | undefined)?.name === 'KnowledgePageKeyConflictError') {
-      throw new Error(`"${destinationRef}" already has a page with key "${page.key}"; move or rename that one first.`);
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_PAGE_KEY_TAKEN',
+        `"${destinationRef}" already has a page with key "${page.key}"; move or rename that one first.`,
+      );
     }
     throw error;
   }
