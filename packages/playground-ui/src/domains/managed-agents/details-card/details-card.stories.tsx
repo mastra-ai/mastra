@@ -53,9 +53,9 @@ export const Sections: Story = {
 export const FoldedList: Story = {
   play: async ({ canvasElement }) => {
     const rest = within(canvasElement).getByRole('button', { name: '2 more variables: account owner, close date' });
-    await userEvent.hover(rest);
+    rest.focus();
     const body = within(canvasElement.ownerDocument.body);
-    await expect(await body.findByText('close date')).toBeInTheDocument();
+    await expect(await body.findByRole('tooltip')).toHaveTextContent('close date');
   },
 };
 

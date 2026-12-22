@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 import attio from '../../../../.storybook/fixtures/integration-logos/attio.svg';
+import { effectsReady } from '../../../../.storybook/tests/effects-ready';
 import { AgentEditMenu, AgentTabs } from '../agent-tabs';
 import { DetailsCard } from '../details-card';
 import { ThreadsCard, updatedWithin } from '../threads-card';
@@ -456,6 +457,7 @@ export const KeyboardShortcuts: Story = {
   render: () => <AgentChat initiallyOpen />,
   play: async ({ canvasElement }) => {
     const panel = (slot: string) => canvasElement.querySelector(`[data-slot="${slot}"]`);
+    await effectsReady();
     await userEvent.keyboard('{{}');
     await waitFor(() => expect(panel('chat-layout-threads')).toHaveAttribute('data-open', 'false'));
     await userEvent.keyboard(']');
