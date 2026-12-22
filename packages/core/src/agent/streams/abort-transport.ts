@@ -168,7 +168,11 @@ export async function subscribeToAbortRequests(
     await ack?.();
   };
 
-  await pubsub.subscribe(topic, handler as Parameters<PubSub['subscribe']>[1]);
+  // Read the control topic from the start: a signal-available or abort request
+  // published before this listener subscribed must still reach it, and
+  // signal-available has no retry. Explicit because `CachingPubSub` otherwise
+  // subscribes live-only.
+  await pubsub.subscribe(topic, handler as Parameters<PubSub['subscribe']>[1], { startFrom: 'earliest' });
 
   return async () => {
     await pubsub.unsubscribe(topic, handler as Parameters<PubSub['subscribe']>[1]);
