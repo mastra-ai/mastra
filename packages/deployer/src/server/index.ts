@@ -326,6 +326,17 @@ function explicitlyAcceptsJson(acceptHeader: string | undefined): boolean {
   });
 }
 
+/**
+ * The opt-out value Studio's browser analytics reads: core's decision, so `DO_NOT_TRACK` and the
+ * saved `mastra telemetry disable` choice apply too. Older @mastra/core versions fall back to the env var.
+ */
+async function studioTelemetryDisabled(): Promise<string> {
+  const fallback = escapeStudioHtmlValue(process.env.MASTRA_TELEMETRY_DISABLED ?? '');
+  return import('@mastra/core/telemetry')
+    .then(({ getTelemetrySetting }) => (getTelemetrySetting ? (getTelemetrySetting().enabled ? '' : '1') : fallback))
+    .catch(() => fallback);
+}
+
 export function getToolExports(tools: Record<string, Function>[]) {
   try {
     return tools.reduce((acc, toolModule) => {
@@ -793,7 +804,7 @@ export async function createHonoServer(
         cloudApiEndpoint: `'${escapeStudioHtmlValue(cloudApiEndpoint)}'`,
         experimentalFeatures: `'${experimentalFeatures}'`,
         templates: `'${templatesEnabled}'`,
-        telemetryDisabled: `'${escapeStudioHtmlValue(process.env.MASTRA_TELEMETRY_DISABLED ?? '')}'`,
+        telemetryDisabled: `'${await studioTelemetryDisabled()}'`,
         requestContextPresets: `'${escapeStudioHtmlValue(requestContextPresets)}'`,
         experimentalUI: `'${experimentalUI}'`,
         agentSignals: `'${agentSignals}'`,

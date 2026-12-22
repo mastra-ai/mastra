@@ -1,7 +1,7 @@
 #! /usr/bin/env node
 import { Command } from 'commander';
 
-import { applyCliTelemetryFlags, PosthogAnalytics, setAnalytics } from 'mastra/dist/analytics/index.js';
+import { PosthogAnalytics, setAnalytics } from 'mastra/dist/analytics/index.js';
 import {
   configureCreateCommand,
   getCreateCommandAnalyticsArgs,
@@ -12,18 +12,11 @@ import type { CreateCommandOptions } from 'mastra/dist/commands/create/create.js
 
 import { getPackageVersion, getCreateVersionTag } from './utils.js';
 
-applyCliTelemetryFlags();
-
 const version = await getPackageVersion();
 const analytics = new PosthogAnalytics({ version });
 setAnalytics(analytics);
 
-const program = configureCreateCommand(
-  new Command()
-    .name('create-mastra')
-    .version(`${version}`, '-v, --version')
-    .option('--no-telemetry', 'Disable anonymous telemetry'),
-);
+const program = configureCreateCommand(new Command().name('create-mastra').version(`${version}`, '-v, --version'));
 
 program.action(async (projectName: string | undefined, args: CreateCommandOptions) => {
   const execution = async () => {

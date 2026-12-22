@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import os from 'node:os';
 import { PostHog } from 'posthog-node';
 import type { PostHogOptions } from 'posthog-node';
-import { getTelemetryDistinctId } from './identity';
-import { parseTelemetryDisabled } from './opt-out';
+import { getSavedTelemetryEnabled, getTelemetryDistinctId, saveTelemetryEnabled } from './identity';
+import { resolveTelemetrySetting } from './opt-out';
+import type { TelemetrySetting } from './opt-out';
 
 const POSTHOG_API_KEY = 'phc_SBLpZVAB6jmHOct9CABq3PF0Yn5FU3G2FgT4xUr2XrT';
 const POSTHOG_HOST = 'https://us.posthog.com';
@@ -62,8 +63,25 @@ export function hashTelemetryValue(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
+/**
+ * Whether telemetry is on and what decided it: `DO_NOT_TRACK`, then `MASTRA_TELEMETRY_DISABLED`,
+ * then the choice saved with `mastra telemetry disable|enable`, then the default (on).
+ */
+export function getTelemetrySetting(env: NodeJS.ProcessEnv = process.env): TelemetrySetting {
+  return resolveTelemetrySetting({
+    DO_NOT_TRACK: env['DO_NOT_TRACK'],
+    MASTRA_TELEMETRY_DISABLED: env['MASTRA_TELEMETRY_DISABLED'],
+    savedEnabled: getSavedTelemetryEnabled(),
+  });
+}
+
 export function isTelemetryEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return !parseTelemetryDisabled(env['MASTRA_TELEMETRY_DISABLED']);
+  return getTelemetrySetting(env).enabled;
+}
+
+/** Saves the telemetry choice for every Mastra product on this machine. Environment variables still override it. */
+export function setTelemetryEnabled(enabled: boolean): boolean {
+  return saveTelemetryEnabled(enabled);
 }
 
 function isDebugEnabled(): boolean {

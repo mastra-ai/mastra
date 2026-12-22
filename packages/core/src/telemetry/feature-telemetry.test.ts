@@ -88,6 +88,7 @@ describe('feature usage telemetry', () => {
     originalNodeEnv = process.env.NODE_ENV;
 
     delete process.env.MASTRA_TELEMETRY_DISABLED;
+    vi.stubEnv('DO_NOT_TRACK', '');
     process.env.MASTRA_PROJECT_ROOT = projectRoot;
     process.env.MASTRA_PROJECT_ID = '550e8400-e29b-41d4-a716-446655440000';
     process.env.MASTRA_CLI_DISTINCT_ID = forwardedDistinctId;
@@ -101,6 +102,7 @@ describe('feature usage telemetry', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     if (originalTelemetryDisabled !== undefined) process.env.MASTRA_TELEMETRY_DISABLED = originalTelemetryDisabled;
     else delete process.env.MASTRA_TELEMETRY_DISABLED;
     if (originalProjectRoot !== undefined) process.env.MASTRA_PROJECT_ROOT = originalProjectRoot;

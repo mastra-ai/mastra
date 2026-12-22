@@ -10,8 +10,11 @@ export {
   shutdownTelemetry,
   isProductFeatureEnabled,
   isTelemetryEnabled,
+  getTelemetrySetting,
+  setTelemetryEnabled,
   __setTelemetryTransportForTests,
 } from './posthog';
 export type { TelemetryEventName, TelemetryCaptureOptions } from './posthog';
 export { getTelemetryDistinctId, resetTelemetryIdentityForTests } from './identity';
-export { parseTelemetryDisabled } from './opt-out';
+export { parseDoNotTrack, parseTelemetryDisabled, resolveTelemetrySetting } from './opt-out';
+export type { TelemetrySetting, TelemetrySettingSource } from './opt-out';

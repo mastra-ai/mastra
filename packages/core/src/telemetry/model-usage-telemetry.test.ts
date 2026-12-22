@@ -76,6 +76,7 @@ describe('startModelUsageTelemetry', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'] });
     vi.setSystemTime(new Date('2026-10-14T00:00:00.000Z'));
     delete process.env['MASTRA_TELEMETRY_DISABLED'];
+    vi.stubEnv('DO_NOT_TRACK', '');
     delete process.env['MASTRA_CLI_DISTINCT_ID'];
     process.env['MASTRA_PROJECT_ROOT'] = PROJECT_ROOT;
     process.env['MASTRA_PROJECT_ID'] = PLATFORM_PROJECT_ID;
@@ -86,6 +87,7 @@ describe('startModelUsageTelemetry', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.useRealTimers();
     rmSync(home, { recursive: true, force: true });
     process.env = { ...originalEnv };

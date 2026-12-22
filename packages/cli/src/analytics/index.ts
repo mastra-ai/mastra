@@ -84,13 +84,6 @@ interface CommandData {
 
 export type CLI_ORIGIN = 'mastra-cloud' | 'oss';
 
-/** Applies the global `--no-telemetry` flag by turning on the shared opt-out before any tracking. */
-export function applyCliTelemetryFlags(argv: readonly string[] = process.argv): void {
-  if (argv.includes('--no-telemetry')) {
-    process.env.MASTRA_TELEMETRY_DISABLED = '1';
-  }
-}
-
 /**
  * Bucket the Mastra platform API host into coarse labels for analytics.
  *
@@ -126,10 +119,11 @@ export class PosthogAnalytics {
   private version: string;
   private packageManager: string = '';
 
-  constructor({ version }: { version: string }) {
+  /** `enabled: false` turns tracking off for this process whatever the telemetry setting is. */
+  constructor({ version, enabled = true }: { version: string; enabled?: boolean }) {
     this.version = version;
 
-    if (!isTelemetryEnabled()) {
+    if (!enabled || !isTelemetryEnabled()) {
       return;
     }
 

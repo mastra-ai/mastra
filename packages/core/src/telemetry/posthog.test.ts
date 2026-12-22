@@ -1,4 +1,4 @@
-import { mkdtempSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -14,7 +14,9 @@ import {
   captureProductEventImmediate,
   flushTelemetry,
   isProductFeatureEnabled,
+  getTelemetrySetting,
   isTelemetryEnabled,
+  setTelemetryEnabled,
   shutdownTelemetry,
 } from './posthog';
 
@@ -103,6 +105,7 @@ beforeEach(async () => {
   vi.stubEnv('HOME', home);
   vi.stubEnv('MASTRA_CLI_DISTINCT_ID', '');
   vi.stubEnv('MASTRA_TELEMETRY_DISABLED', '');
+  vi.stubEnv('DO_NOT_TRACK', '');
   vi.stubEnv('MASTRA_TELEMETRY_DEBUG', '');
   vi.stubEnv('MASTRACODE_ANALYTICS_DEBUG', '');
   vi.stubEnv('MASTRA_ORGANIZATION_ID', '');
@@ -136,6 +139,58 @@ describe('shared telemetry client', () => {
       expect(existsSync(path.join(home, '.mastra', 'analytics.json'))).toBe(false);
     },
   );
+
+  it.each(['1', 'true', 'anything'])('sends nothing and creates no identity file when DO_NOT_TRACK=%s', async value => {
+    vi.stubEnv('DO_NOT_TRACK', value);
+    expect(getTelemetrySetting()).toEqual({ enabled: false, source: 'DO_NOT_TRACK' });
+
+    captureProductEvent('cli_command', { command: 'dev' });
+    await captureProductEventImmediate('cli_command', { command: 'dev' });
+
+    expect(sink.requests).toEqual([]);
+    expect(existsSync(path.join(home, '.mastra', 'analytics.json'))).toBe(false);
+  });
+
+  it('saves the choice in the shared analytics file and keeps its other keys', async () => {
+    const analyticsPath = path.join(home, '.mastra', 'analytics.json');
+    mkdirSync(path.dirname(analyticsPath), { recursive: true });
+    writeFileSync(analyticsPath, JSON.stringify({ distinctId: 'mastra-00000000-0000-4000-8000-000000000000' }));
+
+    expect(setTelemetryEnabled(false)).toBe(true);
+    expect(JSON.parse(readFileSync(analyticsPath, 'utf-8'))).toEqual({
+      distinctId: 'mastra-00000000-0000-4000-8000-000000000000',
+      telemetryEnabled: false,
+    });
+    expect(getTelemetrySetting()).toEqual({ enabled: false, source: 'saved' });
+
+    captureProductEvent('cli_command', { command: 'dev' });
+    await captureProductEventImmediate('cli_command', { command: 'dev' });
+    expect(sink.requests).toEqual([]);
+
+    setTelemetryEnabled(true);
+    expect(getTelemetrySetting()).toEqual({ enabled: true, source: 'saved' });
+    captureProductEvent('cli_command', { command: 'dev' });
+    await sink.waitForEvents(1);
+  });
+
+  it('reads a choice saved by another process', () => {
+    const analyticsPath = path.join(home, '.mastra', 'analytics.json');
+    mkdirSync(path.dirname(analyticsPath), { recursive: true });
+    writeFileSync(analyticsPath, JSON.stringify({ telemetryEnabled: false }));
+
+    expect(isTelemetryEnabled()).toBe(false);
+  });
+
+  it('lets environment variables override the saved choice', () => {
+    setTelemetryEnabled(false);
+    vi.stubEnv('MASTRA_TELEMETRY_DISABLED', 'false');
+    expect(getTelemetrySetting()).toEqual({ enabled: true, source: 'MASTRA_TELEMETRY_DISABLED' });
+
+    setTelemetryEnabled(true);
+    vi.stubEnv('MASTRA_TELEMETRY_DISABLED', '');
+    vi.stubEnv('DO_NOT_TRACK', '1');
+    expect(getTelemetrySetting()).toEqual({ enabled: false, source: 'DO_NOT_TRACK' });
+  });
 
   it.each(['0', 'false', 'no', 'off', 'on'])('sends events when MASTRA_TELEMETRY_DISABLED=%s', async value => {
     vi.stubEnv('MASTRA_TELEMETRY_DISABLED', value);

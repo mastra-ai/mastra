@@ -51,6 +51,7 @@ describe('syncUsageTelemetry', () => {
     originalProjectRoot = process.env['MASTRA_PROJECT_ROOT'];
     originalProjectId = process.env['MASTRA_PROJECT_ID'];
     delete process.env['MASTRA_TELEMETRY_DISABLED'];
+    vi.stubEnv('DO_NOT_TRACK', '');
     tmpDir = mkdtempSync(path.join(os.tmpdir(), 'mastra-usage-telemetry-'));
     cursorPath = path.join(tmpDir, 'cursors', 'usage-telemetry.json');
     process.env['MASTRA_PROJECT_ROOT'] = tmpDir;
@@ -63,6 +64,7 @@ describe('syncUsageTelemetry', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     if (originalTelemetryDisabled !== undefined) process.env['MASTRA_TELEMETRY_DISABLED'] = originalTelemetryDisabled;
     else delete process.env['MASTRA_TELEMETRY_DISABLED'];
     if (originalProjectRoot !== undefined) process.env['MASTRA_PROJECT_ROOT'] = originalProjectRoot;

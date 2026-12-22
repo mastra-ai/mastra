@@ -6,7 +6,7 @@ import type { PackageJson } from 'type-fest';
 
 import pkgJson from '../package.json';
 import type { CLI_ORIGIN } from './analytics/index';
-import { applyCliTelemetryFlags, PosthogAnalytics, setAnalytics } from './analytics/index';
+import { PosthogAnalytics, setAnalytics } from './analytics/index';
 import { registerAgentsCommand } from './commands/agents/agents.js';
 import { collect, registerApiCommand } from './commands/api/index';
 
@@ -24,6 +24,7 @@ import { registerMemoryCommand } from './commands/memory/memory.js';
 import { defineProjectRenameCommand } from './commands/project/rename.js';
 import { registerProjectsCommand } from './commands/projects/projects.js';
 import { registerSandboxesCommand } from './commands/sandboxes/sandboxes.js';
+import { registerTelemetryCommand } from './commands/telemetry/telemetry.js';
 
 import { configureTraceImportCommand } from './commands/traces/import/command.js';
 import { lazyAction, parseComponents, parseLlmProvider, parseMcp } from './commands/utils';
@@ -31,10 +32,10 @@ import { lazyAction, parseComponents, parseLlmProvider, parseMcp } from './comma
 const mastraPkg = pkgJson as PackageJson;
 export const version = mastraPkg.version;
 
-applyCliTelemetryFlags();
-
 export const analytics = new PosthogAnalytics({
   version: version!,
+  // `mastra telemetry` changes the opt-out itself, so it never reports anything.
+  enabled: process.argv[2] !== 'telemetry',
 });
 
 setAnalytics(analytics);
@@ -46,7 +47,6 @@ export const origin = process.env.MASTRA_ANALYTICS_ORIGIN as CLI_ORIGIN;
 program
   .name('mastra')
   .version(`${version}`, '-v, --version')
-  .option('--no-telemetry', 'Disable anonymous telemetry')
   .addHelpText(
     'before',
     `
@@ -99,6 +99,7 @@ registerSandboxesCommand(program);
 registerBrowsersCommand(program);
 registerGatewayCommand(program);
 registerDatasetsCommand(program);
+registerTelemetryCommand(program);
 
 const tracesCommand = program.command('traces').description('Manage observability traces');
 const traceImportCommand = tracesCommand.command('import');

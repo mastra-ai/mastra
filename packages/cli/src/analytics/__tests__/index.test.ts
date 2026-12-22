@@ -17,7 +17,7 @@ vi.mock('../../commands/utils.js', () => ({
   getPackageManager: () => 'pnpm',
 }));
 
-import { applyCliTelemetryFlags, PosthogAnalytics } from '../index.js';
+import { PosthogAnalytics } from '../index.js';
 
 interface SinkEvent {
   event: string;
@@ -89,6 +89,7 @@ beforeEach(async () => {
   home = mkdtempSync(path.join(os.tmpdir(), 'mastra-cli-analytics-'));
   vi.stubEnv('HOME', home);
   vi.stubEnv('MASTRA_TELEMETRY_DISABLED', '');
+  vi.stubEnv('DO_NOT_TRACK', '');
   vi.stubEnv('MASTRA_CLI_DISTINCT_ID', '');
   events = [];
   requests = [];
@@ -168,13 +169,12 @@ describe('PosthogAnalytics identity', () => {
     expect(existsSync(path.join(home, '.mastra', 'analytics.json'))).toBe(false);
   });
 
-  it('treats --no-telemetry as the shared opt-out', async () => {
-    applyCliTelemetryFlags(['node', 'mastra', '--no-telemetry']);
+  it('sends nothing when DO_NOT_TRACK is set', async () => {
+    vi.stubEnv('DO_NOT_TRACK', '1');
     const analytics = new PosthogAnalytics({ version: 'test-version' });
     analytics.trackEvent('cli_observability_selected', { command: 'init' });
     await analytics.shutdown(1000);
 
-    expect(process.env.MASTRA_TELEMETRY_DISABLED).toBe('1');
     expect(requests).toEqual([]);
     expect(existsSync(path.join(home, '.mastra', 'analytics.json'))).toBe(false);
   });

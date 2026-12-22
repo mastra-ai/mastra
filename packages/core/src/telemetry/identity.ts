@@ -6,6 +6,7 @@ import path from 'node:path';
 const DISTINCT_ID_PATTERN = /^mastra-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 let cachedDistinctId: string | undefined;
+let cachedSavedEnabled: { value: boolean | undefined } | undefined;
 
 export function isValidTelemetryDistinctId(value: unknown): value is string {
   return typeof value === 'string' && DISTINCT_ID_PATTERN.test(value);
@@ -132,6 +133,28 @@ export function getTelemetryDistinctId(): string {
   return cachedDistinctId;
 }
 
+/** The choice saved with `mastra telemetry disable|enable`, or `undefined` when none was saved. */
+export function getSavedTelemetryEnabled(): boolean | undefined {
+  if (!cachedSavedEnabled) {
+    const saved = readAnalyticsRecord(analyticsFilePath())?.telemetryEnabled;
+    cachedSavedEnabled = { value: typeof saved === 'boolean' ? saved : undefined };
+  }
+  return cachedSavedEnabled.value;
+}
+
+/** Saves the telemetry choice in `~/.mastra/analytics.json`, keeping the other keys. Returns whether it was written. */
+export function saveTelemetryEnabled(enabled: boolean): boolean {
+  const analyticsPath = analyticsFilePath();
+  const written = writeAnalyticsRecord(
+    analyticsPath,
+    { ...(readAnalyticsRecord(analyticsPath) ?? {}), telemetryEnabled: enabled },
+    false,
+  );
+  cachedSavedEnabled = undefined;
+  return written;
+}
+
 export function resetTelemetryIdentityForTests(): void {
   cachedDistinctId = undefined;
+  cachedSavedEnabled = undefined;
 }

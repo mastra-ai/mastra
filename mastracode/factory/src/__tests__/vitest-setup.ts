@@ -16,5 +16,6 @@ delete process.env.MASTRA_GATEWAY_API_KEY;
 delete process.env.MASTRA_GATEWAY_VERSION;
 delete process.env.MASTRA_GATEWAY_URL;
 
-// The telemetry opt-out in a developer's shell would flip `telemetryEnabled` in auth responses.
+// Telemetry opt-outs in a developer's shell would flip `telemetryEnabled` in auth responses.
 delete process.env.MASTRA_TELEMETRY_DISABLED;
+delete process.env.DO_NOT_TRACK;
