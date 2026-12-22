@@ -15,18 +15,21 @@ const priorCall = (toolCallId: string, toolName: string): MastraDBMessage => ({
   },
 });
 
-const chunk = (type: 'tool-call' | 'tool-result', toolName: string): ChunkType =>
+const chunk = (type: 'tool-call' | 'tool-result', toolName: string, toolCallId: string): ChunkType =>
   ({
     type,
     runId: 'run',
     from: 'AGENT',
-    payload: { toolCallId: 'call_0', toolName, args: {}, ...(type === 'tool-result' ? { result: 'ok' } : {}) },
+    payload: { toolCallId, toolName, args: {}, ...(type === 'tool-result' ? { result: 'ok' } : {}) },
   }) as ChunkType;
 
-async function idsAfterRemap(toolName: string, tools: Record<string, unknown>) {
+async function idsAfterRemap(toolName: string, tools: Record<string, unknown>, toolCallId = 'call_0') {
   const list = new MessageList({ threadId: 't', resourceId: 'r' });
-  list.add(priorCall('call_0', toolName), 'response');
-  const source = ReadableStream.from([chunk('tool-call', toolName), chunk('tool-result', toolName)]);
+  list.add(priorCall(toolCallId, toolName), 'response');
+  const source = ReadableStream.from([
+    chunk('tool-call', toolName, toolCallId),
+    chunk('tool-result', toolName, toolCallId),
+  ]);
   const out: string[] = [];
   for await (const c of remapReusedToolCallIds(source, list, name => tools[name])) {
     out.push((c as Extract<ChunkType, { type: 'tool-call' }>).payload.toolCallId);
@@ -38,6 +41,14 @@ describe('remapReusedToolCallIds', () => {
   it('renames a reused client tool call and its result', async () => {
     const ids = await idsAfterRemap('lookup', { lookup: { execute: async () => 'ok' } });
     expect(ids[0]).toMatch(/^call_0_[0-9a-f]{8}$/);
+    expect(ids[1]).toBe(ids[0]);
+  });
+
+  it('keeps a renamed long id within the 40 characters OpenAI accepts on replay', async () => {
+    const longId = 'call_1_0123456789abcdef0123456789abcdef';
+    const ids = await idsAfterRemap('lookup', { lookup: { execute: async () => 'ok' } }, longId);
+    expect(ids[0]).toMatch(/^call_1_0123456789abcdef01234567_[0-9a-f]{8}$/);
+    expect(ids[0]).toHaveLength(40);
     expect(ids[1]).toBe(ids[0]);
   });
 

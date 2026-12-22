@@ -4,6 +4,8 @@ import type { MessageList } from '../../agent/message-list';
 import type { ChunkType } from '../../stream/types';
 import { inferProviderExecuted } from '../../tools/provider-tool-utils';
 
+const MAX_TOOL_CALL_ID_LENGTH = 40;
+
 /**
  * Give a client-executed tool call a fresh `toolCallId` when the model reuses one that the
  * message list already holds. Some OpenAI-compatible gateways restart numbering on every
@@ -51,10 +53,12 @@ export function remapReusedToolCallIds<OUTPUT = undefined>(
   const assignId = (providerId: string) => {
     const used = getUsedIds();
     let id = providerId;
-    // A short suffix keeps ids such as `call_0` within the 40 characters OpenAI accepts on replay.
-    // The counter guarantees progress when the random part repeats (tests stub randomUUID).
+    // OpenAI Chat Completions rejects replayed tool-call ids over 40 characters, so the provider id
+    // is shortened to make room for the suffix. The counter guarantees progress when the random
+    // part repeats (tests stub randomUUID).
     for (let n = 0; used.has(id); n++) {
-      id = `${providerId}_${globalThis.crypto.randomUUID().slice(0, 8)}${n ? `_${n}` : ''}`;
+      const suffix = `_${globalThis.crypto.randomUUID().slice(0, 8)}${n ? `_${n}` : ''}`;
+      id = providerId.slice(0, MAX_TOOL_CALL_ID_LENGTH - suffix.length) + suffix;
     }
     used.add(id);
     lastIds.set(providerId, id);
