@@ -26,8 +26,8 @@ export const modelPickerOrderScenario = {
   name: 'model-picker-order',
   description: 'Lists the newest models first in /model and offers deprecated ones only when in use or typed in full.',
   testName: 'lists newest models first and finds a deprecated model by its full name',
-  // /model only lists connected providers.
-  env: () => ({ OPENAI_API_KEY: 'sk-e2e-model-order' }),
+  // /model only lists connected providers. The Mastra gateway would list the same OpenAI ids under its own prefix.
+  env: () => ({ OPENAI_API_KEY: 'sk-e2e-model-order', MASTRA_GATEWAY_API_KEY: null }),
   prepare({ appDataDir }) {
     const settingsPath = join(appDataDir, 'settings.json');
     const settings = readMutableSettingsFixture(settingsPath);

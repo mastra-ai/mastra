@@ -447,6 +447,33 @@ describe('model order', () => {
     expect(rows([retired, current], retired.id)).toEqual([retired.id, current.id]);
   });
 
+  it('keeps a deprecated model in use listed when an older version saved its id', () => {
+    const kimi = (modelName: string, deprecated?: boolean) => ({
+      id: `kimi-code-plan-cn/${modelName}`,
+      provider: 'kimi-code-plan-cn',
+      modelName,
+      hasApiKey: true,
+      deprecated,
+    });
+    const models = [kimi('k3', true), kimi('k4')];
+    expect(rows(models)).toEqual(['kimi-code-plan-cn/k4']);
+    expect(rows(models, 'mastracode/kimi-for-coding/k3')).toEqual(['kimi-code-plan-cn/k3', 'kimi-code-plan-cn/k4']);
+  });
+
+  it('given a full id typed in another letter case, selects the listed model', () => {
+    const onSelect = vi.fn();
+    const selector = new ModelSelectorComponent({
+      tui: { requestRender: vi.fn() } as unknown as TUI,
+      models: [netlify('anthropic/claude-fable-5', '2026-06-07')],
+      onSelect,
+      onCancel: vi.fn(),
+    });
+    selector.setFilter('Netlify/Anthropic/Claude-Fable-5');
+    expect(selector.render(100).join('\n')).not.toContain('Use: ');
+    selector.handleInput('\r');
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'netlify/anthropic/claude-fable-5' }));
+  });
+
   it.each(['claude-opus-4-5', 'netlify/anthropic/claude-opus-4-5'])(
     'given the deprecated %s typed in full, selects it rather than another match',
     typed => {
