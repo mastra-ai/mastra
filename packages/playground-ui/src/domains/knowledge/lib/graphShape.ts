@@ -201,6 +201,8 @@ const FIRST_DOT_RING_GAP = 150;
 const DOT_RING_GAP = 70;
 /** Space a dot needs along its ring before the next one staggers outward. */
 const DOT_SPACING = 28;
+/** Space kept clear between full circles staggered over rows past the first ring. */
+const CIRCLE_GAP = 24;
 /** Space kept clear between the focus, its link-end circles and the first ring around them. */
 const LINK_GAP = 16;
 /** The ring of link-end circles grows to hold this many before they stack into more rows. */
@@ -278,17 +280,20 @@ export function radialLayout(
     kids.set(from, [...(kids.get(from) ?? []), id]);
   }
   const weight = new Map<string, number>();
+  /** How much of a page's weight its children share, however many are drawn. */
+  const childRoom = new Map<string, number>();
   const weigh = (id: string): number => {
     const own = shape.form.get(id) === 'full' ? 4 : 1;
     const under = kids.get(id) ?? [];
     const below = under.reduce((sum, kid) => sum + weigh(kid), 0);
-    // A page with children drawn takes room from its child count alone, never from what is drawn: the count
-    // is known before the level loads, so one stand-in dot turning into the children, or into a group
-    // circle, moves nothing else.
-    const room = under.some(kid => byId.get(kid)?.parentId === id)
-      ? Math.min(byId.get(id)?.childCount ?? 0, PLACEHOLDER_CAP)
-      : 0;
-    const total = room ? Math.max(own, room) : Math.max(own, below);
+    // A page's children take room from its child count alone, never from what is drawn: the count is known
+    // before the level loads, so one stand-in dot turning into the children, or into a group circle, moves
+    // nothing else. Whatever else hangs under it (the path up from the focus) keeps its own weight.
+    const isChild = (kid: string) => byId.get(kid)?.parentId === id;
+    const room = under.some(isChild) ? Math.min(byId.get(id)?.childCount ?? 0, PLACEHOLDER_CAP) : 0;
+    const others = room ? under.filter(kid => !isChild(kid)).reduce((sum, kid) => sum + (weight.get(kid) ?? 1), 0) : 0;
+    const total = Math.max(own, room ? room + others : below);
+    if (room) childRoom.set(id, total - others);
     weight.set(id, total);
     return total;
   };
@@ -323,25 +328,78 @@ export function radialLayout(
     return radii[at] as number;
   };
   let circleIndex = 0;
+  // The ring the focus's link ends sit on, once it is known: rows of a loaded level skip over it.
+  let linkBand: { inner: number; outer: number } | null = null;
+  const clearOfLinks = (r: number, reach: number) =>
+    linkBand && r + reach > linkBand.inner && r - reach < linkBand.outer ? linkBand.outer + reach : r;
 
   const positions = new Map<string, Point>();
-  const place = (ids: string[], at: number, start: number, span: number) => {
+  const place = (ids: string[], at: number, start: number, span: number, under?: string) => {
+    const room = under === undefined ? undefined : childRoom.get(under);
+    if (under !== undefined && room !== undefined) {
+      const others = ids.filter(id => byId.get(id)?.parentId !== under);
+      if (others.length) {
+        const share = (span * room) / (weight.get(under) ?? room);
+        place(others, at, start, span - share);
+        place(
+          ids.filter(id => byId.get(id)?.parentId === under),
+          at,
+          start + span - share,
+          share,
+        );
+        return;
+      }
+    }
     const total = ids.reduce((sum, id) => sum + (weight.get(id) ?? 1), 0) || 1;
     // Dots that won't fit side by side along the arc stagger outward in rows.
     const dots = ids.filter(id => shape.form.get(id) !== 'full').length;
     const arc = span * radius(at);
     const perRow = Math.max(1, Math.floor(arc / DOT_SPACING));
+    // So do full circles past the first ring, in rows centred on the slice beyond the dots, unless a level of
+    // their own hangs under them.
+    const circles = at > 1 ? ids.filter(id => shape.form.get(id) === 'full') : [];
+    const step = Math.max(0, ...circles.map(id => sizeOf(byId.get(id) as KnowledgePagePayload))) + CIRCLE_GAP;
+    if (circles.length && circles.length * step + dots * DOT_SPACING > arc && !circles.some(id => kids.has(id))) {
+      if (dots) {
+        place(
+          ids.filter(id => shape.form.get(id) !== 'full'),
+          at,
+          start,
+          span,
+        );
+      }
+      const lastDot = Math.max(0, ...ids.map(id => positions.get(id)).map(dot => (dot ? Math.hypot(dot.x, dot.y) : 0)));
+      let r = dots ? lastDot + (step + DOT_SPACING) / 2 : radius(at);
+      for (let next = 0; next < circles.length; r += step) {
+        r = clearOfLinks(r, step / 2);
+        const row = circles.slice(next, next + Math.max(1, Math.floor((span * r) / step)));
+        row.forEach((id, index) => {
+          const angle = start + ((index + 0.5) / row.length) * span;
+          positions.set(id, { x: Math.cos(angle) * r, y: Math.sin(angle) * r });
+        });
+        next += row.length;
+      }
+      return;
+    }
+    const dotRows: number[] = [];
+    for (let row = 0; row < Math.ceil(dots / perRow); row++) {
+      const from = row ? (dotRows[row - 1] as number) + DOT_SPACING : radius(at);
+      dotRows.push(at > 1 ? clearOfLinks(from, DOT_SPACING / 2) : from);
+    }
     let angle = start;
     let dotIndex = 0;
     for (const id of ids) {
       const share = ((weight.get(id) ?? 1) / total) * span;
-      const middle = angle + share / 2;
       const full = shape.form.get(id) === 'full';
-      const row = full || dots <= perRow ? 0 : dotIndex % Math.ceil(dots / perRow);
-      if (!full) dotIndex++;
-      const r = radius(at) + (full && at === 1 ? (circleIndex++ % ringRows) * rowStep : row * DOT_SPACING);
+      let r = radius(at);
+      if (!full) r = dotRows[dotIndex++ % dotRows.length] as number;
+      else if (at === 1) r += (circleIndex++ % ringRows) * rowStep;
+      else r = clearOfLinks(r, step / 2);
+      // A dot keeps half its spacing from the edges of the slice, so a crowded level never pushes the one beside it.
+      const edge = full ? 0 : Math.min(span / 2, DOT_SPACING / 2 / r);
+      const middle = Math.min(Math.max(angle + share / 2, start + edge), start + span - edge);
       positions.set(id, { x: Math.cos(middle) * r, y: Math.sin(middle) * r });
-      place(kids.get(id) ?? [], at + 1, angle, share);
+      place(kids.get(id) ?? [], at + 1, angle, share, id);
       angle += share;
     }
   };
@@ -372,9 +430,17 @@ export function radialLayout(
     let extent = 0;
     for (const [id, point] of positions) {
       const page = byId.get(id);
-      if (page) extent = Math.max(extent, Math.hypot(point.x, point.y) + sizeOf(page) / 2);
+      if (!page) continue;
+      // A level under the first ring counts as one row of dots, so loading it never pushes this ring out:
+      // whatever it draws past that goes beyond the ring.
+      const at = shape.depth.get(id) ?? 0;
+      const level = at > 1 && page.parentId === shape.via.get(id);
+      const reach = level ? radius(at) + DOT_SPACING / 2 : Math.hypot(point.x, point.y) + sizeOf(page) / 2;
+      extent = Math.max(extent, reach);
     }
     const ring = Math.max(extent + LINK_GAP + half, (close.length * (half * 2 + LINK_GAP)) / (2 * Math.PI));
+    linkBand = { inner: ring - half - CIRCLE_GAP / 2, outer: ring + half + CIRCLE_GAP / 2 };
+    run();
     // Start opposite the focus's parent, which sits at the top, and go round.
     close.forEach((page, index) => {
       const angle = Math.PI / 2 + (index / close.length) * 2 * Math.PI;
