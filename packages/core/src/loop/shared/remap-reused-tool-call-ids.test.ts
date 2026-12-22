@@ -5,13 +5,21 @@ import type { MastraDBMessage } from '../../agent/message-list';
 import type { ChunkType } from '../../stream/types';
 import { remapReusedToolCallIds } from './remap-reused-tool-call-ids';
 
-const priorCall = (toolCallId: string, toolName: string): MastraDBMessage => ({
+const priorCall = (toolCallId: string, toolName: string, state: 'call' | 'result' = 'result'): MastraDBMessage => ({
   id: 'assistant-1',
   role: 'assistant',
   createdAt: new Date(),
   content: {
     format: 2,
-    parts: [{ type: 'tool-invocation', toolInvocation: { state: 'call', toolCallId, toolName, args: {} } }],
+    parts: [
+      {
+        type: 'tool-invocation',
+        toolInvocation:
+          state === 'result'
+            ? { state, toolCallId, toolName, args: {}, result: 'ok' }
+            : { state, toolCallId, toolName, args: {} },
+      },
+    ],
   },
 });
 
@@ -23,9 +31,14 @@ const chunk = (type: 'tool-call' | 'tool-result', toolName: string, toolCallId: 
     payload: { toolCallId, toolName, args: {}, ...(type === 'tool-result' ? { result: 'ok' } : {}) },
   }) as ChunkType;
 
-async function idsAfterRemap(toolName: string, tools: Record<string, unknown>, toolCallId = 'call_0') {
+async function idsAfterRemap(
+  toolName: string,
+  tools: Record<string, unknown>,
+  toolCallId = 'call_0',
+  priorState: 'call' | 'result' = 'result',
+) {
   const list = new MessageList({ threadId: 't', resourceId: 'r' });
-  list.add(priorCall(toolCallId, toolName), 'response');
+  list.add(priorCall(toolCallId, toolName, priorState), 'response');
   const source = ReadableStream.from([
     chunk('tool-call', toolName, toolCallId),
     chunk('tool-result', toolName, toolCallId),
@@ -50,6 +63,13 @@ describe('remapReusedToolCallIds', () => {
     expect(ids[0]).toMatch(/^call_1_0123456789abcdef01234567_[0-9a-f]{8}$/);
     expect(ids[0]).toHaveLength(40);
     expect(ids[1]).toBe(ids[0]);
+  });
+
+  it('keeps the id of a call that has no result yet, as a recovered run streams it again', async () => {
+    // A recovered run re-runs the step it was interrupted in; the model streams the same call
+    // again, which must keep its id so whatever is keyed by it (e.g. a checkpoint) is found.
+    const ids = await idsAfterRemap('lookup', { lookup: { execute: async () => 'ok' } }, 'call_0', 'call');
+    expect(ids).toEqual(['call_0', 'call_0']);
   });
 
   it('keeps the id of a provider tool whose stream leaves out providerExecuted', async () => {

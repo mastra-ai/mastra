@@ -1,6 +1,7 @@
 import { TransformStream } from 'node:stream/web';
 import type { ReadableStream } from 'node:stream/web';
 import type { MessageList } from '../../agent/message-list';
+import { isTerminalToolInvocationState } from '../../agent/message-list/utils/tool-invocation-state';
 import type { ChunkType } from '../../stream/types';
 import { inferProviderExecuted } from '../../tools/provider-tool-utils';
 
@@ -17,6 +18,10 @@ const MAX_TOOL_CALL_ID_LENGTH = 40;
  * Provider-executed calls keep their id: their results can arrive in a later step under it.
  * A stream can leave the `providerExecuted` flag out, so `resolveTool` lets the tool
  * definition decide, as the rest of the step does.
+ *
+ * Only finished calls hold their id. A call still without a result is the one a recovered run
+ * streams again when it re-runs the interrupted step; renaming it would orphan anything keyed
+ * by its id, such as a code-mode checkpoint.
  */
 export function remapReusedToolCallIds<OUTPUT = undefined>(
   stream: ReadableStream<ChunkType<OUTPUT>>,
@@ -31,7 +36,11 @@ export function remapReusedToolCallIds<OUTPUT = undefined>(
       for (const message of messageList.get.all.db()) {
         if (message.role !== 'assistant') continue;
         for (const part of message.content?.parts ?? []) {
-          if (part?.type === 'tool-invocation' && part.toolInvocation?.toolCallId) {
+          if (
+            part?.type === 'tool-invocation' &&
+            part.toolInvocation?.toolCallId &&
+            isTerminalToolInvocationState(part.toolInvocation.state)
+          ) {
             usedIds.add(part.toolInvocation.toolCallId);
           }
         }
