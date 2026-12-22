@@ -451,8 +451,16 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
       }
       return ownMemory;
     };
-    const agent = startMastra(engine, storage, prompts, holds, undefined, undefined, agentMemory as never);
+    const bus = new EventEmitterPubSub();
+    const published = vi.spyOn(bus, 'publish');
+    const agent = startMastra(engine, storage, prompts, holds, bus, undefined, agentMemory as never);
     const { store, admit } = await watchAdmissions(storage);
+    /** How often followers were told of the third question before a run took it. */
+    const timesShown = () =>
+      published.mock.calls.filter(([, event]) => {
+        const chunk = event.data?.chunk;
+        return chunk?.type === 'data-user-message-pending' && JSON.stringify(chunk).includes('third question');
+      }).length;
     const target = { resourceId: memory.resource, threadId: memory.thread };
     const firstTurn = await agent.stream('first question', { memory });
     const firstText = textOf(firstTurn);
@@ -470,6 +478,7 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     // Nothing has stored the message yet, so its sender must not be told that it was delivered.
     await new Promise(resolve => setImmediate(resolve));
     expect(isAnswered).toBe(false);
+    expect(timesShown()).toBe(1);
     open();
 
     expect(await joined).toMatchObject({ action: 'deliver', runId: queued.runId });
@@ -479,6 +488,7 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     expect(prompts).toHaveLength(2);
     const asks = JSON.stringify(prompts[1]).match(/(second|third) question/g);
     expect(asks).toEqual(['second question', 'third question']);
+    expect(timesShown()).toBe(1);
     expect(await store.listPendingSignals({ threadId: memory.thread })).toEqual([]);
   }, 30_000);
 

@@ -808,6 +808,8 @@ type PendingThreadAdmission = {
   /** The agent whose run holds the reservation. */
   agentId: string;
   outcome: Promise<ThreadAdmissionOutcome>;
+  /** The start may wait for storage or a memory function, so followers are shown what joins it at once. */
+  mayUseStorage?: boolean;
 };
 
 /** The finished run an end-of-run check starts the thread's next turn from. */
@@ -1735,6 +1737,11 @@ export class AgentThreadStreamRuntime {
     return this.threadHold(agent, this.#parseThreadKey(key), memory, pubsub);
   }
 
+  /** Also true while storage has not answered yet. */
+  #mayUseStorage(hold: ThreadHold): boolean {
+    return hold.settle() !== undefined || !hold.usesLease;
+  }
+
   // The next methods are for `ThreadHold` only.
 
   /** @internal */
@@ -2579,8 +2586,9 @@ export class AgentThreadStreamRuntime {
     runId: string,
     agentId: string,
     outcome: Promise<ThreadAdmissionOutcome>,
+    mayUseStorage?: boolean,
   ): void {
-    const pendingAdmission: PendingThreadAdmission = { runId, agentId, outcome };
+    const pendingAdmission: PendingThreadAdmission = { runId, agentId, outcome, mayUseStorage };
     state.pendingThreadAdmissions.set(key, pendingAdmission);
     const clearPendingAdmission = () => {
       if (state.pendingThreadAdmissions.get(key) === pendingAdmission) {
@@ -8787,6 +8795,7 @@ export class AgentThreadStreamRuntime {
         pending.runId,
         pending.agent.id,
         ownership.then(lease => this.#threadAdmissionOutcome(pending.runId, lease)),
+        this.#mayUseStorage(hold),
       );
       const owns = await ownership;
       if (!owns.acquired) {
@@ -8975,6 +8984,7 @@ export class AgentThreadStreamRuntime {
         pendingIdle.runId,
         pendingIdle.agent.id,
         ownership.then(lease => this.#threadAdmissionOutcome(pendingIdle.runId, lease)),
+        this.#mayUseStorage(hold),
       );
       owns = await ownership;
     } catch (err) {
@@ -11808,6 +11818,7 @@ export class AgentThreadStreamRuntime {
           const pendingKey = key;
           state.signalQueues.enqueue('pre-run', key, signal);
           this.#recordLocallyQueuedSignal(state, key, signal.id);
+          if (pendingAdmission.mayUseStorage) this.#publishPendingUserMessage(pubsub, key, runId, signal, 'pending');
           this.#notifyPendingSignals(state, key, signal);
           // A run that keeps its signals in storage moves this one there before its first model request; that
           // insert answers this send. A thread without a resource never has a storage-backed run.
@@ -12008,7 +12019,7 @@ export class AgentThreadStreamRuntime {
     // No active same-agent run accepted the signal. Reserve the thread before starting
     // the idle stream so concurrent callers do not launch duplicate runs.
     const hold = this.threadHold(agent, { threadId, resourceId }, memory, pubsub);
-    const mayUseStorage = hold.settle() !== undefined || !hold.usesLease;
+    const mayUseStorage = this.#mayUseStorage(hold);
     state.activeThreadRunIds.set(key, runId);
     state.threadKeysByRunId.set(runId, key);
     state.reservedRunScopes.set(runId, target.ifIdle?.streamOptions?.scopes);
