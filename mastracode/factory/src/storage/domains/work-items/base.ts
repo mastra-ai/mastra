@@ -1089,6 +1089,11 @@ const FACTORY_GOVERNANCE_SCHEMAS: CollectionSchema[] = [
         name: 'factory_deferred_decisions_tenant_work_item_idx',
         columns: ['org_id', 'factory_project_id', 'work_item_id', 'created_at'],
       },
+      // Deleting a card purges its decisions by source key.
+      {
+        name: 'factory_deferred_decisions_tenant_source_key_idx',
+        columns: ['org_id', 'factory_project_id', 'source_key'],
+      },
     ],
   },
   {
