@@ -204,103 +204,103 @@ Sends a user message to an active run or memory thread. Use this when the active
 
 <PropertiesTable
   content={[
-  {
-    name: 'message',
-    type: 'string | Array<TextPart | FilePart> | { contents: string | Array<TextPart | FilePart>; attributes?: Record<string, string | number | boolean | null | undefined>; metadata?: Record<string, unknown>; providerOptions?: ProviderMetadata }',
-    description:
-      'User-authored input. Bare strings and parts without attributes are sent to the model as normal user input. When `attributes` are present, Mastra renders the message as a `<user>` XML element with the attributes included.',
-  },
-  {
-    name: 'options',
-    type: 'object',
-    isOptional: true,
-    description: 'Targeting and delivery behavior for the message.',
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'runId',
-            type: 'string',
-            isOptional: true,
-            description: 'Run ID to target directly. Use this when you already know the active run ID.',
-          },
-          {
-            name: 'resourceId',
-            type: 'string',
-            isOptional: true,
-            description: 'Resource ID for the memory thread. Required with `threadId` for thread-targeted messages.',
-          },
-          {
-            name: 'threadId',
-            type: 'string',
-            isOptional: true,
-            description: 'Thread ID to target. Required with `resourceId` for thread-targeted messages.',
-          },
-          {
-            name: 'ifActive',
-            type: 'object',
-            isOptional: true,
-            description: 'Controls what happens when the target thread is active.',
-            properties: [
-              {
-                type: 'object',
-                parameters: [
-                  {
-                    name: 'behavior',
-                    type: "'deliver' | 'persist' | 'discard'",
-                    isOptional: true,
-                    description: 'Controls what happens when the target thread is active. Defaults to `deliver`.',
-                  },
-                  {
-                    name: 'attributes',
-                    type: 'Record<string, string | number | boolean>',
-                    isOptional: true,
-                    description:
-                      'Attributes merged into the message when Mastra accepts it while the target thread is active.',
-                  },
-                ],
-              },
-            ],
-          },
-          {
-            name: 'ifIdle',
-            type: 'object',
-            isOptional: true,
-            description: 'Controls what happens when the target thread is idle.',
-            properties: [
-              {
-                type: 'object',
-                parameters: [
-                  {
-                    name: 'behavior',
-                    type: "'wake' | 'persist' | 'discard'",
-                    isOptional: true,
-                    description: 'Controls what happens when the target thread is idle. Defaults to `wake`.',
-                  },
-                  {
-                    name: 'streamOptions',
-                    type: 'AgentExecutionOptions',
-                    isOptional: true,
-                    description:
-                      'Options for the stream that starts when `ifIdle.behavior` is `wake`. Mastra uses the top-level `resourceId` and `threadId` for memory context.',
-                  },
-                  {
-                    name: 'attributes',
-                    type: 'Record<string, string | number | boolean>',
-                    isOptional: true,
-                    description:
-                      'Attributes merged into the message when Mastra accepts it while the target thread is idle.',
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'message',
+      type: 'string | Array<TextPart | FilePart> | { contents: string | Array<TextPart | FilePart>; attributes?: Record<string, string | number | boolean | null | undefined>; metadata?: Record<string, unknown>; providerOptions?: ProviderMetadata }',
+      description:
+        'User-authored input. Bare strings and parts without attributes are sent to the model as normal user input. When `attributes` are present, Mastra renders the message as a `<user>` XML element with the attributes included.',
+    },
+    {
+      name: 'options',
+      type: 'object',
+      isOptional: true,
+      description: 'Targeting and delivery behavior for the message.',
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'runId',
+              type: 'string',
+              isOptional: true,
+              description: 'Run ID to target directly. Use this when you already know the active run ID.',
+            },
+            {
+              name: 'resourceId',
+              type: 'string',
+              isOptional: true,
+              description: 'Resource ID for the memory thread. Required with `threadId` for thread-targeted messages.',
+            },
+            {
+              name: 'threadId',
+              type: 'string',
+              isOptional: true,
+              description: 'Thread ID to target. Required with `resourceId` for thread-targeted messages.',
+            },
+            {
+              name: 'ifActive',
+              type: 'object',
+              isOptional: true,
+              description: 'Controls what happens when the target thread is active.',
+              properties: [
+                {
+                  type: 'object',
+                  parameters: [
+                    {
+                      name: 'behavior',
+                      type: "'deliver' | 'persist' | 'discard'",
+                      isOptional: true,
+                      description: 'Controls what happens when the target thread is active. Defaults to `deliver`.',
+                    },
+                    {
+                      name: 'attributes',
+                      type: 'Record<string, string | number | boolean>',
+                      isOptional: true,
+                      description:
+                        'Attributes merged into the message when Mastra accepts it while the target thread is active.',
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              name: 'ifIdle',
+              type: 'object',
+              isOptional: true,
+              description: 'Controls what happens when the target thread is idle.',
+              properties: [
+                {
+                  type: 'object',
+                  parameters: [
+                    {
+                      name: 'behavior',
+                      type: "'wake' | 'persist' | 'discard'",
+                      isOptional: true,
+                      description: 'Controls what happens when the target thread is idle. Defaults to `wake`.',
+                    },
+                    {
+                      name: 'streamOptions',
+                      type: 'AgentExecutionOptions',
+                      isOptional: true,
+                      description:
+                        'Options for the stream that starts when `ifIdle.behavior` is `wake`. Mastra uses the top-level `resourceId` and `threadId` for memory context.',
+                    },
+                    {
+                      name: 'attributes',
+                      type: 'Record<string, string | number | boolean>',
+                      isOptional: true,
+                      description:
+                        'Attributes merged into the message when Mastra accepts it while the target thread is idle.',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 Set `ifIdle.behavior` to `wake` and pass `ifIdle.streamOptions` when an idle thread should start a new stream with custom execution options:
@@ -374,28 +374,28 @@ const { cancelledSignalIds } = await agent.cancelQueuedMessages({
 
 <PropertiesTable
   content={[
-  {
-    name: 'resourceId',
-    type: 'string',
-    isOptional: true,
-    description: 'Resource ID for the memory thread. Required with queueOwnerId.',
-  },
-  { name: 'threadId', type: 'string', description: 'Thread containing the pending signals.' },
-  {
-    name: 'signalIds',
-    type: 'string[]',
-    isOptional: true,
-    description:
-      'IDs to cancel across Agents on the thread. Duplicate and unknown IDs are ignored. Supply this or queueOwnerId, not both.',
-  },
-  {
-    name: 'queueOwnerId',
-    type: 'string',
-    isOptional: true,
-    description:
-      "Owner group to cancel within the calling Agent's queued messages. Supply this or signalIds, not both.",
-  },
-]}
+    {
+      name: 'resourceId',
+      type: 'string',
+      isOptional: true,
+      description: 'Resource ID for the memory thread. Required with queueOwnerId.',
+    },
+    { name: 'threadId', type: 'string', description: 'Thread containing the pending signals.' },
+    {
+      name: 'signalIds',
+      type: 'string[]',
+      isOptional: true,
+      description:
+        'IDs to cancel across Agents on the thread. Duplicate and unknown IDs are ignored. Supply this or queueOwnerId, not both.',
+    },
+    {
+      name: 'queueOwnerId',
+      type: 'string',
+      isOptional: true,
+      description:
+        "Owner group to cancel within the calling Agent's queued messages. Supply this or signalIds, not both.",
+    },
+  ]}
 />
 
 Returns `Promise<{ cancelledSignalIds: string[] }>`. `cancelledSignalIds` contains each ID this call cancelled, once. An empty array means none of the selected signals were still pending where this process could cancel them. A signal waiting to acquire or transfer its lease remains cancellable. Once execution or forwarding starts, the local copy is no longer cancellable.
@@ -416,103 +416,103 @@ Sends a signal to an active run or memory thread.
 
 <PropertiesTable
   content={[
-  {
-    name: 'signal',
-    type: "{ type: 'user' | 'state' | 'reactive' | 'notification' | 'user-message' | 'system-reminder'; tagName?: string; contents: string | Array<TextPart | FilePart>; attributes?: Record<string, string | number | boolean | null | undefined>; metadata?: Record<string, unknown>; providerOptions?: ProviderMetadata; createdAt?: Date | string; transient?: boolean }",
-    description:
-      "Signal context to send to the thread. `type` is the semantic signal category. `tagName` controls the XML tag the model sees. For example, `{ type: 'notification', tagName: 'github-review' }` renders as `<github-review>...</github-review>`. `tagName` and attribute names must be XML-safe: letters, numbers, periods, hyphens, and underscores, starting with a letter or underscore. When the run keeps its signals in memory storage, pending signals reach the model in `createdAt` order. A signal sent with an explicit `createdAt` earlier than one still waiting is read first, except when the same process is still storing a signal for that thread or stored one with a `createdAt` in the future: the new signal is then read after that one. Set `transient: true` to deliver the signal to the current model request without saving it as a message, so later turns don't find it in the history. When the run keeps its signals in memory storage, a transient signal waits there as a row of the messages table under the reserved thread ID `mastra-queue:pending:<threadId>`, and under `mastra-queue:taken:<threadId>` once a run takes it, with no resource ID, and no message read by thread or resource returns it. The row is deleted when the run that took it ends. If the storage call that settles the run's signals at its end fails, the thread's next run takes the row again. One no run took waits for the thread's next turn. A run whose failure carries no saved progress, such as a step that runs out of deliveries with `storageVersion: 2`, gives back the signals it took, and the thread's next turn receives them again, so a transient signal can be seen twice. State signals cannot be transient, and combining `transient` with a `persist` behavior discards the signal. Legacy `user-message` and `system-reminder` payloads are still accepted and normalized. Unknown `type` values are rejected; use `tagName` for custom XML tags.",
-  },
-  {
-    name: 'options',
-    type: 'object',
-    isOptional: true,
-    description: 'Targeting and delivery behavior for the signal.',
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'runId',
-            type: 'string',
-            isOptional: true,
-            description: 'Run ID to target directly. Use this when you already know the active run ID.',
-          },
-          {
-            name: 'resourceId',
-            type: 'string',
-            isOptional: true,
-            description: 'Resource ID for the memory thread. Required with `threadId` for thread-targeted signals.',
-          },
-          {
-            name: 'threadId',
-            type: 'string',
-            isOptional: true,
-            description: 'Thread ID to target. Required with `resourceId` for thread-targeted signals.',
-          },
-          {
-            name: 'ifActive',
-            type: 'object',
-            isOptional: true,
-            description: 'Controls what happens when the target thread is active.',
-            properties: [
-              {
-                type: 'object',
-                parameters: [
-                  {
-                    name: 'behavior',
-                    type: "'deliver' | 'persist' | 'discard'",
-                    isOptional: true,
-                    description: 'Controls what happens when the target thread is active. Defaults to `deliver`.',
-                  },
-                  {
-                    name: 'attributes',
-                    type: 'Record<string, string | number | boolean>',
-                    isOptional: true,
-                    description:
-                      'Attributes merged into the signal when Mastra accepts it while the target thread is active.',
-                  },
-                ],
-              },
-            ],
-          },
-          {
-            name: 'ifIdle',
-            type: 'object',
-            isOptional: true,
-            description: 'Controls what happens when the target thread is idle.',
-            properties: [
-              {
-                type: 'object',
-                parameters: [
-                  {
-                    name: 'behavior',
-                    type: "'wake' | 'persist' | 'discard'",
-                    isOptional: true,
-                    description: 'Controls what happens when the target thread is idle. Defaults to `wake`.',
-                  },
-                  {
-                    name: 'streamOptions',
-                    type: 'AgentExecutionOptions',
-                    isOptional: true,
-                    description:
-                      'Options for the stream that starts when `ifIdle.behavior` is `wake`. Mastra uses the top-level `resourceId` and `threadId` for memory context.',
-                  },
-                  {
-                    name: 'attributes',
-                    type: 'Record<string, string | number | boolean>',
-                    isOptional: true,
-                    description:
-                      'Attributes merged into the signal when Mastra accepts it while the target thread is idle.',
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'signal',
+      type: "{ type: 'user' | 'state' | 'reactive' | 'notification' | 'user-message' | 'system-reminder'; tagName?: string; contents: string | Array<TextPart | FilePart>; attributes?: Record<string, string | number | boolean | null | undefined>; metadata?: Record<string, unknown>; providerOptions?: ProviderMetadata; createdAt?: Date | string; transient?: boolean }",
+      description:
+        "Signal context to send to the thread. `type` is the semantic signal category. `tagName` controls the XML tag the model sees. For example, `{ type: 'notification', tagName: 'github-review' }` renders as `<github-review>...</github-review>`. `tagName` and attribute names must be XML-safe: letters, numbers, periods, hyphens, and underscores, starting with a letter or underscore. When the run keeps its signals in memory storage, pending signals reach the model in `createdAt` order. A signal sent with an explicit `createdAt` earlier than one still waiting is read first, except when the same process is still storing a signal for that thread or stored one with a `createdAt` in the future: the new signal is then read after that one. Set `transient: true` to deliver the signal to the current model request without saving it as a message, so later turns don't find it in the history. When the run keeps its signals in memory storage, a transient signal waits there as a row of the messages table under the reserved thread ID `mastra-queue:pending:<threadId>`, and under `mastra-queue:taken:<threadId>` once a run takes it, with no resource ID, and no message read by thread or resource returns it. The row is deleted when the run that took it ends. If the storage call that settles the run's signals at its end fails, the thread's next run takes the row again. One no run took waits for the thread's next turn. A run whose failure carries no saved progress, such as a step that runs out of deliveries with `storageVersion: 2`, gives back the signals it took, and the thread's next turn receives them again, so a transient signal can be seen twice. State signals cannot be transient, and combining `transient` with a `persist` behavior discards the signal. Legacy `user-message` and `system-reminder` payloads are still accepted and normalized. Unknown `type` values are rejected; use `tagName` for custom XML tags.",
+    },
+    {
+      name: 'options',
+      type: 'object',
+      isOptional: true,
+      description: 'Targeting and delivery behavior for the signal.',
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'runId',
+              type: 'string',
+              isOptional: true,
+              description: 'Run ID to target directly. Use this when you already know the active run ID.',
+            },
+            {
+              name: 'resourceId',
+              type: 'string',
+              isOptional: true,
+              description: 'Resource ID for the memory thread. Required with `threadId` for thread-targeted signals.',
+            },
+            {
+              name: 'threadId',
+              type: 'string',
+              isOptional: true,
+              description: 'Thread ID to target. Required with `resourceId` for thread-targeted signals.',
+            },
+            {
+              name: 'ifActive',
+              type: 'object',
+              isOptional: true,
+              description: 'Controls what happens when the target thread is active.',
+              properties: [
+                {
+                  type: 'object',
+                  parameters: [
+                    {
+                      name: 'behavior',
+                      type: "'deliver' | 'persist' | 'discard'",
+                      isOptional: true,
+                      description: 'Controls what happens when the target thread is active. Defaults to `deliver`.',
+                    },
+                    {
+                      name: 'attributes',
+                      type: 'Record<string, string | number | boolean>',
+                      isOptional: true,
+                      description:
+                        'Attributes merged into the signal when Mastra accepts it while the target thread is active.',
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              name: 'ifIdle',
+              type: 'object',
+              isOptional: true,
+              description: 'Controls what happens when the target thread is idle.',
+              properties: [
+                {
+                  type: 'object',
+                  parameters: [
+                    {
+                      name: 'behavior',
+                      type: "'wake' | 'persist' | 'discard'",
+                      isOptional: true,
+                      description: 'Controls what happens when the target thread is idle. Defaults to `wake`.',
+                    },
+                    {
+                      name: 'streamOptions',
+                      type: 'AgentExecutionOptions',
+                      isOptional: true,
+                      description:
+                        'Options for the stream that starts when `ifIdle.behavior` is `wake`. Mastra uses the top-level `resourceId` and `threadId` for memory context.',
+                    },
+                    {
+                      name: 'attributes',
+                      type: 'Record<string, string | number | boolean>',
+                      isOptional: true,
+                      description:
+                        'Attributes merged into the signal when Mastra accepts it while the target thread is idle.',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 Returns `{ accepted: Promise<SendAgentSignalAccepted>, signal: CreatedAgentSignal, persisted?: Promise<void> }`. `accepted` resolves at decision-time, once Mastra decides what to do with the signal: `{ action: 'wake', runId, output }` when this process runs the agent (it started or won the lease to start the run), `{ action: 'deliver', runId }` when the signal is forwarded onto an existing run (including when this process loses a cross-process wake race), or `{ action: 'persist' }` / `{ action: 'discard' }` when nothing ran. `action` mirrors the winning `behavior` from `ifActive`/`ifIdle`. `runId` is the authoritative id of the run that handled the signal and is present only on `wake` and `deliver`. For `persist`/`discard` use `result.signal.id` to correlate the stored signal. `accepted` resolves for routing (a generation error on a `wake` run surfaces through `output.consumeStream()`) and rejects only when the signal couldn't be routed or started at all (e.g. a misconfigured agent). `persisted` is only present for `persist` behavior and resolves when Mastra finishes writing the signal to memory. On the `wake` action, `output` is the agent stream for in-process consumption.
@@ -564,71 +564,71 @@ const result = await agent.sendStateSignal(
 
 <PropertiesTable
   content={[
-  {
-    name: 'state',
-    type: 'object',
-    description: 'State signal to send to the thread.',
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          { name: 'id', type: 'string', description: 'State lane name, such as `browser` or `editor`.' },
-          {
-            name: 'cacheKey',
-            type: 'string',
-            description: 'Producer-owned key Mastra uses to skip duplicate state for the same lane and mode.',
-          },
-          {
-            name: 'contents',
-            type: 'string | Array<TextPart | FilePart>',
-            description: 'LLM-facing representation of the state.',
-          },
-          {
-            name: 'mode',
-            type: "'snapshot' | 'delta'",
-            isOptional: true,
-            description: 'Whether the state is an authoritative snapshot or a change event. Defaults to `snapshot`.',
-          },
-          {
-            name: 'value',
-            type: 'unknown',
-            isOptional: true,
-            description: "Structured snapshot value for `mode: 'snapshot'`.",
-          },
-          {
-            name: 'delta',
-            type: 'unknown',
-            isOptional: true,
-            description: "Structured change value for `mode: 'delta'`.",
-          },
-          {
-            name: 'attributes',
-            type: 'Record<string, string | number | boolean>',
-            isOptional: true,
-            description: 'Attributes rendered on the state signal tag.',
-          },
-          {
-            name: 'metadata',
-            type: 'Record<string, unknown>',
-            isOptional: true,
-            description: 'Application metadata stored with the state signal.',
-          },
-          {
-            name: 'tagName',
-            type: 'string',
-            isOptional: true,
-            description: 'XML tag name shown to the model. Defaults to `state`.',
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'options',
-    type: 'object',
-    description: 'Targeting and delivery behavior for the state signal. Accepts the same options as `sendSignal()`.',
-  },
-]}
+    {
+      name: 'state',
+      type: 'object',
+      description: 'State signal to send to the thread.',
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            { name: 'id', type: 'string', description: 'State lane name, such as `browser` or `editor`.' },
+            {
+              name: 'cacheKey',
+              type: 'string',
+              description: 'Producer-owned key Mastra uses to skip duplicate state for the same lane and mode.',
+            },
+            {
+              name: 'contents',
+              type: 'string | Array<TextPart | FilePart>',
+              description: 'LLM-facing representation of the state.',
+            },
+            {
+              name: 'mode',
+              type: "'snapshot' | 'delta'",
+              isOptional: true,
+              description: 'Whether the state is an authoritative snapshot or a change event. Defaults to `snapshot`.',
+            },
+            {
+              name: 'value',
+              type: 'unknown',
+              isOptional: true,
+              description: "Structured snapshot value for `mode: 'snapshot'`.",
+            },
+            {
+              name: 'delta',
+              type: 'unknown',
+              isOptional: true,
+              description: "Structured change value for `mode: 'delta'`.",
+            },
+            {
+              name: 'attributes',
+              type: 'Record<string, string | number | boolean>',
+              isOptional: true,
+              description: 'Attributes rendered on the state signal tag.',
+            },
+            {
+              name: 'metadata',
+              type: 'Record<string, unknown>',
+              isOptional: true,
+              description: 'Application metadata stored with the state signal.',
+            },
+            {
+              name: 'tagName',
+              type: 'string',
+              isOptional: true,
+              description: 'XML tag name shown to the model. Defaults to `state`.',
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'options',
+      type: 'object',
+      description: 'Targeting and delivery behavior for the state signal. Accepts the same options as `sendSignal()`.',
+    },
+  ]}
 />
 
 Returns `{ accepted: Promise<SendAgentSignalAccepted>, signal: CreatedAgentSignal, persisted?: Promise<void>, skipped?: false }` when Mastra accepts new state. Returns `{ skipped: true, reason: 'unchanged' }` when the same `cacheKey` and mode are already current for the state lane. `accepted` resolves at decision-time, once Mastra decides what to do with the signal: `{ action: 'wake', runId, output }` when this process runs the agent (it started or won the lease to start the run), `{ action: 'deliver', runId }` when the signal is forwarded onto an existing run (including when this process loses a cross-process wake race), or `{ action: 'persist' }` / `{ action: 'discard' }` when nothing ran. `runId` is the authoritative id of the run that handled the signal and is present only on `wake` and `deliver`. For `persist`/`discard` use `result.signal.id` to correlate the stored signal. On the `wake` action, `output` is the agent stream for in-process consumption.
@@ -655,126 +655,126 @@ const result = await agent.sendNotificationSignal(
 
 <PropertiesTable
   content={[
-  {
-    name: 'notification',
-    type: 'object',
-    description: 'Notification inbox record to create or coalesce.',
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'source',
-            type: 'string',
-            description: 'External system that produced the notification, such as `github`, `slack`, or `email`.',
-          },
-          {
-            name: 'kind',
-            type: 'string',
-            description: 'Notification kind within the source, such as `ci-status`, `mention`, or `direct-message`.',
-          },
-          {
-            name: 'summary',
-            type: 'string',
-            description: 'LLM-facing summary used as the notification signal contents.',
-          },
-          {
-            name: 'priority',
-            type: "'low' | 'medium' | 'high' | 'urgent'",
-            isOptional: true,
-            description: 'Priority used by the notification delivery policy. Defaults to `medium`.',
-          },
-          {
-            name: 'payload',
-            type: 'unknown',
-            isOptional: true,
-            description: 'Structured payload stored on the inbox record for tools or application code.',
-          },
-          {
-            name: 'dedupeKey',
-            type: 'string',
-            isOptional: true,
-            description: 'Key used to coalesce duplicate pending notifications from the same source and thread.',
-          },
-          {
-            name: 'coalesceKey',
-            type: 'string',
-            isOptional: true,
-            description: 'Key used to combine related pending notifications from the same source and thread.',
-          },
-          {
-            name: 'idempotencyKey',
-            type: 'string',
-            isOptional: true,
-            description:
-              "Stores one record per thread for this key, for sends at the same moment only where the notifications table has its unique key on `(threadId, id)`. A later send with the same key isn't stored or delivered again and returns the stored record with `duplicate: true`, unless that record ended `failed`. Sending a `failed` record again needs a store adapter that implements `createNotificationOnce()` and a table with that key. Can't be combined with `dedupeKey` or `coalesceKey`. See [Idempotency keys](/reference/signals/notifications#idempotency-keys).",
-          },
-          {
-            name: 'attributes',
-            type: 'Record<string, JSONValue>',
-            isOptional: true,
-            description: 'Extra attributes copied onto the emitted notification signal.',
-          },
-          {
-            name: 'metadata',
-            type: 'Record<string, unknown>',
-            isOptional: true,
-            description: 'Application metadata stored on the inbox record.',
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'options',
-    type: 'object',
-    description: 'Target thread and wake-up behavior for the notification.',
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'resourceId',
-            type: 'string',
-            description: 'Resource ID for the notification inbox and target memory thread.',
-          },
-          {
-            name: 'threadId',
-            type: 'string',
-            description: 'Thread ID for the notification inbox and target memory thread.',
-          },
-          {
-            name: 'ifIdle',
-            type: 'object',
-            isOptional: true,
-            description: 'Controls what happens when the target thread is idle.',
-            properties: [
-              {
-                type: 'object',
-                parameters: [
-                  {
-                    name: 'behavior',
-                    type: "'wake' | 'persist' | 'discard'",
-                    isOptional: true,
-                    description:
-                      'What to do when the notification signal reaches an idle thread. Defaults to `wake`. `persist` is stored on the record, so a deferred or summarized delivery also persists without waking the thread. A summary covering several records persists only when every record asked to persist.',
-                  },
-                  {
-                    name: 'streamOptions',
-                    type: 'AgentExecutionOptions',
-                    isOptional: true,
-                    description:
-                      'Options for the stream that starts when an immediate notification wakes an idle thread.',
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'notification',
+      type: 'object',
+      description: 'Notification inbox record to create or coalesce.',
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'source',
+              type: 'string',
+              description: 'External system that produced the notification, such as `github`, `slack`, or `email`.',
+            },
+            {
+              name: 'kind',
+              type: 'string',
+              description: 'Notification kind within the source, such as `ci-status`, `mention`, or `direct-message`.',
+            },
+            {
+              name: 'summary',
+              type: 'string',
+              description: 'LLM-facing summary used as the notification signal contents.',
+            },
+            {
+              name: 'priority',
+              type: "'low' | 'medium' | 'high' | 'urgent'",
+              isOptional: true,
+              description: 'Priority used by the notification delivery policy. Defaults to `medium`.',
+            },
+            {
+              name: 'payload',
+              type: 'unknown',
+              isOptional: true,
+              description: 'Structured payload stored on the inbox record for tools or application code.',
+            },
+            {
+              name: 'dedupeKey',
+              type: 'string',
+              isOptional: true,
+              description: 'Key used to coalesce duplicate pending notifications from the same source and thread.',
+            },
+            {
+              name: 'coalesceKey',
+              type: 'string',
+              isOptional: true,
+              description: 'Key used to combine related pending notifications from the same source and thread.',
+            },
+            {
+              name: 'idempotencyKey',
+              type: 'string',
+              isOptional: true,
+              description:
+                "Stores one record per thread for this key, for sends at the same moment only where the notifications table has its unique key on `(threadId, id)`. A later send with the same key isn't stored or delivered again and returns the stored record with `duplicate: true`, unless that record ended `failed`. Sending a `failed` record again needs a store adapter that implements `createNotificationOnce()` and a table with that key. Can't be combined with `dedupeKey` or `coalesceKey`. See [Idempotency keys](/reference/signals/notifications#idempotency-keys).",
+            },
+            {
+              name: 'attributes',
+              type: 'Record<string, JSONValue>',
+              isOptional: true,
+              description: 'Extra attributes copied onto the emitted notification signal.',
+            },
+            {
+              name: 'metadata',
+              type: 'Record<string, unknown>',
+              isOptional: true,
+              description: 'Application metadata stored on the inbox record.',
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'options',
+      type: 'object',
+      description: 'Target thread and wake-up behavior for the notification.',
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'resourceId',
+              type: 'string',
+              description: 'Resource ID for the notification inbox and target memory thread.',
+            },
+            {
+              name: 'threadId',
+              type: 'string',
+              description: 'Thread ID for the notification inbox and target memory thread.',
+            },
+            {
+              name: 'ifIdle',
+              type: 'object',
+              isOptional: true,
+              description: 'Controls what happens when the target thread is idle.',
+              properties: [
+                {
+                  type: 'object',
+                  parameters: [
+                    {
+                      name: 'behavior',
+                      type: "'wake' | 'persist' | 'discard'",
+                      isOptional: true,
+                      description:
+                        'What to do when the notification signal reaches an idle thread. Defaults to `wake`. `persist` is stored on the record, so a deferred or summarized delivery also persists without waking the thread. A summary covering several records persists only when every record asked to persist.',
+                    },
+                    {
+                      name: 'streamOptions',
+                      type: 'AgentExecutionOptions',
+                      isOptional: true,
+                      description:
+                        'Options for the stream that starts when an immediate notification wakes an idle thread.',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 Returns `{ record: NotificationRecord, decision: NotificationDeliveryDecision, runId?: string, signal?: CreatedAgentSignal, persisted?: Promise<void>, accepted?: Promise<SendAgentSignalAccepted>, duplicate?: true }`. `record` is the stored inbox record. `duplicate` is set when an earlier send with the same `idempotencyKey` already stored the record. Nothing else is written or sent. `decision` is the delivery-policy result, except for a duplicate: the policy doesn't run, and `decision` is `{ action: 'persist', reason: 'duplicate' }`. `signal` and `runId` are present when ingress emits a signal immediately, including the immediate summary emitted for active high-priority notifications. `persisted` is present when the emitted signal is persisted without waking an idle thread. `accepted` is present when a signal is emitted and resolves at decision-time, once Mastra decides what to do with it: `{ action: 'wake', runId, output }` when this process runs the agent (it started or won the lease to start the run), `{ action: 'deliver', runId }` when the signal is forwarded onto an existing run, or `{ action: 'persist' }` / `{ action: 'discard' }` when nothing ran. `runId` on the accepted result is present only on `wake` and `deliver`. On the `wake` action, `output` is the agent stream for in-process consumption.
@@ -823,17 +823,17 @@ const aborted = agent.abortThreadStream({
 
 <PropertiesTable
   content={[
-  { name: 'resourceId', type: 'string', isOptional: true, description: 'Resource ID for the memory thread.' },
-  { name: 'threadId', type: 'string', description: 'Thread to abort.' },
-  {
-    name: 'clearPendingSignals',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      'Clear pending signals before aborting. Includes signals waiting for preparation or a lease, but not running work or continuations from continueWithMessages().',
-  },
-]}
+    { name: 'resourceId', type: 'string', isOptional: true, description: 'Resource ID for the memory thread.' },
+    { name: 'threadId', type: 'string', description: 'Thread to abort.' },
+    {
+      name: 'clearPendingSignals',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        'Clear pending signals before aborting. Includes signals waiting for preparation or a lease, but not running work or continuations from continueWithMessages().',
+    },
+  ]}
 />
 
 Returns a boolean indicating whether an active run was found for cancellation. For a remote owner, `true` means an abort request was sent, not that cancellation was acknowledged. The request carries `clearPendingSignals` so the active owner clears its own queues and the run's stored signals before applying the abort. Other processes' queues aren't globally cleared. The method doesn't wait for the deletes in storage and doesn't report them.
@@ -848,54 +848,61 @@ Subscribes to raw stream chunks for a memory thread. Use this before calling `se
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: 'object',
-    description: 'Thread subscription target.',
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'resourceId',
-            type: 'string',
-            isOptional: true,
-            description: 'Resource ID for the memory thread.',
-          },
-          {
-            name: 'threadId',
-            type: 'string',
-            description: 'Thread ID to subscribe to.',
-          },
-          {
-            name: 'hideSignals',
-            type: 'boolean | AgentSignalType[]',
-            isOptional: true,
-            defaultValue: '[]',
-            description:
-              'Use true to hide all recognized signals, false to show all, or an array to hide selected types from this subscription, including live, idle-persisted, and replayed signals. Other subscribers and the initiating stream keep their own policies.',
-          },
-          {
-            name: 'withRunStatus',
-            type: 'boolean',
-            isOptional: true,
-            defaultValue: 'false',
-            description:
-              'Emit ordered thread-run-status chunks for live and retained outcomes without closing the subscription.',
-          },
-          {
-            name: 'withInitialHistory',
-            type: 'boolean | { perPage?: number }',
-            isOptional: true,
-            defaultValue: 'false',
-            description:
-              "Emit the stored thread messages as one `thread-history` chunk first, then only retained parts newer than that history, then live parts. Completed runs already in storage aren't replayed; pending tool approvals are still emitted. `perPage` limits how many recent messages are loaded (default 40). Without agent memory, or when the thread has no stored messages yet, the history chunk is emitted with an empty `messages` array.",
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'options',
+      type: 'object',
+      description: 'Thread subscription target.',
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'resourceId',
+              type: 'string',
+              isOptional: true,
+              description: 'Resource ID for the memory thread.',
+            },
+            {
+              name: 'threadId',
+              type: 'string',
+              description: 'Thread ID to subscribe to.',
+            },
+            {
+              name: 'hideSignals',
+              type: 'boolean | AgentSignalType[]',
+              isOptional: true,
+              defaultValue: '[]',
+              description:
+                'Use true to hide all recognized signals, false to show all, or an array to hide selected types from this subscription, including live, idle-persisted, and replayed signals. Other subscribers and the initiating stream keep their own policies.',
+            },
+            {
+              name: 'abortSignal',
+              type: 'AbortSignal',
+              isOptional: true,
+              description:
+                'Ends the subscription when aborted. If history is still loading, `subscribeToThread()` rejects with the abort reason. Runs on the thread keep going.',
+            },
+            {
+              name: 'withRunStatus',
+              type: 'boolean',
+              isOptional: true,
+              defaultValue: 'false',
+              description:
+                'Emit ordered thread-run-status chunks for live and retained outcomes without closing the subscription.',
+            },
+            {
+              name: 'withInitialHistory',
+              type: 'boolean | { perPage?: number | false }',
+              isOptional: true,
+              defaultValue: 'false',
+              description:
+                "Emit the stored thread messages as one `thread-history` chunk first, then only retained parts newer than that history, then live parts. Completed runs already in storage aren't replayed; pending tool approvals are still emitted. `perPage` limits how many recent messages are loaded (default 40); pass `false` to load the whole thread. Without agent memory, or when the thread has no stored messages yet, the history chunk is emitted with an empty `messages` array.",
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 By default, subscriptions include every signal type, including reactive reminders. To hide reminders for one subscriber without affecting another:
@@ -931,284 +938,284 @@ Returns an `AgentThreadSubscription` object with these members:
 
 <PropertiesTable
   content={[
-  {
-    name: 'stream',
-    type: 'AsyncIterable<AgentChunkType>',
-    description: 'Raw agent stream chunks for the subscribed thread.',
-  },
-  {
-    name: 'activeRunId',
-    type: '() => string | null',
-    description: 'Returns the active run ID for the thread, or `null` when no run is active.',
-  },
-  {
-    name: 'abort',
-    type: '(options?: { clearPendingSignals?: boolean }) => boolean',
-    description:
-      'Requests an abort for the active run. Pending signals survive unless clearPendingSignals is true. Uses the same cancellation and return semantics as abortThreadStream().',
-  },
-  {
-    name: 'unsubscribe',
-    type: '() => void',
-    description: 'Stops the subscription without aborting the active run.',
-  },
-]}
+    {
+      name: 'stream',
+      type: 'AsyncIterable<AgentChunkType>',
+      description: 'Raw agent stream chunks for the subscribed thread.',
+    },
+    {
+      name: 'activeRunId',
+      type: '() => string | null',
+      description: 'Returns the active run ID for the thread, or `null` when no run is active.',
+    },
+    {
+      name: 'abort',
+      type: '(options?: { clearPendingSignals?: boolean }) => boolean',
+      description:
+        'Requests an abort for the active run. Pending signals survive unless clearPendingSignals is true. Uses the same cancellation and return semantics as abortThreadStream().',
+    },
+    {
+      name: 'unsubscribe',
+      type: '() => void',
+      description: 'Stops the subscription without aborting the active run.',
+    },
+  ]}
 />
 
 ## Constructor parameters
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    isOptional: false,
-    description: 'Unique identifier for the agent.',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    isOptional: false,
-    description: 'Display name for the agent.',
-  },
-  {
-    name: 'description',
-    type: 'string',
-    isOptional: true,
-    description: "Optional description of the agent's purpose and capabilities.",
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, unknown> | ({ requestContext: RequestContext }) => Record<string, unknown> | Promise<Record<string, unknown>>',
-    isOptional: true,
-    description:
-      'Optional metadata for classifying or filtering the agent in clients. Can be a static record or a function that resolves the metadata from the request context.',
-  },
-  {
-    name: 'instructions',
-    type: 'SystemMessage | ({ requestContext: RequestContext }) => SystemMessage | Promise<SystemMessage>',
-    isOptional: false,
-    description: `Instructions that guide the agent's behavior. Can be a string, array of strings, system message object,
-array of system messages, or a function that returns any of these types dynamically.
-SystemMessage types: string | string[] | CoreSystemMessage | CoreSystemMessage[] | SystemModelMessage | SystemModelMessage[]`,
-  },
-  {
-    name: 'model',
-    type: 'MastraLanguageModel | ({ requestContext: RequestContext }) => MastraLanguageModel | Promise<MastraLanguageModel>',
-    isOptional: false,
-    description:
-      'The language model used by the agent. Pass a model router string in `provider/model` format, a model configuration or provider instance, or a function that resolves the model at runtime. See [Model strings](#model-strings) for common providers and environment variables.',
-  },
-  {
-    name: 'agents',
-    type: 'Record<string, Agent> | ({ requestContext: RequestContext }) => Record<string, Agent> | Promise<Record<string, Agent>>',
-    isOptional: true,
-    description: 'Subagents that the agent can access. Can be provided statically or resolved dynamically.',
-  },
-  {
-    name: 'tools',
-    type: 'ToolsInput | ({ requestContext: RequestContext, mastra?: Mastra }) => ToolsInput | Promise<ToolsInput>',
-    isOptional: true,
-    description:
-      'Tools that the agent can access. Can be provided statically or resolved dynamically from the request context and associated Mastra instance when available.',
-  },
-  {
-    name: 'hooks',
-    type: 'ToolHooks',
-    isOptional: true,
-    description:
-      'Hooks that run before and after every tool call made by this agent. Per-execution hooks passed to `generate()` or `stream()` override matching hooks set here. See Tool hooks below.',
-    properties: [
-      {
-        type: 'ToolHooks',
-        parameters: [
-          {
-            name: 'beforeToolCall',
-            type: '(context: ToolHookContext) => void | ToolBeforeHookResult | Promise<void | ToolBeforeHookResult>',
-            isOptional: true,
-            description:
-              'Runs before a tool executes. Receives `{ toolName, input, context, metadata }`. Return `{ proceed: false, output }` to skip the tool call and use `output` as its result.',
-          },
-          {
-            name: 'afterToolCall',
-            type: '(context: ToolAfterHookContext) => void | Promise<void>',
-            isOptional: true,
-            description:
-              'Runs after a tool executes. Receives `{ toolName, input, context, metadata, output, error }`. `output` is undefined when the tool throws, and `error` is set instead.',
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'runHooks',
-    type: 'RunHooks',
-    isOptional: true,
-    description:
-      "Callbacks for this agent's runs: step finish, finish, error, suspend, and generated title. On durable engines they run in whichever process runs the step, so they keep firing when the run continues in another process. Hooks set on `Mastra` run first, then these. See Run hooks below.",
-  },
-  {
-    name: 'transform',
-    type: 'ToolPayloadTransformPolicy',
-    isOptional: true,
-    description:
-      'Shared policy for transforming tool payloads before display streams or user-visible transcript messages receive them. Use per-tool `transform` on `createTool()` for tool-local rules.',
-  },
-  {
-    name: 'workflows',
-    type: 'Record<string, Workflow> | ({ requestContext: RequestContext }) => Record<string, Workflow> | Promise<Record<string, Workflow>>',
-    isOptional: true,
-    description: 'Workflows that the agent can execute. Can be static or dynamically resolved.',
-  },
-  {
-    name: 'workspace',
-    type: 'Workspace | ({ requestContext: RequestContext, mastra?: Mastra }) => Workspace | undefined | Promise<Workspace | undefined>',
-    isOptional: true,
-    description:
-      'Workspace that gives the agent filesystem, sandbox, and skill tools. Mastra adds the workspace tools to the agent automatically. Can be static or resolved per request. When omitted, the agent uses the workspace registered on the Mastra instance, if any. See [Sandboxes and filesystems](/docs/sandbox/overview) and the [`Workspace` reference](/reference/workspace/workspace-class).',
-  },
-  {
-    name: 'skills',
-    type: 'SkillInput[] | ({ requestContext: RequestContext }) => SkillInput[] | Promise<SkillInput[]>',
-    isOptional: true,
-    description:
-      'Skills the model can load on demand. Each `SkillInput` is either a path to a directory that contains a `SKILL.md` file or a skill created with `createSkill()` from `@mastra/core/skills`. Can be static or resolved per request. Agent skills work without a workspace. When the workspace also has skills, Mastra merges both lists, and the agent skill wins when two skills share a name. See [Agent skills](/docs/skills) and [Filesystem-backed skills](/docs/sandbox/skills).',
-  },
-  {
-    name: 'skillsFormat',
-    type: "'xml' | 'json' | 'markdown'",
-    isOptional: true,
-    defaultValue: "'xml'",
-    description:
-      'Format of the skills list that Mastra adds to the system message. Applies to both agent skills and workspace skills.',
-  },
-  {
-    name: 'browser',
-    type: 'MastraBrowser',
-    isOptional: true,
-    description:
-      'Browser provider whose tools Mastra adds to the agent. The agent exposes it as `agent.browser`. Must be an SDK provider, such as `AgentBrowser` or `StagehandBrowser`. The constructor throws for CLI providers such as `BrowserViewer`, so configure those on the workspace instead. A browser set here takes precedence over the workspace browser. See [Browser](/docs/browser) and the [`MastraBrowser` reference](/reference/browser/mastra-browser).',
-  },
-  {
-    name: 'defaultOptions',
-    type: 'AgentExecutionOptions | ({ requestContext: RequestContext }) => AgentExecutionOptions | Promise<AgentExecutionOptions>',
-    isOptional: true,
-    description: 'Default options used when calling `stream()` and `generate()`.',
-  },
-  {
-    name: 'defaultGenerateOptionsLegacy',
-    type: 'AgentGenerateOptions | ({ requestContext: RequestContext }) => AgentGenerateOptions | Promise<AgentGenerateOptions>',
-    isOptional: true,
-    description: 'Default options used when calling `generateLegacy()`.',
-  },
-  {
-    name: 'defaultStreamOptionsLegacy',
-    type: 'AgentStreamOptions | ({ requestContext: RequestContext }) => AgentStreamOptions | Promise<AgentStreamOptions>',
-    isOptional: true,
-    description: 'Default options used when calling `streamLegacy()`.',
-  },
-  {
-    name: 'mastra',
-    type: 'Mastra',
-    isOptional: true,
-    description: 'Reference to the Mastra runtime instance (injected automatically).',
-  },
-  {
-    name: 'scorers',
-    type: 'MastraScorers | ({ requestContext: RequestContext }) => MastraScorers | Promise<MastraScorers>',
-    isOptional: true,
-    description: 'Scoring configuration for runtime evaluation and telemetry. Can be static or dynamically provided.',
-  },
-  {
-    name: 'scopes',
-    type: 'string[] | ({ scopes: string[]; requestContext: RequestContext; mastra?: Mastra }) => string[] | Promise<string[]>',
-    isOptional: true,
-    description:
-      "Scopes the agent's runs act as, written as `<type>:<value>`. A list adds to the incoming scopes (per-call `scopes`, `defaultOptions.scopes` and the `mastra__scopes` request context key). A function receives the incoming scopes as `scopes` and returns the run's final set; it must keep every incoming `resource:` and `thread:` scope.",
-  },
-  {
-    name: 'memory',
-    type: 'MastraMemory | ({ requestContext: RequestContext }) => MastraMemory | Promise<MastraMemory>',
-    isOptional: true,
-    description: 'Memory module used for storing and retrieving stateful context.',
-  },
-  {
-    name: 'notifications',
-    type: 'object',
-    isOptional: true,
-    description: 'Notification delivery configuration for durable notification signals.',
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'deliveryPolicy',
-            type: 'NotificationDeliveryPolicyConfig',
-            isOptional: true,
-            description:
-              'Controls how notification records are delivered. Configure a default decision, per-priority decisions, per-source decisions, or a custom `decide()` function. See [Notifications](/reference/signals/notifications) for policy types and evaluation order.',
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'voice',
-    type: 'IMastraVoice | ({ requestContext: RequestContext }) => IMastraVoice | Promise<IMastraVoice>',
-    isOptional: true,
-    description:
-      'Voice provider for speech input and output, such as `OpenAIVoice` or `CompositeVoice`. Pass a function to create one per request.',
-  },
-  {
-    name: 'inputProcessors',
-    type: '(Processor | ProcessorWorkflow)[] | ({ requestContext: RequestContext }) => (Processor | ProcessorWorkflow)[] | Promise<(Processor | ProcessorWorkflow)[]>',
-    isOptional: true,
-    description:
-      'Input processors that can modify or validate messages before they are processed by the agent. Can be individual Processor objects or workflows created with `createWorkflow()` using ProcessorStepOutputSchema.',
-  },
-  {
-    name: 'outputProcessors',
-    type: '(Processor | ProcessorWorkflow)[] | ({ requestContext: RequestContext }) => (Processor | ProcessorWorkflow)[] | Promise<(Processor | ProcessorWorkflow)[]>',
-    isOptional: true,
-    description:
-      'Output processors that can modify or validate messages from the agent before they are sent to the client. Can be individual Processor objects or workflows.',
-  },
-  {
-    name: 'maxProcessorRetries',
-    type: 'number',
-    isOptional: true,
-    description: 'Maximum number of times a processor can request retrying the LLM step.',
-  },
-  {
-    name: 'requestContextSchema',
-    type: 'StandardJSONSchemaV1',
-    isOptional: true,
-    description:
-      'Standard JSON Schema for validating request context values. When provided, the context is validated at the start of generate() or stream(), throwing a MastraError if validation fails.',
-  },
-  {
-    name: 'toolSchemaCompat',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'true',
-    description:
-      "Set to `false` to send every tool's input schema as written. By default, Mastra rewrites tool schemas for the agent's model. For OpenAI models it lists every optional field as required and nullable, and some models then fill optional fields with placeholder values. For Gemini, Anthropic, DeepSeek and Llama models it removes schema keywords those providers don't support. `false` turns off the rewrites for every provider, so these providers may reject a schema that uses such keywords. This also covers tools that processors add during a step. To turn the rewrite off for one tool, set `strict: false` on that tool.",
-  },
-  {
-    name: 'durable',
-    type: 'boolean | AgentStreamsConfig',
-    isOptional: true,
-    description:
-      'Publishes run events for observe() and reconnecting clients. Set executionEngine to "default" or "evented" for checkpointed execution, or false for the plain loop. Explicit agent settings override Mastra.durable defaults, and the engine is fixed at registration or first execution. Pass durable: false to opt out of publication and inherited defaults. Native streams keep MastraModelOutput APIs. See [Native agent execution](/reference/agents/durable-agent#native-agent-execution).',
-  },
-  {
-    name: 'editor',
-    type: 'false | { instructions?: boolean; tools?: boolean | { description?: boolean }; model?: boolean }',
-    isOptional: true,
-    description:
-      'Controls which fields the editor can override for this code-defined agent. Omit to allow editing instructions and tools. See Editor overrides below.',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      isOptional: false,
+      description: 'Unique identifier for the agent.',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      isOptional: false,
+      description: 'Display name for the agent.',
+    },
+    {
+      name: 'description',
+      type: 'string',
+      isOptional: true,
+      description: "Optional description of the agent's purpose and capabilities.",
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, unknown> | ({ requestContext: RequestContext }) => Record<string, unknown> | Promise<Record<string, unknown>>',
+      isOptional: true,
+      description:
+        'Optional metadata for classifying or filtering the agent in clients. Can be a static record or a function that resolves the metadata from the request context.',
+    },
+    {
+      name: 'instructions',
+      type: 'SystemMessage | ({ requestContext: RequestContext }) => SystemMessage | Promise<SystemMessage>',
+      isOptional: false,
+      description: `Instructions that guide the agent's behavior. Can be a string, array of strings, system message object,
+  array of system messages, or a function that returns any of these types dynamically.
+  SystemMessage types: string | string[] | CoreSystemMessage | CoreSystemMessage[] | SystemModelMessage | SystemModelMessage[]`,
+    },
+    {
+      name: 'model',
+      type: 'MastraLanguageModel | ({ requestContext: RequestContext }) => MastraLanguageModel | Promise<MastraLanguageModel>',
+      isOptional: false,
+      description:
+        'The language model used by the agent. Pass a model router string in `provider/model` format, a model configuration or provider instance, or a function that resolves the model at runtime. See [Model strings](#model-strings) for common providers and environment variables.',
+    },
+    {
+      name: 'agents',
+      type: 'Record<string, Agent> | ({ requestContext: RequestContext }) => Record<string, Agent> | Promise<Record<string, Agent>>',
+      isOptional: true,
+      description: 'Subagents that the agent can access. Can be provided statically or resolved dynamically.',
+    },
+    {
+      name: 'tools',
+      type: 'ToolsInput | ({ requestContext: RequestContext, mastra?: Mastra }) => ToolsInput | Promise<ToolsInput>',
+      isOptional: true,
+      description:
+        'Tools that the agent can access. Can be provided statically or resolved dynamically from the request context and associated Mastra instance when available.',
+    },
+    {
+      name: 'hooks',
+      type: 'ToolHooks',
+      isOptional: true,
+      description:
+        'Hooks that run before and after every tool call made by this agent. Per-execution hooks passed to `generate()` or `stream()` override matching hooks set here. See Tool hooks below.',
+      properties: [
+        {
+          type: 'ToolHooks',
+          parameters: [
+            {
+              name: 'beforeToolCall',
+              type: '(context: ToolHookContext) => void | ToolBeforeHookResult | Promise<void | ToolBeforeHookResult>',
+              isOptional: true,
+              description:
+                'Runs before a tool executes. Receives `{ toolName, input, context, metadata }`. Return `{ proceed: false, output }` to skip the tool call and use `output` as its result.',
+            },
+            {
+              name: 'afterToolCall',
+              type: '(context: ToolAfterHookContext) => void | Promise<void>',
+              isOptional: true,
+              description:
+                'Runs after a tool executes. Receives `{ toolName, input, context, metadata, output, error }`. `output` is undefined when the tool throws, and `error` is set instead.',
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'runHooks',
+      type: 'RunHooks',
+      isOptional: true,
+      description:
+        "Callbacks for this agent's runs: step finish, finish, error, suspend, and generated title. On durable engines they run in whichever process runs the step, so they keep firing when the run continues in another process. Hooks set on `Mastra` run first, then these. See Run hooks below.",
+    },
+    {
+      name: 'transform',
+      type: 'ToolPayloadTransformPolicy',
+      isOptional: true,
+      description:
+        'Shared policy for transforming tool payloads before display streams or user-visible transcript messages receive them. Use per-tool `transform` on `createTool()` for tool-local rules.',
+    },
+    {
+      name: 'workflows',
+      type: 'Record<string, Workflow> | ({ requestContext: RequestContext }) => Record<string, Workflow> | Promise<Record<string, Workflow>>',
+      isOptional: true,
+      description: 'Workflows that the agent can execute. Can be static or dynamically resolved.',
+    },
+    {
+      name: 'workspace',
+      type: 'Workspace | ({ requestContext: RequestContext, mastra?: Mastra }) => Workspace | undefined | Promise<Workspace | undefined>',
+      isOptional: true,
+      description:
+        'Workspace that gives the agent filesystem, sandbox, and skill tools. Mastra adds the workspace tools to the agent automatically. Can be static or resolved per request. When omitted, the agent uses the workspace registered on the Mastra instance, if any. See [Sandboxes and filesystems](/docs/sandbox/overview) and the [`Workspace` reference](/reference/workspace/workspace-class).',
+    },
+    {
+      name: 'skills',
+      type: 'SkillInput[] | ({ requestContext: RequestContext }) => SkillInput[] | Promise<SkillInput[]>',
+      isOptional: true,
+      description:
+        'Skills the model can load on demand. Each `SkillInput` is either a path to a directory that contains a `SKILL.md` file or a skill created with `createSkill()` from `@mastra/core/skills`. Can be static or resolved per request. Agent skills work without a workspace. When the workspace also has skills, Mastra merges both lists, and the agent skill wins when two skills share a name. See [Agent skills](/docs/skills) and [Filesystem-backed skills](/docs/sandbox/skills).',
+    },
+    {
+      name: 'skillsFormat',
+      type: "'xml' | 'json' | 'markdown'",
+      isOptional: true,
+      defaultValue: "'xml'",
+      description:
+        'Format of the skills list that Mastra adds to the system message. Applies to both agent skills and workspace skills.',
+    },
+    {
+      name: 'browser',
+      type: 'MastraBrowser',
+      isOptional: true,
+      description:
+        'Browser provider whose tools Mastra adds to the agent. The agent exposes it as `agent.browser`. Must be an SDK provider, such as `AgentBrowser` or `StagehandBrowser`. The constructor throws for CLI providers such as `BrowserViewer`, so configure those on the workspace instead. A browser set here takes precedence over the workspace browser. See [Browser](/docs/browser) and the [`MastraBrowser` reference](/reference/browser/mastra-browser).',
+    },
+    {
+      name: 'defaultOptions',
+      type: 'AgentExecutionOptions | ({ requestContext: RequestContext }) => AgentExecutionOptions | Promise<AgentExecutionOptions>',
+      isOptional: true,
+      description: 'Default options used when calling `stream()` and `generate()`.',
+    },
+    {
+      name: 'defaultGenerateOptionsLegacy',
+      type: 'AgentGenerateOptions | ({ requestContext: RequestContext }) => AgentGenerateOptions | Promise<AgentGenerateOptions>',
+      isOptional: true,
+      description: 'Default options used when calling `generateLegacy()`.',
+    },
+    {
+      name: 'defaultStreamOptionsLegacy',
+      type: 'AgentStreamOptions | ({ requestContext: RequestContext }) => AgentStreamOptions | Promise<AgentStreamOptions>',
+      isOptional: true,
+      description: 'Default options used when calling `streamLegacy()`.',
+    },
+    {
+      name: 'mastra',
+      type: 'Mastra',
+      isOptional: true,
+      description: 'Reference to the Mastra runtime instance (injected automatically).',
+    },
+    {
+      name: 'scorers',
+      type: 'MastraScorers | ({ requestContext: RequestContext }) => MastraScorers | Promise<MastraScorers>',
+      isOptional: true,
+      description: 'Scoring configuration for runtime evaluation and telemetry. Can be static or dynamically provided.',
+    },
+    {
+      name: 'scopes',
+      type: 'string[] | ({ scopes: string[]; requestContext: RequestContext; mastra?: Mastra }) => string[] | Promise<string[]>',
+      isOptional: true,
+      description:
+        "Scopes the agent's runs act as, written as `<type>:<value>`. A list adds to the incoming scopes (per-call `scopes`, `defaultOptions.scopes` and the `mastra__scopes` request context key). A function receives the incoming scopes as `scopes` and returns the run's final set; it must keep every incoming `resource:` and `thread:` scope.",
+    },
+    {
+      name: 'memory',
+      type: 'MastraMemory | ({ requestContext: RequestContext }) => MastraMemory | Promise<MastraMemory>',
+      isOptional: true,
+      description: 'Memory module used for storing and retrieving stateful context.',
+    },
+    {
+      name: 'notifications',
+      type: 'object',
+      isOptional: true,
+      description: 'Notification delivery configuration for durable notification signals.',
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'deliveryPolicy',
+              type: 'NotificationDeliveryPolicyConfig',
+              isOptional: true,
+              description:
+                'Controls how notification records are delivered. Configure a default decision, per-priority decisions, per-source decisions, or a custom `decide()` function. See [Notifications](/reference/signals/notifications) for policy types and evaluation order.',
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'voice',
+      type: 'IMastraVoice | ({ requestContext: RequestContext }) => IMastraVoice | Promise<IMastraVoice>',
+      isOptional: true,
+      description:
+        'Voice provider for speech input and output, such as `OpenAIVoice` or `CompositeVoice`. Pass a function to create one per request.',
+    },
+    {
+      name: 'inputProcessors',
+      type: '(Processor | ProcessorWorkflow)[] | ({ requestContext: RequestContext }) => (Processor | ProcessorWorkflow)[] | Promise<(Processor | ProcessorWorkflow)[]>',
+      isOptional: true,
+      description:
+        'Input processors that can modify or validate messages before they are processed by the agent. Can be individual Processor objects or workflows created with `createWorkflow()` using ProcessorStepOutputSchema.',
+    },
+    {
+      name: 'outputProcessors',
+      type: '(Processor | ProcessorWorkflow)[] | ({ requestContext: RequestContext }) => (Processor | ProcessorWorkflow)[] | Promise<(Processor | ProcessorWorkflow)[]>',
+      isOptional: true,
+      description:
+        'Output processors that can modify or validate messages from the agent before they are sent to the client. Can be individual Processor objects or workflows.',
+    },
+    {
+      name: 'maxProcessorRetries',
+      type: 'number',
+      isOptional: true,
+      description: 'Maximum number of times a processor can request retrying the LLM step.',
+    },
+    {
+      name: 'requestContextSchema',
+      type: 'StandardJSONSchemaV1',
+      isOptional: true,
+      description:
+        'Standard JSON Schema for validating request context values. When provided, the context is validated at the start of generate() or stream(), throwing a MastraError if validation fails.',
+    },
+    {
+      name: 'toolSchemaCompat',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'true',
+      description:
+        "Set to `false` to send every tool's input schema as written. By default, Mastra rewrites tool schemas for the agent's model. For OpenAI models it changes a schema only where OpenAI would reject it, such as JavaScript-only regex syntax. When the provider validates the tool strictly, it also applies OpenAI's strict-mode rules: every optional field becomes required and nullable, and Mastra removes keywords strict mode rejects. Mastra describes selected removed constraints in the field description, including unsupported formats, lookaround patterns, `uniqueItems`, `not`, `contains`, and `if`/`then`/`else`. That happens for tools with `strict: true`, for Groq models, for AI SDK v4 OpenAI models with structured outputs, and for every tool of a native OpenAI request that is strict for another reason, such as strict structured output. For Gemini, Anthropic, DeepSeek and Llama models it removes schema keywords those providers don't support. `false` skips the tool builder rewrites, so providers may reject a schema that uses such keywords. This also covers tools that processors add during a step. To turn the rewrite off for one tool, set `strict: false` on that tool. Neither opt-out changes a native OpenAI request that is strict for another reason, because AI SDK v5 OpenAI models send one strict setting for every tool: a tool with `strict: false` still gets the strict rewrite even if `toolSchemaCompat: false`. With only `toolSchemaCompat: false` and no tool-level strict setting, the schema is sent as written but marked strict, so OpenAI may reject it.",
+    },
+    {
+      name: 'durable',
+      type: 'boolean | AgentStreamsConfig',
+      isOptional: true,
+      description:
+        'Publishes run events for observe() and reconnecting clients. Set executionEngine to "default" or "evented" for checkpointed execution, or false for the plain loop. Explicit agent settings override Mastra.durable defaults, and the engine is fixed at registration or first execution. Pass durable: false to opt out of publication and inherited defaults. Native streams keep MastraModelOutput APIs. See [Native agent execution](/reference/agents/durable-agent#native-agent-execution).',
+    },
+    {
+      name: 'editor',
+      type: 'false | { instructions?: boolean; tools?: boolean | { description?: boolean }; model?: boolean }',
+      isOptional: true,
+      description:
+        'Controls which fields the editor can override for this code-defined agent. Omit to allow editing instructions and tools. See Editor overrides below.',
+    },
+  ]}
 />
 
 ## `generate()` memory options
@@ -1311,88 +1318,88 @@ The step that reaches an event waits for its hooks. A hook that throws is tried 
 
 <PropertiesTable
   content={[
-  {
-    name: 'onStepFinish',
-    type: '(event: RunStepFinishEvent) => void | Promise<void>',
-    isOptional: true,
-    description:
-      "Called after each model step. Receives `finishReason`, `text`, `toolCalls`, `toolResults`, the step's `usage`, the run's `totalUsage` so far, and `model`. On durable engines, `toolResults` leaves out the result of an awaited background task when an output processor with `processOutputStream` could change it. A step that fails is reported by `onError` instead.",
-  },
-  {
-    name: 'onFinish',
-    type: '(event: RunFinishEvent) => void | Promise<void>',
-    isOptional: true,
-    description:
-      "Called when the run finishes, after it tries to save its messages. A failed save is logged and doesn't stop the hook. Receives `finishReason`, `text`, and `totalUsage`. Not called when the run fails, suspends, or is aborted.",
-  },
-  {
-    name: 'onError',
-    type: '(event: RunErrorEvent) => void | Promise<void>',
-    isOptional: true,
-    description:
-      "Called when the run fails. Receives `error` as `{ name, message, id? }` and `totalUsage`, the usage of the run's steps, including what the step that failed reported. On durable engines, when an output processor or an authorization check fails the run during a tool call, the total includes that step's model call, whichever process reports it. Other failures outside a model step, such as the run's deadline, report the total as of the last step the reporting process ran. It's empty when that process ran none of them, for example when other workers ran every step of an evented run.",
-  },
-  {
-    name: 'onSuspend',
-    type: '(event: RunSuspendEvent) => void | Promise<void>',
-    isOptional: true,
-    description:
-      "Called when the run suspends. Receives `toolCallId`, `toolName`, and `kind`: `'approval'` when the tool call waits for approval, `'suspend'` when the tool suspended itself. On durable agents, the hook runs before the suspending step finishes, and `resume()` waits for that step. Start a resume of the same run from the hook without awaiting it.",
-  },
-  {
-    name: 'onTitleGenerated',
-    type: '(event: RunTitleGeneratedEvent) => void | Promise<void>',
-    isOptional: true,
-    description:
-      "Called after memory generates and saves a title for the run's thread. Receives `threadId` and `title`.",
-  },
-]}
+    {
+      name: 'onStepFinish',
+      type: '(event: RunStepFinishEvent) => void | Promise<void>',
+      isOptional: true,
+      description:
+        "Called after each model step. Receives `finishReason`, `text`, `toolCalls`, `toolResults`, the step's `usage`, the run's `totalUsage` so far, and `model`. On durable engines, `toolResults` leaves out the result of an awaited background task when an output processor with `processOutputStream` could change it. A step that fails is reported by `onError` instead.",
+    },
+    {
+      name: 'onFinish',
+      type: '(event: RunFinishEvent) => void | Promise<void>',
+      isOptional: true,
+      description:
+        "Called when the run finishes, after it tries to save its messages. A failed save is logged and doesn't stop the hook. Receives `finishReason`, `text`, and `totalUsage`. Not called when the run fails, suspends, or is aborted.",
+    },
+    {
+      name: 'onError',
+      type: '(event: RunErrorEvent) => void | Promise<void>',
+      isOptional: true,
+      description:
+        "Called when the run fails. Receives `error` as `{ name, message, id? }` and `totalUsage`, the usage of the run's steps, including what the step that failed reported. On durable engines, when an output processor or an authorization check fails the run during a tool call, the total includes that step's model call, whichever process reports it. Other failures outside a model step, such as the run's deadline, report the total as of the last step the reporting process ran. It's empty when that process ran none of them, for example when other workers ran every step of an evented run.",
+    },
+    {
+      name: 'onSuspend',
+      type: '(event: RunSuspendEvent) => void | Promise<void>',
+      isOptional: true,
+      description:
+        "Called when the run suspends. Receives `toolCallId`, `toolName`, and `kind`: `'approval'` when the tool call waits for approval, `'suspend'` when the tool suspended itself. On durable agents, the hook runs before the suspending step finishes, and `resume()` waits for that step. Start a resume of the same run from the hook without awaiting it.",
+    },
+    {
+      name: 'onTitleGenerated',
+      type: '(event: RunTitleGeneratedEvent) => void | Promise<void>',
+      isOptional: true,
+      description:
+        "Called after memory generates and saves a title for the run's thread. Receives `threadId` and `title`.",
+    },
+  ]}
 />
 
 Every event also includes these fields:
 
 <PropertiesTable
   content={[
-  {
-    name: 'eventId',
-    type: 'string',
-    description:
-      'Identifies the event. Redelivering an event, for example after another process takes over a step, passes the same `eventId`.',
-  },
-  {
-    name: 'agentId',
-    type: 'string',
-    description: 'ID of the agent that runs.',
-  },
-  {
-    name: 'runId',
-    type: 'string',
-    description: 'ID of the run.',
-  },
-  {
-    name: 'threadId',
-    type: 'string',
-    isOptional: true,
-    description: "ID of the run's memory thread.",
-  },
-  {
-    name: 'resourceId',
-    type: 'string',
-    isOptional: true,
-    description: "ID of the run's memory resource.",
-  },
-  {
-    name: 'requestContext',
-    type: 'RequestContext',
-    description: "The run's request context. Read per-call values, such as a user or tenant ID, from it.",
-  },
-  {
-    name: 'mastra',
-    type: 'Mastra',
-    isOptional: true,
-    description: 'The Mastra instance the agent is registered on.',
-  },
-]}
+    {
+      name: 'eventId',
+      type: 'string',
+      description:
+        'Identifies the event. Redelivering an event, for example after another process takes over a step, passes the same `eventId`.',
+    },
+    {
+      name: 'agentId',
+      type: 'string',
+      description: 'ID of the agent that runs.',
+    },
+    {
+      name: 'runId',
+      type: 'string',
+      description: 'ID of the run.',
+    },
+    {
+      name: 'threadId',
+      type: 'string',
+      isOptional: true,
+      description: "ID of the run's memory thread.",
+    },
+    {
+      name: 'resourceId',
+      type: 'string',
+      isOptional: true,
+      description: "ID of the run's memory resource.",
+    },
+    {
+      name: 'requestContext',
+      type: 'RequestContext',
+      description: "The run's request context. Read per-call values, such as a user or tenant ID, from it.",
+    },
+    {
+      name: 'mastra',
+      type: 'Mastra',
+      isOptional: true,
+      description: 'The Mastra instance the agent is registered on.',
+    },
+  ]}
 />
 
 Token counts in `usage` and `totalUsage` are `inputTokens`, `outputTokens`, `totalTokens`, `cachedInputTokens`, `cacheCreationInputTokens`, and `reasoningTokens`. A count is absent when the provider didn't report it.
@@ -1403,14 +1410,14 @@ When you register the [`MastraEditor`](/reference/editor/mastra-editor), the `ed
 
 <PropertiesTable
   content={[
-  {
-    name: 'editor',
-    type: 'false | { instructions?: boolean; tools?: boolean | { description?: boolean }; model?: boolean }',
-    isOptional: true,
-    description:
-      'Omit to allow editing instructions and tools, using values in code as defaults. Set to `false` to lock the agent. Set `instructions: true` to make Studio own the instructions; omit `instructions` from code. Set `tools: true` to make Studio own tool membership and descriptions; omit `tools` from code. Set `tools: { description: true }` to keep tool membership in code and allow only description edits. Set `model: true` to allow edits to a static model fallback list.',
-  },
-]}
+    {
+      name: 'editor',
+      type: 'false | { instructions?: boolean; tools?: boolean | { description?: boolean }; model?: boolean }',
+      isOptional: true,
+      description:
+        'Omit to allow editing instructions and tools, using values in code as defaults. Set to `false` to lock the agent. Set `instructions: true` to make Studio own the instructions; omit `instructions` from code. Set `tools: true` to make Studio own tool membership and descriptions; omit `tools` from code. Set `tools: { description: true }` to keep tool membership in code and allow only description edits. Set `model: true` to allow edits to a static model fallback list.',
+    },
+  ]}
 />
 
 When a field is owned by Studio, TypeScript rejects it in code: `instructions` with `editor: { instructions: true }` and `tools` with `editor: { tools: true }` are type errors. An agent whose instructions are owned by Studio fails closed until a stored version with instructions is published.
@@ -1421,10 +1428,10 @@ The agent's `id` and `name` always come from code. Models also remain code-owned
 
 <PropertiesTable
   content={[
-  {
-    name: 'agent',
-    type: 'Agent<TAgentId, TTools>',
-    description: 'A new Agent instance with the specified configuration.',
-  },
-]}
+    {
+      name: 'agent',
+      type: 'Agent<TAgentId, TTools>',
+      description: 'A new Agent instance with the specified configuration.',
+    },
+  ]}
 />

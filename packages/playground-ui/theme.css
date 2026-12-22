@@ -57,6 +57,9 @@
      muted text. */
   --icon: color-mix(in srgb, var(--foreground) 80%, transparent);
   --muted-icon: color-mix(in srgb, var(--foreground) 66%, transparent);
+  /* An icon that only hints there's more, such as the chevron on a sidebar row that opens a submenu: quieter than the
+     icon beside it, and still 3:1 against the sidebar (3.2:1 here, 3.4:1 in the light theme, which needs more ink). */
+  --hint-icon: color-mix(in srgb, var(--muted-icon) 55%, transparent);
   /* The icons inside an interactive control (see `controlIconState`). Icon-only controls and lists retune the pair,
      never the rule. */
   --control-icon-rest: var(--muted-icon);
@@ -75,6 +78,7 @@ html.light {
   --row: var(--background-2);
   --time-field-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='oklch(0.4568 0 0)' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='M12 6v6l4 2'/%3E%3C/svg%3E");
   --canvas-link: var(--subtle-foreground);
+  --hint-icon: color-mix(in srgb, var(--muted-icon) 80%, transparent);
 }
 
 /* Semantic aliases stay inline so utilities resolve var(--token) on the styled
@@ -97,4 +101,5 @@ html.light {
   --color-placeholder: var(--placeholder);
   --color-icon: var(--icon);
   --color-muted-icon: var(--muted-icon);
+  --color-hint-icon: var(--hint-icon);
 }

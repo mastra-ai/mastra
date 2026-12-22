@@ -5,7 +5,7 @@ import { sanitizeToolArguments } from '../../../../background-tasks/resolve-conf
 import type { ToolBackgroundConfig } from '../../../../background-tasks/types';
 import type { PubSub } from '../../../../events/pubsub';
 import { STEP_MODEL_MESSAGES_KEY } from '../../../../loop/run-scope-keys';
-import { approvalResumeSchema } from '../../../../loop/shared/approval-schema';
+import { approvalResumeSchema, toResumeJsonSchema } from '../../../../loop/shared/approval-schema';
 import { takeDelegationFailure } from '../../../../loop/shared/delegation-outcome';
 import { normalizeModelOutput } from '../../../../loop/shared/normalize-model-output';
 import { readToolResultFromMessageList } from '../../../../loop/shared/read-tool-result';
@@ -38,6 +38,7 @@ import {
   INTERNAL_APPROVAL_KEYS,
   runBeforeApprovalChecks,
 } from '../../../../loop/workflows/agentic-execution/tool-approval-verdict';
+import { formatToolNotFoundMessage } from '../../../../loop/workflows/errors';
 import type { Mastra } from '../../../../mastra';
 import type { MastraMemory } from '../../../../memory/memory';
 import type { MemoryConfig } from '../../../../memory/types';
@@ -65,6 +66,7 @@ import {
 } from '../../../../tools/payload-transform';
 import { findProviderToolByName } from '../../../../tools/provider-tool-utils';
 import { ToolStream } from '../../../../tools/stream';
+import { hasToolInputIssue, TOOL_CALL_PROVIDER_METADATA } from '../../../../tools/tool-input-issue';
 import { getToolTitle } from '../../../../tools/tool-title';
 import {
   getModelFacingValidationError,
@@ -1160,16 +1162,21 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       };
 
       if (!tool || isHiddenByActiveTools) {
-        const availableToolNames =
-          effectiveActiveTools ??
-          Object.keys(
-            hasAuthoritativeToolSnapshot ? (registryEntry?.tools ?? {}) : (rebuiltTools ?? registryEntry?.tools ?? {}),
-          );
-        const availableToolsStr =
-          availableToolNames.length > 0 ? ` Available tools: ${availableToolNames.join(', ')}` : '';
+        // Only name tools this step actually offers: an activeTools allowlist can
+        // list tools (such as load_tool in auto-load mode) that are not in the tool map.
+        // Without a tool map (no run registry, tool resolved through mastra), keep the allowlist.
+        const stepToolMap = hasAuthoritativeToolSnapshot
+          ? registryEntry?.tools
+          : (rebuiltTools ?? registryEntry?.tools);
+        const offeredToolNames = Object.keys(stepToolMap ?? {});
+        const availableToolNames = effectiveActiveTools
+          ? stepToolMap
+            ? effectiveActiveTools.filter(name => offeredToolNames.includes(name))
+            : effectiveActiveTools
+          : offeredToolNames;
         const error = {
           name: 'ToolNotFoundError',
-          message: `Tool "${toolName}" not found.${availableToolsStr}. Call tools by their exact name only — never add prefixes, namespaces, or colons.`,
+          message: formatToolNotFoundMessage(toolName, availableToolNames),
         };
         await publishUnrunToolError(error);
         return {
@@ -1740,11 +1747,20 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       const isFreshCall = suspendData === undefined;
       const approvalGated = suspendedForApproval || (requiresApproval && isFreshCall);
 
-      if (approvalGated && !approvalDecision && isFreshCall) {
+      // A call the model wrapper marked as invalid is checked here too, so it is rejected before it can be
+      // scheduled as a background task.
+      if ((approvalGated || hasToolInputIssue(typedInput.providerMetadata)) && !approvalDecision && isFreshCall) {
         const rejection = await runBeforeApprovalChecks({
           tool,
           input: args,
-          context: { toolCallId, toolName, requestContext: approvalRequestContext, workspace, actor },
+          context: {
+            toolCallId,
+            toolName,
+            providerMetadata: typedInput.providerMetadata,
+            requestContext: approvalRequestContext,
+            workspace,
+            actor,
+          },
           logger: logger as any,
         });
         if (rejection) {
@@ -2204,6 +2220,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
 
       const toolOptionsWithoutWriter = {
         toolCallId,
+        [TOOL_CALL_PROVIDER_METADATA]: typedInput.providerMetadata,
         // A tool resolved from the Mastra-wide registry skips the tool builder, so it reads its run here.
         runId,
         messages: isAgentTool ? (delegationMessages ?? []) : (contextMessageList?.get.input.aiV5.model() ?? []),
@@ -2460,6 +2477,11 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             toolCallId,
             toolName,
             resumeLabel: suspendOptions?.resumeLabel,
+            // The schema this suspension advertised, so resume validates against it. (#33166)
+            ...(suspendOptions?.resumeSchema !== undefined &&
+            !(suspendOptions as { __toolResumeSchema?: boolean }).__toolResumeSchema
+              ? { __resumeSchema: toResumeJsonSchema(suspendOptions.resumeSchema) }
+              : {}),
             // Persist the inner suspended run id in the workflow snapshot,
             // partitioned per tool call (resumeLabel = toolCallId), so the
             // resume leg continues the delegate's suspended run instead of

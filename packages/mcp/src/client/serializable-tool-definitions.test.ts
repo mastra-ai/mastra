@@ -61,7 +61,11 @@ async function setupTestServer() {
   // 2026-07-28 handler: every request is self-contained, so several clients can talk to
   // this server, which the cold-worker hydration test depends on.
   const handler = toNodeHandler(createMcpHandler(() => mcpServer.server, { legacy: 'reject' }));
-  httpServer.on('request', (req, res) => handler(req, res));
+  let requestCount = 0;
+  httpServer.on('request', (req, res) => {
+    requestCount++;
+    return handler(req, res);
+  });
 
   const baseUrl = await new Promise<URL>(resolve => {
     httpServer.listen(0, '127.0.0.1', () => {
@@ -71,7 +75,7 @@ async function setupTestServer() {
     });
   });
 
-  return { httpServer, mcpServer, baseUrl };
+  return { httpServer, mcpServer, baseUrl, getRequestCount: () => requestCount };
 }
 
 describe('serializable MCP tool definitions (issue #20527)', () => {
@@ -143,6 +147,26 @@ describe('serializable MCP tool definitions (issue #20527)', () => {
       expect(fromHydrated).toEqual(fromDiscovered);
       expect(JSON.stringify(fromHydrated)).toContain('Hello, Ada!');
     });
+
+    it.each(['connect', 'forceReconnect'] as const)(
+      'keeps held HTTP tools offline until an explicit %s',
+      async reconnect => {
+        const discovered = (await client.tools()).greet;
+        const definitions = await client.toolDefinitions();
+        const hydrated = client.toolFromDefinition({ definition: JSON.parse(JSON.stringify(definitions.greet)) });
+        for (const tool of [discovered, hydrated]) {
+          await client.disconnect();
+          const requestsBefore = testServer.getRequestCount();
+          await expect.soft(tool.execute!({ name: 'Ada' }, {})).rejects.toThrow('MCP client is disconnected');
+          expect.soft(testServer.getRequestCount()).toBe(requestsBefore);
+
+          await client[reconnect]();
+          await expect(tool.execute!({ name: 'Grace' }, {})).resolves.toMatchObject({
+            content: [{ type: 'text', text: 'Hello, Grace!' }],
+          });
+        }
+      },
+    );
 
     it('preserves structured content behavior for tools with an output schema', async () => {
       const definitions = await client.toolDefinitions();

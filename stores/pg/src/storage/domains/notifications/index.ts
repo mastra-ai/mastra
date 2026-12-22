@@ -25,8 +25,9 @@ import type {
 import { parseSqlIdentifier } from '@mastra/core/utils';
 
 import { schemaNamePrefix } from '../../../shared/schema-name';
+import type { TxClient } from '../../client';
 import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL } from '../../db';
-import type { DbClient, PgDomainConfig } from '../../db';
+import type { PgDomainConfig } from '../../db';
 import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { toPgJson } from '../../db/sanitize-json';
 import { runPrune, resolveTargets } from '../../retention';
@@ -377,7 +378,12 @@ export class NotificationsPG extends NotificationsStorage {
     await this.#db.clearTable({ tableName: TABLE_NOTIFICATIONS });
   }
 
-  private async updateNotificationRow(threadId: string, id: string, data: Record<string, unknown>): Promise<void> {
+  private async updateNotificationRow(
+    threadId: string,
+    id: string,
+    data: Record<string, unknown>,
+    client: Pick<TxClient, 'none'> = this.#db.client,
+  ): Promise<void> {
     const entries = Object.entries(data).filter(([, value]) => value !== undefined);
     if (entries.length === 0) return;
 
@@ -390,14 +396,31 @@ export class NotificationsPG extends NotificationsStorage {
       return value;
     });
 
-    await this.#db.client.none(
+    await client.none(
       `UPDATE ${tableName} SET ${setColumns.join(', ')} WHERE "threadId" = $${values.length + 1} AND "id" = $${values.length + 2}`,
       [...values, threadId, id],
     );
   }
 
   async createNotification(input: CreateNotificationInput): Promise<NotificationRecord> {
-    const existing = await this.findCoalescable(input);
+    if (!input.dedupeKey && !input.coalesceKey) return this.#insertOrCoalesce(input, this.#db.client);
+
+    // Concurrent creates in one scope take turns, so each sees the record the previous one left.
+    const tableName = getTableName({ indexName: TABLE_NOTIFICATIONS, schemaName: getSchemaName(this.#schema) });
+    const scope = [input.threadId, input.source, input.kind, input.agentId ?? null, input.resourceId ?? null];
+    return this.#db.client.tx(async tx => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        `${tableName}:${JSON.stringify(scope)}`,
+      ]);
+      return this.#insertOrCoalesce(input, tx);
+    });
+  }
+
+  async #insertOrCoalesce(
+    input: CreateNotificationInput,
+    client: Pick<TxClient, 'none' | 'oneOrNone'>,
+  ): Promise<NotificationRecord> {
+    const existing = await this.findCoalescable(input, client);
     if (existing) {
       const now = new Date();
       const attributes = input.attributes
@@ -406,26 +429,31 @@ export class NotificationsPG extends NotificationsStorage {
       const metadata = input.metadata
         ? { ...cloneValue(existing.metadata), ...cloneValue(input.metadata) }
         : cloneValue(existing.metadata);
-      await this.updateNotificationRow(existing.threadId, existing.id, {
-        summary: input.summary,
-        payload: cloneValue(input.payload ?? existing.payload) ?? null,
-        priority: input.priority ?? existing.priority,
-        attributes: attributes ?? null,
-        updatedAt: now,
-        deliverAt: input.deliverAt ?? existing.deliverAt ?? null,
-        summaryAt: input.summaryAt ?? existing.summaryAt ?? null,
-        deliveryReason: input.deliveryReason ?? existing.deliveryReason ?? null,
-        coalescedCount: (existing.coalescedCount ?? 1) + 1,
-        metadata: metadata ?? null,
-      });
-      const updated = await this.#getNotification(this.#db.client, { threadId: existing.threadId, id: existing.id });
+      await this.updateNotificationRow(
+        existing.threadId,
+        existing.id,
+        {
+          summary: input.summary,
+          payload: cloneValue(input.payload ?? existing.payload) ?? null,
+          priority: input.priority ?? existing.priority,
+          attributes: attributes ?? null,
+          updatedAt: now,
+          deliverAt: input.deliverAt ?? existing.deliverAt ?? null,
+          summaryAt: input.summaryAt ?? existing.summaryAt ?? null,
+          deliveryReason: input.deliveryReason ?? existing.deliveryReason ?? null,
+          coalescedCount: (existing.coalescedCount ?? 1) + 1,
+          metadata: metadata ?? null,
+        },
+        client,
+      );
+      const updated = await this.#getNotification(client, { threadId: existing.threadId, id: existing.id });
       if (!updated) throw new Error(`Notification ${existing.id} was not found for thread ${existing.threadId}`);
       return updated;
     }
 
     const record = buildNotificationRecord(input, input.id ?? globalThis.crypto.randomUUID());
 
-    await this.#db.insert({ tableName: TABLE_NOTIFICATIONS, record: normalizeRecordForInsert(record) });
+    await this.#db.insert({ tableName: TABLE_NOTIFICATIONS, record: normalizeRecordForInsert(record) }, client);
     return record;
   }
 
@@ -517,7 +545,7 @@ export class NotificationsPG extends NotificationsStorage {
    * lagging read replica cannot yield stale or missing rows mid-update.
    */
   async #getNotification(
-    client: DbClient,
+    client: Pick<TxClient, 'oneOrNone'>,
     input: { threadId: string; id: string },
   ): Promise<NotificationRecord | null> {
     const schemaName = getSchemaName(this.#schema);
@@ -702,14 +730,17 @@ export class NotificationsPG extends NotificationsStorage {
     return row ? rowToNotification(row) : undefined;
   }
 
-  private async findCoalescable(input: CreateNotificationInput): Promise<NotificationRecord | undefined> {
+  private async findCoalescable(
+    input: CreateNotificationInput,
+    client: Pick<TxClient, 'oneOrNone'>,
+  ): Promise<NotificationRecord | undefined> {
     if (!input.dedupeKey && !input.coalesceKey) return undefined;
 
     const schemaName = getSchemaName(this.#schema);
     const tableName = getTableName({ indexName: TABLE_NOTIFICATIONS, schemaName });
-    // Runs immediately before an insert/update, so it must observe the latest writes.
-    const row = await this.#db.client.oneOrNone(
-      `SELECT * FROM ${tableName} WHERE "threadId" = $1 AND "source" = $2 AND "kind" = $3 AND "status" = $4 AND (("agentId" = $5::text) OR ("agentId" IS NULL AND $5::text IS NULL)) AND (("resourceId" = $6::text) OR ("resourceId" IS NULL AND $6::text IS NULL)) AND (($7::text IS NOT NULL AND "dedupeKey" = $7::text) OR ($8::text IS NOT NULL AND "coalesceKey" = $8::text)) ORDER BY "updatedAt" DESC LIMIT 1`,
+    // Locks the row so it cannot be delivered or dismissed between this read and the update.
+    const row = await client.oneOrNone(
+      `SELECT * FROM ${tableName} WHERE "threadId" = $1 AND "source" = $2 AND "kind" = $3 AND "status" = $4 AND (("agentId" = $5::text) OR ("agentId" IS NULL AND $5::text IS NULL)) AND (("resourceId" = $6::text) OR ("resourceId" IS NULL AND $6::text IS NULL)) AND (($7::text IS NOT NULL AND "dedupeKey" = $7::text) OR ($8::text IS NOT NULL AND "coalesceKey" = $8::text)) ORDER BY "updatedAt" DESC LIMIT 1 FOR UPDATE`,
       [
         input.threadId,
         input.source,

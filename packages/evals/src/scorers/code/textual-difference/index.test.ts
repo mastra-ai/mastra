@@ -19,6 +19,23 @@ describe('TextualDifferenceMetric', () => {
     });
   });
 
+  it.each([
+    { input: '👍', response: '👎', score: 0, lengthDiff: 0 },
+    { input: '𠮷野', response: '吉野', score: 0.5, lengthDiff: 0 },
+    { input: '👍!', response: '👍', score: 2 / 3, lengthDiff: 0.5 },
+  ])(
+    'compares whole Unicode code points in "$input" and "$response"',
+    async ({ input, response, score, lengthDiff }) => {
+      const inputMessages = [createTestMessage({ content: input, role: 'user', id: 'test-input' })];
+      const output = [createTestMessage({ content: response, role: 'assistant', id: 'test-output' })];
+
+      const result = await scorer.run(createAgentTestRun({ inputMessages, output }));
+
+      expect(result.score).toBeCloseTo(score);
+      expect(result.preprocessStepResult).toMatchObject({ lengthDiff, confidence: 1 - lengthDiff });
+    },
+  );
+
   it('should handle small differences', async () => {
     const inputMessages = [createTestMessage({ content: 'The quick brown fox', role: 'user', id: 'test-input' })];
     const output = [createTestMessage({ content: 'The quick brown cat', role: 'assistant', id: 'test-output' })];

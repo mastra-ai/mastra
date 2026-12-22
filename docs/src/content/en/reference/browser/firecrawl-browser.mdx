@@ -40,70 +40,70 @@ then interact with elements using their refs (e.g., @e5).`,
 
 <PropertiesTable
   content={[
-  {
-    name: 'apiKey',
-    type: 'string',
-    description:
-      'Firecrawl API key. Falls back to the FIRECRAWL_API_KEY environment variable. The constructor throws if neither is set.',
-    isOptional: true,
-  },
-  {
-    name: 'apiUrl',
-    type: 'string',
-    description: 'Base URL for a self-hosted Firecrawl API.',
-    isOptional: true,
-  },
-  {
-    name: 'firecrawl',
-    type: 'FirecrawlBrowserSessionOptions',
-    description: 'Session options passed to the Firecrawl browser() API when creating sandbox sessions.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'FirecrawlBrowserSessionOptions',
-        parameters: [
-          {
-            name: 'ttl',
-            type: 'number',
-            description: 'Maximum session lifetime in seconds.',
-            isOptional: true,
-          },
-          {
-            name: 'activityTtl',
-            type: 'number',
-            description: 'Idle timeout in seconds before the sandbox recycles the session.',
-            isOptional: true,
-          },
-          {
-            name: 'streamWebView',
-            type: 'boolean',
-            description: 'When true, Firecrawl may stream WebView frames for the remote session.',
-            isOptional: true,
-          },
-          {
-            name: 'profile',
-            type: '{ name: string; saveChanges?: boolean }',
-            description:
-              'Named Firecrawl sandbox profile. Set saveChanges: true to persist cookies and login state when the session ends; naming a profile alone does not save changes. Distinct from the top-level AgentBrowser profile option, which is a local Playwright user-data directory path.',
-            isOptional: true,
-          },
-          {
-            name: 'integration',
-            type: 'string',
-            description: 'Integration label for Firecrawl analytics and routing.',
-            isOptional: true,
-          },
-          {
-            name: 'origin',
-            type: 'string',
-            description: 'Origin hint for the Firecrawl browser session.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'apiKey',
+      type: 'string',
+      description:
+        'Firecrawl API key. Falls back to the FIRECRAWL_API_KEY environment variable. The constructor throws if neither is set.',
+      isOptional: true,
+    },
+    {
+      name: 'apiUrl',
+      type: 'string',
+      description: 'Base URL for a self-hosted Firecrawl API.',
+      isOptional: true,
+    },
+    {
+      name: 'firecrawl',
+      type: 'FirecrawlBrowserSessionOptions',
+      description: 'Session options passed to the Firecrawl browser() API when creating sandbox sessions.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'FirecrawlBrowserSessionOptions',
+          parameters: [
+            {
+              name: 'ttl',
+              type: 'number',
+              description: 'Maximum session lifetime in seconds.',
+              isOptional: true,
+            },
+            {
+              name: 'activityTtl',
+              type: 'number',
+              description: 'Idle timeout in seconds before the sandbox recycles the session.',
+              isOptional: true,
+            },
+            {
+              name: 'streamWebView',
+              type: 'boolean',
+              description: 'When true, Firecrawl may stream WebView frames for the remote session.',
+              isOptional: true,
+            },
+            {
+              name: 'profile',
+              type: '{ name: string; saveChanges?: boolean }',
+              description:
+                'Named Firecrawl sandbox profile. Set saveChanges: true to persist cookies and login state when the session ends; naming a profile alone does not save changes. Distinct from the top-level AgentBrowser profile option, which is a local Playwright user-data directory path.',
+              isOptional: true,
+            },
+            {
+              name: 'integration',
+              type: 'string',
+              description: 'Integration label for Firecrawl analytics and routing.',
+              isOptional: true,
+            },
+            {
+              name: 'origin',
+              type: 'string',
+              description: 'Origin hint for the Firecrawl browser session.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Session lifecycle

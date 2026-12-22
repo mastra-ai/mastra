@@ -69,26 +69,26 @@ The `PrefillErrorHandler` takes no constructor parameters.
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: "'prefill-error-handler'",
-    description: 'Processor identifier.',
-    isOptional: false,
-  },
-  {
-    name: 'name',
-    type: "'Prefill Error Handler'",
-    description: 'Processor display name.',
-    isOptional: false,
-  },
-  {
-    name: 'processAPIError',
-    type: '(args: ProcessAPIErrorArgs) => ProcessAPIErrorResult | void',
-    description:
-      'Handles known assistant-prefill errors by sending a hidden system reminder signal and signaling retry. Only triggers on the first retry attempt.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'id',
+      type: "'prefill-error-handler'",
+      description: 'Processor identifier.',
+      isOptional: false,
+    },
+    {
+      name: 'name',
+      type: "'Prefill Error Handler'",
+      description: 'Processor display name.',
+      isOptional: false,
+    },
+    {
+      name: 'processAPIError',
+      type: '(args: ProcessAPIErrorArgs) => ProcessAPIErrorResult | void',
+      description:
+        'Handles known assistant-prefill errors by sending a hidden system reminder signal and signaling retry. Only triggers on the first retry attempt.',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Related

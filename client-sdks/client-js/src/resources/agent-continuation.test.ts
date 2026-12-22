@@ -7,7 +7,13 @@ import { z } from 'zod/v3';
 import { MastraClientError } from '../types';
 import { Agent } from './agent';
 
-it('rejects a subscribed client-tool continuation with the original error without reconnecting', async () => {
+it.each([
+  {
+    name: 'rejects a subscribed client-tool continuation with the original error without reconnecting',
+    unsubscribe: false,
+  },
+  { name: 'skips client tools and approvals when unsubscribing in finish', unsubscribe: true },
+])('$name', async ({ unsubscribe }) => {
   const runId = 'run-1';
   // The two chunks a subscribed run delivers when a client tool needs a
   // continuation: the tool call itself, then a finish whose step result asks
@@ -66,6 +72,20 @@ it('rejects a subscribed client-tool continuation with the original error withou
     });
 
     const subscription = await agent.subscribeToThread(scope);
+    if (unsubscribe) {
+      const received: string[] = [];
+      await subscription.processDataStream({
+        onChunk: chunk => {
+          received.push(chunk.type);
+          if (chunk.type === 'finish') subscription.unsubscribe();
+        },
+      });
+      expect(received).toEqual(['tool-call', 'finish']);
+      expect(execute).not.toHaveBeenCalled();
+      expect(approvals).toBe(0);
+      return;
+    }
+
     const error = await subscription
       .processDataStream({
         onChunk: () => {},

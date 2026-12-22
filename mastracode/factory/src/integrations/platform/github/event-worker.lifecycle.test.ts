@@ -266,6 +266,10 @@ describe('Platform GitHub event worker factory lifecycle', () => {
       expect(harness.sendNotificationSignal).toHaveBeenCalledOnce();
       expect(releaseLease).toHaveBeenCalledWith('platform-github-events:github', expect.any(String));
       expect(await pubsub.getLeaseOwner('platform-github-events:github')).toBeUndefined();
+      // The board engine's sweep and adoption walk stop with the Factory, not with Mastra's workers.
+      const shutdown = factory.shutdown();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await shutdown;
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       await harness.controller.getMastra()?.stopWorkers();

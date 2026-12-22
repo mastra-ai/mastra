@@ -12,6 +12,7 @@ import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createBoardRegistry } from '../boards/index.js';
 import { ProjectBoardCache } from '../boards/project-boards.js';
+import { reportedReviewWorkBoard } from '../boards/test-utils.js';
 import { workSeedWithSelfReview } from '../boards/work-migrations.js';
 import { createFactoryOutcomeTools } from '../rules/tools.js';
 import { createFactoryStorageForTests, createIsolatedFactoryPostgresForTests } from '../storage/test-utils.js';
@@ -605,7 +606,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('factory-work-it
       const tools = await createFactoryOutcomeTools({
         requestContext: card.context,
         storage: card.workItems,
-        boards: createBoardRegistry(),
+        // A review phase that ends with factory_report_outcome; Work's own Review ends with its review.
+        boards: new Map([['work', reportedReviewWorkBoard]]),
       });
       const reportTool = tools.factory_report_outcome as unknown as {
         execute: (input: unknown, context: unknown) => Promise<unknown>;

@@ -9,6 +9,7 @@ import { isWorkflowStepConflictError } from '../../storage/workflow-step-guard';
 import type { Agent } from '../agent';
 import { runHookError, runHookEventId } from '../run-hooks';
 import { AgentStreamEventTypes } from '../streams/constants';
+import { errorEventFieldsOf } from '../streams/events';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { DURABLE_STOP_WHEN_ERROR_ID, DurableStepIds } from './constants';
 import {
@@ -248,7 +249,10 @@ function endFailedSpans(mastra: Mastra, event: Event): void {
   });
 }
 
-/** End the MODEL_STEP of a failed iteration. Only the iteration's own event still carries it. */
+/**
+ * End the MODEL_STEP of a failed iteration. Only the iteration's own failure has its step results; on storage v2, only
+ * as its dispatch read them from the stored run, which the processor passes here.
+ */
 export function endFailedIteration(mastra: Mastra, event: Event): void {
   if (event.type !== 'workflow.fail' || event.data?.workflowId !== DurableStepIds.AGENTIC_EXECUTION) return;
   // A late step of a run that already failed: the failure itself ends the spans.
@@ -392,7 +396,7 @@ function failurePartOf(runId: string, failure: unknown, generation: number | und
     type: AgentStreamEventTypes.ERROR,
     runId,
     data: {
-      error: { ...(error instanceof MastraError ? { id: error.id } : {}), name: error.name, message: error.message },
+      error: errorEventFieldsOf(error),
       ...(reject ? { delivery: 'reject' as const } : {}),
     },
     ...(generation === undefined ? {} : { generation }),
@@ -425,10 +429,10 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
     await assertExecutionOwned({ mastra, runId: event.runId, agentId: claim.agentId, requestContext: context });
   }
   if (event.type !== 'workflow.suspend') {
-    // Before the terminal event and the snapshot delete, with the consumed ids of the state the event carries, read
-    // in the order the failure handler resolves the run's final state: a failure published for a delivery that ran
-    // out carries it only in `stepResults.__state`. A failure event that carries neither (one for a storage v2 step
-    // message, whose state travels as a patch) returns the signals the run consumed but never saved as pending.
+    // Before the terminal event and the snapshot delete, with the consumed ids of the run's final state, read in the
+    // order the failure handler resolves it: a failure published for a delivery that ran out carries it only in
+    // `stepResults.__state`. On storage v2 such a failure carries neither the run's input nor its state, so the
+    // processor passes the event as its dispatch filled it in from the stored run, before the handler deleted it.
     // The close takes no run fence: one that races a takeover of this run id comes from a run that lost its thread,
     // which the thread lease and the step guards stop, and storage leaves a second live run on a thread unguarded.
     const data = event.data ?? {};
