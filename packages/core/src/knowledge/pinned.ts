@@ -92,7 +92,7 @@ async function resolveListing(
 
 /**
  * Fills `maxTokens` a level at a time: every depth-1 line that fits, then depth 2, and so on, stopping
- * at the first line that doesn't fit (always at least one). Lines print in tree order, so each child
+ * at the first line that doesn't fit. Lines print in tree order, so each child
  * still sits under its parent; a cut ends with a pointer to knowledge_list when the run has it.
  */
 function renderListing(listing: PinnedListing, ref: string, maxTokens: number, read: boolean): string {
@@ -108,12 +108,14 @@ function renderListing(listing: PinnedListing, ref: string, maxTokens: number, r
   let used = estimateTokenCount(head) + estimateTokenCount(tail(listing.lines.length)) + 2;
   for (const line of levelOrder) {
     const cost = estimateTokenCount(line.text) + 1;
-    if (shown.size > 0 && used + cost > maxTokens) break;
+    if (used + cost > maxTokens) break;
     shown.add(line.index);
     used += cost;
   }
   const kept = listing.lines.filter((_, index) => shown.has(index)).map(line => line.text);
-  return [head, ...kept, tail(listing.lines.length - kept.length)].join('\n');
+  const pointer = tail(listing.lines.length - kept.length);
+  if (!kept.length && estimateTokenCount(`${head}\n${pointer}`) > maxTokens) return pointer;
+  return [head, ...kept, pointer].join('\n');
 }
 
 /** What a pinned entry says about its page besides the body: where to read it, and how many notes it has. */
@@ -139,10 +141,13 @@ function render(page: KnowledgePage, label: PinLabel, maxTokens: number, read: b
   const marker = read ? PIN_TRUNCATION_MARKER : PIN_EXCERPT_MARKER;
   const room = Math.max(maxTokens - estimateTokenCount(marker) - 1, 1);
   // A long name or key path must not turn the excerpt into a label with no body.
+  const ref = estimateTokenCount(`(${label.ref}): `) + 8 <= room ? label.ref : page.id;
+  const suffix = estimateTokenCount(`(${ref}): `) + 8 <= room ? `(${ref}): ` : '';
+  const nameRoom = Math.max(0, Math.min(Math.floor(room / 3), room - estimateTokenCount(suffix) - 9));
   const excerpt =
     estimateTokenCount(header) + 8 <= room
       ? text
-      : `${sliceByTokens(page.name, 0, Math.floor(room / 3))}: ${page.body!.trim()}`;
+      : `${sliceByTokens(page.name, 0, nameRoom)} ${suffix}${page.body!.trim()}`;
   return `${sliceByTokens(excerpt, 0, room).trimEnd()} ${marker}`;
 }
 
@@ -351,15 +356,20 @@ export async function knowledgeDeliveredPins(run: KnowledgeRun, budget: PinBudge
   const sizes = candidates.map(pin => estimateTokenCount(pin.render(Infinity)));
   // Use the same useful excerpt size as the config overcommit warning.
   const minimum = (size: number) => Math.min(size, MIN_PIN_EXCERPT_TOKENS);
-  let reserved = sizes.reduce((sum, size) => sum + minimum(size), 0);
+  const configCount = configured.length + listings.length;
+  const configSize = sizes.slice(0, configCount).reduce((sum, size) => sum + size, 0);
+  // Admit stored pins against spare room only when the configured instructions fit.
+  const keepConfig = configSize <= budget.maxTokens;
+  const reservation = (size: number, index: number) => (keepConfig && index < configCount ? size : minimum(size));
+  let reserved = sizes.reduce((sum, size, index) => sum + reservation(size, index), 0);
   const omitted = () => total - selected.length;
   // When listings rank ahead of all page pins, keep room for the first body too.
   const firstBody = selected.find(pin => pin.kind !== 'list');
   while (
-    selected.length > 1 &&
+    selected.length > (keepConfig && configured.length ? 0 : 1) &&
     reserved + (omitted() ? estimateTokenCount(overflowLine([], omitted(), read)) : 0) > budget.maxTokens
   ) {
-    const index = selected.length - (selected.at(-1) === firstBody ? 2 : 1);
+    const index = selected.length - (selected.length > 1 && selected.at(-1) === firstBody ? 2 : 1);
     const offset = candidates.length - selected.length + index;
     reserved -= minimum(sizes.splice(offset, 1)[0]!);
     candidates.splice(offset, 1);
@@ -381,15 +391,23 @@ export async function knowledgeDeliveredPins(run: KnowledgeRun, budget: PinBudge
         break;
       }
     } while (names.pop() !== undefined);
+    if (!overflow) {
+      const count = `${omitted()} more pinned`;
+      const cost = estimateTokenCount(count);
+      if (remaining >= cost) {
+        overflow = count;
+        remaining -= cost;
+      }
+    }
   }
 
-  // Fit short entries whole first, then split what's left between long ones.
-  // Write back in delivery order, not size order.
+  // Give spare space to higher-ranked pins. Only split evenly if even the
+  // minimum reservations exceed the budget, e.g. too many configured pins.
   const entries: PinEntry[] = [];
-  const shortestFirst = candidates.map((_, i) => i).sort((a, b) => sizes[a]! - sizes[b]!);
-  for (const [position, i] of shortestFirst.entries()) {
-    const pin = candidates[i]!;
-    const room = Math.floor(remaining / (candidates.length - position));
+  for (const [i, pin] of candidates.entries()) {
+    const overcommitted = reserved > remaining;
+    reserved -= reservation(sizes[i]!, i);
+    const room = overcommitted ? Math.floor(remaining / (candidates.length - i)) : remaining - reserved;
     let text = pin.render(room);
     // Even a single listing line can exceed its share. Recheck token estimates after slicing.
     for (let cap = room; estimateTokenCount(text) > room; cap--) text = sliceByTokens(text, 0, cap);
