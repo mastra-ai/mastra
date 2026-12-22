@@ -11318,6 +11318,12 @@ export class Agent<
     const scopeGrant = durableInput
       ? await this.#loadParkedRunScopeGrant(loaded!)
       : snapshotScopes && { version: 1, scopes: snapshotScopes };
+    let liveContext = entry?.requestContext;
+    if (liveContext && durableInput) {
+      // The context this process holds has the scopes the run started with; a later checkpoint may have narrowed them.
+      liveContext = new RequestContext([...liveContext.entries()]);
+      restoreRunAgentScopes(liveContext, scopeGrant, true);
+    }
     await fireDurableAbortHooks(
       {
         mastra: this.#mastra,
@@ -11325,7 +11331,7 @@ export class Agent<
         runId,
         threadId: memoryInfo?.threadId ?? durableInput?.state?.threadId ?? target?.threadId,
         resourceId: memoryInfo?.resourceId ?? durableInput?.state?.resourceId ?? target?.resourceId,
-        requestContext: restoreRequestContext(entries, undefined, entry?.requestContext, scopeGrant),
+        requestContext: restoreRequestContext(entries, undefined, liveContext, scopeGrant),
       },
       { agent: this, agentVersionId: durableInput?.agentVersionId, logger: this.logger },
     );
