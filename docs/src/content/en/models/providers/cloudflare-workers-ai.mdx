@@ -7,7 +7,7 @@ description: "Browse Cloudflare Workers AI model IDs, capabilities, context wind
 
 # <img src="https://models.dev/logos/cloudflare-workers-ai.svg" alt="Cloudflare Workers AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Cloudflare Workers AI
 
-Access 18 Cloudflare Workers AI models through Mastra's model router. Authentication is handled automatically using the `CLOUDFLARE_API_KEY` environment variable. Configure `CLOUDFLARE_ACCOUNT_ID` as well.
+Access 19 Cloudflare Workers AI models through Mastra's model router. Authentication is handled automatically using the `CLOUDFLARE_API_KEY` environment variable. Configure `CLOUDFLARE_ACCOUNT_ID` as well.
 
 Learn more in the [Cloudflare Workers AI documentation](https://developers.cloudflare.com/workers-ai/models/).
 
@@ -67,8 +67,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": false,
     "contextWindow": 262140,
     "maxOutput": 262140,
-    "inputCost": 0.06,
-    "outputCost": 0.24
+    "inputCost": 0.0011,
+    "outputCost": 0.0011
   },
   {
     "model": "cloudflare-workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017",
@@ -165,6 +165,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.484,
     "outputCost": 0.03
+  },
+  {
+    "model": "cloudflare-workers-ai/@cf/mistral/mistral-7b-instruct-v0.2-lora",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 15000,
+    "maxOutput": 15000,
+    "inputCost": null,
+    "outputCost": 0.0001
   },
   {
     "model": "cloudflare-workers-ai/@cf/mistralai/mistral-small-3.1-24b-instruct",

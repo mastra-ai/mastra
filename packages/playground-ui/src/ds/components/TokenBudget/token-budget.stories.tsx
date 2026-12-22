@@ -25,6 +25,7 @@ type Story = StoryObj<typeof TokenBudget>;
 
 export const Default: Story = {};
 
+/** Budgets side by side: one filling, one nearly full, one being worked on. */
 export const Budgets: Story = {
   render: () => (
     <div className="flex items-center gap-4 rounded-xl border border-border bg-background p-4">
@@ -35,6 +36,7 @@ export const Budgets: Story = {
   ),
 };
 
+/** What the popover behind a budget shows, laid out on its own. */
 export const Details: Story = {
   render: () => (
     <div className="grid w-112 gap-4 rounded-xl border border-border bg-background p-4">
@@ -43,7 +45,7 @@ export const Details: Story = {
         label="Messages"
         tokens={5_200}
         threshold={8_000}
-        description="Compaction starts when this window fills."
+        description="Read into memory once full"
       />
       <TokenBudgetDetail
         icon={<IconBrain />}
@@ -51,7 +53,7 @@ export const Details: Story = {
         tokens={1_900}
         threshold={8_000}
         tone="memory"
-        description="New observations replace older working context."
+        description="Consolidated into a reflection once full"
       />
     </div>
   ),

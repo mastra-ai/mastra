@@ -28,6 +28,7 @@ import type {
   KnowledgeImporterOp,
   KnowledgeImporterState,
 } from '@mastra/core/knowledge';
+import { KnowledgeTransactionDeadlineError } from '@mastra/core/storage';
 import { Client, Pool } from 'pg';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
@@ -114,17 +115,23 @@ function byPath(flushes: CapturedFlush[]): CapturedFlush[] {
 async function replay(
   schemaName: string,
   flushes: CapturedFlush[],
-  options: { beforeSend?: (seq: number) => Promise<void> } = {},
+  options: { beforeSend?: (seq: number) => Promise<void>; warn?: (message: string) => void } = {},
 ) {
   await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
   await pool.query(`CREATE SCHEMA "${schemaName}"`);
   schemas.add(schemaName);
-  const knowledge = new Knowledge({
+  class ReplayKnowledge extends Knowledge {
+    captureWarnings(handler: (message: string) => void) {
+      vi.spyOn(this.logger, 'warn').mockImplementation(handler);
+    }
+  }
+  const knowledge = new ReplayKnowledge({
     scopes: { 'docs:$orgId': {} },
     // Platform's Knowledge service setting.
     storage: new PostgresStore({ id: schemaName, pool, schemaName, transactionTimeoutHeadroomMs: 1_000 }),
     importers: [new Crawl({ id: 'crawl', target: 'docs:acme#site' })],
   });
+  if (options.warn) knowledge.captureWarnings(options.warn);
   const host = knowledge.importers!.host;
   const started = await host.startRun('crawl');
   if (started.status !== 'started') throw new Error(`run did not start: ${started.status}`);
@@ -450,5 +457,37 @@ it('rolls back every move group if recording the flush fails', async () => {
     expect(await dump(schema)).toEqual(before);
   } finally {
     spy.mockRestore();
+  }
+});
+
+it('reports bounded work counters when a serial save times out before its receipt', async () => {
+  const shape = linkedMoves();
+  for (const flush of shape.slice(1, 3))
+    for (const op of flush.ops) if (op.op === 'upsert') op.item.links = [{ sourceId: 'child-0' }];
+  shape[3] = {
+    ops: [
+      { op: 'upsert', item: { sourceId: 'child-0', title: 'Private title', body: 'Private body', parent: 'parent' } },
+    ],
+  };
+  const warn = vi.fn();
+  const proto = PgKnowledgeImporters.prototype;
+  const original = proto.saveNode;
+  let visits = 0;
+  const spy = vi.spyOn(proto, 'saveNode').mockImplementation(async function (this: PgKnowledgeImporters, node) {
+    if (node.sourceId.startsWith('ref-') && ++visits === 3) throw new KnowledgeTransactionDeadlineError();
+    return original.call(this, node);
+  });
+  try {
+    await expect(replay('timeout_counter', shape, { warn })).rejects.toThrow();
+    expect(visits).toBe(3);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /seq=4 stage=pages .*fallbackReason=linker_limit moves=1 linkingVisits=3 sqlStatements=[1-9]\d*$/,
+      ),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/Private|child-0|ref-/);
+  } finally {
+    spy.mockRestore();
+    vi.restoreAllMocks();
   }
 });
