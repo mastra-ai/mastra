@@ -43,7 +43,7 @@ import {
 import type { GraphLevel, GraphNodeForm } from '../lib/graphShape';
 import { runLayout } from '../lib/layout';
 import { linkCountsText } from '../lib/linkCountsText';
-import { pagePath, pageRef, scopeTitle } from '../lib/pageAddress';
+import { pagePath, scopeTitle } from '../lib/pageAddress';
 import type { PageFlowEdge, PageFlowNode } from '../lib/pageGraph';
 import { KNOWLEDGE_PAGE_SIZE, grantGraph, pageGraphEdges, pageNeighbourIds, toPageFlow } from '../lib/pageGraph';
 import { pageKindLabel, sequenceItemCountLabel } from '../lib/pageKind';
@@ -188,8 +188,6 @@ type PageNodeData = PageFlowNode['data'] & {
   path: string;
   /** Links into and out of the page that aren't drawn. */
   hiddenLinks?: { in: number; out: number };
-  /** Where a page is addressed, e.g. `org:acme#policies/refunds`, for a dot's tooltip. */
-  ref?: string;
   /** All links into and out of the page, drawn or not, for a dot's tooltip. */
   links?: { in: number; out: number };
   /** Of `links`, how many go to pages the graph doesn't draw; only on the page under the pointer. */
@@ -297,7 +295,7 @@ function dotLabel({ page, path, links, notShown }: PageNodeData): string {
 
 /** A page far from the focus: a small coloured dot that names itself on hover. */
 function DotNode({ data }: { data: PageNodeData }) {
-  const { page, size, color, path, ref, links, notShown } = data;
+  const { page, size, color, path, links, notShown } = data;
   const [hover, setHover] = useState(false);
   const dotRef = useRef<HTMLDivElement>(null);
   const tipRef = useRef<HTMLDivElement>(null);
@@ -411,7 +409,6 @@ function DotNode({ data }: { data: PageNodeData }) {
             <KnowledgePageCard
               name={page.name}
               kind={kind}
-              pageRef={ref}
               path={path}
               childCount={page.childCount ? childCountLabel(page) : undefined}
               links={links}
@@ -1687,7 +1684,6 @@ function KnowledgePageGraphInner({
           badge: childrenUndrawn.has(node.id) ? childCountLabel(node.data.page) : undefined,
           path: pagePath(node.data.page, pageById),
           hiddenLinks: laidOut.shape.form.get(node.id) === 'full' ? hiddenLinks?.get(node.id) : undefined,
-          ref: pageRef(node.data.page, pageById),
           links: linkCounts.get(node.id),
           showCount: showCounts,
           level: laidOut.shape.form.get(node.id) === 'full' ? laidOut.shape.level.get(node.id) : undefined,
