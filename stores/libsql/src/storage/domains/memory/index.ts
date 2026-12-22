@@ -177,7 +177,10 @@ class ThreadMetadataCallbackError {
 
 /** Thrown inside `tryAdmitSignalRun`'s transaction to roll it back and answer with the current signal run. */
 class SignalRunAdmissionRefused extends Error {
-  constructor(readonly holder: string | null) {
+  constructor(
+    readonly holder: string | null,
+    readonly inputGone = false,
+  ) {
     super('signal run admission refused');
   }
 }
@@ -2097,13 +2100,15 @@ export class MemoryLibSQL extends MemoryStorage {
     fence,
     predecessor,
     resume = false,
+    inputIds = [],
   }: {
     threadId: string;
     resourceId: string;
     fence: RunFence;
     predecessor?: { fence: RunFence; consumedIds: string[] };
     resume?: boolean;
-  }): Promise<{ acquired: true } | { acquired: false; holder: string | null }> {
+    inputIds?: string[];
+  }): Promise<{ acquired: true } | { acquired: false; holder: string | null; inputGone?: true }> {
     assertNotQueueThreadId(threadId, 'tryAdmitSignalRun');
     if (predecessor?.fence.runId === fence.runId) {
       throw new MastraError({
@@ -2114,6 +2119,7 @@ export class MemoryLibSQL extends MemoryStorage {
         details: { threadId, runId: fence.runId },
       });
     }
+    const inputs = [...new Set(inputIds)];
     const pendingId = pendingQueueThreadId(threadId);
     const takenId = takenQueueThreadId(threadId);
     const queuedId = queuedQueueThreadId(threadId);
@@ -2173,12 +2179,26 @@ export class MemoryLibSQL extends MemoryStorage {
                 args: [queuedId, pendingId],
               });
             }
+            // Last, after the settlement, which may return an input to pending or delete it as consumed. A
+            // missing input throws to roll back everything above.
+            if (inputs.length) {
+              const taken = await tx.execute({
+                sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ?
+                      WHERE thread_id IN (?, ?) AND id IN (SELECT value FROM json_each(?))`,
+                args: [takenId, pendingId, queuedId, JSON.stringify(inputs)],
+              });
+              if (taken.rowsAffected < inputs.length) throw new SignalRunAdmissionRefused(holder, true);
+            }
             return { acquired: true as const };
           }).catch((error: unknown) => {
             // Answered here, once rolled back, so the write retry neither sees nor logs a refusal.
             if (!(error instanceof SignalRunAdmissionRefused)) throw error;
             if (error.holder === fence.runId) return { acquired: true as const };
-            return { acquired: false as const, holder: error.holder };
+            return {
+              acquired: false as const,
+              holder: error.holder,
+              ...(error.inputGone && { inputGone: true as const }),
+            };
           }),
         'tryAdmitSignalRun',
       );

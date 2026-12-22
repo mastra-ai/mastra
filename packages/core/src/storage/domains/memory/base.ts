@@ -438,6 +438,24 @@ export abstract class MemoryStorage extends StorageDomain {
    * settlement returned, become queued in the same step: none was sent to this run, since a send to a
    * run needs it to be the signal run, so they wait for it to end and its close gives them to the
    * thread's next run.
+   *
+   * With `inputIds`, the caller starts the run with those stored rows as its input, for example a
+   * message stored for the thread's next turn. When the run is recorded anew, every id must still be a
+   * pending or queued row of the thread, checked after the predecessor's settlement, so a row that
+   * settlement returns to pending counts and a row it deletes as consumed does not. The rows then move
+   * to taken in the same step, as a claim would, so no other run claims them and a cancel no longer
+   * finds them. A row cancelled, consumed or taken by another run before the admission is gone: then
+   * nothing changes, and the answer is `{ acquired: false, holder, inputGone: true }`, with `holder`
+   * the thread's unchanged signal run (null, or the predecessor). The caller drops that start,
+   * since another run answered or will answer the row. A busy thread answers `{ acquired: false,
+   * holder }` without checking the input, and a retry of an admission that committed answers
+   * `{ acquired: true }` without checking it either.
+   *
+   * The admitted run lists its input ids in the `consumedIds` of its claims and of its close, as it
+   * does for any input it starts with: a claim then does not return them as signals, and the close
+   * deletes them. Like any taken row, the input of a run that never closes (its process died) stays
+   * taken, and the thread's next signal run receives it again unless that run's settlement of the
+   * dead run lists it in `consumedIds`: delivery is at least once, as for other taken rows.
    * @experimental
    */
   tryAdmitSignalRun?(args: {
@@ -446,7 +464,8 @@ export abstract class MemoryStorage extends StorageDomain {
     fence: RunFence;
     predecessor?: { fence: RunFence; consumedIds: string[] };
     resume?: boolean;
-  }): Promise<{ acquired: true } | { acquired: false; holder: string | null }>;
+    inputIds?: string[];
+  }): Promise<{ acquired: true } | { acquired: false; holder: string | null; inputGone?: true }>;
 
   /**
    * The thread's signal run, or null when it has none or the thread does not exist.

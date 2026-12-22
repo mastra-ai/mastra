@@ -892,13 +892,15 @@ export class InMemoryMemory extends MemoryStorage {
     fence,
     predecessor,
     resume = false,
+    inputIds = [],
   }: {
     threadId: string;
     resourceId: string;
     fence: RunFence;
     predecessor?: { fence: RunFence; consumedIds: string[] };
     resume?: boolean;
-  }): Promise<{ acquired: true } | { acquired: false; holder: string | null }> {
+    inputIds?: string[];
+  }): Promise<{ acquired: true } | { acquired: false; holder: string | null; inputGone?: true }> {
     assertNotQueueThreadId(threadId, 'tryAdmitSignalRun');
     if (predecessor?.fence.runId === fence.runId) throw new Error('A run cannot be its own predecessor');
     const current = this.db.runFences.get(fence.runId);
@@ -924,6 +926,16 @@ export class InMemoryMemory extends MemoryStorage {
     const takenId = takenQueueThreadId(threadId);
     const queuedId = queuedQueueThreadId(threadId);
     const consumed = new Set(predecessor?.consumedIds ?? []);
+    // The inputs are checked as they will be once the predecessor is settled: its taken rows it did not consume go
+    // back to pending, so they are available too.
+    const inputs = [...new Set(inputIds)];
+    const available = (id: string) => {
+      const row = this.db.messages.get(id);
+      if (!row) return false;
+      if (row.thread_id === pendingId || row.thread_id === queuedId) return true;
+      return !!predecessor && row.thread_id === takenId && !consumed.has(id);
+    };
+    if (!inputs.every(available)) return { acquired: false, holder, inputGone: true };
 
     if (predecessor) {
       this.raiseFence(predecessor.fence);
@@ -943,6 +955,8 @@ export class InMemoryMemory extends MemoryStorage {
         if (row.thread_id === pendingId) row.thread_id = queuedId;
       }
     }
+    // Last, after the settlement and the resume hold, so the inputs end up taken whatever moved them before.
+    for (const id of inputs) this.db.messages.get(id)!.thread_id = takenId;
     return { acquired: true };
   }
 
