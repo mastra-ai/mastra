@@ -1876,6 +1876,69 @@ describe('a thread runs one turn at a time across servers', () => {
     }, 180_000);
   });
 
+  // How a run holds its thread depends on the run, not on the agent the client subscribed through: a call without a
+  // resource and a plain agent's run take the thread lease.
+  describe.each(ENGINES)('%s, a client on another server', engine => {
+    const textOf = (server: Server, runId: string) =>
+      server
+        .all('sub')
+        .filter(event => event.runId === runId && event.part === 'text-delta')
+        .map(event => event.text);
+    it.each([
+      ['a call without a resource', { noResource: true }, { noResource: true }],
+      ["a plain agent's turn, seen through a durable agent", { agent: 'plain' }, {}],
+      ["a durable agent's turn, seen through a plain agent", {}, { agent: 'plain' }],
+    ])(
+      'reads the parts of %s as they come, and is shown it as the running turn',
+      async (_, turn, client) => {
+        const d = await start(engine);
+        d.takesThreadLease = true;
+        const [owner, watcher] = await Promise.all([d.server('owner'), d.server('watcher', { NO_WORKERS: '1' })]);
+        watcher.send({ cmd: 'subscribe', ...client });
+        await until(() => watcher.all('sub')[0], 'the watcher to subscribe');
+        owner.send({ cmd: 'stream', text: 'live: tell me', ...turn });
+        const { runId } = await owner.next('started');
+        const done = owner.next('done');
+
+        await until(() => textOf(watcher, runId).length > 0, 'the first part', 15_000);
+        // Started only now, so it never saw the run.
+        const late = await d.server('late', { NO_WORKERS: '1' });
+        for (const server of [watcher, late]) {
+          server.send({ cmd: 'history', ...client });
+          expect(await server.next('history')).toMatchObject({ activeRunId: runId });
+        }
+        expect(owner.all('done')).toEqual([]);
+        d.release('live');
+        expect(await done).toMatchObject({ reply: 'one two' });
+        await until(
+          () => watcher.all('sub').some(event => event.runId === runId && event.status === 'success'),
+          'the watcher to see the end',
+        );
+        expect(textOf(watcher, runId)).toEqual(['one', ' two']);
+        watcher.send({ cmd: 'history', ...client });
+        expect(await watcher.next('history')).toMatchObject({ activeRunId: null });
+        // A durable agent's turn on a resource's thread takes no lease, whoever watches it.
+        if (!('agent' in turn) && !('noResource' in turn)) expect(owner.all('thread-lease')).toEqual([]);
+      },
+      180_000,
+    );
+
+    // The saved message is announced like a run, but no run and no lease is behind it.
+    it.each(['this', 'another'])(
+      'is shown a message saved for %s durable agent without a thread lease call',
+      async which => {
+        const d = await start(engine);
+        const [sender, watcher] = await Promise.all([d.server('sender'), d.server('watcher')]);
+        watcher.send({ cmd: 'subscribe' });
+        await until(() => watcher.all('sub')[0], 'the watcher to subscribe');
+        sender.send({ cmd: 'signal', billing: which === 'another', idle: 'persist', text: 'SIGNAL_T: a note' });
+        expect(await sender.next('signal')).toMatchObject({ accepted: { action: 'persist' } });
+        await until(() => watcher.all('sub').some(event => event.part === 'data-user-message'), 'the message');
+      },
+      180_000,
+    );
+  });
+
   // With `autoResumeSuspendedTools`, a turn parked on a tool's question waits for the user's next message, which the
   // next turn answers the question with (#30190), whichever server takes it and whether the one that asked is still up.
   describe.each(ENGINES)('%s, a turn waiting for the next message to answer its tool', engine => {
