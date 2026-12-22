@@ -14,4 +14,6 @@ Before adding a feature, check whether it can be a processor. Processors are sel
 
 If a feature does need core processor API changes, land them in a separate PR first. They should be generally useful rather than shaped around one feature, should fit the existing processor API design, and require human approval — bot approval is not enough
 
+Durable and evented agents coordinate memory threads through storage; see `src/agent/durable/leases.md`. Build new durable or evented behavior on that. It is not expected to be ported to thread leases, which are legacy
+
 Non-serializable per-run state (MessageList, processor states, converted tools) belongs in `runScope`, never on step input/output schemas; see `src/mastra/run-scope.ts`

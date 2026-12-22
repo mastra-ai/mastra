@@ -45,6 +45,8 @@ This table covers signal delivery and thread leases. Evented workflows and agent
 
 A run on a thread takes the thread's lease, except for the runs described in [durable agents on shared storage](#durable-agents-on-postgresql). Other processes route signals to the holder.
 
+Thread leases are legacy. Durable and evented agents coordinate threads through memory storage instead. Leases remain for plain agents and for setups that storage coordination doesn't support yet. For new apps that run on several processes, use [durable agents](/docs/harness/durable-agents).
+
 By default, a lease lasts 15 seconds and the owner renews it every 5 seconds. The renewal interval is one-third of the lease's time to live (TTL). This gives the owner time to recover from a missed renewal before its claim expires. See [Configuration](#configuration) to change these values.
 
 If renewal fails and the local deadline passes, the owner stops the run. It can no longer prove another process hasn't claimed the thread, and continuing would mean two owners writing to one conversation. A new owner then starts the next run from storage.
