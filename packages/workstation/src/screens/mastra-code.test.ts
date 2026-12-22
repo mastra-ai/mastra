@@ -1,3 +1,4 @@
+import { basename } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectId, resourceId, startTestPlatform } from '../test-server.js';
@@ -68,7 +69,8 @@ describe('Mastra Code section', { timeout: 60_000 }, () => {
     expect(frame(app)).toContain(`gateway ${server!.gateway.gatewayUrl} key gateway-key`);
     expect(frame(app)).toContain('model mastra/openai/gpt-5-mini');
     expect(frame(app)).toMatch(/ ▸ Mastra Code +│/);
-    expect(frame(app)).toMatch(/│ This machine · \S*workstation$/m);
+    // Where it runs: the directory the Workstation started in.
+    expect(frame(app)).toMatch(new RegExp(`│ This machine · \\S*${basename(process.cwd())}$`, 'm'));
     expect(frame(app)).toContain('Ctrl+\\ navigation · Ctrl+Q quit');
 
     // Keys the Workstation would otherwise act on reach Mastra Code: 2 jumps to Traces from the rail.
