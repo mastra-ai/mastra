@@ -140,6 +140,23 @@ export async function fireDurableRunHooks<K extends RunHookName>(
   }
 }
 
+const RUN_USAGE_KEY = 'mastraRunUsage';
+
+/**
+ * Sets the run's usage on a failure that ends a durable run, so `onError` reports it from whichever process
+ * settles the run. Enumerable by default, so it survives the workflow engine copying the failed step's error.
+ */
+export function withRunUsage<E extends Error>(error: E, usage: RunHookUsage | undefined, enumerable = true): E {
+  if (usage) Object.defineProperty(error, RUN_USAGE_KEY, { value: usage, enumerable, configurable: true });
+  return error;
+}
+
+/** The run's usage a failure carries (see `withRunUsage`). */
+export function runUsageOf(error: unknown): RunHookUsage | undefined {
+  const usage = error && typeof error === 'object' ? (error as Record<string, unknown>)[RUN_USAGE_KEY] : undefined;
+  return usage && typeof usage === 'object' ? runHookUsage(usage as RunHookUsage) : undefined;
+}
+
 /**
  * Reports the last of `steps`, the step the run just finished, to the run hooks and then to the
  * defaults' `onStepFinish`. A failed step is reported by onError. The event id counts the run's steps,
@@ -247,7 +264,8 @@ export async function fireDurableAbortHooks(
 
 /**
  * Reports a run that failed, to the run hooks and then to the defaults' `onError`. Every process that
- * reports the failure sends the same event id.
+ * reports the failure sends the same event id. The usage the failure carries (see `withRunUsage`) wins over
+ * `totalUsage`.
  */
 export async function fireDurableErrorHooks(
   event: Omit<RunHookEvent, 'eventId'>,
@@ -264,7 +282,7 @@ export async function fireDurableErrorHooks(
       ...event,
       error: runHookError(error),
       ...(failedStepUsage && Object.keys(failedStepUsage).length ? { usage: failedStepUsage } : {}),
-      totalUsage: runHookUsage(totalUsage),
+      totalUsage: runUsageOf(error) ?? runHookUsage(totalUsage),
     },
     lookup,
   );

@@ -94,12 +94,14 @@ describe('run hooks of an evented run whose later steps run on a process that di
     failAfterFirst,
     log,
     memory,
+    outputProcessors,
     streamOptions,
   }: {
     handOff: boolean;
     failAfterFirst: boolean;
     log: Logged[];
     memory?: AgentConfig['memory'];
+    outputProcessors?: AgentConfig['outputProcessors'];
     streamOptions: Record<string, unknown>;
   }) {
     const hooks = recording(log);
@@ -129,6 +131,7 @@ describe('run hooks of an evented run whose later steps run on a process that di
           }),
         },
         memory,
+        outputProcessors,
         runHooks: hooks('agent', process),
         durable: { executionEngine: 'evented' },
       });
@@ -328,4 +331,47 @@ describe('run hooks of an evented run whose later steps run on a process that di
       totalUsage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
     });
   });
+
+  it.each([
+    { handOff: false, host: 'A' },
+    { handOff: true, host: 'B' },
+  ])(
+    "report the run's whole usage when an output processor fails it on a tool result (hand off: $handOff)",
+    async ({ handOff, host }) => {
+      const log: Logged[] = [];
+
+      const { chunks, runId } = await run({
+        handOff,
+        failAfterFirst: false,
+        log,
+        outputProcessors: [
+          {
+            id: 'reject-second-note',
+            processOutputStream: async ({ part }) => {
+              if (part.type === 'tool-result' && part.payload.toolCallId === 'call-2') {
+                throw new Error('Second note rejected');
+              }
+              return part;
+            },
+          },
+        ],
+        streamOptions: { maxSteps: 3 },
+      });
+
+      expect(chunks.some(chunk => chunk.type === 'error')).toBe(true);
+      await vi.waitFor(() => expect(log.map(({ entry }) => entry)).toContain('agent:onError@A'));
+      // The process that started the run settles it, though B ran the failed step after a hand-off.
+      expect(log.map(({ entry }) => entry)).toEqual([
+        `mastra:onStepFinish@${host}`,
+        `agent:onStepFinish@${host}`,
+        'mastra:onError@A',
+        'agent:onError@A',
+      ]);
+      expect(log[3]!.event).toMatchObject({
+        eventId: `${runId}:error`,
+        totalUsage: { inputTokens: 2, outputTokens: 2, totalTokens: 4 },
+      });
+      expect(JSON.stringify(chunks)).not.toContain('mastraRunUsage');
+    },
+  );
 });
