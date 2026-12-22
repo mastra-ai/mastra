@@ -38,6 +38,7 @@ const RUNS_ON_WRAPPER = new Set([
   '__setThreadRuntimeAgent',
   '__supportsThreadSignalCancellation',
   '__threadAdmissionStore',
+  '__threadHold',
   '__untilIdleHandlesBackgroundTask',
   '__usesSharedRunLog',
   '__validateStaticModelTimeoutSettings',

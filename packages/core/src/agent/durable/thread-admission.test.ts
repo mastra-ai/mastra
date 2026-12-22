@@ -11,8 +11,8 @@ import { InMemoryMemory } from '../../storage/domains/memory/inmemory';
 import type { DynamicArgument } from '../../types';
 import { Agent } from '../agent';
 import { maySignalsBeStored } from '../stored-signals';
+import { CallMemory } from '../thread-hold';
 import { closeStoredSignalRun } from './stored-signal-drain';
-import { threadAdmissionStore } from './thread-admission';
 
 /** Storage whose memory store admits signal runs, as a shared database's adapter does. */
 function admittingStorage() {
@@ -91,7 +91,7 @@ describe('threadAdmissionStore', () => {
       vi.spyOn(admitting.storage, 'getStore').mockRejectedValueOnce(new Error('storage unavailable again'));
       expect(maySignalsBeStored(agent)).toBe(false);
       // The same lookup, still in flight.
-      await expect(threadAdmissionStore(agent)).rejects.toThrow('storage unavailable again');
+      await expect(agent.__threadAdmissionStore()).rejects.toThrow('storage unavailable again');
       await new Promise(resolve => setTimeout(resolve, 20));
       expect(unhandled).toEqual([]);
     } finally {
@@ -118,13 +118,13 @@ describe('memory given as a function of the request context', () => {
     const { calls, resolve } = perTenant(new MockMemory({ storage: admitting.storage }));
     const { agent } = nativeAgent(resolve, new InMemoryStore());
 
-    const lookup = { requestContext: tenant() };
-    expect(await threadAdmissionStore(agent, lookup)).toBe(admitting.memory);
+    const memory = new CallMemory(agent, tenant());
+    expect(await agent.__threadAdmissionStore(memory)).toBe(admitting.memory);
     // One caller asks many times (a subscription, a wait): its one resolution serves them all.
-    expect(await threadAdmissionStore(agent, lookup)).toBe(admitting.memory);
+    expect(await agent.__threadAdmissionStore(memory)).toBe(admitting.memory);
     expect(calls).toEqual(['acme']);
 
-    await expect(threadAdmissionStore(agent)).rejects.toThrow('needs a request context');
+    await expect(agent.__threadAdmissionStore()).rejects.toThrow('needs a request context');
     // It may store them: a sender waits for the run's answer rather than being told of a delivery nothing kept.
     expect(maySignalsBeStored(agent)).toBe(true);
     expect(calls).toEqual(['acme']);
@@ -140,7 +140,7 @@ describe('memory given as a function of the request context', () => {
         requestContext: tenant(),
       });
       expect((await output.getFullOutput()).text).toBe('done');
-      return { calls: calls.length, admitted: !!(await threadAdmissionStore(agent, { requestContext: tenant() })) };
+      return { calls: calls.length, admitted: !!(await agent.__threadAdmissionStore(new CallMemory(agent, tenant()))) };
     };
     const shared = new InMemoryStore();
     const admitted = await callsOfATurn(shared, shared);
@@ -237,7 +237,7 @@ describe('closing the stored signals of a parked run being aborted', () => {
 
     expect(await agent.__closeParkedRunSignals('parked-run', { exclusiveOfResume: true })).not.toBe(false);
     expect(await agent.__closeParkedRunSignals('parked-run')).not.toBe(false);
-    expect(await threadAdmissionStore(agent)).toBeUndefined();
+    expect(await agent.__threadAdmissionStore()).toBeUndefined();
     // Known now: answered without a promise, still reading nothing.
     expect(agent.__closeParkedRunSignals('parked-run', { exclusiveOfResume: true })).toBeUndefined();
     expect(reads).not.toHaveBeenCalled();

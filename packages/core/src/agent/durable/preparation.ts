@@ -58,6 +58,7 @@ import type { PendingSignalListener, AgentSignalInput, CreatedAgentSignal } from
 import { signalSpanAttributes } from '../signals';
 import { pendingSignalsStoreOf } from '../stored-signals';
 import type { ThreadSignalsStore } from '../stored-signals';
+import type { ThreadEntry } from '../thread-hold';
 import { TripWire } from '../trip-wire';
 import type {
   AgentInstructions,
@@ -77,7 +78,6 @@ import { authorizeDurableMemory } from './memory-fga';
 import { recordRunSavedMessages } from './run-message-refs';
 import { setRunScorerInstances } from './run-registry';
 import { needsNullToUndefined, toLiveStructuredOutputSchema } from './structured-output-null-transform';
-import type { ThreadAdmitter } from './thread-turn';
 import type {
   DurableAgentStreamOptions,
   DurableAgenticWorkflowInput,
@@ -270,14 +270,11 @@ export interface PreparationOptions<OUTPUT = undefined> {
    * @internal
    */
   resumedSignalsStored?: boolean;
-  /**
-   * The admission of a run with the resolved `memory`, when its store admits the agent's runs to their threads (see
-   * `threadAdmissionStore`). Makes a writable start the thread's signal run before input processors read history;
-   * throws when it may not be. An admitted run keeps its signals in that store on every engine, so a sender that only
-   * knows the store's holder reaches it with a row.
-   * @internal
-   */
-  threadAdmission?: (memory: MastraMemory) => Promise<ThreadAdmitter | undefined>;
+  /** @internal See `ThreadHold.entryFor`. */
+  findThreadEntry?: (
+    thread: { threadId: string; resourceId: string },
+    memory: MastraMemory,
+  ) => Promise<ThreadEntry | undefined>;
 }
 
 /**
@@ -335,7 +332,7 @@ async function prepareInScope<OUTPUT>(
     durableAgentName,
     signalsStored: signalsStoredOption = false,
     resumedSignalsStored,
-    threadAdmission,
+    findThreadEntry,
   } = options;
 
   // Public-facing identity: use the durable wrapper's ID/name for all
@@ -490,11 +487,12 @@ async function prepareInScope<OUTPUT>(
   // context. Mirrors the non-durable Agent.stream() prepare-memory-step path.
   addSystemMessage(messageList, execOptions?.system, 'user-provided');
 
-  // Add user messages. A start that may wait for admission adds them after it (below), so generated timestamps
-  // follow the turn it waited for. Caller-supplied times are left as they are.
+  // Add user messages. A turn that may wait for the thread adds them after the wait (below), so that they are dated
+  // after the turn before it.
   const { memory } = resolvedMemory;
-  const admitThread = memory && threadId && resourceId ? await threadAdmission?.(memory) : undefined;
-  if (!admitThread) messageList.add(messages, 'input');
+  const threadEntry =
+    memory && threadId && resourceId ? await findThreadEntry?.({ threadId, resourceId }, memory) : undefined;
+  if (!threadEntry) messageList.add(messages, 'input');
 
   // 6. Establish the memory/thread context BEFORE resolving input processors.
   //
@@ -533,23 +531,27 @@ async function prepareInScope<OUTPUT>(
         saveThread: true,
       }));
     threadExists = true;
-    // One run per thread, decided before input processors read history. A read-only run never persists to the
-    // thread, so it runs beside the thread's run as it does under the thread lease, and a resume keeps what its
-    // run decided.
-    if (admitThread && resumedSignalsStored === undefined && !memoryConfig?.readOnly) {
-      await admitThread({ threadId, resourceId });
+
+    const isResume = resumedSignalsStored !== undefined;
+    const isNewWriter = !isResume && !memoryConfig?.readOnly;
+
+    // Before input processors read the history. A read-only run never takes the thread.
+    if (threadEntry && isNewWriter) {
+      await threadEntry.enter();
       holdsThreadInStorage = true;
     }
+
     // A read-only run keeps the in-process queues and leaves the thread's signal run to the run that holds the
-    // thread, even when it was started on a thread held for it. A resume keeps what its run decided. An admitted run
-    // stores its signals whatever its engine.
-    if (resumedSignalsStored ?? ((signalsStoredOption || holdsThreadInStorage) && !memoryConfig?.readOnly)) {
+    // thread, even when it was started on a thread held for it. A resume keeps what its run decided.
+    const newRunStoresSignals = isNewWriter && (signalsStoredOption || holdsThreadInStorage);
+    if (resumedSignalsStored ?? newRunStoresSignals) {
       const store = await pendingSignalsStoreOf(memory);
       if (store) {
         signalsStore = { store, threadId, resourceId };
         // Before the workflow starts, so the run's first claim finds itself named. A resume keeps the run named
-        // as it is: another run may have used the thread since. An admitted run is already named.
-        if (resumedSignalsStored === undefined && !holdsThreadInStorage) await store.setSignalRun({ threadId, runId });
+        // as it is: another run may have used the thread since.
+        const isAlreadyNamed = isResume || holdsThreadInStorage;
+        if (!isAlreadyNamed) await store.setSignalRun({ threadId, runId });
       }
     }
     requestContext.set('MastraMemory', { thread: threadObject, resourceId, memoryConfig });
@@ -582,7 +584,7 @@ async function prepareInScope<OUTPUT>(
   if (resumedSignalsStored && !signalsStore) {
     logger?.error?.('This run keeps its signals in memory storage that this process cannot resolve', { runId });
   }
-  if (admitThread) messageList.add(messages, 'input');
+  if (threadEntry) messageList.add(messages, 'input');
 
   // Resolve the processors now that the memory context is in place.
   const processorStates = new Map<string, ProcessorState>();
@@ -1127,8 +1129,7 @@ async function prepareInScope<OUTPUT>(
             typedAgent.__getEnqueuePendingSignal()({ runId, resourceId, threadId }, signalInput),
         }),
     ...(signalsStore ? { pendingSignalsStore: signalsStore } : {}),
-    // A read-only run of an agent whose runs are admitted takes no lease either.
-    ...(admitThread ? { threadAdmitted: true } : {}),
+    ...(threadEntry ? { threadHold: threadEntry.hold } : {}),
     // The in-process interrupt for a run executing where its signals are sent.
     subscribePendingSignals: listener => typedAgent.__getSubscribePendingSignals()(runId, listener),
     // Thread title generation — mirrors the non-durable `#executeOnFinish` branch,

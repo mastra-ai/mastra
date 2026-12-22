@@ -1,5 +1,4 @@
 import type { MastraMemory } from '../../memory/memory';
-import { RequestContext } from '../../request-context';
 import type { MastraCompositeStore } from '../../storage/base';
 import { hasInMemoryBacking, sameInMemoryBacking } from '../../storage/domains/inmemory-backing';
 import type { MemoryStorage } from '../../storage/domains/memory/base';
@@ -15,36 +14,6 @@ export type AdmissionAnswer = SignalRunAdmissionStore | undefined | Promise<Sign
 export type StoredStartInput = { signal: { id: string }; gone?: boolean };
 
 export type FoundStore = { store: SignalRunAdmissionStore; inProcess: boolean } | 'none';
-
-// TEMP: until the callers use `ThreadHold`.
-export type AdmissionLookup = {
-  requestContext?: RequestContext;
-  memory?: MastraMemory | Promise<MastraMemory | undefined>;
-};
-
-export function runLookup(call: { requestContext?: RequestContext } | undefined): AdmissionLookup {
-  return { requestContext: call?.requestContext ?? new RequestContext() };
-}
-
-export function threadAdmissionStore(agent: unknown, lookup?: AdmissionLookup): AdmissionAnswer {
-  const owner = agent as { __threadAdmissionStore?: (lookup?: AdmissionLookup) => AdmissionAnswer } | undefined;
-  return owner?.__threadAdmissionStore?.(lookup);
-}
-
-export function admittedOrLeased<T>(
-  agent: unknown,
-  admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
-  leased: () => T | Promise<T>,
-  lookup?: AdmissionLookup,
-): T | Promise<T> {
-  const store = threadAdmissionStore(agent, lookup);
-  if (!(store instanceof Promise)) return store ? admitted(store) : leased();
-  return store.then(
-    found => (found ? admitted(found) : leased()),
-    () => leased(),
-  );
-}
-// END TEMP
 
 // Kept per pair of storages, so that a swapped storage is looked up again.
 const foundStores = new WeakMap<object, WeakMap<object, FoundStore | Promise<FoundStore>>>();

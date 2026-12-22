@@ -10,9 +10,9 @@ import type { AgentSignalActiveBehavior, SendAgentSignalAccepted } from './types
 
 /** How an agent's runs hold one thread. The agent's execution engine picks the class. */
 export interface ThreadHold {
-  /** Set while storage has not answered yet. Await it before `usesLease`. */
-  readonly settling: Promise<void> | undefined;
-  /** Whether runs take the thread lease. Throws while `settling`. The hold of a started run never throws. */
+  /** Resolves once storage has said how the thread is held. `undefined` when that is known already. */
+  settle(): Promise<void> | undefined;
+  /** Whether runs take the thread lease. Throws until `settle()` resolved. The hold of a started run never throws. */
   readonly usesLease: boolean;
 
   /** The run on the thread that still executes or is parked. */
@@ -48,7 +48,7 @@ export interface ThreadEntry {
   hold: ThreadHold;
   /** Resolves once the thread is this run's. */
   enter(): Promise<void>;
-  /** Gives the thread back when the run fails before it starts. */
+  /** Gives the thread back when the run entered and then failed before it started. */
   leave(): Promise<void>;
 }
 
@@ -88,10 +88,13 @@ export interface ThreadHoldOptions {
 
 /** The legacy way: plain agents, calls without a `resourceId`, and stores that can't hold threads. */
 export class LeaseThreadHold implements ThreadHold {
-  readonly settling = undefined;
   readonly usesLease = true;
 
   constructor(private readonly options: Pick<ThreadHoldOptions, 'runtime' | 'thread' | 'agent'>) {}
+
+  settle() {
+    return undefined;
+  }
 
   activeRun() {
     return this.runToStop();

@@ -51,7 +51,7 @@ import {
 } from './execution-fence';
 import { withExecutionStreamProducer } from './execution-stream-publisher';
 import type { ExtendedRunRegistry } from './run-registry';
-import { getRunRegistryEntry, isRunRegisteredOnBus } from './run-registry';
+import { getRunRegistryEntry } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun, savedWorkflowState } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
@@ -65,8 +65,7 @@ import {
   loadParkedSnapshot,
   savedRunInput,
 } from './thread-holder';
-import { ThreadTurn } from './thread-turn';
-import type { EnteringRun, ThreadAdmissionRun, ThreadAdmitter, ThreadTurnMode } from './thread-turn';
+import type { EnteringRun } from './thread-turn';
 import type {
   DurableAgentActiveRun,
   DurableAgentListActiveRunsOptions,
@@ -108,7 +107,6 @@ export interface ExecutionStart {
   sharedExecution: boolean;
   /** See `RunRegistryEntry.threadHold`. */
   threadHold?: ThreadHold;
-  threadAdmitted?: boolean;
 }
 
 /**
@@ -810,61 +808,6 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     const recoversCrashedHolders = () => this.recoversCrashedHolders();
     return new DurableThreadHold({ ...options, findStore, recoversCrashedHolders }, store);
   }
-
-  // TEMP: until the callers use `ThreadHold`.
-  async threadHolderRunId(
-    pubsub: PubSub | undefined,
-    thread: { threadId: string; resourceId?: string },
-    admission: SignalRunAdmissionStore | undefined,
-  ): Promise<string | undefined> {
-    if (!admission || !thread.resourceId) return agentThreadStreamRuntime.getThreadLeaseOwnerRunId(pubsub, thread);
-    const { threadId } = thread;
-    const [stored, runId] = await Promise.all([
-      admission.getThreadById({ threadId }),
-      admission.getSignalRun({ threadId }),
-    ]);
-    if (stored?.resourceId !== thread.resourceId || !runId) return undefined;
-    if (!pubsub || reachesOtherProcesses(pubsub) || isRunRegisteredOnBus(runId, pubsub)) return runId;
-    return agentThreadStreamRuntime.getThreadLeaseOwnerRunId(pubsub, thread);
-  }
-
-  async beforeRecoveredRunOld(
-    run: ThreadAdmissionRun,
-    workflowInput: DurableAgenticWorkflowInput,
-    snapshot: WorkflowRunState,
-    entry: { threadAdmitted?: boolean },
-  ): Promise<void> {
-    const { threadId, resourceId } = readRunThread(workflowInput);
-    if (!threadId || !resourceId) return;
-    const takeThread = await this.threadAdmission(run, 'recovery');
-    if (!takeThread) return;
-    if (!workflowInput.state?.memoryConfig?.readOnly) await takeThread({ threadId, resourceId });
-    entry.threadAdmitted = true;
-    const fence = run.executionFence.runFence;
-    if (fence && TERMINAL_WORKFLOW_RUN_STATUSES.has(snapshot.status)) await this.#closeEndedRunSignals(snapshot, fence);
-  }
-
-  async threadAdmission(run: ThreadAdmissionRun, mode: ThreadTurnMode): Promise<ThreadAdmitter | undefined> {
-    const fence = run.executionFence.runFence;
-    const store = fence && (await run.admissionStore());
-    if (!store) return undefined;
-    return async thread => {
-      const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
-      await new ThreadTurn({
-        ...run,
-        thread,
-        mode,
-        fence,
-        store,
-        workflowsStore: workflowsStore!,
-        mastra: this.mastra,
-        agentId: this.id,
-        recoversCrashedHolders: this.recoversCrashedHolders(),
-        waitForHolder: (runId, live) => run.waitForHolder(thread, runId, live),
-      }).take();
-    };
-  }
-  // END TEMP
 
   /** Whether a crashed run that holds a thread is recovered. Otherwise the next run takes the thread over. */
   recoversCrashedHolders(): boolean {
@@ -1671,7 +1614,7 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
     const { runId, pubsub, executionFence, requestContext, threadId, resourceId } = start;
     if (!start.sharedExecution || !pubsub || !requestContext || !executionFence || !threadId) return;
     // Its claim names no thread, so workers renew no lease for it.
-    if (start.threadHold || start.threadAdmitted) {
+    if (start.threadHold) {
       await executionFence.verify();
       return;
     }

@@ -59,10 +59,10 @@ describe('how a durable agent holds a thread', () => {
     const held = hold(async () => store);
 
     expect(held).toBeInstanceOf(DurableThreadHold);
-    expect(() => held.usesLease).toThrow('Await `hold.settling` first');
+    expect(() => held.usesLease).toThrow('Await `hold.settle()` first');
 
-    await held.settling;
-    expect(held.settling).toBeUndefined();
+    await held.settle();
+    expect(held.settle()).toBeUndefined();
     expect(held.usesLease).toBe(false);
   });
 
@@ -72,7 +72,7 @@ describe('how a durable agent holds a thread', () => {
     findStore.mockRejectedValueOnce(new Error('storage unavailable'));
     const held = hold(findStore);
 
-    await held.settling;
+    await held.settle();
     expect(held.usesLease).toBe(true);
 
     expect(await held.reserve('run')).toEqual({ acquired: true, owner: 'run' });

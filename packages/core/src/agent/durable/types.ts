@@ -1100,8 +1100,6 @@ export interface RunRegistryEntry {
   pendingSignalsStore?: ThreadSignalsStore;
   /** Set for a run without a thread lease. Such a read-only run holds nothing and runs beside the holder. @internal */
   threadHold?: ThreadHold;
-  /** Until the callers use `threadHold`. @internal */
-  threadAdmitted?: boolean;
   /**
    * Thread title generation closure — mirrors the non-durable `#executeOnFinish`
    * title-generation branch, which was never ported to the durable finish step

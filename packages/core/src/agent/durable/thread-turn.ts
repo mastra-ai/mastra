@@ -10,18 +10,9 @@ import { RECOVER_RUN_NOT_ACTIVE_ERROR_ID } from './constants';
 import { DurableExecutionFenceError, EXECUTION_ABANDONED_ERROR_ID, EXECUTION_LEASE_TTL_MS } from './execution-fence';
 import type { ExecutionFence } from './execution-fence';
 import { untilAborted } from './run-registry';
-import type { AdmissionAnswer, SignalRunAdmissionStore, StoredStartInput } from './thread-admission';
+import type { SignalRunAdmissionStore, StoredStartInput } from './thread-admission';
 import { loadConsumedSignalIds, loadLoopSnapshot, loadThreadHolder, stoppedStatus } from './thread-holder';
 import type { ThreadHolder } from './thread-holder';
-
-// TEMP: until the callers use `ThreadHold`.
-type ThreadIdentity = { threadId: string; resourceId: string };
-export type ThreadAdmitter = (thread: ThreadIdentity) => Promise<void>;
-export interface ThreadAdmissionRun extends EnteringRun {
-  admissionStore: () => AdmissionAnswer;
-  waitForHolder: (thread: ThreadIdentity, runId: string, live: boolean) => Promise<unknown>;
-}
-// END TEMP
 
 export type ThreadTurnMode = 'start' | 'resume' | 'recovery';
 

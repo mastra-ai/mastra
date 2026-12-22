@@ -321,7 +321,7 @@ export class DurableRunRuntime {
    * memory. Memory that cannot be resolved stays unfenced: the run's own
    * memory writes fail the same way. Warns about a memory store that can't
    * fence when the run is being recovered, or when recovery is automatic.
-   * @returns The memory it resolved, for a caller that needs it next
+   * @returns The resolved memory, so the caller doesn't resolve it again
    */
   async coverMemory(
     fence: ExecutionFence,
@@ -824,8 +824,9 @@ export class DurableRunRuntime {
     if (!wrote && error && (settlement === 'orphaned' || (!totalTimeout && settlement === 'owned'))) {
       await reportError(error);
     }
+    // The claim is free now, so a turn waiting for the thread can take it.
     if (status === 'suspended' && settlement === 'owned') {
-      agentThreadStreamRuntime.announceParkedRunReleased(runId, this.#agent.getPubSub());
+      agentThreadStreamRuntime.announceThreadAvailable(runId, this.#agent.getPubSub());
     }
   }
 
