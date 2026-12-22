@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { standardSchemaToJSONSchema } from '../../schema';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import { MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
@@ -433,18 +434,18 @@ describe('Knowledge semantic search over sequence items', () => {
     ]);
   });
 
-  it('says items are found by meaning when semantic search is on', async () => {
-    const description = knowledge.createTools().knowledge_search!.description!;
-    expect(description).not.toMatch(/keyword only/);
-  });
-
   it('describes search the same way whether or not this Knowledge has semantic search', async () => {
     // A host can list tools from one Knowledge and search through another that has the index,
-    // so the description must stay true either way.
+    // so the description must not say how matching works.
     const plain = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
-    const description = knowledge.createTools().knowledge_search!.description!;
-    expect(plain.createTools().knowledge_search!.description).toBe(description);
-    expect(description).toMatch(/by meaning/);
+    const tool = knowledge.createTools().knowledge_search!;
+    expect(plain.createTools().knowledge_search!.description).toBe(tool.description);
+    const text = JSON.stringify([
+      tool.description,
+      standardSchemaToJSONSchema(tool.inputSchema as never, { io: 'input' }),
+    ]);
+    expect(text).toContain('A search term or short phrase.');
+    expect(text).not.toMatch(/keyword|meaning|semantic|hybrid/i);
   });
 
   describe('importer flushes', () => {
