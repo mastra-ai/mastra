@@ -327,6 +327,8 @@ minimumReleaseAgeExclude:
   - basic-ftp@6.2.4
   # Renovate security update: papaparse@5.7.1
   - papaparse@5.7.1
+  # Renovate security update: koa@3.3.1
+  - koa@3.3.1
 trustPolicyExclude:
   # Vanta 2026-10-02: 7.4.6 fixes GHSA-g84c-rxfj-3j2c; earlier 7.4.x had trusted publisher
   # but 7.4.6 lacks that evidence (pnpm trustPolicy no-downgrade).
