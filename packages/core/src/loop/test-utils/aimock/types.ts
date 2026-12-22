@@ -105,8 +105,8 @@ export interface ScenarioEngineHost {
   getMastra(): any;
   /** Wrap a plain scenario `Agent` for this engine. */
   wrapAgent(agent: any): any;
-  /** Point the shared Mastra's run hooks at a scenario's `mastraRunHooks`, or at none. */
-  setMastraRunHooks?(hooks: RunHooks | undefined): void;
+  /** Point the shared Mastra's run hooks at a scenario's `mastraRunHooks` for its agent, or at none. */
+  setMastraRunHooks?(hooks: RunHooks | undefined, agentId: string): void;
 }
 
 /** All supported engine variants for parameterised test runs. */
