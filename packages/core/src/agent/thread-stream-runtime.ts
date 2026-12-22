@@ -10030,15 +10030,17 @@ export class AgentThreadStreamRuntime {
         ) {
           return;
         }
-        // Storage answered neither question, as in a short outage. That says nothing about the run.
-        const couldNotRead = claim === 'unknown' && storedStatus === undefined;
-        if (couldNotRead) {
+        const storedParked = storedStatus === 'suspended' || storedStatus === 'waiting';
+        const storedEnd =
+          storedStatus !== undefined && storedStatus !== 'missing' && TERMINAL_WORKFLOW_RUN_STATUSES.has(storedStatus);
+        // While the claim can't be read, as in a short outage, only a stored end or park says that the run stopped.
+        if (claim === 'unknown' && !storedParked && !storedEnd) {
           scheduleCheck();
           return;
         }
         stopRemoteRunLeaseWatch(streamId);
         const promptSeen = remoteRunSuspensionPrompts.delete(streamId);
-        const parked = storedStatus === 'suspended' || storedStatus === 'waiting' || promptSeen;
+        const parked = storedParked || promptSeen;
         if (parked) {
           const deferredRecord = deferredRunsByStreamId.get(streamId);
           if (deferredRecord) {
