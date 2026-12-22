@@ -931,6 +931,65 @@ export function createTimeTravelWorkflows(ctx: WorkflowCreatorContext) {
     };
   }
 
+  // Test: the same, when the loop body is a nested workflow
+  for (const loopType of ['dountil', 'dowhile'] as const) {
+    const inputs: number[] = [];
+    const counts: number[] = [];
+    let failures = 0;
+
+    const call = createStep({
+      id: 'call',
+      inputSchema: z.object({ n: z.number() }),
+      outputSchema: z.object({ n: z.number() }),
+      execute: async ({ inputData }) => {
+        inputs.push(inputData.n);
+        if (inputData.n === 1 && failures++ === 0) {
+          throw new Error('transient failure');
+        }
+        return { n: inputData.n + 1 };
+      },
+    });
+
+    const bodyId = `timetravel-loop-nested-${loopType}-body`;
+    const body = createWorkflow({
+      id: bodyId,
+      inputSchema: z.object({ n: z.number() }),
+      outputSchema: z.object({ n: z.number() }),
+      steps: [call],
+    })
+      .then(call)
+      .commit();
+
+    const id = `timetravel-loop-nested-${loopType}-workflow`;
+    const workflow = createWorkflow({
+      id,
+      inputSchema: z.object({ n: z.number() }),
+      outputSchema: z.object({ n: z.number() }),
+      steps: [body],
+    });
+    const condition = async ({ iterationCount }: { iterationCount: number }) => {
+      counts.push(iterationCount);
+      return loopType === 'dountil' ? iterationCount >= 3 : iterationCount < 3;
+    };
+    if (loopType === 'dountil') {
+      workflow.dountil(body, condition).commit();
+    } else {
+      workflow.dowhile(body, condition).commit();
+    }
+
+    workflows[id] = {
+      workflow,
+      mocks: {},
+      resetMocks: () => {
+        inputs.length = 0;
+        counts.length = 0;
+        failures = 0;
+      },
+      getInputs: () => [...inputs],
+      getCounts: () => [...counts],
+    };
+  }
+
   // Test: should throw error if trying to timetravel a workflow execution that is still running
   {
     mockRegistry.register('timetravel-error-running:step1', () => vi.fn().mockResolvedValue({ step1Result: 2 }));
@@ -1919,6 +1978,28 @@ export function createTimeTravelTests(ctx: WorkflowTestContext, registry?: Workf
 
         expect(resumed.status).toBe('success');
         expect(resumed.result).toEqual({ n: 3 });
+        expect(entry.getInputs()).toEqual([0, 1, 1, 2]);
+        expect(entry.getCounts()).toEqual([1, 2, 3]);
+      },
+    );
+
+    it.skipIf(skipTests.timeTravelLoopIterationCount || !timeTravel).each(['dountil', 'dowhile'] as const)(
+      'should continue a %s loop iterationCount when time travelling into a failed nested workflow iteration',
+      async loopType => {
+        const entry = registry![`timetravel-loop-nested-${loopType}-workflow`]!;
+        entry.resetMocks?.();
+        const runId = randomUUID();
+
+        const failed = await execute(entry.workflow, { n: 0 }, { runId });
+        expect(failed.status).toBe('failed');
+
+        const recovered = await timeTravel!(entry.workflow, {
+          step: [`timetravel-loop-nested-${loopType}-body`, 'call'],
+          runId,
+        });
+
+        expect(recovered.status).toBe('success');
+        expect(recovered.result).toEqual({ n: 3 });
         expect(entry.getInputs()).toEqual([0, 1, 1, 2]);
         expect(entry.getCounts()).toEqual([1, 2, 3]);
       },

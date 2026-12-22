@@ -113,4 +113,50 @@ describe('time travel and loop iterationCount (default engine)', () => {
     expect(result).toMatchObject({ status: 'success', result: { n } });
     expect(counts).toEqual(expectedCounts);
   });
+
+  it('keeps the recorded iteration input when the previous step context has no output', async () => {
+    const { workflow, inputs, counts, reset } = setup();
+    const runId = randomUUID();
+    await (await workflow.createRun({ runId })).start({ inputData: { n: 0 } });
+
+    reset();
+    const result = await (
+      await workflow.createRun({ runId })
+    ).timeTravel({
+      step: 'call',
+      resumeData: { approved: true },
+      context: { prep: { status: 'success', payload: { n: 0 }, startedAt: Date.now(), endedAt: Date.now() } as any },
+    });
+
+    expect(result).toMatchObject({ status: 'success', result: { n: 3 } });
+    expect(inputs).toEqual([1, 2]);
+    expect(counts).toEqual([2, 3]);
+  });
+
+  it('keeps a recorded null iteration input', async () => {
+    const inputs: unknown[] = [];
+    let failures = 0;
+    const call = createStep({
+      id: 'call',
+      inputSchema: z.any(),
+      outputSchema: z.any(),
+      execute: async ({ inputData }) => {
+        inputs.push(inputData);
+        if (failures++ === 0) throw new Error('transient failure');
+        return null;
+      },
+    });
+    const workflow = createWorkflow({ id: 'timetravel-loop-null-input', inputSchema: z.any(), outputSchema: z.any() })
+      .dountil(call, async ({ iterationCount }) => iterationCount >= 2)
+      .commit();
+    new Mastra({ workflows: { workflow }, storage: new MockStore(), logger: false });
+    const runId = randomUUID();
+    const failed = await (await workflow.createRun({ runId })).start({ inputData: null });
+    expect(failed.status).toBe('failed');
+
+    const result = await (await workflow.createRun({ runId })).timeTravel({ step: 'call' });
+
+    expect(result.status).toBe('success');
+    expect(inputs).toEqual([null, null, null]);
+  });
 });

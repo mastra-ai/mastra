@@ -597,7 +597,7 @@ export const createTimeTravelExecutionParams = (params: {
     let callerOverridesStepPayload = inputData !== undefined;
     if (prevStep) {
       const prevStepIds = getStepIds(prevStep);
-      callerOverridesStepPayload ||= prevStepIds.some(stepId => context?.[stepId] !== undefined);
+      callerOverridesStepPayload ||= prevStepIds.some(stepId => context?.[stepId]?.output !== undefined);
       if (prevStepIds.length > 0) {
         if (prevStepIds.length === 1) {
           stepPayload = (stepResults?.[prevStepIds[0]!] as any)?.output ?? {};
@@ -681,6 +681,11 @@ export const createTimeTravelExecutionParams = (params: {
       // resume with the recorded iteration's input unless the caller supplied a new one.
       const resumesRecordedIteration =
         iterationCount !== undefined && steps.includes(stepId) && !callerOverridesStepPayload;
+      // Checked by presence, so a recorded null input stays null.
+      const replaysRecordedPayload =
+        resumesRecordedIteration &&
+        (context?.[stepId]?.payload ?? undefined) === undefined &&
+        'payload' in (snapshotContext[stepId] ?? {});
       const nestedRunMetadata = nestedRunIdentity(snapshotContext[stepId], entry.type === 'foreach');
       // A target in the first entry has no previous step, so it replays the workflow input the
       // default engine also gives it, kept even when null or undefined instead of becoming {}
@@ -694,11 +699,9 @@ export const createTimeTravelExecutionParams = (params: {
         payload:
           isFirstEntryTarget && !resumesRecordedIteration
             ? firstEntryInput
-            : (context?.[stepId]?.payload ??
-              (resumesRecordedIteration ? snapshotContext[stepId]?.payload : undefined) ??
-              stepPayload ??
-              snapshotContext[stepId]?.payload ??
-              {}),
+            : replaysRecordedPayload
+              ? snapshotContext[stepId].payload
+              : (context?.[stepId]?.payload ?? stepPayload ?? snapshotContext[stepId]?.payload ?? {}),
         output: isCompleteStatus
           ? (context?.[stepId]?.output ?? stepOutput ?? snapshotContext[stepId]?.output ?? {})
           : undefined,
