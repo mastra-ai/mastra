@@ -176,7 +176,7 @@ export function recordCompletedStepsUsage(
 
 /** Reports a run that was aborted. Every process that reports the abort sends the same event id. */
 export async function fireDurableAbortHooks(event: Omit<RunHookEvent, 'eventId'>, lookup: AgentLookup): Promise<void> {
-  await fireDurableRunHooks('onAbort', { eventId: runHookEventId(event.runId, 'abort'), ...event }, lookup);
+  await fireDurableRunHooks('onAbort', { ...event, eventId: runHookEventId(event.runId, 'abort') }, lookup);
 }
 
 /**

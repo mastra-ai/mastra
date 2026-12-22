@@ -12,7 +12,7 @@ import { InMemoryStore } from '../../../storage';
 import { MockStore } from '../../../storage/mock';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
-import { resolveAgentScopes } from '../../scopes';
+import { getRunAgentScopes, resolveAgentScopes } from '../../scopes';
 import { createDurableAgent } from '../create-durable-agent';
 import { createEventedAgent } from '../create-evented-agent';
 import { prepareForDurableExecution } from '../preparation';
@@ -239,6 +239,38 @@ describe.each([
     resumed.cleanup();
     initial.cleanup();
   });
+
+  it.each([
+    ['holds', false, ['org:a']],
+    ['was narrowed to', true, []],
+  ] as const)(
+    'reports a parked run aborted on a fresh process with the scopes it %s',
+    async (_label, suspendInTool, expected) => {
+      const storage = new MockStore();
+      const initialAgent = approvalAgent({}, false, suspendInTool);
+      new Mastra({ logger: false, storage, agents: { scopedAgent: initialAgent.agent } });
+      let suspended: unknown;
+      const initial = await initialAgent.agent.stream('go', {
+        scopes: ['org:a'],
+        onSuspended: data => (suspended = data),
+      });
+      await vi.waitFor(() => expect(suspended).toBeDefined());
+      initial.cleanup();
+      globalRunRegistry.clear();
+
+      const reported: string[][] = [];
+      const target = approvalAgent(
+        { runHooks: { onAbort: ({ requestContext }) => void reported.push(getRunAgentScopes(requestContext)) } },
+        true,
+        suspendInTool,
+      );
+      new Mastra({ logger: false, storage, agents: { scopedAgent: target.agent } });
+      // The server's abort route: this process never held the run, so the abort cancels it in storage.
+      await expect(target.agent.__abortRunAcknowledged(initial.runId)).resolves.toBe(true);
+      await vi.waitFor(() => expect(reported).toHaveLength(1));
+      expect(reported).toEqual([expected]);
+    },
+  );
 
   it('resume keeps the suspended run scopes and accepts a subset from middleware', async () => {
     const { agent, initial, toolSeen } = await suspendForApproval(['org:a', 'resource:u1', 'thread:t1', 'team:core']);

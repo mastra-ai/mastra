@@ -143,8 +143,10 @@ export function createMapResultsStep<OUTPUT = undefined>({
     let runUsage: RunHookUsage | undefined = resumedUsage;
     let errorReported = false;
     let abortReported = false;
+    let abortReport: Promise<void> | undefined;
     const reportAbort = async () => {
-      if (abortReported) return;
+      // A run that failed at its deadline ended there; a caller abort after that doesn't end it again.
+      if (abortReported || errorReported) return;
       abortReported = true;
       const event = { ...runHookEvent('abort'), eventId: runHookEventId(runId, 'abort') };
       await fireRunHooks(runHooks, 'onAbort', event, capabilities.logger);
@@ -578,6 +580,8 @@ export function createMapResultsStep<OUTPUT = undefined>({
                 output: { status: 'aborted', reason: 'abort' },
               });
               // The aborted finish payload is synthetic; the caller already received onAbort.
+              // The run's stream ends here, past its deadline's reach, so it waits for the abort report.
+              await abortReport;
               return;
             }
 
@@ -707,7 +711,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
         onAbort: async (event: { steps: any[]; text?: string }) => {
           // The loop also calls onAbort when the run's deadline passes; that run failed, and onError reports it.
           // The run's deadline still runs while onAbort does, so a slow hook must not hold the run up.
-          if (options.abortSignal?.aborted) void reportAbort();
+          if (options.abortSignal?.aborted) abortReport = reportAbort();
           await options.onAbort?.(event);
         },
         abortSignal: options.abortSignal,

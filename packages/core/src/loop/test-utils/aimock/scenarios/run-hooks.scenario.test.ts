@@ -143,6 +143,13 @@ function recordingHooks(level: string, log: Logged[]): RunHooks {
 
 const sequence = (log: Logged[]) => log.map(({ level, hook }) => `${level}:${hook}`);
 
+/** Gives a late abort report the chance to land, then checks the run can still resume from storage. */
+async function expectStillSuspended(agent: any, runId: string, thread: { threadId: string; resourceId: string }) {
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const { runs } = await agent.listSuspendedRuns(thread);
+  expect(runs.map((run: { runId: string }) => run.runId)).toContain(runId);
+}
+
 function toolThenAnswer(llm: any) {
   llm.on(
     { endpoint: 'chat', hasToolResult: false },
@@ -632,6 +639,44 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     }
   }, 20_000);
 
+  it('report only the failure of a run that passed its deadline, when the caller aborts it afterwards', async () => {
+    const deadlineMs = engine === 'inngest' ? 2_500 : 500;
+    const log: Logged[] = [];
+    const controller = new AbortController();
+
+    await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup: lookupTool() },
+      stopWhen: stepCountIs(5),
+      inputProcessors: [
+        {
+          id: 'slow-second-step',
+          // The second step is still preparing when the deadline passes, and goes on after the run reported it.
+          processInputStep: async ({ stepNumber, abortSignal }: ProcessInputStepArgs) => {
+            if (stepNumber !== 1) return {};
+            // The caller gives up on the run just after its deadline passes.
+            abortSignal?.addEventListener('abort', () => setTimeout(() => controller.abort(), 100), { once: true });
+            await new Promise(resolve => setTimeout(resolve, deadlineMs + 1_500));
+            return {};
+          },
+        },
+      ],
+      runHooks: recordingHooks('agent', log),
+      abortSignal: controller.signal,
+      modelSettings: { timeout: { totalMs: deadlineMs } },
+      onError: () => {},
+      fixtures: toolThenAnswer,
+    });
+
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onError'), { timeout: 10_000 });
+    // Absence can't be polled for, so give the second step time to go on.
+    await new Promise(resolve => setTimeout(resolve, deadlineMs + 2_500));
+    const reports = log.filter(entry => entry.hook !== 'onStepFinish');
+    expect(reports.map(entry => entry.hook)).toEqual(reports.map(() => 'onError'));
+  }, 20_000);
+
   it('report a tool call waiting for approval, then the steps after it is approved', async () => {
     const log: Logged[] = [];
 
@@ -702,6 +747,42 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     expect(abort.eventId).toBe(`${output.runId}:abort`);
   });
 
+  // A durable run reports its abort after its stream ends, in the step that ends the run, which its worker waits for.
+  (isDurableEngineVariant(engine) ? it.skip : it)(
+    'report a run aborted while it streams before its stream ends',
+    async () => {
+      const log: Logged[] = [];
+      const llm = getMock();
+      llm.on({ endpoint: 'chat' }, { content: LONG_REPLY }, { chunkSize: 4, latency: 30 });
+      const hooks = recordingHooks('agent', log);
+      const { agent } = await createSharedAgent(llm, {
+        engine,
+        runHooks: {
+          ...hooks,
+          onAbort: async (event: any) => {
+            await new Promise(resolve => setTimeout(resolve, 300));
+            await hooks.onAbort!(event);
+          },
+        },
+      });
+      const controller = new AbortController();
+
+      const result: any = await agent.stream('What is the status of alpha?', { abortSignal: controller.signal });
+      const output = result.output ?? result;
+      try {
+        for await (const chunk of output.fullStream) {
+          if (chunk.type === 'text-delta') controller.abort();
+        }
+      } catch {
+        // Durable streams can reject with AbortError after the abort chunk.
+      }
+      result.cleanup?.();
+
+      // A short-lived process may exit once the stream ends, so the hook must have run by then.
+      expect(sequence(log)).toEqual(['agent:onAbort']);
+    },
+  );
+
   it.each(['runHooks.onAbort', "the call's onAbort"])(
     'report a run aborted before its deadline as aborted, when %s outlasts the deadline',
     async slow => {
@@ -748,7 +829,7 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     30_000,
   );
 
-  it('report how a run aborted after its last step ends, once', async () => {
+  it('report a run aborted after its last step ends once: aborted on the regular loop, finished on a durable engine', async () => {
     const log: Logged[] = [];
     const llm = getMock();
     llm.on({ endpoint: 'chat' }, { content: ANSWER, usage: { input_tokens: 4, output_tokens: 6 } });
@@ -767,10 +848,11 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     }
     result.cleanup?.();
 
-    const terminal = () => sequence(log).filter(entry => entry === 'agent:onFinish' || entry === 'agent:onAbort');
-    await vi.waitFor(() => expect(terminal()).toHaveLength(1));
+    // The regular loop sees the caller's abort once its last step ends. A durable run has finished by then.
+    const expected = isDurableEngineVariant(engine) ? 'agent:onFinish' : 'agent:onAbort';
+    await vi.waitFor(() => expect(sequence(log)).toContain(expected));
     await new Promise(resolve => setTimeout(resolve, 100));
-    expect(terminal()).toHaveLength(1);
+    expect(sequence(log)).toEqual(['agent:onStepFinish', expected]);
   });
 
   it('report a run aborted while it waits for approval', async () => {
@@ -811,7 +893,7 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     if (engine !== 'inngest') expect(getRunAgentScopes(log[1]!.event.requestContext)).toContain('org:a');
   }, 30_000);
 
-  it("report a run aborted through its thread's subscription once its stream ended waiting for approval", async () => {
+  it("report a run aborted through its thread's subscription once its stream ended waiting for approval, when the abort ends it in storage", async () => {
     const log: Logged[] = [];
     const llm = getMock();
     toolThenAnswer(llm);
@@ -840,14 +922,23 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
       subscription.unsubscribe();
     }
 
+    if (!isDurableEngineVariant(engine) || engine === 'inngest') {
+      // The subscription only releases a parked run on the regular loop and on Inngest. Its stored run can still resume,
+      // so it isn't reported as aborted.
+      await expectStillSuspended(agent, output.runId, thread);
+      expect(sequence(log)).toEqual(['agent:onSuspend']);
+      return;
+    }
     await vi.waitFor(() => expect(sequence(log)).toContain('agent:onAbort'));
     await new Promise(resolve => setTimeout(resolve, 100));
     expect(sequence(log)).toEqual(['agent:onSuspend', 'agent:onAbort']);
     expect(log[1]!.event).toMatchObject({ runId: output.runId, eventId: `${output.runId}:abort`, ...thread });
     expect(log[1]!.event.requestContext.get('tenant')).toBe('acme');
+    const { runs } = await agent.listSuspendedRuns(thread);
+    expect(runs.map((run: { runId: string }) => run.runId)).not.toContain(output.runId);
   }, 30_000);
 
-  it("report a run aborted through another process's subscription to its thread once its stream ended waiting for approval", async () => {
+  it("leave a parked run that another process's subscription aborted unreported while its stored run can still resume", async () => {
     const log: Logged[] = [];
     const llm = getMock();
     toolThenAnswer(llm);
@@ -874,11 +965,9 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
       await vi.waitFor(() => expect(subscription.activeRunId()).toBe(output.runId));
       expect(subscription.abort()).toBe(true);
 
-      await vi.waitFor(() => expect(sequence(log)).toContain('agent:onAbort'));
-      await new Promise(resolve => setTimeout(resolve, 100));
-      expect(sequence(log)).toEqual(['agent:onSuspend', 'agent:onAbort']);
-      expect(log[1]!.event).toMatchObject({ runId: output.runId, eventId: `${output.runId}:abort`, ...thread });
-      expect(log[1]!.event.requestContext.get('tenant')).toBe('acme');
+      // The process holding the run only releases it; nothing ends it in storage.
+      await expectStillSuspended(agent, output.runId, thread);
+      expect(sequence(log)).toEqual(['agent:onSuspend']);
     } finally {
       subscription.unsubscribe();
     }
@@ -933,7 +1022,9 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
         resourceId: 'user-1',
       });
       expect(log[1]!.event.requestContext.get('tenant')).toBe('acme');
-      expect(getRunAgentScopes(log[1]!.event.requestContext)).toContain('org:a');
+      // The report carries the scopes the run's checkpoints hold. Inngest's tool step parks without the run's scopes.
+      if (engine === 'inngest') expect(getRunAgentScopes(log[1]!.event.requestContext)).toEqual([]);
+      else expect(getRunAgentScopes(log[1]!.event.requestContext)).toContain('org:a');
     },
     30_000,
   );
