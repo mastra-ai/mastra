@@ -303,6 +303,7 @@ const processedInputSchemaCache = new WeakMap<
   object,
   Map<string, { schemaToUse: StandardSchemaWithJSON; json: ReturnType<typeof standardSchemaToJSONSchema> }>
 >();
+const processedOutputSchemaCache = new WeakMap<object, ReturnType<typeof standardSchemaToJSONSchema>>();
 const compatValidationSchemaCache = new WeakMap<object, Map<string, StandardSchemaWithJSON | undefined>>();
 
 export class CoreToolBuilder extends MastraBase {
@@ -1291,12 +1292,15 @@ export class CoreToolBuilder extends MastraBase {
     // Validation layers differ from schemaCompatLayers only for a strict: false tool on a model.
     const validationKey =
       validationLayers === schemaCompatLayers ? compatKey : JSON.stringify(['non-strict', model?.provider, model?.modelId]);
+    // Key caches on the tool's own schema object: `originalSchema` is a fresh wrapper for JSON Schema inputs.
+    const schemaCacheKey: object | undefined =
+      parameters && (typeof parameters === 'object' || typeof parameters === 'function') ? parameters : undefined;
     let inputValidationSchema: StandardSchemaWithJSON | undefined;
-    if (originalSchema && typeof originalSchema === 'object') {
-      let cacheForSchema = compatValidationSchemaCache.get(originalSchema);
+    if (schemaCacheKey) {
+      let cacheForSchema = compatValidationSchemaCache.get(schemaCacheKey);
       if (!cacheForSchema) {
         cacheForSchema = new Map();
-        compatValidationSchemaCache.set(originalSchema, cacheForSchema);
+        compatValidationSchemaCache.set(schemaCacheKey, cacheForSchema);
       }
       if (cacheForSchema.has(validationKey)) {
         inputValidationSchema = cacheForSchema.get(validationKey);
@@ -1313,10 +1317,10 @@ export class CoreToolBuilder extends MastraBase {
       if (isStandardSchemaWithJSON(originalSchema)) {
         // Converting a schema to model-facing JSON Schema is expensive and the result only depends on the
         // schema and the compat inputs, so reuse it across builds. Each build gets its own copy of the JSON.
-        let cacheForSchema = processedInputSchemaCache.get(originalSchema);
+        let cacheForSchema = schemaCacheKey ? processedInputSchemaCache.get(schemaCacheKey) : undefined;
         if (!cacheForSchema) {
           cacheForSchema = new Map();
-          processedInputSchemaCache.set(originalSchema, cacheForSchema);
+          if (schemaCacheKey) processedInputSchemaCache.set(schemaCacheKey, cacheForSchema);
         }
         let cached = cacheForSchema.get(compatKey);
         if (!cached) {
@@ -1380,7 +1384,12 @@ export class CoreToolBuilder extends MastraBase {
 
     if (outputSchema) {
       if (isStandardSchemaWithJSON(outputSchema)) {
-        processedOutputSchema = standardSchemaToJSONSchema(outputSchema, { io: 'output' });
+        let outputJson = processedOutputSchemaCache.get(outputSchema);
+        if (!outputJson) {
+          outputJson = standardSchemaToJSONSchema(outputSchema, { io: 'output' });
+          processedOutputSchemaCache.set(outputSchema, outputJson);
+        }
+        processedOutputSchema = structuredClone(outputJson);
       } else {
         processedOutputSchema = applyCompatLayer({
           schema: outputSchema,

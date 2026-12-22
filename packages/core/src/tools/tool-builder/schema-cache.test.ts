@@ -83,4 +83,50 @@ describe('CoreToolBuilder input schema reuse (#32864)', () => {
     expect(spy.mock.calls.length).toBeGreaterThan(afterFirst);
     spy.mockRestore();
   });
+
+  it('converts an unchanged tool output schema once across repeated builds', () => {
+    const tool = createTool({
+      id: 'out',
+      description: 'out',
+      inputSchema: z.object({ q: z.string() }),
+      outputSchema: z.object({ r: z.string() }),
+      execute: async () => ({ r: '' }),
+    });
+    const schema = tool.outputSchema as any;
+    const std = schema['~standard'];
+    let calls = 0;
+    Object.defineProperty(schema, '~standard', {
+      configurable: true,
+      value: {
+        ...std,
+        jsonSchema: { ...std.jsonSchema, output: (o: any) => (calls++, std.jsonSchema.output(o)) },
+      },
+    });
+    const model = openai('gpt-4o-mini');
+    const first = build(tool, model).outputSchema as any;
+    const afterFirst = calls;
+    expect(afterFirst).toBeGreaterThan(0);
+    first.properties.r.description = 'mutated';
+    for (let i = 0; i < 5; i++) build(tool, model);
+    expect(calls).toBe(afterFirst);
+    expect((build(tool, model).outputSchema as any).properties.r.description).toBeUndefined();
+  });
+
+  it('reuses the conversion for a plain JSON Schema tool input', () => {
+    const spy = vi.spyOn(OpenAISchemaCompatLayer.prototype, 'processToCompatSchema');
+    const tool = {
+      id: 'json',
+      description: 'json',
+      parameters: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] },
+      execute: async () => ({}),
+    };
+    const model = openai('gpt-4o-mini');
+    const first = (build(tool, model).parameters as any).jsonSchema;
+    const afterFirst = spy.mock.calls.length;
+    expect(afterFirst).toBeGreaterThan(0);
+    for (let i = 0; i < 5; i++) build(tool, model);
+    expect(spy.mock.calls.length).toBe(afterFirst);
+    expect((build(tool, model).parameters as any).jsonSchema).toEqual(first);
+    spy.mockRestore();
+  });
 });
