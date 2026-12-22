@@ -5,10 +5,10 @@
  * resumable streams. If a client disconnects and reconnects, they can
  * receive missed events from the cache.
  *
- * ## Factory Functions
+ * ## Execution engines
  *
- * - `createDurableAgent({ agent })` - Local execution with resumable streams
- * - `createEventedAgent({ agent })` - Built-in evented workflow engine (fire-and-forget)
+ * - `new Agent({ ..., durable: { executionEngine: 'default' } })` - Local execution with resumable streams
+ * - `new Agent({ ..., durable: { executionEngine: 'evented' } })` - Built-in evented workflow engine (fire-and-forget)
  * - `createInngestAgent({ agent, inngest })` - Inngest durable execution (from @mastra/inngest)
  *
  * ## Class Hierarchy
@@ -29,20 +29,19 @@
  * @example Basic usage with resumable streams
  * ```typescript
  * import { Agent } from '@mastra/core/agent';
- * import { createDurableAgent } from '@mastra/core/agent/durable';
  *
  * const agent = new Agent({
  *   id: 'my-agent',
+ *   name: 'My Agent',
  *   instructions: 'You are a helpful assistant',
- *   model: openai('gpt-4'),
+ *   model: 'openai/gpt-6.2-sol',
+ *   durable: { executionEngine: 'default' },
  * });
  *
- * // Wrap with resumable streams
- * const durableAgent = createDurableAgent({ agent });
+ * const mastra = new Mastra({ agents: { myAgent: agent }, storage });
  *
- * const { output, runId, cleanup } = await durableAgent.stream('Hello!');
- * const text = await output.text;
- * cleanup();
+ * const stream = await agent.stream('Hello!');
+ * const text = await stream.text;
  * ```
  *
  * @example Custom cache backend (e.g., Redis)
@@ -50,9 +49,12 @@
  * import { RedisServerCache } from '@mastra/redis';
  * import Redis from 'ioredis';
  *
- * const durableAgent = createDurableAgent({
- *   agent,
- *   cache: new RedisServerCache({ client: new Redis('redis://...') }),
+ * const agent = new Agent({
+ *   ...config,
+ *   durable: {
+ *     executionEngine: 'default',
+ *     cache: new RedisServerCache({ client: new Redis('redis://...') }),
+ *   },
  * });
  * ```
  *
@@ -61,7 +63,8 @@
  * const mastra = new Mastra({
  *   cache: new RedisServerCache({ client: new Redis('redis://...') }),
  *   agents: {
- *     myAgent: createDurableAgent({ agent }), // Inherits Redis cache from Mastra
+ *     // Inherits the Redis cache from Mastra
+ *     myAgent: new Agent({ ...config, durable: { executionEngine: 'default' } }),
  *   },
  * });
  * ```

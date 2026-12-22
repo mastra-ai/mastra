@@ -117,7 +117,8 @@ function isActiveSnapshot(snapshot: WorkflowRunState | null | undefined): boolea
 
 export interface DurableWorkflowOptions {
   maxSteps?: number;
-  storesRunsInJournal: boolean;
+  /** The agent's configured storage version. Undefined takes the engine's default. */
+  storageVersion?: 1 | 2;
   shouldPersistSnapshot?: ShouldPersistSnapshotFn;
   logger: IMastraLogger;
   guardrailLogger?: IMastraLogger;
@@ -157,6 +158,9 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   get durable(): true {
     return true;
   }
+
+  /** Storage version of new runs when the agent doesn't set `storageVersion`. */
+  readonly defaultStorageVersion: 1 | 2 = 1;
 
   /** Default-engine runs publish from the process that executes them. */
   usesSharedRunLog(_logger: IMastraLogger): boolean {
@@ -816,7 +820,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       // in-process engine (see resolveWorkflowEngine).
       engine: this.resolveWorkflowEngine(options.logger),
       shouldPersistSnapshot: this.resolveShouldPersistSnapshot(options.shouldPersistSnapshot),
-      autoStorageVersion: options.storesRunsInJournal,
+      autoStorageVersion: (options.storageVersion ?? this.defaultStorageVersion) === 2,
     });
   }
 
@@ -832,7 +836,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
 
   getWorkflow(options: DurableWorkflowOptions) {
     if (!this.#workflow) {
-      if (options.storesRunsInJournal) {
+      // Only an explicit version 2 warns: the default falls back to version 1 silently.
+      if (options.storageVersion === 2) {
         // Workflow creation is synchronous; inspect the registered store without initializing it.
         const storage = this.mastra?.getStorage();
         const workflowsStore = storage?.stores?.workflows;
@@ -907,12 +912,13 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       error.name = typeof serialized.details?.name === 'string' ? serialized.details.name : 'Error';
       return markErrorForStreamRejection(error);
     }
+    const error = new Error(typeof serialized.message === 'string' ? serialized.message : fallbackMessage);
+    const { status, code, expose } = serialized as { status?: unknown; code?: unknown; expose?: unknown };
+    if (typeof status === 'number') Object.assign(error, { status });
+    if (typeof code === 'string' || typeof code === 'number') Object.assign(error, { code });
+    if (typeof expose === 'boolean') Object.assign(error, { expose });
     // Kept for onError, but hidden from callers that serialize the error.
-    return withRunUsage(
-      new Error(typeof serialized.message === 'string' ? serialized.message : fallbackMessage),
-      runUsageOf(workflowError),
-      false,
-    );
+    return withRunUsage(error, runUsageOf(workflowError), false);
   }
   workflowExecutionError(workflowError: unknown, fallbackMessage: string): Error {
     const serialized = (workflowError ?? {}) as { code?: unknown; id?: unknown };
@@ -1329,6 +1335,9 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
 export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
   #warnedUnfencedSharedExecution = false;
   #resolvedWorkflowEngine: 'default' | 'evented' | null = null;
+
+  // On version 1, an evented run publishes megabytes of workflow events (#30236).
+  override readonly defaultStorageVersion: 1 | 2 = 2;
 
   /** Evented workers may run in another process, which a `stopWhen` function cannot reach. */
   static override inheritedOptionWarnings(options: InheritedExecutionOptions): { kind: string; message: string }[] {

@@ -511,7 +511,7 @@ const response = await agent.generate("Hello!", {
     },
     {
         "name": "promptCacheOptions",
-        "type": "{ mode?: \"implicit\" | \"explicit\" | undefined; ttl?: \"30m\" | \"12h\" | undefined; prewarm?: boolean | undefined; } | undefined",
+        "type": "{ mode?: \"implicit\" | \"explicit\" | undefined; ttl?: \"30m\" | \"12h\" | undefined; prewarm?: boolean | undefined; comparisonResponseId?: string | undefined; } | undefined",
         "description": "",
         "isOptional": true
     },
@@ -588,6 +588,12 @@ const response = await agent.generate("Hello!", {
         "isOptional": true
     },
     {
+        "name": "textFormat",
+        "type": "{ type: \"text\"; } | { type: \"json_schema\"; name: string; schema: Record<string, JSONValue>; description?: string | undefined; strict?: boolean | undefined; } | undefined",
+        "description": "",
+        "isOptional": true
+    },
+    {
         "name": "truncation",
         "type": "\"auto\" | \"disabled\" | null | undefined",
         "description": "",
@@ -601,7 +607,7 @@ const response = await agent.generate("Hello!", {
     },
     {
         "name": "systemMessageMode",
-        "type": "\"developer\" | \"system\" | \"remove\" | undefined",
+        "type": "\"system\" | \"developer\" | \"remove\" | undefined",
         "description": "",
         "isOptional": true
     },

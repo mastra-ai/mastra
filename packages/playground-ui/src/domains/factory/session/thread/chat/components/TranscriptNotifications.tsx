@@ -49,7 +49,6 @@ export function NotificationCard({ entry }: { entry: NotificationEntry }) {
   const waiting = waitingSession(entry);
   const activity = (
     <NotificationActivity
-      appearance="inline"
       state={presentation.state}
       label={entry.source ?? 'notification'}
       message={entry.message}
@@ -168,13 +167,7 @@ export function NotificationSummaryCard({ entry }: { entry: NotificationSummaryE
   const urgent = (entry.byPriority.urgent ?? 0) > 0 || (entry.byPriority.high ?? 0) > 0;
 
   return (
-    <Activity
-      foldable={false}
-      appearance="inline"
-      prominent
-      data-notification-state="summary"
-      aria-label="Notification summary"
-    >
+    <Activity foldable={false} prominent data-notification-state="summary" aria-label="Notification summary">
       <ActivityHeader>
         <ActivityIcon>
           <IconBell2 tone={urgent ? 'warning' : undefined} aria-hidden />

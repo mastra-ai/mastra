@@ -366,6 +366,21 @@ export interface SendAgentStreamResumeResult {
   toolCallId?: string;
 }
 
+/**
+ * @internal Optional capability for agents (e.g. the Inngest durable wrapper)
+ * that report a tool suspension before `listSuspendedRuns()` can see it.
+ * Resolves `true` once the exact suspended tool call is listed, or `false`
+ * after a bounded wait. It never resumes or claims the run.
+ */
+export interface SuspendedRunVisibilityWaiter {
+  __waitForSuspendedRunVisibility(address: {
+    threadId: string;
+    resourceId: string;
+    runId: string;
+    toolCallId: string;
+  }): Promise<boolean>;
+}
+
 export type SendAgentStateSignalOptions<OUTPUT = unknown> = SendAgentSignalOptions<OUTPUT>;
 
 export type SendAgentStateSignalResult<OUTPUT = unknown> =
@@ -448,11 +463,16 @@ export interface AgentSubscribeToThreadOptions extends AgentThreadIdentityOption
    * newer than that history, then live parts. Pending approval and suspension
    * chunks are always emitted.
    */
-  withInitialHistory?: boolean | { perPage?: number };
+  withInitialHistory?: boolean | { perPage?: number | false };
   /** Emit ordered thread-run-status chunks, including retained outcomes. Defaults to false. */
   withRunStatus?: boolean;
   /** Request context used to resolve the agent's memory when loading initial history. */
   requestContext?: RequestContext;
+  /**
+   * Ends this subscription when aborted, including while it is still loading history, in which case
+   * `subscribeToThread` rejects with the abort reason. Runs on the thread are not affected.
+   */
+  abortSignal?: AbortSignal;
 }
 
 export interface AgentThreadSubscription<
@@ -542,7 +562,8 @@ export type StructuredOutputOptions<OUTPUT = {}> = StructuredOutputOptionsBase<O
 };
 
 export type PublicStructuredOutputOptions<OUTPUT = {}> = StructuredOutputOptionsBase<OUTPUT> & {
-  schema: PublicSchema<OUTPUT>;
+  // `any` input: OUTPUT is inferred from the schema's parsed output only, so `.default()` fields are present (#32981).
+  schema: PublicSchema<OUTPUT, any>;
 };
 
 export type SerializableStructuredOutputOptions<OUTPUT = {}> = Omit<StructuredOutputOptionsBase<OUTPUT>, 'model'> & {

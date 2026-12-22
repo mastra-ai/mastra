@@ -185,6 +185,8 @@ export type A2AConfig = {
 export type ValidationErrorHook = (
   error: ZodError,
   context: ValidationErrorContext,
+  /** The raw value that failed validation (e.g. the request body), when available. */
+  input?: unknown,
 ) => ValidationErrorResponse | undefined | void;
 
 export type StoredResourceScopeConfig =

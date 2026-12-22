@@ -4,6 +4,10 @@ export type LinearEventRules = Readonly<
   Record<FactoryLinearEventName, FactoryRuleHandler<FactoryLinearRuleContext> | null>
 >;
 
+export function linearCardTitle(issue: { identifier: string; title: string }): string {
+  return `${issue.identifier}: ${issue.title}`;
+}
+
 function linearIssueObserved(context: FactoryLinearRuleContext) {
   if (context.item || !context.intake) return;
   return {
@@ -13,13 +17,14 @@ function linearIssueObserved(context: FactoryLinearRuleContext) {
     board: context.intake.board,
     source: 'linear-issue',
     sourceKey: `linear:${context.issue.identifier}`,
-    title: `${context.issue.identifier}: ${context.issue.title}`,
+    title: linearCardTitle(context.issue),
     url: context.issue.url,
     stage: context.intake.initialPhase,
     metadata: {
       linearIssueId: context.issue.id,
       ...(context.issue.projectId ? { linearProjectId: context.issue.projectId } : {}),
       identifier: context.issue.identifier,
+      linearTitle: linearCardTitle(context.issue),
       sourceCreatedAt: context.issue.createdAt,
       linearState: context.issue.state,
       linearStateType: context.issue.stateType,

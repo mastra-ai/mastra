@@ -138,7 +138,14 @@ export const listKnowledgeResponseSchema = z.object({
   instances: z.array(z.object({ key: z.string(), id: z.string() })),
 });
 export const knowledgeTreeResponseSchema = payload;
-export const knowledgePageResponseSchema = payload;
+export const knowledgePageResponseSchema = z.looseObject({
+  page: z.looseObject({
+    schema: z.string().optional(),
+    type: z.string().optional(),
+    properties: z.record(z.string(), z.unknown()).optional(),
+    requireStrictPages: z.boolean().optional(),
+  }),
+});
 export const knowledgeGraphResponseSchema = payload;
 export const knowledgeSearchResponseSchema = z.object({ results: z.array(payload) });
 export const knowledgeLinkCountsResponseSchema = z.object({

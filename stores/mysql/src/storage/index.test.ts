@@ -12,6 +12,7 @@ const TEST_CONFIG: MySQLStoreConfig = {
   port: Number(process.env.MYSQL_PORT) || 3306,
   user: process.env.MYSQL_USER || 'mastra',
   password: process.env.MYSQL_PASSWORD || 'mastra',
+  allowPublicKeyRetrieval: true,
   database: process.env.MYSQL_DB || 'mastra',
   max: 10,
 };
@@ -48,6 +49,7 @@ describe('MySQL dataset field fidelity', () => {
         port: TEST_CONFIG.port,
         user: TEST_CONFIG.user,
         password: TEST_CONFIG.password,
+        allowPublicKeyRetrieval: true,
         database: TEST_CONFIG.database,
         charset: 'latin1',
         connectionLimit: 1,
@@ -111,6 +113,164 @@ describe('retention', () => {
       await expect(observability!.getTrace({ traceId: 'retained' })).resolves.not.toBeNull();
     } finally {
       await retentionStore.close();
+    }
+  });
+
+  it('prunes expired memory threads, messages and resources (#33066)', async () => {
+    const retentionStore = new MySQLStore({
+      ...TEST_CONFIG,
+      id: 'mysql-memory-retention-test',
+      retention: {
+        memory: { threads: { maxAge: '10d' }, messages: { maxAge: '10d' }, resources: { maxAge: '10d' } },
+      },
+    });
+    const old = new Date(Date.now() - 11 * 86_400_000);
+    const recent = new Date(Date.now() - 9 * 86_400_000);
+
+    try {
+      await retentionStore.init();
+      const memory = (await retentionStore.getStore('memory'))!;
+      await memory.dangerouslyClearAll();
+      for (const [id, createdAt] of [
+        ['old', old],
+        ['recent', recent],
+      ] as const) {
+        await memory.saveThread({
+          thread: { id: `thread-${id}`, resourceId: 'r', title: id, createdAt, updatedAt: createdAt, metadata: {} },
+        });
+        await memory.saveMessages({
+          messages: [
+            {
+              id: `message-${id}`,
+              threadId: `thread-${id}`,
+              resourceId: 'r',
+              role: 'user',
+              createdAt,
+              content: { format: 2, parts: [{ type: 'text', text: id }] },
+            },
+          ],
+        });
+        await memory.saveResource({
+          resource: { id: `resource-${id}`, workingMemory: id, metadata: {}, createdAt, updatedAt: createdAt },
+        });
+      }
+
+      await expect(retentionStore.prune()).resolves.toEqual([
+        { domain: 'memory', table: 'mastra_messages', deleted: 1, done: true },
+        { domain: 'memory', table: 'mastra_resources', deleted: 1, done: true },
+        { domain: 'memory', table: 'mastra_threads', deleted: 1, done: true },
+      ]);
+      await expect(memory.getResourceById({ resourceId: 'resource-old' })).resolves.toBeNull();
+      await expect(memory.getResourceById({ resourceId: 'resource-recent' })).resolves.not.toBeNull();
+      await expect(memory.getThreadById({ threadId: 'thread-old' })).resolves.toBeNull();
+      await expect(memory.getThreadById({ threadId: 'thread-recent' })).resolves.not.toBeNull();
+      const { messages } = await memory.listMessagesById({ messageIds: ['message-old', 'message-recent'] });
+      expect(messages.map(m => m.id)).toEqual(['message-recent']);
+    } finally {
+      await retentionStore.close();
+    }
+  });
+
+  it('creates a retention index only for memory tables with a policy, and reuses it', async () => {
+    const pool = createPool({ ...TEST_CONFIG, connectionLimit: 1 });
+    const retentionIndexes = async () => {
+      const [rows] = await pool.query(
+        `SELECT DISTINCT INDEX_NAME AS name FROM information_schema.STATISTICS
+         WHERE TABLE_SCHEMA = DATABASE() AND INDEX_NAME LIKE 'mastra\\_%\\_retention\\_idx'
+           AND TABLE_NAME IN ('mastra_threads', 'mastra_messages', 'mastra_resources')`,
+      );
+      return (rows as { name: string }[]).map(r => r.name).sort();
+    };
+    const retentionStore = new MySQLStore({
+      ...TEST_CONFIG,
+      id: 'mysql-memory-retention-index-test',
+      retention: { memory: { threads: { maxAge: '10d' } } },
+    });
+
+    try {
+      for (const name of await retentionIndexes()) {
+        const table = name.replace(/^mastra_(.*)_retention_idx$/, 'mastra_$1');
+        await pool.query(`DROP INDEX \`${name}\` ON \`${table}\``);
+      }
+      await retentionStore.init();
+
+      await retentionStore.prune();
+      expect(await retentionIndexes()).toEqual(['mastra_threads_retention_idx']);
+
+      await expect(retentionStore.prune()).resolves.toBeDefined();
+      expect(await retentionIndexes()).toEqual(['mastra_threads_retention_idx']);
+    } finally {
+      await retentionStore.close();
+      await pool.end();
+    }
+  });
+
+  // https://github.com/mastra-ai/mastra/issues/33890
+  it('prunes aged workflow snapshots and indexes updatedAt for it', async () => {
+    const pool = createPool({ ...TEST_CONFIG, connectionLimit: 1 });
+    const retentionStore = new MySQLStore({
+      ...TEST_CONFIG,
+      id: 'mysql-workflow-retention-test',
+      retention: { workflows: { workflowSnapshot: { maxAge: '10d' } } },
+    });
+    try {
+      await retentionStore.init();
+      // Start without the index so the assertion below proves prune created it.
+      const [existing] = await pool.query(
+        `SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE()
+           AND TABLE_NAME = 'mastra_workflow_snapshot' AND INDEX_NAME = 'mastra_workflowSnapshot_retention_idx'`,
+      );
+      if ((existing as unknown[]).length > 0) {
+        await pool.query('DROP INDEX `mastra_workflowSnapshot_retention_idx` ON `mastra_workflow_snapshot`');
+      }
+      const workflows = (await retentionStore.getStore('workflows'))!;
+      await workflows.dangerouslyClearAll();
+      await workflows.persistWorkflowSnapshot({
+        workflowName: 'wf',
+        runId: 'run-old',
+        snapshot: { status: 'success' } as any,
+      });
+      await workflows.persistWorkflowSnapshot({
+        workflowName: 'wf',
+        runId: 'run-recent',
+        snapshot: { status: 'success' } as any,
+      });
+      await pool.query(`UPDATE mastra_workflow_snapshot SET updatedAt = ?, createdAt = ? WHERE run_id = 'run-old'`, [
+        new Date(Date.now() - 30 * 86_400_000),
+        new Date(Date.now() - 30 * 86_400_000),
+      ]);
+      // Created long ago but updated recently: retention anchors on updatedAt, so it stays.
+      await workflows.persistWorkflowSnapshot({
+        workflowName: 'wf',
+        runId: 'run-old-but-active',
+        snapshot: { status: 'suspended' } as any,
+      });
+      await pool.query(`UPDATE mastra_workflow_snapshot SET createdAt = ? WHERE run_id = 'run-old-but-active'`, [
+        new Date(Date.now() - 30 * 86_400_000),
+      ]);
+
+      const results = await retentionStore.prune();
+      expect(results).toContainEqual({
+        domain: 'workflows',
+        table: 'mastra_workflow_snapshot',
+        deleted: 1,
+        done: true,
+      });
+      await expect(workflows.getWorkflowRunById({ runId: 'run-old', workflowName: 'wf' })).resolves.toBeNull();
+      await expect(workflows.getWorkflowRunById({ runId: 'run-recent', workflowName: 'wf' })).resolves.not.toBeNull();
+      await expect(
+        workflows.getWorkflowRunById({ runId: 'run-old-but-active', workflowName: 'wf' }),
+      ).resolves.not.toBeNull();
+
+      const [rows] = await pool.query(
+        `SELECT DISTINCT INDEX_NAME AS name FROM information_schema.STATISTICS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mastra_workflow_snapshot'
+           AND INDEX_NAME = 'mastra_workflowSnapshot_retention_idx'`,
+      );
+      expect(rows).toHaveLength(1);
+    } finally {
+      await retentionStore.close();
+      await pool.end();
     }
   });
 });

@@ -40,6 +40,7 @@ echo "Summarize the repo" | mastracode --prompt -
 | `--resource-id <id>` | Set the resource ID for thread scoping |
 | `--timeout <seconds>` | Exit with code 2 if not complete within the timeout |
 | `--max-turns <n>` | Abort after N agentic turns (exit code 1) |
+| `--trust-workspace` | Allow repository hooks, MCP servers, and plugins for this run. Headless runs skip them by default, even if you trusted the workspace in the TUI. |
 | `--permission-mode <mode>` | How tool approvals/suspensions resolve: `auto` (default) approves everything; `deny` refuses approvals and aborts on suspension |
 | `--output`, `-o <mode>` | Output mode: `human` (default), `json`, or `jsonl` |
 | `--model`, `-m <id>` | Model override (e.g. a `provider/model` id). Takes precedence over the pack's model for the active mode |

@@ -175,6 +175,16 @@ describe('pinned Knowledge in chat', () => {
     expect(within(named).getByLabelText('Removed')).not.toBeNull();
   });
 
+  it('names its mode and what changed in the line that opens it', () => {
+    render(withLinks(<SignalBadge signal={delta} />));
+
+    const line = screen.getByRole('button', { name: /^Pinned knowledge updated\s*delta\s*\+1 ~1 −2$/ });
+    expect(screen.queryAllByTestId('pinned-knowledge-row')).toHaveLength(0);
+
+    fireEvent.click(line);
+    expect(screen.getAllByTestId('pinned-knowledge-row')).toHaveLength(4);
+  });
+
   describe('when a scope pins a listing of the page tree', () => {
     it('links the listing to the page it lists, marks it as a listing, and shows its lines on demand', () => {
       render(withLinks(<SignalBadge signal={withListing} defaultOpen />));
