@@ -85,6 +85,32 @@ describe('Gemini schema conversion work and size', () => {
     expect(follow(node).description).toBe(LONG);
   });
 
+  it('keeps the fields of a large recursive tool that also has a reference to something other than a schema', () => {
+    const result = convert({
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'x'.repeat(70_000) },
+        again: { $ref: '#' },
+        odd: { $ref: '#/properties' },
+      },
+    });
+    const copy = result.definitions[result.properties.again.$ref.split('/').pop()];
+    expect(Object.keys(copy.properties)).toEqual(['text', 'again', 'odd']);
+  });
+
+  it('does not copy nested values that are not schemas for every reference into them', () => {
+    const depth = 60;
+    let value: object = { text: LONG };
+    for (let i = 0; i < depth; i++) value = { default: value };
+    const properties: Record<string, object> = { value: { type: 'object', ...value } };
+    let pointer = '#/properties/value';
+    for (let i = 0; i < depth; i++) properties[`level${i}`] = { $ref: (pointer += '/default') };
+    const schema = { type: 'object', properties };
+    const result = convert(schema);
+    expect(size(result)).toBeLessThan(2 * size(schema) + ALLOWED);
+    expect(JSON.stringify(result.definitions)).toContain('omitted here because it is too large');
+  });
+
   it('still quotes nested constraints of an ordinary tool in full', () => {
     const inner = { type: 'object', additionalProperties: { type: 'string', maxLength: 5 } };
     const result = convert(nested(1, inner, value => ({ type: 'object', additionalProperties: value })));
