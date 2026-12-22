@@ -20,7 +20,7 @@ const meta: Meta<typeof AskUser> = {
     docs: {
       description: {
         component:
-          'A question the agent asks during a run, shared by Studio and Factory. It takes free text, one choice or several, and always leaves room for an answer of your own. Once answered, it shows what was sent.',
+          'A question the agent asks during a run, shared by Studio and Factory. It takes free text, one choice or several, and always leaves room for an answer of your own. Once answered, it shows an Answered badge, and what was sent when it is given the `result`.',
       },
     },
   },

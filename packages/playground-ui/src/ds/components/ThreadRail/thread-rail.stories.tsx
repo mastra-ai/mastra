@@ -46,7 +46,7 @@ const meta: Meta<typeof ThreadRail> = {
     docs: {
       description: {
         component:
-          'The turns of a conversation as stops along its side. Hovering or focusing a stop previews that turn, and picking it scrolls there.',
+          'The turns of a conversation as stops along its side. Hovering or focusing a stop previews that turn, and picking it scrolls there when the rail sits in a `MessageScrollerProvider`.',
       },
     },
   },

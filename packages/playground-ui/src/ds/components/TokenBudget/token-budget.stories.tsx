@@ -36,7 +36,7 @@ export const Budgets: Story = {
   ),
 };
 
-/** The same budgets spelled out, in the popover they open. */
+/** What the popover behind a budget shows, laid out on its own. */
 export const Details: Story = {
   render: () => (
     <div className="grid w-112 gap-4 rounded-xl border border-border bg-background p-4">
