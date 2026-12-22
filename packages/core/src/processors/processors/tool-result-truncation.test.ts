@@ -245,6 +245,16 @@ describe('ToolResultTruncationProcessor', () => {
     expect(logical).toEqual(rows);
   });
 
+  it('pages a result of symbols that each cost more than the whole budget', async () => {
+    // tokenx counts ☀ as two tokens, so one character is already over a budget of one.
+    const rows = Array.from({ length: 5 }, () => '☀');
+    const { read } = await runStep({ maxTokens: 1 }, { type: 'text', value: rows.join('\n') });
+
+    const { pages, logical } = await pageThrough(read);
+    expect(pages).toHaveLength(5);
+    expect(logical).toEqual(rows);
+  });
+
   it('keeps a large error result an error', async () => {
     const { output } = await runStep({ maxTokens: 50 }, { type: 'error-text', value: 'stack frame\n'.repeat(200) });
 

@@ -737,8 +737,8 @@ function fitTokens(piece: string, tokens: number): string[] {
   // The estimate is at most two tokens a character, so a short piece needs no estimate.
   if (piece.length * 2 <= tokens || estimateTokenCount(piece) <= tokens) return [piece];
   const middle = pairBoundary(piece, Math.ceil(piece.length / 2));
-  // A lone surrogate pair cannot be split.
-  if (middle === 0) return [piece];
+  // One character, or a lone surrogate pair, cannot be split: it stays whole, over the budget.
+  if (middle === 0 || middle === piece.length) return [piece];
   return [...fitTokens(piece.slice(0, middle), tokens), ...fitTokens(piece.slice(middle), tokens)];
 }
 
