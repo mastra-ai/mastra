@@ -49,7 +49,7 @@ export const executeCommandWithBackgroundSchema = executeCommandInputSchema.exte
 function backgroundArgDescription(notifyOnExit: boolean) {
   return `Run the command in the background. Returns a PID immediately instead of waiting for completion. ${
     notifyOnExit
-      ? 'You are notified when it exits; use get_process_output to check on it before then.'
+      ? 'When the result says so, you are notified when it exits; use get_process_output to check on it before then.'
       : 'Use get_process_output to check on it later.'
   }`;
 }
@@ -432,10 +432,12 @@ function observeExit(
           });
         }
       }
-      if (!target || exitReachesAgent(handle)) return;
+      if (!target) return;
       // Cancelling the run killed it: record that on the thread for the agent's next
-      // turn, without starting a run the user just stopped.
+      // turn, without starting a run the user just stopped. A get_process_output read
+      // waiting on the exit was cancelled with the run, so its result never reached the agent.
       const cancelled = handle.killedByAbort === true;
+      if (!cancelled && exitReachesAgent(handle)) return;
       // Stopped with kill_process: the agent did it and already saw the output.
       if (result.killed && !result.timedOut && !cancelled) return;
       try {
@@ -508,11 +510,22 @@ async function runUntilDetached(
       }
     })();
     const detached = new Promise<undefined>(resolve => {
-      timer = setTimeout(resolve, options.detachMs);
+      // A longer delay than setTimeout supports would fire immediately.
+      timer = setTimeout(resolve, Math.min(options.detachMs, 2 ** 31 - 1));
     });
-    const result = await Promise.race([exited, detached]);
+    let result: CommandResult | undefined;
+    try {
+      result = await Promise.race([exited, detached]);
+    } catch (error) {
+      // The agent gets no PID, so nothing could stop it later. Not awaited: the sandbox may be unreachable.
+      void handle.kill().catch(() => {});
+      processes.release(handle.pid);
+      throw error;
+    }
     if (result) {
-      // Finished in the foreground: no PID went to the agent, so nothing will read it later.
+      // Finished in the foreground: no PID went to the agent, so nothing will read it later,
+      // or stop a process the command left behind.
+      if (handle.exitCode === undefined) await handle.kill();
       processes.release(handle.pid);
       return { result };
     }
@@ -730,7 +743,8 @@ async function executeCommand(input: Record<string, any>, context: any) {
         : undefined,
     });
 
-    observeExit(handle, { command, context, workspace, owner });
+    // The command as the agent wrote it: `command` may now carry the browser's CDP URL.
+    observeExit(handle, { command: input.command, context, workspace, owner });
 
     span.end({ success: true }, { pid: Number(handle.pid) || undefined });
     const notified = exitNotificationTarget(context, bgConfig?.notifyOnExit)
@@ -790,11 +804,19 @@ async function executeCommand(input: Record<string, any>, context: any) {
 
       if ('detached' in outcome) {
         const handle = outcome.detached;
-        observeExit(handle, { command, context, workspace, owner: processOwner(context) });
+        observeExit(handle, { command: input.command, context, workspace, owner: processOwner(context) });
         span.end({ success: true }, { pid: Number(handle.pid) || undefined });
         const parts = formatCommandOutput(
-          noteDroppedOutput(await truncateOutput(handle.stdout, tail, tokenLimit, tokenFrom), stdout.dropped, 'stdout'),
-          noteDroppedOutput(await truncateOutput(handle.stderr, tail, tokenLimit, tokenFrom), stderr.dropped, 'stderr'),
+          noteDroppedOutput(
+            await truncateOutput(handle.stdout, tail, tokenLimit, tokenFrom),
+            handle.stdoutDroppedBytes,
+            'stdout',
+          ),
+          noteDroppedOutput(
+            await truncateOutput(handle.stderr, tail, tokenLimit, tokenFrom),
+            handle.stderrDroppedBytes,
+            'stderr',
+          ),
         );
         const notified = exitNotificationTarget(context, toolConfig?.backgroundProcesses?.notifyOnExit)
           ? " You'll be notified when it exits."
@@ -929,11 +951,11 @@ function describeBackground(config?: ExecuteCommandToolConfig) {
   const detachMs = config?.foregroundDetachMs || undefined;
   const parts = [
     baseDescription,
-    `Set background: true to run long-running commands (dev servers, watchers) without blocking. You'll get a PID to track the process${notify ? ", and a notification with its exit code and last output when it exits, so there's no need to poll it" : ''}. On a background command, timeout stops the process after that many seconds; when left out, the sandbox's default timeout (if it has one) applies.`,
+    `Set background: true to run long-running commands (dev servers, watchers) without blocking. You'll get a PID to track the process${notify ? ", and, when the result says you'll be notified, a notification with its exit code and last output when it exits, so there's no need to poll it" : ''}. On a background command, timeout stops the process after that many seconds; when left out, the sandbox's default timeout (if it has one) applies.`,
   ];
   if (detachMs) {
     parts.push(
-      `A foreground command still running after ${formatWait(detachMs)} moves to the background: you get its output so far and its PID${notify ? ', and a notification when it exits' : ''}.`,
+      `A foreground command still running after ${formatWait(detachMs)} moves to the background: you get its output so far and its PID${notify ? ", and a notification when it exits if the result says you'll be notified" : ''}.`,
     );
   }
   return parts.join('\n\n');

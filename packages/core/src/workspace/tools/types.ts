@@ -248,6 +248,7 @@ export interface ExecuteCommandToolConfig extends WorkspaceToolConfig {
    * background: the tool returns the output so far and the PID, the command keeps
    * running, and the agent can follow it with `get_process_output`, or is notified when
    * it exits (see `notifyOnExit`). Only applies to sandboxes with a process manager.
+   * A sandbox that doesn't extend `MastraSandbox` runs without its own default timeout here.
    * Unset or `false` waits for every foreground command.
    */
   foregroundDetachMs?: number | false;

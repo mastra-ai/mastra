@@ -319,6 +319,41 @@ describe('execute_command tool', () => {
       expect(Date.now() - started).toBeLessThan(5_000);
     });
 
+    it('stops a foreground command it can no longer wait on before it detaches', async () => {
+      const handle = createMockHandle({ pid: '7' });
+      handle.wait = vi.fn().mockRejectedValue(new Error('connection lost'));
+      handle.kill = vi.fn().mockResolvedValue(true);
+      const release = vi.fn();
+      const sandbox = createMockSandbox({ processes: { spawn: vi.fn().mockResolvedValue(handle), release } });
+      const workspace = new Workspace({
+        sandbox,
+        tools: { [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: { foregroundDetachMs: 10_000 } },
+      });
+      const output = await executeCommandWithBackgroundTool.execute({ command: 'pnpm build' }, { workspace } as any);
+      expect(output).toContain('connection lost');
+      expect(handle.kill).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledWith('7');
+    });
+
+    it('stops a process left behind by a command that finishes before it detaches', async () => {
+      const sandbox = new LocalSandbox({ workingDirectory: os.tmpdir(), isolation: 'none' });
+      const workspace = new Workspace({
+        sandbox,
+        tools: { [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: { foregroundDetachMs: 10_000 } },
+      });
+      await workspace.init();
+      try {
+        const output = await executeCommandWithBackgroundTool.execute({ command: 'sleep 30 & echo $!' }, {
+          workspace,
+        } as any);
+        const pid = Number(String(output).trim());
+        expect(pid).toBeGreaterThan(0);
+        await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+      } finally {
+        await workspace.destroy();
+      }
+    });
+
     it("keeps the sandbox's default command timeout for a foreground command that gives none", async () => {
       const sandbox = new LocalSandbox({ workingDirectory: os.tmpdir(), isolation: 'none', timeout: 300 });
       const workspace = new Workspace({

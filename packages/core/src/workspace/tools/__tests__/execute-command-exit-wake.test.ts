@@ -74,8 +74,15 @@ async function setup(
 
   // A process started after the one under test whose exit does notify. Its wake
   // arriving first, and alone, proves the earlier exit was observed and sent nothing.
+  const sentinelWorkspace = new Workspace({
+    sandbox,
+    tools: { [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: { backgroundProcesses: { notifyOnExit: true } } },
+  });
   const expectOnlySentinelWake = async () => {
-    await run({ command: 'echo sentinel', background: true });
+    await executeCommandWithBackgroundTool.execute!({ command: 'echo sentinel', background: true } as any, {
+      ...context,
+      workspace: sentinelWorkspace,
+    });
     const signal = await nextWake(runs);
     expect(signal.contents).toContain('sentinel');
     await expect(notifications.listNotifications({ threadId: thread.threadId })).resolves.toHaveLength(1);
@@ -84,7 +91,13 @@ async function setup(
   return { model, context, notifications, workspace, subscription, runs, run, read, expectOnlySentinelWake };
 }
 
-/** An `onExit` callback that settles once the exit observer has run, so a test can wait on it. */
+/** The PID in an execute_command result, and the process behind it. */
+async function processOf(workspace: Workspace, started: unknown) {
+  const pid = String(started).match(/PID: (\d+)/)![1]!;
+  return { pid, handle: (await workspace.sandbox!.processes!.get(pid))! };
+}
+
+/** An `onExit` callback that settles when the exit is observed, before any notification is sent. */
 function observedExit() {
   let resolve!: () => void;
   const done = new Promise<void>(r => (resolve = r));
@@ -175,7 +188,7 @@ describe('execute_command: telling the agent when a process it stopped waiting o
 
   it("doesn't notify unless the host turns notifyOnExit on", async () => {
     const exit = observedExit();
-    const { run, notifications, subscription, workspace } = await setup({
+    const { run, expectOnlySentinelWake, subscription, workspace } = await setup({
       backgroundProcesses: { notifyOnExit: undefined, onExit: exit.onExit },
     });
     cleanup.push(
@@ -185,12 +198,12 @@ describe('execute_command: telling the agent when a process it stopped waiting o
 
     await run({ command: 'echo hi', background: true });
     await exit.done;
-    await expect(notifications.listNotifications({ threadId: thread.threadId })).resolves.toEqual([]);
+    await expectOnlySentinelWake();
   });
 
   it('stays quiet when notifyOnExit is off', async () => {
     const exit = observedExit();
-    const { run, notifications, subscription, workspace } = await setup({
+    const { run, expectOnlySentinelWake, subscription, workspace } = await setup({
       backgroundProcesses: { notifyOnExit: false, onExit: exit.onExit },
     });
     cleanup.push(
@@ -202,7 +215,7 @@ describe('execute_command: telling the agent when a process it stopped waiting o
       /^Started background process \(PID: \d+\)$/,
     );
     await exit.done;
-    await expect(notifications.listNotifications({ threadId: thread.threadId })).resolves.toEqual([]);
+    await expectOnlySentinelWake();
   });
 
   it('stops waiting in get_process_output when waitSeconds runs out, then wakes the thread when the process exits', async () => {
@@ -242,9 +255,10 @@ describe('execute_command: telling the agent when a process it stopped waiting o
       command: `while [ ! -f ${go} ]; do sleep 0.05; done; echo all done`,
       background: true,
     })) as string;
-    const pid = started.match(/PID: (\d+)/)![1]!;
+    const { pid, handle } = await processOf(workspace, started);
+    const wait = vi.spyOn(handle, 'wait');
     const reading = read({ pid, waitSeconds: 5 });
-    await new Promise(resolve => setTimeout(resolve, 200));
+    await vi.waitFor(() => expect(wait).toHaveBeenCalled());
     await writeFile(go, '');
     expect(await reading).toContain('Exit code: 0');
 
@@ -264,8 +278,9 @@ describe('execute_command: telling the agent when a process it stopped waiting o
       () => workspace.destroy(),
     );
 
-    await run({ command: 'echo serving; sleep 30', background: true });
-    await new Promise(resolve => setTimeout(resolve, 200));
+    const started = await run({ command: 'echo serving; sleep 30', background: true });
+    const { handle } = await processOf(workspace, started);
+    await vi.waitFor(() => expect(handle.stdout).toContain('serving'));
     cancel.abort();
 
     await vi.waitFor(async () => {
@@ -288,6 +303,75 @@ describe('execute_command: telling the agent when a process it stopped waiting o
     const prompt = JSON.stringify(model.doStreamCalls[0]!.prompt);
     expect(prompt).toContain('was stopped when the run was cancelled');
     expect(prompt).toContain('sentinel');
+  });
+
+  it('records a process stopped by cancelling the run while get_process_output waits on it', async () => {
+    const cancel = new AbortController();
+    const memory = new MockMemory();
+    await memory.createThread(thread);
+    // The process outlives the run that started it, so only the waiting read can stop it.
+    const { model, run, read, notifications, subscription, workspace } = await setup(
+      { backgroundProcesses: { abortSignal: null } },
+      { abortSignal: cancel.signal, memory },
+    );
+    cleanup.push(
+      () => subscription.unsubscribe(),
+      () => workspace.destroy(),
+    );
+
+    const started = await run({ command: 'sleep 30', background: true });
+    const { pid, handle } = await processOf(workspace, started);
+    const wait = vi.spyOn(handle, 'wait');
+    const reading = read({ pid, waitSeconds: 20 });
+    await vi.waitFor(() => expect(wait).toHaveBeenCalled());
+    cancel.abort();
+    await reading;
+
+    await vi.waitFor(async () => {
+      const [record] = await notifications.listNotifications({ threadId: thread.threadId });
+      expect(record?.summary).toContain('was stopped when the run was cancelled');
+    });
+    await vi.waitFor(async () => {
+      const { messages } = await memory.recall(thread);
+      expect(JSON.stringify(messages)).toContain('was stopped when the run was cancelled');
+    });
+    expect(model.doStreamCalls).toHaveLength(0);
+  });
+
+  it.each([
+    ['started in the background', {}, { background: true }],
+    ['moved to the background', { foregroundDetachMs: 100 }, {}],
+  ])("keeps the browser's CDP URL out of the notification for a command %s", async (_name, config, input) => {
+    const { context, run, notifications, runs, subscription, workspace } = await setup(config);
+    cleanup.push(
+      () => subscription.unsubscribe(),
+      () => workspace.destroy(),
+    );
+    const browser = {
+      id: 'cdp-notification-test',
+      isBrowserRunning: () => true,
+      getCdpUrl: () => 'ws://localhost:9222/devtools?token=secret-token',
+      onBrowserClosed: () => () => {},
+    };
+    context.workspace = new Proxy(workspace, {
+      get: (target, key) => {
+        if (key === 'browser') return browser;
+        const value = Reflect.get(target, key, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const spawn = vi.spyOn(workspace.sandbox!.processes!, 'spawn');
+
+    const command = 'sleep 0.5; agent-browser open https://example.com';
+    await run({ command, ...input });
+    expect(spawn.mock.calls.at(-1)![0]).toContain('secret-token');
+
+    const signal = await nextWake(runs);
+    expect(signal.contents).toContain(command);
+    const stored = await notifications.listNotifications({ threadId: thread.threadId });
+    expect(stored).toHaveLength(1);
+    expect(stored[0]!.payload).toMatchObject({ command });
+    expect(stored[0]!.summary.split('Last output:')[0]).not.toContain('secret-token');
   });
 
   it('notifies about a process that hit its timeout', async () => {
@@ -343,6 +427,6 @@ describe('execute_command: the tool description promises only what the config tu
     });
     expect(description).toContain('a notification with its exit code');
     expect(description).toContain('still running after 45 seconds moves to the background');
-    expect(background).toContain('You are notified when it exits');
+    expect(background).toContain('When the result says so, you are notified when it exits');
   });
 });
