@@ -8608,10 +8608,12 @@ export class Agent<
 
   private resolveToolHooks(hooks?: ToolHooks): ToolHooks | undefined {
     const runHooks = definedToolHooks(hooks);
-    if (!this.#hooks) return runHooks;
-    if (!runHooks) return this.#hooks;
+    // Durable wrappers override this getter to read the wrapped agent's hooks.
+    const configuredHooks = this.getConfiguredToolHooks();
+    if (!configuredHooks) return runHooks;
+    if (!runHooks) return configuredHooks;
 
-    return deepMerge(this.#hooks as Record<string, unknown>, runHooks as Record<string, unknown>) as ToolHooks;
+    return deepMerge(configuredHooks as Record<string, unknown>, runHooks as Record<string, unknown>) as ToolHooks;
   }
 
   private wrapToolsWithHooks(tools: Record<string, CoreTool>, hooks?: ToolHooks): Record<string, CoreTool> {
