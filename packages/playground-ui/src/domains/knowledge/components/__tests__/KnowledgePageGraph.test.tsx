@@ -644,6 +644,13 @@ describe('KnowledgePageGraph', () => {
         expect(onHover).toHaveBeenLastCalledWith('ticket');
         fireEvent.mouseLeave(dot('ticket'));
         expect(onHover).toHaveBeenLastCalledWith(null);
+        // Reaching the dot by keyboard gives its name the same count.
+        const wrapper = dot('ticket').closest<HTMLElement>('.react-flow__node');
+        if (!wrapper) throw new Error('ticket node not drawn');
+        fireEvent.focus(wrapper);
+        expect(wrapper.getAttribute('aria-label')).toContain('(6 not shown)');
+        fireEvent.blur(wrapper);
+        expect(wrapper.getAttribute('aria-label')).not.toContain('not shown');
       });
 
       it('draws links fetched for a hover without counting them, so the dots are not laid out again', () => {
