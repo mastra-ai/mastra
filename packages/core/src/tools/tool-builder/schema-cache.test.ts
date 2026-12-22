@@ -71,7 +71,13 @@ describe('CoreToolBuilder input schema reuse (#32864)', () => {
     const spy = vi.spyOn(OpenAISchemaCompatLayer.prototype, 'processToCompatSchema');
     const inputSchema = z.object({ query: z.string() });
     const strictTool = createTool({ id: 'v1', description: 'v1', inputSchema, execute: async () => ({}) });
-    const looseTool = createTool({ id: 'v2', description: 'v2', inputSchema, strict: false, execute: async () => ({}) });
+    const looseTool = createTool({
+      id: 'v2',
+      description: 'v2',
+      inputSchema,
+      strict: false,
+      execute: async () => ({}),
+    });
     const model = openai('gpt-4o-mini');
     build(strictTool, model);
     const afterFirst = spy.mock.calls.length;

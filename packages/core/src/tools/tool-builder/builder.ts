@@ -1291,7 +1291,9 @@ export class CoreToolBuilder extends MastraBase {
         : schemaCompatLayers;
     // Validation layers differ from schemaCompatLayers only for a strict: false tool on a model.
     const validationKey =
-      validationLayers === schemaCompatLayers ? compatKey : JSON.stringify(['non-strict', model?.provider, model?.modelId]);
+      validationLayers === schemaCompatLayers
+        ? compatKey
+        : JSON.stringify(['non-strict', model?.provider, model?.modelId]);
     // Key caches on the tool's own schema object: `originalSchema` is a fresh wrapper for JSON Schema inputs.
     const schemaCacheKey: object | undefined =
       parameters && (typeof parameters === 'object' || typeof parameters === 'function') ? parameters : undefined;
@@ -1337,36 +1339,33 @@ export class CoreToolBuilder extends MastraBase {
         }
         const schemaToUse = cached.schemaToUse;
 
-        processedInputSchema = jsonSchema(
-          structuredClone(cached.json),
-          {
-            // The agent loop awaits async results; the AI SDK v4 helper only types synchronous ones.
-            validate: ((value: unknown) => {
-              const result = schemaToUse['~standard'].validate(value);
-              // standard-schema validate may return a Promise
-              if (result instanceof Promise) {
-                return result.then(r => {
-                  if ('issues' in r && r.issues) {
-                    return {
-                      success: false as const,
-                      error: createStandardSchemaIssuesError(r.issues),
-                    };
-                  }
-                  return { success: true as const, value: (r as { value: unknown }).value };
-                });
-              }
-              // standard-schema returns { value } on success or { issues } on failure,
-              // but AI SDK expects { success: boolean, value/error }
-              if ('issues' in result && result.issues) {
-                return {
-                  success: false as const,
-                  error: createStandardSchemaIssuesError(result.issues),
-                };
-              }
-              return { success: true as const, value: (result as { value: unknown }).value };
-            }) as NonNullable<NonNullable<Parameters<typeof jsonSchema>[1]>['validate']>,
-          },
-        );
+        processedInputSchema = jsonSchema(structuredClone(cached.json), {
+          // The agent loop awaits async results; the AI SDK v4 helper only types synchronous ones.
+          validate: ((value: unknown) => {
+            const result = schemaToUse['~standard'].validate(value);
+            // standard-schema validate may return a Promise
+            if (result instanceof Promise) {
+              return result.then(r => {
+                if ('issues' in r && r.issues) {
+                  return {
+                    success: false as const,
+                    error: createStandardSchemaIssuesError(r.issues),
+                  };
+                }
+                return { success: true as const, value: (r as { value: unknown }).value };
+              });
+            }
+            // standard-schema returns { value } on success or { issues } on failure,
+            // but AI SDK expects { success: boolean, value/error }
+            if ('issues' in result && result.issues) {
+              return {
+                success: false as const,
+                error: createStandardSchemaIssuesError(result.issues),
+              };
+            }
+            return { success: true as const, value: (result as { value: unknown }).value };
+          }) as NonNullable<NonNullable<Parameters<typeof jsonSchema>[1]>['validate']>,
+        });
       } else {
         const compatSchema = applyCompatLayer({
           schema: originalSchema,
