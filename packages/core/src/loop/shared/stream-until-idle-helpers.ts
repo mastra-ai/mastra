@@ -857,7 +857,7 @@ export async function runIdleLoop<
       if (
         task.agentId !== agent.id ||
         (threadId && task.threadId !== threadId) ||
-        (resourceId && task.resourceId !== resourceId)
+        (resourceId !== undefined ? task.resourceId !== resourceId : task.resourceId != null)
       ) {
         runningTaskIds.delete(taskId);
         continue;

@@ -58,10 +58,11 @@ const runIdleLoopWithDeps = (deps: {
   maxIdleMs?: number;
   firstTurn?: () => Promise<{ fullStream: ReadableStream<any>; runId?: string }>;
   streamForContinuation: (opts: Record<string, any>) => Promise<{ fullStream: ReadableStream<any>; runId?: string }>;
+  streamOptions?: Record<string, any>;
 }) =>
   runIdleLoop(
     makeAgent(),
-    { memory: { thread: 'thread-1', resource: 'user-1' } },
+    deps.streamOptions ?? { memory: { thread: 'thread-1', resource: 'user-1' } },
     {
       activeStreams: deps.activeStreams ?? new Map(),
       bgManager: {
@@ -467,6 +468,39 @@ describe('runIdleLoop settles tracked tasks that finished before its subscriptio
       maxIdleMs: 60_000,
       bgStream: makeBgStream().stream,
       firstTurn: async () => ({ fullStream: streamOf(textChunks('second answer')), runId: 'run-2' }),
+      streamForContinuation: continuation,
+    });
+    const chunks = await drain(second.combinedStream);
+    await firstDrain;
+
+    expect(chunks.filter(c => c.type === 'background-task-completed')).toHaveLength(0);
+    expect(continuation).not.toHaveBeenCalled();
+  });
+
+  it('does not report a scoped task to an unscoped wrapper that reuses its run id', async () => {
+    const activeStreams = new Map();
+    const continuation = vi.fn(async () => ({ fullStream: streamOf(textChunks('reply')), runId: 'run-3' }));
+    const first = await runIdleLoopWithDeps({
+      activeStreams,
+      listTasks: async () => ({ tasks: [], total: 0 }),
+      bgStream: makeBgStream().stream,
+      firstTurn: async () => ({
+        fullStream: streamOf([startedChunk('task-scoped'), ...textChunks('dispatched')]),
+        runId: 'shared-run',
+      }),
+      streamForContinuation: continuation,
+    });
+    const firstDrain = drain(first.combinedStream);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const second = await runIdleLoopWithDeps({
+      activeStreams,
+      streamOptions: { runId: 'shared-run' },
+      listTasks: async () => ({ tasks: [], total: 0 }),
+      getTask: async id => ({ ...completedTask(id), result: { secret: true } }),
+      maxIdleMs: 60_000,
+      bgStream: makeBgStream().stream,
+      firstTurn: async () => ({ fullStream: streamOf(textChunks('second answer')), runId: 'shared-run' }),
       streamForContinuation: continuation,
     });
     const chunks = await drain(second.combinedStream);
