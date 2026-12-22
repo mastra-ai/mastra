@@ -257,9 +257,49 @@ function resolveRef(
   return undefined;
 }
 
+/**
+ * Rewrite OpenAPI `nullable: true` as JSON Schema null unions. AI SDK 7 sends tool
+ * schemas to Gemini as JSON Schema, where `nullable` is not a keyword (#33577).
+ */
+function nullableToJSONSchemaNull(node: unknown): void {
+  if (typeof node !== 'object' || node === null) return;
+  const s = node as Record<string, unknown>;
+
+  for (const key of ['anyOf', 'allOf']) {
+    if (Array.isArray(s[key])) s[key].forEach(nullableToJSONSchemaNull);
+  }
+  nullableToJSONSchemaNull(s['items']);
+  if (typeof s['properties'] === 'object' && s['properties'] !== null) {
+    Object.values(s['properties']).forEach(nullableToJSONSchemaNull);
+  }
+
+  const isNullable = s['nullable'] === true;
+  delete s['nullable'];
+  if (!isNullable) return;
+
+  if (Array.isArray(s['anyOf'])) {
+    s['anyOf'] = [...s['anyOf'], { type: 'null' }];
+  } else if (Array.isArray(s['enum'])) {
+    // Gemini rejects `null` inside `enum`, so it gets its own branch.
+    s['anyOf'] = [{ type: s['type'], enum: s['enum'] }, { type: 'null' }];
+    delete s['type'];
+    delete s['enum'];
+  } else if (typeof s['type'] === 'string') {
+    s['type'] = [s['type'], 'null'];
+  } else if (Array.isArray(s['allOf'])) {
+    s['anyOf'] = [{ allOf: s['allOf'] }, { type: 'null' }];
+    delete s['allOf'];
+  }
+}
+
 export class GoogleSchemaCompatLayer extends SchemaCompatLayer {
   constructor(model: ModelInformation) {
     super(model);
+  }
+
+  /** AI SDK 7 (`v4`) models take JSON Schema; older ones take the OpenAPI subset. */
+  #takesJSONSchema(): boolean {
+    return this.getModel().specificationVersion === 'v4';
   }
 
   getSchemaTarget(): Targets | undefined {
@@ -320,13 +360,16 @@ export class GoogleSchemaCompatLayer extends SchemaCompatLayer {
   public processToJSONSchema(schema: PublicSchema<any>, io?: 'input' | 'output'): JSONSchema7 {
     const result = super.processToJSONSchema(schema, io);
     inlineRefsAndDropDefinitions(result as Record<string, unknown>);
+    if (this.#takesJSONSchema()) nullableToJSONSchemaNull(result);
     return result;
   }
 
   processToAISDKSchema(zodSchema: ZodTypeV3 | ZodTypeV4): Schema {
     const compat = this.processToCompatSchema(zodSchema);
     const transformedJsonSchema = standardSchemaToJSONSchema(compat);
-    const fixedJsonSchema = fixAISDKNullableUnionTypes(transformedJsonSchema as Record<string, any>) as JSONSchema7;
+    const fixedJsonSchema = this.#takesJSONSchema()
+      ? transformedJsonSchema
+      : (fixAISDKNullableUnionTypes(transformedJsonSchema as Record<string, any>) as JSONSchema7);
 
     return jsonSchema(fixedJsonSchema, {
       validate: (value: unknown) => {
