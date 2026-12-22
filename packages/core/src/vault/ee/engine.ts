@@ -22,6 +22,8 @@ import type {
   VaultScope,
   VaultCaller,
   VaultCallerInput,
+  VaultToolContext,
+  VaultToolSession,
   GrantSigner,
   ResolvedCredential,
 } from './index';
@@ -36,6 +38,14 @@ function hostCovers(outer: string, inner: string) {
   if (!i.startsWith('*.')) return hostMatches(o, i);
   return o === i || (o.startsWith('*.') && hostMatches(o, i.slice(2)));
 }
+/** Thrown by `ctx.vault.fetch` when the tool call has no Vault caller. */
+export class VaultUnavailableError extends Error {
+  constructor() {
+    super('Vault is unavailable for this tool call: no authenticated user or agent');
+    this.name = 'VaultUnavailableError';
+  }
+}
+const TOOL_SESSION_TTL_MS = 5 * 60_000;
 function requireLicense() {
   if (!isEEEnabled()) throw new Error('Vault requires a Mastra Enterprise License in production');
 }
@@ -341,6 +351,49 @@ export class Vault implements VaultBroker {
     if (userId) return { orgId, principal: agentId ? { userId, agentId } : { userId } };
     if (agentId) return { orgId, principal: { agentId } };
     return null;
+  }
+  /**
+   * Vault access for one tool call. The session opens on the first `fetch` and ends on `close()`.
+   * Tool code only ever sees the upstream `Response`, never the credential.
+   */
+  client(input: VaultCallerInput & { runId?: string }): VaultToolSession {
+    let opened: Promise<{ token: string; sessionId: string } | null> | undefined;
+    let closed = false;
+    const context: VaultToolContext = {
+      ...(input.toolName && { toolName: input.toolName }),
+      ...(input.agentId && { agentId: input.agentId }),
+      ...(input.runId && { runId: input.runId }),
+    };
+    const open = async () => {
+      const caller = await this.caller(input);
+      if (!caller) return null;
+      const sessionId = crypto.randomUUID();
+      const { principal, ...scope } = caller;
+      const token = await this.startSession({
+        ...scope,
+        sessionId,
+        principal,
+        target: { type: 'server', serverId: this.#opts.serverId ?? 'mastra' },
+        ttlMs: TOOL_SESSION_TTL_MS,
+        ...(Object.keys(context).length && { metadata: { ...context } }),
+      });
+      return { token, sessionId };
+    };
+    return {
+      client: {
+        fetch: async (resource, init) => {
+          if (closed) throw new Error('Vault session for this tool call has ended');
+          const session = await (opened ??= open());
+          if (!session) throw new VaultUnavailableError();
+          return this.fetch({ token: session.token, request: new Request(resource, init) });
+        },
+      },
+      close: async () => {
+        closed = true;
+        const session = await opened?.catch(() => null);
+        if (session) await this.endSession({ sessionId: session.sessionId, reason: 'tool_call_finished' });
+      },
+    };
   }
   #grants(bound?: VaultSubject, principal?: VaultPrincipal): VaultBroker['grants'] {
     return {
@@ -856,6 +909,14 @@ export class Vault implements VaultBroker {
         orgId: session.orgId,
         grantId: grant.id,
       };
+      if (session.metadata?.toolName || session.metadata?.agentId || session.metadata?.runId) {
+        const { toolName, agentId, runId } = session.metadata;
+        fields.context = {
+          ...(toolName && { toolName }),
+          ...(agentId && { agentId }),
+          ...(runId && { runId }),
+        };
+      }
       if (this.#opts.onAudit || bindingId !== undefined) {
         if (bindingId !== undefined && !this.#opts.onAudit) throw new Error('Vault bindings require onAudit');
         fields.bindingId = bindingId;

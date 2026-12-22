@@ -653,8 +653,24 @@ export class Tool<
           }
         }
 
+        const vault =
+          organizedContext.vault === undefined
+            ? (organizedContext.mastra?.getVault?.() ?? this.mastra?.getVault?.())?.client({
+                requestContext: organizedContext.requestContext,
+                agentId: organizedContext.agent?.agentId || undefined,
+                toolName: this.id,
+                runId: organizedContext.agent?.runId ?? organizedContext.workflow?.runId,
+              })
+            : undefined;
+        if (vault) organizedContext = { ...organizedContext, vault: vault.client };
+
         // Call the original execute with validated input and organized context
-        const output = await originalExecute(data as any, organizedContext);
+        let output;
+        try {
+          output = await originalExecute(data as any, organizedContext);
+        } finally {
+          await vault?.close();
+        }
 
         if (suspendData) {
           const suspendValidation = validateToolSuspendData(this.suspendSchema, suspendData, this.id);
