@@ -7,7 +7,7 @@ import { KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowl
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
-import { OVERFLOW_NAMES, PIN_OVERFLOW_ID } from '../pinned';
+import { OVERFLOW_NAMES, PIN_OVERFLOW_ID, PIN_TRUNCATION_MARKER } from '../pinned';
 
 const scopes = {
   ...knowledgeMemoryScopes(),
@@ -384,6 +384,30 @@ describe('configured and stored pin budgets', () => {
     for (const pin of pins.slice(0, 2)) expect(estimateTokenCount(pin.text)).toBeGreaterThan(240);
     expect(pins[2]?.text).toBe('8 more pinned');
   });
+  it.each([{ words: [80, 800] }, { words: [800, 80] }])(
+    'gives unused space to the longer configured page in either order: %j',
+    async ({ words }) => {
+      const { whole, read } = await fixture(words, false, [600]);
+      const pins = await read(500);
+      const short = words.indexOf(80);
+      expect(pins[short]?.text).toBe(whole[short]?.text);
+      expect(pins[1 - short]?.text).toContain(`org:acme#p${1 - short}`);
+      expect(cost(pins.slice(0, 2))).toBeGreaterThan(490);
+      expect(cost(pins.slice(0, 2))).toBeLessThanOrEqual(500);
+      expect(pins).toHaveLength(3);
+      expect(pins[2]?.id).toBe(PIN_OVERFLOW_ID);
+    },
+  );
+  it('splits spare space between two cut configured pages, not stored pins', async () => {
+    const { whole, read } = await fixture([800, 80, 700], false, [20]);
+    const pins = await read(500);
+    expect(pins[1]?.text).toBe(whole[1]?.text);
+    const share = Math.floor((500 - cost([whole[1]!])) / 2);
+    for (const i of [0, 2]) expect(cost([pins[i]!])).toBeGreaterThan(share - 5);
+    expect(cost(pins.slice(0, 3))).toBeLessThanOrEqual(500);
+    expect(pins).toHaveLength(4);
+    expect(pins[3]?.id).toBe(PIN_OVERFLOW_ID);
+  });
   it('preserves rank, refs and omitted counts across seeded mixed budgets', async () => {
     let seed = 71423;
     const roll = (n: number) => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % n;
@@ -402,7 +426,12 @@ describe('configured and stored pin budgets', () => {
         expect(entries.slice(0, whole.length).map(p => p.text)).toEqual(whole.map(p => p.text));
       else {
         expect(entries).toHaveLength(whole.length);
-        for (const pin of entries) expect(cost([pin])).toBeLessThanOrEqual(Math.floor(budget / whole.length));
+        // Listings stop at whole lines. A cut page can use any remaining room.
+        if (entries.slice(0, words.length).some((pin, i) => pin.text !== whole[i]!.text)) {
+          expect(budget - cost(entries)).toBeLessThanOrEqual(
+            estimateTokenCount(PIN_TRUNCATION_MARKER) + entries.length,
+          );
+        }
       }
       expect(cost(entries)).toBeLessThanOrEqual(budget);
       if (cost(pins) > budget) {
