@@ -202,13 +202,9 @@ export function loop<Tools extends ToolSet = ToolSet, OUTPUT = undefined>({
     initialState: initialStreamState,
     onTracingTripwire: rest.onTracingTripwire,
     onFinishComplete: async () => {
-      try {
-        await finalizeRun?.();
-      } finally {
-        streamPublisher?.releaseFinish();
-      }
+      await finalizeRun?.();
     },
-    onFinishFailed: error => streamPublisher?.releaseFinish(error),
+    onFinishSettled: error => streamPublisher?.releaseFinish(error),
   });
 
   return createDestructurableOutput(modelOutput);

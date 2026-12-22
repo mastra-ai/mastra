@@ -849,7 +849,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     resumedText,
     finishUsageIsTotal,
     onFinishComplete,
-    onFinishFailed,
+    onFinishSettled,
     getTerminalRequest,
     onTracingTripwire,
   }: {
@@ -872,8 +872,8 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     finishUsageIsTotal?: boolean;
     /** @internal Successful loop cleanup, after the agent's awaited final memory save. */
     onFinishComplete?: () => Promise<void>;
-    /** @internal The final output processors failed, so the run will not finish cleanly. */
-    onFinishFailed?: (error: Error) => void;
+    /** @internal The `finish` chunk's lifecycle ended, with the error that ended it, if any. */
+    onFinishSettled?: (error?: Error) => void;
     /** @internal Caller-local terminal metadata, taking precedence over queued step chunks. */
     getTerminalRequest?: () => LLMStepResult<OUTPUT>['request'] | undefined;
     /** Internal tracing state, never serialized into finish chunks. */
@@ -1201,9 +1201,24 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
 
     let structuredOutputErrored = false;
 
+    // However the `finish` chunk's lifecycle ends (memory save, processors, onFinish, cleanup),
+    // report it, so a caller holding the run's terminal can always publish it.
+    const settleFinish =
+      (transform: Transformer<ChunkType<OUTPUT>, ChunkType<OUTPUT>>['transform'] & {}) =>
+      async (chunk: ChunkType<OUTPUT>, controller: TransformStreamDefaultController<ChunkType<OUTPUT>>) => {
+        if (chunk.type !== 'finish' || !onFinishSettled) return transform(chunk, controller);
+        try {
+          await transform(chunk, controller);
+        } catch (error) {
+          onFinishSettled(getErrorFromUnknown(error, { fallbackMessage: 'Agent stream failed to finish' }));
+          throw error;
+        }
+        onFinishSettled();
+      };
+
     this.#baseStream = processedStream.pipeThrough(
       new TransformStream<ChunkType<OUTPUT>, ChunkType<OUTPUT>>({
-        transform: async (chunk, controller) => {
+        transform: settleFinish(async (chunk, controller) => {
           // A stream that fails after a tool input finished but before its final tool-call
           // still records the call built from the streamed args. Calls with no streamed args
           // stay pending: the error may be retried, and the retry delivers the real tool-call.
@@ -2230,24 +2245,16 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
 
                 if (!self.#finishCallbackSent) {
                   self.#finishCallbackSent = true;
-                  try {
-                    await options?.onFinish?.(onFinishPayload, {
-                      writer: outputResultWriter,
-                      ...(outputResultTripwire && { outputResultTripwire }),
-                    });
-                  } catch (error) {
-                    onFinishFailed?.(getErrorFromUnknown(error, { fallbackMessage: 'onFinish failed' }));
-                    throw error;
-                  }
+                  await options?.onFinish?.(onFinishPayload, {
+                    writer: outputResultWriter,
+                    ...(outputResultTripwire && { outputResultTripwire }),
+                  });
                 }
               }
 
               // Output processors may perform the final memory write. A rejected write
               // must not turn into a clean finish or trigger successful snapshot cleanup.
-              if (outputResultError) {
-                onFinishFailed?.(outputResultError);
-                throw outputResultError;
-              }
+              if (outputResultError) throw outputResultError;
               await onFinishComplete?.();
               self.#closeTransportIfNeeded();
 
@@ -2464,7 +2471,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
           }
           self.#emitChunk(chunk);
           controller.enqueue(chunk);
-        },
+        }),
         flush: () => {
           if (self.#delayedPromises.object.status.type === 'pending') {
             // always resolve a pending object promise in flush (with the buffered object

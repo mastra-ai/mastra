@@ -483,7 +483,8 @@ function createOwnerHandle(
     void stopAbortListener();
     // A held `finish` keeps the run claimed until it is published, so a run reusing the id
     // can't clear the topic underneath it.
-    // An aborted run skips its output's finish lifecycle, so nothing would release the hold.
+    // An aborted run may skip its output's finish lifecycle, so nothing would release the hold.
+    // Its `finish` is published now, possibly before the final memory save.
     if (finishHold && controller.signal.aborted) releaseHeldFinish();
     const holding = finished && finishHold;
     if (!holding) onEnd?.();

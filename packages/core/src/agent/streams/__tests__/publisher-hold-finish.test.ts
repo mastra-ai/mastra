@@ -49,4 +49,33 @@ describe('agent stream publisher held finish', () => {
     expect(ended).toBe(1);
     await pubsub.close();
   });
+
+  it('publishes a held finish and ends the run once when the run was aborted before the loop ended', async () => {
+    const pubsub = new EventEmitterPubSub();
+    const runId = 'held-aborted';
+    const events: Event[] = [];
+    await pubsub.subscribe(AGENT_STREAM_TOPIC(runId), event => void events.push(event));
+    let ended = 0;
+    const publisher = createAgentStreamPublisher({
+      pubsub,
+      runId,
+      cleanupTimeoutMs: 60_000,
+      onEnd: () => void ended++,
+    });
+    publisher.holdFinish();
+    publisher.publish(finishChunk(runId));
+    publisher.abort(new Error('stopped'));
+    await publisher.close();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await pubsub.flush();
+
+    expect(events.filter(e => e.type === AgentStreamEventTypes.FINISH)).toHaveLength(1);
+    expect(ended).toBe(1);
+    // The output's later settle is a no-op.
+    publisher.releaseFinish();
+    await pubsub.flush();
+    expect(events.filter(e => e.type === AgentStreamEventTypes.FINISH)).toHaveLength(1);
+    expect(ended).toBe(1);
+    await pubsub.close();
+  });
 });

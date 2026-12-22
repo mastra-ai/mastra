@@ -3,12 +3,22 @@
  * answer is saved to memory, the same guarantee the caller's own stream gives (#33731).
  */
 import { createOpenAI } from '@ai-sdk/openai-v5';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { useLoopScenarioAimock } from '../../../loop/test-utils/aimock/aimock-scenario';
 import { SCENARIO_MODEL_ID } from '../../../loop/test-utils/aimock/types';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import { Agent } from '../../agent';
+
+/** Runs `beforeSave` before each store write that carries the assistant's answer. */
+const interceptAnswerSave = async (memory: MockMemory, beforeSave: () => Promise<void>) => {
+  const store = (await memory.storage.getStore('memory'))!;
+  const saveMessages = store.saveMessages.bind(store);
+  store.saveMessages = (async (args: any) => {
+    if (args.messages.some((m: any) => m.role === 'assistant')) await beforeSave();
+    return saveMessages(args);
+  }) as typeof store.saveMessages;
+};
 
 describe('agent.observe(runId) and memory persistence', () => {
   const getMock = useLoopScenarioAimock();
@@ -17,13 +27,7 @@ describe('agent.observe(runId) and memory persistence', () => {
     getMock().on({ endpoint: 'chat' }, { content: 'Hello there.' });
     const openai = createOpenAI({ apiKey: 'aimock-test-key', baseURL: `${getMock().url}/v1` });
     const memory = new MockMemory();
-    const saveMessages = memory.saveMessages.bind(memory);
-    memory.saveMessages = (async (args: any) => {
-      if (args.messages.some((m: any) => m.role === 'assistant')) {
-        await new Promise(resolve => setTimeout(resolve, delayMs));
-      }
-      return saveMessages(args);
-    }) as typeof memory.saveMessages;
+    await interceptAnswerSave(memory, () => new Promise(resolve => setTimeout(resolve, delayMs)));
 
     const agent = new Agent({
       id: 'observe-agent',
@@ -115,5 +119,44 @@ describe('agent.observe(runId) and memory persistence', () => {
     expect(types).not.toBe('hung');
     expect((types as string[]).at(-1)).not.toBe('finish');
     expect(types as string[]).toEqual(expect.arrayContaining([expect.stringMatching(/^(error|thrown)$/)]));
+  });
+
+  it('ends observers and releases the run when it is aborted during the final memory save', async () => {
+    getMock().on({ endpoint: 'chat' }, { content: 'Hello there.' });
+    const openai = createOpenAI({ apiKey: 'aimock-test-key', baseURL: `${getMock().url}/v1` });
+    const memory = new MockMemory();
+    let saving!: () => void;
+    const savingStarted = new Promise<void>(resolve => (saving = resolve));
+    let releaseSave!: () => void;
+    const saveGate = new Promise<void>(resolve => (releaseSave = resolve));
+    await interceptAnswerSave(memory, async () => {
+      saving();
+      await saveGate;
+    });
+    const agent = new Agent({
+      id: 'observe-agent',
+      name: 'observe-agent',
+      instructions: 'Be brief.',
+      model: openai(SCENARIO_MODEL_ID),
+      memory,
+    });
+    new Mastra({ agents: { agent }, logger: false });
+    const output = await agent.stream('Say hello.', { memory: { thread: 'thread-3', resource: 'user-1' } });
+    const observed = await agent.observe(output.runId);
+    const reading = (async () => {
+      try {
+        for await (const _chunk of observed.fullStream);
+      } catch {}
+      return 'ended' as const;
+    })();
+    const consuming = output.consumeStream().catch(() => {});
+    await savingStarted;
+    agent.abortRunStream(output.runId);
+    releaseSave();
+    await consuming;
+
+    const timeout = new Promise<'hung'>(resolve => setTimeout(() => resolve('hung'), 3_000).unref());
+    expect(await Promise.race([reading, timeout])).toBe('ended');
+    await vi.waitFor(() => expect(agent.__getPublishedRunOwner(output.runId)).toBeUndefined());
   });
 });

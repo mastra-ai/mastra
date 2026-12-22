@@ -143,6 +143,50 @@ function createToolResultChunk(runId: string, toolCallId: string): ChunkType {
 }
 
 describe('MastraModelOutput', () => {
+  describe('onFinishSettled', () => {
+    const settle = async (hooks: { onFinish?: () => void; onFinishComplete?: () => Promise<void> }) => {
+      const runId = 'finish-settled';
+      const onFinishSettled = vi.fn();
+      const output = new MastraModelOutput({
+        model: { modelId: 'test-model', provider: 'test', version: 'v3' },
+        stream: createChunkStream([
+          createTextDeltaChunk(runId, 'hello'),
+          createStepFinishChunk(runId),
+          createFinishChunk(runId),
+        ]),
+        messageList: new MessageList({ threadId: 'test-thread' }),
+        messageId: 'msg-1',
+        options: { runId, onFinish: hooks.onFinish },
+        onFinishComplete: hooks.onFinishComplete,
+        onFinishSettled,
+      });
+      await output.consumeStream().catch(() => {});
+      return onFinishSettled;
+    };
+
+    it('reports a finished lifecycle once, without an error', async () => {
+      expect(await settle({})).toHaveBeenCalledExactlyOnceWith();
+    });
+
+    it('reports an onFinish that throws', async () => {
+      const settled = await settle({
+        onFinish: () => {
+          throw new Error('onFinish failed');
+        },
+      });
+      expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'onFinish failed' }));
+    });
+
+    it('reports a throw after onFinish, outside the output processors', async () => {
+      const settled = await settle({
+        onFinishComplete: async () => {
+          throw new Error('cleanup failed');
+        },
+      });
+      expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'cleanup failed' }));
+    });
+  });
+
   it('completes finish hooks after a non-structured error with an early result promise', async () => {
     const runId = 'non-structured-error';
     const error = new Error('boom');
