@@ -10499,7 +10499,9 @@ export class AgentThreadStreamRuntime {
           deferredRecord !== undefined || (suspendedAt !== undefined && suspendedAt < subscribedAt);
         const suspendedRunEnded =
           (storedStatus === 'missing' && historicalSuspension) ||
-          (storedStatus !== undefined && storedStatus !== 'missing' && TERMINAL_WORKFLOW_RUN_STATUSES.has(storedStatus));
+          (storedStatus !== undefined &&
+            storedStatus !== 'missing' &&
+            TERMINAL_WORKFLOW_RUN_STATUSES.has(storedStatus));
         // Its prompt was answered; keep the history but drop the stale prompt.
         if (suspendedRunEnded) {
           answeredStreamIds.add(eventStreamId);
