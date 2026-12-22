@@ -18,6 +18,16 @@ export interface MastraGatewayConfig {
 }
 
 /**
+ * The registry entry behind a gateway id. Most are OpenRouter's ids; the others are the maker's own, as
+ * `alibaba/<model>` is Alibaba's `<model>`.
+ */
+function describedBy(id: string) {
+  if (PROVIDER_REGISTRY['openrouter']?.models.includes(id)) return { provider: 'openrouter', modelId: id };
+  const slash = id.indexOf('/');
+  return { provider: id.slice(0, slash), modelId: id.slice(slash + 1) };
+}
+
+/**
  * Builds the headers for the OAuth gateway paths. The gateway credential lives in a reserved
  * internal header, so caller-provided headers must not be able to replace it — including via a
  * differently-cased spelling, since HTTP header names are case-insensitive.
@@ -162,8 +172,7 @@ export class MastraGateway extends MastraModelGateway {
         name: 'Gateway',
         gateway: 'mastra',
         models: [...models],
-        // The gateway's ids are OpenRouter's.
-        ...registryFacts(models, modelId => ({ provider: 'openrouter', modelId })),
+        ...registryFacts(models, describedBy),
         docUrl: 'https://mastra.ai/docs/gateway',
       },
     };

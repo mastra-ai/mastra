@@ -86,6 +86,18 @@ describe('MastraGateway model list cache', () => {
     expect(mastra?.deprecatedModels).toEqual(['anthropic/claude-opus-4.1']);
   });
 
+  it("dates a model it serves under its maker's own id, which OpenRouter doesn't list", async () => {
+    respond = async () => ({ status: 200, models: ['alibaba/qwen4-max', 'google/gemini-2.5-flash'] });
+
+    const { mastra } = await new MastraGateway({ apiKey: 'agent-key', baseUrl }).fetchProviders();
+
+    expect(mastra?.modelReleaseDates).toEqual({
+      'alibaba/qwen4-max': '2026-11-16',
+      'google/gemini-2.5-flash': '2025-06-17',
+    });
+    expect(mastra?.deprecatedModels).toEqual(['google/gemini-2.5-flash']);
+  });
+
   it('pickers that open together share one download', async () => {
     const lists = await Promise.all([listModels('agent-key'), listModels('agent-key'), listModels('agent-key')]);
 

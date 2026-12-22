@@ -25,6 +25,7 @@ const LAB_ALIASES: Record<string, string> = {
   mistralai: 'mistral',
   'z-ai': 'zai',
   'openai-codex': 'openai',
+  alibaba: 'qwen',
 };
 
 /** The lab behind a bare model id, for providers that resell several labs without a prefix (GitHub Copilot). */

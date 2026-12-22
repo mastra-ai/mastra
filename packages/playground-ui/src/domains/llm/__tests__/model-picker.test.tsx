@@ -175,6 +175,8 @@ describe('ModelPicker', () => {
       { newest: 'Grok 4.7', ids: ['x-ai/grok-4.20', 'x-ai/grok-4.3', 'x-ai/grok-4.7'] },
       { newest: 'Kimi K2.6', ids: ['moonshotai/kimi-k2-0905', 'moonshotai/kimi-k2.5', 'moonshotai/kimi-k2.6'] },
       { newest: 'Kimi K3.1 Pro', ids: ['moonshotai/kimi-k2.6', 'moonshotai/kimi-k3', 'moonshotai/kimi-k3.1-pro'] },
+      // The gateway serves Qwen under its maker's name too.
+      { newest: 'Qwen4 Max', ids: ['qwen/qwen3.7-max', 'alibaba/qwen3.8-max', 'alibaba/qwen4-max'] },
     ])('features $newest out of $ids', ({ newest, ids }) => {
       expect(optionNames(open(undated(...ids)))[0]).toBe(newest);
     });
