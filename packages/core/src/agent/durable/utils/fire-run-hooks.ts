@@ -258,8 +258,8 @@ export async function fireDurableAbortHooks(
   report: ReportEventBuilder<'onAbort'> = () => ({ steps: [], text: '' }),
 ): Promise<void> {
   const eventId = runHookEventId(event.runId, 'abort');
-  await fireDurableRunHooks('onAbort', { eventId, ...event }, lookup);
-  await fireDefaultReportCallback('onAbort', { eventId, ...event }, lookup, report);
+  await fireDurableRunHooks('onAbort', { ...event, eventId }, lookup);
+  await fireDefaultReportCallback('onAbort', { ...event, eventId }, lookup, report);
 }
 
 /**

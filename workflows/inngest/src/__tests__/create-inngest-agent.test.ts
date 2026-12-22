@@ -15,6 +15,7 @@ import {
   AgentStreamEventTypes,
   DURABLE_CONTEXT_SEGMENT_KEY,
   DURABLE_STOP_WHEN_ERROR_ID,
+  DurableStepIds,
   agentThreadStreamRuntime,
   createDurableAgentStream,
   globalRunRegistry,
@@ -2892,7 +2893,10 @@ describe('InngestAgent parity surface', () => {
   describe('a resumed run Inngest cancels or fails', () => {
     // Inngest ends the resumed segment without reaching finalize, so the release function is the only one that
     // reports it. It runs on whichever worker Inngest picks, which knows the run only from its snapshot.
-    async function parkResumedSegment(id: string) {
+    async function parkResumedSegment(
+      id: string,
+      { scopes }: { scopes?: { started: string[]; parked: string[] } } = {},
+    ) {
       const reports: { hook: string; event: any }[] = [];
       const storage = new InMemoryStore();
       const durableAgent = createInngestAgent({
@@ -2913,6 +2917,34 @@ describe('InngestAgent parity surface', () => {
 
       const runId = `${id}-run`;
       const store = (await storage.getStore('workflows'))!;
+      const nestedRunId = `${id}-iteration`;
+      const started = scopes && { version: 1, scopes: scopes.started };
+      if (scopes) {
+        // The iteration's tool call parked with the scopes it narrowed the run to.
+        await store.persistWorkflowSnapshot({
+          workflowName: InngestDurableStepIds.AGENTIC_EXECUTION,
+          runId: nestedRunId,
+          snapshot: {
+            runId: nestedRunId,
+            status: 'suspended',
+            value: {},
+            context: {
+              input: { state: { scopeGrant: started } },
+              [DurableStepIds.TOOL_CALL]: {
+                status: 'suspended',
+                suspendPayload: { scopeGrant: { version: 1, scopes: scopes.parked } },
+              },
+            },
+            activePaths: [],
+            activeStepsPath: {},
+            serializedStepGraph: [],
+            suspendedPaths: {},
+            resumeLabels: {},
+            waitingPaths: {},
+            timestamp: Date.now(),
+          } as any,
+        });
+      }
       await store.persistWorkflowSnapshot({
         workflowName: InngestDurableStepIds.AGENTIC_LOOP,
         runId,
@@ -2926,8 +2958,16 @@ describe('InngestAgent parity surface', () => {
               runId,
               agentId: id,
               requestContextEntries: { tenant: 'acme', mastra__user: { id: 'starter' } },
-              state: { threadId: `${id}-thread`, resourceId: 'user-1' },
+              state: { threadId: `${id}-thread`, resourceId: 'user-1', ...(started ? { scopeGrant: started } : {}) },
             },
+            ...(scopes
+              ? {
+                  [InngestDurableStepIds.AGENTIC_EXECUTION]: {
+                    status: 'suspended',
+                    suspendPayload: { __workflow_meta: { runId: nestedRunId } },
+                  },
+                }
+              : {}),
           },
           activePaths: [],
           activeStepsPath: {},
@@ -2965,8 +3005,12 @@ describe('InngestAgent parity surface', () => {
       return { reports, runId, id, store, claim, end };
     }
 
-    async function endResumedSegment(id: string, eventName: 'inngest/function.cancelled' | 'inngest/function.failed') {
-      const segment = await parkResumedSegment(id);
+    async function endResumedSegment(
+      id: string,
+      eventName: 'inngest/function.cancelled' | 'inngest/function.failed',
+      options?: Parameters<typeof parkResumedSegment>[1],
+    ) {
+      const segment = await parkResumedSegment(id, options);
       await segment.end(eventName);
       return segment;
     }
@@ -2984,6 +3028,17 @@ describe('InngestAgent parity surface', () => {
       expect(reports[0]!.event.requestContext.get('tenant')).toBe('acme');
       expect(reports[0]!.event.requestContext.get('mastra__user')).toEqual({ id: 'resumer' });
     });
+
+    it.each(['inngest/function.cancelled', 'inngest/function.failed'] as const)(
+      'reports %s with the scopes its checkpoints narrowed the run to',
+      async eventName => {
+        const { reports } = await endResumedSegment(`release-scopes-${eventName.split('.')[1]}`, eventName, {
+          scopes: { started: ['org:a', 'org:b'], parked: ['org:a'] },
+        });
+        expect(reports).toHaveLength(1);
+        expect(reports[0]!.event.requestContext.get('mastra__scopes')).toEqual(['org:a']);
+      },
+    );
 
     it('reports it once its snapshot can be read, keeping its claim until then', async () => {
       const { reports, runId, store, claim, end } = await parkResumedSegment('release-unreadable');
