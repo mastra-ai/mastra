@@ -5326,9 +5326,12 @@ export class WorkflowEventProcessor extends EventProcessor {
         // Completed iterations keep the public output array shape. A failed iteration has no
         // output; its slot stays null so iterations finishing after the run failed stop at the
         // pending check below instead of advancing the loop.
+        // A suspended or failed iteration has no output of its own; an `output` it carries is the
+        // step's stored slot array (spread in from the prior step result), markers included.
+        const { output: _staleOutput, ...unsettledIteration } = prevResult as any;
         const iterationResult =
           prevResult.status === 'suspended'
-            ? prevResult
+            ? unsettledIteration
             : prevResult.status === 'failed'
               ? null
               : wrapForeachIterationOutput((prevResult as any).output);
@@ -5345,7 +5348,9 @@ export class WorkflowEventProcessor extends EventProcessor {
               ? currentIdx
               : undefined;
         // Drop `payload`: it holds the whole foreach input array, which is already stored once on the step.
-        const { payload: _payload, ...iterationRecord } = prevResult as any;
+        const { payload: _payload, ...iterationRecord } = (
+          prevResult.status === 'success' ? prevResult : unsettledIteration
+        ) as any;
         foreachOutput[currentIdx] =
           prevResult.status === 'suspended' ? iterationRecord : { ...iterationRecord, suspendPayload: {} };
         const suspendPayload = {

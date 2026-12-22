@@ -177,4 +177,41 @@ describe('evented foreach with null/undefined iteration output (#34090)', () => 
       expect(JSON.stringify(final)).not.toContain(MARKER);
     });
   }
+  // Only a foreach's output slots carry markers; any other step output is user data and reads back as stored.
+  const readBackSingleStep = async (id: string, output: unknown) => {
+    const step = createStep({
+      id: 'emit',
+      inputSchema: z.object({}),
+      outputSchema: z.any(),
+      execute: async () => output,
+    });
+    const workflow = createWorkflow({ id, inputSchema: z.object({}), outputSchema: z.any() })
+      .then(step)
+      .commit();
+    mastra = new Mastra({
+      workflows: { [id]: workflow },
+      storage: new MockStore(),
+      pubsub: new EventEmitterPubSub(),
+      logger: false,
+    });
+    await mastra.startWorkers();
+    const run = await workflow.createRun();
+    const result: any = await run.start({ inputData: {} });
+    expect(result.status).toBe('success');
+    return (await workflow.getWorkflowRunById(run.runId)) as any;
+  };
+
+  it('reads back a non-foreach step output that nests a marker-shaped object unchanged', async () => {
+    const output = { wrapped: { [MARKER]: 'null' }, list: [{ [MARKER]: 'undefined' }] };
+    const stored = await readBackSingleStep('nested-marker-shaped', output);
+    expect(stored.steps.emit.output).toEqual({ wrapped: { [MARKER]: 'null' }, list: [{ [MARKER]: 'undefined' }] });
+  });
+
+  it('reads back a step output with a circular reference without crashing', async () => {
+    const output: Record<string, unknown> = { name: 'loop' };
+    output.self = output;
+    const stored = await readBackSingleStep('circular-output', output);
+    expect(stored.steps.emit.output.name).toBe('loop');
+    expect(stored.steps.emit.output.self).toBe(stored.steps.emit.output.self.self);
+  });
 });

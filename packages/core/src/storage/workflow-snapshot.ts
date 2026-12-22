@@ -5,8 +5,9 @@ import type { StepResult, WorkflowRunState } from '../workflows';
 const PENDING_MARKER_KEY = '__mastra_pending__';
 
 // The evented foreach marks an iteration that finished with null/undefined output, since a plain
-// null slot means "still running". The marker is engine bookkeeping: it is unwrapped once the
-// foreach ends (success or failure) and on every read (cleanStepResult), so callers never see it.
+// null slot means "still running". The marker is engine bookkeeping: it is unwrapped per output
+// slot once the foreach ends (success or failure) and on every read (cleanStepResult), so callers
+// never see it. Only the slots are decoded: values nested inside an iteration's output are user data.
 export const FOREACH_COMPLETED_NULL_KEY = '__mastra_foreach_completed_null__';
 
 export type ForeachCompletedNull = { [FOREACH_COMPLETED_NULL_KEY]: 'null' | 'undefined' };
@@ -29,29 +30,6 @@ function isForeachCompletedNull(val: unknown): val is ForeachCompletedNull {
 export function unwrapForeachIterationOutput(val: unknown): unknown {
   if (!isForeachCompletedNull(val)) return val;
   return val[FOREACH_COMPLETED_NULL_KEY] === 'undefined' ? undefined : null;
-}
-
-/** Replaces every completed-null marker in a value (step result, snapshot) with null/undefined. */
-export function unwrapForeachCompletedNulls<T>(value: T): T {
-  if (isForeachCompletedNull(value)) return unwrapForeachIterationOutput(value) as T;
-  if (Array.isArray(value)) {
-    let changed = false;
-    const next = value.map(item => {
-      const unwrapped = unwrapForeachCompletedNulls(item);
-      if (unwrapped !== item) changed = true;
-      return unwrapped;
-    });
-    return (changed ? next : value) as T;
-  }
-  if (value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
-    let next: Record<string, unknown> | undefined;
-    for (const [key, item] of Object.entries(value)) {
-      const unwrapped = unwrapForeachCompletedNulls(item);
-      if (unwrapped !== item) (next ??= { ...(value as Record<string, unknown>) })[key] = unwrapped;
-    }
-    return (next ?? value) as T;
-  }
-  return value;
 }
 
 function isPendingMarker(val: unknown): boolean {
@@ -168,8 +146,8 @@ export function mergeStepResult(
     }
     // Only a running or suspended foreach needs the completed-null markers (to tell finished slots
     // from pending ones); a finished foreach stores the public output shape.
-    if (merged.status === 'success' || merged.status === 'failed') {
-      merged = unwrapForeachCompletedNulls(merged);
+    if ((merged.status === 'success' || merged.status === 'failed') && 'output' in merged) {
+      merged = { ...merged, output: mergedOutput.map(unwrapForeachIterationOutput) } as StepResult<any, any, any, any>;
     }
   }
 
