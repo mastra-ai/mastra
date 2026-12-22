@@ -39,7 +39,12 @@ describe('default goal judge with observational memory retrieval', () => {
       name: 'managed working memory',
       options: { workingMemory: { enabled: true }, observation: { manageWorkingMemory: true } },
     },
-  ])('decides without being offered memory tools: $name (#32833)', async ({ options }) => {
+    {
+      name: 'agent-managed working memory',
+      options: { workingMemory: { enabled: true, agentManaged: true } },
+      agentTool: 'updateWorkingMemory',
+    },
+  ])('decides without being offered memory tools: $name (#32833)', async ({ options, agentTool = 'recall' }) => {
     const { observation, ...memoryOptions } = options as Record<string, any>;
     const omModel = model(() => 'unused') as any;
     const judgeRequests: any[] = [];
@@ -73,7 +78,7 @@ describe('default goal judge with observational memory retrieval', () => {
     const stream = await agent.stream('go', { memory: { resource: 'resource-1', thread: 'thread-1' }, maxSteps: 3 });
     await stream.consumeStream();
 
-    expect(agentTools[0]).toContain('recall');
+    expect(agentTools[0]).toEqual(expect.arrayContaining(['recall', agentTool]));
     expect(judgeRequests.flatMap(request => (request.tools ?? []).map((tool: any) => tool.name))).toEqual([]);
     expect(JSON.stringify(judgeRequests[0].prompt)).not.toContain('recall');
     expect((await agent.getObjective({ threadId: 'thread-1' }))?.status).toBe('done');
