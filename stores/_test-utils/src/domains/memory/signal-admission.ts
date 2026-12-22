@@ -115,6 +115,60 @@ export function createSignalAdmissionTest({
       }
     });
 
+    // A holds the thread and consumed s. At once: A closes, B takes A over, C starts without a predecessor, and
+    // signals are sent to A. At most one of B and C wins, nothing waits forever, and every signal accepted for A
+    // reaches the thread's next run exactly once, while s, which A consumed, reaches no run.
+    it('settles a takeover racing the old run close, a rival start and sends to the old run', async () => {
+      for (let iteration = 0; iteration < iterations; iteration++) {
+        const thread = await newThread();
+        const a = await claimed(newRun(), 1);
+        expect(await admit(memory, thread, a)).toEqual({ acquired: true });
+        const s = await send(thread, a.runId);
+        expect(ids(await claim(memory, thread, a))).toEqual([s.id]);
+        const b = await claimed(newRun(), 1);
+        const c = await claimed(newRun(), 1);
+        const takeover = { runId: a.runId, generation: 2, ownerId: `takeover-${randomUUID()}` };
+        const signals = [0, 1, 2].map(index =>
+          createSignal({ type: 'user', contents: `signal ${index}`, createdAt: new Date(++clock) }).toDBMessage({
+            threadId: thread.id,
+            resourceId: thread.resourceId,
+          }),
+        );
+        const [closed, rb, rc, ...sent] = await Promise.allSettled([
+          close(memory, thread, a, [s.id]),
+          admit(peer, thread, b, { predecessor: { fence: takeover, consumedIds: [s.id] } }),
+          admit(memory, thread, c),
+          ...signals.map((message, index) =>
+            (index % 2 ? memory : peer).enqueuePendingSignal({ message, toRunId: a.runId }),
+          ),
+        ]);
+        // A's close loses only to the takeover, which raised A's fence.
+        if (closed.status === 'rejected') expect(closed.reason).toMatchObject(conflict);
+        expect(rb.status).toBe('fulfilled');
+        expect(rc.status).toBe('fulfilled');
+        const results = [rb, rc].map(result => (result as PromiseFulfilledResult<{ acquired: boolean }>).value);
+        const winners = [b, c].filter((_, index) => results[index]!.acquired);
+        expect(winners.length).toBeLessThanOrEqual(1);
+
+        let next = winners[0];
+        if (!next) {
+          next = await claimed(newRun(), 1);
+          expect(await admit(peer, thread, next)).toEqual({ acquired: true });
+        }
+        const accepted = signals
+          .filter((_, index) => {
+            const result = sent[index]!;
+            return result.status === 'fulfilled' && result.value === 'accepted';
+          })
+          .map(message => message.id);
+        const delivered = ids(await claim(peer, thread, next));
+        expect([...delivered].sort()).toEqual([...accepted].sort());
+        expect(await claim(peer, thread, next, delivered)).toEqual([]);
+        await close(peer, thread, next, delivered);
+        expect(await rowsOf(thread)).toEqual({});
+      }
+    });
+
     it('rejects a superseded, settled or unknown claim, and a missing thread or another resource', async () => {
       const thread = await newThread();
       const runId = newRun();
