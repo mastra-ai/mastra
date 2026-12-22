@@ -28,6 +28,8 @@ import { deepMerge } from '../../utils';
 
 /** Upper bound on the startup task-adoption lookup; past it the wrapper tracks events only. */
 const ADOPT_LOOKUP_TIMEOUT_MS = 5_000;
+/** Bound on waiting for the background-result subscription before the first turn. */
+const SUBSCRIBE_READY_TIMEOUT_MS = 5_000;
 
 /** Inner-run chunks after which the run is parked, waiting to be resumed. */
 const PARKING_CHUNKS = new Set(['tool-call-approval', 'tool-call-suspended']);
@@ -511,7 +513,8 @@ export async function runIdleLoop<
   };
 
   // --- Close / idle timer ---
-  const forceClose = (opts?: { keepInnerRuns?: boolean }) => {
+  let settledWithInnerRuns = false;
+  const forceClose = (opts?: { keepInnerRuns?: boolean; settled?: boolean }) => {
     if (closed) return;
     detached = opts?.keepInnerRuns === true;
     closed = true;
@@ -530,6 +533,8 @@ export async function runIdleLoop<
       // Cancelling the inner reader only unsubscribes this wrapper; the
       // parked run and its registry entry stay in place for the resume.
       void innerReader?.cancel().catch(() => {});
+    } else if (opts?.settled) {
+      settledWithInnerRuns = true;
     } else {
       hooks?.onForceClose?.();
     }
@@ -569,8 +574,9 @@ export async function runIdleLoop<
     if (isProcessing) return;
     if (runningTaskIds.size > 0) return;
     if (pendingCompletions.length > 0) return;
-    // Detached observers may reattach after completion; retain the inner run's replay cache.
-    forceClose(observerDetached ? { keepInnerRuns: true } : undefined);
+    // Every inner run has finished and scheduled its own delayed cleanup, so leave their replay
+    // history in place for observers that reattach after completion.
+    forceClose(observerDetached ? { keepInnerRuns: true } : { settled: true });
   };
 
   const clearIdleTimer = () => {
@@ -677,6 +683,8 @@ export async function runIdleLoop<
           const taskId = (value as any).payload?.taskId;
           if (taskId) {
             runningTaskIds.add(taskId);
+            // A late subscription may have connected after this task finished.
+            if (subscribeTimedOut) recheckWhenSubscribed(() => [taskId]);
           }
         }
       }
@@ -755,6 +763,10 @@ export async function runIdleLoop<
   // Take the run slot first: a resume detaches its parked predecessor, which frees the scope slot too.
   acquireRunStreamSlot(deps.activeStreams, wrapperRunId, abortWrapper, runningTaskIds);
   acquireStreamSlot(deps.activeStreams, scopeKey, abortWrapper, runningTaskIds);
+  // Tasks taken over from a replaced wrapper. They can finish before this
+  // wrapper's live-only subscription is in place, so they are checked against
+  // storage once it is.
+  const inheritedTaskIds = [...runningTaskIds];
 
   abortSignal?.addEventListener('abort', detachOrAbort, { once: true });
 
@@ -771,12 +783,130 @@ export async function runIdleLoop<
   });
 
   // --- Subscribe to background task events ---
-  const bgStream = deps.bgManager.stream({
+  // The subscription only sees events published after it is in place, so the
+  // first turn waits for it: a task dispatched and finished before then would
+  // otherwise never reach this wrapper.
+  let markSubscribed!: () => void;
+  const subscribed = new Promise<void>(resolve => {
+    markSubscribed = resolve;
+  });
+  const bgManager = deps.bgManager;
+  const bgStream = bgManager.stream({
     agentId: agent.id,
     threadId,
     resourceId,
     abortSignal: outerAbort.signal,
     includeExisting: false,
+    onSubscribed: () => markSubscribed(),
+  });
+  // Bounded so a hung pubsub cannot block the turn; past the bound the
+  // wrapper behaves as if subscribed, and checks its tracked tasks against
+  // storage once the subscription does arrive.
+  let subscribeTimedOut = false;
+  const subscriptionReady = Promise.race([
+    subscribed,
+    new Promise<void>(resolve => {
+      const timer = setTimeout(() => {
+        subscribeTimedOut = true;
+        resolve();
+      }, SUBSCRIBE_READY_TIMEOUT_MS);
+      (timer as { unref?: () => void }).unref?.();
+      void subscribed.finally(() => clearTimeout(timer));
+    }),
+  ]);
+
+  const TERMINAL_STATUS_CHUNKS: Partial<Record<string, string>> = {
+    completed: 'background-task-completed',
+    failed: 'background-task-failed',
+    cancelled: 'background-task-cancelled',
+    suspended: 'background-task-suspended',
+  };
+  // Terminal events already handled, by task and event type, whether they
+  // arrived live or were read from storage. A task can suspend and later
+  // finish, so the task id alone is not enough.
+  const seenTerminalKeys = new Set<string>();
+  // Live resumes per task, so a storage read that started before a resume
+  // does not report the suspension that resume ended.
+  const resumeCounts = new Map<string, number>();
+  const scheduleIdle = () => {
+    if (isProcessing || closed) return;
+    if (runningTaskIds.size === 0 && pendingCompletions.length > 0) void processIfIdle();
+    else {
+      tryClose();
+      updateIdleTimer();
+    }
+  };
+  /**
+   * Settles tracked tasks that already finished in storage, for terminal
+   * events published before the live subscription was in place. Each outcome
+   * takes the same path as a live terminal event.
+   */
+  const reconcileFromStorage = async (taskIds: string[]) => {
+    for (const taskId of taskIds) {
+      if (closed || !runningTaskIds.has(taskId)) continue;
+      const resumesBefore = resumeCounts.get(taskId) ?? 0;
+      let task;
+      try {
+        task = await bgManager.getTask(taskId);
+      } catch {
+        continue;
+      }
+      if (closed || !runningTaskIds.has(taskId)) continue;
+      if (!task) {
+        runningTaskIds.delete(taskId);
+        continue;
+      }
+      // Storage reads bypass the subscription's scope filter, so apply the
+      // same agent/thread/resource filter here before reporting anything.
+      if (
+        task.agentId !== agent.id ||
+        (threadId && task.threadId !== threadId) ||
+        (resourceId !== undefined ? task.resourceId !== resourceId : task.resourceId != null)
+      ) {
+        runningTaskIds.delete(taskId);
+        continue;
+      }
+      if (task.status === 'suspended' && (resumeCounts.get(taskId) ?? 0) !== resumesBefore) continue;
+      const type = TERMINAL_STATUS_CHUNKS[task.status];
+      const key = `${taskId}:${type}`;
+      if (!type || seenTerminalKeys.has(key) || processedTerminalKeys.has(key)) continue;
+      seenTerminalKeys.add(key);
+      const chunk = {
+        type,
+        payload: {
+          taskId,
+          toolName: task.toolName,
+          toolCallId: task.toolCallId,
+          agentId: task.agentId,
+          runId: task.runId,
+          ...(task.status === 'suspended'
+            ? { suspendPayload: task.suspendPayload, suspendedAt: task.suspendedAt, args: task.args }
+            : { completedAt: task.completedAt }),
+          ...(task.status === 'completed' ? { result: task.result } : {}),
+          ...(task.status === 'failed' ? { error: task.error } : {}),
+        },
+      };
+      settledTaskIds.add(taskId);
+      runningTaskIds.delete(taskId);
+      if (!observerDetached) {
+        try {
+          outerController.enqueue(chunk);
+        } catch {
+          // already closed
+        }
+      }
+      if (!deliveredTaskIds.has(taskId)) pendingCompletions.push(chunk);
+    }
+  };
+  // A subscription that arrives after the bound missed whatever finished
+  // before it; recheck everything still tracked.
+  const recheckWhenSubscribed = (taskIds: () => string[]) =>
+    void subscribed.then(async () => {
+      await reconcileFromStorage(taskIds());
+      scheduleIdle();
+    });
+  void subscriptionReady.then(() => {
+    if (subscribeTimedOut) recheckWhenSubscribed(() => [...runningTaskIds]);
   });
   const bgReader = bgStream.getReader();
   void (async () => {
@@ -801,9 +931,11 @@ export async function runIdleLoop<
         }
 
         const terminalKey = taskId && TERMINAL_BG_CHUNKS.has(chunk.type) ? `${taskId}:${chunk.type}` : undefined;
-        if (terminalKey && processedTerminalKeys.has(terminalKey)) {
+        // A task settled from storage may still deliver its live event.
+        if (terminalKey && (processedTerminalKeys.has(terminalKey) || seenTerminalKeys.has(terminalKey))) {
           continue;
         }
+        if (terminalKey) seenTerminalKeys.add(terminalKey);
 
         updateIdleTimer();
 
@@ -818,6 +950,10 @@ export async function runIdleLoop<
         if (!taskId) continue;
         if (chunk.type === 'background-task-running' || chunk.type === 'background-task-resumed') {
           runningTaskIds.add(taskId);
+          if (chunk.type === 'background-task-resumed') {
+            seenTerminalKeys.delete(`${taskId}:background-task-suspended`);
+            resumeCounts.set(taskId, (resumeCounts.get(taskId) ?? 0) + 1);
+          }
         } else if (TERMINAL_BG_CHUNKS.has(chunk.type)) {
           settledTaskIds.add(taskId);
           runningTaskIds.delete(taskId);
@@ -848,7 +984,6 @@ export async function runIdleLoop<
   // first turn (isProcessing blocks continuations and tryClose until both
   // settle); `settledTaskIds` keeps a task whose terminal chunk already
   // arrived from being re-added off a stale storage snapshot.
-  const bgManager = deps.bgManager;
   // The storage contract defines no timeout for listTasks; a hung adapter
   // must not hold isProcessing forever (blocking continuations and the idle
   // timer). After the bound, continue with event-only tracking and ignore a
@@ -856,6 +991,11 @@ export async function runIdleLoop<
   let adoptionAbandoned = false;
   const adoptPriorTasks = (async () => {
     try {
+      await subscriptionReady;
+      if (adoptionAbandoned) return;
+      await reconcileFromStorage(inheritedTaskIds);
+      // Past the adoption bound the first idle evaluation has already run.
+      if (adoptionAbandoned) scheduleIdle();
       // Adoption requires an authorized scope. Task filters drop undefined
       // keys, so without a thread or resource id the lookup would return
       // EVERY running/pending task for the agent — adopting them would let
@@ -863,6 +1003,8 @@ export async function runIdleLoop<
       // stream and disclose its result. An unscoped stream therefore adopts
       // nothing: it only tracks tasks whose events it observes itself.
       if (!threadId && !resourceId) return;
+      // Read storage only once the subscription is in place, so a task that
+      // finishes after this snapshot still reaches the wrapper as an event.
       const { tasks } = await bgManager.listTasks({
         agentId: agent.id,
         threadId,
@@ -870,9 +1012,11 @@ export async function runIdleLoop<
         status: ['running', 'pending'],
       });
       if (adoptionAbandoned) return;
-      for (const task of tasks) {
-        if (!settledTaskIds.has(task.id)) runningTaskIds.add(task.id);
-      }
+      const adopted = tasks.filter(task => !settledTaskIds.has(task.id)).map(task => task.id);
+      for (const taskId of adopted) runningTaskIds.add(taskId);
+      // Read while the subscription was still connecting: an adopted task may
+      // have finished before it did.
+      if (subscribeTimedOut) recheckWhenSubscribed(() => adopted);
     } catch {
       // Best-effort: on a failed lookup the wrapper behaves as before the
       // adoption pass (tracks only tasks whose events it sees itself).
@@ -881,6 +1025,7 @@ export async function runIdleLoop<
 
   let first: TFirstResult;
   try {
+    await subscriptionReady;
     first = await firstTurn(initialStreamOpts);
   } catch (err) {
     forceClose();
@@ -929,7 +1074,15 @@ export async function runIdleLoop<
 
   return buildResult(first, {
     combinedStream,
-    forceClose: () => forceClose(),
+    forceClose: () => {
+      // Settling left the inner runs to their scheduled cleanup; an explicit call still releases them now.
+      if (closed && settledWithInnerRuns) {
+        settledWithInnerRuns = false;
+        hooks?.onForceClose?.();
+        return;
+      }
+      forceClose();
+    },
     abort: () => abortWrapper(),
     threadId,
     resourceId,

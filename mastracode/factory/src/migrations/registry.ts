@@ -9,6 +9,8 @@ import reviewOutcomes from './0005_review_outcomes.js';
 import workReviewTools from './0006_work_review_tools.js';
 import workBuildHandOff from './0007_work_build_hand_off.js';
 import intakeRoutes from './0008_intake_routes.js';
+import workPhaseIcons from './0009_work_phase_icons.js';
+import workReviewExit from './0010_work_review_exit.js';
 import { MIGRATION_ID_PATTERN, migrationNumber } from './define.js';
 import type { FactoryMigration } from './define.js';
 
@@ -32,6 +34,8 @@ export const FACTORY_MIGRATIONS: readonly FactoryMigration[] = [
   workReviewTools,
   workBuildHandOff,
   intakeRoutes,
+  workPhaseIcons,
+  workReviewExit,
 ];
 
 export interface MigrationManifestEntry {

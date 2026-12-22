@@ -370,7 +370,7 @@ export class AgentLegacyHandler {
           // @ts-expect-error Flag for agent network messages
           _agentNetworkAppend: this.capabilities._agentNetworkAppend,
         })
-          .addSystem(instructions || (await this.capabilities.getInstructions({ requestContext })))
+          .addSystem(instructions ?? (await this.capabilities.getInstructions({ requestContext })))
           .add(context || [], 'context');
 
         if (!memory || (!threadId && !resourceId)) {
@@ -889,7 +889,7 @@ export class AgentLegacyHandler {
         resourceId,
       }) ||
       globalThis.crypto.randomUUID();
-    const instructions = args.instructions || (await this.capabilities.getInstructions({ requestContext }));
+    const instructions = args.instructions ?? (await this.capabilities.getInstructions({ requestContext }));
     const llm = await this.capabilities.getLLM({
       requestContext,
       model: (args as { model?: DynamicArgument<MastraModelConfig> }).model,

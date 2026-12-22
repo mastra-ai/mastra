@@ -6,7 +6,7 @@
  */
 import { Container, ProcessTerminal } from '@earendil-works/pi-tui';
 import type { CombinedAutocompleteProvider, Component, Terminal, Text, TUI } from '@earendil-works/pi-tui';
-import type { KnowledgeInspector } from '@mastra/code-sdk';
+import type { KnowledgeInspector, MastraCodeAgentController } from '@mastra/code-sdk';
 import type { BackgroundCompletionEvents } from '@mastra/code-sdk/agents/background-completion-events';
 import type { MastraCodeAnalytics } from '@mastra/code-sdk/analytics';
 import type { AuthStorage } from '@mastra/code-sdk/auth/storage';
@@ -129,6 +129,7 @@ export interface FactoryRuntimeOptions {
 export type MastraTUIOptions = MastraTUIBaseOptions & (LocalRuntimeOptions | FactoryRuntimeOptions);
 
 export interface MastraTUIBaseOptions {
+  workspaceTrust?: MastraCodeAgentController['workspaceTrust'];
   /** Hook manager for session lifecycle hooks */
   hookManager?: HookManager;
 
@@ -234,6 +235,7 @@ export interface TUIState {
   /** Factory connection; set only when connected to a Factory. */
   factory?: FactoryRuntimeInfo;
   options: MastraTUIOptions;
+  workspaceTrust?: MastraTUIOptions['workspaceTrust'];
   hookManager?: HookManager;
   analytics?: MastraCodeAnalytics;
   authStorage?: AuthStorage;
@@ -480,6 +482,7 @@ export function createTUIState(options: MastraTUIOptions): TUIState {
     local: options.runtime === 'factory' ? undefined : { controller: options.controller, session: options.session },
     factory: options.runtime === 'factory' ? options.factory : undefined,
     options,
+    workspaceTrust: options.workspaceTrust,
     hookManager: options.hookManager,
     analytics: options.analytics,
     authStorage: options.authStorage,

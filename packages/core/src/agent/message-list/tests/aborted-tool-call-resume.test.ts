@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { MastraDBMessage } from '../';
+import type { MastraDBMessage } from '../index';
 import { MessageList } from '../index';
 
 // Regression coverage for the abort-orphaned-tool fix (#17995). The fix leaves an

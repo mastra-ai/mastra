@@ -4,7 +4,7 @@ import type { WorkflowRunState } from '@mastra/core/workflows';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { TEST_CONFIG } from './test-utils';
-import { PostgresStore } from '.';
+import { PostgresStore } from './index';
 
 // A dedicated schema keeps these rows isolated from other PG suites that use
 // the default `public` schema against the same test database.

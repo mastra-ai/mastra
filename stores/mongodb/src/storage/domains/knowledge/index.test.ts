@@ -2,11 +2,12 @@ import {
   createKnowledgeKeepApartTests,
   createKnowledgeLegacyUpgradeTests,
   createKnowledgePageStoreTests,
+  createKnowledgeTypedPageTests,
 } from '@internal/storage-test-utils';
 import { MongoClient } from 'mongodb';
 import { afterAll, vi } from 'vitest';
 
-import { KnowledgeMongoDB } from '.';
+import { KnowledgeMongoDB } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -15,6 +16,7 @@ const uri =
   process.env.MONGODB_RS_URL ||
   'mongodb://mongodb:mongodb@localhost:27018/?authSource=admin&directConnection=true&serverSelectionTimeoutMS=2000';
 
+createKnowledgeTypedPageTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
 createKnowledgePageStoreTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
 createKnowledgeKeepApartTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
 

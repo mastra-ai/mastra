@@ -15,6 +15,7 @@ import { boardRegistryOf, createBoardRegistry } from './registry.js';
 import { boardDefinitionOf, compileStoredBoard } from './stored-board.js';
 import {
   BOARD_MIGRATIONS,
+  WORK_PHASE_ICONS_MIGRATION,
   WORK_PHASE_RUNNERS_MIGRATION,
   WORK_REVIEW_TOOLS_MIGRATION,
   withReviewOutcomes,
@@ -154,19 +155,29 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
 
     const row = (await boards.get(scope, 'work'))!;
     // One write for the runners, one for the outcomes the phases' sessions report, one for the
-    // outcomes its self-review ends with, one for the review tools its Review grants.
-    expect(row).toMatchObject({ revision: 5, updatedBy: 'factory' });
+    // outcomes its self-review ends with, one for the review tools its Review grants, one for the icons,
+    // one for the review Review ends with.
+    expect(row).toMatchObject({ revision: 7, updatedBy: 'factory' });
     // Its review phases then end with outcomes instead of the retired tools, and Review grants the
-    // review tools in their place.
+    // review tools in their place and ends with the review it publishes.
     const reviewed = withReviewOutcomes(SEED.phases)!.map(phase =>
       phase.key === 'pr-review'
-        ? { ...phase, tools: ['source_control_review_change_request', 'source_control_request_reviewers'] }
+        ? {
+            ...phase,
+            tools: ['source_control_review_change_request', 'source_control_request_reviewers'],
+            exitTool: { id: 'source_control_review_change_request' },
+          }
         : phase,
     );
     for (const stored of row.phases) {
       const seeded = reviewed.find(phase => phase.key === stored.key)!;
       expect({ key: stored.key, ...fieldsOf(stored) }).toEqual({ key: stored.key, ...fieldsOf(seeded) });
     }
+    expect(row.phases.find(phase => phase.key === 'pr-review')?.outcomes).toEqual([
+      expect.objectContaining({ key: 'approve', to: 'pr-review' }),
+      expect.objectContaining({ key: 'request-changes', to: 'execute' }),
+      { key: 'author-changes', label: 'Changes requested from the author', to: 'pr-review' },
+    ]);
     expect(registry.get('work')!.phases.execute).toMatchObject({
       runner: { skill: 'factory-build', context: 'work', goal: { maxRuns: 20 } },
     });
@@ -198,7 +209,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
 
     await firstLoad(boards, scope);
 
-    expect((await boards.get(scope, 'work'))!.revision).toBe(6);
+    expect((await boards.get(scope, 'work'))!.revision).toBe(8);
     const triage = await phase(boards, scope, 'triage');
     // The instructions stay; the skill the phase needs to start anything is still filled.
     expect(triage.runner).toEqual({ skill: 'factory-triage', context: 'triage', instructions: 'Label it first.' });
@@ -279,7 +290,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
     await firstLoad(boards, scope);
 
     expect(await boards.get(scope, 'work')).toEqual(row);
-    expect(row!.revision).toBe(5);
+    expect(row!.revision).toBe(7);
     expect(await boards.readVersion(scope)).toBe(version);
   });
 
@@ -287,13 +298,13 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
     const { boards, scope } = await setup();
     await firstLoad(boards, scope);
     const { key: _key, ...reverted } = OLD_WORK;
-    await boards.replace(scope, 'work', reverted, { expectedRevision: 5, actor: 'user-1' });
+    await boards.replace(scope, 'work', reverted, { expectedRevision: 7, actor: 'user-1' });
 
     expect(await boards.applyBoardMigrations(scope, BOARD_MIGRATIONS)).toEqual([]);
     await firstLoad(boards, scope);
 
     const row = (await boards.get(scope, 'work'))!;
-    expect(row).toMatchObject({ revision: 6, updatedBy: 'user-1' });
+    expect(row).toMatchObject({ revision: 8, updatedBy: 'user-1' });
     expect((await phase(boards, scope, 'planning')).outcomes).toBeNull();
     expect((await phase(boards, scope, 'triage')).runner).toEqual({ context: 'triage' });
   });
@@ -385,6 +396,93 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
     await boards.replace(scope, 'work', old, { expectedRevision: 1, actor: 'user-1' });
     expect(await boards.applyBoardMigrations(scope, [WORK_PHASE_RUNNERS_MIGRATION])).toEqual([]);
     expect((await phase(boards, scope, 'triage')).runner).toEqual({ context: 'triage' });
+  });
+
+  describe('icons', () => {
+    const icons = async (boards: StoredBoardsStorage, scope: StoredBoardScope) =>
+      Object.fromEntries((await boards.get(scope, 'work'))!.phases.map(stored => [stored.key, stored.icon]));
+
+    it('gives each phase of a Work row stored before icons the icon it was drawn with', async () => {
+      const { boards, scope } = await setup();
+
+      const applied = await boards.applyBoardMigrations(scope, [WORK_PHASE_ICONS_MIGRATION]);
+
+      expect(applied).toEqual([
+        {
+          key: 'work-phase-icons-v1',
+          boardKey: 'work',
+          filled: OLD_WORK.phases.map(stored => `${stored.key}.icon`),
+        },
+      ]);
+      expect(await icons(boards, scope)).toEqual({
+        intake: { name: 'circle-arrow' },
+        triage: { name: 'burst', hue: 44 },
+        planning: { name: 'progress-quarter', hue: 181 },
+        execute: { name: 'progress-half', hue: 256 },
+        review: { name: 'merge-request', hue: 154 },
+        'pr-review': { name: 'merge-request', hue: 154 },
+        done: { name: 'circle-check', hue: 294 },
+        canceled: { name: 'circle-x', hue: 24 },
+      });
+      expect(await boards.get(scope, 'work')).toMatchObject({ revision: 2, updatedBy: 'factory' });
+    });
+
+    it('keeps an icon a person picked, and leaves a phase the project added or re-keyed to its kind default', async () => {
+      const { boards, scope } = await setup(board => ({
+        ...board,
+        phases: [
+          ...board.phases.map(stored => {
+            if (stored.key === 'planning') return { ...stored, icon: { name: 'rocket', hue: 356 } };
+            if (stored.key === 'execute') return { ...stored, key: 'build' };
+            return stored;
+          }),
+          { key: 'qa', name: 'QA', kind: 'resting' as const },
+        ].map(stored => ({
+          ...stored,
+          nextPhases: stored.nextPhases?.map(next => (next === 'execute' ? 'build' : next)),
+        })),
+      }));
+
+      await boards.applyBoardMigrations(scope, [WORK_PHASE_ICONS_MIGRATION]);
+
+      const after = await icons(boards, scope);
+      expect(after.planning).toEqual({ name: 'rocket', hue: 356 });
+      expect(after.build).toBeNull();
+      expect(after.qa).toBeNull();
+      expect(after.triage).toEqual({ name: 'burst', hue: 44 });
+    });
+
+    it('runs once: an icon a person cleared afterwards stays cleared', async () => {
+      const { boards, scope } = await setup();
+      await boards.applyBoardMigrations(scope, [WORK_PHASE_ICONS_MIGRATION]);
+      const migrated = (await boards.get(scope, 'work'))!;
+      const { key: _key, ...row } = OLD_WORK;
+      await boards.replace(scope, 'work', row, { expectedRevision: migrated.revision, actor: 'user-1' });
+
+      expect(await boards.applyBoardMigrations(scope, [WORK_PHASE_ICONS_MIGRATION])).toEqual([]);
+      await firstLoad(boards, scope);
+
+      expect((await phase(boards, scope, 'triage')).icon).toBeNull();
+    });
+
+    it("leaves an app's own board under Work's key without icons", async () => {
+      const { boards, scope } = await setup();
+      const appWork = defineBoard({
+        id: 'work',
+        name: 'Work',
+        initialPhase: 'intake',
+        phases: {
+          intake: { name: 'Intake', kind: 'resting', nextPhases: ['done'] },
+          done: { name: 'Done', kind: 'terminal', nextPhases: ['intake'] },
+        },
+      });
+
+      await new ProjectBoardCache({ codeRegistry: boardRegistryOf([appWork]), storage: boards, warn: () => {} }).load(
+        scope,
+      );
+
+      expect(Object.values(await icons(boards, scope)).every(icon => icon === null)).toBe(true);
+    });
   });
 });
 

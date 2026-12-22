@@ -1,3 +1,4 @@
+import type { IconAppearance } from '@internal/icons';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import type { BoardPhaseKind } from '../../board/board-icons';
@@ -79,7 +80,6 @@ export interface PhaseSettingsPanelProps {
   toolCatalog: ToolCatalogState;
   /** The session a phase that names none works in. */
   defaultSession: string;
-  boardId: string;
   disabled: boolean;
   /** Cards in the phase now; undefined while loading. */
   total: number | undefined;
@@ -95,6 +95,8 @@ export interface PhaseSettingsPanelProps {
   onName: (name: string) => void;
   onDescription: (description: string | null) => void;
   onKind: (kind: BoardPhaseKind) => void;
+  /** `null` goes back to the default for the phase's kind. */
+  onIcon: (icon: IconAppearance | null) => void;
   onAutoStart: (on: boolean) => void;
   /** Merges into the phase's runner. */
   onRunner: (runner: Partial<PanelPhaseRunner>) => void;
@@ -137,7 +139,6 @@ export function PhaseSettingsPanel({
   outcomes,
   toolCatalog,
   defaultSession,
-  boardId,
   disabled,
   total,
   autoStartConditions,
@@ -148,6 +149,7 @@ export function PhaseSettingsPanel({
   onName,
   onDescription,
   onKind,
+  onIcon,
   onAutoStart,
   onRunner,
   onExitTool,
@@ -175,7 +177,6 @@ export function PhaseSettingsPanel({
         <PhaseRunsPanel
           phase={phase}
           phases={phases}
-          boardId={boardId}
           defaultSession={defaultSession}
           disabled={disabled}
           onRunner={onRunner}
@@ -209,7 +210,6 @@ export function PhaseSettingsPanel({
     <SidePanel label={phase.name}>
       <PhaseHeader
         phase={phase}
-        boardId={boardId}
         total={total}
         readOnly={disabled}
         kindLocked={kindLocked}
@@ -221,6 +221,7 @@ export function PhaseSettingsPanel({
           onUnfinished('autoApproveWhen', false);
           onKind(kind);
         }}
+        onIcon={onIcon}
         onClose={onClose}
       />
 
@@ -376,7 +377,6 @@ export function PhaseSettingsPanel({
           phases={phases}
           next={nextPhases}
           required={requiredNextPhases}
-          boardId={boardId}
           disabled={disabled}
           onChange={onNextPhases}
         />

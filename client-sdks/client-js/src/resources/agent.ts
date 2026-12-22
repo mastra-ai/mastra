@@ -417,9 +417,14 @@ export class AgentVoice extends BaseResource {
    * Convert speech to text using the agent's voice provider
    * @param audio - Audio data to transcribe
    * @param options - Optional provider-specific options
+   * @param requestContext - Optional request context to pass as query parameter
    * @returns Promise containing the transcribed text
    */
-  listen(audio: Blob, options?: Record<string, any>): Promise<RouteResponse<'POST /agents/:agentId/voice/listen'>> {
+  listen(
+    audio: Blob,
+    options?: Record<string, any>,
+    requestContext?: RequestContext | Record<string, any>,
+  ): Promise<RouteResponse<'POST /agents/:agentId/voice/listen'>> {
     const formData = new FormData();
     formData.append('audio', audio);
 
@@ -427,7 +432,7 @@ export class AgentVoice extends BaseResource {
       formData.append('options', JSON.stringify(options));
     }
 
-    return this.request(`/agents/${this.agentId}/voice/listen`, {
+    return this.request(`/agents/${this.agentId}/voice/listen${requestContextQueryString(requestContext)}`, {
       method: 'POST',
       body: formData,
     });
@@ -456,6 +461,19 @@ export class AgentVoice extends BaseResource {
   ): Promise<RouteResponse<'GET /agents/:agentId/voice/listener'> & { enabled: boolean }> {
     return this.request(`/agents/${this.agentId}/voice/listener${this.getQueryString(requestContext)}`);
   }
+}
+
+type OnChunk = Parameters<typeof processMastraStream>[0]['onChunk'];
+
+/**
+ * Stops delivering chunks once a signal aborts. The reader is left open: canceling it would detach
+ * the transport and stop retries of the remote abort.
+ */
+function skipOnceAborted(onChunk: OnChunk, ...signals: (AbortSignal | undefined)[]): OnChunk {
+  return async chunk => {
+    if (signals.some(signal => signal?.aborted)) return;
+    await onChunk(chunk);
+  };
 }
 
 export class Agent extends BaseResource {
@@ -1033,6 +1051,7 @@ export class Agent extends BaseResource {
         const guardedOnChunk = async (chunk: ChunkType) => {
           try {
             await onChunk(chunk);
+            if (isClosed()) return;
             await handleSubscribedChunk(chunk);
           } catch (cause) {
             throw { [onChunkErrorSentinel]: true, cause };
@@ -3198,7 +3217,7 @@ export class Agent extends BaseResource {
     }) => {
       await processMastraStream({
         stream: streamResponse.body as ReadableStream<Uint8Array>,
-        onChunk,
+        onChunk: skipOnceAborted(onChunk, signal, processedParams.abortSignal),
       });
     };
 
@@ -3315,7 +3334,7 @@ export class Agent extends BaseResource {
     }) => {
       await processMastraStream({
         stream: streamResponse.body as ReadableStream<Uint8Array>,
-        onChunk,
+        onChunk: skipOnceAborted(onChunk, signal, processedParams.abortSignal),
       });
     };
 
@@ -3415,7 +3434,7 @@ export class Agent extends BaseResource {
     }) => {
       await processMastraStream({
         stream: streamResponse.body as ReadableStream<Uint8Array>,
-        onChunk,
+        onChunk: skipOnceAborted(onChunk, signal, processedParams.abortSignal),
       });
     };
 
@@ -3509,7 +3528,7 @@ export class Agent extends BaseResource {
     }) => {
       await processMastraStream({
         stream: streamResponse.body as ReadableStream<Uint8Array>,
-        onChunk,
+        onChunk: skipOnceAborted(onChunk, signal, processedParams.abortSignal),
       });
     };
 
@@ -3651,7 +3670,7 @@ export class Agent extends BaseResource {
     }) => {
       await processMastraStream({
         stream: streamResponse.body as ReadableStream<Uint8Array>,
-        onChunk,
+        onChunk: skipOnceAborted(onChunk, signal, processedParams.abortSignal),
       });
     };
 
@@ -3661,7 +3680,7 @@ export class Agent extends BaseResource {
   /**
    * Re-drives an orphaned RUNNING durable-agent run after a process restart.
    *
-   * Only supported when the target agent is a durable agent (createDurableAgent).
+   * Only supported when the target agent has a durable execution engine (`durable.executionEngine`).
    * The server rebuilds the runtime state from the persisted snapshot, replays
    * past chunks, and continues the loop to completion.
    *
@@ -3782,7 +3801,7 @@ export class Agent extends BaseResource {
     }) => {
       await processMastraStream({
         stream: streamResponse.body as ReadableStream<Uint8Array>,
-        onChunk,
+        onChunk: skipOnceAborted(onChunk, signal, processedParams.abortSignal),
       });
     };
 

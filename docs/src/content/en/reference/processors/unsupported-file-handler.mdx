@@ -50,33 +50,33 @@ The `UnsupportedFileHandler` takes no constructor parameters.
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: "'unsupported-file-handler'",
-    description: 'Processor identifier.',
-    isOptional: false,
-  },
-  {
-    name: 'name',
-    type: "'Unsupported File Handler'",
-    description: 'Processor display name.',
-    isOptional: false,
-  },
-  {
-    name: 'processAPIError',
-    type: '(args: ProcessAPIErrorArgs) => Promise<ProcessAPIErrorResult | void>',
-    description:
-      'Signals a retry when the provider refused a file, in its SDK or in its HTTP response, and leaves errors that ask to try again later to `StreamErrorRetryProcessor`. Only triggers on the first retry attempt.',
-    isOptional: false,
-  },
-  {
-    name: 'processLLMRequest',
-    type: '(args: ProcessLLMRequestArgs) => Promise<ProcessLLMRequestResult>',
-    description:
-      'Once a call of the request was refused for a file, uploads the files the model may not read to the sandbox, or replaces them with a placeholder, in the prompt of every following call.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'id',
+      type: "'unsupported-file-handler'",
+      description: 'Processor identifier.',
+      isOptional: false,
+    },
+    {
+      name: 'name',
+      type: "'Unsupported File Handler'",
+      description: 'Processor display name.',
+      isOptional: false,
+    },
+    {
+      name: 'processAPIError',
+      type: '(args: ProcessAPIErrorArgs) => Promise<ProcessAPIErrorResult | void>',
+      description:
+        'Signals a retry when the provider refused a file, in its SDK or in its HTTP response, and leaves errors that ask to try again later to `StreamErrorRetryProcessor`. Only triggers on the first retry attempt.',
+      isOptional: false,
+    },
+    {
+      name: 'processLLMRequest',
+      type: '(args: ProcessLLMRequestArgs) => Promise<ProcessLLMRequestResult>',
+      description:
+        'Once a call of the request was refused for a file, uploads the files the model may not read to the sandbox, or replaces them with a placeholder, in the prompt of every following call.',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Limitations

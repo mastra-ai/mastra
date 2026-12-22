@@ -24,7 +24,7 @@ type InputShared_Auxiliary_120 = {
   parentWorkflow?: InputShared_Auxiliary_120 | undefined;
 };
 
-type InputShared_Auxiliary_214 =
+type InputShared_Auxiliary_216 =
   | {
       op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte';
       left:
@@ -74,41 +74,41 @@ type InputShared_Auxiliary_214 =
   | InputShared_Type_16
   | {
       op: 'and' | 'or';
-      args: InputShared_Auxiliary_214[];
+      args: InputShared_Auxiliary_216[];
     }
   | {
       op: 'not';
-      arg: InputShared_Auxiliary_214;
+      arg: InputShared_Auxiliary_216;
     }
   | {
       spans:
         | {
-            some: InputShared_Auxiliary_242;
+            some: InputShared_Auxiliary_244;
           }
         | {
-            none: InputShared_Auxiliary_242;
+            none: InputShared_Auxiliary_244;
           };
     }
   | {
       scores:
         | {
-            some: InputShared_Auxiliary_242;
+            some: InputShared_Auxiliary_244;
           }
         | {
-            none: InputShared_Auxiliary_242;
+            none: InputShared_Auxiliary_244;
           };
     }
   | {
       feedback:
         | {
-            some: InputShared_Auxiliary_242;
+            some: InputShared_Auxiliary_244;
           }
         | {
-            none: InputShared_Auxiliary_242;
+            none: InputShared_Auxiliary_244;
           };
     };
 
-type InputShared_Auxiliary_242 =
+type InputShared_Auxiliary_244 =
   | {
       op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte';
       left:
@@ -158,33 +158,33 @@ type InputShared_Auxiliary_242 =
   | InputShared_Type_16
   | {
       op: 'and' | 'or';
-      args: InputShared_Auxiliary_242[];
+      args: InputShared_Auxiliary_244[];
     }
   | {
       op: 'not';
-      arg: InputShared_Auxiliary_242;
+      arg: InputShared_Auxiliary_244;
     };
 
-type InputShared_Auxiliary_289 =
+type InputShared_Auxiliary_291 =
   | {
       op: 'and' | 'or';
-      args: InputShared_Auxiliary_289[];
+      args: InputShared_Auxiliary_291[];
     }
   | {
       op: 'not';
-      arg: InputShared_Auxiliary_289;
+      arg: InputShared_Auxiliary_291;
     }
   | {
       traces:
         | {
-            some: InputShared_Auxiliary_214;
+            some: InputShared_Auxiliary_216;
           }
         | {
-            none: InputShared_Auxiliary_214;
+            none: InputShared_Auxiliary_216;
           };
     };
 
-type InputShared_Auxiliary_746 =
+type InputShared_Auxiliary_748 =
   | {
       op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte';
       left:
@@ -229,27 +229,27 @@ type InputShared_Auxiliary_746 =
     }
   | {
       op: 'and' | 'or';
-      args: InputShared_Auxiliary_746[];
+      args: InputShared_Auxiliary_748[];
     }
   | {
       op: 'not';
-      arg: InputShared_Auxiliary_746;
+      arg: InputShared_Auxiliary_748;
     };
 
-type InputShared_Auxiliary_820 = {
+type InputShared_Auxiliary_822 = {
   id?: string | undefined;
   name: string;
   type: 'file' | 'folder';
   content?: string | undefined;
-  children?: InputShared_Auxiliary_820[] | undefined;
+  children?: InputShared_Auxiliary_822[] | undefined;
 };
 
-type Shared_Auxiliary_880 = {
+type Shared_Auxiliary_884 = {
   id?: string | undefined;
   name: string;
   type: 'file' | 'folder';
   content?: string | undefined;
-  children?: Shared_Auxiliary_880[] | undefined;
+  children?: Shared_Auxiliary_884[] | undefined;
 };
 
 type InputShared_Type_0 = {
@@ -769,7 +769,10 @@ type InputShared_Type_20 =
   | 'executionSource'
   | 'serviceName'
   | 'threadId'
-  | 'resourceId';
+  | 'resourceId'
+  | 'userId'
+  | 'organizationId'
+  | 'sessionId';
 
 type InputShared_Type_21 = {
   /** Filter by timestamp range */
@@ -1857,7 +1860,7 @@ type InputShared_Type_90 = {
       }
     | undefined;
   steps: InputShared_Type_85[];
-  predicates: InputShared_Auxiliary_746[];
+  predicates: InputShared_Auxiliary_748[];
 };
 
 type InputShared_Type_91 = {
@@ -1871,7 +1874,7 @@ type InputShared_Type_91 = {
     | undefined;
   step: InputShared_Type_85;
   loopType: 'dowhile' | 'dountil';
-  predicate: InputShared_Auxiliary_746;
+  predicate: InputShared_Auxiliary_748;
 };
 
 type InputShared_Type_92 =
@@ -3806,7 +3809,120 @@ type Shared_Type_72 = {
   updatedAt: Date | null;
 };
 
-type Shared_Type_73 = {
+type Shared_Type_73 =
+  | 'AGENT'
+  | 'WORKFLOW'
+  | 'TRAJECTORY'
+  | 'STEP'
+  | 'SCORER'
+  | 'PROCESSOR'
+  | 'AGENT-CONTROLLER'
+  | 'EXTERNAL'
+  | 'agent_run'
+  | 'scorer_run'
+  | 'classifier_evaluation'
+  | 'scorer_step'
+  | 'generic'
+  | 'model_generation'
+  | 'model_step'
+  | 'model_inference'
+  | 'model_chunk'
+  | 'mcp_tool_call'
+  | 'mcp_server_request'
+  | 'processor_run'
+  | 'tool_call'
+  | 'client_tool_call'
+  | 'provider_tool_call'
+  | 'workflow_run'
+  | 'workflow_step'
+  | 'workflow_conditional'
+  | 'workflow_conditional_eval'
+  | 'workflow_parallel'
+  | 'workflow_loop'
+  | 'workflow_sleep'
+  | 'workflow_wait_event'
+  | 'memory_operation'
+  | 'workspace_action'
+  | 'rag_ingestion'
+  | 'rag_embedding'
+  | 'rag_vector_operation'
+  | 'rag_action'
+  | 'graph_action'
+  | 'mapping'
+  | 'skill_resolution'
+  | 'skill_action'
+  | 'agent_signal';
+
+type Shared_Type_74 = {
+  id: string;
+  scorerId: string;
+  entityId: string;
+  runId: string;
+  input?: unknown | undefined;
+  output: unknown;
+  additionalContext?:
+    | {
+        [key: string]: unknown;
+      }
+    | undefined;
+  requestContext?:
+    | {
+        [key: string]: unknown;
+      }
+    | undefined;
+  extractStepResult?:
+    | {
+        [key: string]: unknown;
+      }
+    | undefined;
+  extractPrompt?: string | undefined;
+  score: number;
+  analyzeStepResult?:
+    | {
+        [key: string]: unknown;
+      }
+    | undefined;
+  analyzePrompt?: string | undefined;
+  reason?: string | undefined;
+  reasonPrompt?: string | undefined;
+  scorer: {
+    [key: string]: unknown;
+  };
+  metadata?:
+    | {
+        [key: string]: unknown;
+      }
+    | undefined;
+  source: 'LIVE' | 'TEST';
+  entity: {
+    [key: string]: unknown;
+  };
+  entityType?: Shared_Type_73 | undefined;
+  structuredOutput?: boolean | undefined;
+  traceId?: string | undefined;
+  spanId?: string | undefined;
+  resourceId?: string | undefined;
+  threadId?: string | undefined;
+  organizationId?: (string | null) | undefined;
+  projectId?: (string | null) | undefined;
+  batchId?: (string | null) | undefined;
+  datasetId?: (string | null) | undefined;
+  datasetItemId?: (string | null) | undefined;
+  preprocessStepResult?:
+    | {
+        [key: string]: unknown;
+      }
+    | undefined;
+  preprocessPrompt?: string | undefined;
+  generateScorePrompt?: string | undefined;
+  generateReasonPrompt?: string | undefined;
+  /** Database record creation time */
+  createdAt: Date;
+  /** Database record last update time */
+  updatedAt: Date | null;
+};
+
+type Shared_Type_75 = {
   traceId: string;
   rootSpanId: string;
   rootKind?: ('native' | 'external') | undefined;
@@ -3841,7 +3957,7 @@ type Shared_Type_73 = {
     | undefined;
 };
 
-type Shared_Type_74 = {
+type Shared_Type_76 = {
   /** Unique id for this score event */
   scoreId?: (string | null) | undefined;
   /** When the score was recorded */
@@ -3898,7 +4014,7 @@ type Shared_Type_74 = {
     | undefined;
 };
 
-type Shared_Type_75 = {
+type Shared_Type_77 = {
   /** Unique id for this feedback event */
   feedbackId?: (string | null) | undefined;
   /** When the feedback was recorded */
@@ -3964,7 +4080,7 @@ type Shared_Type_75 = {
     | undefined;
 };
 
-type Shared_Type_76 = {
+type Shared_Type_78 = {
   /** GET /observability/discovery/entity-types */
   entityTypes: boolean;
   /** GET /observability/discovery/entity-names */
@@ -3979,13 +4095,13 @@ type Shared_Type_76 = {
   metrics: boolean;
 };
 
-type Shared_Type_77 = {
+type Shared_Type_79 = {
   /** Metrics endpoints (/observability/metrics and /observability/metrics/*) */
   metrics: boolean;
   /** Logs endpoint (GET /observability/logs) */
   logs: boolean;
   /** Filter discovery endpoints. Unsupported discovery routes return empty results. */
-  discovery: Shared_Type_76;
+  discovery: Shared_Type_78;
   /** Cursor-based `mode: 'delta'` polling on observability list endpoints */
   deltaPolling: boolean;
   /** Advanced trace queries (POST /observability/traces/query). When false, list traces with GET /observability/traces/light instead. */
@@ -4054,9 +4170,13 @@ type Shared_Type_77 = {
   feedbackReplacement: boolean;
   /** Feedback endpoints (/observability/feedback and /observability/feedback/*). Unsupported feedback routes return 501. */
   feedback: boolean;
+  /** A trace's scores, whichever of its spans they were saved on (GET /observability/traces/:traceId/scores). Treat a missing value as unavailable. */
+  traceScores: boolean;
+  /** One score of a trace by its ID (GET /observability/traces/:traceId/scores/:scoreId). Treat a missing value as unavailable. */
+  traceScoreById: boolean;
 };
 
-type Shared_Type_78 = {
+type Shared_Type_80 = {
   from: {
     pageId: string;
     itemId: string | null;
@@ -4068,7 +4188,7 @@ type Shared_Type_78 = {
   count: number;
 };
 
-type Shared_Type_79 = {
+type Shared_Type_81 = {
   id?: string | undefined;
   name: string;
   description?: string | undefined;
@@ -4082,7 +4202,7 @@ type Shared_Type_79 = {
     | undefined;
 };
 
-type Shared_Type_80 = {
+type Shared_Type_82 = {
   eventId: string;
   name: string;
   timestamp: string;
@@ -4097,7 +4217,7 @@ type Shared_Type_80 = {
     | undefined;
 };
 
-type Shared_Type_81 = {
+type Shared_Type_83 = {
   [key: string]: {
     method: string;
     params?:
@@ -4109,7 +4229,7 @@ type Shared_Type_81 = {
   };
 };
 
-type Shared_Type_82 = {
+type Shared_Type_84 = {
   taskKey: string;
   surface: string;
   status: 'working' | 'input_required' | 'completed' | 'failed' | 'cancelled';
@@ -4119,7 +4239,7 @@ type Shared_Type_82 = {
   expiresAt?: string | undefined;
   principalKey: string;
   clientLabel?: string | undefined;
-  inputRequests?: Shared_Type_81 | undefined;
+  inputRequests?: Shared_Type_83 | undefined;
   result?:
     | {
         [key: string]: unknown;
@@ -4132,7 +4252,7 @@ type Shared_Type_82 = {
     | undefined;
 };
 
-type Shared_Type_83 = {
+type Shared_Type_85 = {
   /** Unique identifier for the version (UUID) */
   id: string;
   /** ID of the agent this version belongs to */
@@ -4216,7 +4336,7 @@ type Shared_Type_83 = {
   createdAt: Date;
 };
 
-type Shared_Type_84 = {
+type Shared_Type_86 = {
   /** The field path that changed */
   field: string;
   /** The value in the "from" version */
@@ -4225,7 +4345,7 @@ type Shared_Type_84 = {
   currentValue: unknown;
 };
 
-type Shared_Type_85 = {
+type Shared_Type_87 = {
   id: string;
   description?: string | undefined;
   metadata?:
@@ -4245,7 +4365,7 @@ type Shared_Type_85 = {
   updatedAt: Date | string;
 };
 
-type Shared_Type_86 = {
+type Shared_Type_88 = {
   /** Transport type: stdio for local processes, http for remote servers */
   type: 'stdio' | 'http';
   /** Command to run (stdio only) */
@@ -4264,7 +4384,7 @@ type Shared_Type_86 = {
   timeout?: number | undefined;
 };
 
-type Shared_Type_87 = {
+type Shared_Type_89 = {
   id: string;
   /** MCP client status: draft, published, or archived */
   status: string;
@@ -4283,11 +4403,11 @@ type Shared_Type_87 = {
   description?: string | undefined;
   /** Map of server name to server configuration */
   servers: {
-    [key: string]: Shared_Type_86;
+    [key: string]: Shared_Type_88;
   };
 };
 
-type Shared_Type_88 = {
+type Shared_Type_90 = {
   type: 'stdio' | 'http';
   command?: string | undefined;
   args?: string[] | undefined;
@@ -4300,7 +4420,7 @@ type Shared_Type_88 = {
   timeout?: number | undefined;
 };
 
-type Shared_Type_89 = {
+type Shared_Type_91 = {
   /** Unique identifier for the version (UUID) */
   id: string;
   /** ID of the MCP client this version belongs to */
@@ -4312,7 +4432,7 @@ type Shared_Type_89 = {
   /** Description of the MCP client */
   description?: string | undefined;
   servers: {
-    [key: string]: Shared_Type_88;
+    [key: string]: Shared_Type_90;
   };
   /** Array of field names that changed from the previous version */
   changedFields?: string[] | undefined;
@@ -4322,7 +4442,7 @@ type Shared_Type_89 = {
   createdAt: Date;
 };
 
-type Shared_Type_90 = {
+type Shared_Type_92 = {
   id: string;
   /** Prompt block status: draft, published, or archived */
   status: string;
@@ -4358,7 +4478,7 @@ type Shared_Type_90 = {
     | undefined;
 };
 
-type Shared_Type_91 = {
+type Shared_Type_93 = {
   /** Unique identifier for the version (UUID) */
   id: string;
   /** ID of the prompt block this version belongs to */
@@ -4392,7 +4512,7 @@ type Shared_Type_91 = {
   createdAt: Date;
 };
 
-type Shared_Type_92 =
+type Shared_Type_94 =
   | 'llm-judge'
   | 'answer-relevancy'
   | 'answer-similarity'
@@ -4406,7 +4526,7 @@ type Shared_Type_92 =
   | 'tool-call-accuracy'
   | 'toxicity';
 
-type Shared_Type_93 = {
+type Shared_Type_95 = {
   id: string;
   /** Scorer status: draft, published, or archived */
   status: string;
@@ -4424,7 +4544,7 @@ type Shared_Type_93 = {
   /** Description of the scorer */
   description?: string | undefined;
   /** Scorer type: llm-judge for custom, or a preset type name */
-  type: Shared_Type_92;
+  type: Shared_Type_94;
   model?: Shared_Type_13 | undefined;
   /** System instructions for the judge LLM */
   instructions?: string | undefined;
@@ -4452,7 +4572,7 @@ type Shared_Type_93 = {
     | undefined;
 };
 
-type Shared_Type_94 = {
+type Shared_Type_96 = {
   /** Unique identifier for the version (UUID) */
   id: string;
   /** ID of the scorer this version belongs to */
@@ -4463,7 +4583,7 @@ type Shared_Type_94 = {
   name: string;
   /** Description of the scorer */
   description?: string | undefined;
-  type: Shared_Type_92;
+  type: Shared_Type_94;
   model?: Shared_Type_13 | undefined;
   instructions?: string | undefined;
   scoreRange?:
@@ -4496,7 +4616,7 @@ type Shared_Type_94 = {
   createdAt: Date;
 };
 
-type Shared_Type_95 = {
+type Shared_Type_97 = {
   id: string;
   /** Workspace status: draft, published, or archived */
   status: string;
@@ -4531,7 +4651,7 @@ type Shared_Type_95 = {
   operationTimeout?: number | undefined;
 };
 
-type Shared_Type_96 =
+type Shared_Type_98 =
   | {
       type: 'external';
       /** Package path for external source */
@@ -4548,7 +4668,7 @@ type Shared_Type_96 =
       mastraPath: string;
     };
 
-type Shared_Type_97 = {
+type Shared_Type_99 = {
   id: string;
   /** Skill status: draft, published, or archived */
   status: string;
@@ -4572,7 +4692,7 @@ type Shared_Type_97 = {
   /** Compatibility requirements */
   compatibility?: unknown | undefined;
   /** Source location of the skill */
-  source?: Shared_Type_96 | undefined;
+  source?: Shared_Type_98 | undefined;
   /** List of reference file paths */
   references?: string[] | undefined;
   /** List of script file paths */
@@ -4580,7 +4700,7 @@ type Shared_Type_97 = {
   /** List of asset file paths */
   assets?: string[] | undefined;
   /** Full file tree structure for the skill */
-  files?: Shared_Auxiliary_880[] | undefined;
+  files?: Shared_Auxiliary_884[] | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | {
@@ -4589,7 +4709,7 @@ type Shared_Type_97 = {
     | undefined;
 };
 
-type Shared_Type_98 = {
+type Shared_Type_100 = {
   id: string;
   name: string;
   description?: (string | undefined) | null;
@@ -4625,7 +4745,7 @@ type Shared_Type_98 = {
   updatedAt: Date;
 };
 
-type Shared_Type_99 = {
+type Shared_Type_101 = {
   /** Name of the tool this mock applies to */
   toolName: string;
   /** Arguments to match against the tool call */
@@ -4638,14 +4758,14 @@ type Shared_Type_99 = {
   matchArgs?: ('strict' | 'ignore') | undefined;
 };
 
-type Shared_Type_100 = {
+type Shared_Type_102 = {
   /** How this item was created */
   type: 'csv' | 'json' | 'trace' | 'llm' | 'experiment-result' | 'candidate-screener';
   /** Reference identifier (e.g., trace id, csv filename) */
   referenceId?: string | undefined;
 };
 
-type Shared_Type_101 = {
+type Shared_Type_103 = {
   id: string;
   datasetId: string;
   datasetVersion: number;
@@ -4654,7 +4774,7 @@ type Shared_Type_101 = {
   groundTruth?: unknown | undefined;
   expectedTrajectory?: unknown | undefined;
   /** Ordered item-level static tool mocks served in place of executing the real tool */
-  toolMocks?: (Shared_Type_99[] | undefined) | null;
+  toolMocks?: (Shared_Type_101[] | undefined) | null;
   /** Policy for undeclared tool calls. 'allow' runs them live; 'deny' fails the experiment item */
   unmockedToolPolicy?: (('allow' | 'deny') | undefined) | null;
   scorerIds?: (string[] | undefined) | null;
@@ -4675,12 +4795,12 @@ type Shared_Type_101 = {
       )
     | null;
   /** Source/provenance of this dataset item */
-  source?: (Shared_Type_100 | undefined) | null;
+  source?: (Shared_Type_102 | undefined) | null;
   createdAt: Date;
   updatedAt: Date;
 };
 
-type Shared_Type_102 = {
+type Shared_Type_104 = {
   source?: string | undefined;
   sourceId?: string | undefined;
   sourceVersion?: string | undefined;
@@ -4691,7 +4811,7 @@ type Shared_Type_102 = {
     | undefined;
 };
 
-type Shared_Type_103 = {
+type Shared_Type_105 = {
   id: string;
   datasetId: string | null;
   datasetVersion: number | null;
@@ -4712,7 +4832,7 @@ type Shared_Type_103 = {
         [key: string]: unknown;
       }
     | undefined;
-  provenance?: (Shared_Type_102 | null) | undefined;
+  provenance?: (Shared_Type_104 | null) | undefined;
   runnerAttestation?:
     | ({
         runnerId: string;
@@ -4735,7 +4855,7 @@ type Shared_Type_103 = {
   updatedAt: Date;
 };
 
-type Shared_Type_104 = {
+type Shared_Type_106 = {
   served: {
     mockIndex: number;
     toolName: string;
@@ -4759,7 +4879,7 @@ type Shared_Type_104 = {
     | undefined;
 };
 
-type Shared_Type_105 = {
+type Shared_Type_107 = {
   text?: string | undefined;
   reasoningText?: string | undefined;
   object?: unknown | undefined;
@@ -4799,81 +4919,6 @@ type Shared_Type_105 = {
   [x: string]: unknown;
 };
 
-type Shared_Type_106 = {
-  id: string;
-  experimentId: string;
-  itemId: string;
-  itemDatasetVersion: number | null;
-  input: unknown;
-  groundTruth: unknown | null;
-  metadata?:
-    | (
-        | {
-            [key: string]: unknown;
-          }
-        | undefined
-      )
-    | null;
-  expectedTrajectory?: unknown | undefined;
-  error: {
-    message: string;
-    stack?: string | undefined;
-    code?: string | undefined;
-  } | null;
-  startedAt: Date;
-  completedAt: Date;
-  retryCount: number;
-  attempt?: number | undefined;
-  traceId: string | null;
-  status?: (('needs-review' | 'reviewed' | 'complete') | null) | undefined;
-  tags?: (string[] | null) | undefined;
-  comment?: (string | null) | undefined;
-  /** Diagnostic receipt for item-level tool mocks */
-  toolMockReport?: (Shared_Type_104 | undefined) | null;
-  createdAt: Date;
-  targetType: 'agent';
-  output: Shared_Type_105 | null;
-};
-
-type Shared_Type_107 = {
-  id: string;
-  experimentId: string;
-  itemId: string;
-  itemDatasetVersion: number | null;
-  input: unknown;
-  groundTruth: unknown | null;
-  metadata?:
-    | (
-        | {
-            [key: string]: unknown;
-          }
-        | undefined
-      )
-    | null;
-  expectedTrajectory?: unknown | undefined;
-  error: {
-    message: string;
-    stack?: string | undefined;
-    code?: string | undefined;
-  } | null;
-  startedAt: Date;
-  completedAt: Date;
-  retryCount: number;
-  attempt?: number | undefined;
-  traceId: string | null;
-  status?: (('needs-review' | 'reviewed' | 'complete') | null) | undefined;
-  tags?: (string[] | null) | undefined;
-  comment?: (string | null) | undefined;
-  /** Diagnostic receipt for item-level tool mocks */
-  toolMockReport?: (Shared_Type_104 | undefined) | null;
-  createdAt: Date;
-  targetType: 'agent-controller';
-  output: {
-    text?: string | undefined;
-    [x: string]: unknown;
-  } | null;
-};
-
 type Shared_Type_108 = {
   id: string;
   experimentId: string;
@@ -4904,15 +4949,10 @@ type Shared_Type_108 = {
   tags?: (string[] | null) | undefined;
   comment?: (string | null) | undefined;
   /** Diagnostic receipt for item-level tool mocks */
-  toolMockReport?: (Shared_Type_104 | undefined) | null;
+  toolMockReport?: (Shared_Type_106 | undefined) | null;
   createdAt: Date;
-  targetType: 'scorer';
-  output: {
-    score: number | null;
-    reason: string | null;
-    notScorable?: unknown | undefined;
-    [x: string]: unknown;
-  } | null;
+  targetType: 'agent';
+  output: Shared_Type_107 | null;
 };
 
 type Shared_Type_109 = {
@@ -4945,13 +4985,93 @@ type Shared_Type_109 = {
   tags?: (string[] | null) | undefined;
   comment?: (string | null) | undefined;
   /** Diagnostic receipt for item-level tool mocks */
-  toolMockReport?: (Shared_Type_104 | undefined) | null;
+  toolMockReport?: (Shared_Type_106 | undefined) | null;
+  createdAt: Date;
+  targetType: 'agent-controller';
+  output: {
+    text?: string | undefined;
+    [x: string]: unknown;
+  } | null;
+};
+
+type Shared_Type_110 = {
+  id: string;
+  experimentId: string;
+  itemId: string;
+  itemDatasetVersion: number | null;
+  input: unknown;
+  groundTruth: unknown | null;
+  metadata?:
+    | (
+        | {
+            [key: string]: unknown;
+          }
+        | undefined
+      )
+    | null;
+  expectedTrajectory?: unknown | undefined;
+  error: {
+    message: string;
+    stack?: string | undefined;
+    code?: string | undefined;
+  } | null;
+  startedAt: Date;
+  completedAt: Date;
+  retryCount: number;
+  attempt?: number | undefined;
+  traceId: string | null;
+  status?: (('needs-review' | 'reviewed' | 'complete') | null) | undefined;
+  tags?: (string[] | null) | undefined;
+  comment?: (string | null) | undefined;
+  /** Diagnostic receipt for item-level tool mocks */
+  toolMockReport?: (Shared_Type_106 | undefined) | null;
+  createdAt: Date;
+  targetType: 'scorer';
+  output: {
+    score: number | null;
+    reason: string | null;
+    notScorable?: unknown | undefined;
+    [x: string]: unknown;
+  } | null;
+};
+
+type Shared_Type_111 = {
+  id: string;
+  experimentId: string;
+  itemId: string;
+  itemDatasetVersion: number | null;
+  input: unknown;
+  groundTruth: unknown | null;
+  metadata?:
+    | (
+        | {
+            [key: string]: unknown;
+          }
+        | undefined
+      )
+    | null;
+  expectedTrajectory?: unknown | undefined;
+  error: {
+    message: string;
+    stack?: string | undefined;
+    code?: string | undefined;
+  } | null;
+  startedAt: Date;
+  completedAt: Date;
+  retryCount: number;
+  attempt?: number | undefined;
+  traceId: string | null;
+  status?: (('needs-review' | 'reviewed' | 'complete') | null) | undefined;
+  tags?: (string[] | null) | undefined;
+  comment?: (string | null) | undefined;
+  /** Diagnostic receipt for item-level tool mocks */
+  toolMockReport?: (Shared_Type_106 | undefined) | null;
   createdAt: Date;
   targetType: ('workflow' | 'processor') | null;
   output: unknown | null;
 };
 
-type Shared_Type_110 = {
+type Shared_Type_112 = {
   id: string;
   status: 'pending' | 'running' | 'suspended' | 'completed' | 'failed' | 'cancelled' | 'timed_out';
   toolName: string;
@@ -4980,7 +5100,7 @@ type Shared_Type_110 = {
   suspendedAt?: Date | undefined;
 };
 
-type Shared_Type_111 =
+type Shared_Type_113 =
   | {
       kind: 'custom';
       provider: string;
@@ -4991,7 +5111,7 @@ type Shared_Type_111 =
       modelId?: string | undefined;
     };
 
-type Shared_Type_112 =
+type Shared_Type_114 =
   | {
       kind: 'custom';
       provider: string;
@@ -5002,7 +5122,7 @@ type Shared_Type_112 =
       modelId: string;
     };
 
-type Shared_Type_113 = {
+type Shared_Type_115 = {
   behavior?: ('deliver' | 'persist' | 'discard') | undefined;
   attributes?:
     | {
@@ -5011,7 +5131,7 @@ type Shared_Type_113 = {
     | undefined;
 };
 
-type Shared_Type_114 = {
+type Shared_Type_116 = {
   behavior?: ('wake' | 'persist' | 'discard') | undefined;
   attributes?:
     | {
@@ -5030,7 +5150,7 @@ type Shared_Type_114 = {
   requireClaimedOwner?: boolean | undefined;
 };
 
-type Shared_Type_115 = {
+type Shared_Type_117 = {
   id: string;
   agentId: string;
   workflowId?: undefined | undefined;
@@ -5054,8 +5174,8 @@ type Shared_Type_115 = {
         [key: string]: (string | number | boolean | null) | undefined;
       }
     | undefined;
-  ifActive?: Shared_Type_113 | undefined;
-  ifIdle?: Shared_Type_114 | undefined;
+  ifActive?: Shared_Type_115 | undefined;
+  ifIdle?: Shared_Type_116 | undefined;
   providerOptions?:
     | {
         [key: string]: unknown;
@@ -5070,7 +5190,7 @@ type Shared_Type_115 = {
   updatedAt: number;
 };
 
-type Shared_Type_116 = {
+type Shared_Type_118 = {
   status:
     | 'running'
     | 'success'
@@ -5089,7 +5209,7 @@ type Shared_Type_116 = {
   error?: string | undefined;
 };
 
-type Shared_Type_117 = {
+type Shared_Type_119 = {
   id: string;
   workflowId: string;
   agentId?: undefined | undefined;
@@ -5101,7 +5221,7 @@ type Shared_Type_117 = {
   nextFireAt: number;
   lastFireAt?: number | undefined;
   lastRunId?: string | undefined;
-  lastRun?: Shared_Type_116 | undefined;
+  lastRun?: Shared_Type_118 | undefined;
   inputData?: unknown | undefined;
   initialState?: unknown | undefined;
   requestContext?:
@@ -5119,7 +5239,7 @@ type Shared_Type_117 = {
   updatedAt: number;
 };
 
-type Shared_Type_118 = {
+type Shared_Type_120 = {
   /** Installation identifier */
   id: string;
   /** Platform identifier */
@@ -5161,6 +5281,37 @@ export interface GetAgents_RouteContract {
   body: never;
   request: GetAgents_Request;
   response: GetAgents_Response;
+  responseType: 'json';
+}
+
+// ============================================================================
+// Route: GET /agents/list/light
+// ============================================================================
+export type GetAgentsListLight_Response = {
+  [key: string]: {
+    id: string;
+    name: string;
+    description?: string | undefined;
+    metadata?:
+      | {
+          [key: string]: unknown;
+        }
+      | undefined;
+  };
+};
+
+export type GetAgentsListLight_Request = Simplify<
+  (never extends never ? {} : { params: never }) &
+    (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
+    (never extends never ? {} : {} extends never ? { body?: never } : { body: never })
+>;
+
+export interface GetAgentsListLight_RouteContract {
+  pathParams: never;
+  queryParams: never;
+  body: never;
+  request: GetAgentsListLight_Request;
+  response: GetAgentsListLight_Response;
   responseType: 'json';
 }
 
@@ -11118,119 +11269,7 @@ export type GetObservabilityTracesTraceIdSpanIdScores_QueryParams = {
 
 export type GetObservabilityTracesTraceIdSpanIdScores_Response = {
   pagination: Shared_Type_66;
-  scores: {
-    id: string;
-    scorerId: string;
-    entityId: string;
-    runId: string;
-    input?: unknown | undefined;
-    output: unknown;
-    additionalContext?:
-      | {
-          [key: string]: unknown;
-        }
-      | undefined;
-    requestContext?:
-      | {
-          [key: string]: unknown;
-        }
-      | undefined;
-    extractStepResult?:
-      | {
-          [key: string]: unknown;
-        }
-      | undefined;
-    extractPrompt?: string | undefined;
-    score: number;
-    analyzeStepResult?:
-      | {
-          [key: string]: unknown;
-        }
-      | undefined;
-    analyzePrompt?: string | undefined;
-    reason?: string | undefined;
-    reasonPrompt?: string | undefined;
-    scorer: {
-      [key: string]: unknown;
-    };
-    metadata?:
-      | {
-          [key: string]: unknown;
-        }
-      | undefined;
-    source: 'LIVE' | 'TEST';
-    entity: {
-      [key: string]: unknown;
-    };
-    entityType?:
-      | (
-          | 'AGENT'
-          | 'WORKFLOW'
-          | 'TRAJECTORY'
-          | 'STEP'
-          | 'SCORER'
-          | 'PROCESSOR'
-          | 'AGENT-CONTROLLER'
-          | 'EXTERNAL'
-          | 'agent_run'
-          | 'scorer_run'
-          | 'classifier_evaluation'
-          | 'scorer_step'
-          | 'generic'
-          | 'model_generation'
-          | 'model_step'
-          | 'model_inference'
-          | 'model_chunk'
-          | 'mcp_tool_call'
-          | 'mcp_server_request'
-          | 'processor_run'
-          | 'tool_call'
-          | 'client_tool_call'
-          | 'provider_tool_call'
-          | 'workflow_run'
-          | 'workflow_step'
-          | 'workflow_conditional'
-          | 'workflow_conditional_eval'
-          | 'workflow_parallel'
-          | 'workflow_loop'
-          | 'workflow_sleep'
-          | 'workflow_wait_event'
-          | 'memory_operation'
-          | 'workspace_action'
-          | 'rag_ingestion'
-          | 'rag_embedding'
-          | 'rag_vector_operation'
-          | 'rag_action'
-          | 'graph_action'
-          | 'mapping'
-          | 'skill_resolution'
-          | 'skill_action'
-          | 'agent_signal'
-        )
-      | undefined;
-    structuredOutput?: boolean | undefined;
-    traceId?: string | undefined;
-    spanId?: string | undefined;
-    resourceId?: string | undefined;
-    threadId?: string | undefined;
-    organizationId?: (string | null) | undefined;
-    projectId?: (string | null) | undefined;
-    batchId?: (string | null) | undefined;
-    datasetId?: (string | null) | undefined;
-    datasetItemId?: (string | null) | undefined;
-    preprocessStepResult?:
-      | {
-          [key: string]: unknown;
-        }
-      | undefined;
-    preprocessPrompt?: string | undefined;
-    generateScorePrompt?: string | undefined;
-    generateReasonPrompt?: string | undefined;
-    /** Database record creation time */
-    createdAt: Date;
-    /** Database record last update time */
-    updatedAt: Date | null;
-  }[];
+  scores: Shared_Type_74[];
 };
 
 export type GetObservabilityTracesTraceIdSpanIdScores_Request = Simplify<
@@ -11255,6 +11294,65 @@ export interface GetObservabilityTracesTraceIdSpanIdScores_RouteContract {
 }
 
 // ============================================================================
+// Route: GET /observability/traces/:traceId/scores
+// ============================================================================
+export type GetObservabilityTracesTraceIdScores_PathParams = GetObservabilityTracesTraceId_PathParams;
+
+export type GetObservabilityTracesTraceIdScores_QueryParams = GetObservabilityTracesTraceIdSpanIdScores_QueryParams;
+
+export type GetObservabilityTracesTraceIdScores_Response = GetObservabilityTracesTraceIdSpanIdScores_Response;
+
+export type GetObservabilityTracesTraceIdScores_Request = Simplify<
+  (GetObservabilityTracesTraceIdScores_PathParams extends never
+    ? {}
+    : { params: GetObservabilityTracesTraceIdScores_PathParams }) &
+    (GetObservabilityTracesTraceIdScores_QueryParams extends never
+      ? {}
+      : {} extends GetObservabilityTracesTraceIdScores_QueryParams
+        ? { query?: GetObservabilityTracesTraceIdScores_QueryParams }
+        : { query: GetObservabilityTracesTraceIdScores_QueryParams }) &
+    (never extends never ? {} : {} extends never ? { body?: never } : { body: never })
+>;
+
+export interface GetObservabilityTracesTraceIdScores_RouteContract {
+  pathParams: GetObservabilityTracesTraceIdScores_PathParams;
+  queryParams: GetObservabilityTracesTraceIdScores_QueryParams;
+  body: never;
+  request: GetObservabilityTracesTraceIdScores_Request;
+  response: GetObservabilityTracesTraceIdScores_Response;
+  responseType: 'json';
+}
+
+// ============================================================================
+// Route: GET /observability/traces/:traceId/scores/:scoreId
+// ============================================================================
+export type GetObservabilityTracesTraceIdScoresScoreId_PathParams = {
+  traceId: string;
+  scoreId: string;
+};
+
+export type GetObservabilityTracesTraceIdScoresScoreId_Response = {
+  score: Shared_Type_74 | null;
+};
+
+export type GetObservabilityTracesTraceIdScoresScoreId_Request = Simplify<
+  (GetObservabilityTracesTraceIdScoresScoreId_PathParams extends never
+    ? {}
+    : { params: GetObservabilityTracesTraceIdScoresScoreId_PathParams }) &
+    (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
+    (never extends never ? {} : {} extends never ? { body?: never } : { body: never })
+>;
+
+export interface GetObservabilityTracesTraceIdScoresScoreId_RouteContract {
+  pathParams: GetObservabilityTracesTraceIdScoresScoreId_PathParams;
+  queryParams: never;
+  body: never;
+  request: GetObservabilityTracesTraceIdScoresScoreId_Request;
+  response: GetObservabilityTracesTraceIdScoresScoreId_Response;
+  responseType: 'json';
+}
+
+// ============================================================================
 // Route: POST /observability/traces/query
 // ============================================================================
 export type PostObservabilityTracesQuery_Body = {
@@ -11263,7 +11361,7 @@ export type PostObservabilityTracesQuery_Body = {
     from: string;
     to: string;
   };
-  where?: InputShared_Auxiliary_214 | undefined;
+  where?: InputShared_Auxiliary_216 | undefined;
   group?:
     | {
         by: ['threadId'];
@@ -11299,19 +11397,19 @@ export type PostObservabilityTracesQuery_Body = {
 
 export type PostObservabilityTracesQuery_Response =
   | {
-      traces: Shared_Type_73[];
+      traces: Shared_Type_75[];
       page: {
         next: string | null;
       };
     }
   | {
-      traces: Shared_Type_73[];
+      traces: Shared_Type_75[];
       pagination: Shared_Type_66;
       /** Opaque cursor value for incremental polling */
       deltaCursor?: string | undefined;
     }
   | {
-      traces: Shared_Type_73[];
+      traces: Shared_Type_75[];
       /** Incremental polling metadata */
       delta: Shared_Type_67;
       /** Opaque cursor value for incremental polling */
@@ -11353,11 +11451,11 @@ export type PostObservabilityTracesAggregate_Body = {
     from: string;
     to: string;
   };
-  where?: InputShared_Auxiliary_214 | undefined;
+  where?: InputShared_Auxiliary_216 | undefined;
   groupBy?: string[];
   interval?: ('1m' | '5m' | '15m' | '1h' | '1d') | undefined;
   measures: (InputShared_Type_17 | `countDistinct.${string}`)[];
-  having?: InputShared_Auxiliary_242 | undefined;
+  having?: InputShared_Auxiliary_244 | undefined;
   orderBy?: {
     field: string;
     direction: 'asc' | 'desc';
@@ -11454,11 +11552,11 @@ export type PostObservabilitySpansAggregate_Body = {
     from: string;
     to: string;
   };
-  where?: InputShared_Auxiliary_242 | undefined;
+  where?: InputShared_Auxiliary_244 | undefined;
   groupBy?: string[];
   interval?: ('1m' | '5m' | '15m' | '1h' | '1d') | undefined;
   measures: (InputShared_Type_17 | `countDistinct.${string}`)[];
-  having?: InputShared_Auxiliary_242 | undefined;
+  having?: InputShared_Auxiliary_244 | undefined;
   orderBy?: {
     field: string;
     direction: 'asc' | 'desc';
@@ -11506,7 +11604,7 @@ export type PostObservabilityThreadsQuery_Body =
               field: 'startedAt' | 'endedAt';
             };
           };
-      where?: InputShared_Auxiliary_242 | undefined;
+      where?: InputShared_Auxiliary_244 | undefined;
       orderBy?: {
         field: 'startedAt' | 'endedAt';
         direction: 'asc' | 'desc';
@@ -11522,9 +11620,9 @@ export type PostObservabilityThreadsQuery_Body =
           from: string;
           to: string;
         };
-        where?: InputShared_Auxiliary_214 | undefined;
+        where?: InputShared_Auxiliary_216 | undefined;
       };
-      where?: InputShared_Auxiliary_289 | undefined;
+      where?: InputShared_Auxiliary_291 | undefined;
       page?: {
         limit?: number;
         after?: (string | null) | undefined;
@@ -11601,7 +11699,7 @@ export type PostObservabilitySpansQuery_Body = {
     from: string;
     to: string;
   };
-  where?: InputShared_Auxiliary_242 | undefined;
+  where?: InputShared_Auxiliary_244 | undefined;
   orderBy?: {
     field: 'startedAt' | 'endedAt' | 'timeToFirstChunkMs' | 'timeToFirstTokenMs' | 'durationMs' | 'model' | 'provider';
     direction: 'asc' | 'desc';
@@ -12157,7 +12255,7 @@ export type GetObservabilityScores_Response = {
   delta?: Shared_Type_67 | undefined;
   /** Opaque cursor value for incremental polling */
   deltaCursor?: string | undefined;
-  scores: Shared_Type_74[];
+  scores: Shared_Type_76[];
 };
 
 export type GetObservabilityScores_Request = Simplify<
@@ -12316,7 +12414,7 @@ export type GetObservabilityScoresScoreId_PathParams = {
 
 export type GetObservabilityScoresScoreId_Response = {
   /** Score record as stored in the database */
-  score: Shared_Type_74 | null;
+  score: Shared_Type_76 | null;
 };
 
 export type GetObservabilityScoresScoreId_Request = Simplify<
@@ -12576,7 +12674,7 @@ export type GetObservabilityFeedback_Response = {
   delta?: Shared_Type_67 | undefined;
   /** Opaque cursor value for incremental polling */
   deltaCursor?: string | undefined;
-  feedback: Shared_Type_75[];
+  feedback: Shared_Type_77[];
 };
 
 export type GetObservabilityFeedback_Request = Simplify<
@@ -12606,7 +12704,7 @@ export type GetObservabilityFeedbackFeedbackId_PathParams = {
 };
 
 export type GetObservabilityFeedbackFeedbackId_Response = {
-  feedback: Shared_Type_75 | null;
+  feedback: Shared_Type_77 | null;
 };
 
 export type GetObservabilityFeedbackFeedbackId_Request = Simplify<
@@ -13527,7 +13625,7 @@ export interface GetObservabilityDiscoveryTags_RouteContract {
 export type GetObservabilityCapabilities_Response = {
   /** Class name of the configured observability storage, or null when none is configured */
   observabilityStorageType: string | null;
-  capabilities: Shared_Type_77;
+  capabilities: Shared_Type_79;
 };
 
 export type GetObservabilityCapabilities_Request = Simplify<
@@ -13975,7 +14073,20 @@ export type GetKnowledgeKnowledgeKeyPagesPageId_QueryParams = {
   noteLimit?: number | undefined;
 };
 
-export type GetKnowledgeKnowledgeKeyPagesPageId_Response = GetKnowledgeKnowledgeKeyTree_Response;
+export type GetKnowledgeKnowledgeKeyPagesPageId_Response = {
+  page: {
+    schema?: string | undefined;
+    type?: string | undefined;
+    properties?:
+      | {
+          [key: string]: unknown;
+        }
+      | undefined;
+    requireStrictPages?: boolean | undefined;
+    [x: string]: unknown;
+  };
+  [x: string]: unknown;
+};
 
 export type GetKnowledgeKnowledgeKeyPagesPageId_Request = Simplify<
   (GetKnowledgeKnowledgeKeyPagesPageId_PathParams extends never
@@ -14130,11 +14241,11 @@ export type GetKnowledgeKnowledgeKeyPagesPageIdItemLinks_Response = {
   items: {
     itemId: string;
     in: {
-      edges: Shared_Type_78[];
+      edges: Shared_Type_80[];
       more: boolean;
     };
     out: {
-      edges: Shared_Type_78[];
+      edges: Shared_Type_80[];
       more: boolean;
     };
   }[];
@@ -16034,7 +16145,7 @@ export type GetMcpServerIdTools_PathParams = {
 };
 
 export type GetMcpServerIdTools_Response = {
-  tools: Shared_Type_79[];
+  tools: Shared_Type_81[];
 };
 
 export type GetMcpServerIdTools_Request = Simplify<
@@ -16062,7 +16173,7 @@ export type GetMcpServerIdToolsToolId_PathParams = {
   toolId: string;
 };
 
-export type GetMcpServerIdToolsToolId_Response = Shared_Type_79;
+export type GetMcpServerIdToolsToolId_Response = Shared_Type_81;
 
 export type GetMcpServerIdToolsToolId_Request = Simplify<
   (GetMcpServerIdToolsToolId_PathParams extends never ? {} : { params: GetMcpServerIdToolsToolId_PathParams }) &
@@ -16264,7 +16375,7 @@ export type PostMcpServerIdEventsEventNamePoll_Body = {
 };
 
 export type PostMcpServerIdEventsEventNamePoll_Response = {
-  events: Shared_Type_80[];
+  events: Shared_Type_82[];
   cursor: string | null;
   hasMore?: boolean | undefined;
   truncated?: boolean | undefined;
@@ -16314,7 +16425,7 @@ export type PostMcpServerIdEventsEventNameStream_Response =
     }
   | {
       type: 'event';
-      occurrence: Shared_Type_80;
+      occurrence: Shared_Type_82;
     }
   | {
       type: 'heartbeat';
@@ -16361,7 +16472,7 @@ export type PostMcpServerIdEventsEventNameEmit_Body = {
 };
 
 export type PostMcpServerIdEventsEventNameEmit_Response = {
-  occurrence: Shared_Type_80;
+  occurrence: Shared_Type_82;
 };
 
 export type PostMcpServerIdEventsEventNameEmit_Request = Simplify<
@@ -16409,7 +16520,7 @@ export type GetMcpServerIdTasks_Response = {
     ttlMs: number | null;
   }[];
   unavailable?: ('not_listable' | 'resource_scoped') | undefined;
-  tasks: Shared_Type_82[];
+  tasks: Shared_Type_84[];
   nextCursor?: string | undefined;
 };
 
@@ -16442,7 +16553,7 @@ export type PostMcpServerIdTasksFind_Body = {
 };
 
 export type PostMcpServerIdTasksFind_Response = {
-  task: Shared_Type_82;
+  task: Shared_Type_84;
 };
 
 export type PostMcpServerIdTasksFind_Request = Simplify<
@@ -17494,7 +17605,7 @@ export type GetStoredAgentsAgentIdVersions_Response = {
   page: number;
   perPage: number | false;
   hasMore: boolean;
-  versions: Shared_Type_83[];
+  versions: Shared_Type_85[];
 };
 
 export type GetStoredAgentsAgentIdVersions_Request = Simplify<
@@ -17662,7 +17773,7 @@ export type GetStoredAgentsAgentIdVersionsCompare_QueryParams = {
 
 export type GetStoredAgentsAgentIdVersionsCompare_Response = {
   /** List of differences between versions */
-  diffs: Shared_Type_84[];
+  diffs: Shared_Type_86[];
   /** The source version */
   fromVersion: {
     /** Unique identifier for the version (UUID) */
@@ -17864,7 +17975,7 @@ export type GetStoredAgentsAgentIdVersionsVersionId_PathParams = {
   versionId: string;
 };
 
-export type GetStoredAgentsAgentIdVersionsVersionId_Response = Shared_Type_83;
+export type GetStoredAgentsAgentIdVersionsVersionId_Response = Shared_Type_85;
 
 export type GetStoredAgentsAgentIdVersionsVersionId_Request = Simplify<
   (GetStoredAgentsAgentIdVersionsVersionId_PathParams extends never
@@ -18107,7 +18218,7 @@ export type GetStoredWorkflows_QueryParams = {
 };
 
 export type GetStoredWorkflows_Response = {
-  workflows: Shared_Type_85[];
+  workflows: Shared_Type_87[];
   total: number;
 };
 
@@ -18231,7 +18342,7 @@ export type GetStoredWorkflowsDynamicWorkflowId_PathParams = {
   dynamicWorkflowId: string;
 };
 
-export type GetStoredWorkflowsDynamicWorkflowId_Response = Shared_Type_85;
+export type GetStoredWorkflowsDynamicWorkflowId_Response = Shared_Type_87;
 
 export type GetStoredWorkflowsDynamicWorkflowId_Request = Simplify<
   (GetStoredWorkflowsDynamicWorkflowId_PathParams extends never
@@ -18306,7 +18417,7 @@ export type GetStoredMcpClients_Response = {
   page: number;
   perPage: number | false;
   hasMore: boolean;
-  mcpClients: Shared_Type_87[];
+  mcpClients: Shared_Type_89[];
 };
 
 export type GetStoredMcpClients_Request = Simplify<
@@ -18338,7 +18449,7 @@ export type GetStoredMcpClientsStoredMCPClientId_PathParams = {
 
 export type GetStoredMcpClientsStoredMCPClientId_QueryParams = GetStoredAgentsStoredAgentId_QueryParams;
 
-export type GetStoredMcpClientsStoredMCPClientId_Response = Shared_Type_87;
+export type GetStoredMcpClientsStoredMCPClientId_Response = Shared_Type_89;
 
 export type GetStoredMcpClientsStoredMCPClientId_Request = Simplify<
   (GetStoredMcpClientsStoredMCPClientId_PathParams extends never
@@ -18447,7 +18558,7 @@ export type PatchStoredMcpClientsStoredMCPClientId_Response =
       createdAt: Date;
       updatedAt: Date;
     }
-  | Shared_Type_87;
+  | Shared_Type_89;
 
 export type PatchStoredMcpClientsStoredMCPClientId_Request = Simplify<
   (PatchStoredMcpClientsStoredMCPClientId_PathParams extends never
@@ -18509,7 +18620,7 @@ export type GetStoredMcpClientsMcpClientIdVersions_Response = {
   page: number;
   perPage: number | false;
   hasMore: boolean;
-  versions: Shared_Type_89[];
+  versions: Shared_Type_91[];
 };
 
 export type GetStoredMcpClientsMcpClientIdVersions_Request = Simplify<
@@ -18550,7 +18661,7 @@ export type PostStoredMcpClientsMcpClientIdVersions_Response = {
   description?: (string | undefined) | undefined;
   servers?:
     | {
-        [key: string]: Shared_Type_88;
+        [key: string]: Shared_Type_90;
       }
     | undefined;
   /** Array of field names that changed from the previous version */
@@ -18592,7 +18703,7 @@ export type GetStoredMcpClientsMcpClientIdVersionsCompare_QueryParams =
 
 export type GetStoredMcpClientsMcpClientIdVersionsCompare_Response = {
   /** List of differences between versions */
-  diffs: Shared_Type_84[];
+  diffs: Shared_Type_86[];
   /** The source version */
   fromVersion: {
     /** Unique identifier for the version (UUID) */
@@ -18606,7 +18717,7 @@ export type GetStoredMcpClientsMcpClientIdVersionsCompare_Response = {
     /** Description of the MCP client */
     description?: string | undefined;
     servers: {
-      [key: string]: Shared_Type_88;
+      [key: string]: Shared_Type_90;
     };
     /** Array of field names that changed from the previous version */
     changedFields?: string[] | undefined;
@@ -18628,7 +18739,7 @@ export type GetStoredMcpClientsMcpClientIdVersionsCompare_Response = {
     /** Description of the MCP client */
     description?: string | undefined;
     servers: {
-      [key: string]: Shared_Type_88;
+      [key: string]: Shared_Type_90;
     };
     /** Array of field names that changed from the previous version */
     changedFields?: string[] | undefined;
@@ -18670,7 +18781,7 @@ export type GetStoredMcpClientsMcpClientIdVersionsVersionId_PathParams = {
   versionId: string;
 };
 
-export type GetStoredMcpClientsMcpClientIdVersionsVersionId_Response = Shared_Type_89;
+export type GetStoredMcpClientsMcpClientIdVersionsVersionId_Response = Shared_Type_91;
 
 export type GetStoredMcpClientsMcpClientIdVersionsVersionId_Request = Simplify<
   (GetStoredMcpClientsMcpClientIdVersionsVersionId_PathParams extends never
@@ -18795,7 +18906,7 @@ export type GetStoredPromptBlocks_Response = {
   page: number;
   perPage: number | false;
   hasMore: boolean;
-  promptBlocks: Shared_Type_90[];
+  promptBlocks: Shared_Type_92[];
 };
 
 export type GetStoredPromptBlocks_Request = Simplify<
@@ -18827,7 +18938,7 @@ export type GetStoredPromptBlocksStoredPromptBlockId_PathParams = {
 
 export type GetStoredPromptBlocksStoredPromptBlockId_QueryParams = GetStoredAgentsStoredAgentId_QueryParams;
 
-export type GetStoredPromptBlocksStoredPromptBlockId_Response = Shared_Type_90;
+export type GetStoredPromptBlocksStoredPromptBlockId_Response = Shared_Type_92;
 
 export type GetStoredPromptBlocksStoredPromptBlockId_Request = Simplify<
   (GetStoredPromptBlocksStoredPromptBlockId_PathParams extends never
@@ -18959,7 +19070,7 @@ export type PatchStoredPromptBlocksStoredPromptBlockId_Response =
       createdAt: Date;
       updatedAt: Date;
     }
-  | Shared_Type_90;
+  | Shared_Type_92;
 
 export type PatchStoredPromptBlocksStoredPromptBlockId_Request = Simplify<
   (PatchStoredPromptBlocksStoredPromptBlockId_PathParams extends never
@@ -19022,7 +19133,7 @@ export type GetStoredPromptBlocksPromptBlockIdVersions_Response = {
   page: number;
   perPage: number | false;
   hasMore: boolean;
-  versions: Shared_Type_91[];
+  versions: Shared_Type_93[];
 };
 
 export type GetStoredPromptBlocksPromptBlockIdVersions_Request = Simplify<
@@ -19122,7 +19233,7 @@ export type GetStoredPromptBlocksPromptBlockIdVersionsCompare_QueryParams =
 
 export type GetStoredPromptBlocksPromptBlockIdVersionsCompare_Response = {
   /** List of differences between versions */
-  diffs: Shared_Type_84[];
+  diffs: Shared_Type_86[];
   /** The source version */
   fromVersion: {
     /** Unique identifier for the version (UUID) */
@@ -19224,7 +19335,7 @@ export type GetStoredPromptBlocksPromptBlockIdVersionsVersionId_PathParams = {
   versionId: string;
 };
 
-export type GetStoredPromptBlocksPromptBlockIdVersionsVersionId_Response = Shared_Type_91;
+export type GetStoredPromptBlocksPromptBlockIdVersionsVersionId_Response = Shared_Type_93;
 
 export type GetStoredPromptBlocksPromptBlockIdVersionsVersionId_Request = Simplify<
   (GetStoredPromptBlocksPromptBlockIdVersionsVersionId_PathParams extends never
@@ -19349,7 +19460,7 @@ export type GetStoredScorers_Response = {
   page: number;
   perPage: number | false;
   hasMore: boolean;
-  scorerDefinitions: Shared_Type_93[];
+  scorerDefinitions: Shared_Type_95[];
 };
 
 export type GetStoredScorers_Request = Simplify<
@@ -19381,7 +19492,7 @@ export type GetStoredScorersStoredScorerId_PathParams = {
 
 export type GetStoredScorersStoredScorerId_QueryParams = GetStoredAgentsStoredAgentId_QueryParams;
 
-export type GetStoredScorersStoredScorerId_Response = Shared_Type_93;
+export type GetStoredScorersStoredScorerId_Response = Shared_Type_95;
 
 export type GetStoredScorersStoredScorerId_Request = Simplify<
   (GetStoredScorersStoredScorerId_PathParams extends never
@@ -19538,7 +19649,7 @@ export type PatchStoredScorersStoredScorerId_Response =
       createdAt: Date;
       updatedAt: Date;
     }
-  | Shared_Type_93;
+  | Shared_Type_95;
 
 export type PatchStoredScorersStoredScorerId_Request = Simplify<
   (PatchStoredScorersStoredScorerId_PathParams extends never
@@ -19600,7 +19711,7 @@ export type GetStoredScorersScorerIdVersions_Response = {
   page: number;
   perPage: number | false;
   hasMore: boolean;
-  versions: Shared_Type_94[];
+  versions: Shared_Type_96[];
 };
 
 export type GetStoredScorersScorerIdVersions_Request = Simplify<
@@ -19639,7 +19750,7 @@ export type PostStoredScorersScorerIdVersions_Response = {
   name?: string | undefined;
   /** Description of the scorer */
   description?: (string | undefined) | undefined;
-  type?: Shared_Type_92 | undefined;
+  type?: Shared_Type_94 | undefined;
   model?: (Shared_Type_13 | undefined) | undefined;
   instructions?: (string | undefined) | undefined;
   scoreRange?:
@@ -19710,7 +19821,7 @@ export type GetStoredScorersScorerIdVersionsCompare_QueryParams = GetStoredAgent
 
 export type GetStoredScorersScorerIdVersionsCompare_Response = {
   /** List of differences between versions */
-  diffs: Shared_Type_84[];
+  diffs: Shared_Type_86[];
   /** The source version */
   fromVersion: {
     /** Unique identifier for the version (UUID) */
@@ -19723,7 +19834,7 @@ export type GetStoredScorersScorerIdVersionsCompare_Response = {
     name: string;
     /** Description of the scorer */
     description?: string | undefined;
-    type: Shared_Type_92;
+    type: Shared_Type_94;
     model?: Shared_Type_13 | undefined;
     instructions?: string | undefined;
     scoreRange?:
@@ -19767,7 +19878,7 @@ export type GetStoredScorersScorerIdVersionsCompare_Response = {
     name: string;
     /** Description of the scorer */
     description?: string | undefined;
-    type: Shared_Type_92;
+    type: Shared_Type_94;
     model?: Shared_Type_13 | undefined;
     instructions?: string | undefined;
     scoreRange?:
@@ -19832,7 +19943,7 @@ export type GetStoredScorersScorerIdVersionsVersionId_PathParams = {
   versionId: string;
 };
 
-export type GetStoredScorersScorerIdVersionsVersionId_Response = Shared_Type_94;
+export type GetStoredScorersScorerIdVersionsVersionId_Response = Shared_Type_96;
 
 export type GetStoredScorersScorerIdVersionsVersionId_Request = Simplify<
   (GetStoredScorersScorerIdVersionsVersionId_PathParams extends never
@@ -20020,7 +20131,7 @@ export type GetStoredWorkspacesStoredWorkspaceId_PathParams = {
   storedWorkspaceId: string;
 };
 
-export type GetStoredWorkspacesStoredWorkspaceId_Response = Shared_Type_95;
+export type GetStoredWorkspacesStoredWorkspaceId_Response = Shared_Type_97;
 
 export type GetStoredWorkspacesStoredWorkspaceId_Request = Simplify<
   (GetStoredWorkspacesStoredWorkspaceId_PathParams extends never
@@ -20146,7 +20257,7 @@ export type PatchStoredWorkspacesStoredWorkspaceId_Response =
       createdAt: Date;
       updatedAt: Date;
     }
-  | Shared_Type_95;
+  | Shared_Type_97;
 
 export type PatchStoredWorkspacesStoredWorkspaceId_Request = Simplify<
   (PatchStoredWorkspacesStoredWorkspaceId_PathParams extends never
@@ -20228,7 +20339,7 @@ export type GetStoredSkills_Response = {
   page: number;
   perPage: number | false;
   hasMore: boolean;
-  skills: Shared_Type_97[];
+  skills: Shared_Type_99[];
 };
 
 export type GetStoredSkills_Request = Simplify<
@@ -20258,7 +20369,7 @@ export type GetStoredSkillsStoredSkillId_PathParams = {
   storedSkillId: string;
 };
 
-export type GetStoredSkillsStoredSkillId_Response = Shared_Type_97;
+export type GetStoredSkillsStoredSkillId_Response = Shared_Type_99;
 
 export type GetStoredSkillsStoredSkillId_Request = Simplify<
   (GetStoredSkillsStoredSkillId_PathParams extends never ? {} : { params: GetStoredSkillsStoredSkillId_PathParams }) &
@@ -20304,7 +20415,7 @@ export type PostStoredSkills_Body = {
   /** List of asset file paths */
   assets?: string[] | undefined;
   /** Full file tree structure for the skill */
-  files?: InputShared_Auxiliary_820[] | undefined;
+  files?: InputShared_Auxiliary_822[] | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | {
@@ -20362,7 +20473,7 @@ export type PatchStoredSkillsStoredSkillId_Body = {
   /** List of asset file paths */
   assets?: (string[] | undefined) | undefined;
   /** Full file tree structure for the skill */
-  files?: (InputShared_Auxiliary_820[] | undefined) | undefined;
+  files?: (InputShared_Auxiliary_822[] | undefined) | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | (
@@ -20384,7 +20495,7 @@ export type PatchStoredSkillsStoredSkillId_Response =
       createdAt: Date;
       updatedAt: Date;
     }
-  | Shared_Type_97;
+  | Shared_Type_99;
 
 export type PatchStoredSkillsStoredSkillId_Request = Simplify<
   (PatchStoredSkillsStoredSkillId_PathParams extends never
@@ -21167,7 +21278,7 @@ export type GetSystemPackages_Response = {
   observabilityEnabled: boolean;
   storageType?: string | undefined;
   observabilityStorageType?: string | undefined;
-  observabilityStorageCapabilities?: Shared_Type_77 | undefined;
+  observabilityStorageCapabilities?: Shared_Type_79 | undefined;
   observabilityRuntimeStrategy?: ('realtime' | 'batch-with-updates' | 'insert-only' | 'event-sourced') | undefined;
 };
 
@@ -21262,7 +21373,7 @@ export type GetDatasets_QueryParams = {
 };
 
 export type GetDatasets_Response = {
-  datasets: Shared_Type_98[];
+  datasets: Shared_Type_100[];
   pagination: {
     total: number;
     page: number;
@@ -21330,7 +21441,7 @@ export type PostDatasets_Body = {
   scorerIds?: string[] | undefined;
 };
 
-export type PostDatasets_Response = Shared_Type_98;
+export type PostDatasets_Response = Shared_Type_100;
 
 export type PostDatasets_Request = Simplify<
   (never extends never ? {} : { params: never }) &
@@ -21366,7 +21477,7 @@ export type GetDatasetsDatasetId_QueryParams = {
   projectId?: string | undefined;
 };
 
-export type GetDatasetsDatasetId_Response = Shared_Type_98 | null;
+export type GetDatasetsDatasetId_Response = Shared_Type_100 | null;
 
 export type GetDatasetsDatasetId_Request = Simplify<
   (GetDatasetsDatasetId_PathParams extends never ? {} : { params: GetDatasetsDatasetId_PathParams }) &
@@ -21508,7 +21619,7 @@ export type GetDatasetsDatasetIdItems_QueryParams = {
 };
 
 export type GetDatasetsDatasetIdItems_Response = {
-  items: Shared_Type_101[];
+  items: Shared_Type_103[];
   pagination: {
     total: number;
     page: number;
@@ -21572,7 +21683,7 @@ export type PostDatasetsDatasetIdItems_Body = {
   source?: InputShared_Type_113 | undefined;
 };
 
-export type PostDatasetsDatasetIdItems_Response = Shared_Type_101;
+export type PostDatasetsDatasetIdItems_Response = Shared_Type_103;
 
 export type PostDatasetsDatasetIdItems_Request = Simplify<
   (PostDatasetsDatasetIdItems_PathParams extends never ? {} : { params: PostDatasetsDatasetIdItems_PathParams }) &
@@ -21626,7 +21737,7 @@ export type PostDatasetsDatasetIdItemsBatch_Body = {
 };
 
 export type PostDatasetsDatasetIdItemsBatch_Response = {
-  items: Shared_Type_101[];
+  items: Shared_Type_103[];
   count: number;
 };
 
@@ -21721,6 +21832,8 @@ export interface GetDatasetsDatasetIdItemsItemId_RouteContract {
 export type PatchDatasetsDatasetIdItemsItemId_PathParams = GetDatasetsDatasetIdItemsItemId_PathParams;
 
 export type PatchDatasetsDatasetIdItemsItemId_Body = {
+  /** Only update if the current item has this datasetVersion */
+  expectedItemVersion?: number | undefined;
   /** Input data for the dataset item */
   input?: unknown | undefined;
   /** Expected output for comparison */
@@ -21881,7 +21994,7 @@ export type GetDatasetsDatasetIdItemsItemIdHistory_Response = {
     groundTruth?: unknown | undefined;
     expectedTrajectory?: unknown | undefined;
     /** Ordered item-level static tool mocks served in place of executing the real tool */
-    toolMocks?: (Shared_Type_99[] | undefined) | null;
+    toolMocks?: (Shared_Type_101[] | undefined) | null;
     /** Policy for undeclared tool calls. 'allow' runs them live; 'deny' fails the experiment item */
     unmockedToolPolicy?: (('allow' | 'deny') | undefined) | null;
     scorerIds?: (string[] | undefined) | null;
@@ -21982,7 +22095,7 @@ export type GetExperiments_QueryParams = {
 };
 
 export type GetExperiments_Response = {
-  experiments: Shared_Type_103[];
+  experiments: Shared_Type_105[];
   pagination: {
     total: number;
     page: number;
@@ -22048,7 +22161,7 @@ export type GetExperimentsExperimentId_PathParams = {
 
 export type GetExperimentsExperimentId_QueryParams = GetDatasetsDatasetId_QueryParams;
 
-export type GetExperimentsExperimentId_Response = Shared_Type_103;
+export type GetExperimentsExperimentId_Response = Shared_Type_105;
 
 export type GetExperimentsExperimentId_Request = Simplify<
   (GetExperimentsExperimentId_PathParams extends never ? {} : { params: GetExperimentsExperimentId_PathParams }) &
@@ -22248,7 +22361,7 @@ export type PostDatasetsDatasetIdExperiments_Response = {
     completedAt: Date;
     retryCount: number;
     /** Diagnostic receipt for item-level tool mocks */
-    toolMockReport?: (Shared_Type_104 | undefined) | null;
+    toolMockReport?: (Shared_Type_106 | undefined) | null;
     scores: {
       scorerId: string;
       scorerName: string;
@@ -22311,7 +22424,7 @@ export type PostDatasetsDatasetIdExperimentsExperimentIdItemsItemIdRun_Body = {
 };
 
 export type PostDatasetsDatasetIdExperimentsExperimentIdItemsItemIdRun_Response = {
-  result: Shared_Type_106 | Shared_Type_107 | Shared_Type_108 | Shared_Type_109;
+  result: Shared_Type_108 | Shared_Type_109 | Shared_Type_110 | Shared_Type_111;
   scores: {
     scorerId: string;
     scorerName: string;
@@ -22401,10 +22514,10 @@ export type PostDatasetsDatasetIdExperimentsExperimentIdResults_Body = {
 };
 
 export type PostDatasetsDatasetIdExperimentsExperimentIdResults_Response = (
-  | Shared_Type_106
-  | Shared_Type_107
   | Shared_Type_108
   | Shared_Type_109
+  | Shared_Type_110
+  | Shared_Type_111
 ) & {
   /** Scores that could not be saved; the result row is saved regardless. Missing from servers that predate this field, in which case whether every score was saved is unknown. */
   scoreFailures?:
@@ -22467,7 +22580,7 @@ export interface PostDatasetsDatasetIdExperimentsExperimentIdFinalize_RouteContr
 export type GetDatasetsDatasetIdExperimentsExperimentId_PathParams =
   PostDatasetsDatasetIdExperimentsExperimentIdResults_PathParams;
 
-export type GetDatasetsDatasetIdExperimentsExperimentId_Response = Shared_Type_103 | null;
+export type GetDatasetsDatasetIdExperimentsExperimentId_Response = Shared_Type_105 | null;
 
 export type GetDatasetsDatasetIdExperimentsExperimentId_Request = Simplify<
   (GetDatasetsDatasetIdExperimentsExperimentId_PathParams extends never
@@ -22584,7 +22697,7 @@ export type GetDatasetsDatasetIdExperimentsExperimentIdResults_QueryParams = {
 };
 
 export type GetDatasetsDatasetIdExperimentsExperimentIdResults_Response = {
-  results: (Shared_Type_106 | Shared_Type_107 | Shared_Type_108 | Shared_Type_109)[];
+  results: (Shared_Type_108 | Shared_Type_109 | Shared_Type_110 | Shared_Type_111)[];
   pagination: {
     total: number;
     page: number;
@@ -22633,10 +22746,10 @@ export type PatchDatasetsDatasetIdExperimentsExperimentIdResultsResultId_Body = 
 };
 
 export type PatchDatasetsDatasetIdExperimentsExperimentIdResultsResultId_Response =
-  | Shared_Type_106
-  | Shared_Type_107
   | Shared_Type_108
-  | Shared_Type_109;
+  | Shared_Type_109
+  | Shared_Type_110
+  | Shared_Type_111;
 
 export type PatchDatasetsDatasetIdExperimentsExperimentIdResultsResultId_Request = Simplify<
   (PatchDatasetsDatasetIdExperimentsExperimentIdResultsResultId_PathParams extends never
@@ -22889,7 +23002,7 @@ export type GetBackgroundTasks_QueryParams = {
 };
 
 export type GetBackgroundTasks_Response = {
-  tasks: Shared_Type_110[];
+  tasks: Shared_Type_112[];
   total: number;
 };
 
@@ -22919,7 +23032,7 @@ export type GetBackgroundTasksBackgroundTaskId_PathParams = {
   backgroundTaskId: string;
 };
 
-export type GetBackgroundTasksBackgroundTaskId_Response = Shared_Type_110;
+export type GetBackgroundTasksBackgroundTaskId_Response = Shared_Type_112;
 
 export type GetBackgroundTasksBackgroundTaskId_Request = Simplify<
   (GetBackgroundTasksBackgroundTaskId_PathParams extends never
@@ -23001,8 +23114,8 @@ export type GetEditorBuilderSettings_Response = {
           | {
               models?:
                 | {
-                    allowed?: Shared_Type_111[] | undefined;
-                    default?: Shared_Type_112 | undefined;
+                    allowed?: Shared_Type_113[] | undefined;
+                    default?: Shared_Type_114 | undefined;
                   }
                 | undefined;
               tools?:
@@ -23029,8 +23142,8 @@ export type GetEditorBuilderSettings_Response = {
     | {
         active: boolean;
         pickerVisible?: boolean | undefined;
-        allowed?: Shared_Type_111[] | undefined;
-        default?: Shared_Type_112 | undefined;
+        allowed?: Shared_Type_113[] | undefined;
+        default?: Shared_Type_114 | undefined;
       }
     | undefined;
   picker?:
@@ -23067,8 +23180,8 @@ export type GetEditorWorkflowBuilderSettings_Response = {
     | {
         active: boolean;
         pickerVisible?: boolean | undefined;
-        allowed?: Shared_Type_111[] | undefined;
-        default?: Shared_Type_112 | undefined;
+        allowed?: Shared_Type_113[] | undefined;
+        default?: Shared_Type_114 | undefined;
       }
     | undefined;
 };
@@ -23903,7 +24016,7 @@ export type GetSchedules_QueryParams = {
 };
 
 export type GetSchedules_Response = {
-  schedules: (Shared_Type_115 | Shared_Type_117)[];
+  schedules: (Shared_Type_117 | Shared_Type_119)[];
 };
 
 export type GetSchedules_Request = Simplify<
@@ -23932,7 +24045,7 @@ export type GetSchedulesScheduleId_PathParams = {
   scheduleId: string;
 };
 
-export type GetSchedulesScheduleId_Response = Shared_Type_115 | Shared_Type_117;
+export type GetSchedulesScheduleId_Response = Shared_Type_117 | Shared_Type_119;
 
 export type GetSchedulesScheduleId_Request = Simplify<
   (GetSchedulesScheduleId_PathParams extends never ? {} : { params: GetSchedulesScheduleId_PathParams }) &
@@ -24154,7 +24267,7 @@ export type GetSchedulesScheduleIdTriggers_Response = {
           [key: string]: unknown;
         }
       | undefined;
-    run?: Shared_Type_116 | undefined;
+    run?: Shared_Type_118 | undefined;
   }[];
 };
 
@@ -24290,7 +24403,7 @@ export type GetChannelsPlatformInstallations_PathParams = {
   platform: string;
 };
 
-export type GetChannelsPlatformInstallations_Response = Shared_Type_118[];
+export type GetChannelsPlatformInstallations_Response = Shared_Type_120[];
 
 export type GetChannelsPlatformInstallations_Request = Simplify<
   (GetChannelsPlatformInstallations_PathParams extends never
@@ -24378,7 +24491,7 @@ export type PostChannelsPlatformAgentIdReconcile_PathParams = {
   agentId: string;
 };
 
-export type PostChannelsPlatformAgentIdReconcile_Response = Shared_Type_118 | null;
+export type PostChannelsPlatformAgentIdReconcile_Response = Shared_Type_120 | null;
 
 export type PostChannelsPlatformAgentIdReconcile_Request = Simplify<
   (PostChannelsPlatformAgentIdReconcile_PathParams extends never
@@ -24487,6 +24600,7 @@ export type GetAgentControllerControllerIdModels_Response = {
     provider: string;
     modelName: string;
     releaseDate?: string | undefined;
+    deprecated?: true | undefined;
     hasApiKey: boolean;
     useCount: number;
   }[];
@@ -25988,10 +26102,46 @@ export interface PutAgentControllerControllerIdSessionsSessionIdState_RouteContr
 }
 
 // ============================================================================
+// Route: POST /vault/requests/submit
+// ============================================================================
+export type PostVaultRequestsSubmit_Body = {
+  ticket: string;
+  values: {
+    [key: string]: string;
+  };
+  hosts?: string[] | undefined;
+};
+
+export type PostVaultRequestsSubmit_Response = {
+  grantId: string;
+  hosts: string[];
+};
+
+export type PostVaultRequestsSubmit_Request = Simplify<
+  (never extends never ? {} : { params: never }) &
+    (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
+    (PostVaultRequestsSubmit_Body extends never
+      ? {}
+      : {} extends PostVaultRequestsSubmit_Body
+        ? { body?: PostVaultRequestsSubmit_Body }
+        : { body: PostVaultRequestsSubmit_Body })
+>;
+
+export interface PostVaultRequestsSubmit_RouteContract {
+  pathParams: never;
+  queryParams: never;
+  body: PostVaultRequestsSubmit_Body;
+  request: PostVaultRequestsSubmit_Request;
+  response: PostVaultRequestsSubmit_Response;
+  responseType: 'json';
+}
+
+// ============================================================================
 // Master Route Type Map
 // ============================================================================
 export interface RouteTypes {
   'GET /agents': GetAgents_RouteContract;
+  'GET /agents/list/light': GetAgentsListLight_RouteContract;
   'GET /agents/providers': GetAgentsProviders_RouteContract;
   'GET /agents/:agentId': GetAgentsAgentId_RouteContract;
   'POST /agents/:agentId/clone': PostAgentsAgentIdClone_RouteContract;
@@ -26140,6 +26290,8 @@ export interface RouteTypes {
   'POST /observability/traces/delete': PostObservabilityTracesDelete_RouteContract;
   'POST /observability/traces/score': PostObservabilityTracesScore_RouteContract;
   'GET /observability/traces/:traceId/:spanId/scores': GetObservabilityTracesTraceIdSpanIdScores_RouteContract;
+  'GET /observability/traces/:traceId/scores': GetObservabilityTracesTraceIdScores_RouteContract;
+  'GET /observability/traces/:traceId/scores/:scoreId': GetObservabilityTracesTraceIdScoresScoreId_RouteContract;
   'POST /observability/traces/query': PostObservabilityTracesQuery_RouteContract;
   'POST /observability/traces/aggregate': PostObservabilityTracesAggregate_RouteContract;
   'POST /observability/spans/aggregate': PostObservabilitySpansAggregate_RouteContract;
@@ -26452,6 +26604,7 @@ export interface RouteTypes {
   'PUT /agent-controller/:controllerId/sessions/:sessionId/permissions/tool': PutAgentControllerControllerIdSessionsSessionIdPermissionsTool_RouteContract;
   'DELETE /agent-controller/:controllerId/sessions/:sessionId/permissions/grants/categories/:category': DeleteAgentControllerControllerIdSessionsSessionIdPermissionsGrantsCategoriesCategory_RouteContract;
   'PUT /agent-controller/:controllerId/sessions/:sessionId/state': PutAgentControllerControllerIdSessionsSessionIdState_RouteContract;
+  'POST /vault/requests/submit': PostVaultRequestsSubmit_RouteContract;
 }
 
 export type RouteKey = keyof RouteTypes;
@@ -26776,6 +26929,9 @@ export interface Client {
   };
   '/agents/:agentId/voice/speakers': {
     GET: GetAgentsAgentIdVoiceSpeakers_RouteContract;
+  };
+  '/agents/list/light': {
+    GET: GetAgentsListLight_RouteContract;
   };
   '/agents/providers': {
     GET: GetAgentsProviders_RouteContract;
@@ -27245,6 +27401,12 @@ export interface Client {
   '/observability/traces/:traceId/light': {
     GET: GetObservabilityTracesTraceIdLight_RouteContract;
   };
+  '/observability/traces/:traceId/scores': {
+    GET: GetObservabilityTracesTraceIdScores_RouteContract;
+  };
+  '/observability/traces/:traceId/scores/:scoreId': {
+    GET: GetObservabilityTracesTraceIdScoresScoreId_RouteContract;
+  };
   '/observability/traces/:traceId/spans/:spanId': {
     GET: GetObservabilityTracesTraceIdSpansSpanId_RouteContract;
   };
@@ -27547,6 +27709,9 @@ export interface Client {
   '/v1/responses/:responseId': {
     DELETE: DeleteV1ResponsesResponseId_RouteContract;
     GET: GetV1ResponsesResponseId_RouteContract;
+  };
+  '/vault/requests/submit': {
+    POST: PostVaultRequestsSubmit_RouteContract;
   };
   '/vector/:vectorName/create-index': {
     POST: PostVectorVectorNameCreateIndex_RouteContract;

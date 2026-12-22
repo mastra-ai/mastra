@@ -542,6 +542,8 @@ export class DefaultExecutionEngine extends ExecutionEngine {
       stepSpan?: Span<SpanType>;
       workflowId: string;
       runId: string;
+      /** The run's abort signal: once it fires, a failed attempt is final and no retry starts. */
+      abortSignal?: AbortSignal;
     },
   ): Promise<
     | {
@@ -560,9 +562,6 @@ export class DefaultExecutionEngine extends ExecutionEngine {
       }
   > {
     for (let i = 0; i < params.retries + 1; i++) {
-      if (i > 0 && params.delay) {
-        await new Promise(resolve => setTimeout(resolve, params.delay));
-      }
       try {
         const result = await retryCountStorage.run(i, () =>
           withSpanErrorAttempt(`${params.stepSpan?.id ?? stepId}:attempt:${i}`, async () => {
@@ -583,8 +582,18 @@ export class DefaultExecutionEngine extends ExecutionEngine {
         // so neither a retry nor a failed step result may follow. Another run's conflict is a step error.
         if (isOwnRunFenceConflict(e)) throw e;
         const isNonRetryable = e instanceof MastraNonRetryableError;
+        const willRetry = !isNonRetryable && i < params.retries;
+        if (willRetry && params.delay) {
+          await abortableSleep(params.delay, params.abortSignal);
+        }
 
-        if (isNonRetryable || i === params.retries) {
+        // A canceled run starts no more attempts: a retry would repeat the step's side effects.
+        const remoteCanceled =
+          willRetry &&
+          !params.abortSignal?.aborted &&
+          this.honorsStoredCancellation(params.runId) &&
+          (await isWorkflowRunCanceled(this, params.workflowId, params.runId));
+        if (!willRetry || params.abortSignal?.aborted || remoteCanceled) {
           // Use getErrorFromUnknown directly on the original error to preserve custom properties
           const errorInstance = getErrorFromUnknown(e, {
             serializeStack: false,
@@ -978,7 +987,8 @@ export class DefaultExecutionEngine extends ExecutionEngine {
 
     // Time travel and a fresh start() both own the runId, so a stored `canceled` is where they begin.
     const startsFromStoredStatus = !!timeTravel || (!resume && !restart);
-    const replayingCanceled = startsFromStoredStatus && (await isWorkflowRunCanceled(this, workflowId, runId));
+    const replayingCanceled =
+      startsFromStoredStatus && (await isWorkflowRunCanceled(this, workflowId, runId, params.storageVersion ?? 1));
     const tracked = this.lastPersistedStatusByRun.get(runId);
     if (tracked || replayingCanceled) {
       this.lastPersistedStatusByRun.set(runId, { status: tracked?.status, replayingCanceled });
@@ -1268,7 +1278,8 @@ export class DefaultExecutionEngine extends ExecutionEngine {
         // process stops here. A step write the store rejected already recorded it.
         if (
           this.honorsStoredCancellation(runId) &&
-          (this.getLastPersistedStatus(runId) === 'canceled' || (await isWorkflowRunCanceled(this, workflowId, runId)))
+          (this.getLastPersistedStatus(runId) === 'canceled' ||
+            (await isWorkflowRunCanceled(this, workflowId, runId, params.storageVersion ?? 1)))
         ) {
           lastOutput.result = { status: 'canceled' };
         }

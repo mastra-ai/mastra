@@ -130,6 +130,7 @@ describe('knowledge_page create with a path in name', () => {
   ])('refuses %s over 255 characters before writing any parent, without transactions', async (_, input) => {
     const { page, storage } = withStore();
     const store = (await storage.getStore('knowledge'))!;
+    vi.spyOn(store, 'knowledgeLimits', 'get').mockReturnValue(undefined);
     const capabilities = store.getCapabilities();
     vi.spyOn(store, 'getCapabilities').mockReturnValue({ ...capabilities, supportsTransactions: false });
     await expect(page(input)).rejects.toThrow('at most 255 characters');
@@ -150,6 +151,7 @@ describe('knowledge_page create with a path in name', () => {
   ])('refuses %s whose returned ref is over 512 before writing any parent', async (_, input) => {
     const { page, storage } = withStore();
     const store = (await storage.getStore('knowledge'))!;
+    vi.spyOn(store, 'knowledgeLimits', 'get').mockReturnValue(undefined);
     const capabilities = store.getCapabilities();
     vi.spyOn(store, 'getCapabilities').mockReturnValue({ ...capabilities, supportsTransactions: false });
     await expect(page(input)).rejects.toThrow('over the 512 a [[link]] can reach');
@@ -159,6 +161,7 @@ describe('knowledge_page create with a path in name', () => {
   it("counts the anchor parent's key path in the returned ref", async () => {
     const { page, storage } = withStore();
     const parent = await page({ name: 'Runbooks', key: 'runbooks' });
+    vi.spyOn((await storage.getStore('knowledge'))!, 'knowledgeLimits', 'get').mockReturnValue(undefined);
     // "org:acme#runbooks/" is 18 units: 18 + 255 + 1 + 239 is 513.
     await expect(page({ name: `${'a'.repeat(255)}/${'b'.repeat(239)}`, parent: parent.page.ref })).rejects.toThrow(
       'would be 513 UTF-16 units',
@@ -259,7 +262,7 @@ describe('knowledge_page create with a path in name', () => {
     ['/a', 'empty or blank'],
     ['a/', 'empty or blank'],
     [' /a', 'empty or blank'],
-    [Array.from({ length: 11 }, (_, i) => `s${i}`).join('/'), 'more than 10 levels'],
+    [Array.from({ length: 101 }, (_, i) => `s${i}`).join('/'), 'more than 100 levels'],
     [`a/${'#'.repeat(171)}`, 'at most 512 characters'],
   ])('refuses %j before writing anything', async (name, problem) => {
     const { page, storage } = withStore();
@@ -270,11 +273,11 @@ describe('knowledge_page create with a path in name', () => {
 
   it('counts depth from parent', async () => {
     const { page, storage } = withStore();
-    const nine = await page({ name: Array.from({ length: 9 }, (_, i) => `s${i}`).join('/') });
-    await expect(page({ name: 'x/y', parent: nine.page.ref })).rejects.toThrow('more than 10 levels');
-    expect(await pages(storage)).toHaveLength(9);
-    await page({ name: 'x', parent: nine.page.ref });
-    expect(await pages(storage)).toHaveLength(10);
+    const deep = await page({ name: Array.from({ length: 99 }, (_, i) => `s${i}`).join('/') });
+    await expect(page({ name: 'x/y', parent: deep.page.ref })).rejects.toThrow('more than 100 levels');
+    expect(await pages(storage)).toHaveLength(99);
+    await page({ name: 'x', parent: deep.page.ref });
+    expect(await pages(storage)).toHaveLength(100);
   });
 
   it('refuses a page already at the path without creating anything', async () => {
@@ -467,4 +470,28 @@ describe('Knowledge write feedback on unresolved links', () => {
     expect(created.unresolvedLinks).toBeUndefined();
     expect(warn.mock.calls.flat().join('\n')).toContain('the write itself succeeded: Error: adapter down');
   });
+});
+
+it('links a 100-level UUID path and refuses level 101', async () => {
+  const storage = new InMemoryStore();
+  const knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
+  const { page } = caller(knowledge, ['org:acme']);
+  const name = Array.from({ length: 100 }, (_, i) => `12345678-1234-1234-1234-${String(i).padStart(12, '0')}`).join(
+    '/',
+  );
+  const created = await page({ name });
+  expect(created.page.ref).toBe(`org:acme#${name}`);
+  const linker = await page({ name: 'Linker', body: `[[${created.page.ref}]]` });
+  const store = (await storage.getStore('knowledge'))!;
+  expect(await store.listPageLinks({ pageIds: [linker.page.id], direction: 'out', read: 'all' })).toMatchObject([
+    { toPageId: created.page.id },
+  ]);
+  await expect(page({ name: `${name}/extra` })).rejects.toThrow('more than 100 levels');
+});
+it('checks the full path at 8192 UTF-16 units before creating parents', async () => {
+  const { page } = setup();
+  const prefix = Array.from({ length: 31 }, (_, i) => String(i).padStart(255, 'k')).join('/');
+  const name = `${prefix}/${'😀'.repeat(123)}a`;
+  await expect(page({ name: name + 'b' })).rejects.toThrow('over the 8192');
+  expect((await page({ name })).page.ref).toHaveLength(8192);
 });

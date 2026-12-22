@@ -12,8 +12,8 @@ import {
   isOpenChangeRequest,
   changeRequestReference,
   boardParts,
-} from '..';
-import type { BoardInfo, PullRequestSubscription } from '..';
+} from '../index';
+import type { BoardInfo, PullRequestSubscription } from '../index';
 
 type Phase = InstalledPhaseInfo;
 
@@ -105,10 +105,4 @@ export function stageDescription(
   if (context === undefined) return 'Factory works on it';
   if (context === openContext) return 'Factory works on it in this session';
   return `Factory works on it in the ${contextLabel(context, board.phases)} session`;
-}
-
-export function enteredCurrentStageAt(item: WorkItem, stage: string): number | undefined {
-  const entry = item.stageHistory.findLast(candidate => candidate.stage === stage && !candidate.exitedAt);
-  const at = entry ? Date.parse(entry.enteredAt) : Number.NaN;
-  return Number.isNaN(at) ? undefined : at;
 }

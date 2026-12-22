@@ -303,7 +303,7 @@ export const colorAgent = new Agent({
   instructions: `You are a helpful CSS assistant.
   You can change the background color of web pages.
   Respond with a hex reference for the color requested by the user`,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 ```
 
@@ -311,7 +311,7 @@ export const colorAgent = new Agent({
 
 Server-side API routes and serverless functions, including actions, can also use `MastraClient`. The usage is unchanged, although you may need to recreate the response for your client:
 
-```typescript {8}
+```typescript {6}
 export async function action() {
   const agent = mastraClient.getAgent('testAgent')
 

@@ -247,9 +247,9 @@ describe('Knowledge guidance for an agent without write tools', () => {
 
   it('keeps write-enabled guidance byte-identical, with and without the write flag', () => {
     const knowledge = new Knowledge({ scopes: {}, tools: true, pinnedContext: true });
-    expect(sha(knowledge.getInstructions())).toBe('8a3b0141728e7ef62d246f9893d8aa2f5607d16353d77734b4ce1f8e924dde72');
+    expect(sha(knowledge.getInstructions())).toBe('8018667afe2e51e2ad540c693e4f9f0c1327a3fef799a2c053093f3b85ebff38');
     expect(sha(knowledge.getInstructions({ pinnedContext: false }))).toBe(
-      'ce07e7d19cc83cd42a469dbb717c6e7927f4bb22fe51439890842e0270edee51',
+      '585591143e39809bbd2e81b8fa014dff67dff7eaa201d29dd41f925ef4f7a596',
     );
     const preamble = '916ebf0f1ebead5a7eda8a76cafae9f44afacf47cad0af8dadf012befb950326';
     expect(sha(pinnedGuidance(new PinnedStateProcessor(deps)))).toBe(preamble);
@@ -260,9 +260,9 @@ describe('Knowledge guidance for an agent without write tools', () => {
       '9ad28734ea5dbfd752f82ce291cf73bbefaab5c2ec70396b7cec4809b44d86fa',
     );
     expect(sha(tools.knowledge_page!.description!)).toBe(
-      '3967b4fb4cce10cccbb67254ab53cdeee32d558095fb359e9265052879c66a9f',
+      '416d72394927e6192e71e750fe49a34ff789ff1537951fe98906b0a68c1ba709',
     );
-    const pageSchema = '0e5add4919f03ab9f18c1ea694a17a116d3b8f80ee4c1305ae5399a869712f30';
+    const pageSchema = '0031668b4dcbf5cf85347bcbf63bb9c78c5d922654f0ab296747ef3dd7afb835';
     expect(
       sha(JSON.stringify(standardSchemaToJSONSchema(tools.knowledge_page!.inputSchema as never, { io: 'input' }))),
     ).toBe(pageSchema);
@@ -271,7 +271,7 @@ describe('Knowledge guidance for an agent without write tools', () => {
       sha(JSON.stringify(standardSchemaToJSONSchema(writeTools.knowledge_page!.inputSchema as never, { io: 'input' }))),
     ).toBe(pageSchema);
     expect(sha(tools.knowledge_pin!.description!)).toBe(
-      '42c38c1b671ed6aab2f2f3ba7671235a3c9c64865f7ef7f7fec4591d8c6ba881',
+      '9f82edde5dd3b44acd8db6b38009141e14b44ece1c2047c860f17fa9a676c15b',
     );
   });
 
@@ -282,6 +282,7 @@ describe('Knowledge guidance for an agent without write tools', () => {
       'To nest a new page, put a path in `name` (`runbooks/deploy`): its parents are reused or created.',
     );
     expect(instructions).toContain('Link a page with the `ref` a Knowledge result or pinned page shows for it');
+    expect(instructions).toContain('[[org:acme#policies/refund|refund policy]] with a display label');
     expect(instructions).toContain('never invent a scope address or write a bare [[a/b]] path');
     const tools = knowledge.createTools();
     expect(tools.knowledge_note!.description).toContain(

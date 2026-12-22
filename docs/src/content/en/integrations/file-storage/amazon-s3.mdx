@@ -52,7 +52,7 @@ export const fileAgent = new Agent({
   id: 'file-agent',
   name: 'File Agent',
   instructions: 'You manage files in the workspace.',
-  model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
+  model: '__ROUTER_ANTHROPIC_MODEL_OPUS__',
   workspace,
 })
 ```
@@ -197,137 +197,137 @@ The script prints `Filesystem works`. If it throws, check the bucket name, regio
 
 <PropertiesTable
   content={[
-  {
-    name: 'bucket',
-    type: 'string',
-    description: 'S3 bucket name',
-  },
-  {
-    name: 'region',
-    type: 'string',
-    description: "AWS region (use 'auto' for R2)",
-  },
-  {
-    name: 'credentials',
-    type: 'AwsCredentialIdentity | AwsCredentialIdentityProvider',
-    description:
-      'AWS credentials or credential provider function. Accepts static credentials or a provider that auto-refreshes (e.g. `fromNodeProviderChain()` from `@aws-sdk/credential-providers`). Takes precedence over `accessKeyId`/`secretAccessKey`/`sessionToken`. When all credential options are omitted, the SDK default credential provider chain is used.',
-    isOptional: true,
-  },
-  {
-    name: 'accessKeyId',
-    type: 'string',
-    description:
-      'AWS access key ID. When omitted along with `secretAccessKey` and `credentials`, the SDK default credential provider chain is used.',
-    isOptional: true,
-  },
-  {
-    name: 'secretAccessKey',
-    type: 'string',
-    description:
-      'AWS secret access key. When omitted along with `accessKeyId` and `credentials`, the SDK default credential provider chain is used.',
-    isOptional: true,
-  },
-  {
-    name: 'sessionToken',
-    type: 'string',
-    description:
-      'AWS session token for static temporary credentials. Use with `accessKeyId`/`secretAccessKey` only when passing a complete temporary credential set manually. For auto-refreshing SSO, AssumeRole, or container credentials, use the `credentials` provider parameter or the SDK default credential provider chain.',
-    isOptional: true,
-  },
-  {
-    name: 'endpoint',
-    type: 'string',
-    description: 'Custom endpoint URL for S3-compatible storage (R2, Neon, MinIO, Tigris, etc.)',
-    isOptional: true,
-  },
-  {
-    name: 'forcePathStyle',
-    type: 'boolean',
-    description:
-      'Force path-style URLs instead of virtual-hosted-style. Required for some S3-compatible services like MinIO. Defaults to true when a custom endpoint is provided.',
-    isOptional: true,
-    defaultValue: 'true (when endpoint is set)',
-  },
-  {
-    name: 'prefix',
-    type: 'string',
-    description: 'Optional prefix for all keys (acts like a subdirectory)',
-    isOptional: true,
-  },
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this filesystem instance',
-    isOptional: true,
-    defaultValue: 'Auto-generated',
-  },
-  {
-    name: 'displayName',
-    type: 'string',
-    description: 'Human-friendly display name for the UI',
-    isOptional: true,
-  },
-  {
-    name: 'icon',
-    type: 'FilesystemIcon',
-    description: 'Icon identifier for the UI',
-    isOptional: true,
-  },
-  {
-    name: 'description',
-    type: 'string',
-    description: 'Short description of this filesystem for the UI',
-    isOptional: true,
-  },
-  {
-    name: 'readOnly',
-    type: 'boolean',
-    description:
-      'When true, workspace write tools are disabled and sandbox mounts are read-only. Direct calls such as `writeFile()` on the filesystem are not blocked.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-  {
-    name: 'owner',
-    type: '{ uid: number; gid: number }',
-    description:
-      "Owner of the files inside a FUSE mount when this filesystem is mounted in a sandbox, as numeric uid and gid. Set it when sandbox commands run as a user other than the one that mounts, so that user can read and write the mounted files. When unset, the sandbox probes the default user's uid and gid.",
-    isOptional: true,
-  },
-]}
+    {
+      name: 'bucket',
+      type: 'string',
+      description: 'S3 bucket name',
+    },
+    {
+      name: 'region',
+      type: 'string',
+      description: "AWS region (use 'auto' for R2)",
+    },
+    {
+      name: 'credentials',
+      type: 'AwsCredentialIdentity | AwsCredentialIdentityProvider',
+      description:
+        'AWS credentials or credential provider function. Accepts static credentials or a provider that auto-refreshes (e.g. `fromNodeProviderChain()` from `@aws-sdk/credential-providers`). Takes precedence over `accessKeyId`/`secretAccessKey`/`sessionToken`. When all credential options are omitted, the SDK default credential provider chain is used.',
+      isOptional: true,
+    },
+    {
+      name: 'accessKeyId',
+      type: 'string',
+      description:
+        'AWS access key ID. When omitted along with `secretAccessKey` and `credentials`, the SDK default credential provider chain is used.',
+      isOptional: true,
+    },
+    {
+      name: 'secretAccessKey',
+      type: 'string',
+      description:
+        'AWS secret access key. When omitted along with `accessKeyId` and `credentials`, the SDK default credential provider chain is used.',
+      isOptional: true,
+    },
+    {
+      name: 'sessionToken',
+      type: 'string',
+      description:
+        'AWS session token for static temporary credentials. Use with `accessKeyId`/`secretAccessKey` only when passing a complete temporary credential set manually. For auto-refreshing SSO, AssumeRole, or container credentials, use the `credentials` provider parameter or the SDK default credential provider chain.',
+      isOptional: true,
+    },
+    {
+      name: 'endpoint',
+      type: 'string',
+      description: 'Custom endpoint URL for S3-compatible storage (R2, Neon, MinIO, Tigris, etc.)',
+      isOptional: true,
+    },
+    {
+      name: 'forcePathStyle',
+      type: 'boolean',
+      description:
+        'Force path-style URLs instead of virtual-hosted-style. Required for some S3-compatible services like MinIO. Defaults to true when a custom endpoint is provided.',
+      isOptional: true,
+      defaultValue: 'true (when endpoint is set)',
+    },
+    {
+      name: 'prefix',
+      type: 'string',
+      description: 'Optional prefix for all keys (acts like a subdirectory)',
+      isOptional: true,
+    },
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this filesystem instance',
+      isOptional: true,
+      defaultValue: 'Auto-generated',
+    },
+    {
+      name: 'displayName',
+      type: 'string',
+      description: 'Human-friendly display name for the UI',
+      isOptional: true,
+    },
+    {
+      name: 'icon',
+      type: 'FilesystemIcon',
+      description: 'Icon identifier for the UI',
+      isOptional: true,
+    },
+    {
+      name: 'description',
+      type: 'string',
+      description: 'Short description of this filesystem for the UI',
+      isOptional: true,
+    },
+    {
+      name: 'readOnly',
+      type: 'boolean',
+      description:
+        'When true, workspace write tools are disabled and sandbox mounts are read-only. Direct calls such as `writeFile()` on the filesystem are not blocked.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'owner',
+      type: '{ uid: number; gid: number }',
+      description:
+        "Owner of the files inside a FUSE mount when this filesystem is mounted in a sandbox, as numeric uid and gid. Set it when sandbox commands run as a user other than the one that mounts, so that user can read and write the mounted files. When unset, the sandbox probes the default user's uid and gid.",
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Filesystem instance identifier',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: "Provider name ('S3Filesystem')",
-  },
-  {
-    name: 'provider',
-    type: 'string',
-    description: "Provider identifier ('s3')",
-  },
-  {
-    name: 'bucket',
-    type: 'string',
-    description: 'The S3 bucket name',
-  },
-  {
-    name: 'readOnly',
-    type: 'boolean | undefined',
-    description: 'Whether the filesystem is in read-only mode',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Filesystem instance identifier',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: "Provider name ('S3Filesystem')",
+    },
+    {
+      name: 'provider',
+      type: 'string',
+      description: "Provider identifier ('s3')",
+    },
+    {
+      name: 'bucket',
+      type: 'string',
+      description: 'The S3 bucket name',
+    },
+    {
+      name: 'readOnly',
+      type: 'boolean | undefined',
+      description: 'Whether the filesystem is in read-only mode',
+    },
+  ]}
 />
 
 ## Methods

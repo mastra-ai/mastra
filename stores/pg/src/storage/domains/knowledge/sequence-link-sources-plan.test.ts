@@ -4,7 +4,7 @@ import { afterAll, expect, it, vi } from 'vitest';
 
 import { connectionString as defaultConnectionString } from '../../test-utils';
 
-import { KnowledgePG } from '.';
+import { KnowledgePG } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -80,7 +80,8 @@ it('finds the items linking a page through the ref and target indexes', async ()
     await client.query('ROLLBACK').catch(() => undefined);
     client.release();
   }
-  expect(plan).toContain('mastra_knowledge_sequence_item_links_by_ref_c');
+  expect(plan).toContain('mastra_knowledge_item_ref_prefix');
+  expect(plan).toMatch(/Index Cond:.*left.*ref.* = /);
   expect(plan).toMatch(
     /(?:Index Scan|Index Only Scan|Bitmap Index Scan)[^\n]*mastra_knowledge_sequence_item_links_to(?:_from)?(?:\s|$)[^\n]*\n\s+Index Cond:.*"toPageId"/,
   );

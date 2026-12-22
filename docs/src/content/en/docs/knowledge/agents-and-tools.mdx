@@ -55,7 +55,7 @@ export const supportAgent = new Agent({
   id: 'support-agent',
   name: 'Support agent',
   instructions: 'Help customers with their orders.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   knowledge,
 })
 ```
@@ -76,7 +76,7 @@ export const docsAgent = new Agent({
   id: 'docs-agent',
   name: 'Docs agent',
   instructions: `Answer from the company docs.\n\n${knowledge.getInstructions({ write: false, pinnedContext: false })}`,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: {
     ...knowledge.createTools({ write: false, pinnedContext: false }),
   },
@@ -109,6 +109,8 @@ const knowledge = new Knowledge({
 ```
 
 ## Write pages
+
+Use `knowledge_page` with `schema`, `type` and `properties` to create a structured page. For example, a ticket can carry `properties: { count: 2 }`. Read the page with `knowledge_read` before replacing its properties. Pass the returned `version` as `expectedVersion`. A body edit that omits `properties` preserves the current values.
 
 With the write tools, an agent can:
 

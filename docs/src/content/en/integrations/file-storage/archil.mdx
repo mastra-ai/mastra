@@ -50,7 +50,7 @@ export const fileAgent = new Agent({
   id: 'file-agent',
   name: 'File Agent',
   instructions: 'You manage files in the workspace.',
-  model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
+  model: '__ROUTER_ANTHROPIC_MODEL_OPUS__',
   workspace,
 })
 ```
@@ -129,107 +129,107 @@ The script prints `Filesystem works`. If it throws, check `ARCHIL_API_KEY`, that
 
 <PropertiesTable
   content={[
-  {
-    name: 'diskId',
-    type: 'string',
-    description: 'Existing Archil disk ID (e.g. "dsk-0123456789abcdef"). Mutually exclusive with `createDiskOptions`.',
-    isOptional: true,
-  },
-  {
-    name: 'createDiskOptions',
-    type: 'CreateDiskRequest',
-    description: 'Options for creating a new disk on init. Mutually exclusive with `diskId`.',
-    isOptional: true,
-  },
-  {
-    name: 'apiKey',
-    type: 'string',
-    description: 'Archil API key. Falls back to `ARCHIL_API_KEY` environment variable.',
-    isOptional: true,
-  },
-  {
-    name: 'region',
-    type: 'string',
-    description: 'Archil region (e.g. "aws-us-east-1"). Falls back to `ARCHIL_REGION` environment variable.',
-    isOptional: true,
-  },
-  {
-    name: 'baseUrl',
-    type: 'string',
-    description: 'Custom Archil control-plane URL (for testing or self-hosted deployments).',
-    isOptional: true,
-  },
-  {
-    name: 's3BaseUrl',
-    type: 'string',
-    description: 'Custom S3-compatible API URL. Falls back to `ARCHIL_S3_BASE_URL` environment variable.',
-    isOptional: true,
-  },
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this filesystem instance.',
-    isOptional: true,
-    defaultValue: 'Auto-generated',
-  },
-  {
-    name: 'displayName',
-    type: 'string',
-    description: 'Human-friendly display name for the UI.',
-    isOptional: true,
-  },
-  {
-    name: 'icon',
-    type: 'FilesystemIcon',
-    description: 'Icon identifier for the UI.',
-    isOptional: true,
-  },
-  {
-    name: 'description',
-    type: 'string',
-    description: 'Short description of this filesystem for the UI.',
-    isOptional: true,
-  },
-  {
-    name: 'readOnly',
-    type: 'boolean',
-    description: 'When true, all write operations are blocked.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-]}
+    {
+      name: 'diskId',
+      type: 'string',
+      description: 'Existing Archil disk ID (e.g. "dsk-0123456789abcdef"). Mutually exclusive with `createDiskOptions`.',
+      isOptional: true,
+    },
+    {
+      name: 'createDiskOptions',
+      type: 'CreateDiskRequest',
+      description: 'Options for creating a new disk on init. Mutually exclusive with `diskId`.',
+      isOptional: true,
+    },
+    {
+      name: 'apiKey',
+      type: 'string',
+      description: 'Archil API key. Falls back to `ARCHIL_API_KEY` environment variable.',
+      isOptional: true,
+    },
+    {
+      name: 'region',
+      type: 'string',
+      description: 'Archil region (e.g. "aws-us-east-1"). Falls back to `ARCHIL_REGION` environment variable.',
+      isOptional: true,
+    },
+    {
+      name: 'baseUrl',
+      type: 'string',
+      description: 'Custom Archil control-plane URL (for testing or self-hosted deployments).',
+      isOptional: true,
+    },
+    {
+      name: 's3BaseUrl',
+      type: 'string',
+      description: 'Custom S3-compatible API URL. Falls back to `ARCHIL_S3_BASE_URL` environment variable.',
+      isOptional: true,
+    },
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this filesystem instance.',
+      isOptional: true,
+      defaultValue: 'Auto-generated',
+    },
+    {
+      name: 'displayName',
+      type: 'string',
+      description: 'Human-friendly display name for the UI.',
+      isOptional: true,
+    },
+    {
+      name: 'icon',
+      type: 'FilesystemIcon',
+      description: 'Icon identifier for the UI.',
+      isOptional: true,
+    },
+    {
+      name: 'description',
+      type: 'string',
+      description: 'Short description of this filesystem for the UI.',
+      isOptional: true,
+    },
+    {
+      name: 'readOnly',
+      type: 'boolean',
+      description: 'When true, all write operations are blocked.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Filesystem instance identifier.',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: "Provider name ('ArchilFilesystem').",
-  },
-  {
-    name: 'provider',
-    type: 'string',
-    description: "Provider identifier ('archil').",
-  },
-  {
-    name: 'disk',
-    type: 'Disk',
-    description: 'The underlying Archil disk. Read its ID from `disk.id`. Throws if accessed before `init()`.',
-  },
-  {
-    name: 'readOnly',
-    type: 'boolean | undefined',
-    description: 'Whether the filesystem is in read-only mode.',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Filesystem instance identifier.',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: "Provider name ('ArchilFilesystem').",
+    },
+    {
+      name: 'provider',
+      type: 'string',
+      description: "Provider identifier ('archil').",
+    },
+    {
+      name: 'disk',
+      type: 'Disk',
+      description: 'The underlying Archil disk. Read its ID from `disk.id`. Throws if accessed before `init()`.',
+    },
+    {
+      name: 'readOnly',
+      type: 'boolean | undefined',
+      description: 'Whether the filesystem is in read-only mode.',
+    },
+  ]}
 />
 
 ## Methods

@@ -137,7 +137,7 @@ describe('om-tools', () => {
 
     it.each([0, 1, 2])('does not return a hidden part at its stored index %i', async partIndex => {
       await expect(recallPart({ memory, threadId, resourceId, cursor: 'mixed-reply', partIndex })).rejects.toThrow(
-        'Available indices: 3, 4, 4',
+        /Available indices: 3, 4$/,
       );
     });
 
@@ -2017,6 +2017,52 @@ describe('om-tools', () => {
 
       expect(chunks.length).toBeGreaterThan(1);
       expect(chunks.join('')).toBe(fullText);
+    });
+
+    it.each(['tool-invocation', 'tool-result'])('should page to the end of a large %s result', async partType => {
+      const output = Array.from({ length: 3000 }, (_, index) => `row-${index.toString().padStart(4, '0')}`).join(' ');
+      const part =
+        partType === 'tool-invocation'
+          ? {
+              type: 'tool-invocation',
+              toolInvocation: {
+                state: 'result',
+                toolCallId: 'call-1',
+                toolName: 'read_file',
+                args: {},
+                result: output,
+              },
+            }
+          : { type: 'tool-result', toolCallId: 'call-1', toolName: 'read_file', output };
+      await memory.saveMessages({
+        messages: [
+          {
+            id: 'msg-large-tool-result',
+            threadId,
+            resourceId,
+            role: 'assistant',
+            content: { format: 2, parts: [part as any] },
+            createdAt: new Date('2024-01-01T10:02:00Z'),
+          },
+        ],
+      });
+
+      const chunks: string[] = [];
+      let nextCharOffset: number | undefined = 0;
+
+      while (nextCharOffset !== undefined) {
+        const result = await recallPart({
+          memory: memory as any,
+          threadId,
+          cursor: 'msg-large-tool-result',
+          partIndex: 0,
+          charOffset: nextCharOffset,
+        });
+        chunks.push(result.text);
+        nextCharOffset = result.nextCharOffset;
+      }
+
+      expect(chunks.join('')).toBe(`[Tool Result: read_file]\n${output}`);
     });
 
     it('should fall forward to the first part of the next visible message when partIndex overflows', async () => {
@@ -4029,74 +4075,55 @@ describe('om-tools', () => {
       );
     });
 
-    it('should resolve a visible cursor from resource recall when direct lookup misses', async () => {
-      const tool = recallTool(undefined, { retrievalScope: 'resource' });
-      const listThreadsMock = vi.fn().mockResolvedValue({
-        threads: [
-          {
-            id: 'thread-from-recall',
-            resourceId: 'res-a',
-            title: 'Recovered thread',
-            createdAt: new Date('2024-01-01T09:00:00Z'),
-            updatedAt: new Date('2024-01-01T10:00:00Z'),
-          },
-        ],
-        total: 1,
-        hasMore: false,
-        page: 0,
-      });
-      const recoveredMessage = {
-        id: 'visible-msg',
-        threadId: 'thread-from-recall',
-        resourceId: 'res-a',
-        role: 'assistant',
-        content: { format: 2, parts: [{ type: 'text', text: 'Recovered message' }] },
-        createdAt: new Date('2024-01-01T10:00:00Z'),
-      };
-      const recallMock = vi
-        .fn()
-        .mockResolvedValueOnce({
-          messages: [recoveredMessage],
-        })
-        .mockResolvedValueOnce({
-          messages: [recoveredMessage],
-        })
-        .mockResolvedValueOnce({
-          messages: [],
+    describe('cursor that is not a stored message id', () => {
+      // A cursor missing from storage used to trigger memory.recall({ perPage: false }) on whole
+      // threads (up to 100 in resource scope), which parsed every stored row and exhausted the heap
+      // on large threads. The exact id lookup is authoritative, so a miss must fail without recall.
+      const unresolvableCursor = async (retrievalScope: 'thread' | 'resource') => {
+        const tool = recallTool(undefined, { retrievalScope });
+        const recall = vi.fn().mockResolvedValue({ messages: [], total: 0, page: 0, perPage: 20, hasMore: false });
+        const listThreads = vi.fn().mockResolvedValue({
+          threads: [{ id: 'thread-a', resourceId: 'res-a', createdAt: new Date(), updatedAt: new Date() }],
+          total: 1,
+          hasMore: false,
+          page: 0,
         });
-      const memory = {
-        getMemoryStore: async () => ({
-          listMessagesById: async () => ({ messages: [] }),
-        }),
-        listThreads: listThreadsMock,
-        recall: recallMock,
+        const memory = {
+          getMemoryStore: async () => ({ listMessagesById: async () => ({ messages: [] }) }),
+          getThreadById: async ({ threadId }: { threadId: string }) => ({
+            id: threadId,
+            resourceId: 'res-a',
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          }),
+          listThreads,
+          recall,
+        };
+
+        await expect(
+          tool.execute?.({ mode: 'messages', cursor: 'not-a-stored-id' }, {
+            memory,
+            agent: { threadId: 'thread-a', resourceId: 'res-a' },
+          } as any),
+        ).rejects.toThrow('Could not resolve cursor message: not-a-stored-id');
+
+        return { recall, listThreads };
       };
 
-      const result = await tool.execute?.({ mode: 'messages', cursor: 'visible-msg' }, {
-        memory,
-        agent: { resourceId: 'res-a' },
-      } as any);
+      it('should not load whole threads in thread scope', async () => {
+        const { recall } = await unresolvableCursor('thread');
 
-      expect((result as any)?.cursor).toBe('visible-msg');
-      expect(listThreadsMock).toHaveBeenCalledWith({
-        page: 0,
-        perPage: 100,
-        orderBy: { field: 'updatedAt', direction: 'DESC' },
-        filter: { resourceId: 'res-a' },
+        expect(recall.mock.calls.some(([args]) => args?.perPage === false)).toBe(false);
+        expect(recall).not.toHaveBeenCalled();
       });
-      expect(recallMock).toHaveBeenNthCalledWith(1, {
-        threadId: 'thread-from-recall',
-        resourceId: 'res-a',
-        page: 0,
-        perPage: false,
+
+      it('should not list or load whole threads in resource scope', async () => {
+        const { recall, listThreads } = await unresolvableCursor('resource');
+
+        expect(recall.mock.calls.some(([args]) => args?.perPage === false)).toBe(false);
+        expect(recall).not.toHaveBeenCalled();
+        expect(listThreads).not.toHaveBeenCalled();
       });
-      expect(recallMock).toHaveBeenNthCalledWith(2, {
-        threadId: 'thread-from-recall',
-        resourceId: 'res-a',
-        page: 0,
-        perPage: false,
-      });
-      expect(recallMock).toHaveBeenNthCalledWith(3, expect.objectContaining({ threadId: 'thread-from-recall' }));
     });
 
     it('should resolve a colon-containing cursor through the recallTool entry point', async () => {

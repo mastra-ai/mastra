@@ -1196,14 +1196,40 @@ describe('S3Filesystem SDK Operations', () => {
     it('copies then deletes source', async () => {
       // CopyObjectCommand
       mockSend.mockResolvedValueOnce({});
-      // isDirectory check for deleteFile
-      mockSend.mockResolvedValueOnce({ Contents: [] });
       // DeleteObjectCommand (with force: true, so no throw on error)
       mockSend.mockResolvedValueOnce({});
 
       await fs.moveFile('/src.txt', '/dest.txt');
 
-      expect(mockSend).toHaveBeenCalledTimes(3);
+      expect(mockSend).toHaveBeenCalledTimes(2);
+    });
+
+    it('refuses to move a file onto itself', async () => {
+      const { DeleteObjectCommand } = await import('@aws-sdk/client-s3');
+      vi.mocked(DeleteObjectCommand).mockClear();
+      mockSend.mockResolvedValue({});
+
+      await expect(fs.moveFile('/a.txt', 'a.txt')).rejects.toMatchObject({ name: 'FileExistsError' });
+      expect(DeleteObjectCommand).not.toHaveBeenCalled();
+    });
+
+    it('throws FileNotFoundError when only keys under the path exist', async () => {
+      mockSend.mockRejectedValueOnce({ name: 'NotFound' }); // HeadObject: no file at this path
+      mockSend.mockResolvedValue({ Contents: [{ Key: 'a/keep.txt' }] });
+
+      await expect(fs.moveFile('/a', 'a')).rejects.toMatchObject({ name: 'FileNotFoundError' });
+    });
+
+    it('deletes only the source key when other keys share its prefix', async () => {
+      const { DeleteObjectCommand, DeleteObjectsCommand } = await import('@aws-sdk/client-s3');
+      vi.mocked(DeleteObjectCommand).mockClear();
+      vi.mocked(DeleteObjectsCommand).mockClear();
+      mockSend.mockResolvedValue({ Contents: [{ Key: 'a/keep.txt' }] });
+
+      await fs.moveFile('/a', '/z');
+
+      expect(DeleteObjectsCommand).not.toHaveBeenCalled();
+      expect(DeleteObjectCommand).toHaveBeenCalledExactlyOnceWith({ Bucket: 'test-bucket', Key: 'a' });
     });
   });
 

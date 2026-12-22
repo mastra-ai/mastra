@@ -7,7 +7,7 @@ description: "Browse SubQ model IDs, capabilities, context windows, and pricing.
 
 # <img src="https://models.dev/logos/subq.svg" alt="SubQ logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />SubQ
 
-Access 1 SubQ model through Mastra's model router. Authentication is handled automatically using the `SUBQ_API_KEY` environment variable.
+Access 2 SubQ models through Mastra's model router. Authentication is handled automatically using the `SUBQ_API_KEY` environment variable.
 
 Learn more in the [SubQ documentation](https://docs.subq.ai/).
 
@@ -47,6 +47,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   models={[
   {
     "model": "subq/subq-savant-1.4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 4194304,
+    "maxOutput": 4194304,
+    "inputCost": 0.1,
+    "outputCost": 0.5
+  },
+  {
+    "model": "subq/subq-savant-1.5",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
@@ -96,7 +108,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "subq/subq-savant-1.4"
+      ? "subq/subq-savant-1.5"
       : "subq/subq-savant-1.4";
   }
 });

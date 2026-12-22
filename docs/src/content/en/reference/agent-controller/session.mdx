@@ -38,85 +38,85 @@ The session is organized into sub-objects, each owning one domain of per-convers
 
 <PropertiesTable
   content={[
-  {
-    name: 'identity',
-    type: 'SessionIdentity',
-    description: 'Stable session, owner, and resource identity for the conversation. See identity methods below.',
-  },
-  {
-    name: 'thread',
-    type: 'SessionThread',
-    description: 'Active thread binding and thread/message reads. See thread methods below.',
-  },
-  {
-    name: 'mode',
-    type: 'SessionMode',
-    description: 'Active mode selection. See mode methods below.',
-  },
-  {
-    name: 'model',
-    type: 'SessionModel',
-    description:
-      'Active model selection. One model is persisted per thread and stays active when the session changes modes. See model methods below.',
-  },
-  {
-    name: 'om',
-    type: 'SessionOM',
-    description: 'Observer and reflector model settings for observational memory.',
-  },
-  {
-    name: 'permissions',
-    type: 'SessionPermissions',
-    description: 'Tool and category permission policies represented in session state.',
-  },
-  {
-    name: 'subagents',
-    type: 'SessionSubagents',
-    description: 'Global and per-agent-type subagent model selection.',
-  },
-  {
-    name: 'run',
-    type: 'SessionRun',
-    description: 'Run and trace identity plus abort state for the in-flight run. See run methods below.',
-  },
-  {
-    name: 'stream',
-    type: 'SessionStream',
-    description: 'The live subscription to the agent thread stream. See stream methods below.',
-  },
-  {
-    name: 'suspensions',
-    type: 'SessionSuspensions',
-    description: 'Parked interactive tool calls awaiting a resume. See suspensions methods below.',
-  },
-  {
-    name: 'followUps',
-    type: 'SessionFollowUps',
-    description: 'Queue of messages submitted while a run is in progress. See follow-up methods below.',
-  },
-  {
-    name: 'approval',
-    type: 'SessionApproval',
-    description: 'The pending tool-approval gate. See approval methods below.',
-  },
-  {
-    name: 'displayState',
-    type: 'SessionDisplayState',
-    description:
-      'The canonical AgentControllerDisplayState snapshot a UI renders from. See display-state methods below.',
-  },
-  {
-    name: 'state',
-    type: 'AgentControllerRequestState<TState>',
-    description: 'The schema-validated, session-owned AgentController state. See state methods below.',
-  },
-  {
-    name: 'browser',
-    type: 'MastraBrowser | undefined',
-    description:
-      'The browser automation instance for this session. Set at creation via createSession, or from the AgentController config default. Undefined when no browser is configured.',
-  },
-]}
+    {
+      name: 'identity',
+      type: 'SessionIdentity',
+      description: 'Stable session, owner, and resource identity for the conversation. See identity methods below.',
+    },
+    {
+      name: 'thread',
+      type: 'SessionThread',
+      description: 'Active thread binding and thread/message reads. See thread methods below.',
+    },
+    {
+      name: 'mode',
+      type: 'SessionMode',
+      description: 'Active mode selection. See mode methods below.',
+    },
+    {
+      name: 'model',
+      type: 'SessionModel',
+      description:
+        'Active model selection. One model is persisted per thread and stays active when the session changes modes. See model methods below.',
+    },
+    {
+      name: 'om',
+      type: 'SessionOM',
+      description: 'Observer and reflector model settings for observational memory.',
+    },
+    {
+      name: 'permissions',
+      type: 'SessionPermissions',
+      description: 'Tool and category permission policies represented in session state.',
+    },
+    {
+      name: 'subagents',
+      type: 'SessionSubagents',
+      description: 'Global and per-agent-type subagent model selection.',
+    },
+    {
+      name: 'run',
+      type: 'SessionRun',
+      description: 'Run and trace identity plus abort state for the in-flight run. See run methods below.',
+    },
+    {
+      name: 'stream',
+      type: 'SessionStream',
+      description: 'The live subscription to the agent thread stream. See stream methods below.',
+    },
+    {
+      name: 'suspensions',
+      type: 'SessionSuspensions',
+      description: 'Parked interactive tool calls awaiting a resume. See suspensions methods below.',
+    },
+    {
+      name: 'followUps',
+      type: 'SessionFollowUps',
+      description: 'Queue of messages submitted while a run is in progress. See follow-up methods below.',
+    },
+    {
+      name: 'approval',
+      type: 'SessionApproval',
+      description: 'The pending tool-approval gate. See approval methods below.',
+    },
+    {
+      name: 'displayState',
+      type: 'SessionDisplayState',
+      description:
+        'The canonical AgentControllerDisplayState snapshot a UI renders from. See display-state methods below.',
+    },
+    {
+      name: 'state',
+      type: 'AgentControllerRequestState<TState>',
+      description: 'The schema-validated, session-owned AgentController state. See state methods below.',
+    },
+    {
+      name: 'browser',
+      type: 'MastraBrowser | undefined',
+      description:
+        'The browser automation instance for this session. Set at creation via createSession, or from the AgentController config default. Undefined when no browser is configured.',
+    },
+  ]}
 />
 
 ## Methods
@@ -184,13 +184,13 @@ if (memory) {
 
 <PropertiesTable
   content={[
-  {
-    name: 'requestContext',
-    type: 'RequestContext',
-    isOptional: true,
-    description: 'Additional context values merged with the session-bound context, as for sendMessage().',
-  },
-]}
+    {
+      name: 'requestContext',
+      type: 'RequestContext',
+      isOptional: true,
+      description: 'Additional context values merged with the session-bound context, as for sendMessage().',
+    },
+  ]}
 />
 
 Returns: `Promise<MastraMemory | undefined>`. Returns `undefined` when the current agent has no memory configured.
@@ -809,7 +809,7 @@ if (session.model.hasSelection()) {
 Set the active model in memory without persisting it, reporting model use, or emitting a `model_changed` event.
 
 ```typescript
-session.model.set({ modelId: '__GATEWAY_ANTHROPIC_MODEL_SONNET__' })
+session.model.set({ modelId: '__ROUTER_ANTHROPIC_MODEL_SONNET__' })
 ```
 
 ### `session.model.switch(modelId, options?)`
@@ -819,7 +819,7 @@ Switch the session's active model. The model ID is persisted as the thread's `cu
 Pass `{ thinkingLevel }` as the second argument to switch and persist both values in one operation. The level must be `'off'`, `'low'`, `'medium'`, `'high'`, `'xhigh'`, or `'max'`, and the controller's state schema must accept it. Both live values are updated before events are emitted. Omitting the option preserves the existing thinking-level override. Every `model_changed` event includes the current `{ modelId, thinkingLevel }`, even when the thinking level is unchanged. The level is `undefined` when the session has no override.
 
 ```typescript
-await session.model.switch('__GATEWAY_ANTHROPIC_MODEL_SONNET__', {
+await session.model.switch('__ROUTER_ANTHROPIC_MODEL_SONNET__', {
   thinkingLevel: 'high',
 })
 ```
@@ -888,7 +888,7 @@ Switch one role between automatic and explicit selection. Pass `'auto'` to follo
 ```typescript
 await session.om.observer.switchModel({ modelId: 'auto' })
 await session.om.reflector.switchModel({
-  modelId: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+  modelId: '__ROUTER_ANTHROPIC_MODEL_HAIKU__',
 })
 ```
 
@@ -948,11 +948,11 @@ Set the subagent model ID. Pass an `agentType` to set a per-type override, or om
 
 ```typescript
 // Set the global subagent model
-await session.subagents.model.set({ modelId: '__GATEWAY_ANTHROPIC_MODEL_SONNET__' })
+await session.subagents.model.set({ modelId: '__ROUTER_ANTHROPIC_MODEL_SONNET__' })
 
 // Set a per-type override
 await session.subagents.model.set({
-  modelId: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+  modelId: '__ROUTER_ANTHROPIC_MODEL_HAIKU__',
   agentType: 'explore',
 })
 ```

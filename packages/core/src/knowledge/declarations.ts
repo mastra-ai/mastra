@@ -10,7 +10,9 @@
 import { knowledgePageKeyProblem } from '@internal/core/knowledge-compat';
 import { MAX_KNOWLEDGE_PIN_LIST_DEPTH, parseKnowledgePageRef } from '../storage/domains/knowledge/pages';
 import { KNOWLEDGE_SEQUENCE_ITEM_TYPE, MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPES } from '../storage/domains/knowledge/schemas';
+import { knowledgePageKeySeparatorProblem } from './page-path';
 import { decodeKnowledgeScopeValue, encodeKnowledgeScopeValue } from './scope-address';
+import { KnowledgeToolInputError } from './tool-input-error';
 
 /** @experimental */
 export type KnowledgeRole = 'viewer' | 'contributor' | 'editor' | 'owner';
@@ -172,9 +174,12 @@ export interface KnowledgePageTemplate {
 export type KnowledgeScopeDeclarations = Record<string, KnowledgeScopeDeclaration>;
 
 /** @experimental */
-export class KnowledgeDeclarationError extends Error {
-  constructor(message: string) {
-    super(message);
+export class KnowledgeDeclarationError extends KnowledgeToolInputError {
+  constructor(
+    message: string,
+    id: 'KNOWLEDGE_UNDECLARED_SCOPE' | 'KNOWLEDGE_INVALID_DECLARATION' = 'KNOWLEDGE_INVALID_DECLARATION',
+  ) {
+    super(id, message);
     this.name = 'KnowledgeDeclarationError';
   }
 }
@@ -653,7 +658,7 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
   const checkTemplates = (owner: string, templates: KnowledgePageTemplate[] | undefined, under: string) => {
     const keys = new Set<string>();
     for (const template of templates ?? []) {
-      const problem = knowledgePageKeyProblem(template.key);
+      const problem = knowledgePageKeyProblem(template.key) ?? knowledgePageKeySeparatorProblem(template.key);
       if (problem) throw new KnowledgeDeclarationError(`${problem} (page template on "${owner}").`);
       if (keys.has(template.key)) {
         throw new KnowledgeDeclarationError(

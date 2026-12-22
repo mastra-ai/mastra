@@ -1,4 +1,4 @@
-import writeChangeset from '@changesets/write';
+import { writeChangeset } from '@changesets/write';
 import { rootDir } from '../config.js';
 import type { VersionBumps, BumpType } from '../types.js';
 
@@ -32,9 +32,6 @@ export async function createCustomChangeset(versionBumps: VersionBumps, message:
         summary: message.trim(),
       },
       rootDir,
-      {
-        prettier: true,
-      },
     );
 
     return changesetId;

@@ -369,6 +369,30 @@ export function applyStateDelta(state: Record<string, any>, delta: Record<string
   }
 }
 
+/**
+ * A change set that crosses storage or a broker. JSON drops `undefined`, so the deleted keys travel
+ * as a list beside the written values, where no user value can be mistaken for a deletion.
+ * Stored deltas written before this format are plain change sets.
+ */
+export type PortableStateDelta = [set: Record<string, unknown>, deleted: string[]] | Record<string, unknown>;
+
+export function toPortableStateDelta(delta: Record<string, unknown>): PortableStateDelta {
+  const set: Record<string, unknown> = {};
+  const deleted: string[] = [];
+  for (const [key, value] of Object.entries(delta)) {
+    if (value === undefined) deleted.push(key);
+    else set[key] = value;
+  }
+  return [set, deleted];
+}
+
+export function applyPortableStateDelta(state: Record<string, any>, delta: PortableStateDelta): void {
+  if (!Array.isArray(delta)) return applyStateDelta(state, delta);
+  const [set, deleted] = delta;
+  Object.assign(state, set);
+  for (const key of deleted) delete state[key];
+}
+
 const SINGLE_STEP_TYPES = ['step', 'agent', 'tool', 'classifier', 'mapping'] as const;
 
 /**
@@ -570,8 +594,10 @@ export const createTimeTravelExecutionParams = (params: {
 
     const prevStep = graph.steps[index - 1]!;
     let stepPayload = undefined;
+    let callerOverridesStepPayload = inputData !== undefined;
     if (prevStep) {
       const prevStepIds = getStepIds(prevStep);
+      callerOverridesStepPayload ||= prevStepIds.some(stepId => context?.[stepId]?.output !== undefined);
       if (prevStepIds.length > 0) {
         if (prevStepIds.length === 1) {
           stepPayload = (stepResults?.[prevStepIds[0]!] as any)?.output ?? {};
@@ -632,6 +658,35 @@ export const createTimeTravelExecutionParams = (params: {
         ? defaultStepStatus
         : (stepContext?.status ?? defaultStepStatus);
       const isCompleteStatus = ['success', 'failed', 'canceled'].includes(status);
+      // Carry an interrupted loop body's iteration count so a time-travelled loop continues counting instead of
+      // restarting at 1. A body recorded as finished replays the whole loop, and so does any loop the target
+      // comes before: only the target's own loop continues from the snapshot.
+      const callerIterationCount = entry.type === 'loop' ? context?.[stepId]?.metadata?.iterationCount : undefined;
+      if (
+        callerIterationCount !== undefined &&
+        !(Number.isInteger(callerIterationCount) && callerIterationCount >= 1)
+      ) {
+        throw new Error(
+          `timeTravel context for step "${stepId}" has an invalid metadata.iterationCount (${String(callerIterationCount)}): it must be a positive integer`,
+        );
+      }
+      const iterationCount =
+        callerIterationCount ??
+        (entry.type === 'loop' &&
+        isTargetEntry &&
+        ['failed', 'canceled', 'suspended'].includes(snapshotContext[stepId]?.status)
+          ? snapshotContext[stepId]?.metadata?.iterationCount
+          : undefined);
+      // The previous step's output is only the loop's first input, so a loop continuing mid-way must
+      // resume with the recorded iteration's input unless the caller supplied a new one.
+      const resumesRecordedIteration =
+        iterationCount !== undefined && steps.includes(stepId) && !callerOverridesStepPayload;
+      // Checked by presence, so a recorded null input stays null.
+      const replaysRecordedPayload =
+        resumesRecordedIteration &&
+        (context?.[stepId]?.payload ?? undefined) === undefined &&
+        'payload' in (snapshotContext[stepId] ?? {});
+      const nestedRunMetadata = nestedRunIdentity(snapshotContext[stepId], entry.type === 'foreach');
       // A target in the first entry has no previous step, so it replays the workflow input the
       // default engine also gives it, kept even when null or undefined instead of becoming {}
       // (#29424). New inputData replaces it, except when the target is a nested workflow
@@ -641,9 +696,12 @@ export const createTimeTravelExecutionParams = (params: {
         steps.length === 1 ? stepResults.input : (context?.[stepId]?.payload ?? snapshotContext.input);
       result = {
         status,
-        payload: isFirstEntryTarget
-          ? firstEntryInput
-          : (context?.[stepId]?.payload ?? stepPayload ?? snapshotContext[stepId]?.payload ?? {}),
+        payload:
+          isFirstEntryTarget && !resumesRecordedIteration
+            ? firstEntryInput
+            : replaysRecordedPayload
+              ? snapshotContext[stepId].payload
+              : (context?.[stepId]?.payload ?? stepPayload ?? snapshotContext[stepId]?.payload ?? {}),
         output: isCompleteStatus
           ? (context?.[stepId]?.output ?? stepOutput ?? snapshotContext[stepId]?.output ?? {})
           : undefined,
@@ -655,7 +713,7 @@ export const createTimeTravelExecutionParams = (params: {
         suspendedAt: stepContext?.suspendedAt,
         resumedAt: stepContext?.resumedAt,
         // The evented engine reuses the recorded nested run (and its snapshot) only when these ids survive.
-        metadata: nestedRunIdentity(snapshotContext[stepId], entry.type === 'foreach'),
+        metadata: iterationCount !== undefined ? { ...nestedRunMetadata, iterationCount } : nestedRunMetadata,
       };
       const execPathLengthToUse = perStep ? executionPath.length : currentExecPathLength;
       if (

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createClient } from '@libsql/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { KnowledgeLibSQL } from '.';
+import { KnowledgeLibSQL } from './index';
 
 const dir = mkdtempSync(join(tmpdir(), 'knowledge-batch-reads-'));
 const client = createClient({ url: `file:${join(dir, 'knowledge.db')}` });
@@ -85,6 +85,14 @@ describe('KnowledgeLibSQL batch reads', () => {
     let chains: Record<string, unknown[]> = {};
     expect(await queriesFor(async () => (chains = await store.getPageChains({ ids: leaves, read: 'all' })))).toBe(1);
     expect(chains[leaves[5]!]).toHaveLength(7);
+  });
+
+  it('reads a single deep path in one statement', async () => {
+    const queries = await queriesFor(async () => {
+      const page = await store.getPageByPath({ scopeId, path: paths[5]!, read: 'all' });
+      expect(page?.id).toBe(leaves[5]);
+    });
+    expect(queries).toBe(1);
   });
 
   it('reads every path in one statement', async () => {
@@ -167,4 +175,19 @@ describe('KnowledgeLibSQL batch reads', () => {
     expect(await queriesFor(async () => (nodes = await store.importers!.getNodesByPages(leaves)))).toBe(1);
     expect(nodes).toHaveLength(leaves.length);
   });
+});
+
+it('reports verified limits and resolves 100-level paths', async () => {
+  expect(store).toMatchObject({ knowledgeLimits: { pageDepth: 100, linkRefLength: 8192 } });
+  let parentId = scopeId;
+  const path: string[] = [];
+  for (let i = 0; i < 100; i++) {
+    const key = `depth-${i}`;
+    path.push(key);
+    parentId = (await store.createPage({ parentId, key, name: key, provenance })).id;
+  }
+  expect((await store.getPageByPath({ scopeId, path, read: 'all' }))?.id).toBe(parentId);
+  await expect(store.createPage({ parentId, key: 'extra', name: 'extra', provenance })).rejects.toThrow(
+    'more than 100 levels',
+  );
 });

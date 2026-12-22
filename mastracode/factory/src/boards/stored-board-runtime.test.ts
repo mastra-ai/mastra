@@ -15,6 +15,7 @@ import { PgFactoryStorage, PostgresStore } from '@mastra/pg';
 import { Hono } from 'hono';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { createDispatcherBoardEngine } from '../board-engine/engine.js';
 import type { FactoryBoardEngine, FactoryBoardEngineFactory } from '../board-engine/engine.js';
 import { createWorkflowBoardEngine } from '../board-engine/workflow-engine.js';
 import { MastraFactory } from '../factory.js';
@@ -271,7 +272,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         await next();
       });
       mountApiRoutes(app, args.server?.apiRoutes ?? []);
-      const send = async (method: string, path: string, body?: unknown) => {
+      const request = async (method: string, path: string, body?: unknown) => {
         const response = await app.request(path, {
           method,
           headers: { 'content-type': 'application/json' },
@@ -279,6 +280,49 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         });
         const text = await response.text();
         return { status: response.status, json: (text ? JSON.parse(text) : null) as any };
+      };
+      /**
+       * A person's move the board engine settles later answers 202 with an input id, and its verdict
+       * lands on the project's feed. This waits for it the way the board does: a rejection answers
+       * `{ inputId, result }`; an accepted move is asked again, which answers the recorded result.
+       */
+      const send = async (method: string, path: string, body?: unknown) => {
+        const move =
+          method === 'POST' ? /^\/web\/factory\/projects\/([^/]+)\/work-items\/[^/]+\/transition$/.exec(path) : null;
+        if (!move) return request(method, path, body);
+        const feed = await app.request(`/web/factory/projects/${move[1]}/feed-events`);
+        const reader = feed.body!.getReader();
+        let heard = '';
+        const reading = (async () => {
+          const decoder = new TextDecoder();
+          for (;;) {
+            const { done, value } = await reader.read().catch(() => ({ done: true, value: undefined }));
+            if (done) return;
+            heard += decoder.decode(value, { stream: true });
+          }
+        })();
+        try {
+          await vi.waitFor(() => expect(heard).toContain(': ping'));
+          const answer = await request(method, path, body);
+          if (answer.status !== 202) return answer;
+          let verdict: { status: string } | undefined;
+          await vi.waitFor(
+            () => {
+              const line = heard
+                .split('\n')
+                .find(entry => entry.startsWith('data: ') && entry.includes(`"inputId":"${answer.json.inputId}"`));
+              expect(line).toBeDefined();
+              verdict = JSON.parse(line!.slice('data: '.length));
+            },
+            { timeout: 15_000 },
+          );
+          if (verdict!.status !== 'accepted')
+            return { status: answer.status, json: { ...answer.json, result: verdict } };
+          return request(method, path, body);
+        } finally {
+          await reader.cancel().catch(() => undefined);
+          await reading;
+        }
       };
       return {
         factory,
@@ -798,14 +842,16 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         });
         expect(pullRequest.stages).toEqual(['intake']);
         await ruleMoves(replica, orgId, projectId, pullRequest, 'pr-review');
+        // The agent here publishes no review, so Review (which ends with the published review)
+        // counts its run incomplete; that the review run started is what this checks.
         await vi.waitFor(
           async () => {
             const review = (await decisionsFor(pullRequest)).find(record => record.decision.type === 'invokeSkill');
-            expect(review).toMatchObject({ status: 'succeeded', decision: { role: 'review' } });
+            expect(review).toMatchObject({ decision: { role: 'review' } });
+            expect(runsOf(requests, 'factory-review', 'Add rate limiting')).not.toEqual([]);
           },
           { timeout: 20_000 },
         );
-        expect(runsOf(requests, 'factory-review', 'Add rate limiting')).not.toEqual([]);
 
         // Each card's board run is stored in the workflow storage version Factory was configured with.
         if (boardEngine) {
@@ -1036,7 +1082,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         });
         const orgId = `org-${randomUUID()}`;
         const db = database();
-        const first = await boot(db, orgId);
+        const first = await boot(db, orgId, { boardEngine: createDispatcherBoardEngine });
         const projectId = await runnableProject(first, orgId);
         await configureShipyard(first, projectId);
         seedPlan(first, 'acme/shipyard');
@@ -1088,6 +1134,54 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         expect((await first.workItems.get({ orgId, id: quick.id }))!.stages).toEqual(['execute']);
         expect((await first.workItems.get({ orgId, id: large.id }))!.stages).toEqual(['planning']);
 
+        // Two more cards on the same board, filed as a host's kickoffs leave them: one whose phase
+        // kickoff ran, failed and waits to start again, and one that finished.
+        const shipyardBoard = (await first.workItems.get({ orgId, id: large.id }))!.board;
+        const filed = async (title: string, stage: string, kickoffMessage: string | null) =>
+          await first.workItems.prepareRunStart({
+            orgId,
+            userId: 'admin-user',
+            factoryProjectId: projectId,
+            workItem: {
+              input: {
+                board: shipyardBoard,
+                title,
+                stages: [stage],
+                externalSource: { integrationId: 'github', type: 'issue', externalId: `issue:${randomUUID()}` },
+              },
+            },
+            role: 'work',
+            session: {
+              sessionId: `session-${randomUUID()}`,
+              branch: 'factory/filed',
+              threadId: `thread-${randomUUID()}`,
+            },
+            resourceId: 'resource-1',
+            kickoffKey: `kickoff-${randomUUID()}`,
+            kickoffMessage,
+          });
+        const retrying = await filed('Started by hand', 'planning', 'Plan this.');
+        const finished = await filed('Shipped', 'done', null);
+        const now = new Date();
+        const claimed = (
+          await first.workItems.claimPendingStarts({
+            ownerId: 'first',
+            now,
+            leaseExpiresAt: new Date(now.getTime() + 30_000),
+            limit: 50,
+          })
+        ).find(start => start.bindingId === retrying.binding.id);
+        // Waiting long enough to start again that the second Factory's dispatcher doesn't, in this test.
+        await first.workItems.failPendingStart({
+          ...claimed!,
+          ownerId: 'first',
+          now,
+          availableAt: new Date(now.getTime() + 60 * 60 * 1000),
+          lastError: 'The model broke.',
+          failureCode: 'run_failed',
+          terminal: false,
+        });
+
         // The same deployment boots on the workflow engine: each card's run starts in the state it's in.
         building = 'working';
         let engine!: FactoryBoardEngine;
@@ -1124,9 +1218,19 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
               phase: 'intake',
               probes: 0,
             });
+            // The kickoff waiting to start again is the card's run: the dispatcher will start it.
+            expect(adoptedAs.get(retrying.item.id)).toEqual({
+              state: 'running',
+              phase: 'planning',
+              probes: 0,
+              deadlineAt: expect.any(Number),
+            });
           },
           { timeout: 20_000 },
         );
+        // A finished card is left as it is.
+        expect(adoptedAs.has(finished.item.id)).toBe(false);
+        expect(await engine.describe!({ workItemId: finished.item.id })).toBeUndefined();
         // The errored run is retried by the dispatcher, and its outcome moves the card on.
         await vi.waitFor(
           async () => expect((await second.workItems.get({ orgId, id: quick.id }))!.stages).toEqual(['done']),
@@ -1162,14 +1266,14 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           },
         });
         await vi.waitFor(() => expect(held).toBeDefined(), { timeout: 20_000 });
-        for (const card of [large, outside]) {
+        for (const card of [large, outside, retrying.item]) {
           expect(held!((await second.workItems.get({ orgId, id: card.id }))!)).toBe(true);
         }
         expect(asked).toEqual([]);
 
         // Switched back to the dispatcher for a while and then to the workflow engine again, the
         // cards' runs are of an era before the dispatcher ran them, so each is taken on afresh.
-        await boot(db, orgId);
+        await boot(db, orgId, { boardEngine: createDispatcherBoardEngine });
         const retaken = new Set<string>();
         await boot(db, orgId, {
           boardEngine: context => {
@@ -1183,7 +1287,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
             return inner;
           },
         });
-        await vi.waitFor(() => expect([...retaken].sort()).toEqual([large.id, outside.id].sort()), { timeout: 20_000 });
+        await vi.waitFor(() => expect([...retaken].sort()).toEqual([large.id, outside.id, retrying.item.id].sort()), {
+          timeout: 20_000,
+        });
       }, 150_000);
 
       it("moves a card through a new project's Work, which has no Triage, starting Planning's run from Intake", async () => {
@@ -1234,7 +1340,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         );
 
         for (const stage of ['execute', 'done']) {
-          const result = await move((await replica.workItems.get({ orgId, id: card.id }))!, stage);
+          // The phase's run may change the card between reading and moving it: a person retries.
+          let result = await move((await replica.workItems.get({ orgId, id: card.id }))!, stage);
+          for (let retries = 0; result.json.result?.code === 'stale' && retries < 5; retries++) {
+            result = await move((await replica.workItems.get({ orgId, id: card.id }))!, stage);
+          }
           expect(result.json.result, `${stage}: ${JSON.stringify(result.json)}`).toMatchObject({
             status: 'accepted',
             stage,

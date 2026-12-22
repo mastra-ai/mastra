@@ -100,7 +100,7 @@ import { Agent } from '@mastra/core/agent'
 export const reviewerAgent = new Agent({
   id: 'reviewer-agent',
   name: 'Reviewer Agent',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: `
     Review the supplied draft only from the requested perspective.
     Identify concrete problems and recommend specific changes.
@@ -115,7 +115,7 @@ import { Agent } from '@mastra/core/agent'
 export const editorAgent = new Agent({
   id: 'editor-agent',
   name: 'Editor Agent',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: `
     Revise the supplied draft using the reviewers' feedback.
     Return the complete revised draft and nothing else.

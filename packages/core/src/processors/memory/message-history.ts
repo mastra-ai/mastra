@@ -1,4 +1,3 @@
-import type { OutputResult, Processor, ProcessorSpanPhase } from '..';
 import type { MastraDBMessage, MessageList } from '../../agent';
 import { filterMessagesForPersistence } from '../../agent/filter-messages-for-persistence';
 import { noteThreadMessagesSaved } from '../../agent/thread-saves';
@@ -10,6 +9,7 @@ import type { ObservabilityContext, MemoryOperationAttributes } from '../../obse
 import { MASTRA_CONTINUATION_TOOL_CALL_IDS_KEY } from '../../request-context';
 import type { RequestContext } from '../../request-context';
 import type { MemoryStorage, StorageListMessagesInput, StorageListMessagesOutput } from '../../storage';
+import type { OutputResult, Processor, ProcessorSpanPhase } from '../index';
 
 // Bounds the newest-first scan for continuation tool-call messages that fall outside the history window.
 const CONTINUATION_SCAN_PAGE_SIZE = 100;
@@ -413,12 +413,16 @@ export class MessageHistory implements Processor {
         { messages: filtered, thread: threadToCreate, observabilityContext },
         persistedGeneratedIds,
       );
+      // A resolved hook means the messages are stored. Notify the thread's streams
+      // like the direct write below, so the parts this save now holds are trimmed mid-run.
+      noteThreadMessagesSaved({ threadId, resourceId, savedAt });
       return;
     }
 
     if (threadToCreate) await this.storage.saveThread({ thread: threadToCreate });
     if (this.persistMessagesHook) {
       await this.persistMessagesHook({ messages: filtered, observabilityContext }, persistedGeneratedIds);
+      noteThreadMessagesSaved({ threadId, resourceId, savedAt });
       return;
     }
     await this.storage.saveMessages({ messages: filtered });

@@ -75,7 +75,7 @@ export const elasticsearchAgent = new Agent({
   name: 'Elasticsearch Agent',
   instructions:
     'You are an AI agent with the ability to automatically recall memories from previous interactions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     storage: new ElasticSearchStore({
       id: 'elasticsearch-agent-storage',
@@ -147,37 +147,37 @@ The script prints `Storage works`. If it throws, check `ELASTICSEARCH_URL` and t
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for the storage instance',
-    isOptional: false,
-  },
-  {
-    name: 'url',
-    type: 'string',
-    description: 'Elasticsearch node URL (e.g., `http://localhost:9200`)',
-    isOptional: true,
-  },
-  {
-    name: 'auth',
-    type: 'ElasticSearchAuth',
-    description: 'Authentication options: `{ apiKey }`, `{ username, password }`, or `{ bearer }`',
-    isOptional: true,
-  },
-  {
-    name: 'client',
-    type: 'Client',
-    description: 'Pre-configured Elasticsearch client (from `@elastic/elasticsearch`) for advanced setups',
-    isOptional: true,
-  },
-  {
-    name: 'disableInit',
-    type: 'boolean',
-    description: 'Disable automatic initialization; call `storage.init()` explicitly before use',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for the storage instance',
+      isOptional: false,
+    },
+    {
+      name: 'url',
+      type: 'string',
+      description: 'Elasticsearch node URL (e.g., `http://localhost:9200`)',
+      isOptional: true,
+    },
+    {
+      name: 'auth',
+      type: 'ElasticSearchAuth',
+      description: 'Authentication options: `{ apiKey }`, `{ username, password }`, or `{ bearer }`',
+      isOptional: true,
+    },
+    {
+      name: 'client',
+      type: 'Client',
+      description: 'Pre-configured Elasticsearch client (from `@elastic/elasticsearch`) for advanced setups',
+      isOptional: true,
+    },
+    {
+      name: 'disableInit',
+      type: 'boolean',
+      description: 'Disable automatic initialization; call `storage.init()` explicitly before use',
+      isOptional: true,
+    },
+  ]}
 />
 
 :::note

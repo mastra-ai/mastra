@@ -89,10 +89,10 @@ export const memoryAgent = new Agent({
   id: 'memory-agent',
   name: 'Memory Agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     vector: await LanceVectorStore.create('./lancedb', { id: 'lance-vector' }),
-    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    embedder: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
     options: {
       semanticRecall: true,
     },
@@ -145,19 +145,19 @@ The LanceVectorStore uses a factory pattern for creation. Use the static `create
 
 <PropertiesTable
   content={[
-  {
-    name: 'uri',
-    type: 'string',
-    description: 'Path to LanceDB database or URI for cloud deployments',
-  },
-  {
-    name: 'options',
-    type: 'ConnectionOptions & { id?: string }',
-    description:
-      'Additional connection options for LanceDB. Pass `id` to name the store; otherwise a random UUID is used.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'uri',
+      type: 'string',
+      description: 'Path to LanceDB database or URI for cloud deployments',
+    },
+    {
+      name: 'options',
+      type: 'ConnectionOptions & { id?: string }',
+      description:
+        'Additional connection options for LanceDB. Pass `id` to name the store; otherwise a random UUID is used.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Constructor examples
@@ -185,214 +185,217 @@ const s3Store = await LanceVectorStore.create('s3://bucket/db', {
 
 <PropertiesTable
   content={[
-  {
-    name: 'tableName',
-    type: 'string',
-    description: 'Name of the table to create index in',
-  },
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index (column name) to create',
-  },
-  {
-    name: 'dimension',
-    type: 'number',
-    description: 'Vector dimension (must match your embedding model)',
-  },
-  {
-    name: 'metric',
-    type: "'cosine' | 'euclidean' | 'dotproduct'",
-    isOptional: true,
-    defaultValue: 'cosine',
-    description: 'Distance metric for similarity search',
-  },
-  {
-    name: 'indexConfig',
-    type: 'LanceIndexConfig',
-    isOptional: true,
-    defaultValue: "{ type: 'hnsw' }",
-    description: 'Index configuration',
-  },
-]}
+    {
+      name: 'tableName',
+      type: 'string',
+      description: 'Name of the table to create index in. Defaults to `indexName` when omitted.',
+      isOptional: true,
+    },
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index (column name) to create',
+    },
+    {
+      name: 'dimension',
+      type: 'number',
+      description: 'Vector dimension (must match your embedding model)',
+    },
+    {
+      name: 'metric',
+      type: "'cosine' | 'euclidean' | 'dotproduct'",
+      isOptional: true,
+      defaultValue: 'cosine',
+      description: 'Distance metric for similarity search',
+    },
+    {
+      name: 'indexConfig',
+      type: 'LanceIndexConfig',
+      isOptional: true,
+      defaultValue: "{ type: 'hnsw' }",
+      description: 'Index configuration',
+    },
+  ]}
 />
 
 #### `LanceIndexConfig`
 
 <PropertiesTable
   content={[
-  {
-    name: 'type',
-    type: "'ivfflat' | 'ivfpq' | 'hnsw'",
-    description: 'Index type',
-    defaultValue: 'hnsw',
-    properties: [
-      {
-        type: 'string',
-        parameters: [
-          {
-            name: 'ivfflat',
-            type: 'ivfflat',
-            description:
-              'Clusters vectors into partitions and stores full vectors. Searches compute exact distances only within the probed partitions, so closer vectors in other partitions can be missed.',
-          },
-          {
-            name: 'ivfpq',
-            type: 'ivfpq',
-            description: 'IVF index with product quantization. Uses less memory than `ivfflat` with lower recall.',
-          },
-          {
-            name: 'hnsw',
-            type: 'hnsw',
-            description: 'Graph-based index offering fast search times and high recall.',
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'numPartitions',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '128',
-    description: 'Number of partitions for IVF indexes',
-  },
-  {
-    name: 'numSubVectors',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '16',
-    description: 'Number of sub-vectors for product quantization. Only applies to `ivfpq`',
-  },
-  {
-    name: 'hnsw',
-    type: 'HNSWConfig',
-    isOptional: true,
-    description: 'HNSW configuration',
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'm',
-            type: 'number',
-            description: 'Maximum number of connections per node (default: 16)',
-            isOptional: true,
-          },
-          {
-            name: 'efConstruction',
-            type: 'number',
-            description: 'Build-time complexity (default: 100)',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'type',
+      type: "'ivfflat' | 'ivfpq' | 'hnsw'",
+      description: 'Index type',
+      defaultValue: 'hnsw',
+      properties: [
+        {
+          type: 'string',
+          parameters: [
+            {
+              name: 'ivfflat',
+              type: 'ivfflat',
+              description:
+                'Clusters vectors into partitions and stores full vectors. Searches compute exact distances only within the probed partitions, so closer vectors in other partitions can be missed.',
+            },
+            {
+              name: 'ivfpq',
+              type: 'ivfpq',
+              description: 'IVF index with product quantization. Uses less memory than `ivfflat` with lower recall.',
+            },
+            {
+              name: 'hnsw',
+              type: 'hnsw',
+              description: 'Graph-based index offering fast search times and high recall.',
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'numPartitions',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '128',
+      description: 'Number of partitions for IVF indexes',
+    },
+    {
+      name: 'numSubVectors',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '16',
+      description: 'Number of sub-vectors for product quantization. Only applies to `ivfpq`',
+    },
+    {
+      name: 'hnsw',
+      type: 'HNSWConfig',
+      isOptional: true,
+      description: 'HNSW configuration',
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'm',
+              type: 'number',
+              description: 'Maximum number of connections per node (default: 16)',
+              isOptional: true,
+            },
+            {
+              name: 'efConstruction',
+              type: 'number',
+              description: 'Build-time complexity (default: 100)',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ### `createTable()`
 
 <PropertiesTable
   content={[
-  {
-    name: 'tableName',
-    type: 'string',
-    description: 'Name of the table to create',
-  },
-  {
-    name: 'data',
-    type: 'Record<string, unknown>[] | TableLike',
-    description: 'Initial data for the table',
-  },
-  {
-    name: 'options',
-    type: 'Partial<CreateTableOptions>',
-    isOptional: true,
-    description: 'Additional table creation options',
-  },
-]}
+    {
+      name: 'tableName',
+      type: 'string',
+      description: 'Name of the table to create',
+    },
+    {
+      name: 'data',
+      type: 'Record<string, unknown>[] | TableLike',
+      description: 'Initial data for the table',
+    },
+    {
+      name: 'options',
+      type: 'Partial<CreateTableOptions>',
+      isOptional: true,
+      description: 'Additional table creation options',
+    },
+  ]}
 />
 
 ### `upsert()`
 
 <PropertiesTable
   content={[
-  {
-    name: 'tableName',
-    type: 'string',
-    description: 'Name of the table to upsert vectors into',
-  },
-  {
-    name: 'vectors',
-    type: 'number[][]',
-    description: 'Array of embedding vectors',
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, any>[]',
-    isOptional: true,
-    description: 'Metadata for each vector',
-  },
-  {
-    name: 'ids',
-    type: 'string[]',
-    isOptional: true,
-    description: 'Optional vector IDs (auto-generated if not provided)',
-  },
-]}
+    {
+      name: 'tableName',
+      type: 'string',
+      description: 'Name of the table to upsert vectors into. Defaults to `indexName` when omitted.',
+      isOptional: true,
+    },
+    {
+      name: 'vectors',
+      type: 'number[][]',
+      description: 'Array of embedding vectors',
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, any>[]',
+      isOptional: true,
+      description: 'Metadata for each vector',
+    },
+    {
+      name: 'ids',
+      type: 'string[]',
+      isOptional: true,
+      description: 'Optional vector IDs (auto-generated if not provided)',
+    },
+  ]}
 />
 
 ### `query()`
 
 <PropertiesTable
   content={[
-  {
-    name: 'tableName',
-    type: 'string',
-    description: 'Name of the table to query',
-  },
-  {
-    name: 'queryVector',
-    type: 'number[]',
-    description: 'Query vector',
-  },
-  {
-    name: 'topK',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '10',
-    description: 'Number of results to return',
-  },
-  {
-    name: 'filter',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description: 'Metadata filters',
-  },
-  {
-    name: 'includeVector',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description: 'Whether to include the vector in the result',
-  },
-  {
-    name: 'columns',
-    type: 'string[]',
-    isOptional: true,
-    defaultValue: '[]',
-    description: 'Specific columns to include in the result',
-  },
-  {
-    name: 'includeAllColumns',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description: 'Whether to include all columns in the result',
-  },
-]}
+    {
+      name: 'tableName',
+      type: 'string',
+      description: 'Name of the table to query. Defaults to `indexName` when omitted.',
+      isOptional: true,
+    },
+    {
+      name: 'queryVector',
+      type: 'number[]',
+      description: 'Query vector',
+    },
+    {
+      name: 'topK',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '10',
+      description: 'Number of results to return',
+    },
+    {
+      name: 'filter',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description: 'Metadata filters',
+    },
+    {
+      name: 'includeVector',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description: 'Whether to include the vector in the result',
+    },
+    {
+      name: 'columns',
+      type: 'string[]',
+      isOptional: true,
+      defaultValue: '[]',
+      description: 'Specific columns to include in the result',
+    },
+    {
+      name: 'includeAllColumns',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description: 'Whether to include all columns in the result',
+    },
+  ]}
 />
 
 ### `listTables()`
@@ -408,12 +411,12 @@ const tables = await vectorStore.listTables()
 
 <PropertiesTable
   content={[
-  {
-    name: 'tableName',
-    type: 'string',
-    description: 'Name of the table to describe',
-  },
-]}
+    {
+      name: 'tableName',
+      type: 'string',
+      description: 'Name of the table to describe',
+    },
+  ]}
 />
 
 Returns the schema of the specified table.
@@ -422,12 +425,12 @@ Returns the schema of the specified table.
 
 <PropertiesTable
   content={[
-  {
-    name: 'tableName',
-    type: 'string',
-    description: 'Name of the table to delete',
-  },
-]}
+    {
+      name: 'tableName',
+      type: 'string',
+      description: 'Name of the table to delete',
+    },
+  ]}
 />
 
 ### `deleteAllTables()`
@@ -442,12 +445,12 @@ Returns an array of index names as strings.
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to describe',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to describe',
+    },
+  ]}
 />
 
 Returns information about the index:
@@ -456,7 +459,7 @@ Returns information about the index:
 interface IndexStats {
   dimension: number
   count: number
-  metric: 'cosine' | 'euclidean' | 'dotproduct'
+  metric?: 'cosine' | 'euclidean' | 'dotproduct'
 }
 ```
 
@@ -464,19 +467,19 @@ interface IndexStats {
 
 <PropertiesTable
   content={[
-  {
-    name: 'tableName',
-    type: 'string',
-    isOptional: true,
-    description: 'Table to inspect. Defaults to `indexName` when omitted.',
-  },
-  {
-    name: 'indexName',
-    type: 'string',
-    isOptional: true,
-    description: 'Used as the table name when `tableName` is omitted, matching `upsert()` and `query()`.',
-  },
-]}
+    {
+      name: 'tableName',
+      type: 'string',
+      isOptional: true,
+      description: 'Table to inspect. Defaults to `indexName` when omitted.',
+    },
+    {
+      name: 'indexName',
+      type: 'string',
+      isOptional: true,
+      description: 'Used as the table name when `tableName` is omitted, matching `upsert()` and `query()`.',
+    },
+  ]}
 />
 
 Returns one entry per index on the table:
@@ -497,34 +500,34 @@ Runs LanceDB table maintenance. It compacts data files, adds rows written since 
 
 <PropertiesTable
   content={[
-  {
-    name: 'tableName',
-    type: 'string',
-    isOptional: true,
-    description: 'Table to optimize. Defaults to `indexName` when omitted.',
-  },
-  {
-    name: 'indexName',
-    type: 'string',
-    isOptional: true,
-    description: 'Used as the table name when `tableName` is omitted.',
-  },
-  {
-    name: 'cleanupOlderThan',
-    type: 'Date',
-    isOptional: true,
-    description:
-      'Remove table versions older than this date. When omitted, LanceDB keeps versions from the last 7 days.',
-  },
-  {
-    name: 'deleteUnverified',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      'Also delete unverified files newer than 7 days. Only set this when no other process writes to the table, or the table can be corrupted.',
-  },
-]}
+    {
+      name: 'tableName',
+      type: 'string',
+      isOptional: true,
+      description: 'Table to optimize. Defaults to `indexName` when omitted.',
+    },
+    {
+      name: 'indexName',
+      type: 'string',
+      isOptional: true,
+      description: 'Used as the table name when `tableName` is omitted.',
+    },
+    {
+      name: 'cleanupOlderThan',
+      type: 'Date',
+      isOptional: true,
+      description:
+        'Remove table versions older than this date. When omitted, LanceDB keeps versions from the last 7 days.',
+    },
+    {
+      name: 'deleteUnverified',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        'Also delete unverified files newer than 7 days. Only set this when no other process writes to the table, or the table can be corrupted.',
+    },
+  ]}
 />
 
 Returns LanceDB `OptimizeStats` (compaction and pruning counts).
@@ -552,12 +555,12 @@ Managed LanceDB Cloud and Enterprise maintain tables automatically, so you don't
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to delete',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to delete',
+    },
+  ]}
 />
 
 ### `updateVector()`
@@ -566,46 +569,46 @@ Update a single vector by ID, or every vector that matches a metadata filter. Ei
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index containing the vector',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    isOptional: true,
-    description: 'ID of the vector to update (mutually exclusive with filter)',
-  },
-  {
-    name: 'filter',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description: 'Metadata filter to identify vector(s) to update (mutually exclusive with id)',
-  },
-  {
-    name: 'update',
-    type: '{ vector?: number[]; metadata?: Record<string, any>; }',
-    description: 'Object containing the vector and/or metadata to update',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index containing the vector',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      isOptional: true,
+      description: 'ID of the vector to update (mutually exclusive with filter)',
+    },
+    {
+      name: 'filter',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description: 'Metadata filter to identify vector(s) to update (mutually exclusive with id)',
+    },
+    {
+      name: 'update',
+      type: '{ vector?: number[]; metadata?: Record<string, any>; }',
+      description: 'Object containing the vector and/or metadata to update',
+    },
+  ]}
 />
 
 ### `deleteVector()`
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index containing the vector',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    description: 'ID of the vector to delete',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index containing the vector',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      description: 'ID of the vector to delete',
+    },
+  ]}
 />
 
 ### `deleteVectors()`
@@ -614,24 +617,24 @@ Delete multiple vectors by IDs or by metadata filter. Either `ids` or `filter` m
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index containing the vectors to delete',
-  },
-  {
-    name: 'ids',
-    type: 'string[]',
-    isOptional: true,
-    description: 'Array of vector IDs to delete (mutually exclusive with filter)',
-  },
-  {
-    name: 'filter',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description: 'Metadata filter to identify vectors to delete (mutually exclusive with ids)',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index containing the vectors to delete',
+    },
+    {
+      name: 'ids',
+      type: 'string[]',
+      isOptional: true,
+      description: 'Array of vector IDs to delete (mutually exclusive with filter)',
+    },
+    {
+      name: 'filter',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description: 'Metadata filter to identify vectors to delete (mutually exclusive with ids)',
+    },
+  ]}
 />
 
 ### `close()`

@@ -23,7 +23,7 @@ import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
 const queryTool = createVectorQueryTool({
   vectorStoreName: 'pinecone',
   indexName: 'docs',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
 })
 ```
 
@@ -40,259 +40,259 @@ thrown. Note that `id` and `description` can only be set at creation time.
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description:
-      "Custom ID for the tool. By default: 'VectorQuery {vectorStoreName} {indexName} Tool', where {vectorStoreName} is 'DirectVectorStore' when a vectorStore instance is passed without a vectorStoreName. (Set at creation only.)",
-    isOptional: true,
-  },
-  {
-    name: 'description',
-    type: 'string',
-    description:
-      "Custom description for the tool. By default: 'Access the knowledge base to find information needed to answer user questions' (Set at creation only.)",
-    isOptional: true,
-  },
-  {
-    name: 'model',
-    type: 'EmbeddingModel',
-    description:
-      'Embedding model to use for vector search. (Can be set at creation or overridden at runtime via the request context.)',
-    isOptional: false,
-  },
-  {
-    name: 'vectorStoreName',
-    type: 'string',
-    description:
-      'Name of the vector store to query. (Can be set at creation or overridden at runtime when no `vectorStore` is passed directly.) Optional when you pass `vectorStore` directly; the direct store is always the one queried.',
-    isOptional: true,
-  },
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index within the vector store. (Can be set at creation or overridden at runtime.)',
-    isOptional: false,
-  },
-  {
-    name: 'enableFilter',
-    type: 'boolean',
-    description:
-      'Enable filtering of results based on metadata. (Set at creation only, but will be automatically enabled if a filter is provided in the request context.)',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-  {
-    name: 'includeVectors',
-    type: 'boolean',
-    description: 'Include the embedding vectors in the results. (Can be set at creation or overridden at runtime.)',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-  {
-    name: 'includeSources',
-    type: 'boolean',
-    description:
-      'Include the full retrieval objects in the results. (Can be set at creation or overridden at runtime.)',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'reranker',
-    type: 'RerankConfig',
-    description: 'Options for reranking results. (Can be set at creation or overridden at runtime.)',
-    isOptional: true,
-    properties: [
-      {
-        type: 'RerankConfig',
-        parameters: [
-          {
-            name: 'model',
-            type: 'MastraLanguageModel | RelevanceScoreProvider',
-            description: 'Language model or relevance score provider to use for reranking',
-            isOptional: false,
-          },
-          {
-            name: 'options',
-            type: 'RerankerOptions',
-            description: 'Options for the reranking process',
-            isOptional: true,
-            properties: [
-              {
-                type: 'RerankerOptions',
-                parameters: [
-                  {
-                    name: 'weights',
-                    description: 'Weights for scoring components (semantic: 0.4, vector: 0.4, position: 0.2)',
-                    isOptional: true,
-                    type: 'WeightConfig',
-                  },
-                  {
-                    name: 'topK',
-                    description:
-                      "Number of top results to return after reranking. Falls back to the query's topK (from the request context, the tool input, or 10) when unset or 0.",
-                    isOptional: true,
-                    type: 'number',
-                    defaultValue: 'query topK',
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'databaseConfig',
-    type: 'DatabaseConfig',
-    description:
-      'Database-specific configuration options for optimizing queries. (Can be set at creation or overridden at runtime.)',
-    isOptional: true,
-    properties: [
-      {
-        type: 'DatabaseConfig',
-        parameters: [
-          {
-            name: 'pinecone',
-            type: 'PineconeConfig',
-            description: 'Configuration specific to Pinecone vector store',
-            isOptional: true,
-            properties: [
-              {
-                type: 'PineconeConfig',
-                parameters: [
-                  {
-                    name: 'namespace',
-                    description: 'Pinecone namespace for organizing vectors',
-                    isOptional: true,
-                    type: 'string',
-                  },
-                  {
-                    name: 'sparseVector',
-                    description: 'Sparse vector for hybrid search',
-                    isOptional: true,
-                    type: '{ indices: number[]; values: number[]; }',
-                  },
-                ],
-              },
-            ],
-          },
-          {
-            name: 'pgvector',
-            type: 'PgVectorConfig',
-            description: 'Configuration specific to PostgreSQL with pgvector extension',
-            isOptional: true,
-            properties: [
-              {
-                type: 'PgVectorConfig',
-                parameters: [
-                  {
-                    name: 'minScore',
-                    description: 'Minimum similarity score threshold for results',
-                    isOptional: true,
-                    type: 'number',
-                  },
-                  {
-                    name: 'ef',
-                    description: 'HNSW search parameter - controls accuracy vs speed tradeoff',
-                    isOptional: true,
-                    type: 'number',
-                  },
-                  {
-                    name: 'probes',
-                    description: 'IVFFlat probe parameter - number of cells to visit during search',
-                    isOptional: true,
-                    type: 'number',
-                  },
-                ],
-              },
-            ],
-          },
-          {
-            name: 'chroma',
-            type: 'ChromaConfig',
-            description: 'Configuration specific to Chroma vector store',
-            isOptional: true,
-            properties: [
-              {
-                type: 'ChromaConfig',
-                parameters: [
-                  {
-                    name: 'where',
-                    description: 'Metadata filtering conditions',
-                    isOptional: true,
-                    type: 'Record<string, any>',
-                  },
-                  {
-                    name: 'whereDocument',
-                    description: 'Document content filtering conditions',
-                    isOptional: true,
-                    type: 'Record<string, any>',
-                  },
-                ],
-              },
-            ],
-          },
-          {
-            name: 'mongodb',
-            type: 'MongoDBConfig',
-            description: 'Configuration specific to MongoDB Atlas vector search',
-            isOptional: true,
-            properties: [
-              {
-                type: 'MongoDBConfig',
-                parameters: [
-                  {
-                    name: 'numCandidates',
-                    description:
-                      'Number of candidates considered before selecting the top-K results. Must be at least topK. Defaults to 20 * topK, capped at 10,000.',
-                    isOptional: true,
-                    type: 'number',
-                  },
-                ],
-              },
-            ],
-          },
-          {
-            name: 'turbopuffer',
-            type: 'TurbopufferConfig',
-            description: 'Configuration specific to turbopuffer',
-            isOptional: true,
-            properties: [
-              {
-                type: 'TurbopufferConfig',
-                parameters: [
-                  {
-                    name: 'consistency',
-                    description:
-                      "Query consistency level. 'strong' (default) sees all data written before the query started; 'eventual' has lower latency but may miss recent writes.",
-                    isOptional: true,
-                    type: "'strong' | 'eventual'",
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'providerOptions',
-    type: 'Record<string, Record<string, any>>',
-    description:
-      'Provider-specific options for the embedding model (e.g., outputDimensionality). Only works with AI SDK EmbeddingModelV2 models. For V1 models, configure options when creating the model itself.',
-    isOptional: true,
-  },
-  {
-    name: 'vectorStore',
-    type: 'MastraVector | VectorStoreResolver',
-    description:
-      'Direct vector store instance or a resolver function for dynamic selection. Use a function for multi-tenant applications where the vector store is selected based on request context. When provided, `vectorStoreName` becomes optional.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description:
+        "Custom ID for the tool. By default: 'VectorQuery {vectorStoreName} {indexName} Tool', where {vectorStoreName} is 'DirectVectorStore' when a vectorStore instance is passed without a vectorStoreName. (Set at creation only.)",
+      isOptional: true,
+    },
+    {
+      name: 'description',
+      type: 'string',
+      description:
+        "Custom description for the tool. By default: 'Access the knowledge base to find information needed to answer user questions' (Set at creation only.)",
+      isOptional: true,
+    },
+    {
+      name: 'model',
+      type: 'EmbeddingModel',
+      description:
+        'Embedding model to use for vector search. (Can be set at creation or overridden at runtime via the request context.)',
+      isOptional: false,
+    },
+    {
+      name: 'vectorStoreName',
+      type: 'string',
+      description:
+        'Name of the vector store to query. (Can be set at creation or overridden at runtime when no `vectorStore` is passed directly.) Optional when you pass `vectorStore` directly; the direct store is always the one queried.',
+      isOptional: true,
+    },
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index within the vector store. (Can be set at creation or overridden at runtime.)',
+      isOptional: false,
+    },
+    {
+      name: 'enableFilter',
+      type: 'boolean',
+      description:
+        'Enable filtering of results based on metadata. (Set at creation only, but will be automatically enabled if a filter is provided in the request context.)',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'includeVectors',
+      type: 'boolean',
+      description: 'Include the embedding vectors in the results. (Can be set at creation or overridden at runtime.)',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'includeSources',
+      type: 'boolean',
+      description:
+        'Include the full retrieval objects in the results. (Can be set at creation or overridden at runtime.)',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'reranker',
+      type: 'RerankConfig',
+      description: 'Options for reranking results. (Can be set at creation or overridden at runtime.)',
+      isOptional: true,
+      properties: [
+        {
+          type: 'RerankConfig',
+          parameters: [
+            {
+              name: 'model',
+              type: 'MastraLanguageModel | RelevanceScoreProvider',
+              description: 'Language model or relevance score provider to use for reranking',
+              isOptional: false,
+            },
+            {
+              name: 'options',
+              type: 'RerankerOptions',
+              description: 'Options for the reranking process',
+              isOptional: true,
+              properties: [
+                {
+                  type: 'RerankerOptions',
+                  parameters: [
+                    {
+                      name: 'weights',
+                      description: 'Weights for scoring components (semantic: 0.4, vector: 0.4, position: 0.2)',
+                      isOptional: true,
+                      type: 'WeightConfig',
+                    },
+                    {
+                      name: 'topK',
+                      description:
+                        "Number of top results to return after reranking. Falls back to the query's topK (from the request context, the tool input, or 10) when unset or 0.",
+                      isOptional: true,
+                      type: 'number',
+                      defaultValue: 'query topK',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'databaseConfig',
+      type: 'DatabaseConfig',
+      description:
+        'Database-specific configuration options for optimizing queries. (Can be set at creation or overridden at runtime.)',
+      isOptional: true,
+      properties: [
+        {
+          type: 'DatabaseConfig',
+          parameters: [
+            {
+              name: 'pinecone',
+              type: 'PineconeConfig',
+              description: 'Configuration specific to Pinecone vector store',
+              isOptional: true,
+              properties: [
+                {
+                  type: 'PineconeConfig',
+                  parameters: [
+                    {
+                      name: 'namespace',
+                      description: 'Pinecone namespace for organizing vectors',
+                      isOptional: true,
+                      type: 'string',
+                    },
+                    {
+                      name: 'sparseVector',
+                      description: 'Sparse vector for hybrid search',
+                      isOptional: true,
+                      type: '{ indices: number[]; values: number[]; }',
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              name: 'pgvector',
+              type: 'PgVectorConfig',
+              description: 'Configuration specific to PostgreSQL with pgvector extension',
+              isOptional: true,
+              properties: [
+                {
+                  type: 'PgVectorConfig',
+                  parameters: [
+                    {
+                      name: 'minScore',
+                      description: 'Minimum similarity score threshold for results',
+                      isOptional: true,
+                      type: 'number',
+                    },
+                    {
+                      name: 'ef',
+                      description: 'HNSW search parameter - controls accuracy vs speed tradeoff',
+                      isOptional: true,
+                      type: 'number',
+                    },
+                    {
+                      name: 'probes',
+                      description: 'IVFFlat probe parameter - number of cells to visit during search',
+                      isOptional: true,
+                      type: 'number',
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              name: 'chroma',
+              type: 'ChromaConfig',
+              description: 'Configuration specific to Chroma vector store',
+              isOptional: true,
+              properties: [
+                {
+                  type: 'ChromaConfig',
+                  parameters: [
+                    {
+                      name: 'where',
+                      description: 'Metadata filtering conditions',
+                      isOptional: true,
+                      type: 'Record<string, any>',
+                    },
+                    {
+                      name: 'whereDocument',
+                      description: 'Document content filtering conditions',
+                      isOptional: true,
+                      type: 'Record<string, any>',
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              name: 'mongodb',
+              type: 'MongoDBConfig',
+              description: 'Configuration specific to MongoDB Atlas vector search',
+              isOptional: true,
+              properties: [
+                {
+                  type: 'MongoDBConfig',
+                  parameters: [
+                    {
+                      name: 'numCandidates',
+                      description:
+                        'Number of candidates considered before selecting the top-K results. Must be at least topK. Defaults to 20 * topK, capped at 10,000.',
+                      isOptional: true,
+                      type: 'number',
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              name: 'turbopuffer',
+              type: 'TurbopufferConfig',
+              description: 'Configuration specific to turbopuffer',
+              isOptional: true,
+              properties: [
+                {
+                  type: 'TurbopufferConfig',
+                  parameters: [
+                    {
+                      name: 'consistency',
+                      description:
+                        "Query consistency level. 'strong' (default) sees all data written before the query started; 'eventual' has lower latency but may miss recent writes.",
+                      isOptional: true,
+                      type: "'strong' | 'eventual'",
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'providerOptions',
+      type: 'Record<string, Record<string, any>>',
+      description:
+        'Provider-specific options for the embedding model (e.g., outputDimensionality). Only works with AI SDK EmbeddingModelV2 models. For V1 models, configure options when creating the model itself.',
+      isOptional: true,
+    },
+    {
+      name: 'vectorStore',
+      type: 'MastraVector | VectorStoreResolver',
+      description:
+        'Direct vector store instance or a resolver function for dynamic selection. Use a function for multi-tenant applications where the vector store is selected based on request context. When provided, `vectorStoreName` becomes optional.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Returns
@@ -301,19 +301,19 @@ The tool returns an object with:
 
 <PropertiesTable
   content={[
-  {
-    name: 'relevantContext',
-    type: 'any[]',
-    description:
-      'Array of metadata objects for the most relevant chunks, in rank order (one entry per result). The chunk text is available at `relevantContext[i].text` when it was stored in metadata during ingestion.',
-  },
-  {
-    name: 'sources',
-    type: 'QueryResult[]',
-    description:
-      'Array of full retrieval result objects. Each object contains all information needed to reference the original document, chunk, and similarity score.',
-  },
-]}
+    {
+      name: 'relevantContext',
+      type: 'any[]',
+      description:
+        'Array of metadata objects for the most relevant chunks, in rank order (one entry per result). The chunk text is available at `relevantContext[i].text` when it was stored in metadata during ingestion.',
+    },
+    {
+      name: 'sources',
+      type: 'QueryResult[]',
+      description:
+        'Array of full retrieval result objects. Each object contains all information needed to reference the original document, chunk, and similarity score.',
+    },
+  ]}
 />
 
 ### `QueryResult` object structure
@@ -348,7 +348,7 @@ The tool determines the number of results to return based on the user's query, w
 const queryTool = createVectorQueryTool({
   vectorStoreName: 'pinecone',
   indexName: 'docs',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
   enableFilter: true,
 })
 ```
@@ -379,9 +379,9 @@ For an example of how agent-driven filtering works, see the [Agent-Driven Metada
 const queryTool = createVectorQueryTool({
   vectorStoreName: 'milvus',
   indexName: 'documentation',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
   reranker: {
-    model: '__GATEWAY_OPENAI_MODEL__',
+    model: '__ROUTER_OPENAI_MODEL__',
     options: {
       weights: {
         semantic: 0.5, // Semantic relevance weight
@@ -409,7 +409,7 @@ The reranker processes the initial vector search results and returns a reordered
 const queryTool = createVectorQueryTool({
   vectorStoreName: 'pinecone',
   indexName: 'docs',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
   description:
     'Search through document archives to find relevant information for answering questions about company policies and procedures',
 })
@@ -429,7 +429,7 @@ The `databaseConfig` parameter allows you to use features and optimizations spec
     const pineconeQueryTool = createVectorQueryTool({
       vectorStoreName: 'pinecone',
       indexName: 'docs',
-      model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+      model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
       databaseConfig: {
         pinecone: {
           namespace: 'production', // Organize vectors by environment
@@ -457,7 +457,7 @@ The `databaseConfig` parameter allows you to use features and optimizations spec
     const pgVectorQueryTool = createVectorQueryTool({
       vectorStoreName: 'postgres',
       indexName: 'embeddings',
-      model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+      model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
       databaseConfig: {
         pgvector: {
           minScore: 0.7, // Only return results above 70% similarity
@@ -483,7 +483,7 @@ The `databaseConfig` parameter allows you to use features and optimizations spec
     const chromaQueryTool = createVectorQueryTool({
       vectorStoreName: 'chroma',
       indexName: 'documents',
-      model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+      model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
       databaseConfig: {
         chroma: {
           where: {
@@ -514,7 +514,7 @@ The `databaseConfig` parameter allows you to use features and optimizations spec
     const turbopufferQueryTool = createVectorQueryTool({
       vectorStoreName: 'turbopuffer',
       indexName: 'docs',
-      model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+      model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
       databaseConfig: {
         turbopuffer: {
           consistency: 'eventual', // Lower latency, recently written data may not be visible yet
@@ -537,7 +537,7 @@ The `databaseConfig` parameter allows you to use features and optimizations spec
     const multiDbQueryTool = createVectorQueryTool({
       vectorStoreName: 'dynamic-store', // Will be set at runtime
       indexName: 'docs',
-      model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+      model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
       databaseConfig: {
         pinecone: {
           namespace: 'default',
@@ -571,7 +571,7 @@ import { RequestContext } from '@mastra/core/request-context'
 const queryTool = createVectorQueryTool({
   vectorStoreName: 'pinecone',
   indexName: 'docs',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
   databaseConfig: {
     pinecone: {
       namespace: 'development',
@@ -604,7 +604,7 @@ Runtime configuration supports these use cases:
 const queryTool = createVectorQueryTool({
   vectorStoreName: 'pinecone',
   indexName: 'docs',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
 })
 ```
 
@@ -625,7 +625,7 @@ requestContext.set('filter', { category: 'docs' })
 requestContext.set('databaseConfig', {
   pinecone: { namespace: 'runtime-namespace' },
 })
-requestContext.set('model', 'openai/text-embedding-3-small')
+requestContext.set('model', '__ROUTER_OPENAI_EMBEDDING_MODEL__')
 
 const response = await agent.generate('Find documentation from the knowledge base.', {
   requestContext,
@@ -656,7 +656,7 @@ const vectorQueryTool = createVectorQueryTool({
   vectorStoreName: 'pgVector', // optional since we're passing in a store
   vectorStore: pgVector,
   indexName: 'embeddings',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
 })
 
 const requestContext = new RequestContext()
@@ -702,7 +702,7 @@ const vectorStoreResolver: VectorStoreResolver = async ({ requestContext }) => {
 
 const vectorQueryTool = createVectorQueryTool({
   indexName: 'embeddings',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
   vectorStore: vectorStoreResolver, // Dynamic resolution!
 })
 

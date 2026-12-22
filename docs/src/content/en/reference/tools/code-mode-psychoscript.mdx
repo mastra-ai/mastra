@@ -30,7 +30,7 @@ export const support = new Agent({
   id: 'support',
   name: 'support',
   instructions: 'You help customers with their orders.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: { getOrder, refund },
   inputProcessors: [new PsychoscriptCodeModeProcessor()],
 })
@@ -57,13 +57,13 @@ Approval and `suspend()` need an agent run. When you call the tool's `execute` d
 
 <PropertiesTable
   content={[
-  {
-    name: 'tools',
-    type: 'Record<string, unknown>',
-    description:
-      'The tools the program can call, keyed by the name it calls them by. Accepts Mastra tools from `createTool()`, AI SDK tools, and tools already converted by an agent. Provider-defined tools and tools without an `execute` function are skipped.',
-  },
-]}
+    {
+      name: 'tools',
+      type: 'Record<string, unknown>',
+      description:
+        'The tools the program can call, keyed by the name it calls them by. Accepts Mastra tools from `createTool()`, AI SDK tools, and tools already converted by an agent. Provider-defined tools and tools without an `execute` function are skipped.',
+    },
+  ]}
 />
 
 ## Options
@@ -81,47 +81,47 @@ new PsychoscriptCodeModeProcessor({
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: "The tool's id and the name the model calls it by.",
-    isOptional: true,
-    defaultValue: "'execute'",
-  },
-  {
-    name: 'description',
-    type: 'string',
-    description: 'Replaces the tool description the model sees.',
-    isOptional: true,
-  },
-  {
-    name: 'limits',
-    type: 'PsychoscriptLimits',
-    description: 'Bounds on one program and on what it reports. See [`limits`](#limits).',
-    isOptional: true,
-  },
-  {
-    name: 'checkpoints',
-    type: 'PsychoscriptCheckpointOptions',
-    description: 'Where checkpoints are stored and when they are taken. See [`checkpoints`](#checkpoints).',
-    isOptional: true,
-  },
-  {
-    name: 'isolation',
-    type: "'in-process' | 'worker'",
-    description:
-      "Where programs run. `'in-process'` runs them on the main thread. `'worker'` runs each program in its own worker thread, and tools still run on the main thread with the outer call's context. It adds 50 to 100 ms to each `execute` call, not to each tool call inside a program. Use it on servers where one process serves several tenants, or where programs handle content you don't control. A worker program that goes over `workerOptions.memoryLimitMb`, or stops responding for longer than `limits.timeoutMs` (30 seconds when it's unset), fails with `MemoryLimitExceeded` or `TimeoutExceeded`, and the process keeps running.",
-    isOptional: true,
-    defaultValue: "'in-process'",
-  },
-  {
-    name: 'workerOptions',
-    type: 'PsychoscriptWorkerOptions',
-    description:
-      "Options for `isolation: 'worker'`. Setting them with any other `isolation` throws a `RangeError`. See [`workerOptions`](#workeroptions).",
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: "The tool's id and the name the model calls it by.",
+      isOptional: true,
+      defaultValue: "'execute'",
+    },
+    {
+      name: 'description',
+      type: 'string',
+      description: 'Replaces the tool description the model sees.',
+      isOptional: true,
+    },
+    {
+      name: 'limits',
+      type: 'PsychoscriptLimits',
+      description: 'Bounds on one program and on what it reports. See [`limits`](#limits).',
+      isOptional: true,
+    },
+    {
+      name: 'checkpoints',
+      type: 'PsychoscriptCheckpointOptions',
+      description: 'Where checkpoints are stored and when they are taken. See [`checkpoints`](#checkpoints).',
+      isOptional: true,
+    },
+    {
+      name: 'isolation',
+      type: "'in-process' | 'worker'",
+      description:
+        "Where programs run. `'in-process'` runs them on the main thread. `'worker'` runs each program in its own worker thread, and tools still run on the main thread with the outer call's context. It adds 50 to 100 ms to each `execute` call, not to each tool call inside a program. Use it on servers where one process serves several tenants, or where programs handle content you don't control. A worker program that goes over `workerOptions.memoryLimitMb`, or stops responding for longer than `limits.timeoutMs` (30 seconds when it's unset), fails with `MemoryLimitExceeded` or `TimeoutExceeded`, and the process keeps running.",
+      isOptional: true,
+      defaultValue: "'in-process'",
+    },
+    {
+      name: 'workerOptions',
+      type: 'PsychoscriptWorkerOptions',
+      description:
+        "Options for `isolation: 'worker'`. Setting them with any other `isolation` throws a `RangeError`. See [`workerOptions`](#workeroptions).",
+      isOptional: true,
+    },
+  ]}
 />
 
 Counts, durations and sizes must be integers: counts and durations at least 1, byte limits at least 0. An invalid value throws a `RangeError` at construction that names the option, for example `limits.maxCalls`.
@@ -132,58 +132,58 @@ Counts, durations and sizes must be integers: counts and durations at least 1, b
 
 <PropertiesTable
   content={[
-  {
-    name: 'timeoutMs',
-    type: 'number',
-    description:
-      "Active-time budget for one program, in milliseconds. Counts the time the program runs, including time it waits on nested tools, added up across resumes. Time paused on an approval or a nested suspend, and time between a crash and recovery, doesn't count. Unset by default.",
-    isOptional: true,
-  },
-  {
-    name: 'maxCalls',
-    type: 'number',
-    description: 'Most nested tool calls one program can start. The first call over it fails the whole program.',
-    isOptional: true,
-    defaultValue: '1000',
-  },
-  {
-    name: 'maxConcurrentCalls',
-    type: 'number',
-    description: 'Most nested tool calls running at once. The rest wait in order.',
-    isOptional: true,
-    defaultValue: '16',
-  },
-  {
-    name: 'maxResultBytes',
-    type: 'number',
-    description: 'Largest nested tool result, in JSON bytes. A larger one fails the whole program. Unset by default.',
-    isOptional: true,
-  },
-  {
-    name: 'maxOutputBytes',
-    type: 'number',
-    description:
-      "psychoscript's output budget, in UTF-8 bytes. The program's return value comes first. A larger value becomes a string: its JSON cut to the budget, followed by `[result truncated: ...]`. The console lines get what is left, and lines past it are replaced by `[logs truncated: showing N of M lines]`.",
-    isOptional: true,
-    defaultValue: '64000',
-  },
-  {
-    name: 'maxEventValueBytes',
-    type: 'number',
-    description:
-      "Largest `input`, `output` or error message in a progress event or a `toolCalls` item, in JSON bytes. A larger value becomes a string ending in `TRUNCATION_MARKER`. Below 2 bytes not even an empty JSON string fits, so the value is left out: `input`, `output`, and a call's `error` are omitted. `toolCalls` keeps every call, so its total size grows with the number of calls, up to `maxCalls`.",
-    isOptional: true,
-    defaultValue: '4096',
-  },
-  {
-    name: 'maxValueDepth',
-    type: 'number',
-    description:
-      "psychoscript's deepest nesting for a value that crosses between the program and its tools: tool inputs and outputs, and the program's return value. From 1 to 256. A deeper value fails the call, or the program for its return value.",
-    isOptional: true,
-    defaultValue: '32',
-  },
-]}
+    {
+      name: 'timeoutMs',
+      type: 'number',
+      description:
+        "Active-time budget for one program, in milliseconds. Counts the time the program runs, including time it waits on nested tools, added up across resumes. Time paused on an approval or a nested suspend, and time between a crash and recovery, doesn't count. Unset by default.",
+      isOptional: true,
+    },
+    {
+      name: 'maxCalls',
+      type: 'number',
+      description: 'Most nested tool calls one program can start. The first call over it fails the whole program.',
+      isOptional: true,
+      defaultValue: '1000',
+    },
+    {
+      name: 'maxConcurrentCalls',
+      type: 'number',
+      description: 'Most nested tool calls running at once. The rest wait in order.',
+      isOptional: true,
+      defaultValue: '16',
+    },
+    {
+      name: 'maxResultBytes',
+      type: 'number',
+      description: 'Largest nested tool result, in JSON bytes. A larger one fails the whole program. Unset by default.',
+      isOptional: true,
+    },
+    {
+      name: 'maxOutputBytes',
+      type: 'number',
+      description:
+        "psychoscript's output budget, in UTF-8 bytes. The program's return value comes first. A larger value becomes a string: its JSON cut to the budget, followed by `[result truncated: ...]`. The console lines get what is left, and lines past it are replaced by `[logs truncated: showing N of M lines]`.",
+      isOptional: true,
+      defaultValue: '64000',
+    },
+    {
+      name: 'maxEventValueBytes',
+      type: 'number',
+      description:
+        "Largest `input`, `output` or error message in a progress event or a `toolCalls` item, in JSON bytes. A larger value becomes a string ending in `TRUNCATION_MARKER`. Below 2 bytes not even an empty JSON string fits, so the value is left out: `input`, `output`, and a call's `error` are omitted. `toolCalls` keeps every call, so its total size grows with the number of calls, up to `maxCalls`.",
+      isOptional: true,
+      defaultValue: '4096',
+    },
+    {
+      name: 'maxValueDepth',
+      type: 'number',
+      description:
+        "psychoscript's deepest nesting for a value that crosses between the program and its tools: tool inputs and outputs, and the program's return value. From 1 to 256. A deeper value fails the call, or the program for its return value.",
+      isOptional: true,
+      defaultValue: '32',
+    },
+  ]}
 />
 
 ### `checkpoints`
@@ -192,53 +192,53 @@ Counts, durations and sizes must be integers: counts and durations at least 1, b
 
 <PropertiesTable
   content={[
-  {
-    name: 'cache',
-    type: 'MastraServerCache',
-    description:
-      "Where checkpoints live. Defaults to the Mastra instance's server cache, or to a cache local to the package when the tool runs without Mastra. Resuming after a restart or on another instance needs a persistent cache such as Redis, Valkey, or Convex.",
-    isOptional: true,
-  },
-  {
-    name: 'onMutation',
-    type: 'boolean',
-    description:
-      "Checkpoint right after a nested call finishes, unless the tool's MCP annotations (`mcp.annotations`) set `readOnlyHint: true` or `idempotentHint: true`. A tool without annotations counts as mutating. Calls that finish while a checkpoint is being taken share the next one.",
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'intervalMs',
-    type: 'number',
-    description:
-      'Checkpoint at least this often while nested calls keep finishing, in milliseconds. Covers read-only calls, and is also how long a failed checkpoint waits before the next attempt.',
-    isOptional: true,
-    defaultValue: '5000',
-  },
-  {
-    name: 'runningTtlMs',
-    type: 'number',
-    description: 'How long a checkpoint of a running program is kept, in milliseconds.',
-    isOptional: true,
-    defaultValue: '3600000 (1 hour)',
-  },
-  {
-    name: 'suspendedTtlMs',
-    type: 'number',
-    description:
-      'How long a checkpoint of a program waiting for approval or resume data is kept, in milliseconds. An approval answered after that starts the program over. Resume data sent after that fails with a `CheckpointError`.',
-    isOptional: true,
-    defaultValue: '604800000 (7 days)',
-  },
-  {
-    name: 'maxBytes',
-    type: 'number',
-    description:
-      'Largest psychoscript snapshot, in bytes, including the nested calls made so far. A larger periodic checkpoint is skipped, and a larger suspension fails the program. The cache stores it base64-encoded, about 4/3 of this size.',
-    isOptional: true,
-    defaultValue: '16000000',
-  },
-]}
+    {
+      name: 'cache',
+      type: 'MastraServerCache',
+      description:
+        "Where checkpoints live. Defaults to the Mastra instance's server cache, or to a cache local to the package when the tool runs without Mastra. Resuming after a restart or on another instance needs a persistent cache such as Redis, Valkey, or Convex.",
+      isOptional: true,
+    },
+    {
+      name: 'onMutation',
+      type: 'boolean',
+      description:
+        "Checkpoint right after a nested call finishes, unless the tool's MCP annotations (`mcp.annotations`) set `readOnlyHint: true` or `idempotentHint: true`. A tool without annotations counts as mutating. Calls that finish while a checkpoint is being taken share the next one.",
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'intervalMs',
+      type: 'number',
+      description:
+        'Checkpoint at least this often while nested calls keep finishing, in milliseconds. Covers read-only calls, and is also how long a failed checkpoint waits before the next attempt.',
+      isOptional: true,
+      defaultValue: '5000',
+    },
+    {
+      name: 'runningTtlMs',
+      type: 'number',
+      description: 'How long a checkpoint of a running program is kept, in milliseconds.',
+      isOptional: true,
+      defaultValue: '3600000 (1 hour)',
+    },
+    {
+      name: 'suspendedTtlMs',
+      type: 'number',
+      description:
+        'How long a checkpoint of a program waiting for approval or resume data is kept, in milliseconds. An approval answered after that starts the program over. Resume data sent after that fails with a `CheckpointError`.',
+      isOptional: true,
+      defaultValue: '604800000 (7 days)',
+    },
+    {
+      name: 'maxBytes',
+      type: 'number',
+      description:
+        'Largest psychoscript snapshot, in bytes, including the nested calls made so far. A larger periodic checkpoint is skipped, and a larger suspension fails the program. The cache stores it base64-encoded, about 4/3 of this size.',
+      isOptional: true,
+      defaultValue: '16000000',
+    },
+  ]}
 />
 
 ### `workerOptions`
@@ -247,22 +247,22 @@ Counts, durations and sizes must be integers: counts and durations at least 1, b
 
 <PropertiesTable
   content={[
-  {
-    name: 'memoryLimitMb',
-    type: 'number',
-    description:
-      "The most memory a program can use, in megabytes. Applies to the worker's JavaScript heap, and separately to its binary data such as `Uint8Array`. Node.js ignores the heap limit of a worker when the process runs with `--max-old-space-size`, including through `NODE_OPTIONS`. The limit on binary data still applies.",
-    isOptional: true,
-    defaultValue: '128',
-  },
-  {
-    name: 'resourceLimits',
-    type: 'ResourceLimits',
-    description:
-      'Node.js [`ResourceLimits`](https://nodejs.org/api/worker_threads.html#new-workerfilename-options) for the worker, applied over the `maxOldGenerationSizeMb` that `memoryLimitMb` sets.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'memoryLimitMb',
+      type: 'number',
+      description:
+        "The most memory a program can use, in megabytes. Applies to the worker's JavaScript heap, and separately to its binary data such as `Uint8Array`. Node.js ignores the heap limit of a worker when the process runs with `--max-old-space-size`, including through `NODE_OPTIONS`. The limit on binary data still applies.",
+      isOptional: true,
+      defaultValue: '128',
+    },
+    {
+      name: 'resourceLimits',
+      type: 'ResourceLimits',
+      description:
+        'Node.js [`ResourceLimits`](https://nodejs.org/api/worker_threads.html#new-workerfilename-options) for the worker, applied over the `maxOldGenerationSizeMb` that `memoryLimitMb` sets.',
+      isOptional: true,
+    },
+  ]}
 />
 
 Programs run on [psychoscript](https://github.com/anomalyco/psychoscript). Its documentation covers the supported language and the interpreter's own limits.

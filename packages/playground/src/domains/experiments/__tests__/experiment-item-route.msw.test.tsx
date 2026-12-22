@@ -33,7 +33,6 @@ import ReviewQueuePage from '@/pages/experiments/review-queue';
 import { legacyTraceCapabilities, traceQueryCapabilities } from '@/pages/traces/__tests__/fixtures/trace-query';
 import { server } from '@/test/msw-server';
 import { TEST_BASE_URL } from '@/test/render';
-import { findTraceSideTab, pickTraceSideView, traceSideColumn, traceSideViewLabel } from '@/test/trace-side-view';
 
 /**
  * Renders the real experiment route tree (parent list page + nested
@@ -152,7 +151,7 @@ beforeEach(() => {
       const spanId = new URL(request.url).searchParams.get('spanId');
       return HttpResponse.json(spanId ? experimentSpanFeedback : experimentTraceFeedback);
     }),
-    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () =>
       HttpResponse.json(experimentTraceScores),
     ),
     http.get(`${TEST_BASE_URL}/api/scores/run/${EXPERIMENT_ID}`, () => HttpResponse.json(emptyScoresResponse)),
@@ -410,6 +409,17 @@ describe('experiment item sub-route', () => {
 
   // Three stacked drawers per test; under full-suite load these exceed the default 5s.
   describe('when the user opens a result trace and selects a span', { timeout: 15_000 }, () => {
+    // The trace's scores and feedback sit in toolbar popovers, portaled out of the trace drawer.
+    const openTracePopover = async (traceDialog: HTMLElement, trigger: RegExp, name: string) => {
+      const button = await within(traceDialog).findByRole('button', { name: trigger });
+      await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
+      fireEvent.click(button);
+      return screen.findByRole('dialog', { name });
+    };
+    const openTraceScores = (traceDialog: HTMLElement) => openTracePopover(traceDialog, /^Scores/, 'Trace scores');
+    const openTraceFeedback = (traceDialog: HTMLElement) =>
+      openTracePopover(traceDialog, /^Feedback/, 'Trace feedback');
+
     it('shows trace feedback and anchor-span scores with their counts', async () => {
       renderExperimentRoute(`/experiments/${EXPERIMENT_ID}/items/item-1`);
 
@@ -417,16 +427,16 @@ describe('experiment item sub-route', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'See trace' }));
 
       const traceDialog = await screen.findByRole('dialog', { name: 'Trace experiment-trace-1' });
-      expect(await findTraceSideTab(/^feedback \(1\)/i, traceDialog)).toBeDefined();
-      expect(await findTraceSideTab(/scores \(1\)/i, traceDialog)).toBeDefined();
+      expect(await within(traceDialog).findByRole('button', { name: /^Feedback\s*1$/ })).toBeDefined();
+      expect(await within(traceDialog).findByRole('button', { name: /^Scores\s*1$/ })).toBeDefined();
 
-      await pickTraceSideView(/^scores/i, traceDialog);
-      expect(await within(traceSideColumn(traceDialog)).findByText('Experiment relevance')).toBeDefined();
+      const scores = await openTraceScores(traceDialog);
+      expect(await within(scores).findByText('Experiment relevance')).toBeDefined();
+      fireEvent.keyDown(scores, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Trace scores' })).toBeNull());
 
-      await pickTraceSideView(/^feedback/i, traceDialog);
-      expect(
-        await within(traceSideColumn(traceDialog)).findByText('Trace feedback for the experiment run'),
-      ).toBeDefined();
+      const feedback = await openTraceFeedback(traceDialog);
+      expect(await within(feedback).findByText('Trace feedback for the experiment run')).toBeDefined();
     });
 
     it('opens the existing experiment score details for a matching trace score', async () => {
@@ -440,10 +450,27 @@ describe('experiment item sub-route', () => {
       await findResultPanel('res-1');
       fireEvent.click(await screen.findByRole('button', { name: 'See trace' }));
       const traceDialog = await screen.findByRole('dialog', { name: 'Trace experiment-trace-1' });
-      await pickTraceSideView(/^scores/i, traceDialog);
-      fireEvent.click(await within(traceDialog).findByRole('button', { name: 'Open Experiment relevance score' }));
+      const scores = await openTraceScores(traceDialog);
+      fireEvent.click(await within(scores).findByRole('button', { name: 'Open Experiment relevance score' }));
 
       expect(await screen.findByText('Matches the experiment result score')).toBeDefined();
+    });
+
+    it('closes the trace scores once a matching trace score opens', async () => {
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/scores/run/${EXPERIMENT_ID}`, () =>
+          HttpResponse.json(experimentResultScoresResponse),
+        ),
+      );
+      renderExperimentRoute(`/experiments/${EXPERIMENT_ID}/items/item-1`);
+
+      await findResultPanel('res-1');
+      fireEvent.click(await screen.findByRole('button', { name: 'See trace' }));
+      const traceDialog = await screen.findByRole('dialog', { name: 'Trace experiment-trace-1' });
+      const scores = await openTraceScores(traceDialog);
+      fireEvent.click(await within(scores).findByRole('button', { name: 'Open Experiment relevance score' }));
+
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Trace scores', hidden: true })).toBeNull());
     });
 
     it('keeps the trace scores open when a trace score has no experiment score match', async () => {
@@ -452,10 +479,12 @@ describe('experiment item sub-route', () => {
       await findResultPanel('res-1');
       fireEvent.click(await screen.findByRole('button', { name: 'See trace' }));
       const traceDialog = await screen.findByRole('dialog', { name: 'Trace experiment-trace-1' });
-      await pickTraceSideView(/^scores/i, traceDialog);
-      fireEvent.click(await within(traceDialog).findByRole('button', { name: 'Open Experiment relevance score' }));
+      const scores = await openTraceScores(traceDialog);
+      fireEvent.click(await within(scores).findByRole('button', { name: 'Open Experiment relevance score' }));
+      // Past the popover's close transition: a closed popover would be gone by then.
+      await new Promise(resolve => setTimeout(resolve, 300));
 
-      expect(traceSideViewLabel(traceDialog)).toMatch(/scores \(1\)/i);
+      expect(screen.getByRole('dialog', { name: 'Trace scores' })).toBeDefined();
       expect(screen.queryByText('Matches the experiment result score')).toBeNull();
     });
 
@@ -519,10 +548,16 @@ describe('experiment item sub-route', () => {
       fireEvent.click(await screen.findByText('Experiment tool call'));
       expect(await spanPanelTitled('Experiment tool call')).toBeDefined();
 
-      // Re-clicking the selected span toggles the span column away.
+      // Re-clicking the selected span toggles the span column away: it collapses, its span fading out out of
+      // reach, then lets it go.
       fireEvent.click(treeRow('Experiment tool call'));
 
-      await waitFor(() => expect(document.querySelector('[data-slot="span-data-panel"]')).toBeNull());
+      const spanDetail = () => document.querySelector('[data-slot="span-data-panel"]');
+      await waitFor(() => expect(spanDetail()?.closest('[inert]')).toBeInstanceOf(HTMLElement));
+      const spanColumn = document.querySelector('[data-trace-column="span"]');
+      if (!spanColumn) throw new Error('no span column');
+      fireEvent.transitionEnd(spanColumn, { propertyName: 'width' });
+      await waitFor(() => expect(spanDetail()).toBeNull());
       expect(treeRow('Experiment agent run')).toBeDefined();
       expect(dialog.isConnected).toBe(true);
     });

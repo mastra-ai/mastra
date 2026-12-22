@@ -23,7 +23,7 @@ const supportAgent = new Agent({
   id: 'support-agent-id',
   name: 'Support Agent',
   instructions: 'Answer support questions clearly and concisely.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 export const mastra = new Mastra({
@@ -41,55 +41,55 @@ const response = await agent.generate('How can I reset my password?')
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description:
-      'The ID of the agent to retrieve. Mastra first searches registered agents by `agent.id`. If none match, it uses this value as the agent registry key and calls `getAgent()`.',
-  },
-  {
-    name: 'version',
-    type: "{ versionId: string } | { status?: 'draft' | 'published' }",
-    description:
-      'Optional version selector for retrieving a versioned agent. When provided, the method returns a promise.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'VersionSelector',
-        parameters: [
-          {
-            name: 'versionId',
-            type: 'string',
-            description: 'The ID of a specific agent version to retrieve.',
-          },
-          {
-            name: 'status',
-            type: "'draft' | 'published'",
-            description: 'Select the latest agent version with this publication status.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description:
+        'The ID of the agent to retrieve. Mastra first searches registered agents by `agent.id`. If none match, it uses this value as the agent registry key and calls `getAgent()`.',
+    },
+    {
+      name: 'version',
+      type: "{ versionId: string } | { status?: 'draft' | 'published' }",
+      description:
+        'Optional version selector for retrieving a versioned agent. When provided, the method returns a promise.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'VersionSelector',
+          parameters: [
+            {
+              name: 'versionId',
+              type: 'string',
+              description: 'The ID of a specific agent version to retrieve.',
+            },
+            {
+              name: 'status',
+              type: "'draft' | 'published'",
+              description: 'Select the latest agent version with this publication status.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'agent',
-    type: 'TAgents[TAgentName]',
-    description: 'The agent instance with the specified ID when `version` is omitted.',
-  },
-  {
-    name: 'agent',
-    type: 'Promise<TAgents[TAgentName]>',
-    description: 'A promise that resolves to the versioned agent instance when `version` is provided.',
-  },
-]}
+    {
+      name: 'agent',
+      type: 'TAgents[TAgentName]',
+      description: 'The agent instance with the specified ID when `version` is omitted.',
+    },
+    {
+      name: 'agent',
+      type: 'Promise<TAgents[TAgentName]>',
+      description: 'A promise that resolves to the versioned agent instance when `version` is provided.',
+    },
+  ]}
 />
 
 Throws a `MastraError` when no agent is found by ID or registry key.

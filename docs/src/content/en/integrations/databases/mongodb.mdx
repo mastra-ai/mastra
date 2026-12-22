@@ -60,7 +60,7 @@ export const mongodbAgent = new Agent({
   name: 'mongodb-agent',
   instructions:
     'You are an AI agent with the ability to automatically recall memories from previous interactions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     storage: new MongoDBStore({
       id: 'mongodb-storage',
@@ -151,66 +151,67 @@ The script prints `Storage works`. If it throws, check `MONGODB_URI` and that th
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this storage instance.',
-    isOptional: false,
-  },
-  {
-    name: 'uri',
-    type: 'string',
-    description: 'MongoDB connection string (e.g., mongodb+srv://user:password@cluster.mongodb.net)',
-    isOptional: false,
-  },
-  {
-    name: 'url',
-    type: 'string',
-    description: 'Deprecated. Use `uri` instead. MongoDB connection string (supported for backward compatibility).',
-    isOptional: true,
-  },
-  {
-    name: 'dbName',
-    type: 'string',
-    description: 'The name of the database you want the storage to use.',
-    isOptional: false,
-  },
-  {
-    name: 'options',
-    type: 'MongoClientOptions',
-    description:
-      'MongoDB client options for advanced configuration (SSL, connection pooling, etc.). See [Connection Options](https://www.mongodb.com/docs/drivers/node/current/fundamentals/connection/connection-options/)',
-    isOptional: true,
-  },
-  {
-    name: 'disableInit',
-    type: 'boolean',
-    description:
-      'When true, automatic initialization (collection creation) is disabled. Useful for CI/CD pipelines where you want to run migrations explicitly. You must call storage.init() manually when this is true.',
-    isOptional: true,
-  },
-  {
-    name: 'skipDefaultIndexes',
-    type: 'boolean',
-    description:
-      "When true, default indexes will not be created during initialization. Useful when managing indexes separately or using only custom indexes. With default indexes disabled, notifications sent with the same `idempotencyKey` are collapsed only when the sends don't race. A unique index on `{ threadId: 1, id: 1 }` in the notifications collection restores the guarantee for concurrent sends.",
-    isOptional: true,
-  },
-  {
-    name: 'indexes',
-    type: 'MongoDBIndexConfig[]',
-    description:
-      'Custom indexes to create during initialization. Each index must specify a collection, keys, and optional index options. See [Indexes](https://www.mongodb.com/docs/manual/indexes/)',
-    isOptional: true,
-  },
-  {
-    name: 'connectorHandler',
-    type: 'ConnectorHandler',
-    description:
-      'Custom connection handler for advanced connection management. Alternative to providing uri/dbName directly.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this storage instance.',
+      isOptional: false,
+    },
+    {
+      name: 'uri',
+      type: 'string',
+      description:
+        'MongoDB connection string (e.g., mongodb+srv://user:password@cluster.mongodb.net). Required unless you pass `url` or `connectorHandler`.',
+      isOptional: true,
+    },
+    {
+      name: 'url',
+      type: 'string',
+      description: 'Deprecated. Use `uri` instead. MongoDB connection string (supported for backward compatibility).',
+      isOptional: true,
+    },
+    {
+      name: 'dbName',
+      type: 'string',
+      description: 'The name of the database you want the storage to use. Required unless you pass `connectorHandler`.',
+      isOptional: true,
+    },
+    {
+      name: 'options',
+      type: 'MongoClientOptions',
+      description:
+        'MongoDB client options for advanced configuration (SSL, connection pooling, etc.). See [Connection Options](https://www.mongodb.com/docs/drivers/node/current/fundamentals/connection/connection-options/)',
+      isOptional: true,
+    },
+    {
+      name: 'disableInit',
+      type: 'boolean',
+      description:
+        'When true, automatic initialization (collection creation) is disabled. Useful for CI/CD pipelines where you want to run migrations explicitly. You must call storage.init() manually when this is true.',
+      isOptional: true,
+    },
+    {
+      name: 'skipDefaultIndexes',
+      type: 'boolean',
+      description:
+        "When true, default indexes will not be created during initialization. Useful when managing indexes separately or using only custom indexes. With default indexes disabled, notifications sent with the same `idempotencyKey` are collapsed only when the sends don't race. A unique index on `{ threadId: 1, id: 1 }` in the notifications collection restores the guarantee for concurrent sends.",
+      isOptional: true,
+    },
+    {
+      name: 'indexes',
+      type: 'MongoDBIndexConfig[]',
+      description:
+        'Custom indexes to create during initialization. Each index must specify a collection, keys, and optional index options. See [Indexes](https://www.mongodb.com/docs/manual/indexes/)',
+      isOptional: true,
+    },
+    {
+      name: 'connectorHandler',
+      type: 'ConnectorHandler',
+      description:
+        'Custom connection handler for advanced connection management. Alternative to providing uri/dbName directly.',
+      isOptional: true,
+    },
+  ]}
 />
 
 :::note[Deprecation Notice]

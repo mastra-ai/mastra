@@ -42,7 +42,7 @@ import {
   BoardScopes,
   bumpBoardVersions,
   CARD_TABLES,
-  DECISION_TABLES,
+  QUEUE_TABLES,
   FACTORY_BOARD_VERSIONS_SCHEMA,
   readBoardVersion,
   trackBoardWrites,
@@ -160,6 +160,12 @@ export interface CommitFactoryRuleEvaluationInput {
   factoryProjectId: string;
   workItemId: string | null;
   ingress: { identity: string };
+  /**
+   * A second identity the evaluation takes in the same transaction, for an event more than one
+   * ingress reads (a tool call on a thread two bindings share): whichever commits first records
+   * it, and the other replays that result.
+   */
+  claim?: string;
   expectedRevision: number | null;
   actor: Record<string, unknown> | null;
   outcome: { status: 'accepted' | 'rejected'; code?: string; reason?: string };
@@ -183,6 +189,8 @@ interface SyncCardInput {
   patch: { title?: string; metadata?: Record<string, unknown> | null };
   expectedSourceRevision?: number;
   fillOnly?: boolean;
+  /** The title `patch.title` replaces: a card retitled since keeps its title. Retitling doesn't move the revision. */
+  expectedTitle?: string;
   /** The card's revision the patch was worked out against: a card that moved on is refused. */
   expectedRevision?: number;
 }
@@ -400,7 +408,8 @@ export interface FactoryPendingStartRecord {
   bindingId: string;
   kickoffKey: string;
   message: string | null;
-  status: 'pending' | 'leased' | 'retry' | 'sent' | 'failed';
+  /** `running` is no longer written: hosts once kept a kickoff open there until they reported its run's end. */
+  status: 'pending' | 'leased' | 'retry' | 'running' | 'sent' | 'failed';
   attempts: number;
   availableAt: Date;
   leaseOwner: string | null;
@@ -1080,6 +1089,11 @@ const FACTORY_GOVERNANCE_SCHEMAS: CollectionSchema[] = [
         name: 'factory_deferred_decisions_tenant_work_item_idx',
         columns: ['org_id', 'factory_project_id', 'work_item_id', 'created_at'],
       },
+      // Deleting a card purges its decisions by source key.
+      {
+        name: 'factory_deferred_decisions_tenant_source_key_idx',
+        columns: ['org_id', 'factory_project_id', 'source_key'],
+      },
     ],
   },
   {
@@ -1148,6 +1162,13 @@ const FACTORY_GOVERNANCE_SCHEMAS: CollectionSchema[] = [
       { name: 'factory_run_bindings_org_session_idx', columns: ['org_id', 'session_id'] },
       // Restart reconciler enumerates active bindings across all tenants.
       { name: 'factory_run_bindings_status_idx', columns: ['status'] },
+      // The run queue reads a project's active bindings on every request.
+      { name: 'factory_run_bindings_project_status_idx', columns: ['org_id', 'factory_project_id', 'status'] },
+      // A card's binding history, oldest first.
+      {
+        name: 'factory_run_bindings_work_item_idx',
+        columns: ['org_id', 'factory_project_id', 'work_item_id', 'created_at'],
+      },
     ],
   },
   {
@@ -1183,7 +1204,13 @@ const FACTORY_GOVERNANCE_SCHEMAS: CollectionSchema[] = [
         columns: ['org_id', 'factory_project_id', 'kickoff_key'],
       },
     ],
-    indexes: [{ name: 'factory_pending_starts_claim_idx', columns: ['status', 'created_at'] }],
+    indexes: [
+      { name: 'factory_pending_starts_claim_idx', columns: ['status', 'created_at'] },
+      // The run queue reads the kickoffs of active bindings only, never a project's settled history.
+      { name: 'factory_pending_starts_binding_idx', columns: ['org_id', 'factory_project_id', 'binding_id'] },
+      // Settling a kickoff looks it up by its binding alone.
+      { name: 'factory_pending_starts_binding_id_idx', columns: ['binding_id'] },
+    ],
   },
 ];
 
@@ -1750,13 +1777,24 @@ export class WorkItemsStorage extends FactoryStorageDomain {
   /** `syncCard` inside a transaction; `expectedRevision` makes it throw `CardRevisionMoved` if the card moved on. */
   async #syncCardIn(
     ops: FactoryStorageOps,
-    { orgId, id, userId, patch, expectedSourceRevision, fillOnly = false, expectedRevision }: SyncCardInput,
+    {
+      orgId,
+      id,
+      userId,
+      patch: input,
+      expectedSourceRevision,
+      fillOnly = false,
+      expectedTitle,
+      expectedRevision,
+    }: SyncCardInput,
   ): Promise<{ item: Card; previous: WorkItemPriorState } | null> {
     let previous = emptyPrior();
     let stamped: Date | undefined;
     const row = await this.#cards(ops, { transaction: true }).updateAtomic({ org_id: orgId, id }, async current => {
       if (expectedRevision !== undefined && current.revision !== expectedRevision) throw new CardRevisionMoved();
       previous = priorState(current);
+      const retitled = expectedTitle !== undefined && current.title !== expectedTitle;
+      const patch = retitled ? { ...input, title: undefined } : input;
       const item = toWorkItem(current);
       const source = item.externalSource ? primarySource(item) : null;
       if (this.#legacyMode || !source) {
@@ -1851,7 +1889,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
       this.#announceBoard(scope);
     });
     return trackClaimableWrites(
-      trackBoardWrites(cards, DECISION_TABLES, scope => this.#announceBoard(scope)),
+      trackBoardWrites(cards, QUEUE_TABLES, scope => this.#announceBoard(scope)),
       scope => this.#claimableWork(scope),
     );
   }
@@ -1880,7 +1918,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
         ops =>
           fn(
             trackClaimableWrites(
-              trackBoardWrites(trackBoardWrites(ops, CARD_TABLES, cardWritten), DECISION_TABLES, touched.add),
+              trackBoardWrites(trackBoardWrites(ops, CARD_TABLES, cardWritten), QUEUE_TABLES, touched.add),
               scope => queued.set(`${scope.orgId}\u0000${scope.factoryProjectId}`, scope),
             ),
           ),
@@ -2013,7 +2051,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     table: 'factory_deferred_decisions' | 'factory_pending_starts',
     identity: FactoryLeaseIdentity,
     now: Date,
-    status?: 'superseded',
+    status?: 'superseded' | 'running',
   ): Promise<GovernanceDbRow | null> {
     let completed = false;
     const row = await this.#db.updateAtomic<GovernanceDbRow>(
@@ -2634,6 +2672,15 @@ export class WorkItemsStorage extends FactoryStorageDomain {
           factory_project_id: input.factoryProjectId,
           identity: input.ingress.identity,
         });
+        const claimed = input.claim
+          ? await ops.findOne<GovernanceDbRow>('factory_rule_ingress', {
+              org_id: input.orgId,
+              factory_project_id: input.factoryProjectId,
+              identity: input.claim,
+            })
+          : null;
+        if (!prior && claimed)
+          return { status: 'replayed' as const, result: claimed.result as Record<string, unknown> };
         if (prior) {
           const result = prior.result as Record<string, unknown>;
           const decisions = Array.isArray(result.decisions) ? result.decisions : [];
@@ -2688,12 +2735,13 @@ export class WorkItemsStorage extends FactoryStorageDomain {
           }
           return { status: 'replayed' as const, result };
         }
+        // Read under the card's row lock, held to commit: a card write can't land between the
+        // revision check and the ingress (and claim) this records.
         const itemRow = input.workItemId
-          ? await this.#cards(ops, { transaction: true }).findOne({
-              id: input.workItemId,
-              org_id: input.orgId,
-              factory_project_id: input.factoryProjectId,
-            })
+          ? await this.#cards(ops, { transaction: true }).updateAtomic(
+              { id: input.workItemId, org_id: input.orgId, factory_project_id: input.factoryProjectId },
+              () => null,
+            )
           : null;
         if (input.workItemId !== null && !itemRow) return { status: 'missing' as const };
         const item = itemRow ? toRow(itemRow) : null;
@@ -2728,6 +2776,16 @@ export class WorkItemsStorage extends FactoryStorageDomain {
           result,
           created_at: input.now,
         });
+        // Only an evaluation that acts claims the event: one that decided nothing leaves it to another.
+        if (input.claim && decisions.length > 0) {
+          await ops.insertOne<GovernanceDbRow>('factory_rule_ingress', {
+            org_id: input.orgId,
+            factory_project_id: input.factoryProjectId,
+            identity: input.claim,
+            result,
+            created_at: input.now,
+          });
+        }
         const evaluation = await ops.insertOne<GovernanceDbRow>('factory_rule_evaluations', {
           ingress_id: ingress.id,
           created_at: input.now,
@@ -2780,7 +2838,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     // A concurrent write of the same ingress or of one of its decision keys rolls this commit
     // back; the retry then reads that row. Each collision settles one key, so one retry per
     // decision (plus the ingress) is enough.
-    for (let retries = input.decisions.length + 1; ; retries--) {
+    for (let retries = input.decisions.length + (input.claim ? 2 : 1); ; retries--) {
       try {
         return await attempt();
       } catch (error) {
@@ -3550,6 +3608,22 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     return row ? toBinding(row) : null;
   }
 
+  /** The project's bindings with these ids, active or revoked. Identifies; never authorizes. */
+  async listRunBindingsByIds(input: {
+    orgId: string;
+    factoryProjectId: string;
+    ids: readonly string[];
+  }): Promise<FactoryRunBindingRecord[]> {
+    if (input.ids.length === 0) return [];
+    return (
+      await this.#db.findMany<GovernanceDbRow>('factory_run_bindings', {
+        id: { in: [...new Set(input.ids)] },
+        org_id: input.orgId,
+        factory_project_id: input.factoryProjectId,
+      })
+    ).map(toBinding);
+  }
+
   /** Resolve exact active agent authority; partial session matches never authorize. */
   async findActiveRunBinding(address: FactoryRunBindingAddress): Promise<FactoryRunBindingRecord | null> {
     const row = await this.#db.findOne<GovernanceDbRow>('factory_run_bindings', {
@@ -3839,14 +3913,70 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     ).map(toBinding);
   }
 
-  async listPendingStarts(orgId: string, factoryProjectId: string): Promise<FactoryPendingStartRecord[]> {
+  async listPendingStarts(
+    orgId: string,
+    factoryProjectId: string,
+    filter: {
+      statuses?: readonly FactoryPendingStartRecord['status'][];
+      /** Only the kickoffs of this run binding (indexed). */
+      bindingId?: string;
+      /** Only the kickoff with this key (unique per project). */
+      kickoffKey?: string;
+    } = {},
+  ): Promise<FactoryPendingStartRecord[]> {
     return (
       await this.#db.findMany<GovernanceDbRow>(
         'factory_pending_starts',
-        { org_id: orgId, factory_project_id: factoryProjectId },
+        {
+          org_id: orgId,
+          factory_project_id: factoryProjectId,
+          ...(filter.statuses ? { status: { in: [...filter.statuses] } } : {}),
+          ...(filter.bindingId !== undefined ? { binding_id: filter.bindingId } : {}),
+          ...(filter.kickoffKey !== undefined ? { kickoff_key: filter.kickoffKey } : {}),
+        },
         { orderBy: [['created_at', 'asc']] },
       )
     ).map(toPendingStart);
+  }
+
+  /**
+   * The kickoffs that start a run on a project's active bindings, oldest first: queued, leased,
+   * waiting to retry, or handed to a host (`sent`, or legacy `running`). Read from the active
+   * bindings, so settled kickoffs of cards that moved on cost nothing however many a project has.
+   */
+  async listOpenKickoffs(
+    orgId: string,
+    factoryProjectId: string,
+  ): Promise<{ record: FactoryPendingStartRecord; binding: FactoryRunBindingRecord }[]> {
+    const bindings = new Map(
+      (
+        await this.#db.findMany<GovernanceDbRow>('factory_run_bindings', {
+          org_id: orgId,
+          factory_project_id: factoryProjectId,
+          status: 'active',
+        })
+      ).map(row => {
+        const binding = toBinding(row);
+        return [binding.id, binding] as const;
+      }),
+    );
+    if (bindings.size === 0) return [];
+    return (
+      await this.#db.findMany<GovernanceDbRow>(
+        'factory_pending_starts',
+        {
+          binding_id: { in: [...bindings.keys()] },
+          org_id: orgId,
+          factory_project_id: factoryProjectId,
+          status: { in: ['pending', 'retry', 'leased', 'sent', 'running'] },
+        },
+        { orderBy: [['created_at', 'asc']] },
+      )
+    ).flatMap(row => {
+      const record = toPendingStart(row);
+      const binding = bindings.get(record.bindingId);
+      return record.message !== null && binding ? [{ record, binding }] : [];
+    });
   }
 
   async claimPendingStarts(input: FactoryLeaseClaimInput): Promise<FactoryPendingStartRecord[]> {
@@ -3865,6 +3995,62 @@ export class WorkItemsStorage extends FactoryStorageDomain {
   async failPendingStart(input: FactoryDispatchFailureInput): Promise<FactoryPendingStartRecord | null> {
     const row = await this.#failLease('factory_pending_starts', input);
     return row ? toPendingStart(row) : null;
+  }
+
+  /**
+   * Opens a kickoff again, to start at `availableAt`, once the run attempt `attempt` started failed
+   * and the card's board run decided it runs again. Only that attempt's kickoff is opened, sent or
+   * still leased (a run can end before its start is settled), and only while its binding is active:
+   * a repeated or late report, or one for a card that moved on, opens nothing and answers `null`.
+   * A `running` kickoff, left by a host that kept starts open until it reported their run's end, is
+   * opened like a sent one.
+   */
+  async reopenPendingStart(input: {
+    orgId: string;
+    factoryProjectId: string;
+    bindingId: string;
+    attempt: number;
+    availableAt: Date;
+    now: Date;
+  }): Promise<FactoryPendingStartRecord | null> {
+    return this.#withTransaction(async ops => {
+      // Read under the binding's row lock (held to commit on Postgres): a seat given up meanwhile
+      // waits for this write, or this one sees it revoked, so no revoked seat's kickoff reopens.
+      let active = false;
+      await ops.updateAtomic<GovernanceDbRow>(
+        'factory_run_bindings',
+        { id: input.bindingId, org_id: input.orgId, factory_project_id: input.factoryProjectId },
+        current => {
+          active = current.status === 'active';
+          return null;
+        },
+      );
+      if (!active) return null;
+      const pending = await ops.findOne<GovernanceDbRow>('factory_pending_starts', {
+        org_id: input.orgId,
+        factory_project_id: input.factoryProjectId,
+        binding_id: input.bindingId,
+      });
+      if (!pending) return null;
+      let reopened = false;
+      const row = await ops.updateAtomic<GovernanceDbRow>(
+        'factory_pending_starts',
+        { id: pending.id, org_id: input.orgId, factory_project_id: input.factoryProjectId },
+        current => {
+          if (current.status !== 'sent' && current.status !== 'running' && current.status !== 'leased') return null;
+          if (current.attempts !== input.attempt) return null;
+          reopened = true;
+          return {
+            status: 'retry',
+            lease_owner: null,
+            lease_expires_at: null,
+            available_at: input.availableAt,
+            updated_at: input.now,
+          };
+        },
+      );
+      return reopened && row ? toPendingStart(row) : null;
+    });
   }
 
   async prepareRunStart(input: PrepareFactoryRunStartInput): Promise<PrepareFactoryRunStartResult> {

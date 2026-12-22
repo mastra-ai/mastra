@@ -59,6 +59,7 @@ import type { Agent } from '../agent';
 import type { AgentExecutionOptions } from '../agent.types';
 import type { AIV5ResponseMessage, MessageList } from '../message-list';
 import type { SerializedMessageListState } from '../message-list/state';
+import type { RunHookUsage } from '../run-hooks';
 import type { SaveQueueManager } from '../save-queue';
 import type { DurableRunScopeGrant } from '../scopes';
 import type { PendingSignalListener, AgentSignalInput, CreatedAgentSignal } from '../signals';
@@ -181,6 +182,11 @@ export interface SerializableDurableState {
 export interface SerializableStructuredOutput {
   /** JSON Schema representation of the output schema */
   schema?: JSONSchema7;
+  /**
+   * `schema` as JSON text. Storage such as Postgres `jsonb` reorders object keys, so steps read
+   * the schema from here to send the model the declared order. Absent on runs stored by older versions.
+   */
+  schemaText?: string;
   /** Whether to use JSON prompt injection instead of native response format */
   jsonPromptInjection?: boolean | 'system' | 'inline' | 'auto';
   /** Caller-supplied instructions (see `StructuredOutputOptionsBase.instructions`) */
@@ -559,6 +565,18 @@ export interface DurableToolCallOutput extends DurableToolCallInput {
    */
   resultHidden?: boolean;
   /**
+   * The result as the stream emitted it, set only when an output processor changed it. Run hooks
+   * report this value, as plain reports the emitted tool-result chunk. It's wrapped so a result a
+   * processor emptied stays set once serialized.
+   */
+  emittedResult?: { value: unknown };
+  /**
+   * Set when the stream may not show the result as recorded: an output processor dropped the result of a call
+   * `beforeApproval` rejected, or may rewrite an awaited background task's result. Callbacks still report the
+   * recorded result, as they do on main; run hooks leave it out.
+   */
+  hiddenFromRunHooks?: boolean;
+  /**
    * Non-transient data-* chunks emitted by output processors via
    * writer.custom() during this tool call. The tool-call step's messageList
    * is a local copy whose mutations don't cross the step boundary, so parts
@@ -760,6 +778,9 @@ export interface AgentErrorEventData {
     name: string;
     message: string;
     stack?: string;
+    status?: number;
+    code?: string | number;
+    expose?: boolean;
   };
   delivery?: 'reject';
 }
@@ -920,6 +941,8 @@ export interface RunRegistryEntry {
   messageList?: MessageList;
   /** Message list as of the last completed step; memory saves this when a total deadline ends the run */
   completedStepsState?: SerializedMessageListState;
+  /** Total usage of the steps this process completed; `onError` run hooks report it when this process ends the run */
+  completedStepsUsage?: RunHookUsage;
   /**
    * Text the step in flight has streamed (as published) before a total deadline cut it off; cleared once the
    * step completes. Only kept for runs with a total deadline.
@@ -1246,6 +1269,11 @@ export interface RunRegistryEntry {
    */
   structuredOutput?: StructuredOutputOptions;
   /**
+   * The schema object the caller passed, before preparation converted it. A step that sets this
+   * exact object (prepareStep or an input processor) keeps the run's schema handling, as on plain.
+   */
+  callerStructuredOutputSchema?: unknown;
+  /**
    * Set by preparation when the call passed `outputProcessors`: this process holds those
    * processors. `outputProcessors` alone cannot tell, because an entry rebuilt on a worker holds
    * the agent's own list there.
@@ -1555,12 +1583,20 @@ export interface DurableAgentConfig<
    * on every write. `2` stores a run header plus per-step entries, and each
    * write sends only what changed.
    *
-   * Where the storage adapter doesn't support version 2, new runs are stored
-   * as version 1 and a warning is logged. Runs keep the version they were
-   * created with: a run resumed after this option changes continues in its
-   * stored version.
+   * The version comes from this option, then `durable.storageVersion` on the
+   * `Mastra` instance the agent is registered on, then the engine's default:
+   * 2 for evented agents and 1 for the default engine. The version is fixed
+   * when the agent's workflow is first built, so calling `getWorkflow()` or
+   * starting a run before the agent is registered on `Mastra` keeps this
+   * option or the engine default.
    *
-   * @default 1
+   * Where the storage adapter doesn't support version 2, new runs are stored
+   * as version 1. A warning is logged only when `storageVersion: 2` is set
+   * here or on `Mastra`. Runs keep the version they were created with: a run
+   * resumed after this option or its default changes continues in its stored
+   * version.
+   *
+   * @default Mastra's `durable.storageVersion`, else 2 for evented agents and 1 otherwise
    * @experimental
    */
   storageVersion?: 1 | 2;
