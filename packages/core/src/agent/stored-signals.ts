@@ -3,7 +3,8 @@ import type { MastraDBMessage } from '../memory/types';
 import { MASTRA_INHERITED_MEMORY_KEY } from '../request-context';
 import type { RequestContext } from '../request-context';
 import type { MemoryStorage } from '../storage/domains/memory/base';
-// Called only at run time, so the cycle with `thread-admission` (which reads this module's helpers) is safe.
+// Called only at run time, so the cycle (`thread-admission` reaches this module through the execution fence and the
+// thread runtime) is safe.
 import { threadAdmissionStore } from './durable/thread-admission';
 import { mastraDBMessageToSignal } from './signals';
 import type { CreatedAgentSignal } from './signals';

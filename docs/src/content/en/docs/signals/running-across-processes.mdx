@@ -39,7 +39,7 @@ Choose a backend based on where the processes run.
 
 This table covers signal delivery and thread leases. Evented workflows and agents that run on several processes have stricter requirements, which `EventEmitterPubSub` and `UnixSocketPubSub` don't meet. See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents).
 
-[`GoogleCloudPubSub`](/reference/pubsub/google-cloud-pubsub) delivers events across processes but doesn't implement leases. Mastra can't tell which instance owns a thread, so any instance receiving a signal can try to run it. Use it only when another layer guarantees one process per thread.
+[`GoogleCloudPubSub`](/reference/pubsub/google-cloud-pubsub) delivers events across processes but doesn't implement leases. Use it with [durable agents on shared storage](#durable-agents-on-postgresql), which take no thread lease. For other runs, Mastra can't tell which instance owns a thread, so any instance receiving a signal can try to run it, and another layer has to guarantee one process per thread.
 
 ## Thread ownership and leases
 
@@ -74,7 +74,7 @@ Mastra stores a signal sent to the holder in memory storage, on both engines. An
 
 ### Crashes and recovery
 
-When the holder's process crashes, new runs wait until its claim lapses. See [run ownership](/docs/harness/durable-agents#run-ownership). The next run on the thread, of any agent, then:
+When the holder's process crashes, new runs wait until its claim lapses. See [run ownership](/docs/harness/durable-agents#run-ownership). The next run that takes no thread lease, of the same or another durable agent, then:
 
 - Takes over the thread when the crashed run saved no checkpoint, when `recovery.durableAgents` isn't `'auto'`, or when the crashed run can't be recovered on this process, for example because its agent isn't registered there.
 - Otherwise starts the existing recovery of the crashed run through that run's agent, waits for it to end, then runs.
