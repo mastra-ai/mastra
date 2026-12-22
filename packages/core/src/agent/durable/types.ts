@@ -1093,8 +1093,8 @@ export interface RunRegistryEntry {
    */
   pendingSignalsStore?: ThreadSignalsStore;
   /**
-   * The run's memory store admitted it to its thread (see `threadAdmissionStore`), so it holds no thread lease. Set
-   * by preparation, a resume or a recovery in the process that admitted it.
+   * The run's memory store admitted it to its thread (see `threadAdmissionStore`), or would and the run is read-only
+   * and runs beside the thread's run. Either way it holds no thread lease. Set by preparation, a resume or a recovery in the process that admitted it.
    * @internal
    */
   threadAdmitted?: boolean;

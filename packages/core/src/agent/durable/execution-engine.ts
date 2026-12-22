@@ -97,7 +97,7 @@ export interface ExecutionStart {
   threadId: string | undefined;
   resourceId: string | undefined;
   sharedExecution: boolean;
-  /** The run's memory store admitted it to its thread, so it takes no thread lease. */
+  /** The run takes no thread lease; see `RunRegistryEntry.threadAdmitted`. */
   threadAdmitted?: boolean;
 }
 
@@ -1052,7 +1052,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
    * Runs before a recovered run continues, after its memory fence is raised. A writable recovered run of a thread
    * must still be (or become) its thread's signal run, in one attempt: a thread another run took is refused, never
    * retired, from here. A saved end is replayed without running a step, so no step closes the run's signals: they
-   * are closed here, so the run does not keep the thread after its end is replayed.
+   * are closed here, so the run does not keep the thread after its end is replayed. A read-only run is neither admitted
+   * nor takes the lease.
    */
   async beforeRecoveredRun(
     run: ThreadAdmissionRun,
@@ -1061,10 +1062,10 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     entry: { threadAdmitted?: boolean },
   ): Promise<void> {
     const { threadId, resourceId } = readRunThread(workflowInput);
-    if (!threadId || !resourceId || workflowInput.state?.memoryConfig?.readOnly) return;
+    if (!threadId || !resourceId) return;
     const admit = await this.threadAdmission(run, 'recovery');
     if (!admit) return;
-    await admit({ threadId, resourceId });
+    if (!workflowInput.state?.memoryConfig?.readOnly) await admit({ threadId, resourceId });
     entry.threadAdmitted = true;
     const { executionFence } = run;
     if (
