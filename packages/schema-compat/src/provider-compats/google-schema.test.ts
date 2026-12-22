@@ -594,3 +594,18 @@ it('expands independent legacy Google references and cuts only the open cycle', 
       },
     });
 });
+
+it('checks nullability across recursive Gemini unions without revisiting the same definition', async () => {
+  const original = z.object({ maybe: z.string().nullable().optional(), label: z.string().optional() });
+  const input = () => ({
+    type: 'object',
+    properties: { maybe: { $ref: '#/definitions/Maybe' }, label: { $ref: '#/definitions/Label' } },
+    definitions: {
+      Maybe: { anyOf: [{ $ref: '#/definitions/Maybe' }, { type: 'null' }, { type: 'string' }] },
+      Label: { anyOf: [{ $ref: '#/definitions/Label' }, { type: 'string' }] },
+    },
+  });
+  const schema = { '~standard': { ...original['~standard'], jsonSchema: { input, output: input } } };
+  const result = await layer.processToCompatSchema(schema)['~standard'].validate({ maybe: null, label: null });
+  expect(result).toEqual({ value: { maybe: null } });
+});
