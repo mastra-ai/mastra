@@ -564,6 +564,9 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     throw new Error('This Knowledge storage adapter does not support an explicit Knowledge-only reset.');
   }
 
+  /** Cached token budget from the last scope read, if the store supplies one. @internal */
+  declare readonly pinnedMaxTokens?: number;
+
   /**
    * Scope declarations the store supplies itself, such as the scopes a hosted store's importers write
    * to, with their access rules. Knowledge merges them under its config's, reusing the answer for a
