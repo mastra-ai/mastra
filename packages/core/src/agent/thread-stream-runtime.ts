@@ -9110,7 +9110,10 @@ export class AgentThreadStreamRuntime {
         }
 
         if (options.untilSuspended && this.#isSuspendedRun(state, activeRunId)) return 'suspended';
-        const outcome = await this.#waitForRemoteRunToFinish(pubsub, key, activeRunId, options.untilSuspended, agent);
+        const outcome = await this.#waitForRemoteRunToFinish(pubsub, key, activeRunId, options.untilSuspended, {
+          agent,
+          threadId,
+        });
         if (options.untilSuspended && (outcome === 'suspended' || this.#isSuspendedRun(state, activeRunId))) {
           return 'suspended';
         }
@@ -9123,8 +9126,8 @@ export class AgentThreadStreamRuntime {
 
   /**
    * The wait `waitForCrossAgentThreadRun` makes for a run another process holds, for a run `agent`'s admission found
-   * holding the thread: until that run's terminal event, or until a recheck finds it no longer holds the thread. A
-   * run's settle gives the thread back before it releases its execution claim, so that release ends the wait.
+   * holding the thread: until that run's terminal event, or until the store names another run or a recheck finds its
+   * execution claim gone.
    * @internal
    */
   async waitForThreadRunToEnd(
@@ -9133,14 +9136,11 @@ export class AgentThreadStreamRuntime {
     runId: string,
     pubsub?: PubSub,
   ): Promise<void> {
-    await this.#waitForRemoteRunToFinish(
-      pubsub,
-      this.#threadKey(thread.resourceId, thread.threadId),
-      runId,
-      false,
+    await this.#waitForRemoteRunToFinish(pubsub, this.#threadKey(thread.resourceId, thread.threadId), runId, false, {
       agent,
-    );
-    await this.#waitForRunClaimRelease({ agent, runId }, () => true);
+      threadId: thread.threadId,
+      admitting: true,
+    });
   }
 
   /**
@@ -9202,9 +9202,26 @@ export class AgentThreadStreamRuntime {
     key: string,
     runId: string,
     untilSuspended = false,
-    /** The waiting agent: when its memory store admits runs, the store's holder says whether `runId` still holds. */
-    agent?: Agent<any, any, any, any>,
+    /**
+     * The waiting agent: when its memory store admits runs, the store's holder says whether `runId` still holds.
+     * `admitting`: the store refused the agent's run the thread, so `runId` is the store's holder.
+     */
+    waiter?: { agent: Agent<any, any, any, any>; threadId: string; admitting?: boolean },
   ): Promise<'ended' | 'suspended'> {
+    const store =
+      waiter &&
+      (await admittedOrLeased<SignalRunAdmissionStore | undefined>(
+        waiter.agent,
+        admitting => admitting,
+        () => undefined,
+      ));
+    // Whether the store names another run than `runId`, none counting only for a run the store named before. A read
+    // that fails says nothing.
+    const movedOn = async () => {
+      if (!store) return false;
+      const holder = await store.getSignalRun({ threadId: waiter!.threadId }).catch(() => runId);
+      return holder !== runId && (holder !== null || !!waiter!.admitting);
+    };
     const resolvedPubSub = this.#getPubSub(pubsub);
     const { provider, isFallback } = this.#resolveLeaseProvider(resolvedPubSub);
     const topic = this.#threadTopic(key);
@@ -9255,26 +9272,26 @@ export class AgentThreadStreamRuntime {
     };
     // A run the waiting agent's engine admits holds no lease: its execution claim says whether it still runs, and a
     // claim that can't be read says nothing.
-    const checkClaim = async (waiting: Agent<any, any, any, any>) => {
+    const checkClaim = async (agent: Agent<any, any, any, any>) => {
       if (settled) return;
-      const claim = await this.#readRunClaimInTime({ agent: waiting, runId });
+      const claim = await this.#readRunClaimInTime({ agent, runId });
       if (settled) return;
-      if (claim === 'released' || claim === 'unfenced') {
+      if (claim === 'released' || claim === 'unfenced' || (await movedOn())) {
         clearRemoteActive();
         finish();
         return;
       }
-      timer = setTimeout(() => void check(), AGENT_THREAD_LEASE_TTL_MS);
+      if (!settled) timer = setTimeout(() => void check(), AGENT_THREAD_LEASE_TTL_MS);
     };
-    const check = () => (agent ? admittedOrLeased(agent, () => checkClaim(agent), checkLease) : checkLease());
+    const check = () => (store ? checkClaim(waiter!.agent) : checkLease());
     const onEvent: EventCallback = async (event, ack) => {
       const data = event.data as AgentThreadStreamRuntimeEvent | undefined;
-      const isTerminal =
-        (data?.type === 'run-completed' ||
-          data?.type === 'run-aborted' ||
-          data?.type === 'run-failed' ||
-          data?.type === 'run-discarded') &&
-        data.runId === runId;
+      const isEnd =
+        data?.type === 'run-completed' ||
+        data?.type === 'run-aborted' ||
+        data?.type === 'run-failed' ||
+        data?.type === 'run-discarded';
+      const isTerminal = isEnd && data.runId === runId;
       // Acknowledge every delivered event, not just the terminal one — this is a
       // private fan-out subscription, so anything left unacked stays pending on
       // the backend. The terminal ack completes before the waiter resolves so
@@ -9290,18 +9307,31 @@ export class AgentThreadStreamRuntime {
       } else if (untilSuspended && data?.type === 'run-suspended' && data.runId === runId) {
         outcome = 'suspended';
         finish();
+      } else if ((isEnd || data?.type === 'run-registered') && !settled && (await movedOn())) {
+        // Another run started or ended on the thread after it took it over from `runId`, which may never end itself.
+        clearRemoteActive();
+        finish();
       }
     };
 
     try {
-      await resolvedPubSub.subscribe(topic, onEvent);
+      // An admission wait asks the store below, so events from before it say nothing more; replayed, an old end of
+      // `runId` would end the wait while the run goes on.
+      await resolvedPubSub
+        .subscribe(topic, onEvent, waiter?.admitting ? { startFrom: 'latest' } : undefined)
+        .catch(error => {
+          // The claim recheck ends an admitted wait that hears no events.
+          if (!store) throw error;
+        });
       subscribed = true;
+      // The thread may have moved on before this subscription could see it.
+      if (waiter?.admitting && (await movedOn())) finish();
       // It may have parked before this subscription could see it.
       if (untilSuspended && this.#isSuspendedRun(this.#getState(resolvedPubSub), runId)) {
         outcome = 'suspended';
         finish();
       }
-      if (!isFallback) timer = setTimeout(() => void check(), AGENT_THREAD_LEASE_TTL_MS);
+      if (!settled && (store || !isFallback)) timer = setTimeout(() => void check(), AGENT_THREAD_LEASE_TTL_MS);
       await wait;
     } catch {
       finish();

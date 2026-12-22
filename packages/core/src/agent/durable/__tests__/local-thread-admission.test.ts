@@ -197,6 +197,77 @@ describe.each<Engine>(['default', 'evented'])('thread admission on one InMemoryS
     expect(seesInOrder(prompts[1]!, 'first question', 'second question')).toBe(true);
   }, 30_000);
 
+  // An in-process bus replays nothing. Here the first turn ends after the second read it as running and before the
+  // second listens for its end; the second must still run at once, not at the 15 s recheck of the first one's claim.
+  it('a message runs at once when the turn it found running ends before it starts to wait', async () => {
+    const storage = new InMemoryStore();
+    const prompts: Prompt[] = [];
+    let release!: () => void;
+    const holds = new Map([['first question', new Promise<void>(resolve => (release = resolve))]]);
+    const bus = new EventEmitterPubSub();
+    const first = startMastra(engine, storage, prompts, holds, bus);
+    const second = startMastra(engine, storage, prompts, holds, bus);
+    const firstTurn = await first.stream('first question', { memory });
+    const firstText = textOf(firstTurn);
+    await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(1);
+
+    const { store, admit } = await watchAdmissions(storage);
+    const workflows = (await storage.getStore('workflows'))!;
+    const readClaim = workflows.getRunOwnership.bind(workflows);
+    let ended = false;
+    vi.spyOn(workflows, 'getRunOwnership').mockImplementation(async args => {
+      const claim = await readClaim(args);
+      if (args.runId !== firstTurn.runId || ended || !admit.mock.calls.length) return claim;
+      ended = true;
+      release();
+      await firstText;
+      await expect.poll(() => store.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+      await expect.poll(async () => (await readClaim(args))?.live ?? false, { timeout: 10_000 }).toBe(false);
+      return claim;
+    });
+
+    const startedAt = Date.now();
+    expect(await textOf(await second.stream('second question', { memory }))).toBe('answer to: second question');
+    expect(ended).toBe(true);
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+    expect(seesInOrder(prompts[1]!, 'first question', 'second question')).toBe(true);
+  }, 30_000);
+
+  // A turn gives its thread back before its end is announced, however slow the store: the message waiting for it hears
+  // the end once and finds the thread free, instead of waiting for the 15 s recheck of the turn's claim.
+  it.each(['finishes', 'is stopped'])(
+    'a message waiting for a turn that %s runs once it ends',
+    async how => {
+      const storage = new InMemoryStore();
+      const prompts: Prompt[] = [];
+      let release!: () => void;
+      const holds = new Map([['first question', new Promise<void>(resolve => (release = resolve))]]);
+      const bus = new EventEmitterPubSub();
+      const first = startMastra(engine, storage, prompts, holds, bus);
+      const second = startMastra(engine, storage, prompts, holds, bus);
+      const { store, admit } = await watchAdmissions(storage);
+      const close = store.closeSignalRun.bind(store);
+      vi.spyOn(store, 'closeSignalRun').mockImplementation(async args => {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        return close(args);
+      });
+      const firstText = textOf(await first.stream('first question', { memory }));
+      await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(1);
+      const secondTurn = second.stream('second question', { memory });
+      await expect.poll(async () => (await admit.mock.results[1]?.value)?.acquired, { timeout: 10_000 }).toBe(false);
+
+      const endedAt = Date.now();
+      if (how === 'is stopped') {
+        await first.__abortThreadStreamAcrossProcesses({ resourceId: memory.resource, threadId: memory.thread });
+      }
+      release();
+      await firstText;
+      expect(await textOf(await secondTurn)).toBe('answer to: second question');
+      expect(Date.now() - endedAt).toBeLessThan(5_000);
+    },
+    30_000,
+  );
+
   // An abort reaches the turn through the bus it runs on: the other Mastra stops it when they share one bus object,
   // and on its own local bus finds nothing to stop and says so, as with the lease.
   it.each([

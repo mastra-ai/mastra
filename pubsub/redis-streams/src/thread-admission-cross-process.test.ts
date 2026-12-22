@@ -1316,6 +1316,84 @@ describe('a thread runs one turn at a time across servers', () => {
       expect(await d.pendingSignals()).toEqual([]);
       expect(await (await d.store.getStore('memory'))!.getSignalRun({ threadId: d.thread.threadId })).toBeNull();
     }, 180_000);
+
+    // Both turns find the parked turn. The loser reads it while the winner is taking it over, so the run it waits for
+    // never ends: only the winner's own start and end can wake it. At the default lease TTL, whose recheck comes 15 s
+    // after the wait began.
+    it('of two turns that find the same stale holder, the one that lost runs as soon as the winner ends', async () => {
+      const d = await start(engine);
+      const defaultTtl = { MASTRA_AGENT_THREAD_LEASE_TTL_MS: undefined };
+      const [owner, b, c] = await Promise.all([
+        d.server('owner', defaultTtl),
+        d.server('b', defaultTtl),
+        d.server('c', defaultTtl),
+      ]);
+      owner.send({ cmd: 'park', text: 'pay: the invoice' });
+      const { runId } = await owner.next('parked');
+      const workflows = (await d.store.getStore('workflows'))!;
+      await until(async () => !(await workflows.getRunOwnership({ runId }))?.live, 'the parked turn to settle');
+
+      d.hold('admit-past');
+      b.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      await until(() => b.all('admitting-past')[0], 'the winner to take the parked turn over');
+      c.send({ cmd: 'stream', text: 'queued: and now?' });
+      await until(() => c.all('admission-refused')[0], 'the loser to be refused');
+      d.release('admit-past');
+      const [second, third] = await Promise.all([b.next('done'), c.next('done')]);
+
+      expect([second.error, third.error]).toEqual([undefined, undefined]);
+      const [winnerClose, loserOpen] = [await d.closed('second'), await d.opened('Q')];
+      expect(loserOpen.replies).toContain(second.reply);
+      expect(loserOpen.at).toBeGreaterThan(winnerClose.at);
+      expect(loserOpen.at - winnerClose.at).toBeLessThan(5_000);
+    }, 180_000);
+
+    // The end of a stopped or failed turn is announced on its own path, not by the turn's last step. At the default
+    // lease TTL, as above.
+    it.each(['is stopped', 'fails'])(
+      'a turn waiting for one that %s runs as soon as that one ends',
+      async how => {
+        const d = await start(engine);
+        const defaultTtl = { MASTRA_AGENT_THREAD_LEASE_TTL_MS: undefined };
+        const [owner, waiter] = await Promise.all([
+          d.server('owner', { ...defaultTtl, ...(how === 'fails' ? { FAIL_REPLY_SAVE: '1' } : {}) }),
+          d.server('waiter', { ...defaultTtl, ...(engine === 'evented' ? { NO_WORKERS: '1' } : {}) }),
+        ]);
+        d.hold('first');
+        owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+        await d.opened('first');
+        waiter.send({ cmd: 'stream', text: 'ask: what is my name?' });
+        expect(await d.waitedOrWent('second')).toBe('waited');
+        if (how === 'fails') d.release('first');
+        else owner.send({ cmd: 'abort', ...d.thread });
+
+        const done = await waiter.next('done');
+        expect(done.error).toBeUndefined();
+        expect((await d.opened('second')).at - (await d.closed('first')).at).toBeLessThan(5_000);
+      },
+      180_000,
+    );
+
+    // Google Cloud Pub/Sub has no leases. A server that dies there publishes no end either, so the waiting turn must
+    // find out from the dead turn's claim.
+    it('on a broker without leases, a turn waiting for a server that dies runs once its claim has lapsed', async () => {
+      const d = await start(engine);
+      const leaseless = { NO_LEASES: '1' };
+      const owner = await d.server('owner', leaseless);
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      await d.opened('first');
+      // Started only now, so no worker of its ran a step of the turn, which would keep the turn's claim live.
+      const waiter = await d.server('waiter', leaseless);
+      waiter.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      expect(await d.waitedOrWent('second')).toBe('waited');
+      await owner.kill();
+      d.release('first');
+
+      const done = await waiter.next('done', 60_000);
+      expect(done.error).toBeUndefined();
+      expect(done.reply).toBe('name-known:true');
+    }, 180_000);
   });
 
   describe.each([
