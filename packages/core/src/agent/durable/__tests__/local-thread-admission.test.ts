@@ -386,6 +386,56 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     expect(leaseCalls.flatMap(spy => spy.mock.calls.filter(([leaseKey]) => leaseKey === key))).toEqual([]);
   }, 30_000);
 
+  // The queued message's start asks the memory function which store holds the thread. The next message finds that start
+  // already on the thread.
+  it('a message sent while a queued message is still asking for the thread is answered in the same turn', async () => {
+    const storage = new InMemoryStore();
+    const prompts: Prompt[] = [];
+    let release!: () => void;
+    const holds = new Map([['first question', new Promise<void>(resolve => (release = resolve))]]);
+    const ownMemory = new MockMemory({ storage, options: { lastMessages: 20 } });
+    let open!: () => void;
+    const opened = new Promise<void>(resolve => (open = resolve));
+    let asked = false;
+    let isHeld = false;
+    const agentMemory = async () => {
+      if (isHeld) {
+        asked = true;
+        await opened;
+      }
+      return ownMemory;
+    };
+    const agent = startMastra(engine, storage, prompts, holds, undefined, undefined, agentMemory as never);
+    const { store, admit } = await watchAdmissions(storage);
+    const target = { resourceId: memory.resource, threadId: memory.thread };
+    const firstTurn = await agent.stream('first question', { memory });
+    const firstText = textOf(firstTurn);
+    await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(1);
+    const queued = await agent.queueMessage('second question', target).accepted;
+
+    isHeld = true;
+    release();
+    await firstText;
+    await expect.poll(() => asked, { timeout: 10_000 }).toBe(true);
+    let isAnswered = false;
+    const joined = agent.sendSignal({ type: 'user', contents: 'third question' }, target).accepted.finally(() => {
+      isAnswered = true;
+    });
+    // Nothing has stored the message yet, so its sender must not be told that it was delivered.
+    await new Promise(resolve => setImmediate(resolve));
+    expect(isAnswered).toBe(false);
+    open();
+
+    expect(await joined).toMatchObject({ action: 'deliver', runId: queued.runId });
+    await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(2);
+    await expect.poll(() => store.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+    expect(admit).toHaveBeenCalledTimes(2);
+    expect(prompts).toHaveLength(2);
+    const asks = JSON.stringify(prompts[1]).match(/(second|third) question/g);
+    expect(asks).toEqual(['second question', 'third question']);
+    expect(await store.listPendingSignals({ threadId: memory.thread })).toEqual([]);
+  }, 30_000);
+
   // The wake asks the agent's memory function whether its run is admitted; when that one call fails, it takes the
   // thread lease, but the run it starts asks again and is admitted.
   it('a woken run that is admitted after its wake took the thread lease gives the lease back', async () => {

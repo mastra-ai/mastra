@@ -776,6 +776,25 @@ describe('a thread runs one turn at a time across servers', () => {
       180_000,
     );
 
+    // The turn answers `persist` for a message pinned to it, and the sending server has to save it.
+    it.each(['persist', 'discard'])(
+      'a message meant for the running turn, to be saved while it runs, is saved from a server that never saw it (ifIdle %s)',
+      async idle => {
+        const { d, owner, cold, runId } = await turnRunningElsewhere();
+        cold.send({ cmd: 'signal', active: 'persist', idle, pin: runId, text: 'SIGNAL_T kept' });
+        expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'persist' } });
+        expect(await storedWith(d, 'SIGNAL_T kept')).toBe(1);
+        const done = owner.next('done');
+        d.release('first');
+
+        expect(await done).toMatchObject({ reply: 'noted' });
+        expect(d.events('model-open').filter(call => call.signal)).toEqual([]);
+        expect(await storedWith(d, 'SIGNAL_T kept')).toBe(1);
+        expect(await d.pendingSignals()).toEqual([]);
+      },
+      180_000,
+    );
+
     // The rule of #34045, on a server that never saw the thread.
     it.each(['wake', 'persist', 'discard'])(
       'a message meant for one run, sent with ifIdle %s from a server that never saw the thread, never lands in another run',
