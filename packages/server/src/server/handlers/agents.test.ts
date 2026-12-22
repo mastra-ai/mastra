@@ -5777,7 +5777,7 @@ describe('Agent Routes Authorization', () => {
         threadId: 'client-thread',
       } as any)) as ReadableStream;
 
-      expect(capturedTarget).toEqual({ resourceId: 'user-a', threadId: 'subscribe-thread-from-context' });
+      expect(capturedTarget).toMatchObject({ resourceId: 'user-a', threadId: 'subscribe-thread-from-context' });
       const reader = stream.getReader();
       await expect(reader.read()).resolves.toEqual({ value: chunk, done: false });
       expect(abort).not.toHaveBeenCalled();
@@ -5785,6 +5785,35 @@ describe('Agent Routes Authorization', () => {
       await reader.cancel();
       expect(abort).not.toHaveBeenCalled();
       expect(unsubscribe).toHaveBeenCalledTimes(1);
+    });
+
+    it('should end quietly when the client disconnects while the subscription is still being set up (#32304)', async () => {
+      await mockMemory.createThread({
+        threadId: 'subscribe-thread-disconnect',
+        resourceId: 'user-a',
+        title: 'Subscribe Disconnect',
+      });
+      const client = new AbortController();
+      const subscribeToThread = vi.fn(
+        ({ abortSignal }: { abortSignal: AbortSignal }) =>
+          new Promise((_, reject) => abortSignal.addEventListener('abort', () => reject(abortSignal.reason))),
+      );
+      (mockAgent as any).subscribeToThread = subscribeToThread;
+
+      const opening = SUBSCRIBE_AGENT_THREAD_ROUTE.handler({
+        mastra,
+        agentId: 'test-agent',
+        requestContext: createContextWithReservedKeys({ resourceId: 'user-a' }),
+        abortSignal: client.signal,
+        resourceId: 'user-a',
+        threadId: 'subscribe-thread-disconnect',
+        withInitialHistory: true,
+      } as any) as Promise<ReadableStream>;
+      await vi.waitFor(() => expect(subscribeToThread).toHaveBeenCalled());
+      client.abort();
+
+      const stream = await opening;
+      await expect(stream.getReader().read()).resolves.toEqual({ value: undefined, done: true });
     });
 
     it('should emit heartbeat comments while a subscription stream is idle', async () => {
@@ -5858,6 +5887,7 @@ describe('Agent Routes Authorization', () => {
         threadId: 'subscribe-thread-history',
         withInitialHistory: { perPage: 10 },
         requestContext,
+        abortSignal: expect.any(AbortSignal),
       });
     });
 
@@ -5887,6 +5917,78 @@ describe('Agent Routes Authorization', () => {
         permission: 'memory:read',
         context: expect.objectContaining({ resourceId: 'user-a' }),
       });
+    });
+
+    it('closes the thread stream if the client disconnects while the subscription is opening', async () => {
+      const abort = new AbortController();
+      const opening = SUBSCRIBE_AGENT_THREAD_ROUTE.handler({
+        mastra,
+        agentId: 'test-agent',
+        requestContext: createContextWithReservedKeys({ resourceId: 'user-a' }),
+        abortSignal: abort.signal,
+        threadId: 'opening-thread',
+        withInitialHistory: true,
+      });
+      abort.abort();
+
+      const stream = (await opening) as ReadableStream;
+      const reader = stream.getReader();
+      try {
+        await expect(reader.read()).resolves.toEqual({ done: true, value: undefined });
+      } finally {
+        await reader.cancel();
+      }
+    });
+
+    it('unsubscribes without a heartbeat if the client disconnects while subscribeToThread is pending', async () => {
+      vi.useFakeTimers();
+      try {
+        await mockMemory.createThread({
+          threadId: 'subscribe-thread-pending-abort',
+          resourceId: 'user-a',
+          title: 'Subscribe Pending Abort',
+        });
+        const abortController = new AbortController();
+        const unsubscribe = vi.fn();
+        let started!: () => void;
+        const subscribeStarted = new Promise<void>(resolve => {
+          started = resolve;
+        });
+        let release!: () => void;
+        (mockAgent as any).subscribeToThread = vi.fn(async () => {
+          started();
+          await new Promise<void>(resolve => {
+            release = resolve;
+          });
+          return {
+            activeRunId: () => null,
+            abort: vi.fn(),
+            unsubscribe,
+            stream: (async function* () {
+              await new Promise(() => {});
+            })(),
+          };
+        });
+
+        const opening = SUBSCRIBE_AGENT_THREAD_ROUTE.handler({
+          mastra,
+          agentId: 'test-agent',
+          requestContext: createContextWithReservedKeys({ resourceId: 'user-a' }),
+          abortSignal: abortController.signal,
+          resourceId: 'user-a',
+          threadId: 'subscribe-thread-pending-abort',
+        } as any);
+        await subscribeStarted;
+        abortController.abort();
+        release();
+
+        const stream = (await opening) as ReadableStream;
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+        await expect(stream.getReader().read()).resolves.toEqual({ value: undefined, done: true });
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('should clear heartbeat timers when an idle subscription stream is aborted', async () => {

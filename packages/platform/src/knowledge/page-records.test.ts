@@ -48,6 +48,19 @@ async function service(...responses: { status?: number; body?: unknown }[]) {
 }
 type Store = Awaited<ReturnType<typeof service>>['store'];
 
+it('sends scalar filters unchanged and rejects values JSON would silently convert to null', async () => {
+  const { store, calls } = await service({ body: { result: { pages: [] } } }, { body: { result: [] } });
+  const properties = { status: 'open', threadId: 't1', active: false, count: 0, due: null };
+  await store.listPages({ read: 'all', properties });
+  await store.searchPages({ read: 'all', properties, query: '' });
+  expect(calls.map(call => call.input)).toEqual([
+    { read: 'all', properties },
+    { read: 'all', properties, query: '' },
+  ]);
+  await expect(store.listPages({ read: 'all', properties: { count: NaN } })).rejects.toThrow(RangeError);
+  expect(calls).toHaveLength(2);
+});
+
 it('sends public facts in record on ordinary page operations', async () => {
   const { store, calls } = await service();
   expect(await store.createPage({ ...create, record })).toEqual(summary);

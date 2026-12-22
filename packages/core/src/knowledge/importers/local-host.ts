@@ -45,7 +45,7 @@ import {
   knowledgeImportBodyHash,
   parseKnowledgeImportTarget,
 } from './sink';
-import type { KnowledgeImportEmbedJob } from './sink';
+import type { ImportWork, KnowledgeImportEmbedJob } from './sink';
 import { isKnowledgeImporterSequenceOp } from './types';
 import type {
   KnowledgeImportCounts,
@@ -777,12 +777,39 @@ export function createLocalKnowledgeImporterHost(
       const { storage, importers: rootImporters } = await storageAndImporters();
       const flushStarted = Date.now();
       const budgetAt = flushStarted + (options.flushBudgetMs ?? DEFAULT_FLUSH_BUDGET_MS);
+      // Measure the transaction, including retries under a shorter lease. The final stage includes rollback.
+      const elapsed = { begin: 0, locks: 0, checks: 0, pages: 0, items: 0, receipt: 0 };
+      let stage: keyof typeof elapsed = 'begin';
+      let since = performance.now();
+      const enter = (next: keyof typeof elapsed) => {
+        const now = performance.now();
+        elapsed[stage] += now - since;
+        since = now;
+        stage = next;
+      };
+      // Keep the last write attempt's counters outside its transaction so rollback cannot erase them.
+      let currentWrite: { tx: KnowledgeStorage; work: ImportWork } | undefined;
+      const warnTimeout = (error: unknown, failedStage = stage) => {
+        if (timedOut(error)) {
+          enter(stage);
+          const timings = Object.entries(elapsed)
+            .map(([name, ms]) => `${name}Ms=${Math.round(ms)}`)
+            .join(' ');
+          const counters = currentWrite
+            ? ` fallbackReason=${currentWrite.work.fallbackReason} moves=${currentWrite.work.moves} linkingVisits=${currentWrite.work.linkingVisits} sqlStatements=${currentWrite.tx.getTransactionStatementCount?.() ?? 'unknown'}`
+            : '';
+          writer.warn(
+            `Knowledge importer flush timeout: run=${flush.runId} seq=${flush.seq} stage=${failedStage} ${timings}${counters}`,
+          );
+        }
+      };
       // A committed receipt never changes, so its replay must not depend on the run still being live:
       // a lost ack is resent after the run's deadline or after it finished. Look it up first, bounded by
       // the flush budget alone.
       const replayed = await storage
         .transaction(tx => tx.importers!.getFlush(flush.runId, flush.generation, flush.seq), { deadlineAt: budgetAt })
         .catch(error => {
+          warnTimeout(error);
           throw hostError(error);
         });
       if (replayed) {
@@ -805,6 +832,7 @@ export function createLocalKnowledgeImporterHost(
         rootImporters.readWriterGuard(),
         rootImporters.getRun(flush.runId),
       ]).catch(error => {
+        warnTimeout(error);
         throw hostError(error);
       });
       if (leaseMs === undefined && peekRun?.deadlineAt && peekRun.deadlineAt.getTime() <= Date.now()) {
@@ -826,6 +854,7 @@ export function createLocalKnowledgeImporterHost(
       const fenced = leaseMs !== undefined && storage.getCapabilities().enforcesTransactionDeadline === true;
       if (fenced && peekRun) {
         const cutoff = await localTimeOf(rootImporters, liveUntil(peekRun)).catch(error => {
+          warnTimeout(error);
           throw hostError(error);
         });
         // A cutoff already past is left to the locked check, after the receipt recheck.
@@ -842,6 +871,9 @@ export function createLocalKnowledgeImporterHost(
         const write = (deadlineAt: number) =>
           storage.transaction(
             async tx => {
+              const work: ImportWork = { moves: 0, linkingVisits: 0, fallbackReason: 'none' };
+              currentWrite = { tx: unwrapKnowledgeStorage(tx), work };
+              enter('locks');
               await tx.lockStructure();
               fallbackWarning = undefined;
               pathsUnsupported = false;
@@ -849,6 +881,7 @@ export function createLocalKnowledgeImporterHost(
               // Guard before run (O2 lock order); exclusive only until the first write is marked.
               const guard = await importers.lockWriterGuard(peek.firstWriteAt ? 'share' : 'update');
               const run = await importers.lockRun(flush.runId);
+              enter('checks');
               const stored = await importers.getFlush(flush.runId, flush.generation, flush.seq);
               if (stored) {
                 if (stored.digest !== digest) {
@@ -882,7 +915,9 @@ export function createLocalKnowledgeImporterHost(
               const restart = hostState[KNOWLEDGE_IMPORT_SETTLE_RESTART_KEY] ?? '';
               const restarting = restart !== (hostState[KNOWLEDGE_IMPORT_SETTLE_SEEN_KEY] ?? '');
               const declared = options.propertySchemas?.(binding.importer);
+              enter('pages');
               const applied = await applyKnowledgeImportFlush({
+                work,
                 schemas: writer.schemas,
                 storage: tx,
                 importers,
@@ -926,6 +961,7 @@ export function createLocalKnowledgeImporterHost(
               // commit still is, as the settle work it rolls back may be what ran long.
               const wasSettling = settling;
               settling = false;
+              enter('items');
               const sequenced = await applyKnowledgeImportSequenceOps({
                 storage: tx,
                 importers,
@@ -940,6 +976,7 @@ export function createLocalKnowledgeImporterHost(
                 writtenBy: resolvedAuthor.author,
                 schema: name => writer.schema(name),
               });
+              enter('receipt');
               settling = wasSettling;
               const refused = [...applied.refused, ...sequenced.refused];
               const settled = applied.settle;
@@ -1026,8 +1063,12 @@ export function createLocalKnowledgeImporterHost(
         let receipt: KnowledgeImporterFlushReceipt | undefined;
         for (let attempt = 1; receipt === undefined; attempt++) {
           try {
+            currentWrite = undefined;
+            enter('begin');
             receipt = await write(deadlineAt);
           } catch (error) {
+            // A binding error surfaced under the lock was captured before transaction entry.
+            warnTimeout(error, 'error' in resolvedAuthor && error === resolvedAuthor.error ? 'begin' : stage);
             if (!(error instanceof LeaseCutoff)) throw error;
             if (attempt >= MAX_LEASE_BOUND_ATTEMPTS) {
               throw new KnowledgeImporterHostError('The flush could not be bounded by its run lease; resend it.', 503);
