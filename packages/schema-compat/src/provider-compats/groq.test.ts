@@ -1,3 +1,5 @@
+import { compile } from '@mastra/schema-compat/validation-runtime';
+import type { JSONSchema7 } from 'json-schema';
 import { describe, it, expect } from 'vitest';
 import type { ModelInformation } from '../types';
 import { OpenAISchemaCompatLayer } from './openai';
@@ -108,4 +110,70 @@ it('retains a false Groq intersection member rather than allowing every value', 
   );
   const wire = layer.processToJSONSchema({ type: 'object', properties: { blocked: { allOf: [false] } } });
   expect(wire.properties?.blocked).toEqual({ allOf: [false] });
+});
+
+describe('non-strict Groq arguments', () => {
+  const layer = new OpenAISchemaCompatLayer(
+    { provider: 'groq.chat', modelId: 'openai/gpt-oss-120b', supportsStructuredOutputs: false },
+    { strict: false },
+  );
+  it.each(['closed', 'reference', 'unknown', 'overlap', 'open'])(
+    'preserves %s intersection constraints and a valid witness',
+    async mode => {
+      let seed = 74107;
+      for (let i = 0; i < 5; i++) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        const key = `k${seed % 97}`;
+        const a: JSONSchema7 = { type: 'object', properties: { [key]: { type: 'string' } }, required: [key] };
+        const b: JSONSchema7 = { type: 'object', properties: { count: { type: 'number' } }, required: ['count'] };
+        if (mode === 'closed') {
+          a.additionalProperties = false;
+          b.required = [];
+        }
+        if (mode === 'overlap') b.properties = { ...b.properties, [key]: { type: 'string', minLength: 1 } };
+        if (mode === 'unknown') Object.assign(a, { 'x-custom': true });
+        const first = mode === 'reference' ? { $ref: '#/definitions/Base' } : a;
+        const schema: JSONSchema7 = {
+          type: 'object',
+          properties: { value: { allOf: i % 2 ? [first, b] : [b, first] } },
+          required: ['value'],
+          definitions: { Base: a },
+        };
+        const wire = layer.processToJSONSchema(schema);
+        const original = compile(schema);
+        const sent = compile(wire);
+        const valid = { value: { [key]: 'x', ...(mode === 'closed' ? {} : { count: i }) } };
+        expect(original.validate(valid)).toBe(true);
+        expect(sent.validate(valid)).toBe(true);
+        const compat = layer.processToCompatSchema(schema);
+        expect(await compat['~standard'].validate(valid)).toEqual({ value: valid });
+        for (const value of [{}, { [key]: 'x' }, { [key]: 'x', count: i }, { count: i }, { [key]: '', count: i }]) {
+          if (!original.validate({ value })) expect(sent.validate({ value })).toBe(false);
+        }
+        if (mode === 'open')
+          expect(wire.properties?.value).toMatchObject({ type: 'object', additionalProperties: false });
+        else expect(wire.properties?.value).toHaveProperty('allOf');
+      }
+    },
+  );
+  it('decodes both sides of a shared oneOf property', async () => {
+    const config = (key: string): JSONSchema7 => ({ type: 'object', properties: { [key]: { type: 'string' } } });
+    const schema = layer.processToCompatSchema({
+      type: 'object',
+      properties: {
+        value: {
+          type: 'object',
+          properties: { config: config('q') },
+          oneOf: ['a', 'b'].map(kind => ({
+            type: 'object' as const,
+            properties: { kind: { const: kind }, config: config(kind) },
+            required: ['kind'],
+          })),
+        },
+      },
+    });
+    expect(await schema['~standard'].validate({ value: { kind: 'b', config: { q: null, b: null } } })).toEqual({
+      value: { value: { kind: 'b', config: { q: undefined, b: undefined } } },
+    });
+  });
 });
