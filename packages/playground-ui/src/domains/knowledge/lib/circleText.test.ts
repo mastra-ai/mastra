@@ -8,4 +8,9 @@ describe('wrappedLineCount', () => {
     expect(wrappedLineCount('FAQ', 10)).toBe(1);
     expect(wrappedLineCount('', 10)).toBe(0);
   });
+
+  it('breaks after a colon too, with no space, as the circle does', () => {
+    expect(wrappedLineCount('aaaaa:bbbbb:ccccc:ddddd:eeeee:fffff', 10)).toBe(6);
+    expect(wrappedLineCount('role:acme:admin', 10)).toBe(2);
+  });
 });

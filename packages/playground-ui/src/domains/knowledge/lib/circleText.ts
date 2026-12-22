@@ -6,19 +6,25 @@ export function fitWords(text: string, maxChars: number): string {
     .join('');
 }
 
-/** How many lines the text wraps to at `maxChars` a line, words kept whole, the way the circle lays its name out. */
+/**
+ * How many lines the text wraps to at `maxChars` a line, the way the circle lays its name out: words kept whole,
+ * breaking at spaces and after a colon (the circle puts a break opportunity there, with no space).
+ */
 export function wrappedLineCount(text: string, maxChars: number): number {
-  const words = fitWords(text, maxChars).split(/\s+/).filter(Boolean);
+  const pieces = fitWords(text, maxChars)
+    .split(/\s+/)
+    .filter(Boolean)
+    .flatMap(word => word.split(/(?<=:)/).map((part, index) => ({ part, spaced: index === 0 })));
   let lines = 0;
   let used = 0;
-  for (const word of words) {
-    const needed = used === 0 ? word.length : used + 1 + word.length;
+  for (const { part, spaced } of pieces) {
+    const needed = used + (spaced ? 1 : 0) + part.length;
     if (used > 0 && needed <= maxChars) {
       used = needed;
       continue;
     }
     lines += 1;
-    used = word.length;
+    used = part.length;
   }
   return lines;
 }
