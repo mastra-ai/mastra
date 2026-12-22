@@ -1798,7 +1798,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
         notes: [],
         holders: [],
         subtrees: [],
-        linkTargets: removed,
+        linkTargets: [...removed],
         bindings: removed.length > 0,
         inPlace: removed.length === 0,
       };
@@ -1830,6 +1830,8 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
           (page!.parentId !== destination.id || (keyed(op) && page!.key !== leafOf(op)))
         ) {
           out.subtrees.push(page!.id);
+          // The subtree read returns descendants only. The moving page also has incoming links.
+          out.linkTargets.push(op.item.sourceId);
           if (page!.parentId) left.add(page!.parentId);
         }
         if (!op.item.path) continue;
