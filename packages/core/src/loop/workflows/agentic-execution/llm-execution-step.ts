@@ -5,7 +5,7 @@ import { APICallError } from '@internal/ai-sdk-v5';
 import type { StepResult, ToolChoice, ToolSet } from '@internal/ai-sdk-v5';
 import { wrapSchemaWithNullTransform } from '@mastra/schema-compat';
 import type { Agent, StructuredOutputOptions } from '../../../agent';
-import { needsNullToUndefined } from '../../../agent/durable/structured-output-null-transform';
+import { convertsStructuredOutputNulls } from '../../../agent/durable/structured-output-null-transform';
 import type { MessageList } from '../../../agent/message-list';
 import { isDownloadAssetsError } from '../../../agent/message-list/prompt/download-assets';
 import { startRunStep } from '../../../agent/run-lease-fence';
@@ -51,7 +51,7 @@ import {
 } from '../../../processors/trailing-assistant-guard';
 import { RequestContext } from '../../../request-context';
 import { getToolDefinitionsForTracing } from '../../../stream/aisdk/v5/compat/prepare-tools';
-import { execute, sendsNativeResponseFormat, sendsStrictJsonSchema } from '../../../stream/aisdk/v5/execute';
+import { execute, sendsNativeResponseFormat } from '../../../stream/aisdk/v5/execute';
 import { DefaultStepResult } from '../../../stream/aisdk/v5/output-helpers';
 import { safeEnqueue } from '../../../stream/base';
 import { MastraModelOutput, persistProcessorDataChunk } from '../../../stream/base/output';
@@ -1888,21 +1888,10 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         // of that fresh id cannot take the committed record with it.
         await commitCarriedEagerWork(currentMessageId);
 
-        const primary = models[0];
-        const primaryConvertsNulls =
-          !!primary &&
-          needsNullToUndefined(primary.model, mergeProviderOptions(providerOptions, primary.providerOptions));
-        const convertsNulls = (
-          answering: MastraLanguageModel,
-          answeringOptions: SharedProviderOptions | undefined,
-          answeringOutput: StructuredOutputOptions<OUTPUT> | undefined,
-        ) =>
-          // The primary keeps the provider-name check agents have always applied to it. Any other model
-          // converts when that check does, as it did for the whole run before, or when its own request
-          // is actually sent as strict json_schema.
-          answering === primary?.model
-            ? needsNullToUndefined(answering, answeringOptions)
-            : primaryConvertsNulls || sendsStrictJsonSchema(answeringOutput, answering, answeringOptions);
+        const primary = models[0] && {
+          model: models[0].model,
+          providerOptions: mergeProviderOptions(providerOptions, models[0].providerOptions),
+        };
         const currentStep: {
           messageId: string;
           model: MastraLanguageModel;
@@ -2176,7 +2165,12 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           structuredOutput?.schema &&
           !structuredOutput.model &&
           settledOutput?.schema === structuredOutput.schema &&
-          convertsNulls(currentStep.model, currentStep.providerOptions, settledOutput)
+          convertsStructuredOutputNulls({
+            answering: currentStep.model,
+            answeringOptions: currentStep.providerOptions,
+            structuredOutput: settledOutput,
+            primary,
+          })
         ) {
           nullConvertingSchema ??= wrapSchemaWithNullTransform(structuredOutput.schema);
           currentStep.structuredOutput = { ...settledOutput, schema: nullConvertingSchema };

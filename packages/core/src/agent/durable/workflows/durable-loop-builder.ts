@@ -1325,6 +1325,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
               tracingContext: agentSpan ? { currentSpan: agentSpan } : tracingContext,
               logger,
               messageId: state.messageId,
+              lastResponse: state.lastResponse,
               outputResult: {
                 text: finalText ?? '',
                 usage: state.accumulatedUsage,

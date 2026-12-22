@@ -749,6 +749,7 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
             tracingContext: agentSpan ? { currentSpan: agentSpan } : tracingContext,
             logger: mastra?.getLogger?.(),
             messageId: state.messageId,
+            lastResponse: state.lastResponse,
             outputResult: {
               text: finalText ?? '',
               usage: state.accumulatedUsage,

@@ -5,7 +5,6 @@ import type { MastraFGAPermissionInput } from '../../auth/ee';
 import type { AgentBackgroundConfig } from '../../background-tasks/types';
 import { MastraError, ErrorDomain, ErrorCategory } from '../../error';
 import { validateModelTimeoutSettings } from '../../llm/model/model-settings';
-import { mergeProviderOptions } from '../../llm/model/provider-options';
 import type { MastraLanguageModel, MastraModelConfig } from '../../llm/model/shared.types';
 import type { IMastraLogger } from '../../logger';
 import { executionFailureTermination } from '../../loop/shared/execution-outcome';
@@ -76,7 +75,7 @@ import {
 import { authorizeDurableMemory } from './memory-fga';
 import { recordRunSavedMessages } from './run-message-refs';
 import { setRunScorerInstances } from './run-registry';
-import { needsNullToUndefined, toLiveStructuredOutputSchema } from './structured-output-null-transform';
+import { toLiveStructuredOutputSchema } from './structured-output-null-transform';
 import type {
   DurableAgentStreamOptions,
   DurableAgenticWorkflowInput,
@@ -833,23 +832,11 @@ async function prepareInScope<OUTPUT>(
       })
     : undefined;
 
-  // 10. Serialize structured output if provided
+  // 10. Serialize structured output if provided. Whether the nulls of an answer become undefined
+  // depends on the model that answers it, so the LLM step decides that for each attempt, as plain does.
   let serializedStructuredOutput: SerializableStructuredOutput | undefined;
-  // Same strict-mode null → undefined handling as Agent.#execute, enabled when the main model or
-  // any fallback model uses strict mode (the flag is persisted once per run); skipped when a separate
-  // structuring model runs (its own agent call applies the transform).
-  const nullToUndefined =
-    Boolean(execOptions?.structuredOutput?.schema) &&
-    !(execOptions?.structuredOutput as any)?.model &&
-    // The model list already contains the enabled model, so the bare model is only used without a list.
-    (modelList ?? [{ model, providerOptions: undefined }]).some(candidate =>
-      needsNullToUndefined(
-        candidate.model as any,
-        mergeProviderOptions(execOptions?.providerOptions, candidate.providerOptions),
-      ),
-    );
   const structuredOutputSchema = execOptions?.structuredOutput?.schema
-    ? toLiveStructuredOutputSchema<{}>(execOptions.structuredOutput.schema, nullToUndefined)
+    ? toLiveStructuredOutputSchema<{}>(execOptions.structuredOutput.schema)
     : undefined;
   if (execOptions?.structuredOutput) {
     const so = execOptions.structuredOutput as any;
@@ -861,7 +848,6 @@ async function prepareInScope<OUTPUT>(
         instructions: so.instructions,
         useAgent: so.useAgent,
         hasStructuringModel: so.model ? true : undefined,
-        nullToUndefined: nullToUndefined ? true : undefined,
         // Workers without the live config (remote/recovered runs) resolve the structuring
         // model from this. Model instances persist as `provider/modelId`, like the main model.
         structuringModelConfig:

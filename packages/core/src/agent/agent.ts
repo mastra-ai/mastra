@@ -13798,10 +13798,7 @@ export class Agent<
       structuredOutput: workflowInput.options?.structuredOutput?.schema
         ? {
             ...workflowInput.options.structuredOutput,
-            schema: toLiveStructuredOutputSchema(
-              workflowInput.options.structuredOutput.schema,
-              workflowInput.options.structuredOutput.nullToUndefined,
-            ),
+            schema: toLiveStructuredOutputSchema(workflowInput.options.structuredOutput.schema),
           }
         : undefined,
       backgroundTaskManager,
@@ -16814,10 +16811,7 @@ export class Agent<
       const persistedStructuredOutput = workflowInput.options?.structuredOutput;
       if (persistedStructuredOutput?.schema) {
         const { errorStrategy, fallbackValue, ...rest } = persistedStructuredOutput;
-        const schema = toLiveStructuredOutputSchema<{}>(
-          persistedStructuredOutput.schema,
-          persistedStructuredOutput.nullToUndefined,
-        );
+        const schema = toLiveStructuredOutputSchema<{}>(persistedStructuredOutput.schema);
         // A non-JSON-safe fallbackValue is not persisted; keep the default strategy then.
         structuredOutput =
           errorStrategy === 'fallback'
@@ -16926,6 +16920,8 @@ export class Agent<
       },
       onSuspended: options?.onSuspended,
       structuredOutput: structuredOutput as any,
+      // Answers an earlier version logged without a null decision fall back to the run's saved flag.
+      runNullToUndefined: workflowInput?.options?.structuredOutput?.nullToUndefined,
       agent: streamAgent,
       outputProcessors,
       processorStates,

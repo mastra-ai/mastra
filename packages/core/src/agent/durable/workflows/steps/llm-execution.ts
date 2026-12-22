@@ -112,7 +112,7 @@ import {
   emitIterationStartEvent,
   publishStepStartChunk,
 } from '../../stream-adapter';
-import { toLiveStructuredOutputSchema } from '../../structured-output-null-transform';
+import { convertsStructuredOutputNulls, toLiveStructuredOutputSchema } from '../../structured-output-null-transform';
 import type {
   DurableAgenticWorkflowInput,
   DurableLLMStepOutput,
@@ -1043,6 +1043,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
           }
         | undefined;
 
+      // The run's first model, for the null rule of structured output (see convertsStructuredOutputNulls).
+      let primaryModel: Parameters<typeof convertsStructuredOutputNulls>[0]['primary'];
       for (let modelIndex = 0; modelIndex < modelList.length; modelIndex++) {
         const modelEntry = modelList[modelIndex]!;
         // Same precedence as the in-process loop (llm-execution-step.ts): an
@@ -1150,6 +1152,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               execOptions.providerOptions,
               modelEntry.config.providerOptions,
             ) as SharedProviderOptions | undefined;
+            if (modelIndex === 0) primaryModel = { model, providerOptions: currentProviderOptions };
 
             // 6. Rebuild MODEL_GENERATION span from passed data
             // For durable execution, ONE model_generation span is created BEFORE the workflow starts
@@ -1281,7 +1284,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // because `composeStepInput` (driven by input processors / prepareStep)
             // is allowed to replace `structuredOutput` for this iteration.
             const structuredOutputConfig = execOptions.structuredOutput;
-            let structuredOutput =
+            let structuredOutput: StructuredOutputOptions<unknown> | undefined =
               structuredOutputConfig?.schema &&
               !structuredOutputConfig?.structuringModelConfig &&
               !structuredOutputConfig?.hasStructuringModel
@@ -2299,13 +2302,13 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             const lacksCallOutputProcessors = leavesOutputToCaller;
             // An input processor or prepareStep may give this step its own schema, live in this
             // process. Plain validates the step with it as given (no null transform), so this does too.
-            // The caller's own schema object is not a step schema: the run keeps its null conversion
-            // and the caller's reader validates again, as on plain.
+            // The caller's own schema object is not a step schema: the answer keeps the null conversion
+            // of the model that gave it and the caller's reader validates again, as on plain.
             const stepStructuredOutput =
               structuredOutput?.schema &&
               structuredOutput.schema !== structuredOutputConfig?.schema &&
               structuredOutput.schema !== registryEntry?.callerStructuredOutputSchema
-                ? (structuredOutput as StructuredOutputOptions<unknown>)
+                ? structuredOutput
                 : undefined;
             // A step that keeps the caller's schema may still set how a failed answer is handled. The
             // step's default options carry no errorStrategy or fallbackValue, so only a step that set
@@ -2314,8 +2317,26 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               !stepStructuredOutput &&
               structuredOutput &&
               ('errorStrategy' in structuredOutput || 'fallbackValue' in structuredOutput)
-                ? (structuredOutput as StructuredOutputOptions<unknown>)
+                ? structuredOutput
                 : undefined;
+            // Like plain, decided for the model that answers, once prepareStep and the input processors
+            // have settled it: OpenAI strict mode answers omitted optional fields with null, which schemas
+            // like Zod's .optional() reject. A schema the step set itself stays as it is.
+            const convertsNulls =
+              !stepStructuredOutput &&
+              !!structuredOutputConfig?.schema &&
+              !structuredOutputConfig.structuringModelConfig &&
+              !structuredOutputConfig.hasStructuringModel &&
+              !!structuredOutput?.schema &&
+              convertsStructuredOutputNulls({
+                answering: currentModel,
+                answeringOptions: currentProviderOptions,
+                structuredOutput,
+                primary: primaryModel,
+              });
+            // Saved with every answer of a structured-output run, false included, so a reader can tell it
+            // from an answer an earlier version saved without one (it falls back to the run-wide flag).
+            const nullsDecision = structuredOutputConfig?.schema ? convertsNulls : undefined;
             const objectAccumulator =
               pubsub &&
               structuredOutputConfig &&
@@ -2333,12 +2354,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                           fallbackValue: stepStructuredOutput.fallbackValue,
                         }
                       : {
-                          schema:
-                            liveStructuredOutput?.schema ??
-                            toLiveStructuredOutputSchema(
-                              structuredOutputConfig.schema,
-                              structuredOutputConfig.nullToUndefined,
-                            ),
+                          schema: toLiveStructuredOutputSchema(
+                            liveStructuredOutput?.schema ?? structuredOutputConfig.schema,
+                            convertsNulls,
+                          ),
                           errorStrategy:
                             stepErrorHandling && 'errorStrategy' in stepErrorHandling
                               ? stepErrorHandling.errorStrategy
@@ -2358,6 +2377,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // Publishes the attempt's final structured result once processOutputStep has settled; set
             // when the model stream ends with a result that is not a strict validation failure.
             let heldObjectResult: (() => Promise<void>) | undefined;
+            // The object a schema the step set itself validated, once published. Finalize saves it as is,
+            // because only this process holds that schema.
+            let stepObject: { value: unknown } | undefined;
             /**
              * Publishes the partial object a text delta completes. Call it before publishing the delta:
              * the plain engine's transformer enqueues the object ahead of the text that completed it.
@@ -2550,7 +2572,14 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                           }
                           try {
                             if (chunk.type === 'step-start') {
-                              await publishStepStartChunk(pubsub, runId, chunk, true, inputData.stepIndex ?? 0);
+                              await publishStepStartChunk(
+                                pubsub,
+                                runId,
+                                chunk,
+                                true,
+                                inputData.stepIndex ?? 0,
+                                nullsDecision,
+                              );
                             } else {
                               persistProcessorDataChunk(messageList, currentMessageId, chunk);
                               await emitChunkEvent(pubsub, runId, chunk, true);
@@ -2589,6 +2618,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       stepStartChunk,
                       publishesFinal || undefined,
                       inputData.stepIndex ?? 0,
+                      nullsDecision,
                     );
                   }
                 }
@@ -3283,6 +3313,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 if (finalChunks.length > 0) {
                   heldObjectResult = async () => {
                     for (const chunk of finalChunks) {
+                      const keptAsIs = !!stepStructuredOutput || !!(stepErrorHandling && chunk.metadata?.fallback);
+                      // Finalize saves this object, like plain saves the object its step built.
+                      if (keptAsIs && chunk.type === 'object-result') stepObject = { value: chunk.object };
                       // Marked processed: the plain step forwards object chunks past the output processors.
                       // The raw value lets a reader with the live schema validate it again (see objectResultRaw).
                       // A step schema lives only here, so readers keep this object instead of
@@ -3293,9 +3326,14 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                         runId,
                         { ...chunk, runId } as ChunkType,
                         true,
-                        stepStructuredOutput || (stepErrorHandling && chunk.metadata?.fallback)
+                        keptAsIs
                           ? {}
-                          : { objectResultRaw: finalization?.raw ?? {} },
+                          : {
+                              objectResultRaw: {
+                                ...finalization?.raw,
+                                nullToUndefined: convertsNulls,
+                              },
+                            },
                       );
                     }
                   };
@@ -3860,6 +3898,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       ? {}
                       : { servedBy: { provider: currentModel.provider, modelId: currentModel.modelId } }),
                     reportedCost: reportedCost(deferredStepFinishChunk.payload?.metadata?.providerMetadata),
+                    ...(nullsDecision === undefined ? {} : { nullToUndefined: nullsDecision }),
+                    ...(stepObject ? { stepObject: stepObject.value } : {}),
                   }
                 : undefined,
               state: typedInput.state,
