@@ -639,6 +639,44 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     }
   }, 20_000);
 
+  it('report only the failure of a run that passed its deadline, when the caller aborts it afterwards', async () => {
+    const deadlineMs = engine === 'inngest' ? 2_500 : 500;
+    const log: Logged[] = [];
+    const controller = new AbortController();
+
+    await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup: lookupTool() },
+      stopWhen: stepCountIs(5),
+      inputProcessors: [
+        {
+          id: 'slow-second-step',
+          // The second step is still preparing when the deadline passes, and goes on after the run reported it.
+          processInputStep: async ({ stepNumber, abortSignal }: ProcessInputStepArgs) => {
+            if (stepNumber !== 1) return {};
+            // The caller gives up on the run just after its deadline passes.
+            abortSignal?.addEventListener('abort', () => setTimeout(() => controller.abort(), 100), { once: true });
+            await new Promise(resolve => setTimeout(resolve, deadlineMs + 1_500));
+            return {};
+          },
+        },
+      ],
+      runHooks: recordingHooks('agent', log),
+      abortSignal: controller.signal,
+      modelSettings: { timeout: { totalMs: deadlineMs } },
+      onError: () => {},
+      fixtures: toolThenAnswer,
+    });
+
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onError'), { timeout: 10_000 });
+    // Absence can't be polled for, so give the second step time to go on.
+    await new Promise(resolve => setTimeout(resolve, deadlineMs + 2_500));
+    const reports = log.filter(entry => entry.hook !== 'onStepFinish');
+    expect(reports.map(entry => entry.hook)).toEqual(reports.map(() => 'onError'));
+  }, 20_000);
+
   it('report a tool call waiting for approval, then the steps after it is approved', async () => {
     const log: Logged[] = [];
 

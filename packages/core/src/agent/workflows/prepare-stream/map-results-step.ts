@@ -144,7 +144,8 @@ export function createMapResultsStep<OUTPUT = undefined>({
     let errorReported = false;
     let abortReported = false;
     const reportAbort = async () => {
-      if (abortReported) return;
+      // A run that failed at its deadline ended there; a caller abort after that doesn't end it again.
+      if (abortReported || errorReported) return;
       abortReported = true;
       const event = { ...runHookEvent('abort'), eventId: runHookEventId(runId, 'abort') };
       await fireRunHooks(runHooks, 'onAbort', event, capabilities.logger);
