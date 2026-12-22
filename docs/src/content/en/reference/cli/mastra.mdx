@@ -1322,6 +1322,82 @@ End user the agent acts for. Defaults to `cli-` followed by your OS user name.
 
 Conversation thread to continue. Defaults to a new thread.
 
+### `mastra agents team`
+
+Shows the project's agent team. A project has one team, and its guidance applies to the whole team. The output shows the guidance, then each agent with the agents it can message, then the groups within the team. Agents that can reach each other through their connection allowlists, directly or through others, form a group, and an agent without an allowlist can message every agent. Deployed agents a managed agent names in its allowlist show up as `deployed`.
+
+```bash
+mastra agents team
+mastra agents team --agent <agentId>
+```
+
+#### `--agent`
+
+Shows one agent: its group, the agents it can reach and the managed agents that can reach it.
+
+#### `--json`
+
+Prints the team as JSON: `guidance`, `knowledge`, `agents` and `components`, the groups of agent IDs, largest first. Every agent has `id`, `kind` and `name`. Agents with `kind: "managed"` also carry `connections` and `settings`, where `connections: null` means the agent can message every agent. Agents with `kind: "deployed"` carry neither. With `--agent`, prints the agent, its `group`, `reaches` and `reachedBy`.
+
+Relationship notes and team guidance are stored in the project's Knowledge. Without Knowledge set up for the project, the commands that read or write them exit with an error.
+
+### `mastra agents relationship get`
+
+Prints the note one agent keeps about another, with who last wrote it and when. Prints `No note.` when there is none, including when `<fromAgentId>` is a deployed agent, since deployed agents keep no notes. If reading Knowledge fails, the command exits with an error. Run it again.
+
+```bash
+mastra agents relationship get <fromAgentId> <toAgentId>
+```
+
+#### `--json`
+
+Prints the note as JSON: `from`, `to`, `note` (`null` when there is none) and, for notes that have them, `version`, `updatedAt` and `author` (`user:<id>`, `agent:<id>` or `platform`).
+
+### `mastra agents relationship list`
+
+Lists the notes an agent keeps about other agents (`Notes <agentId> keeps`) and the notes other agents keep about it (`Notes about <agentId>`). Only notes with text are listed.
+
+```bash
+mastra agents relationship list <agentId>
+```
+
+#### `--json`
+
+Prints `agentId`, `own` and `about`, each a list of notes in the `relationship get --json` shape.
+
+### `mastra agents relationship set`
+
+Sets the note one managed agent keeps about another, in markdown, up to 2,000 characters. The note shows up in the first agent's team context. Pass the text with `--note` or read it from a file with `--file`. A longer note exits with an error.
+
+```bash
+mastra agents relationship set <fromAgentId> <toAgentId> --note "Hand refund questions to Billing."
+mastra agents relationship set <fromAgentId> <toAgentId> --file billing.md
+```
+
+### `mastra agents relationship clear`
+
+Removes the note one agent keeps about another.
+
+```bash
+mastra agents relationship clear <fromAgentId> <toAgentId>
+```
+
+### `mastra agents guidance get`
+
+Prints the team guidance, which every agent in the project sees.
+
+```bash
+mastra agents guidance get
+```
+
+### `mastra agents guidance set`
+
+Replaces the team guidance, in markdown, up to 16,000 characters. Pass the text with `--body` or read it from a file with `--file`. An empty `--body ""` clears it.
+
+```bash
+mastra agents guidance set --file guidance.md
+```
+
 ## `mastra memory`
 
 Provisions hosted Memory instances. `memory create` prints the instance ID as `MASTRA_MEMORY_INSTANCE_ID`. Pass `--env` to scope an instance to one environment. `memory delete` also deletes the data stored in the instance and can't be undone, so it asks you to confirm. Pass `--yes` to skip the prompt.
