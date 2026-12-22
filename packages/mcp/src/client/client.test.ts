@@ -4083,6 +4083,31 @@ describe('InternalMastraMCPClient - concurrent tool reconnects', () => {
   // Only failures that prove the call never reached the server are retried.
   const refused = () => new Error('connect ECONNREFUSED 127.0.0.1:1234');
 
+  it('shares one reconnect when concurrent calls start after the transport already closed', async () => {
+    const { client, sdkClient } = createToolClient();
+    // A stdio child that exited clears the transport before these calls start.
+    (client as any).transport = undefined;
+    const opened: Array<{ close: ReturnType<typeof vi.fn> }> = [];
+    const connect = vi.spyOn(client, 'connect').mockImplementation(async () => {
+      const transport = { close: vi.fn().mockResolvedValue(undefined) };
+      opened.push(transport);
+      (client as any).transport = transport;
+      return true;
+    });
+    vi.spyOn(sdkClient, 'callTool')
+      .mockRejectedValueOnce(new Error('Not connected'))
+      .mockRejectedValueOnce(new Error('Not connected'))
+      .mockRejectedValueOnce(new Error('Not connected'))
+      .mockResolvedValue({ content: [{ type: 'text', text: 'pong' }] });
+
+    const tool = (await client.tools())['ping'];
+    const results = await Promise.all([tool.execute?.({}), tool.execute?.({}), tool.execute?.({})]);
+
+    expect(results).toEqual(Array(3).fill({ content: [{ type: 'text', text: 'pong' }] }));
+    expect(connect).toHaveBeenCalledOnce();
+    expect(opened[0]!.close).not.toHaveBeenCalled();
+  });
+
   it('shares one reconnect when concurrent calls fail on the same transport', async () => {
     const { client, sdkClient } = createToolClient();
     const staleTransport = { close: vi.fn().mockResolvedValue(undefined) };

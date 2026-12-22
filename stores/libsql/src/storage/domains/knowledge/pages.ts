@@ -347,6 +347,16 @@ function provenance(raw: unknown): KnowledgeProvenance {
   return JSON.parse(String(raw)) as KnowledgeProvenance;
 }
 
+function pageFilter(properties: SearchKnowledgePagesInput['properties'], args: InValue[]) {
+  if (!properties) return '';
+  const json = JSON.stringify(properties);
+  args.push(json);
+  return ` AND NOT EXISTS (SELECT 1 FROM json_each(?) f WHERE NOT EXISTS (
+    SELECT 1 FROM json_each(p.pageRecord,'$.properties') v WHERE v.key = f.key AND v.atom IS f.atom
+    AND (v.type = f.type OR (v.type IN ('integer','real') AND f.type IN ('integer','real')))
+  ))`;
+}
+
 function toPage(row: Row): KnowledgePage {
   return {
     ...(row.pageRecord == null ? {} : JSON.parse(String(row.pageRecord))),
@@ -1276,15 +1286,18 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     read: KnowledgeReadScope;
     scopeId?: string;
     namePrefix?: string;
+    properties?: SearchKnowledgePagesInput['properties'];
     cursor?: string;
     limit?: number;
   }): Promise<KnowledgePageListOutput> {
+    if (input.properties !== undefined)
+      (await import('@mastra/core/storage')).checkKnowledgeSearchProperties(input.properties);
     const core = await loadPagesCore();
     const limit = limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
     const cursor = decodeCursor(input.cursor, 2);
     const readable = pageReadable('p', input.read);
     const args: InValue[] = [...readable.args];
-    let filters = '';
+    let filters = pageFilter(input.properties, args);
     if (input.scopeId !== undefined) {
       filters += ` AND p.scopeId = ?`;
       args.push(input.scopeId);
@@ -2605,15 +2618,19 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   // Search and activity
 
   async searchPages(input: SearchKnowledgePagesInput): Promise<KnowledgePageSearchHit[]> {
+    if (input.properties !== undefined)
+      (await import('@mastra/core/storage')).checkKnowledgeSearchProperties(input.properties);
+    if (input.scopeIds?.length === 0) return [];
     const words = knowledgeSearchWords(input.query);
-    if (!words.length) return [];
+    if (!words.length && !input.properties) return [];
     const phrase = input.query.trim().toLowerCase().replace(/\s+/g, ' ');
     const limit = Math.max(1, input.limit ?? 20);
     const globs = words.map(knowledgeSearchGlobs);
     const readable = pageReadable('p', input.read);
     const noteVisible = noteReadable('n', input.read);
-    const scopeFilter = input.scopeIds ? ` AND p.scopeId IN (SELECT value FROM json_each(?))` : '';
+    let scopeFilter = input.scopeIds ? ` AND p.scopeId IN (SELECT value FROM json_each(?))` : '';
     const scopeArgs: InValue[] = input.scopeIds ? [jsonList(input.scopeIds)] : [];
+    scopeFilter += pageFilter(input.properties, scopeArgs);
     const field = (column: string, word: number) => {
       const lower = `lower(COALESCE(${column}, ''))`;
       const folded = needsDottedIFold(words[word]!) ? `replace(${lower}, 'İ', 'i̇')` : lower;
@@ -2625,6 +2642,14 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const pagesFrom = `FROM "${T.pages}" p WHERE p.deletedAt IS NULL AND p.isScope = 0 AND ${readable.sql}${scopeFilter}`;
     const notesFrom = `FROM "${T.notes}" n JOIN "${T.pages}" p ON p.id = n.pageId WHERE n.deletedAt IS NULL AND p.deletedAt IS NULL${scopeFilter} AND ${noteVisible.sql}`;
 
+    if (!words.length) {
+      const rows = await this.#query(this.#read, `SELECT p.* ${pagesFrom} ORDER BY p.name,p.id LIMIT ?`, [
+        ...readable.args,
+        ...scopeArgs,
+        limit,
+      ]);
+      return rows.map(row => ({ type: 'page', page: toPage(row) }));
+    }
     // How many searchable documents (pages and notes) there are, and how many contain each word.
     const count = (has: (i: number) => string) =>
       ['COUNT(*) AS total', ...words.map((_, i) => `SUM(CASE WHEN ${has(i)} THEN 1 ELSE 0 END) AS df${i}`)].join(', ');

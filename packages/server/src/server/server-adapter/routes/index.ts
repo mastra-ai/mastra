@@ -42,6 +42,7 @@ import type { MastraStreamReturn } from './stream-types';
 import { SYSTEM_ROUTES } from './system';
 import { TOOL_PROVIDER_ROUTES } from './tool-providers';
 import { TOOLS_ROUTES } from './tools';
+import { VAULT_ROUTES } from './vault';
 import { VECTORS_ROUTES } from './vectors';
 import { WORKFLOWS_ROUTES } from './workflows';
 import { WORKSPACE_ROUTES } from './workspace';
@@ -256,6 +257,7 @@ export const ALL_SERVER_ROUTES: readonly ServerRoute[] = [
   ...SCHEDULES_ROUTES,
   ...CHANNELS_ROUTES,
   ...AGENT_CONTROLLER_ROUTES,
+  ...VAULT_ROUTES,
 ];
 
 /**
@@ -299,6 +301,7 @@ export type ServerRoutes = readonly [
   ...typeof DATASETS_ROUTES,
   ...typeof EDITOR_BUILDER_ROUTES,
   ...typeof CHANNELS_ROUTES,
+  ...typeof VAULT_ROUTES,
 ];
 
 // Export route builder and OpenAPI utilities
