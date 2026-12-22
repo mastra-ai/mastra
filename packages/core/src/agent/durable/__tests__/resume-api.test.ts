@@ -443,6 +443,89 @@ describe('Resume API', () => {
       });
     });
 
+    it('refuses a run the plain engine suspended for another agent', async () => {
+      const storage = new InMemoryStore();
+      const execute = vi.fn(async () => ({ ok: true }));
+      const tools = {
+        gated: createTool({
+          id: 'gated',
+          description: 'Needs approval',
+          inputSchema: z.object({}),
+          requireApproval: true,
+          execute,
+        }),
+      };
+      const owner = new Agent({
+        id: 'plain-run-owner',
+        name: 'Plain Run Owner',
+        instructions: 'Test plain run ownership',
+        model: createSuspendingToolModel('gated', {}) as LanguageModelV2,
+        tools,
+      });
+      void new Mastra({ agents: { owner }, storage, logger: false });
+      const suspended = await owner.stream('Go');
+      await suspended.consumeStream();
+
+      const other = createDurableAgent({
+        agent: new Agent({
+          id: 'other-durable-agent',
+          name: 'Other Durable Agent',
+          instructions: 'Test plain run ownership',
+          model: createTextModel('Done') as LanguageModelV2,
+          tools,
+        }),
+        pubsub,
+      });
+      void new Mastra({ agents: { other }, storage, logger: false });
+      await expect(other.resumeStream({ approved: true }, { runId: suspended.runId })).rejects.toMatchObject({
+        id: 'AGENT_RESUME_NO_SNAPSHOT_FOUND',
+      });
+      expect(execute).not.toHaveBeenCalled();
+      expect((await owner.listSuspendedRuns()).total).toBe(1);
+    });
+
+    it('finishes a run the plain engine suspended that needs a second approval', async () => {
+      const storage = new InMemoryStore();
+      const execute = vi.fn(async () => ({ ok: true }));
+      const config = {
+        id: 'second-approval-agent',
+        name: 'Second Approval Agent',
+        instructions: 'Test resuming across engines twice',
+        tools: {
+          gated: createTool({
+            id: 'gated',
+            description: 'Needs approval',
+            inputSchema: z.object({}),
+            requireApproval: true,
+            execute,
+          }),
+        },
+      };
+      const plainAgent = new Agent({ ...config, model: createSuspendingToolModel('gated', {}) as LanguageModelV2 });
+      void new Mastra({ agents: { agent: plainAgent }, storage, logger: false });
+      const suspended = await plainAgent.stream('Go');
+      await suspended.consumeStream();
+
+      const moveToDurable = (model: MockLanguageModelV2) => {
+        const agent = createDurableAgent({ agent: new Agent({ ...config, model: model as LanguageModelV2 }), pubsub });
+        void new Mastra({ agents: { agent }, storage, logger: false });
+        return agent;
+      };
+      const first = await moveToDurable(createSuspendingToolModel('gated', {})).resumeStream(
+        { approved: true },
+        { runId: suspended.runId },
+      );
+      await first.consumeStream();
+      expect(execute).toHaveBeenCalledTimes(1);
+
+      const second = moveToDurable(createTextModel('Done'));
+      expect((await second.listSuspendedRuns()).total).toBe(1);
+      const finished = await second.resumeStream({ approved: true }, { runId: suspended.runId });
+      expect(await finished.text).toContain('Done');
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect((await second.listSuspendedRuns()).total).toBe(0);
+    });
+
     it('does not rehydrate a persisted run owned by another agent', async () => {
       const store = new InMemoryStore();
       const baseAgent = new Agent({

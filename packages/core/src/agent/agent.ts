@@ -12140,14 +12140,15 @@ export class Agent<
   }
 
   /**
-   * Whether a durable resume failed only because the plain engine suspended the run, before this
-   * agent moved to a durable one. Such a run finishes on the plain engine.
+   * Whether a durable resume failed only because the plain engine suspended this agent's run, before
+   * the agent moved to a durable one. Such a run finishes on the plain engine. A run of another agent
+   * sharing the storage, or one that names no agent, is refused, as `listSuspendedRuns()` skips it.
    */
   async #isSuspendedPlainRun(error: unknown, runId: string | undefined): Promise<boolean> {
     if (!runId || !(error instanceof MastraError) || error.id !== 'AGENT_RESUME_NO_SNAPSHOT_FOUND') return false;
     const workflowsStore = await this.#plainEngine().workflowsStore(this.#mastra);
-    const status = await workflowsStore?.loadWorkflowRunStatus({ workflowName: AGENTIC_LOOP_WORKFLOW_ID, runId });
-    return status === 'suspended';
+    const snapshot = await workflowsStore?.loadWorkflowSnapshot({ workflowName: AGENTIC_LOOP_WORKFLOW_ID, runId });
+    return snapshot?.status === 'suspended' && getSnapshotAgentId(snapshot) === this.id;
   }
 
   async #resumeDurableStream(
