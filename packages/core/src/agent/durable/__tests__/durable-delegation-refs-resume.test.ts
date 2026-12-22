@@ -289,12 +289,17 @@ describe('delegation result references across suspend/resume (#32315)', () => {
       new Mastra({ agents: { agent }, storage: new InMemoryStore(), logger: false });
       const memory = { thread: 'refs-later-turn', resource: 'refs-resource' };
 
+      let turnTwoStart = 0;
       for (const message of ['turn-one', 'turn-two']) {
+        if (message === 'turn-two') turnTwoStart = supervisorPrompts.length;
         const stream = await agent.stream(message, { memory, maxSteps: 10 });
         for await (const _chunk of stream.fullStream) {
           // drain
         }
       }
+
+      expect(JSON.stringify(supervisorPrompts[turnTwoStart])).toContain('FIRST_RESULT');
+      expect(helperPrompts.filter(prompt => prompt.includes('task-one'))).toHaveLength(1);
 
       expect(toolResultTexts(supervisorPrompts.at(-1)!)).toEqual([
         'FIRST_RESULT\n\n[ref: helperAgent-1]',
