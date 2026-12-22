@@ -44,17 +44,24 @@ import {
 } from './execution-stream-publisher';
 import type { ProducedThreadWrite } from './execution-stream-publisher';
 import { persistDurableRunInput } from './persist-run-input';
+import { observeDurableRun, subscribeToDurableRunStream } from './run-observe';
+import type { DurableRunObserveOptions } from './run-observe';
+import { recoverActiveDurableRuns, recoverDurableRun } from './run-recovery';
 import { endRunSpansWithError, getRunRegistryEntry } from './run-registry';
 import type { ExtendedRunRegistry } from './run-registry';
 import { resumeDurableRun } from './run-resume';
 import type { DurableResumeRequest } from './run-resume';
 import { startDurableRun } from './run-start';
+import type { DurableRunStart } from './run-start';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun } from './stored-signal-drain';
 import { createRunGenerationFilter, emitAbortEvent, emitErrorEvent } from './stream-adapter';
 import type { DurableStreamAdapterOptions } from './stream-adapter';
 import { threadPartsOfEvent } from './stream-parts';
 import type {
   AgentStreamEvent,
+  DurableAgentRecoverActiveRunsOptions,
+  DurableAgentRecoverActiveRunsResult,
+  DurableAgentRecoverOptions,
   DurableAgentStreamResult,
   DurableAgenticWorkflowInput,
   RunRegistryEntry,
@@ -96,11 +103,41 @@ export class DurableRunRuntime implements AgentRunRuntime {
   }
 
   start<OUTPUT>(request: AgentRunRequest<OUTPUT>): Promise<DurableAgentStreamResult<OUTPUT>> {
-    return startDurableRun({ runtime: this, host: this.#options, engine: this.#engine }, request);
+    return startDurableRun(this.#run, request);
   }
 
   resume<OUTPUT>(request: DurableResumeRequest<OUTPUT>): Promise<DurableAgentStreamResult<OUTPUT>> {
-    return resumeDurableRun({ runtime: this, host: this.#options, engine: this.#engine }, request);
+    return resumeDurableRun(this.#run, request);
+  }
+
+  recover<OUTPUT>(
+    runId: string,
+    options?: DurableAgentRecoverOptions<OUTPUT>,
+  ): Promise<DurableAgentStreamResult<OUTPUT>> {
+    return recoverDurableRun(this.#run, runId, options);
+  }
+
+  recoverActiveRuns(options: DurableAgentRecoverActiveRunsOptions): Promise<DurableAgentRecoverActiveRunsResult> {
+    return recoverActiveDurableRuns(this.#run, options);
+  }
+
+  observe<OUTPUT>(
+    runId: string,
+    options?: DurableRunObserveOptions<OUTPUT>,
+  ): Promise<Omit<DurableAgentStreamResult<OUTPUT>, 'runId'> & { runId: string; detach: () => void }> {
+    return observeDurableRun(this.#run, runId, options);
+  }
+
+  subscribeToRunStream(
+    runId: string,
+    options: { offset?: number; onComplete?: () => void },
+    onEvent: (event: AgentStreamEvent) => void,
+  ): Promise<() => Promise<void>> {
+    return subscribeToDurableRunStream(this.#run, runId, options, onEvent);
+  }
+
+  get #run(): DurableRunStart {
+    return { runtime: this, host: this.#options, engine: this.#engine };
   }
 
   suspendSaved(runId: string): Promise<unknown> | undefined {
