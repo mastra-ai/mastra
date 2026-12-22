@@ -719,6 +719,23 @@ describe('KnowledgePageGraph', () => {
         expect(label()).toContain('(6 not shown)');
       });
 
+      it('forgets the keyboard page once it is no longer drawn, so a pointer leaving never hovers it', () => {
+        const onHover = vi.fn();
+        const graph = (pages: KnowledgePagePayload[]) => (
+          <div style={{ width: 800, height: 600 }}>
+            <KnowledgePageGraph pages={pages} edges={[]} knownLinks={known} onHover={onHover} onSelect={() => {}} />
+          </div>
+        );
+        const { rerender } = renderWithProviders(graph(linked));
+        const wrapper = dot('ticket').closest<HTMLElement>('.react-flow__node');
+        if (!wrapper) throw new Error('ticket node not drawn');
+        fireEvent.focus(wrapper);
+        fireEvent.mouseEnter(dot('faq'));
+        rerender(graph(linked.filter(({ id }) => id !== 'ticket')));
+        fireEvent.mouseLeave(dot('faq'));
+        expect(onHover).toHaveBeenLastCalledWith(null);
+      });
+
       it('draws links fetched for a hover without counting them, so the dots are not laid out again', () => {
         const withFar = [...linked, page('far', 'support', { name: 'Far', key: 'far' })];
         const fetched = [{ kind: 'link' as const, source: 'far', target: 'faq', count: 1 }];

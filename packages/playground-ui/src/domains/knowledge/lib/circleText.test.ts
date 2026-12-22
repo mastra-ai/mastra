@@ -16,6 +16,11 @@ describe('fitWords', () => {
     expect(fitWords('Commerce', line)).toBe('Comme\u2026');
   });
 
+  it('fits words joined by a non-breaking space as one, since the circle cannot wrap there', () => {
+    expect(fitWords('WWWW\u00a0WWWW', 5)).toBe('WWWW\u2026');
+    expect(wrappedLineCount('aaa\u00a0aaa', 6)).toBe(1);
+  });
+
   it('gives letters outside the Latin alphabet their full width', () => {
     expect(fitWords('\u65e5\u672c\u8a9e\u30ac\u30a4\u30c9', 5)).toBe('\u65e5\u672c\u8a9e\u30ac\u2026');
     expect(fitWords('\u041f\u043e\u043b\u0438\u0442\u0438\u043a\u0430', 6)).toBe(
