@@ -421,6 +421,28 @@ describe.each(engines)('$engine engine: suspended run eviction', ({ createWorkfl
     expect((await other.getWorkflowRunById(run.runId))?.resourceId).toBe('user-1');
   });
 
+  it('gives a run still in memory the resourceId it is reopened with', async () => {
+    const { workflow } = await setup();
+    const run = await workflow.createRun({ resourceId: 'user-1' });
+    // #32405. Watched, so the suspended run stays cached.
+    const unwatch = run.watch(() => {});
+    try {
+      expect((await run.start({ inputData: {} })).status).toBe('suspended');
+
+      expect(await workflow.createRun({ runId: run.runId })).toBe(run);
+      expect(run.resourceId).toBe('user-1');
+
+      const reopened = await workflow.createRun({ runId: run.runId, resourceId: 'user-2' });
+      expect(reopened).toBe(run);
+      expect(reopened.resourceId).toBe('user-2');
+      expect((await reopened.resume({ step: 'approve', resumeData: { by: 'ana' } })).status).toBe('success');
+      // An evented resume keeps the stored owner, for a rebuilt run too.
+      if (!evented) expect((await workflow.getWorkflowRunById(run.runId))?.resourceId).toBe('user-2');
+    } finally {
+      unwatch();
+    }
+  });
+
   it.runIf(evented).each(['watch', 'watchAsync'] as const)(
     'does not count a %s whose subscription failed as a watcher',
     async method => {

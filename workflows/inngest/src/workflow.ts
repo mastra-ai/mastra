@@ -358,6 +358,10 @@ export class InngestWorkflow<
 
     // Return a new Run instance with object parameters
     const existingInMemoryRun = this.runs.get(runIdToUse);
+    // A cached run takes the resourceId passed here, as a new one does.
+    if (existingInMemoryRun && options?.resourceId !== undefined) {
+      (existingInMemoryRun as { resourceId?: string }).resourceId = options.resourceId;
+    }
     const newRun = new InngestRun<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext>(
       {
         workflowId: this.id,
