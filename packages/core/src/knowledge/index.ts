@@ -199,6 +199,7 @@ export class Knowledge extends MastraBase {
       config.propertySchemas === undefined ? {} : checkKnowledgeSchemas(config.propertySchemas),
       () => this.getStorage(),
       message => this.logger.warn(message),
+      config.schemaPredecessors,
     );
     this.#runtime = new KnowledgeScopeRuntime(
       config.scopes,
@@ -985,7 +986,11 @@ export { knowledgeAgentScopes, knowledgePersonaScopes } from './agent-scopes';
 export { knowledgeScopeAddress, knowledgeMemoryScopes, KnowledgeDeclarationError } from './declarations';
 export { decodeKnowledgeScopeId, encodeKnowledgeScopeId } from './scope-address';
 export { PageRecordInvalidError, validateKnowledgePageRecord } from './page-record';
-export type { KnowledgeResolvedItemSchema } from './schema-runtime';
+export type {
+  KnowledgeRecordBinding,
+  KnowledgeResolvedItemSchema,
+  KnowledgeSchemaPredecessors,
+} from './schema-runtime';
 export type {
   KnowledgePageTemplate,
   KnowledgePinnedList,

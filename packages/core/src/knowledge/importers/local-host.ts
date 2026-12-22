@@ -9,10 +9,13 @@ import type {
   KnowledgeImporterRunStatus,
 } from '../../storage/domains/knowledge/importers';
 import type { KnowledgePage, KnowledgeReadScope } from '../../storage/domains/knowledge/pages';
+import { checkKnowledgeSchemas } from '../../storage/domains/knowledge/schemas';
 import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
 import { unwrapKnowledgeStorage } from '../changes';
 import type { KnowledgeHostWriter } from '../host-writes';
 import { mergeKnowledgeItemLinkTargets } from '../links';
+import { KnowledgeSchemaRuntime } from '../schema-runtime';
+import type { KnowledgeSchemaPredecessors } from '../schema-runtime';
 import { KnowledgeImporterHostError } from './define';
 import {
   MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ,
@@ -73,6 +76,19 @@ export interface LocalKnowledgeImporterHostOptions {
    * same short name, so a rollback stops shadowing config.
    */
   propertySchemas?: (importer: string) => Readonly<Record<string, KnowledgePropertySchema>> | undefined;
+  /**
+   * The config schemas in force now, for a host whose schemas can change while a run is going. Each new
+   * flush calls it once inside its transaction, after the run is locked and before any page is written,
+   * and checks its pages and sequence items against the result instead of the schemas Knowledge was
+   * constructed with. A throw rolls the flush back: a `KnowledgeImporterHostError` with status 503 makes
+   * the runner resend it, any other error ends the run. The flush holds its locks meanwhile, so answer
+   * quickly, and hold your own lock around `flush` if a schema must not change before it commits.
+   * Unset: every flush uses the schemas from construction.
+   */
+  currentSchemas?: (tx: KnowledgeStorage) => Promise<{
+    propertySchemas: Record<string, KnowledgePropertySchema>;
+    schemaPredecessors?: Record<string, KnowledgeSchemaPredecessors>;
+  }>;
   /** Recorded as the writer of imported pages. Default `importer:<bindingId>`. */
   author?: (binding: KnowledgeImporterRunBinding) => string;
   /**
@@ -420,6 +436,12 @@ export function createLocalKnowledgeImporterHost(
 ): KnowledgeImporterServiceHost {
   const author = options.author ?? (binding => `importer:${binding.id}`);
   const leaseMs = options.leaseMs;
+  // Each flush reads current schemas afresh; a bad stored entry still warns once per host.
+  const warned = new Set<string>();
+  const warnOnce = (message: string) => {
+    if (!warned.has(message)) writer.warn(message);
+    warned.add(message);
+  };
   const settleBudgetMs = options.settleBudgetMs ?? DEFAULT_SETTLE_BUDGET_MS;
   /** The clock leases are judged by: the store's under `leaseMs`, else this process's. */
   const clock = async (importers: KnowledgeImportersStorage) => (leaseMs !== undefined ? importers.now() : new Date());
@@ -915,10 +937,19 @@ export function createLocalKnowledgeImporterHost(
               const restart = hostState[KNOWLEDGE_IMPORT_SETTLE_RESTART_KEY] ?? '';
               const restarting = restart !== (hostState[KNOWLEDGE_IMPORT_SETTLE_SEEN_KEY] ?? '');
               const declared = options.propertySchemas?.(binding.importer);
+              const current = await options.currentSchemas?.(tx);
+              const schemas = current
+                ? new KnowledgeSchemaRuntime(
+                    checkKnowledgeSchemas(current.propertySchemas),
+                    async () => tx,
+                    warnOnce,
+                    current.schemaPredecessors,
+                  )
+                : writer.schemas;
               enter('pages');
               const applied = await applyKnowledgeImportFlush({
                 work,
-                schemas: writer.schemas,
+                schemas,
                 storage: tx,
                 importers,
                 binding,
@@ -974,7 +1005,7 @@ export function createLocalKnowledgeImporterHost(
                 ),
                 ops: sequenceOps,
                 writtenBy: resolvedAuthor.author,
-                schema: name => writer.schema(name),
+                schema: name => (schemas ?? writer).schema(name),
               });
               enter('receipt');
               settling = wasSettling;

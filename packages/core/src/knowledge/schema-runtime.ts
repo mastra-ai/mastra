@@ -32,6 +32,19 @@ export interface KnowledgeRecordBinding {
 }
 
 /**
+ * Earlier definitions of one config schema that saved pages may still be bound to. List a binding only
+ * after checking that every value saved under it meets the current definition: Knowledge trusts the list.
+ *
+ * @experimental
+ */
+export interface KnowledgeSchemaPredecessors {
+  /** The fingerprint of the definition the bindings were checked against; the list is ignored for any other. */
+  current: string;
+  /** The exact `schemaBinding` values pages carry. */
+  bindings: readonly (KnowledgeRecordBinding & { strict: boolean })[];
+}
+
+/**
  * The one resolver for named property schemas: config `propertySchemas` first, then the store's
  * `getSchemas()` for names config doesn't declare. Host sinks, agent tools and reads all ask it. @internal
  */
@@ -45,6 +58,7 @@ export class KnowledgeSchemaRuntime {
     config: Record<string, KnowledgePropertySchema>,
     private readonly getStorage: () => Promise<KnowledgeStorage>,
     private readonly warn: (message: string) => void,
+    private readonly predecessors: Readonly<Record<string, KnowledgeSchemaPredecessors>> = {},
   ) {
     this.#config = config;
   }
@@ -60,7 +74,7 @@ export class KnowledgeSchemaRuntime {
   async record(
     name: string,
     type: string | null,
-    options: { protected?: boolean; binding?: KnowledgeRecordBinding } = {},
+    options: { protected?: boolean; binding?: KnowledgeRecordBinding & { strict?: boolean } } = {},
   ) {
     checkKnowledgeSchemaRef(name, 'schema');
     if (type !== null && !KNOWLEDGE_SEQUENCE_ITEM_TYPE.test(type))
@@ -93,9 +107,33 @@ export class KnowledgeSchemaRuntime {
         previous.revision !== binding.revision ||
         previous.fingerprint !== binding.fingerprint)
     ) {
+      // Values are checked against the current definition; the page keeps the binding it was saved with.
+      if (!registered && this.#isPredecessor(previous, binding, resolved.strict === true)) {
+        return { resolved, binding: previous };
+      }
       throw new KnowledgeSequenceSchemaInvalidError(path, 'does not match the pinned definition.');
     }
     return { resolved, binding };
+  }
+
+  /** Whether the host listed this exact binding for the current definition, differing only in fingerprint. */
+  #isPredecessor(
+    previous: KnowledgeRecordBinding & { strict?: boolean },
+    current: KnowledgeRecordBinding,
+    strict: boolean,
+  ): boolean {
+    const same = (a: KnowledgeRecordBinding & { strict?: boolean }, b: typeof a) =>
+      a.name === b.name &&
+      a.version === b.version &&
+      a.typeId === b.typeId &&
+      a.revision === b.revision &&
+      a.strict === b.strict;
+    if (!same(previous, { ...current, strict }) || !Object.hasOwn(this.predecessors, current.name)) return false;
+    const known = this.predecessors[current.name]!;
+    return (
+      known.current === current.fingerprint &&
+      known.bindings.some(binding => binding.fingerprint === previous.fingerprint && same(binding, previous))
+    );
   }
 
   /** Every schema name config and the store declare, config first. */

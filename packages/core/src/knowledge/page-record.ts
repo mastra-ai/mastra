@@ -11,6 +11,7 @@ import {
 } from '../storage/domains/knowledge/schemas';
 import { MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES } from '../storage/domains/knowledge/sequences';
 import { KnowledgeSchemaRuntime } from './schema-runtime';
+import type { KnowledgeSchemaPredecessors } from './schema-runtime';
 
 export class PageRecordInvalidError extends TypeError {
   constructor(
@@ -26,11 +27,14 @@ export class PageRecordInvalidError extends TypeError {
  * Validate public facts and resolve the schema binding without creating pages or parents.
  * Pass trusted rows from the write transaction: the current page for edits, and the destination
  * parent for creates and moves. The writer must still enforce the version when it saves the record.
+ * A current page bound to one of `schemaPredecessors` is checked against the current definition and
+ * keeps its binding. Build that list on the server; never take it from a caller.
  * @experimental
  */
 export async function validateKnowledgePageRecord({
   storage,
   propertySchemas,
+  schemaPredecessors,
   input,
   current,
   parent,
@@ -38,6 +42,7 @@ export async function validateKnowledgePageRecord({
 }: {
   storage: KnowledgeStorage;
   propertySchemas: Record<string, KnowledgePropertySchema>;
+  schemaPredecessors?: Record<string, KnowledgeSchemaPredecessors>;
   input: Pick<KnowledgePageFacts, 'schema' | 'type' | 'properties'>;
   current?: KnowledgePage;
   parent?: KnowledgePage;
@@ -50,6 +55,7 @@ export async function validateKnowledgePageRecord({
     propertySchemas,
     async () => storage,
     () => {},
+    schemaPredecessors,
   );
   try {
     return await pageRecord(storage, schemas, input, { current, parent, expectedVersion });

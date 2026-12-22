@@ -55,6 +55,13 @@ export const knowledge = new Knowledge({
       isOptional: true,
     },
     {
+      name: 'schemaPredecessors',
+      type: 'Record<string, KnowledgeSchemaPredecessors>',
+      description:
+        "Earlier definitions of `propertySchemas` entries that saved pages may still be bound to, keyed by schema name. Lets those pages be edited and moved after a compatible change. See [Change a schema pages already use](#change-a-schema-pages-already-use).",
+      isOptional: true,
+    },
+    {
       name: 'id',
       type: 'string',
       description: 'Identifier. Random if omitted.',
@@ -355,9 +362,35 @@ Creates or updates the page at `path` (keys joined by `/`, such as `guides/insta
 
 Use `schema` to name a property schema and `type` to select a local type within it. For example, a child of a sequence can use `schema: 'help-desk/tickets'` and `type: 'incident'` independently of the sequence's `itemSchema`. The sequence entry references the page by ID. Without a schema, `properties` can contain any JSON object.
 
-On an edit, omit `properties` to keep them. To replace the entire object, pass `expected` with the page ID and version you read. Knowledge rejects stale versions, changes to the page's schema or type, and writes whose original schema definition changed or disappeared.
+On an edit, omit `properties` to keep them. To replace the entire object, pass `expected` with the page ID and version you read. Knowledge rejects stale versions, changes to the page's schema or type, and writes whose original schema definition changed or disappeared, unless you list the original definition in `schemaPredecessors`.
 
 Set `requireStrictPages: true` when creating a collection to require each direct child to use a strict schema with a reviewed revision. This rule also applies to pages moved into the collection. Only the host can set the rule, and only at creation. Structured writes require a store with `pageRecordsV1` support, such as `InMemoryStore`.
+
+##### Change a schema pages already use
+
+A page keeps a `schemaBinding` that identifies the definition it was saved with. To add an optional property without creating a new schema, change the entry in `propertySchemas` and list the earlier bindings in `schemaPredecessors`:
+
+```typescript
+new Knowledge({
+  storage,
+  scopes,
+  propertySchemas: { tickets: ticketsWithOptionalNote },
+  schemaPredecessors: {
+    tickets: {
+      current: currentFingerprint,
+      bindings: [page.schemaBinding],
+    },
+  },
+})
+```
+
+`current` is the fingerprint of the new definition, as `validateKnowledgePageRecord()` returns it in `schemaBinding.fingerprint`. Knowledge ignores the list when the definition no longer has that fingerprint.
+
+An edit or move checks the page against the new definition, and the page keeps its original binding. New pages bind to the new definition. The binding's name, version, type, `revision` and strictness must all match the new definition, and only the fingerprint can differ. Schemas an importer registers can't have predecessors.
+
+Knowledge doesn't check that saved pages fit the new definition. Check every page saved with an earlier binding before you list it, and never build the list from caller input.
+
+If schemas can change during an import, pass `currentSchemas` to `createKnowledgeImporterHost()`. Knowledge calls it inside each flush's transaction and checks that flush's pages and sequence items against the result. Throw a `KnowledgeImporterHostError` with status `503` to roll the flush back and have the runner send it again. Any other error ends the run. Without `currentSchemas`, every flush uses the schemas `Knowledge` was constructed with.
 
 #### `removePage()`
 
