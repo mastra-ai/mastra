@@ -60,7 +60,7 @@ const meta = {
         images={[]}
         onRemoveImage={fn()}
         onAddFiles={fn()}
-        input={{ variant: 'inline', placeholder: 'Ask Mastra Code' }}
+        input={{ placeholder: 'Ask Mastra Code' }}
         showAbort={false}
         sendDisabled
         onAbort={fn()}

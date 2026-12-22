@@ -12,7 +12,7 @@ const meta = {
     docs: {
       description: {
         component:
-          'The mark the thinking level picker, ramp and button share. It fills from the bottom as the level goes up. It is decorative: the control around it names the level.',
+          'The mark for how hard a model thinks. It fills from the bottom as the level goes up. It is decorative: the control around it names the level.',
       },
     },
   },

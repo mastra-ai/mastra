@@ -69,7 +69,6 @@ const meta = {
   component: Composer,
   subcomponents: { StatusLine, ModelPicker },
   parameters: { layout: 'padded', ...inSession({}) },
-  args: { variant: 'inline' },
   decorators: [
     (Story, { parameters }) => (
       <FactorySession spies={spies} {...parameters.session}>

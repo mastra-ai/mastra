@@ -46,7 +46,7 @@ const meta = {
     images: [],
     onRemoveImage: fn(),
     onAddFiles: fn(),
-    input: { variant: 'inline', placeholder: 'Ask Mastra Code' },
+    input: { placeholder: 'Ask Mastra Code' },
     showAbort: false,
     sendDisabled: false,
     onAbort: fn(),
@@ -93,7 +93,7 @@ export const Ready: Story = {
 
 /** The agent is working and nothing is typed, so Send stops it instead. */
 export const Working: Story = {
-  args: { busy: true, showAbort: true, input: { variant: 'inline', placeholder: 'Steer the agent' } },
+  args: { busy: true, showAbort: true, input: { placeholder: 'Steer the agent' } },
   play: async ({ canvasElement, args }) => {
     await userEvent.click(within(canvasElement).getByRole('button', { name: 'Abort' }));
     await expect(args.onAbort).toHaveBeenCalledOnce();
@@ -133,7 +133,7 @@ export const OpeningSession: Story = {
     sendDisabled: true,
     sendTitle: 'Loading session',
     onAddFiles: undefined,
-    input: { variant: 'inline', placeholder: 'Ask the agent' },
+    input: { placeholder: 'Ask the agent' },
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
