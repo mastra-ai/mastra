@@ -172,10 +172,10 @@ Invalid flags, project names, and GitHub URLs are rejected before any project fi
 
 ## Telemetry
 
-`create-mastra` sends anonymous usage telemetry. Because it runs before the CLI is installed, opt out with an environment variable:
+`create-mastra` sends anonymous usage telemetry. Because it runs before the CLI is installed, opt out with an environment variable. `MASTRA_TELEMETRY_DISABLED=1` works as before, and `DO_NOT_TRACK=1` works too:
 
 ```bash
-DO_NOT_TRACK=1 npx create-mastra@latest my-project --empty
+MASTRA_TELEMETRY_DISABLED=1 npx create-mastra@latest my-project --empty
 ```
 
 See [Telemetry: what Mastra tracks and why](/docs/telemetry) for what's sent.

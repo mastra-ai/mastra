@@ -328,13 +328,12 @@ function explicitlyAcceptsJson(acceptHeader: string | undefined): boolean {
 
 /**
  * The opt-out value Studio's browser analytics reads: core's decision, so `DO_NOT_TRACK` and the
- * saved `mastra telemetry disable` choice apply too. Older @mastra/core versions fall back to the env var.
+ * saved `mastra telemetry disable` choice apply too. On an older @mastra/core without that setting, Studio analytics stay off.
  */
 async function studioTelemetryDisabled(): Promise<string> {
-  const fallback = escapeStudioHtmlValue(process.env.MASTRA_TELEMETRY_DISABLED ?? '');
   return import('@mastra/core/telemetry')
-    .then(({ getTelemetrySetting }) => (getTelemetrySetting ? (getTelemetrySetting().enabled ? '' : '1') : fallback))
-    .catch(() => fallback);
+    .then(({ getTelemetrySetting }) => (getTelemetrySetting?.().enabled ? '' : '1'))
+    .catch(() => '1');
 }
 
 export function getToolExports(tools: Record<string, Function>[]) {

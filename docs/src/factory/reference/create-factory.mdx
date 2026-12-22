@@ -168,10 +168,10 @@ These variables configure the CLI process, rather than the generated Factory Ser
 
 ## Telemetry
 
-`create-factory` sends anonymous usage telemetry, such as the package manager and whether platform provisioning succeeds. Opt out with an environment variable:
+`create-factory` sends anonymous usage telemetry, such as the package manager and whether platform provisioning succeeds. Opt out with `MASTRA_TELEMETRY_DISABLED=1` or `DO_NOT_TRACK=1`:
 
 ```bash npm2yarn
-DO_NOT_TRACK=1 npx create-factory@latest my-mastra-factory --no-platform
+MASTRA_TELEMETRY_DISABLED=1 npx create-factory@latest my-mastra-factory --no-platform
 ```
 
 See [Telemetry: what Mastra tracks and why](https://mastra.ai/docs/telemetry) for what's sent.

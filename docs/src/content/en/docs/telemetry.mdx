@@ -8,7 +8,7 @@ packages:
 
 # Telemetry: what Mastra tracks and why
 
-Mastra sends anonymous usage telemetry so the team can see which parts of the framework people use. Every Mastra tool uses one telemetry module in `@mastra/core`, with one anonymous install ID, one set of rules about what can be sent, and one setting to turn it off.
+Mastra sends anonymous usage telemetry so the team can see which parts of the framework people use. The CLI, Mastra servers, Mastra Code, and Factory send events through one telemetry module in `@mastra/core`, with one anonymous install ID and one set of rules about what can be sent. Studio runs in the browser and uses PostHog's browser library instead, but it follows the same setting to turn telemetry off.
 
 ## Why Mastra collects telemetry
 
@@ -24,7 +24,9 @@ Events go only to Mastra's [PostHog](https://posthog.com) project in the US regi
 
 ## The anonymous install ID
 
-Each machine gets a random ID of the form `mastra-<uuid>`. It's stored in `~/.mastra/analytics.json` and shared by the CLI, Mastra servers, Mastra Code, and Factory. It isn't derived from your hostname, account, or hardware. Delete the file to get a new ID.
+Each machine gets a random ID of the form `mastra-<uuid>`. It's stored in `~/.mastra/analytics.json` and shared by the CLI, Mastra servers, Mastra Code, and Factory. Studio's browser analytics don't use it. The ID isn't derived from your hostname, account, or hardware.
+
+To get a new ID, delete `~/.mastra/analytics.json` and, if it exists, `~/.mastracode/analytics.json`. Older Mastra Code releases stored the ID in the second file, and Mastra copies a valid ID from it into the first. Deleting `~/.mastra/analytics.json` also clears a choice saved with `mastra telemetry disable`.
 
 When telemetry is off, Mastra doesn't create this file and sends nothing.
 
@@ -70,7 +72,12 @@ Each server event also includes `command` (`dev`, `start`, or `server`), `NODE_E
 
 Names and configuration of your agents, tools, and workflows, and prompts or model responses, aren't sent.
 
-With an Enterprise Edition license, `ee_license_check` reports whether a license is valid and a hash of it. `ee_feature_used` reports RBAC use with role and permission counts, the user ID and organization membership ID your auth provider assigns, and the request IP address.
+When an auth provider is configured, Mastra sends `ee_license_check` each time Studio or a client asks the server for its auth capabilities, with or without a valid license and whether or not the user is signed in. It reports whether a license is valid, a hash of the license, its tier and features, whether the server runs in development, on Mastra Cloud, or with the token-based `SimpleAuth` provider, the capabilities returned, the request IP address, and, for signed-in users, the user ID your auth provider assigns.
+
+`ee_feature_used` reports Enterprise Edition feature use, with the license fields above:
+
+- RBAC: role and permission counts, the user ID and organization membership ID your auth provider assigns, and the request IP address.
+- Fine-grained authorization (FGA) checks: the resource type and ID, the permission checked, and the user ID and organization membership ID, or the workflow for checks made by the system.
 
 ### Studio
 
@@ -98,16 +105,23 @@ Use any of these. Environment variables override the saved setting.
 | `MASTRA_TELEMETRY_DISABLED=1` | Turns telemetry off with `1`, `true`, or `yes`. `0` or `false` turns it back on |
 | `mastra telemetry disable` | Saves the choice in `~/.mastra/analytics.json` for every Mastra tool |
 
+To turn telemetry off and confirm it's off:
+
 ```bash
 mastra telemetry disable
 mastra telemetry status
-mastra telemetry enable
 ```
 
-`create-mastra` and `create-factory` run before the CLI is installed, so use an environment variable with them:
+To turn it back on later, run `mastra telemetry enable`.
+
+`create-mastra` and `create-factory` run before the CLI is installed, so set an environment variable before running them:
 
 ```bash
-DO_NOT_TRACK=1 npx create-mastra@latest
+export DO_NOT_TRACK=1
+```
+
+```bash npm2yarn
+npx create-mastra@latest
 ```
 
 ## See what's sent
