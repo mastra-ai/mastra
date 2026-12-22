@@ -9943,6 +9943,12 @@ export class AgentThreadStreamRuntime {
         ) {
           return;
         }
+        // Storage answered neither question, as in a short outage. That says nothing about the run.
+        const couldNotRead = claim === 'unknown' && storedStatus === undefined;
+        if (couldNotRead) {
+          scheduleCheck();
+          return;
+        }
         stopRemoteRunLeaseWatch(streamId);
         const promptSeen = remoteRunSuspensionPrompts.delete(streamId);
         const parked = storedStatus === 'suspended' || storedStatus === 'waiting' || promptSeen;
