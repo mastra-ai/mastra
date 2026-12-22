@@ -225,6 +225,8 @@ async function connectBy(pool: Pool, deadlineAt: number | undefined): Promise<Po
  * Transaction client interface for executing queries within a transaction.
  */
 export interface TxClient {
+  /** Statements sent by the transaction, excluding setup, timeout settings and cleanup. */
+  readonly statementCount?: number;
   none(query: string, values?: QueryValues): Promise<null>;
   one<T = any>(query: string, values?: QueryValues): Promise<T>;
   oneOrNone<T = any>(query: string, values?: QueryValues): Promise<T | null>;
@@ -615,6 +617,11 @@ export class TransactionClient implements TxClient {
   #flightCommit: Promise<CommitReply> | undefined;
   /** Savepoints open now; a commit flight would end the whole transaction under them. */
   #openSavepoints = 0;
+  #statementCount = 0;
+
+  get statementCount(): number {
+    return this.#statementCount;
+  }
 
   /**
    * `options.begin` is a `BEGIN` sent without waiting for its reply; every result of a statement sent
@@ -680,6 +687,7 @@ export class TransactionClient implements TxClient {
     // Setting the timeouts is itself a round trip; don't send the statement if it used up the rest.
     this.assertWithinDeadline();
     try {
+      this.#statementCount++;
       return await this.client.query(query, values);
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code;
@@ -701,6 +709,7 @@ export class TransactionClient implements TxClient {
    */
   #send(query: string, values?: QueryValues): Promise<QueryResult> {
     if (this.#beginFailure) return Promise.reject(this.#beginFailure.error);
+    this.#statementCount++;
     const sent = this.client.query(query, values);
     const begin = this.#begin;
     if (!begin) return sent;

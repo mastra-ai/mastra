@@ -458,7 +458,22 @@ function order(ops: KnowledgeImporterPageOp[]): KnowledgeImporterPageOp[] {
   return [...sorted, ...removes];
 }
 
+export interface ImportWork {
+  moves: number;
+  linkingVisits: number;
+  fallbackReason: 'none' | 'gather_passes' | 'linker_limit' | 'lock_churn' | 'other' | 'structured' | 'unsupported';
+}
+
+// Never copy an adapter error or an operation argument into a timeout warning.
+function fallbackReason(reason: string): ImportWork['fallbackReason'] {
+  if (reason === LINKING_NODES_OVERFLOW) return 'linker_limit';
+  if (reason === 'gather passes') return 'gather_passes';
+  if (reason === 'lock-churn') return 'lock_churn';
+  return 'other';
+}
+
 export interface KnowledgeImportSinkInput {
+  work?: ImportWork;
   schemas?: KnowledgeSchemaRuntime;
   /** A transaction view. */
   storage: KnowledgeStorage;
@@ -1086,6 +1101,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       ...(key !== undefined && key !== page.key ? { key } : {}),
       provenance,
     });
+    if (input.work) input.work.moves++;
     const keys = [...parent.keys, moved.key!];
 
     const relinked: Relinked[] = [];
@@ -1098,6 +1114,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       deferredLinkers = true;
     }
     for (const sourceId of linking.items.filter(id => id !== self).slice(0, MAX_KNOWLEDGE_LINK_REFRESH_SOURCES)) {
+      if (input.work) input.work.linkingVisits++;
       const node = await importers.getNode(binding.id, sourceId);
       if (!node) continue;
       let current: Awaited<ReturnType<typeof owned>>;
@@ -1613,12 +1630,11 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     }
   };
 
-  if (
-    ops.some(op => op.op !== 'remove' && hasPageFacts(op.item)) ||
-    !canBatchImportFlush(input.storage, input.importers)
-  )
+  const structured = ops.some(op => op.op !== 'remove' && hasPageFacts(op.item));
+  if (structured || !canBatchImportFlush(input.storage, input.importers)) {
+    if (input.work && ops.length) input.work.fallbackReason = structured ? 'structured' : 'unsupported';
     await runOps(ops);
-  else if (ops.length) await saveGroup(ops);
+  } else if (ops.length) await saveGroup(ops);
 
   // A gather that overflowed has rolled back its savepoint. Split in execution order inside
   // the same flush transaction. Resolve removal depths once, before any group moves a page.
@@ -1632,6 +1648,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       await saveGroup(sorted.slice(mid), true);
       return;
     }
+    if (input.work) input.work.fallbackReason = fallbackReason(fallback);
     result.fallback = fallback;
     await runOps(group, ordered);
   }
@@ -1913,11 +1930,14 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
   ): Promise<string | null> {
     const real = { storage: input.storage, importers: input.importers };
     const before = structuredClone(result);
+    const workBefore = input.work && { ...input.work };
     const deferredBefore = deferredLinkers;
     const linkBudgetBefore = linkBudget;
     const linksDeferredBefore = linksDeferred;
     const itemTargetsBefore = itemTargets;
     const reset = () => {
+      // Do not count decisions that the next gather or serial fallback will replay.
+      if (input.work) Object.assign(input.work, workBefore);
       const copy = structuredClone(before);
       Object.assign(result, copy);
       deferredLinkers = deferredBefore;
@@ -2136,6 +2156,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       }
       return settledSlice;
     }
+    if (input.work && fallback) input.work.fallbackReason = fallbackReason(fallback);
     result.fallback = result.fallback ? `${result.fallback}; settle: ${fallback}` : `settle: ${fallback}`;
     return settleNodeByNode(budget);
   }
