@@ -9,7 +9,11 @@ import { Button } from '@/ds/components/Button';
 const meta: Meta<typeof ActivityStretchLine> = {
   title: 'AI/Activity/Stretch Line',
   component: ActivityStretchLine,
-  parameters: { layout: 'padded' },
+  parameters: {
+    layout: 'padded',
+    // The stories lay out their own examples, so there are no props to change here.
+    controls: { disable: true },
+  },
 };
 
 export default meta;

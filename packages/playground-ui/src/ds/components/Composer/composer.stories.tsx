@@ -39,6 +39,7 @@ export const Empty: Story = {
   ),
 };
 
+/** Closed to typing until the current run ends. */
 export const DisabledAndRunning: Story = {
   render: () => (
     <Composer aria-label="Message composer">
@@ -71,23 +72,28 @@ const RingStory = ({ busy }: { busy: boolean }) => (
   </Composer>
 );
 
+/** At rest, the rim lights only on hover and focus. */
 export const RingIdle: Story = {
   render: () => <RingStory busy={false} />,
 };
 
+/** While a run is working, light keeps moving along the top edge. */
 export const RingBusy: Story = {
   render: () => <RingStory busy />,
 };
 
+/** Each mode, at rest and running. */
 export const ModeStates: Story = {
   render: () => <ComposerModeStates />,
 };
 
+/** The same in the light theme. */
 export const ModeStatesLight: Story = {
   ...ModeStates,
   globals: { theme: 'light' },
 };
 
+/** Picks a mode, sends a draft of two lines, then stops the reply. */
 export const WithModeControls: Story = {
   render: () => <ComposerPreview />,
   play: async ({ canvasElement }) => {
@@ -114,6 +120,7 @@ export const Disabled: Story = {
   render: () => <ComposerPreview disabled />,
 };
 
+/** A mode the app defines itself keeps its own name. */
 export const CustomMode: Story = {
   render: () => <ComposerPreview mode="review" />,
 };

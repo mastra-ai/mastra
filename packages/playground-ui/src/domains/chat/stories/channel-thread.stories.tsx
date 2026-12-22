@@ -42,18 +42,15 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+/** Marks where the thread began in a channel. */
 export const StartMarker: Story = {
-  render: () => <ChannelThreadStart platform="slack" />,
-};
-
-/** A managed agent's thread only knows the platform it came from. */
-export const StartMarkerPlatformOnly: Story = {
   render: () => <ChannelThreadStart platform="slack" />,
   play: async ({ canvasElement }) => {
     await expect(within(canvasElement).getByRole('note')).toHaveTextContent('Started in Slack');
   },
 };
 
+/** The reply never reached the channel, so the app offers ways to fix it. */
 export const ReplyFailed: Story = {
   render: () => (
     <TranscriptSlotsProvider
@@ -81,6 +78,7 @@ export const ReplyFailed: Story = {
   },
 };
 
+/** The reply reached the channel. */
 export const ReplySent: Story = {
   render: () => <Reply posted />,
 };

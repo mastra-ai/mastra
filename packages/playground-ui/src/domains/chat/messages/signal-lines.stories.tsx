@@ -59,7 +59,11 @@ function Transcript({ children }: { children: ReactNode }) {
 const meta: Meta<typeof Transcript> = {
   title: 'AI/Messages/Signal Lines',
   component: Transcript,
-  parameters: { layout: 'padded' },
+  parameters: {
+    layout: 'padded',
+    // The stories lay out their own examples, so there are no props to change here.
+    controls: { disable: true },
+  },
 };
 
 export default meta;

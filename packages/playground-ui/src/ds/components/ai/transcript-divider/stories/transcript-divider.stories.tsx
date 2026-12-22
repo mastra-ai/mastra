@@ -28,8 +28,10 @@ type Story = StoryObj<typeof meta>;
 
 export const TimeGap: Story = {};
 
+/** The label says enough, so nothing shows on hover. */
 export const WithoutTimestamp: Story = { args: { title: undefined, label: 'Earlier today' } };
 
+/** An action sits beside the label. */
 export const WithActions: Story = {
   args: {
     title: undefined,

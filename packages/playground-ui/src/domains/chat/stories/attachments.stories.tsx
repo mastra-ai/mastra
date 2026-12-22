@@ -44,6 +44,7 @@ export const Image: Story = {
   },
 };
 
+/** Opens a preview of the text. */
 export const TextFile: Story = {
   args: { part: textPart },
 };
@@ -82,12 +83,14 @@ export const CloudStorageFile: Story = {
   },
 };
 
+/** A file with no name and no known type. */
 export const InlineBinaryFile: Story = {
   args: {
     part: { type: 'file', mimeType: 'application/octet-stream', data: 'data:application/octet-stream;base64,AAEC' },
   },
 };
 
+/** Raw base64, without the data URL prefix. */
 export const Base64Image: Story = {
   args: {
     part: {

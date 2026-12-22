@@ -98,6 +98,7 @@ export const EditPreviewOnly: Story = {
   parameters: { docs: { description: { story: 'Before its result arrives, an edit shows only the file change.' } } },
 };
 
+/** The change that was tried stays beside the error. */
 export const FailedEdit: Story = {
   args: {
     toolName: 'edit_file',
@@ -127,10 +128,12 @@ export const CommandWithAllArguments: Story = {
   parameters: { docs: { description: { story: 'Studio keeps every argument available for inspection and copying.' } } },
 };
 
+/** Arguments still arriving show as raw text. */
 export const PartialArguments: Story = {
   args: { args: undefined, argsText: '{"path":"src/agent', status: 'running' },
 };
 
+/** Arguments hidden, leaving only the result. */
 export const ResultOnly: Story = {
   args: { hideArguments: true, output: 'Agent source loaded.' },
 };
@@ -149,6 +152,7 @@ export const EmptyArguments: Story = {
   },
 };
 
+/** Long output scrolls, and copying takes all of it. */
 export const LongOutput: Story = {
   args: {
     output: 'A long tool result with the full content available through copy.\n'.repeat(50),
@@ -194,8 +198,10 @@ function ToolGroupPreview({ steps }: { steps: ToolBlocksExampleProps[] }) {
   );
 }
 
+/** Calls in a row fold into one line that counts them. */
 export const CompletedGroup: Story = { render: () => <ToolGroupPreview steps={completedSteps} /> };
 
+/** The folded line counts what worked, what failed and what never finished. */
 export const MixedOutcomes: Story = {
   render: () => (
     <ToolGroupPreview
@@ -219,6 +225,7 @@ export const MixedOutcomes: Story = {
   },
 };
 
+/** The folded line names the call that is running. */
 export const RunningGroup: Story = {
   render: () => (
     <ToolGroupPreview

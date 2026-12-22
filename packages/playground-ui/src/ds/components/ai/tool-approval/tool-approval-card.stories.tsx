@@ -46,6 +46,7 @@ export const Pending: Story = {
   },
 };
 
+/** The app can offer to stop asking for this tool. */
 export const WithAlwaysAllow: Story = {
   args: { onAlwaysAllow: fn() },
   play: async ({ canvasElement, args }) => {
@@ -55,8 +56,10 @@ export const WithAlwaysAllow: Story = {
   },
 };
 
+/** The decision is on its way, so the buttons are off. */
 export const Busy: Story = { args: { onAlwaysAllow: fn(), disabled: true } };
 
+/** Long arguments scroll inside the card. */
 export const LongInput: Story = {
   args: {
     toolName: 'github_create_issue',

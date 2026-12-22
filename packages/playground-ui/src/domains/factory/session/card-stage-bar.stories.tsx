@@ -60,6 +60,7 @@ export const InRestingPhase: Story = {
   args: { current: backlog, previous: undefined, next: planning, agent: undefined },
 };
 
+/** The card is on its way to another phase. */
 export const Moving: Story = { args: { moving: true } };
 
 /** The stage can't be moved from here: the header names it and says why. */

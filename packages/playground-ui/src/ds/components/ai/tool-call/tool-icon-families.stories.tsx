@@ -119,7 +119,15 @@ function ToolIconFamilies() {
 const meta = {
   title: 'AI/Tools/Icon Families',
   component: ToolIconFamilies,
-  parameters: { layout: 'fullscreen' },
+  parameters: {
+    layout: 'fullscreen',
+    docs: {
+      description: {
+        component:
+          'The icon and wording the chat gives each tool it knows, by family. Pick one to see its line while it runs and its icon up close.',
+      },
+    },
+  },
 } satisfies Meta<typeof ToolIconFamilies>;
 
 export default meta;

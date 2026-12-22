@@ -106,6 +106,7 @@ type Story = StoryObj<typeof meta>;
 export const Studio: Story = {};
 export const Factory: Story = { args: { factory: true } };
 
+/** Factory's closed files panel stays inside the page and can't be scrolled to. */
 export const FactoryHiddenPanel: Story = {
   args: { factory: true, hiddenPanel: true },
   play: async context => {

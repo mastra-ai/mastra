@@ -361,7 +361,9 @@ type Story = StoryObj<typeof meta>;
 export const Instructions: Story = { render: () => <Editor doc={DOCS.instructions} /> };
 export const Prompt: Story = { render: () => <Editor doc={DOCS.prompt} /> };
 export const Skill: Story = { render: () => <Editor doc={DOCS.skill} /> };
+/** Another version against the draft, with the changes marked in the text. */
 export const CompareInline: Story = { render: () => <Editor doc={DOCS.prompt} mode="compare" /> };
+/** The same comparison, line by line. */
 export const CompareLines: Story = {
   render: () => (
     <Frame>
@@ -383,8 +385,11 @@ export const CompareLines: Story = {
   ),
 };
 export const Loading: Story = { render: () => <Editor doc={DOCS.prompt} mode="loading" /> };
+/** Publishing failed, and the edits are kept. */
 export const PublishFailed: Story = { render: () => <Editor doc={DOCS.prompt} save="failed" /> };
+/** Someone who can't edit reads the document without the controls. */
 export const ViewOnly: Story = { render: () => <Editor doc={DOCS.prompt} mode="viewer" /> };
+/** Hides the details card, then brings it back. */
 export const HideDetails: Story = {
   render: () => <Editor doc={DOCS.prompt} />,
   play: async ({ canvasElement }) => {
@@ -400,6 +405,7 @@ export const HideDetails: Story = {
   },
 };
 
+/** Leaving with unsaved edits asks first. */
 export const LeaveWithUnsavedEdits: Story = {
   render: () => <Editor doc={DOCS.prompt} mode="leaving" save="dirty" />,
 };

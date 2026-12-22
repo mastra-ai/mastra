@@ -33,14 +33,17 @@ export const Collapsed: Story = {
   },
 };
 
+/** Streaming with no text yet, so there is nothing to open. */
 export const WaitingForText: Story = {
   args: { text: '', streaming: true },
 };
 
+/** The text shows as it arrives. */
 export const StreamingText: Story = {
   args: { text: 'The first file contains', streaming: true },
 };
 
+/** The provider kept its reasoning private. */
 export const Redacted: Story = {
   args: { text: '', redacted: true },
 };

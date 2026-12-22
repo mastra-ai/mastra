@@ -451,6 +451,7 @@ export const FilterThreads: Story = {
   },
 };
 
+/** Opens and closes both sides from the keyboard. */
 export const KeyboardShortcuts: Story = {
   render: () => <AgentChat initiallyOpen />,
   play: async ({ canvasElement }) => {
@@ -465,6 +466,7 @@ export const KeyboardShortcuts: Story = {
   },
 };
 
+/** Hides the details card, then brings it back. */
 export const ToggleDetails: Story = {
   render: () => <AgentChat initiallyOpen />,
   play: async ({ canvasElement }) => {

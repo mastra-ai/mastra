@@ -67,12 +67,21 @@ const meta: Meta<typeof Plan> = {
   ],
   parameters: {
     layout: 'fullscreen',
+    // The stories lay out their own examples, so there are no props to change here.
+    controls: { disable: true },
+    docs: {
+      description: {
+        component:
+          'A plan the agent proposes, shared by Studio and Factory. A long plan is cut short until you expand it, and its text can be copied. The app supplies the decision and its buttons.',
+      },
+    },
   },
 };
 
 export default meta;
 type Story = StoryObj<typeof Plan>;
 
+/** A plan to read, with nothing to decide. */
 export const Default: Story = {
   render: () => (
     <Plan>
@@ -98,6 +107,7 @@ export const Default: Story = {
   ),
 };
 
+/** A long plan stays short until you expand it. */
 export const Collapsed: Story = {
   render: () => (
     <Plan>

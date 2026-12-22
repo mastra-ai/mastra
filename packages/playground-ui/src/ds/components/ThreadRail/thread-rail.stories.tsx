@@ -41,7 +41,15 @@ const turns: ThreadRailTurn[] = [
 const meta: Meta<typeof ThreadRail> = {
   title: 'Design System/Navigation/ThreadRail',
   component: ThreadRail,
-  parameters: { layout: 'centered' },
+  parameters: {
+    layout: 'centered',
+    docs: {
+      description: {
+        component:
+          'The turns of a conversation as stops along its side. Hovering or focusing a stop previews that turn, and picking it scrolls there.',
+      },
+    },
+  },
   args: {
     turns,
   },
@@ -59,6 +67,7 @@ export const ConversationTimeline: Story = {
   ),
 };
 
+/** With no turns, nothing is drawn. */
 export const Empty: Story = {
   args: { turns: [] },
   render: args => (
