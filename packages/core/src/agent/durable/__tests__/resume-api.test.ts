@@ -26,7 +26,7 @@ import { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
 import type { WorkflowRunState } from '../../../workflows/types';
-import { Agent } from '../../agent';
+import { Agent, AGENT_RESUME_CLAIM_STALE_MS } from '../../agent';
 import { MessageList } from '../../message-list';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes, DurableStepIds } from '../constants';
 import { createDurableAgent } from '../create-durable-agent';
@@ -483,6 +483,62 @@ describe('Resume API', () => {
       expect(execute).not.toHaveBeenCalled();
       expect((await owner.listSuspendedRuns()).total).toBe(1);
     });
+
+    it.each([
+      ['takes over', 'whose process died', AGENT_RESUME_CLAIM_STALE_MS + 1_000],
+      ['refuses', 'that may still be starting', 0],
+    ])(
+      '%s a plain resume %s',
+      async (outcome, _claim, claimAge) => {
+        const storage = new InMemoryStore();
+        const execute = vi.fn(async () => ({ ok: true }));
+        const config = {
+          id: 'claimed-plain-run-agent',
+          name: 'Claimed Plain Run Agent',
+          instructions: 'Test claimed plain runs',
+          tools: {
+            gated: createTool({
+              id: 'gated',
+              description: 'Needs approval',
+              inputSchema: z.object({}),
+              requireApproval: true,
+              execute,
+            }),
+          },
+        };
+        const plainAgent = new Agent({ ...config, model: createSuspendingToolModel('gated', {}) as LanguageModelV2 });
+        void new Mastra({ agents: { agent: plainAgent }, storage, logger: false });
+        const suspended = await plainAgent.stream('Go');
+        await suspended.consumeStream();
+        const claimedAt = Date.now() - claimAge;
+        const workflows = (await storage.getStore('workflows'))!;
+        await workflows.updateWorkflowState({
+          workflowName: 'agentic-loop',
+          runId: suspended.runId,
+          opts: {
+            status: 'pending',
+            expectedStatus: 'suspended',
+            resumeClaimedAt: claimedAt,
+            resumeClaimIntent: { claimedAt, toolCallId: undefined, resumeData: { approved: true } },
+          },
+        });
+
+        const agent = createDurableAgent({
+          agent: new Agent({ ...config, model: createTextModel('Done') as LanguageModelV2 }),
+          pubsub,
+        });
+        void new Mastra({ agents: { agent }, storage, logger: false });
+        const resumed = agent.resumeStream({ approved: true }, { runId: suspended.runId });
+        if (outcome === 'refuses') {
+          await expect(resumed).rejects.toMatchObject({ id: 'AGENT_RESUME_ALREADY_CLAIMED' });
+          expect(execute).not.toHaveBeenCalled();
+        } else {
+          expect(await (await resumed).text).toContain('Done');
+          expect(execute).toHaveBeenCalledTimes(1);
+        }
+      },
+      30_000,
+    );
 
     it('finishes a run the plain engine suspended that needs a second approval', async () => {
       const storage = new InMemoryStore();
