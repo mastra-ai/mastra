@@ -1249,7 +1249,9 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
               // A follow-up turn starts with its first signal as input. When memory didn't save that
               // signal's row before the start, the run's first request claims it with the rest, so
               // listing it here keeps it from being added twice and lets the run's close settle it.
-              ...(input.signalsStored ? { [CONSUMED_SIGNAL_IDS_KEY]: inputSignalIds(initialMessageList) } : {}),
+              ...(input.signalsStored
+                ? { [CONSUMED_SIGNAL_IDS_KEY]: inputSignalIds(initialMessageList, messageListState) }
+                : {}),
             });
             const iterationState: IterationState = {
               ...input,

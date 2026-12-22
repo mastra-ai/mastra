@@ -11,6 +11,7 @@ import { EventEmitterPubSub } from '../../../events/event-emitter';
 import type { PubSub } from '../../../events/pubsub';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
+import type { InputProcessor } from '../../../processors';
 import { InMemoryStore } from '../../../storage/mock';
 import { MastraLanguageModelV2Mock, simulateReadableStream } from '../../../test-utils/llm-mock';
 import { createTool } from '../../../tools';
@@ -77,6 +78,7 @@ function startMastra(
   streamsBus?: PubSub,
   /** The agent's memory, when it is a function. */
   agentMemory?: () => MockMemory,
+  inputProcessors: InputProcessor[] = [],
 ) {
   const agent = new Agent({
     id: 'support',
@@ -84,6 +86,7 @@ function startMastra(
     instructions: 'Help the customer.',
     model: makeModel(prompts, holds),
     memory: agentMemory ?? new MockMemory({ storage, options: { lastMessages: 20 } }),
+    inputProcessors,
     durable: { executionEngine: executionEngineOf(engine), ...(streamsBus ? { pubsub: streamsBus } : {}) },
   });
   const mastra = new Mastra({ logger: false, agents: { support: agent }, storage, pubsub, ...recoveryOf(engine) });
@@ -218,6 +221,49 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     expect(JSON.stringify(prompts[1]).split('second question')).toHaveLength(2);
     expect(await store.listPendingSignals({ threadId: memory.thread })).toEqual([]);
     expect(await store.getSignalRun({ threadId: memory.thread })).toBeNull();
+  });
+
+  // A moderation or redaction processor takes a message out of the turn it started. The message's stored row must not
+  // bring the original back at the turn's first model request.
+  it.each(['drops', 'replaces'])('a stored message an input processor %s never reaches the model', async how => {
+    const storage = new InMemoryStore();
+    const prompts: Prompt[] = [];
+    const processed: string[] = [];
+    const filter: InputProcessor = {
+      id: 'filter',
+      processInput: ({ messages }) => {
+        const isSecret = (message: unknown) => JSON.stringify(message).includes('secret question');
+        const secret = messages.find(isSecret);
+        if (!secret) return messages;
+        processed.push(secret.id);
+        const kept = messages.filter(message => !isSecret(message));
+        if (how === 'drops') return kept;
+        const parts = [{ type: 'text' as const, text: 'redacted question' }];
+        return [...kept, { ...secret, id: 'redacted', role: 'user' as const, content: { format: 2 as const, parts } }];
+      },
+    };
+    const agent = startMastra(engine, storage, prompts, new Map(), undefined, undefined, undefined, [filter]);
+    const { store } = await watchAdmissions(storage);
+    const target = { resourceId: memory.resource, threadId: memory.thread };
+    let sent: Promise<unknown> | undefined;
+    const close = store.closeSignalRun.bind(store);
+    vi.spyOn(store, 'closeSignalRun').mockImplementation(async args => {
+      sent ??= agent.sendSignal({ type: 'user', contents: 'secret question' }, target).accepted;
+      await sent;
+      return close(args);
+    });
+
+    await textOf(await agent.stream('first question', { memory }));
+    await expect.poll(() => processed.length, { timeout: 10_000 }).toBe(1);
+    await expect.poll(() => store.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+    await textOf(await agent.stream('third question', { memory }));
+
+    expect(processed).toHaveLength(1);
+    expect(JSON.stringify(prompts)).not.toContain('secret question');
+    const asked = prompts.at(-1)!.filter(message => message.role === 'user');
+    expect(JSON.stringify(asked).split('redacted question')).toHaveLength(how === 'drops' ? 1 : 2);
+    expect(await store.listPendingSignals({ threadId: memory.thread })).toEqual([]);
+    expect(await store.listMessagesById({ messageIds: processed })).toMatchObject({ messages: [] });
   });
 
   // A signal sent while a turn waits or prepares joins that turn and is told `deliver`. When the turn never starts, the
