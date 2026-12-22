@@ -483,9 +483,14 @@ export class Vault implements VaultBroker {
         if (credential.type === 'source' && !source)
           throw new Error(`Unknown Vault credential source: ${credential.source}`);
         let params: Record<string, unknown> | undefined;
-        if (credential.type === 'static')
-          new Headers([[credential.header ?? 'authorization', (credential.prefix ?? '') + credential.secret]]);
-        else if (credential.type === 'source' && source) {
+        if (credential.type === 'static') {
+          // The native error quotes the header value, which holds the secret.
+          try {
+            new Headers([[credential.header ?? 'authorization', (credential.prefix ?? '') + credential.secret]]);
+          } catch {
+            throw new TypeError('Static Vault grant header is not a valid HTTP header');
+          }
+        } else if (credential.type === 'source' && source) {
           if (credential.params !== undefined) {
             if (!credential.params || Array.isArray(credential.params) || typeof credential.params !== 'object')
               throw new TypeError('Expected JSON credential parameters');

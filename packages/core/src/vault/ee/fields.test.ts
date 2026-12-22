@@ -89,3 +89,19 @@ describe('field Vault grants', () => {
     });
   });
 });
+
+it('never repeats a static secret when its header is invalid', async () => {
+  const vault = await setup();
+  const error = await vault.grants
+    .create({
+      orgId: 'o',
+      userId: 'u',
+      label: 'key',
+      hosts: ['api.test'],
+      credential: { type: 'static', secret: 'CANARY-secret\nrest' },
+    })
+    .catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(TypeError);
+  expect(String((error as Error).stack)).not.toContain('CANARY');
+  expect((error as Error).cause).toBeUndefined();
+});
