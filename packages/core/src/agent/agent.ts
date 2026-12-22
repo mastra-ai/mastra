@@ -10790,9 +10790,18 @@ export class Agent<
           toDate,
           perPage: storagePageSize,
           page: storagePage,
+          // A thread has few suspended runs, but a page of everyone's full snapshots can be larger
+          // than the heap: list those as summaries and read each run on its own below.
+          summary: !threadId,
         });
 
-        for (const run of workflowRuns) {
+        for (const listedRun of workflowRuns) {
+          const run = threadId
+            ? listedRun
+            : await workflowsStore.getWorkflowRunById({ runId: listedRun.runId, workflowName });
+          // Ended and deleted since it was listed.
+          if (!run) continue;
+
           let snapshot = run.snapshot;
           if (typeof snapshot === 'string') {
             try {

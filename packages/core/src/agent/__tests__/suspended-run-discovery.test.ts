@@ -341,6 +341,43 @@ describe('suspended-run discovery', () => {
       );
     }, 30000);
 
+    it('lists runs across threads as summaries and reads full snapshots one at a time', async () => {
+      const storage = new InMemoryStore();
+      const first = await suspendRun(createSuspendedSetup({ storage }).agent, 'thread-1', 'resource-1');
+      const second = await suspendRun(createSuspendedSetup({ storage }).agent, 'thread-2', 'resource-2');
+      const { agent } = createSuspendedSetup({ storage });
+
+      const workflowsStore = (await storage.getStore('workflows'))!;
+      const listSpy = vi.spyOn(workflowsStore, 'listWorkflowRuns');
+      const readRun = workflowsStore.getWorkflowRunById.bind(workflowsStore);
+      let reading = 0;
+      let mostAtOnce = 0;
+      const readSpy = vi.spyOn(workflowsStore, 'getWorkflowRunById').mockImplementation(async args => {
+        mostAtOnce = Math.max(mostAtOnce, ++reading);
+        await new Promise(resolve => setTimeout(resolve, 5));
+        reading--;
+        return readRun(args);
+      });
+
+      const { runs, total } = await agent.listSuspendedRuns();
+
+      expect(total).toBe(2);
+      expect(new Map(runs.map(run => [run.runId, run.threadId]))).toEqual(
+        new Map([
+          [first.runId, 'thread-1'],
+          [second.runId, 'thread-2'],
+        ]),
+      );
+      expect(runs.every(run => run.toolCalls.length === 1)).toBe(true);
+      expect(listSpy.mock.calls.every(([args]) => args?.summary === true)).toBe(true);
+      expect(readSpy).toHaveBeenCalledTimes(2);
+      expect(mostAtOnce).toBe(1);
+
+      // A run that ended and was deleted after it was listed.
+      readSpy.mockResolvedValueOnce(null);
+      expect((await agent.listSuspendedRuns()).total).toBe(1);
+    }, 30000);
+
     it('paginates with perPage/page while keeping total accurate', async () => {
       // The mock model only tool-calls on its first invocation, so suspend each
       // run from a fresh agent sharing the same storage.
@@ -453,6 +490,10 @@ describe('suspended-run discovery', () => {
           total: workflowRuns.length,
         };
       });
+
+      vi.spyOn(workflowsStore, 'getWorkflowRunById').mockImplementation(
+        async ({ runId, workflowName }) => runsByWorkflow.get(workflowName!)?.find(run => run.runId === runId) ?? null,
+      );
 
       const firstPage = await agent.listSuspendedRuns({ resourceId: 'resource-1', perPage: 1, page: 0 });
       expect(firstPage).toMatchObject({ total: 4, runs: [{ runId: 'regular-first' }] });

@@ -45,6 +45,8 @@ export async function continueRunsParkedOnPlainEngine({
       status: 'suspended',
       perPage: PAGE_SIZE,
       page,
+      // Only the ids are needed, and a page of full snapshots can be larger than the heap.
+      summary: true,
     });
     for (const run of runs) plain.add(run.runId);
     if (runs.length < PAGE_SIZE) break;
