@@ -235,6 +235,27 @@ describe('delegation result references — restoring from the conversation', () 
     expect(registry.get('implementer-2')).toEqual({ text: 'raw', agentName: 'implementer' });
   });
 
+  it('keeps a quoted pending tool-call prefix that the framework did not append', () => {
+    const registry = createDelegationRefRegistry();
+    const quoted = `The note reads:${PENDING_SUB_AGENT_TOOL_CALLS_PREFIX}foo.]\nThat was all.`;
+    restoreDelegationRefs(registry, [
+      toolResult('agent-explorer', { type: 'text', value: `${quoted}${formatDelegationRefTrailer('explorer-1')}` }),
+    ]);
+    expect(registry.get('explorer-1')?.text).toBe(quoted);
+  });
+
+  it('restores refs for agent keys the tool name had to reformat', () => {
+    const registry = createDelegationRefRegistry();
+    restoreDelegationRefs(registry, [
+      toolResult('agent-research_agent', {
+        type: 'text',
+        value: `found${formatDelegationRefTrailer('research agent-2')}`,
+      }),
+    ]);
+    expect(registry.get('research agent-2')).toEqual({ text: 'found', agentName: 'research agent' });
+    expect(registry.register('research agent', 'next')).toBe('research agent-3');
+  });
+
   it('ignores results without a ref, from other tools, or with a ref for another agent', () => {
     const registry = createDelegationRefRegistry();
     restoreDelegationRefs(registry, [

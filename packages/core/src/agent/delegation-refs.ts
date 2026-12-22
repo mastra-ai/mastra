@@ -1,3 +1,5 @@
+import { formatToolName } from './tool-name';
+
 /**
  * In-memory registry of subagent results. Powers
  * `delegation.enableResultReferences`: each successful, non-empty delegation
@@ -70,8 +72,16 @@ export function parseSubAgentModelOutput(output: unknown): { ref: string; text: 
     const match = SUB_AGENT_REF_TRAILER.exec(value);
     if (!match) return undefined;
     let text = value.slice(0, match.index);
+    // Strip the pending-tool-calls note only where the framework appends it:
+    // last, single-line, ending in `.]`. A result that quotes the prefix keeps it.
     const pendingAt = text.lastIndexOf(PENDING_SUB_AGENT_TOOL_CALLS_PREFIX);
-    if (pendingAt !== -1) text = text.slice(0, pendingAt);
+    if (
+      pendingAt !== -1 &&
+      text.endsWith('.]') &&
+      !text.slice(pendingAt + PENDING_SUB_AGENT_TOOL_CALLS_PREFIX.length).includes('\n')
+    ) {
+      text = text.slice(0, pendingAt);
+    }
     return { ref: match[1]!, text };
   }
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -94,8 +104,13 @@ export function restoreDelegationRefs(registry: DelegationRefRegistry, messages:
       if (part?.type !== 'tool-result' || typeof part.toolName !== 'string') continue;
       if (!part.toolName.startsWith('agent-')) continue;
       const parsed = parseSubAgentModelOutput(part.output);
-      if (parsed) {
-        registry.restore(parsed.ref, { agentName: part.toolName.slice('agent-'.length), text: parsed.text });
+      // Refs are minted from the raw agent key, but the tool name in history is
+      // `formatToolName('agent-' + key)`, which can differ (e.g. `research agent`
+      // becomes `agent-research_agent`). Take the key from the ref and check it
+      // maps to this tool.
+      const agentName = parsed && /^(.+)-[1-9]\d*$/.exec(parsed.ref)?.[1];
+      if (parsed && agentName && formatToolName(`agent-${agentName}`) === part.toolName) {
+        registry.restore(parsed.ref, { agentName, text: parsed.text });
       }
     }
   }
