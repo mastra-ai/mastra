@@ -288,6 +288,15 @@ describe('shutdown() during a rolling deploy of an evented agent', () => {
         ),
       ).toEqual([]);
 
+      if (!admitted) {
+        // On the lease, a turn that asks between the run's end event and the release is refused, as on main.
+        releaseTool();
+        await runReleased();
+        expect(log).toEqual(['old:model:tool-call', 'new:tool', 'new:model:answer']);
+        await deploy.followUp();
+        return;
+      }
+
       // A direct turn from another instance waits for the run, then answers after it.
       const other = await deploy.instance('other');
       const directRun = other.agent.stream('Where is order 44?', { memory });
@@ -310,7 +319,7 @@ describe('shutdown() during a rolling deploy of an evented agent', () => {
         { timeout: 10_000 },
       );
       await deploy.followUp();
-      if (admitted) expect(deploy.threadLeaseCalls).toEqual([]);
+      expect(deploy.threadLeaseCalls).toEqual([]);
     },
   );
 
