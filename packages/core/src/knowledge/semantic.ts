@@ -53,9 +53,9 @@ function inputFailure(error: unknown) {
   if (!notRetryable(e)) return;
   if ((status === 400 || status === 422) && (code === 'invalid_input' || code === 'context_length_exceeded'))
     return 'rejected';
-  // A 400 can identify a bad request rather than a bad input. Isolate it,
+  // A 400 or 422 can identify a bad request rather than a bad input. Isolate it,
   // but never accept it as a keyword-only source without an explicit code.
-  if (status === 400) return 'isolate';
+  if (status === 400 || status === 422) return 'isolate';
 }
 
 function pageInput(page: KnowledgePage) {
