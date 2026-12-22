@@ -679,6 +679,8 @@ export async function runIdleLoop<
           const taskId = (value as any).payload?.taskId;
           if (taskId) {
             runningTaskIds.add(taskId);
+            // A late subscription may have connected after this task finished.
+            if (subscribeTimedOut) recheckWhenSubscribed(() => [taskId]);
           }
         }
       }
@@ -813,6 +815,19 @@ export async function runIdleLoop<
     completed: 'background-task-completed',
     failed: 'background-task-failed',
     cancelled: 'background-task-cancelled',
+    suspended: 'background-task-suspended',
+  };
+  // Terminal events already handled, by task and event type, whether they
+  // arrived live or were read from storage. A task can suspend and later
+  // finish, so the task id alone is not enough.
+  const seenTerminalKeys = new Set<string>();
+  const scheduleIdle = () => {
+    if (isProcessing || closed) return;
+    if (runningTaskIds.size === 0 && pendingCompletions.length > 0) void processIfIdle();
+    else {
+      tryClose();
+      updateIdleTimer();
+    }
   };
   /**
    * Settles tracked tasks that already finished in storage, for terminal
@@ -821,20 +836,22 @@ export async function runIdleLoop<
    */
   const reconcileFromStorage = async (taskIds: string[]) => {
     for (const taskId of taskIds) {
-      if (closed || settledTaskIds.has(taskId) || !runningTaskIds.has(taskId)) continue;
+      if (closed || !runningTaskIds.has(taskId)) continue;
       let task;
       try {
         task = await bgManager.getTask(taskId);
       } catch {
         continue;
       }
-      if (closed || settledTaskIds.has(taskId)) continue;
+      if (closed || !runningTaskIds.has(taskId)) continue;
       if (!task) {
         runningTaskIds.delete(taskId);
         continue;
       }
       const type = TERMINAL_STATUS_CHUNKS[task.status];
-      if (!type || processedTerminalKeys.has(`${taskId}:${type}`)) continue;
+      const key = `${taskId}:${type}`;
+      if (!type || seenTerminalKeys.has(key) || processedTerminalKeys.has(key)) continue;
+      seenTerminalKeys.add(key);
       const chunk = {
         type,
         payload: {
@@ -843,7 +860,9 @@ export async function runIdleLoop<
           toolCallId: task.toolCallId,
           agentId: task.agentId,
           runId: task.runId,
-          completedAt: task.completedAt,
+          ...(task.status === 'suspended'
+            ? { suspendPayload: task.suspendPayload, suspendedAt: task.suspendedAt, args: task.args }
+            : { completedAt: task.completedAt }),
           ...(task.status === 'completed' ? { result: task.result } : {}),
           ...(task.status === 'failed' ? { error: task.error } : {}),
         },
@@ -865,12 +884,7 @@ export async function runIdleLoop<
   const recheckWhenSubscribed = (taskIds: () => string[]) =>
     void subscribed.then(async () => {
       await reconcileFromStorage(taskIds());
-      if (isProcessing || closed) return;
-      if (runningTaskIds.size === 0 && pendingCompletions.length > 0) void processIfIdle();
-      else {
-        tryClose();
-        updateIdleTimer();
-      }
+      scheduleIdle();
     });
   void subscriptionReady.then(() => {
     if (subscribeTimedOut) recheckWhenSubscribed(() => [...runningTaskIds]);
@@ -898,10 +912,11 @@ export async function runIdleLoop<
         }
 
         const terminalKey = taskId && TERMINAL_BG_CHUNKS.has(chunk.type) ? `${taskId}:${chunk.type}` : undefined;
-        // A task settled from storage below may still deliver its live event.
-        if (terminalKey && taskId && (processedTerminalKeys.has(terminalKey) || settledTaskIds.has(taskId))) {
+        // A task settled from storage may still deliver its live event.
+        if (terminalKey && (processedTerminalKeys.has(terminalKey) || seenTerminalKeys.has(terminalKey))) {
           continue;
         }
+        if (terminalKey) seenTerminalKeys.add(terminalKey);
 
         updateIdleTimer();
 
@@ -916,6 +931,7 @@ export async function runIdleLoop<
         if (!taskId) continue;
         if (chunk.type === 'background-task-running' || chunk.type === 'background-task-resumed') {
           runningTaskIds.add(taskId);
+          if (chunk.type === 'background-task-resumed') seenTerminalKeys.delete(`${taskId}:background-task-suspended`);
         } else if (TERMINAL_BG_CHUNKS.has(chunk.type)) {
           settledTaskIds.add(taskId);
           runningTaskIds.delete(taskId);
@@ -956,6 +972,8 @@ export async function runIdleLoop<
       await subscriptionReady;
       if (adoptionAbandoned) return;
       await reconcileFromStorage(inheritedTaskIds);
+      // Past the adoption bound the first idle evaluation has already run.
+      if (adoptionAbandoned) scheduleIdle();
       // Adoption requires an authorized scope. Task filters drop undefined
       // keys, so without a thread or resource id the lookup would return
       // EVERY running/pending task for the agent — adopting them would let
