@@ -254,4 +254,61 @@ describe('Vault credential requests', () => {
     );
     expect((await vault.grants.list({ orgId: 'o', userId: 'u' })).map(g => g.id)).toEqual([kept.id]);
   });
+
+  it.each(['before', 'after'])('keeps one credential when two replacements race, %s both insert', async when => {
+    const storage = await store();
+    const vault = await setup(storage);
+    const answer = async (password: string) => {
+      const req = await vault.requests.create(caller, ask);
+      return vault.requests.submit({ ticket: req.ticket, requestContext: as('u'), values: { ...values, password } });
+    };
+    const old = await answer('old');
+    // Hold the first two reads (pre-insert) or the next two (post-insert) until both answers get there.
+    const list = storage.listActiveGrants.bind(storage);
+    const held = when === 'before' ? [1, 2] : [3, 4];
+    let calls = 0;
+    let release!: () => void;
+    const both = new Promise<void>(r => (release = r));
+    storage.listActiveGrants = async key => {
+      const call = ++calls;
+      const rows = when === 'before' ? await list(key) : undefined;
+      if (call === held[1]) release();
+      if (held.includes(call)) await both;
+      return rows ?? list(key);
+    };
+    const results = await Promise.allSettled([answer('one'), answer('two')]);
+    storage.listActiveGrants = list;
+    const won = results.flatMap(r => (r.status === 'fulfilled' ? [r.value.id] : []));
+    const live = (await vault.grants.list({ orgId: 'o', userId: 'u' })).map(g => g.id);
+    expect(live).toHaveLength(1);
+    expect(live).not.toContain(old.id);
+    expect(won).toContain(live[0]);
+  });
+
+  it.each(['re-read', 'revoke'])('keeps the old credential when the %s fails', async step => {
+    const storage = await store();
+    const vault = await setup(storage);
+    const answer = async () => {
+      const req = await vault.requests.create(caller, ask);
+      return vault.requests.submit({ ticket: req.ticket, requestContext: as('u'), values });
+    };
+    const old = await answer();
+    const list = storage.listActiveGrants.bind(storage);
+    const revoke = storage.revokeGrant.bind(storage);
+    let reads = 0;
+    storage.listActiveGrants = async key => {
+      if (step === 're-read' && ++reads === 2) throw new Error('storage down');
+      return list(key);
+    };
+    storage.revokeGrant = async input => {
+      if (step === 'revoke' && input.id === old.id) throw new Error('storage down');
+      return revoke(input);
+    };
+    await expect(answer()).rejects.toThrow('Could not store the credential');
+    storage.listActiveGrants = list;
+    storage.revokeGrant = revoke;
+    expect((await vault.grants.list({ orgId: 'o', userId: 'u' })).map(g => g.id)).toEqual([old.id]);
+    const next = await answer();
+    expect((await vault.grants.list({ orgId: 'o', userId: 'u' })).map(g => g.id)).toEqual([next.id]);
+  });
 });

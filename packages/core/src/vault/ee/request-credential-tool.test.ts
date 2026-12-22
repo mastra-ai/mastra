@@ -112,8 +112,22 @@ describe('request_credential', () => {
     const suspendedRuns = JSON.stringify(await workflows.listWorkflowRuns());
     expect(suspendedRuns).toContain(ticket);
 
-    // A host that wrongly sends the values here too must not get them into the run.
-    const { chunks, result } = await t.resume(runId, { ticket, values }, as('u1'));
+    // A host that wrongly sends the values here too is refused before anything is stored, and can retry.
+    const writes: string[] = [];
+    for (const method of ['persistWorkflowSnapshot', 'updateWorkflowState', 'updateWorkflowResults'] as const) {
+      const write = (workflows as any)[method].bind(workflows);
+      (workflows as any)[method] = (args: unknown) => {
+        writes.push(JSON.stringify(args));
+        return write(args);
+      };
+    }
+    const refused = await t.resume(runId, { ticket, values }, as('u1')).catch(error => error);
+    expect(refused).toMatchObject({ id: 'AGENT_RESUME_INVALID_DATA' });
+    expect(`${refused.stack}${JSON.stringify(refused)}`).not.toContain(SECRET);
+    expect(writes.join()).not.toContain(SECRET);
+
+    const { chunks, result } = await t.resume(runId, { ticket }, as('u1'));
+    expect(writes.join()).toContain('resumeClaimIntent');
     expect(result).toEqual({
       status: 'fulfilled',
       ref: grantId,

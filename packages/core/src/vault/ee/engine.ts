@@ -570,7 +570,8 @@ export class Vault implements VaultBroker {
           label,
           hosts: grantHosts,
           ...(delegateAgentId !== undefined && { delegateAgentId }),
-          createdAt: new Date(),
+          // Always later than the grants it saw, so concurrent replacements agree on which one is newest.
+          createdAt: new Date(Math.max(Date.now(), ...existing.map(g => g.createdAt.getTime() + 1))),
           credential:
             credential.type === 'static'
               ? { type: 'static', header: credential.header ?? 'authorization', prefix: credential.prefix }
@@ -588,7 +589,9 @@ export class Vault implements VaultBroker {
         const signed = { ...row, ...(await this.#sign('grant', row)) };
         await this.#opts.storage.insertGrant(signed);
         // A concurrent create can pass the check above too. Each create re-reads after inserting, so the later
-        // read always sees the other row; whoever sees a clash withdraws its own grant. At most one survives.
+        // read always sees the other row. The newest replacement wins; anyone else who sees a clash withdraws.
+        const outranks = (g: StorageVaultGrant) =>
+          g.createdAt.getTime() - row.createdAt.getTime() || (g.id > id ? 1 : -1);
         const withdraw = async () => {
           const revokedAt = new Date();
           await this.#opts.storage.revokeGrant({
@@ -599,18 +602,15 @@ export class Vault implements VaultBroker {
             ...(await this.#sign('grant', { ...signed, revokedAt })),
           });
         };
-        let raced: StorageVaultGrant | undefined;
         try {
-          // Revoked only once the new grant is stored, so a malformed or repeated submission keeps the old one.
-          for (const old of existing) await this.grants.revoke({ ...input, grantId: old.id });
-          raced = clashes(await this.#opts.storage.listActiveGrants(ownerKey))[0];
+          const live = clashes(await this.#opts.storage.listActiveGrants(ownerKey));
+          const raced = live.find(g => !replaceable(g) || outranks(g) > 0);
+          if (raced) throw new Error(`A Vault grant for these hosts already exists: ${raced.label}`);
+          // Last, once nothing else can refuse the new grant, so a failed replacement keeps the old one.
+          for (const old of live) await this.grants.revoke({ ...input, grantId: old.id });
         } catch (error) {
           await withdraw();
           throw error;
-        }
-        if (raced) {
-          await withdraw();
-          throw new Error(`A Vault grant for these hosts already exists: ${raced.label}`);
         }
         return publicGrant(signed);
       },

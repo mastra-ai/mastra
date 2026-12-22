@@ -8,6 +8,12 @@ const fieldSchema = z.object({
   secret: z.boolean().optional().describe('Whether to mask the input. Defaults to true.'),
 });
 
+// Saved with the suspension, so a resume that carries submitted values is refused before it is persisted.
+// `resumeSchema` below only strips them, because its errors quote the input back to the model.
+const strictResumeSchema = JSON.stringify(
+  z.toJSONSchema(z.strictObject({ ticket: z.string(), declined: z.boolean().optional() })),
+);
+
 /**
  * Asks the signed-in user for a credential. The user's form posts the values straight to Vault;
  * the run only ever holds the signed request and, once fulfilled, a grant reference.
@@ -81,16 +87,19 @@ export const requestCredentialTool = createTool({
         runId: agent.runId,
         toolCallId: agent.toolCallId,
       });
-      await agent.suspend({
-        type: 'vault_credential_request',
-        ticket: request.ticket,
-        label: request.label,
-        reason: request.reason,
-        hosts: request.hosts,
-        fields: request.fields.map(f => ({ ...f, secret: f.secret !== false })),
-        agentId: request.agentId,
-        expiresAt: request.expiresAt.toISOString(),
-      });
+      await agent.suspend(
+        {
+          type: 'vault_credential_request',
+          ticket: request.ticket,
+          label: request.label,
+          reason: request.reason,
+          hosts: request.hosts,
+          fields: request.fields.map(f => ({ ...f, secret: f.secret !== false })),
+          agentId: request.agentId,
+          expiresAt: request.expiresAt.toISOString(),
+        },
+        { resumeSchema: strictResumeSchema },
+      );
     } catch (error) {
       if (error instanceof VaultRequestError) return { status: 'invalid' as const, message: error.message };
       throw error;

@@ -17,4 +17,4 @@ const agent = new Agent({
 });
 ```
 
-Each request expires after 10 minutes, can be answered once, and only by the user who was asked. If a service rejects a saved credential, asking again for the same hosts replaces it. A request for fewer hosts than the saved credential covers is refused. Requires `vault` and `storage` on `Mastra`.
+Each request expires after 10 minutes, can be answered once, and only by the user who was asked. If a service rejects a credential saved this way, asking again replaces it for that user and agent, as long as the new request covers all of its hosts. Credentials added another way, such as a `static` grant, are never replaced; the new answer is refused instead. Requires `vault` and `storage` on `Mastra`.
