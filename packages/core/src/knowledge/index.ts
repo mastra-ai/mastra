@@ -37,6 +37,7 @@ import {
   relinkKnowledgePage,
   removeKnowledgeNote,
   removeKnowledgePage,
+  restoreDeletedKnowledgePage,
   updateKnowledgeNote,
   upsertKnowledgePage,
 } from './host-writes';
@@ -46,6 +47,7 @@ import type {
   KnowledgeMovePageInput,
   KnowledgeRelinkPageInput,
   KnowledgeRemovePageInput,
+  KnowledgeRestoreDeletedPageInput,
   KnowledgeUpdateNoteInput,
   KnowledgeUpsertPageInput,
   KnowledgeUpsertPageResult,
@@ -433,6 +435,16 @@ export class Knowledge extends MastraBase {
    */
   removePage(input: KnowledgeRemovePageInput): Promise<KnowledgePage | null> {
     return removeKnowledgePage(this.#hostWriter(), input);
+  }
+
+  /**
+   * Restore one ordinary deleted page under its original ID. Pins are not restored.
+   * Host only: the required check must confirm access and ownership against the locked location.
+   * Throws KnowledgePageRestoreError on refusal or KnowledgeUnsupportedCapabilityError on older stores.
+   * @experimental
+   */
+  restoreDeletedPage(input: KnowledgeRestoreDeletedPageInput): Promise<KnowledgePage> {
+    return restoreDeletedKnowledgePage(this.#hostWriter(), input);
   }
 
   /**
@@ -1014,6 +1026,7 @@ export type {
   KnowledgeMovePageInput,
   KnowledgeRelinkPageInput,
   KnowledgeRemovePageInput,
+  KnowledgeRestoreDeletedPageInput,
   KnowledgeUpdateNoteInput,
   KnowledgeUpsertPageInput,
   KnowledgeUpsertPageResult,
@@ -1062,3 +1075,4 @@ export interface KnowledgeImporters {
     },
   ): Promise<KnowledgeImporterPage<KnowledgeImporterRefusalRecord>>;
 }
+export { KnowledgePageRestoreError } from '../storage/domains/knowledge/base';

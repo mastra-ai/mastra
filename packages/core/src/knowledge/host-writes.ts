@@ -1,5 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
-import { KnowledgeConflictError, KnowledgeNotFoundError } from '../storage/domains/knowledge/base';
+import {
+  KnowledgeConflictError,
+  KnowledgeNotFoundError,
+  KnowledgePageRestoreError,
+  KnowledgeUnsupportedCapabilityError,
+} from '../storage/domains/knowledge/base';
 import type { KnowledgeStorage } from '../storage/domains/knowledge/base';
 import { assertKnowledgeNoteTextWithinBound, knowledgePagePath } from '../storage/domains/knowledge/pages';
 import type {
@@ -8,6 +13,10 @@ import type {
   KnowledgeProvenance,
   MoveKnowledgePageInput,
 } from '../storage/domains/knowledge/pages';
+import {
+  KnowledgeSequenceItemInvalidError,
+  KnowledgeSequenceSchemaInvalidError,
+} from '../storage/domains/knowledge/schemas';
 import type { KnowledgePropertySchema } from '../storage/domains/knowledge/schemas';
 import { checkKnowledgeSequencePagePosition } from '../storage/domains/knowledge/sequences';
 import { bindKnowledgePattern } from './declarations';
@@ -21,7 +30,7 @@ import {
   updateKnowledgeLinks,
 } from './links';
 import { knowledgePageKeySeparatorProblem } from './page-path';
-import { hasPageFacts, pageRecord } from './page-record';
+import { hasPageFacts, pageRecord, PageRecordInvalidError } from './page-record';
 import type { PageFactsInput } from './page-record';
 import { knowledgePageRefs } from './page-refs';
 import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
@@ -496,6 +505,73 @@ export async function removeKnowledgePage(
     await refreshKnowledgeLinksTo(storage, [deleted]);
   });
   return deleted;
+}
+
+/** @experimental */
+export interface KnowledgeRestoreDeletedPageInput {
+  id: string;
+  /** Version returned by removal, not the last live version. */
+  expectedVersion: number;
+  author: string;
+  /** Verify current write access, original location and external ownership inside the transaction. */
+  check(locked: {
+    page: KnowledgePage;
+    parent: KnowledgePage;
+    storage: KnowledgeStorage;
+  }): Promise<'allow' | 'access_denied' | 'replaced' | 'parent_changed'>;
+}
+
+export async function restoreDeletedKnowledgePage(
+  host: KnowledgeHostWriter,
+  input: KnowledgeRestoreDeletedPageInput,
+): Promise<KnowledgePage> {
+  const storage = await host.getStorage();
+  if (!storage.restoreDeletedPage) throw new KnowledgeUnsupportedCapabilityError('restoreDeletedPage');
+  await host.runtime.checkDeclarations();
+  const restored = await storage.transaction(async tx => {
+    if (!tx.restoreDeletedPage) throw new KnowledgeUnsupportedCapabilityError('restoreDeletedPage');
+    const page = await tx.restoreDeletedPage({
+      id: input.id,
+      expectedVersion: input.expectedVersion,
+      provenance: { author: input.author },
+      async validate(page, parent) {
+        host.runtime.assertCurrentScope(await scopeOf(tx, page));
+        const decision = await input.check?.({ page, parent, storage: tx });
+        if (decision !== 'allow')
+          throw new KnowledgePageRestoreError(
+            decision === 'replaced' || decision === 'parent_changed' ? decision : 'access_denied',
+          );
+        try {
+          await pageRecord(tx, host.schemas?.inTransaction(tx), {}, { current: page, parent });
+        } catch (error) {
+          if (
+            error instanceof PageRecordInvalidError ||
+            error instanceof KnowledgeSequenceSchemaInvalidError ||
+            error instanceof KnowledgeSequenceItemInvalidError
+          )
+            throw new KnowledgePageRestoreError('schema_invalid');
+          throw error;
+        }
+      },
+    });
+    await syncKnowledgePageBodyLinks(tx, page);
+    await refreshKnowledgeLinksTo(tx, [page]);
+    return page;
+  });
+  await embed(
+    host,
+    async index => {
+      await index.indexPage(restored);
+      let cursor: string | undefined;
+      do {
+        const listing = await storage.listNotes({ pageId: restored.id, read: 'all', cursor, limit: 100 });
+        for (const note of listing.notes) await index.indexNote(note);
+        cursor = listing.nextCursor ?? undefined;
+      } while (cursor);
+    },
+    pageEmbedFailed(storage, restored),
+  );
+  return restored;
 }
 
 /**

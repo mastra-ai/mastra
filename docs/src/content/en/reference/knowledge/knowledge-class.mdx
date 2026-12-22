@@ -374,6 +374,24 @@ Removes the page at `path` and resolves to it, or to `null` when no page is ther
 
 Pass `expected`, the page's `id` and `version` as you read it, to remove only that page. If the page at `path` is a different page or another version, or nothing is there, the call throws `KnowledgeConflictError` and removes nothing. The same applies when another write changes or removes the page during the call.
 
+#### `restoreDeletedPage()`
+
+```typescript oxfmt:false
+restoreDeletedPage(input: {
+  id: string
+  expectedVersion: number
+  author: string
+  check(locked: { page: KnowledgePage; parent: KnowledgePage; storage: KnowledgeStorage }):
+    Promise<'allow' | 'access_denied' | 'replaced' | 'parent_changed'>
+}): Promise<KnowledgePage>
+```
+
+This experimental host method restores one deleted page in PostgreSQL. Pass the version **after** deletion. Restore parents before children. The page keeps its ID, properties and attached notes. Its version increases by one. Restore doesn't recreate pins.
+
+`check` runs inside the write transaction. Use its `storage` for reads. Verify current write access, the original location and any external ownership, including importer mappings. Return `'allow'` only when you can confirm all three. Don't expose this method as an agent tool.
+
+A refusal throws `KnowledgePageRestoreError`. Its `reason` is `changed`, `merged`, `parent_missing`, `parent_changed`, `key_reused`, `replaced`, `schema_invalid` or `access_denied`. Stores without this operation throw `KnowledgeUnsupportedCapabilityError`.
+
 #### `deleteScope()`
 
 ```typescript oxfmt:false
@@ -614,7 +632,7 @@ Events carry IDs, not content or access, so anything that relays them to people 
 | `kind` | `op` | Fields |
 | - | - | - |
 | `scope` | `create` | `pageId`, `scopeId` (the new scope page's ID) |
-| `page` | `create`, `update`, `move`, `merge`, `delete` | `pageId`, `scopeId`; `fromScopeId` for `move` and `merge`; `sourceId` (the page merged away) for `merge` |
+| `page` | `create`, `update`, `move`, `merge`, `delete`, `restore` | `pageId`, `scopeId`; `fromScopeId` for `move` and `merge`; `sourceId` (the page merged away) for `merge` |
 | `note` | `add`, `restamp`, `remove`, `restore` | `pageId`, `noteId` |
 | `pin` | `add`, `remove` | `pageId` |
 
