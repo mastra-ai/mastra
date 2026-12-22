@@ -8,6 +8,8 @@ import { bind } from './binding';
 import type { VaultEncryption } from './encryption';
 import { createRedactor } from './redact';
 import { findReferences } from './references';
+import { createVaultRequests } from './requests';
+import type { VaultRequests } from './requests';
 import { HmacGrantSigner, mintSessionToken, verifySessionToken } from './token';
 import type {
   VaultSession,
@@ -390,6 +392,21 @@ export class Vault implements VaultBroker {
   }
   readonly grants = this.#grants();
 
+  /** Asks a signed-in user for a credential; the submitted values become a grant delegated to the agent. */
+  readonly requests: VaultRequests = createVaultRequests({
+    signer: {
+      sign: data => this.#signer.sign(data),
+      verify: (keyId, data, mac) => this.#signer.verify(keyId, data, mac),
+    },
+    caller: input => this.caller(input),
+    createGrant: ({ id, values, header, format, ...input }) =>
+      this.#grants(undefined, undefined, id).create({
+        ...input,
+        credential: { type: 'fields', values, header, format },
+      }),
+    listGrants: input => this.grants.list(input),
+  });
+
   /** Resolves who a tool call acts as. `null` means the call gets no Vault access. */
   async caller(input: VaultCallerInput): Promise<VaultCaller | null> {
     if (this.#opts.scope) return (await this.#opts.scope(input)) ?? null;
@@ -445,7 +462,8 @@ export class Vault implements VaultBroker {
       },
     };
   }
-  #grants(bound?: VaultSubject, principal?: VaultPrincipal): VaultBroker['grants'] {
+  /** `requestId` becomes the grant ID, and the grant takes over the hosts of the same user and agent's earlier `fields` grants. */
+  #grants(bound?: VaultSubject, principal?: VaultPrincipal, requestId?: string): VaultBroker['grants'] {
     return {
       create: async input => {
         requireLicense();
@@ -456,7 +474,7 @@ export class Vault implements VaultBroker {
           if (typeof delegateAgentId !== 'string' || !delegateAgentId)
             throw new TypeError('Vault grant delegateAgentId must be a non-empty string');
         }
-        const id = crypto.randomUUID();
+        const id = requestId ?? crypto.randomUUID();
         let secret =
           credential.type === 'parent'
             ? undefined
@@ -526,15 +544,16 @@ export class Vault implements VaultBroker {
         }
         // One live grant per owner, scope, delegate and host, so a request never has two credentials to choose from.
         const ownerKey = { orgId, projectId, environmentId, ownerKind: owner.kind, ownerId: owner.id };
-        const clash = (rows: StorageVaultGrant[]) =>
-          rows.find(
+        const clashes = (rows: StorageVaultGrant[]) =>
+          rows.filter(
             g =>
               g.id !== id &&
               !g.revokedAt &&
               g.delegateAgentId === delegateAgentId &&
               g.hosts.some(a => grantHosts.some(b => hostCovers(a, b) || hostCovers(b, a))),
           );
-        const taken = clash(await this.#opts.storage.listActiveGrants(ownerKey));
+        const existing = clashes(await this.#opts.storage.listActiveGrants(ownerKey));
+        const taken = existing.find(g => requestId === undefined || g.credential.type !== 'fields');
         if (taken) throw new Error(`A Vault grant for these hosts already exists: ${taken.label}`);
         const row: Omit<StorageVaultGrant, keyof VaultAuthority> = {
           id,
@@ -575,9 +594,11 @@ export class Vault implements VaultBroker {
             ...(await this.#sign('grant', { ...signed, revokedAt })),
           });
         };
-        let raced: ReturnType<typeof clash>;
+        let raced: StorageVaultGrant | undefined;
         try {
-          raced = clash(await this.#opts.storage.listActiveGrants(ownerKey));
+          // Revoked only once the new grant is stored, so a malformed or repeated submission keeps the old one.
+          for (const old of existing) await this.grants.revoke({ ...input, grantId: old.id });
+          raced = clashes(await this.#opts.storage.listActiveGrants(ownerKey))[0];
         } catch (error) {
           await withdraw();
           throw error;
