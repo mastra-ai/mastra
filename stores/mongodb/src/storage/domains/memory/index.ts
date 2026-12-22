@@ -65,6 +65,7 @@ import type {
   UpdateObservationalMemoryConfigInput,
   RunFence,
 } from '@mastra/core/storage';
+import { BSON } from 'mongodb';
 import type { ClientSession, Collection } from 'mongodb';
 import type { MongoDBConnector } from '../../connectors/MongoDBConnector';
 import { resolveMongoDBConfig } from '../../db';
@@ -1596,8 +1597,12 @@ export class MemoryStorageMongoDB extends MemoryStorage {
         if (!row || (resourceId !== undefined && row.resourceId !== resourceId)) return null;
         const thread: StorageThreadType = {
           ...row,
-          // Cloned so an `update` that edits metadata in place can't change the filter below.
-          metadata: typeof row.metadata === 'string' ? safelyParseJSON(row.metadata) : structuredClone(row.metadata),
+          // Copied so an `update` that edits metadata in place can't change the filter below.
+          // Goes through BSON because structuredClone turns values like ObjectId into plain objects.
+          metadata:
+            typeof row.metadata === 'string'
+              ? safelyParseJSON(row.metadata)
+              : BSON.deserialize(BSON.serialize({ metadata: row.metadata })).metadata,
         };
         const metadata = update(thread);
         if (!metadata) return thread;

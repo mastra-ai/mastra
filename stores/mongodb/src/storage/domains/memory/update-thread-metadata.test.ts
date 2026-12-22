@@ -1,4 +1,4 @@
-import { Collection, MongoClient } from 'mongodb';
+import { Collection, Decimal128, MongoClient, ObjectId } from 'mongodb';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MongoDBStore } from '../../index';
 import type { MemoryStorageMongoDB } from './index';
@@ -187,6 +187,24 @@ describe('MemoryStorageMongoDB.updateThread metadata', () => {
       seeded: true,
       mastra: { a: 1, b: 2 },
     });
+  });
+
+  it('updateThreadMetadata keeps BSON types already in the metadata', async () => {
+    await seed('thread-bson');
+    const ref = new ObjectId();
+    const threads = otherProcess.db(DB).collection('mastra_threads');
+    await threads.updateOne(
+      { id: 'thread-bson' },
+      { $set: { 'metadata.ref': ref, 'metadata.price': Decimal128.fromString('1.50') } },
+    );
+    await memory.updateThreadMetadata({ id: 'thread-bson', update: () => ({ changed: true }) });
+
+    const metadata = (await threads.findOne({ id: 'thread-bson' }))?.metadata;
+    expect(metadata.changed).toBe(true);
+    expect(metadata.ref).toBeInstanceOf(ObjectId);
+    expect(metadata.ref.equals(ref)).toBe(true);
+    expect(metadata.price).toBeInstanceOf(Decimal128);
+    expect(metadata.price.toString()).toBe('1.50');
   });
 
   it('updateThreadMetadata returns null for a missing thread or another resource, and skips the write when update returns undefined', async () => {
