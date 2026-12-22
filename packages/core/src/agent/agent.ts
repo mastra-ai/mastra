@@ -14254,14 +14254,16 @@ export class Agent<
         this.executionEngine
           .raceFenceLoss(ready, executionFence)
           .then(async () => {
-            const result = await this.executionEngine.restartRun(
-              workflow,
-              executionFence,
-              recoveryPubsub,
-              this.logger,
-              resourceId,
-              requestContext,
-              createObservabilityContext({ currentSpan: recoverAgentSpan }),
+            const result = await this.#durableRuntime.withSuspensionAfterPersist(runId, () =>
+              this.executionEngine.restartRun(
+                workflow,
+                executionFence,
+                recoveryPubsub,
+                this.logger,
+                resourceId,
+                requestContext,
+                createObservabilityContext({ currentSpan: recoverAgentSpan }),
+              ),
             );
             if (finishPublishedBeforeCrash && result?.status === 'success') {
               // The run's result is map-final-output's saved output, passed through
