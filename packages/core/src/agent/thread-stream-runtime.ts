@@ -11548,12 +11548,9 @@ export class AgentThreadStreamRuntime {
       if (!parkedChecked && !target.runId) {
         const passed = this.#passOverRunParkedElsewhere(state, agent, key, target.ifIdle?.streamOptions);
         if (passed instanceof Promise) {
-          const { resourceId, threadId } = target;
-          const id = signalInput.id ?? this.#generateSignalMessageId(agent, { resourceId, threadId });
-          const input = createSignal({ ...signalInput, id, acceptedAt });
-          const accepted = passed.then(() => this.queueSignal<OUTPUT>(agent, input, target, pubsub, true).accepted);
-          void accepted.catch(() => {});
-          return { signal: resolveDeliveryAttributes(input, target.ifIdle?.attributes), accepted };
+          return this.#sendAfterPassingOver(passed, agent, signalInput, target, input =>
+            this.queueSignal<OUTPUT>(agent, input, target, pubsub, true),
+          );
         }
       }
       let activeRunId = state.activeThreadRunIds.get(key);
@@ -11757,6 +11754,21 @@ export class AgentThreadStreamRuntime {
     })();
   }
 
+  /** Answers a send at once with its signal, and makes it with `send` once `passed` settles, under the same id. */
+  #sendAfterPassingOver<A>(
+    passed: Promise<boolean>,
+    agent: Agent<any, any, any, any>,
+    signalInput: AgentSignal,
+    { resourceId, threadId, ifIdle }: Pick<QueueAgentSignalOptions<any>, 'resourceId' | 'threadId' | 'ifIdle'>,
+    send: (input: CreatedAgentSignal) => { accepted: Promise<A> },
+  ): { signal: CreatedAgentSignal; accepted: Promise<A> } {
+    const id = signalInput.id ?? this.#generateSignalMessageId(agent, { resourceId, threadId });
+    const input = createSignal({ ...signalInput, id, acceptedAt: new Date() });
+    const accepted = passed.then(() => send(input).accepted);
+    void accepted.catch(() => {});
+    return { signal: resolveDeliveryAttributes(input, ifIdle?.attributes), accepted };
+  }
+
   /**
    * `waitForIdle` keeps queued input out of a run in flight at a claimed owner in another process. `parkedChecked`: a
    * run parked in another process was already asked for (`#passOverRunParkedElsewhere`).
@@ -11795,14 +11807,9 @@ export class AgentThreadStreamRuntime {
       if (!parkedChecked && !target.runId && activeBehavior === 'deliver' && idleBehavior === 'wake') {
         const passed = this.#passOverRunParkedElsewhere(state, agent, key, target.ifIdle?.streamOptions);
         if (passed instanceof Promise) {
-          const { resourceId, threadId } = target;
-          const id = signalInput.id ?? this.#generateSignalMessageId(agent, { resourceId, threadId });
-          const input = createSignal({ ...signalInput, id, acceptedAt: new Date() });
-          const accepted = passed.then(
-            () => this.#sendSignal<OUTPUT>(agent, input, inputTarget, pubsub, waitForIdle, true).accepted,
+          return this.#sendAfterPassingOver(passed, agent, signalInput, target, input =>
+            this.#sendSignal<OUTPUT>(agent, input, inputTarget, pubsub, waitForIdle, true),
           );
-          void accepted.catch(() => {});
-          return { signal: resolveDeliveryAttributes(input, target.ifIdle?.attributes), accepted };
         }
       }
       const activeRunId = state.activeThreadRunIds.get(key);
@@ -12119,6 +12126,20 @@ export class AgentThreadStreamRuntime {
     const idleKey = key;
     // Shared by everything below that asks for this send, so a memory function is called once for it.
     const idleLookup = runLookup(target.ifIdle?.streamOptions);
+    /** Saves the signal when the thread's run answered `persist` for it. */
+    const persistIfAnswered = (answer: Promise<SendAgentSignalAccepted<OUTPUT>>) =>
+      answer.then(({ action }) =>
+        action === 'persist'
+          ? this.#persistSignal(
+              agent,
+              joinSignal ?? signal,
+              resourceId,
+              threadId,
+              target.ifIdle?.streamOptions?.requestContext,
+              idleLookup,
+            )
+          : undefined,
+      );
     const sent =
       idleBehavior !== 'wake' && (idleBehavior !== activeBehavior || target.runId) && !state.activeThreadRunIds.has(key)
         ? admittedOrLeased(
@@ -12167,11 +12188,7 @@ export class AgentThreadStreamRuntime {
               sent,
               idleLookup,
             )
-          : accepted.then(({ action }) =>
-              action === 'persist'
-                ? this.#persistSignal(agent, joinSignal ?? signal, resourceId, threadId, requestContext, idleLookup)
-                : undefined,
-            );
+          : persistIfAnswered(accepted);
       void accepted.catch(() => {});
       void persisted.catch(() => {});
       return {
@@ -12585,12 +12602,7 @@ export class AgentThreadStreamRuntime {
     void accepted.finally(() => this.#releaseUnusedThreadControlSubscription(state, reservedKey)).catch(() => {});
 
     if (wakeInFlight !== undefined && wakeActiveBehavior === 'persist' && !signal.transient) {
-      const requestContext = target.ifIdle?.streamOptions?.requestContext;
-      const persisted = accepted.then(({ action }) =>
-        action === 'persist'
-          ? this.#persistSignal(agent, joinSignal ?? signal, resourceId, threadId, requestContext, idleLookup)
-          : undefined,
-      );
+      const persisted = persistIfAnswered(accepted);
       void persisted.catch(() => {});
       return { signal, accepted, persisted };
     }
