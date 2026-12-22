@@ -1,7 +1,8 @@
 /**
  * One server of a deployment sharing Postgres and Redis, for `thread-admission-cross-process.test.ts`. Every server
  * registers the same durable agents `support` and `billing` (ENGINE: `default-off`, `default-auto` or `evented`) on
- * one thread. Commands go to `support` unless `stream` names another `agent`.
+ * one thread, and `plain`, which is not durable. Commands go to `support` unless `stream`, `subscribe` or `history`
+ * names another `agent`; with `noResource`, those three name the thread by its id alone.
  *
  * The test drives it with newline-delimited JSON commands on stdin and reads newline-delimited JSON events on stdout
  * (`{ "type": ..., "at": <epoch ms>, ... }`):
@@ -9,6 +10,9 @@
  *   {"cmd":"read","text":...}             -> started {runId}, done {reply, types, error?}  (a turn with `readOnly` memory)
  *   {"cmd":"park","text":"pay: ..."}       -> parked {runId}            (the run waits on the `pay` approval)
  *   {"cmd":"approve","runId":...}          -> approved {reply, error?}
+ *   {"cmd":"park","text":"book: ..."}      -> parked {runId}            (the run waits for the `city` tool's answer)
+ *   {"cmd":"answer","runId","city"}        -> answered {reply, types, error?}  (resumes `city`; `autoResume` overrides)
+ *   {"cmd":"shutdown"}                     -> the server shuts down as a deploy stops it, then exits
  *   {"cmd":"signal","text":...}            -> signal {text, accepted, error?}  (once any message it saves is saved)
  *   {"cmd":"transient","text":...}         -> transient {accepted, error?}  (a signal that is never stored)
  *   {"cmd":"queue","text":...}             -> queued {id, accepted, error?}
@@ -41,7 +45,8 @@
  * broker has no lease methods, as Google Cloud Pub/Sub. While `hold-admit-past` exists, a turn about to be admitted past
  * a retired run is reported as admitting-past and waits for `release-admit-past`. With FUNCTION_MEMORY, each agent's
  * memory is a function of the request context that throws unless the context names the `tenant` and that agent, as
- * every command and HTTP request to it does. With NEST_READONLY, the turn the `nest` tool starts has `readOnly` memory.
+ * every command and HTTP request to it does. With AUTO_RESUME, the agents' default options
+ * set `autoResumeSuspendedTools`. With NEST_READONLY, the turn the `nest` tool starts has `readOnly` memory.
  * While `hold-admit` exists, the next turn that asks for the thread on a server with HOLD_ADMIT is reported as admitting
  * {runId} and waits for `release-admit`; `hold-claim` and `hold-close` hold the next claim and the next close of the
  * thread's signals on any server, reported as claim-held and close-held. A follow-up refused because its stored message
@@ -98,6 +103,7 @@ type Turn = {
   who: string;
   reply?: string;
   tool?: string;
+  input?: Record<string, unknown>;
   signal: boolean;
   transient: boolean;
   arthur: boolean;
@@ -118,7 +124,7 @@ function turnOf(prompt: Prompt): Turn {
     .filter(m => m.role === 'user')
     .map(m => textOf(m.content))
     .reverse()
-    .find(text => /^(name|ask|direct|pay|queued|look|nest|inner):/.test(text));
+    .find(text => /^(name|ask|direct|pay|queued|look|nest|inner|live|book|answer):/.test(text));
   const flags = {
     signal: said('SIGNAL_T'),
     transient: said('TRANSIENT_S'),
@@ -149,6 +155,21 @@ function turnOf(prompt: Prompt): Turn {
       if (own!.startsWith('pay:signal') && !called('lookup')) return { who: 'A-first', tool: 'lookup', ...flags };
       if (!called('pay')) return { who: 'A-ask', tool: 'pay', ...flags };
       if (answered('pay')) return { who: 'A-resumed', reply: 'A paid', ...flags };
+      break;
+    case 'live':
+      return { who: 'live', reply: 'one two', ...flags };
+    case 'book':
+      return called('city') ? { who: 'C', reply: 'booked', ...flags } : { who: 'C-ask', tool: 'city', ...flags };
+    case 'answer':
+      if (answered('city')) return { who: 'answer', reply: 'booked', ...flags };
+      // With auto-resume on, the prompt names the question still open; the model calls its tool again with the answer.
+      if (!said('Analyse the suspended tools')) return { who: 'answer', reply: 'no question', ...flags };
+      return {
+        who: 'answer',
+        tool: 'city',
+        input: { suspendedToolCallId: 'call-city', resumeData: { city: 'Paris' } },
+        ...flags,
+      };
   }
   return { who: 'other', reply: 'other', ...flags };
 }
@@ -187,9 +208,37 @@ const model = {
     if (turn.tool) {
       return {
         stream: chunks([
-          { type: 'tool-call', toolCallId: `call-${turn.tool}`, toolName: turn.tool, input: '{}' },
+          {
+            type: 'tool-call',
+            toolCallId: `call-${turn.tool}${turn.input ? '-again' : ''}`,
+            toolName: turn.tool,
+            input: JSON.stringify(turn.input ?? {}),
+          },
           finish('tool-calls'),
         ]),
+      };
+    }
+    if (turn.who === 'live') {
+      // Says its first word, then the rest once `release-live` exists.
+      return {
+        stream: new ReadableStream({
+          async start(controller) {
+            for (const part of [
+              { type: 'stream-start', warnings: [] },
+              { type: 'text-start', id: 't' },
+              { type: 'text-delta', id: 't', delta: 'one' },
+            ])
+              controller.enqueue(part);
+            while (!existsSync(file('release-live')) && !abortSignal?.aborted) await sleep(20);
+            for (const part of [
+              { type: 'text-delta', id: 't', delta: ' two' },
+              { type: 'text-end', id: 't' },
+              finish('stop'),
+            ])
+              controller.enqueue(part);
+            controller.close();
+          },
+        }),
       };
     }
     return {
@@ -218,6 +267,20 @@ const lookup = createTool({
   description: 'Looks the invoice up.',
   inputSchema: z.object({}),
   execute: async () => ({ found: true }),
+});
+/** Asks the user for a city: suspends until it is resumed with one. */
+const city = createTool({
+  id: 'city',
+  description: 'Books a table in a city.',
+  inputSchema: z.object({}),
+  suspendSchema: z.object({ question: z.string() }),
+  resumeSchema: z.object({ city: z.string() }),
+  execute: async (_input, context) => {
+    const answer = context?.agent?.resumeData?.city;
+    if (!answer) return context?.agent?.suspend({ question: 'Which city?' }) as never;
+    emit('city-executed', { city: answer });
+    return { booked: answer };
+  },
 });
 
 // Starts a turn of this agent on the thread from inside the run that holds it, and reports what that turn got. With
@@ -368,7 +431,7 @@ const agentOf = (id: string) =>
     name: id,
     instructions: 'Help the customer.',
     model: model as any,
-    tools: { pay, lookup, nest },
+    tools: { pay, lookup, nest, city },
     memory: memoryOf(id),
     ...(env.HOLD_PREPARE
       ? {
@@ -383,6 +446,7 @@ const agentOf = (id: string) =>
           ],
         }
       : {}),
+    ...(env.AUTO_RESUME ? { defaultOptions: { autoResumeSuspendedTools: true } } : {}),
     // With FAIL_LOOKUP_RESULT, an output processor fails on the `lookup` result, which fails the iteration that called it.
     ...(env.FAIL_LOOKUP_RESULT
       ? {
@@ -403,6 +467,16 @@ const agentOf = (id: string) =>
   });
 const agent = agentOf('support');
 const billing = agentOf('billing');
+/** An agent that is not durable, on the same thread. */
+const plain = new Agent({
+  id: 'plain',
+  name: 'plain',
+  instructions: 'Help the customer.',
+  model: model as any,
+  memory: memoryOf('plain'),
+});
+const agentNamed = (id?: string): Agent<any, any, any> =>
+  id === 'billing' ? billing : id === 'plain' ? (plain as Agent<any, any, any>) : agent;
 const bus = new ReportingPubSub({
   url: env.REDIS_URL,
   keyPrefix: env.KEY_PREFIX,
@@ -410,7 +484,7 @@ const bus = new ReportingPubSub({
 });
 const mastra = new Mastra({
   logger: false,
-  agents: { ...(env.ONLY_BILLING ? {} : { support: agent }), billing },
+  agents: { ...(env.ONLY_BILLING ? {} : { support: agent }), billing, plain },
   storage,
   pubsub: env.NO_LEASES ? new LeaselessPubSub(bus) : bus,
   ...(engine === 'default-auto' || env.RECOVERY_AUTO ? { recovery: { durableAgents: 'auto' as const } } : {}),
@@ -546,16 +620,22 @@ async function drain(output: { fullStream: AsyncIterable<any> }, untilApproval =
     if (chunk.type === 'text-delta') reply += chunk.payload.text;
     else types.push(chunk.type);
     if (chunk.type === 'error') error = errorOf(chunk.payload?.error);
-    if (untilApproval && chunk.type === 'tool-call-approval') break;
+    if (untilApproval && (chunk.type === 'tool-call-approval' || chunk.type === 'tool-call-suspended')) break;
   }
   return { reply, types, ...(error ? { error } : {}) };
 }
 
 const options = { memory, maxSteps: 4 };
+/** The thread a subscriber names; with `noResource`, by its id alone. */
+const watched = (cmd: { noResource?: boolean }) => (cmd.noResource ? { threadId: env.THREAD! } : target);
 const commands: Record<string, (cmd: any) => Promise<void>> = {
   async stream(cmd) {
-    const to = cmd.agent === 'billing' ? billing : agent;
-    const out = await to.stream(cmd.text, { ...options, ...caller(to.id) });
+    const to = agentNamed(cmd.agent);
+    const out = await to.stream(cmd.text, {
+      ...options,
+      ...caller(to.id),
+      ...(cmd.noResource ? { memory: { thread: env.THREAD! } } : {}),
+    });
     emit('started', { runId: out.runId });
     emit('done', { runId: out.runId, ...(await drain(out)) });
   },
@@ -579,6 +659,18 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
   async approve(cmd) {
     const out = await agent.approveToolCall({ runId: cmd.runId, toolCallId: 'call-pay', memory, ...caller() });
     emit('approved', await drain(out));
+  },
+  // Answers the `city` question; an empty city makes the tool ask again.
+  async answer(cmd) {
+    const out = await agent.resumeStream(
+      { city: cmd.city },
+      { runId: cmd.runId, toolCallId: 'call-city', memory, autoResumeSuspendedTools: cmd.autoResume, ...caller() },
+    );
+    emit('answered', await drain(out, true));
+  },
+  async shutdown() {
+    await mastra.shutdown();
+    process.stdout.write('', () => process.exit(0));
   },
   // `active` and `idle` name the `ifActive` and `ifIdle` behaviors, and `pin` the run the signal is meant for; `billing`
   // sends it to the other agent. A signal that starts a run is reported as `done` like a streamed one. With `shutdown`,
@@ -638,10 +730,11 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
     emit('recovered', await drain(out));
   },
   // Follows the thread as a client does, with its history and run outcomes; each part is reported as sub {part, ...}.
-  async subscribe() {
-    const subscription = await agent.subscribeToThread({
-      ...target,
-      ...caller(),
+  async subscribe(cmd) {
+    const from = agentNamed(cmd.agent);
+    const subscription = await from.subscribeToThread({
+      ...watched(cmd),
+      ...caller(from.id),
       withInitialHistory: true,
       withRunStatus: true,
     });
@@ -651,8 +744,13 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
     })().catch(error => emit('sub-closed', { error: errorOf(error) }));
   },
   // What a client opening the thread now is shown as its running run.
-  async history() {
-    const subscription = await agent.subscribeToThread({ ...target, ...caller(), withInitialHistory: true });
+  async history(cmd) {
+    const from = agentNamed(cmd.agent);
+    const subscription = await from.subscribeToThread({
+      ...watched(cmd),
+      ...caller(from.id),
+      withInitialHistory: true,
+    });
     const { value } = await (subscription.stream as AsyncIterable<any>)[Symbol.asyncIterator]().next();
     subscription.unsubscribe();
     emit('history', { part: value?.type, activeRunId: value?.payload?.activeRunId });
@@ -680,6 +778,7 @@ const answerOf: Record<string, string> = {
   read: 'done',
   park: 'parked',
   approve: 'approved',
+  answer: 'answered',
   queue: 'queued',
   cancel: 'cancelled',
   recover: 'recovered',

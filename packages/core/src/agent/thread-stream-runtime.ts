@@ -7,6 +7,7 @@ import type { LeaseProvider, PubSub } from '../events/pubsub';
 import { reachesOtherProcesses } from '../events/reach';
 import type { EventCallback } from '../events/types';
 import { AGENTIC_LOOP_WORKFLOW_ID } from '../loop/loop-builder';
+import { findLatestSuspendedAutoResume } from '../loop/suspended-run-auto-resume';
 import { persistGeneratedMessages } from '../memory/internal';
 import { parseMemoryRequestContext } from '../memory/types';
 import type { MastraDBMessage } from '../memory/types';
@@ -62,6 +63,7 @@ import { maySignalsBeStored, resolveThreadSignalsStore, storedRowsToSignals } fr
 import type { ThreadSignalsStore } from './stored-signals';
 import { publishSignalAvailable } from './streams/abort-transport';
 import { hasDurableExecution } from './streams/execution-capability';
+import { getSuspendedToolCalls } from './suspended-run-snapshot';
 import { createThreadHistoryFilter, getPartProducedAt, stampPartProducedAt } from './thread-history';
 import { onThreadMessagesSaved } from './thread-saves';
 import { AGENT_THREAD_KEY_SEPARATOR, agentThreadStreamKey, agentThreadStreamTopicForKey } from './thread-stream-topic';
@@ -6396,11 +6398,15 @@ export class AgentThreadStreamRuntime {
    * The thread's signal run, as `store`, the store that admits `agent`'s runs, names it, while its execution claim is
    * live or it is parked. `undefined` for a free thread, or a store that fails: a wake then starts its run, and that
    * run's admission decides, as a failed lease read starts one.
+   *
+   * With `forInput`, a run parked with auto-resume on counts as ended (see `#startQueuedTurnAfterParkedRun`): only the
+   * process that parked it would start its next turn from a stored message, and that process may be gone.
    */
   async #threadSignalRun(
     store: Pick<SignalRunAdmissionStore, 'getSignalRun'>,
     agent: Agent<any, any, any, any>,
     key: string,
+    forInput = false,
   ): Promise<string | undefined> {
     const thread = threadOfKey(key);
     if (!thread) return undefined;
@@ -6409,10 +6415,22 @@ export class AgentThreadStreamRuntime {
       if (!runId) return undefined;
       const live = (await this.#readRunClaimInTime({ agent, runId })) === 'live';
       const status = await this.#readStoredRunStatus(agent, runId);
+      if (!live && forInput && status === 'suspended' && (await this.#waitsForNextMessage(agent, runId))) {
+        return undefined;
+      }
       return live || status === 'suspended' || status === 'waiting' ? runId : undefined;
     } catch {
       return undefined;
     }
+  }
+
+  /** Whether the saved run `runId` is parked on tools only, with `autoResumeSuspendedTools` on in its latest segment. */
+  async #waitsForNextMessage(agent: Agent<any, any, any, any>, runId: string): Promise<boolean> {
+    const workflowsStore = await agent.getMastraInstance?.()?.getStorage?.()?.getStore('workflows');
+    const snapshot = await workflowsStore?.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
+    const input = (snapshot?.context as Record<string, any> | undefined)?.input;
+    if (!(findLatestSuspendedAutoResume(snapshot) ?? input?.options?.autoResumeSuspendedTools)) return false;
+    return !getSuspendedToolCalls(snapshot).some(call => call.requiresApproval);
   }
 
   /**
@@ -6513,7 +6531,7 @@ export class AgentThreadStreamRuntime {
     pinnedRunId: string | undefined,
     activeBehavior: AgentSignalActiveBehavior = 'deliver',
   ): Promise<SignalRunAnswer | undefined> {
-    const holderRunId = await this.#threadSignalRun(store, agent, key);
+    const holderRunId = await this.#threadSignalRun(store, agent, key, true);
     if (!holderRunId) return undefined;
     // A signal pinned to a run is never delivered into a different run.
     if (pinnedRunId && pinnedRunId !== holderRunId) return { holderRunId, accepted: { action: 'discard' } };

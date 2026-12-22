@@ -1876,6 +1876,88 @@ describe('a thread runs one turn at a time across servers', () => {
     }, 180_000);
   });
 
+  // With `autoResumeSuspendedTools`, a turn parked on a tool's question waits for the user's next message, which the
+  // next turn answers the question with (#30190), whichever server takes it and whether the one that asked is still up.
+  describe.each(ENGINES)('%s, a turn waiting for the next message to answer its tool', engine => {
+    const AUTO = { AUTO_RESUME: '1' };
+    const parked = async () => {
+      const d = await start(engine, AUTO);
+      const owner = await d.server('owner');
+      owner.send({ cmd: 'park', text: 'book: a table' });
+      const { runId } = await owner.next('parked');
+      const workflows = (await d.store.getStore('workflows'))!;
+      await until(async () => !(await workflows.getRunOwnership({ runId }))?.live, 'the turn to park');
+      return { d, owner, runId: runId as string };
+    };
+    const answeredOnce = async (d: Awaited<ReturnType<typeof deployment>>) => {
+      await until(async () => (await d.storedTexts()).some(text => text.includes('booked')), 'the answer');
+      expect(d.events('city-executed').map(event => event.city)).toEqual(['Paris']);
+      // One call that answers the question and one that replies.
+      expect(d.events('model-open', 'answer')).toHaveLength(2);
+      expect((await d.storedTexts()).filter(text => text.includes('answer: Paris'))).toHaveLength(1);
+      expect(await d.pendingSignals()).toEqual([]);
+    };
+
+    it.each([
+      ['sent', 'shut down'],
+      ['queued', 'shut down'],
+      ['sent', 'crashed'],
+    ])(
+      'a message %s after the server that asked %s, from a server that never saw it, is answered once',
+      async (how, end) => {
+        const { d, owner } = await parked();
+        if (end === 'crashed') await owner.kill();
+        else {
+          owner.send({ cmd: 'shutdown' });
+          await until(() => owner.exited, 'the server to shut down');
+        }
+        const other = await d.server('other');
+        other.send({ cmd: how === 'sent' ? 'signal' : 'queue', text: 'answer: Paris' });
+        const sent = await other.next(how === 'sent' ? 'signal' : 'queued');
+        expect(sent.error).toBeUndefined();
+        await answeredOnce(d);
+      },
+      180_000,
+    );
+
+    it.each([
+      ['sent', 'that asked'],
+      ['queued', 'that asked'],
+      ['sent', 'that never saw it'],
+      ['queued', 'that never saw it'],
+    ])(
+      'a message %s while the server that asked is up, from the server %s, is answered once',
+      async (how, from) => {
+        const { d, owner } = await parked();
+        const sender = from === 'that asked' ? owner : await d.server('other');
+        sender.send({ cmd: how === 'sent' ? 'signal' : 'queue', text: 'answer: Paris' });
+        expect((await sender.next(how === 'sent' ? 'signal' : 'queued')).error).toBeUndefined();
+        await answeredOnce(d);
+        // By the end of a later turn, a second answer would have been asked for too.
+        sender.send({ cmd: 'stream', text: 'direct: hello' });
+        await d.closed('B');
+        await answeredOnce(d);
+      },
+      180_000,
+    );
+
+    it('a message sent after the question was asked again with auto-resume off waits for that turn', async () => {
+      const { d, owner, runId } = await parked();
+      owner.send({ cmd: 'answer', runId, city: '', autoResume: false });
+      expect((await owner.next('answered')).types).toContain('tool-call-suspended');
+      const workflows = (await d.store.getStore('workflows'))!;
+      await until(async () => !(await workflows.getRunOwnership({ runId }))?.live, 'the turn to park again');
+      await owner.kill();
+      const other = await d.server('other');
+      other.send({ cmd: 'signal', text: 'SIGNAL_T: also add a note' });
+      expect(await other.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
+      other.send({ cmd: 'answer', runId, city: 'Paris' });
+      expect(await other.next('answered')).toMatchObject({ reply: 'booked' });
+      expect(d.events('model-open').filter(call => call.signal).length).toBeGreaterThan(0);
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
+  });
+
   // A message stored for the thread's next turn starts a follow-up on the server whose turn ended. Before that follow-up
   // gets the thread, a direct turn from another server can take the thread and, with it, the message.
   describe.each([
