@@ -64,6 +64,15 @@ function withGatewayProviderTools(
   return markMastraGatewayChatModel(model) as unknown as GatewayLanguageModel;
 }
 
+/**
+ * The registry's release dates for the models on offer. The live v2 list has the registry's ids but no dates, and
+ * without them pickers can't tell a family's newest model from its oldest. A model the registry doesn't know yet has none.
+ */
+function releaseDatesFor(models: string[], known: Record<string, string> = {}): Record<string, string> | undefined {
+  const dated = models.flatMap(id => (Object.hasOwn(known, id) ? [[id, known[id]!] as const] : []));
+  return dated.length > 0 ? Object.fromEntries(dated) : undefined;
+}
+
 /** The Gateway answered `/v1/models` with an error status. */
 class GatewayCatalogError extends Error {
   constructor(readonly status: number) {
@@ -162,8 +171,7 @@ export class MastraGateway extends MastraModelGateway {
         name: 'Gateway',
         gateway: 'mastra',
         models: [...models],
-        // Static release dates describe the bundled registry, not the live v2 catalog.
-        modelReleaseDates: isV2 ? undefined : openrouterConfig?.modelReleaseDates,
+        modelReleaseDates: releaseDatesFor(models, openrouterConfig?.modelReleaseDates),
         docUrl: 'https://mastra.ai/docs/gateway',
       },
     };

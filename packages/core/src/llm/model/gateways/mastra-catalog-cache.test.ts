@@ -70,6 +70,21 @@ describe('MastraGateway model list cache', () => {
     expect(requests).toEqual(['agent-key']);
   });
 
+  // The Gateway's list carries no dates. Without them pickers can't tell Opus 5.6 from Opus 4.1 and offer the oldest.
+  it('dates the models the key can call, and only those', async () => {
+    respond = async () => ({
+      status: 200,
+      models: ['anthropic/claude-opus-4.1', 'anthropic/claude-opus-5.5', 'acme/not-in-the-registry'],
+    });
+
+    const { mastra } = await new MastraGateway({ apiKey: 'agent-key', baseUrl }).fetchProviders();
+
+    expect(mastra?.modelReleaseDates).toEqual({
+      'anthropic/claude-opus-4.1': '2025-08-05',
+      'anthropic/claude-opus-5.5': '2026-09-22',
+    });
+  });
+
   it('pickers that open together share one download', async () => {
     const lists = await Promise.all([listModels('agent-key'), listModels('agent-key'), listModels('agent-key')]);
 

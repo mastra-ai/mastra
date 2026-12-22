@@ -76,9 +76,47 @@ export interface ModelPickerLab {
   entries: ModelPickerEntry[];
 }
 
-/** Newest first; undated models follow, by id. */
+/**
+ * The version in a model's id: `claude-opus-5-6` is [5, 0.6]. Minors read as decimals, as labs number them: Grok 4.20
+ * came out before Grok 4.3. Four digits or more are a snapshot's date (`kimi-k2-0905`), not a version.
+ */
+function modelVersion(modelId: string): number[] {
+  const [major, ...minors] = (familyKey(modelId).match(/\d+/g) ?? []).filter(digits => digits.length < 4);
+  return major ? [Number(major), ...minors.map(minor => Number(`0.${minor}`))] : [];
+}
+
+/** Compares two ids by the version they name, newest first. Only meaningful within a family. */
+function compareVersions(a: string, b: string): number {
+  const [aVersion, bVersion] = [modelVersion(a), modelVersion(b)];
+  for (let i = 0; i < Math.max(aVersion.length, bVersion.length); i++) {
+    const difference = (bVersion[i] ?? -1) - (aVersion[i] ?? -1);
+    if (difference) return difference;
+  }
+  return 0;
+}
+
+/** An id without its version, so versions of a family sort together: `gpt-5.6-sol` and `gpt-6-sol` are `gpt-sol`. */
+const familyName = (modelId: string) => familyKey(modelId).replace(/[\d-]+/g, '-');
+
+/** Newest first; undated models follow by family, each family's newest version first. */
 export const byNewest = (a: ModelPickerEntry, b: ModelPickerEntry) =>
-  compareModelReleaseDates(a.model.releaseDate, b.model.releaseDate) || a.model.id.localeCompare(b.model.id);
+  compareModelReleaseDates(a.model.releaseDate, b.model.releaseDate) ||
+  familyName(a.model.id).localeCompare(familyName(b.model.id)) ||
+  compareVersions(a.model.id, b.model.id) ||
+  a.model.id.localeCompare(b.model.id);
+
+const isDated = (entry: ModelPickerEntry) => Number.isFinite(Date.parse(entry.model.releaseDate ?? ''));
+
+/**
+ * The newest of one family's models, given newest first. Dates decide between dated models. An undated one is newest
+ * only when its version is higher: a model that came out after the host's catalog was built has no date yet.
+ */
+function newestInFamily(family: ModelPickerEntry[]): ModelPickerEntry | undefined {
+  const dated = family.find(isDated);
+  const [undated] = family.filter(entry => !isDated(entry)).sort((a, b) => compareVersions(a.model.id, b.model.id));
+  if (!dated || !undated) return dated ?? undated;
+  return compareVersions(undated.model.id, dated.model.id) < 0 ? undated : dated;
+}
 
 /** Entries by lab, each newest first: featured labs in their order, then the rest by size and name. */
 export function groupByLab(entries: ModelPickerEntry[], featured: ModelPickerFeatured): ModelPickerLab[] {
@@ -108,11 +146,13 @@ export function featuredEntries(lab: ModelPickerLab, featured: ModelPickerFeatur
   const models = lab.entries.filter(entry => !isModelAlias(entry.model.id));
   const picks: ModelPickerEntry[] = [];
   for (const family of families) {
-    const newest = models.find(entry => {
-      // A host's `g` or `y` pattern keeps its place between tests: each test starts from the top.
-      family.lastIndex = 0;
-      return family.test(familyKey(entry.model.id));
-    });
+    const newest = newestInFamily(
+      models.filter(entry => {
+        // A host's `g` or `y` pattern keeps its place between tests: each test starts from the top.
+        family.lastIndex = 0;
+        return family.test(familyKey(entry.model.id));
+      }),
+    );
     if (newest && !picks.includes(newest)) picks.push(newest);
   }
   return picks.length ? picks : models.slice(0, FALLBACK_FEATURED_COUNT);

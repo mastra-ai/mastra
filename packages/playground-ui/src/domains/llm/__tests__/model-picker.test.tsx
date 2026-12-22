@@ -126,6 +126,69 @@ describe('ModelPicker', () => {
     expect(within(list).getByRole('option', { name: 'GPT-5 Mini' }).getAttribute('aria-current')).toBe('true');
   });
 
+  describe('given models without a release date', () => {
+    const router = (models: ModelPickerProvider['models']): ModelPickerProvider => ({ ...gateway, models });
+    // Enough other models that the list folds away what isn't featured.
+    const others = Array.from({ length: 12 }, (_, index) => ({
+      id: `acme/widget-${index}`,
+      releaseDate: '2024-01-01',
+    }));
+    const undated = (...ids: string[]) => ids.map(id => ({ id }));
+    const open = (models: ModelPickerProvider['models']) =>
+      openPicker([router([...models, ...others])], { value: undefined }, { trigger: /Select model/ });
+
+    it('features the newest version of each family, not the first by name', () => {
+      const list = open(
+        undated(
+          'anthropic/claude-opus-4.1',
+          'anthropic/claude-opus-5.5',
+          'anthropic/claude-opus-5.6',
+          'anthropic/claude-sonnet-4.5',
+          'anthropic/claude-sonnet-5',
+          'openai/gpt-6-astra',
+          'openai/gpt-6.3-astra',
+          'openai/gpt-5.6-sol',
+          'openai/gpt-6.2-sol',
+        ),
+      );
+
+      expect(optionNames(list).slice(0, 4)).toEqual([
+        'Claude Opus 5.6',
+        'Claude Sonnet 5',
+        'GPT-6.3 Astra',
+        'GPT-6.2 Sol',
+      ]);
+    });
+
+    it('features a release newer than the ones it has dates for, and not an older one', () => {
+      const list = open([
+        { id: 'anthropic/claude-opus-5.5', releaseDate: '2026-09-22' },
+        { id: 'anthropic/claude-sonnet-5.5', releaseDate: '2026-09-28' },
+        ...undated('anthropic/claude-opus-5.6', 'anthropic/claude-sonnet-4.5'),
+      ]);
+
+      expect(optionNames(list).slice(0, 2)).toEqual(['Claude Opus 5.6', 'Claude Sonnet 5.5']);
+    });
+
+    // Real ids: Grok 4.20 came out before Grok 4.3, and `0905` is the date of a Kimi K2 snapshot.
+    it.each([
+      { newest: 'Grok 4.7', ids: ['x-ai/grok-4.20', 'x-ai/grok-4.3', 'x-ai/grok-4.7'] },
+      { newest: 'Kimi K2.6', ids: ['moonshotai/kimi-k2-0905', 'moonshotai/kimi-k2.5', 'moonshotai/kimi-k2.6'] },
+      { newest: 'Kimi K3.1 Pro', ids: ['moonshotai/kimi-k2.6', 'moonshotai/kimi-k3', 'moonshotai/kimi-k3.1-pro'] },
+    ])('features $newest out of $ids', ({ newest, ids }) => {
+      expect(optionNames(open(undated(...ids)))[0]).toBe(newest);
+    });
+
+    it('lists the rest of a family newest version first', () => {
+      const list = open(
+        undated('anthropic/claude-opus-4', 'anthropic/claude-opus-4.1', 'anthropic/claude-opus-5', 'openai/gpt-6-sol'),
+      );
+      fireEvent.click(within(list).getByRole('option', { name: /^Show all/ }));
+
+      expect(optionNames(list).slice(3, 5)).toEqual(['Claude Opus 4.1', 'Claude Opus 4']);
+    });
+  });
+
   it('given a featured lab with none of its families, features its newest few so it stays in the list', () => {
     const list = openPicker([gateway], {
       featured: { anthropic: [/^claude-opus-[\d-]+$/], openai: [/^gpt-[\d-]+-astra$/] },

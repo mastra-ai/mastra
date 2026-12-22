@@ -7,7 +7,7 @@ export interface ModelPickerModel {
    * alias, listed only while it's the picked one.
    */
   id: string;
-  /** Lists newest first; models without a date follow, by id. */
+  /** Lists newest first; models without a date follow, by family and version. */
   releaseDate?: string;
 }
 
