@@ -26101,6 +26101,105 @@ export interface PutAgentControllerControllerIdSessionsSessionIdState_RouteContr
 }
 
 // ============================================================================
+// Route: GET /vault/requests/:requestId
+// ============================================================================
+export type GetVaultRequestsRequestId_PathParams = {
+  requestId: string;
+};
+
+export type GetVaultRequestsRequestId_Response = {
+  id: string;
+  agentId?: string | undefined;
+  toolName?: string | undefined;
+  label: string;
+  reason?: string | undefined;
+  hosts: string[];
+  fields: {
+    name: string;
+    label?: string | undefined;
+    secret?: boolean | undefined;
+  }[];
+  status: 'pending' | 'submitting' | 'fulfilled' | 'declined' | 'expired';
+  createdAt: Date;
+  expiresAt: Date;
+  grantId?: string | undefined;
+};
+
+export type GetVaultRequestsRequestId_Request = Simplify<
+  (GetVaultRequestsRequestId_PathParams extends never ? {} : { params: GetVaultRequestsRequestId_PathParams }) &
+    (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
+    (never extends never ? {} : {} extends never ? { body?: never } : { body: never })
+>;
+
+export interface GetVaultRequestsRequestId_RouteContract {
+  pathParams: GetVaultRequestsRequestId_PathParams;
+  queryParams: never;
+  body: never;
+  request: GetVaultRequestsRequestId_Request;
+  response: GetVaultRequestsRequestId_Response;
+  responseType: 'json';
+}
+
+// ============================================================================
+// Route: POST /vault/requests/:requestId/submit
+// ============================================================================
+export type PostVaultRequestsRequestIdSubmit_PathParams = GetVaultRequestsRequestId_PathParams;
+
+export type PostVaultRequestsRequestIdSubmit_Body = {
+  values: {
+    [key: string]: string;
+  };
+  hosts?: string[] | undefined;
+};
+
+export type PostVaultRequestsRequestIdSubmit_Response = GetVaultRequestsRequestId_Response;
+
+export type PostVaultRequestsRequestIdSubmit_Request = Simplify<
+  (PostVaultRequestsRequestIdSubmit_PathParams extends never
+    ? {}
+    : { params: PostVaultRequestsRequestIdSubmit_PathParams }) &
+    (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
+    (PostVaultRequestsRequestIdSubmit_Body extends never
+      ? {}
+      : {} extends PostVaultRequestsRequestIdSubmit_Body
+        ? { body?: PostVaultRequestsRequestIdSubmit_Body }
+        : { body: PostVaultRequestsRequestIdSubmit_Body })
+>;
+
+export interface PostVaultRequestsRequestIdSubmit_RouteContract {
+  pathParams: PostVaultRequestsRequestIdSubmit_PathParams;
+  queryParams: never;
+  body: PostVaultRequestsRequestIdSubmit_Body;
+  request: PostVaultRequestsRequestIdSubmit_Request;
+  response: PostVaultRequestsRequestIdSubmit_Response;
+  responseType: 'json';
+}
+
+// ============================================================================
+// Route: POST /vault/requests/:requestId/decline
+// ============================================================================
+export type PostVaultRequestsRequestIdDecline_PathParams = GetVaultRequestsRequestId_PathParams;
+
+export type PostVaultRequestsRequestIdDecline_Response = GetVaultRequestsRequestId_Response;
+
+export type PostVaultRequestsRequestIdDecline_Request = Simplify<
+  (PostVaultRequestsRequestIdDecline_PathParams extends never
+    ? {}
+    : { params: PostVaultRequestsRequestIdDecline_PathParams }) &
+    (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
+    (never extends never ? {} : {} extends never ? { body?: never } : { body: never })
+>;
+
+export interface PostVaultRequestsRequestIdDecline_RouteContract {
+  pathParams: PostVaultRequestsRequestIdDecline_PathParams;
+  queryParams: never;
+  body: never;
+  request: PostVaultRequestsRequestIdDecline_Request;
+  response: PostVaultRequestsRequestIdDecline_Response;
+  responseType: 'json';
+}
+
+// ============================================================================
 // Master Route Type Map
 // ============================================================================
 export interface RouteTypes {
@@ -26568,6 +26667,9 @@ export interface RouteTypes {
   'PUT /agent-controller/:controllerId/sessions/:sessionId/permissions/tool': PutAgentControllerControllerIdSessionsSessionIdPermissionsTool_RouteContract;
   'DELETE /agent-controller/:controllerId/sessions/:sessionId/permissions/grants/categories/:category': DeleteAgentControllerControllerIdSessionsSessionIdPermissionsGrantsCategoriesCategory_RouteContract;
   'PUT /agent-controller/:controllerId/sessions/:sessionId/state': PutAgentControllerControllerIdSessionsSessionIdState_RouteContract;
+  'GET /vault/requests/:requestId': GetVaultRequestsRequestId_RouteContract;
+  'POST /vault/requests/:requestId/submit': PostVaultRequestsRequestIdSubmit_RouteContract;
+  'POST /vault/requests/:requestId/decline': PostVaultRequestsRequestIdDecline_RouteContract;
 }
 
 export type RouteKey = keyof RouteTypes;
@@ -27672,6 +27774,15 @@ export interface Client {
   '/v1/responses/:responseId': {
     DELETE: DeleteV1ResponsesResponseId_RouteContract;
     GET: GetV1ResponsesResponseId_RouteContract;
+  };
+  '/vault/requests/:requestId': {
+    GET: GetVaultRequestsRequestId_RouteContract;
+  };
+  '/vault/requests/:requestId/decline': {
+    POST: PostVaultRequestsRequestIdDecline_RouteContract;
+  };
+  '/vault/requests/:requestId/submit': {
+    POST: PostVaultRequestsRequestIdSubmit_RouteContract;
   };
   '/vector/:vectorName/create-index': {
     POST: PostVectorVectorNameCreateIndex_RouteContract;

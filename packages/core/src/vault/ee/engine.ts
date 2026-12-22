@@ -555,8 +555,8 @@ export class Vault implements VaultBroker {
                     ...(credential.header && { header: credential.header, format: credential.format }),
                   }
                 : credential.type === 'source'
-                ? { type: 'source', source: credential.source, params: params ?? {} }
-                : { type: 'parent', grantId: credential.grantId },
+                  ? { type: 'source', source: credential.source, params: params ?? {} }
+                  : { type: 'parent', grantId: credential.grantId },
           secretCiphertext: secret === undefined ? undefined : await this.#sealSecret(secret, id),
         };
         const signed = { ...row, ...(await this.#sign('grant', row)) };

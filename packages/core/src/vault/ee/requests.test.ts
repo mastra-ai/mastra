@@ -56,12 +56,12 @@ describe('Vault credential requests', () => {
   it('never lets the user widen hosts or change fields', async () => {
     const vault = await setup();
     const req = await vault.requests.create(caller, ask);
-    await expect(
-      vault.requests.submit({ id: req.id, userId: 'u', values, hosts: ['evil.test'] }),
-    ).rejects.toThrow('not requested');
-    await expect(
-      vault.requests.submit({ id: req.id, userId: 'u', values: { ...values, extra: 'x' } }),
-    ).rejects.toThrow('exactly these fields');
+    await expect(vault.requests.submit({ id: req.id, userId: 'u', values, hosts: ['evil.test'] })).rejects.toThrow(
+      'not requested',
+    );
+    await expect(vault.requests.submit({ id: req.id, userId: 'u', values: { ...values, extra: 'x' } })).rejects.toThrow(
+      'exactly these fields',
+    );
     expect((await vault.requests.get({ id: req.id, userId: 'u' }))!.status).toBe('pending');
   });
 
