@@ -171,10 +171,7 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
     const identified: Array<{ connection: PlatformConnection; identity: LinearIdentity }> = [];
     await Promise.all(
       connections.map(async connection => {
-        const key = identityKey(connection);
         if (connection.status === 'active') {
-          // The platform keeps `connectedAt` across a reconnect, so the key alone doesn't show one happened.
-          if (this.#reidentify.delete(key)) this.#identities.delete(key);
           try {
             identified.push({ connection, identity: await this.#identity(connection) });
             return;
@@ -190,7 +187,7 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
             }
           }
         }
-        this.#reidentify.add(key);
+        this.#reidentify.add(identityKey(connection));
         unusable.push({
           connectionId: connection.id,
           accountLabel: connection.accountLabel,
@@ -469,6 +466,8 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
   /** The workspace a working connection reaches. Cached per connection until it is reconnected. */
   #identity(connection: PlatformConnection): Promise<LinearIdentity> {
     const key = identityKey(connection);
+    // The platform keeps `connectedAt` across a reconnect, so the key alone doesn't show one happened.
+    if (this.#reidentify.delete(key)) this.#identities.delete(key);
     let identity = this.#identities.get(key);
     if (!identity) {
       identity = getViewer(this.#connectionTransport(connection.id)).then(viewer => ({

@@ -1174,7 +1174,16 @@ describe('PlatformLinearIntegration', () => {
     await expect(integration.intake.getIssue({ connection: oauth, issueId: 'ENG-404' })).resolves.toBeNull();
   });
 
-  it('identifies a connection again after a reconnect that authorized another workspace', async () => {
+  it.each([
+    [
+      'listing workspaces',
+      async (integration: ReturnType<typeof createIntegration>) => (await integration.listWorkspaces())[0],
+    ],
+    [
+      'handling an event',
+      (integration: ReturnType<typeof createIntegration>) => integration.intake.connectionWorkspace('conn-1'),
+    ],
+  ])('identifies a connection reconnected to another workspace again when %s', async (_when, workspaceOf) => {
     const connectionId = fake.connect(linearWorkspace(), { connectionId: 'conn-1' });
     const integration = createIntegration();
     await integration.listWorkspaces();
@@ -1187,9 +1196,7 @@ describe('PlatformLinearIntegration', () => {
     fake.connect(linearWorkspace('workspace-2', { name: 'Other' }), { connectionId });
     integration.invalidateConnections();
 
-    await expect(integration.listWorkspaces()).resolves.toEqual([
-      expect.objectContaining({ connectionId, linearWorkspaceId: 'workspace-2' }),
-    ]);
+    await expect(workspaceOf(integration)).resolves.toMatchObject({ linearWorkspaceId: 'workspace-2' });
   });
 
   it("says a migrated connection can't be reconnected in place", async () => {

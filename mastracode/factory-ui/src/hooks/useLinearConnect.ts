@@ -92,10 +92,14 @@ export function useLinearConnect() {
     }
   };
 
+  // Pending from the click, status fetch included, so a second click can't open a second popup.
+  const authorization = useMutation({ mutationFn: authorize });
+
   return {
-    connect: (options: { beforeRedirect?: () => void } = {}) => authorize({ ...options, reconnect: false }),
-    reconnect: (options: { workspaceId?: string } = {}) => authorize({ ...options, reconnect: true }),
-    pending: platformConnect.isPending || platformReconnect.isPending,
+    connect: (options: { beforeRedirect?: () => void } = {}) =>
+      authorization.mutateAsync({ ...options, reconnect: false }),
+    reconnect: (options: { workspaceId?: string } = {}) => authorization.mutateAsync({ ...options, reconnect: true }),
+    pending: authorization.isPending,
     platform,
   };
 }

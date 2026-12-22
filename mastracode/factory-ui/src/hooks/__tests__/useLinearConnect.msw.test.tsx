@@ -209,6 +209,29 @@ describe('useLinearConnect', () => {
       expect(minted).toEqual([used]);
     });
 
+    it('is pending while it checks which connections expired', async () => {
+      const minted = sessions();
+      let answer = () => {};
+      const held = new Promise<void>(resolve => (answer = resolve));
+      statusReplies(platformStatus);
+      const { result } = renderHookWithProviders(() => useLinearConnect());
+      await waitFor(() => expect(result.current.platform).toBe(true));
+      server.use(
+        http.get(STATUS_URL, async () => {
+          await held;
+          return HttpResponse.json({ ...platformStatus, requiresReconnect: [expired('conn-a', 'a')] });
+        }),
+      );
+
+      const outcome = result.current.reconnect();
+      await waitFor(() => expect(result.current.pending).toBe(true));
+      expect(minted).toEqual([]);
+
+      answer();
+      await expect(outcome).resolves.toBe('done');
+      await waitFor(() => expect(result.current.pending).toBe(false));
+    });
+
     it('reauthorizes a connection that expired after the page loaded', async () => {
       statusReplies(platformStatus, { ...platformStatus, requiresReconnect: [expired('conn-a', 'a')] });
       const minted = sessions();
