@@ -17,7 +17,7 @@ import type { DurableRunScopeGrant } from '../scopes';
 import { intersectDurableRunScopeGrants } from '../scopes';
 import type { AgentRunRecord } from '../streams/run-records';
 import { durableReplayOwnerKey, readAgentRunRecord, readDurableReplayOwner } from '../streams/run-records';
-import type { ThreadHold, ThreadHoldOptions } from '../thread-hold/thread-hold';
+import type { PickedThreadHold, ThreadHold, ThreadHoldOptions } from '../thread-hold/thread-hold';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import {
   AGENT_STREAM_TOPIC,
@@ -60,7 +60,7 @@ import {
   loadParkedSnapshot,
   savedRunInput,
 } from './thread-hold/saved-run';
-import type { ThreadStoreFinder } from './thread-hold/thread-store-lookup';
+import type { AdmissionAnswer, SignalRunAdmissionStore } from './thread-hold/thread-store-lookup';
 import type { EnteringRun } from './thread-hold/thread-turn';
 import type {
   DurableAgentActiveRun,
@@ -764,15 +764,14 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     });
   }
 
-  override threadHold(options: ThreadHoldOptions, stores: ThreadStoreFinder): ThreadHold {
-    if (!options.thread.resourceId) return super.threadHold(options, stores);
+  override threadHold(options: ThreadHoldOptions, findStore: () => AdmissionAnswer): PickedThreadHold {
+    const holdFor = (store: SignalRunAdmissionStore | undefined) => {
+      if (!store) return super.threadHold(options, findStore);
+      return new DurableThreadHold({ ...options, store, recoversCrashedHolders: this.recoversCrashedHolders() });
+    };
 
-    // A memory function only runs once a caller needs the answer.
-    const store = stores.callsMemoryFunction ? undefined : stores.find();
-    if (!store && !stores.callsMemoryFunction) return super.threadHold(options, stores);
-
-    const recoversCrashedHolders = () => this.recoversCrashedHolders();
-    return new DurableThreadHold({ ...options, findStore: stores.find, recoversCrashedHolders }, store);
+    const answer = options.thread.resourceId ? findStore() : undefined;
+    return answer instanceof Promise ? answer.then(holdFor) : holdFor(answer);
   }
 
   /** Whether a crashed run that holds a thread is recovered. Otherwise the next run takes the thread over. */

@@ -12,6 +12,7 @@ import type { DynamicArgument } from '../../../types';
 import { Agent } from '../../agent';
 import { maySignalsBeStored } from '../../stored-signals';
 import { CallMemory } from '../../thread-hold/call-memory';
+import { agentThreadStreamKey } from '../../thread-stream-topic';
 import { closeStoredSignalRun } from '../stored-signal-drain';
 
 /** Storage whose memory store admits signal runs, as a shared database's adapter does. */
@@ -75,14 +76,16 @@ describe('what an agent does with the store of its threads', () => {
     expect(agent.__fork().__findThreadStore()).toBe(store);
   });
 
-  it('a stop fails when the lookup fails and the lease names no run', async () => {
+  it('a stop while the lookup fails reaches the run on the lease, and fails when the lease names none', async () => {
     const admitting = admittingStorage();
-    const { agent } = nativeAgent(new MockMemory({ storage: admitting.storage }), new InMemoryStore());
-    vi.spyOn(admitting.storage, 'getStore').mockRejectedValueOnce(new Error('storage unavailable'));
+    const pubsub = new EventEmitterPubSub();
+    const { agent } = nativeAgent(new MockMemory({ storage: admitting.storage }), new InMemoryStore(), pubsub);
+    vi.spyOn(admitting.storage, 'getStore').mockRejectedValue(new Error('storage unavailable'));
+    const target = { threadId: 'thread', resourceId: 'resource' };
+    await expect(agent.__abortThreadStreamAcrossProcesses(target)).rejects.toThrow('storage unavailable');
 
-    await expect(
-      agent.__abortThreadStreamAcrossProcesses({ threadId: 'thread', resourceId: 'resource' }),
-    ).rejects.toThrow('storage unavailable');
+    await pubsub.acquireLease(agentThreadStreamKey(target.resourceId, target.threadId), 'leased-run', 60_000);
+    expect(await agent.__abortThreadStreamAcrossProcesses(target)).toBe(true);
   });
 
   // `maySignalsBeStored` reads only a settled answer, so it starts a lookup it never awaits.

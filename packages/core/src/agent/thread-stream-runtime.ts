@@ -40,6 +40,7 @@ import type { ActiveRunSignalQueues } from './active-run-signal-queues';
 import type { Agent } from './agent';
 import type { AgentExecutionOptions } from './agent.types';
 import { DurableStepIds } from './durable/constants';
+import { RemoteRunWait } from './durable/thread-hold/remote-run-wait';
 import { agentUsesStorage } from './durable/thread-hold/thread-store-lookup';
 import type { SignalRunAdmissionStore, StoredStartInput } from './durable/thread-hold/thread-store-lookup';
 import type { MessageListInput } from './message-list';
@@ -68,7 +69,7 @@ import { resumesWithNextMessage } from './suspended-run-snapshot';
 import { createThreadHistoryFilter, getPartProducedAt, stampPartProducedAt } from './thread-history';
 import { CallMemory } from './thread-hold/call-memory';
 import { LeaseThreadHold } from './thread-hold/lease-thread-hold';
-import type { AnnouncedRun, HeldThread, HolderAnswer, ThreadHold, ThreadMessage } from './thread-hold/thread-hold';
+import type { HeldThread, HolderAnswer, PickedThreadHold, ThreadHold, ThreadMessage } from './thread-hold/thread-hold';
 import { onThreadMessagesSaved } from './thread-saves';
 import { AGENT_THREAD_KEY_SEPARATOR, agentThreadStreamKey, agentThreadStreamTopicForKey } from './thread-stream-topic';
 import type {
@@ -805,7 +806,7 @@ type DrainingSignal = StoredStartInput & {
 };
 
 type SignalToSave = { signal: CreatedAgentSignal; resourceId: string; threadId: string; memory: CallMemory };
-type IdleSignal = SignalToSave & { agent: Agent<any, any, any, any>; hold: ThreadHold };
+type IdleSignal = SignalToSave & { agent: Agent<any, any, any, any>; pickHold: () => PickedThreadHold };
 
 type PendingThreadAdmission = {
   runId: string;
@@ -1714,7 +1715,7 @@ export class AgentThreadStreamRuntime {
     { threadId, resourceId }: AgentThreadIdentityOptions,
     memory: CallMemory,
     pubsub?: PubSub,
-  ): ThreadHold {
+  ): PickedThreadHold {
     const key = this.#threadKey(resourceId, threadId);
     const options = {
       runtime: this,
@@ -1731,19 +1732,35 @@ export class AgentThreadStreamRuntime {
     return new LeaseThreadHold({ runtime: this, thread, agent });
   }
 
+  /** Never rejects: when storage can't be asked, the caller goes on with the lease. The next call asks again. */
+  #holdOrLease(
+    agent: Agent<any, any, any, any>,
+    key: string,
+    memory: CallMemory,
+    pubsub: PubSub | undefined,
+  ): PickedThreadHold {
+    const picked = this.threadHold(agent, this.#parseThreadKey(key), memory, pubsub);
+    return picked instanceof Promise ? picked.catch(() => this.#leaseHold(agent, key, pubsub)) : picked;
+  }
+
   #startHold(
     agent: Agent<any, any, any, any>,
     key: string,
     streamOptions: Pick<AgentExecutionOptions<any>, 'requestContext'> | undefined,
     pubsub: PubSub | undefined,
-  ): ThreadHold {
+  ): PickedThreadHold {
     const memory = new CallMemory(agent, streamOptions?.requestContext ?? new RequestContext());
-    return this.threadHold(agent, this.#parseThreadKey(key), memory, pubsub);
+    return this.#holdOrLease(agent, key, memory, pubsub);
   }
 
   /** Also true while storage has not answered yet. */
-  #mayUseStorage(hold: ThreadHold): boolean {
-    return hold.settle() !== undefined || !hold.usesLease;
+  #mayUseStorage(picked: PickedThreadHold): boolean {
+    return picked instanceof Promise || !picked.usesLease;
+  }
+
+  /** In the same tick for a hold that is known, so that agents on the lease ask for it as early as ever. */
+  #reserve(picked: PickedThreadHold, ...run: Parameters<ThreadHold['reserve']>): ReturnType<ThreadHold['reserve']> {
+    return picked instanceof Promise ? picked.then(hold => hold.reserve(...run)) : picked.reserve(...run);
   }
 
   // The next methods are for `ThreadHold` only.
@@ -4095,7 +4112,8 @@ export class AgentThreadStreamRuntime {
         failThreadAdmission = reject;
       });
       this.#trackPendingThreadAdmission(state, key, runId, owner.agent.id, threadAdmission);
-      const hold = this.#startHold(owner.agent, key, streamOptions, pubsub);
+      const picked = this.#startHold(owner.agent, key, streamOptions, pubsub);
+      const hold = picked instanceof Promise ? await picked : picked;
       let lease: { acquired: boolean; owner?: string };
       // A run that ended here can hold the lease until its worker settles it; take it over from its exact owner (COR-1676).
       const ended = state.storedSignals.endedRun(key);
@@ -6721,7 +6739,8 @@ export class AgentThreadStreamRuntime {
     pubsub: PubSub | undefined,
     key: string,
     runId: string,
-    { agent, signal, resourceId, threadId, hold }: IdleSignal,
+    { agent, signal, resourceId, threadId }: IdleSignal,
+    hold: ThreadHold,
   ) {
     const agentId = agent.id;
     let finish!: () => void;
@@ -6849,7 +6868,9 @@ export class AgentThreadStreamRuntime {
       if (answer) return;
 
       await this.#persistSignal(save);
-      this.#broadcastPersistedSignal(state, pubsub, key, runId, save);
+      const picked = save.pickHold();
+      const hold = picked instanceof Promise ? await picked : picked;
+      this.#broadcastPersistedSignal(state, pubsub, key, runId, save, hold);
     } finally {
       state.persistingIdleRunIds.delete(runId);
     }
@@ -6869,7 +6890,7 @@ export class AgentThreadStreamRuntime {
     runId: string,
     { save, message, idleBehavior }: { save: IdleSignal; message: ThreadMessage; idleBehavior: 'persist' | 'discard' },
   ): SendAgentSignalResult<OUTPUT> {
-    const { signal, hold } = save;
+    const { signal } = save;
     // Transient signals are never saved as messages, so an idle `persist` behavior drops
     // them entirely (no store, no broadcast) — report that as `discard`, not `persist`.
     const saves = idleBehavior === 'persist' && !signal.transient;
@@ -6878,7 +6899,9 @@ export class AgentThreadStreamRuntime {
     // Nobody is asked when the answer changes nothing. A run known here is another agent's.
     const answerMatters = idleBehavior !== message.ifActive || message.onlyRunId !== undefined;
     const seemsIdle = !state.activeThreadRunIds.has(key);
-    const asking = answerMatters && seemsIdle ? hold.sendToHolder(message) : undefined;
+    const picked = answerMatters && seemsIdle ? save.pickHold() : undefined;
+    const asking =
+      picked instanceof Promise ? picked.then(hold => hold.sendToHolder(message)) : picked?.sendToHolder(message);
 
     const persistedHere = saves
       ? this.#persistAndBroadcastIdleSignal(state, pubsub, key, runId, save, asking)
@@ -8809,15 +8832,15 @@ export class AgentThreadStreamRuntime {
     if (fromRunId) {
       state.activeThreadRunIds.set(key, pending.runId);
       state.threadKeysByRunId.set(pending.runId, key);
-      const hold = this.#startHold(pending.agent, key, pending.streamOptions, pubsub);
-      const ownership = hold.reserve(pending.runId, fromRunId);
+      const picked = this.#startHold(pending.agent, key, pending.streamOptions, pubsub);
+      const ownership = this.#reserve(picked, pending.runId, fromRunId);
       this.#trackPendingThreadAdmission(
         state,
         key,
         pending.runId,
         pending.agent.id,
         ownership.then(lease => this.#threadAdmissionOutcome(pending.runId, lease)),
-        this.#mayUseStorage(hold),
+        this.#mayUseStorage(picked),
       );
       const owns = await ownership;
       if (!owns.acquired) {
@@ -8887,7 +8910,9 @@ export class AgentThreadStreamRuntime {
         void this.#drainPendingContinuations(state, pubsub, key, pending.runId).then(async started => {
           if (started) return;
           if (await this.#drainPendingIdleSignals(state, pubsub, key, pending.runId)) return;
-          this.#startHold(pending.agent, key, pending.streamOptions, pubsub).giveBack(pending.runId);
+          const picked = this.#startHold(pending.agent, key, pending.streamOptions, pubsub);
+          const hold = picked instanceof Promise ? await picked : picked;
+          hold.giveBack(pending.runId);
         });
       });
   }
@@ -8995,8 +9020,9 @@ export class AgentThreadStreamRuntime {
     state.activeThreadRunIds.set(key, pendingIdle.runId);
     state.threadKeysByRunId.set(pendingIdle.runId, key);
 
-    const hold = this.#startHold(pendingIdle.agent, key, pendingIdle.streamOptions, pubsub);
+    const picked = this.#startHold(pendingIdle.agent, key, pendingIdle.streamOptions, pubsub);
     const drainNext = async (): Promise<void> => {
+      const hold = picked instanceof Promise ? await picked : picked;
       const { agent, runId, resourceId, threadId, streamOptions = {} } = pendingIdle;
       const run = { agent, runId, resourceId, threadId, streamOptions, hold };
       if (hold.usesLease) await this.#drainPendingSignals(state, pubsub, key, run);
@@ -9011,14 +9037,14 @@ export class AgentThreadStreamRuntime {
     // otherwise two processes could each start a competing idle run.
     let owns: { acquired: boolean; owner?: string };
     try {
-      const ownership = hold.reserve(pendingIdle.runId, fromRunId);
+      const ownership = this.#reserve(picked, pendingIdle.runId, fromRunId);
       this.#trackPendingThreadAdmission(
         state,
         key,
         pendingIdle.runId,
         pendingIdle.agent.id,
         ownership.then(lease => this.#threadAdmissionOutcome(pendingIdle.runId, lease)),
-        this.#mayUseStorage(hold),
+        this.#mayUseStorage(picked),
       );
       owns = await ownership;
     } catch (err) {
@@ -9293,9 +9319,9 @@ export class AgentThreadStreamRuntime {
     const state = this.#getState(pubsub);
     const key = this.#threadKey(resourceId, threadId);
     const control = this.#ensureThreadControlSubscription(state, pubsub, key);
-    // Only created when there is a run to wait for: it may call a memory function.
+    // Only picked when there is a run to wait for: it may call a memory function.
     const callMemory = new CallMemory(agent, options.requestContext);
-    const createHold = () => this.threadHold(agent, { threadId, resourceId }, callMemory, pubsub);
+    const pickHold = () => this.#holdOrLease(agent, key, callMemory, pubsub);
     control.references++;
     try {
       await control.ready;
@@ -9338,8 +9364,7 @@ export class AgentThreadStreamRuntime {
           // Without leases, a parked run of any agent gives up the thread.
           let canTakeOverParked = false;
           if (!activeRecord.hold.usesLease) {
-            const hold = createHold();
-            await hold.settle();
+            const hold = await pickHold();
             canTakeOverParked = !hold.usesLease;
           }
           const endsAtPark = options.untilSuspended || activeRecord.agent.id === agent.id || canTakeOverParked;
@@ -9371,7 +9396,17 @@ export class AgentThreadStreamRuntime {
         }
 
         if (options.untilSuspended && this.#isSuspendedRun(state, activeRunId)) return 'suspended';
-        const outcome = await createHold().waitForRun(activeRunId, options.untilSuspended);
+        const { untilSuspended } = options;
+        const picked = this.threadHold(agent, { threadId, resourceId }, callMemory, pubsub);
+        const hold = picked instanceof Promise ? await picked.catch(() => undefined) : picked;
+        // Without an answer from storage, the run's events and its claim still end the wait.
+        const thread = { pubsub: this.#getPubSub(pubsub), key, threadId, resourceId };
+        const waitWithoutStore = () =>
+          new RemoteRunWait(
+            { runtime: this, thread, agent, memory: callMemory },
+            { runId: activeRunId, store: undefined, untilSuspended },
+          ).finish();
+        const outcome = await (hold ? hold.waitForRun(activeRunId, untilSuspended) : waitWithoutStore());
         if (options.untilSuspended && (outcome === 'suspended' || this.#isSuspendedRun(state, activeRunId))) {
           return 'suspended';
         }
@@ -9469,10 +9504,9 @@ export class AgentThreadStreamRuntime {
     runId: string,
     run: Pick<AgentThreadRunRecord<any>, 'agent' | 'streamOptions'>,
   ): Promise<void> {
-    const hold = this.#startHold(run.agent, key, run.streamOptions, pubsub);
-    const settling = hold.settle();
+    const picked = this.#startHold(run.agent, key, run.streamOptions, pubsub);
     // Not awaited when it is known: the caller drops an unused subscription right after this.
-    if (settling) await settling;
+    const hold = picked instanceof Promise ? await picked : picked;
 
     if (hold.usesLease) await this.#drainPendingIdleSignals(state, pubsub, key);
     else await this.#startWaitingInput(state, pubsub, key, { ...run, ...this.#parseThreadKey(key), runId, hold });
@@ -9619,7 +9653,8 @@ export class AgentThreadStreamRuntime {
     const key = this.#threadKey(options.resourceId, options.threadId);
     const topic = this.#threadTopic(key);
     const memory = new CallMemory(agent, options.requestContext);
-    const hold = this.threadHold(agent, options, memory, pubsub);
+    // Picked again for each question: it may call a memory function, and storage can answer after a failure.
+    const pickHold = () => this.#holdOrLease(agent, key, memory, pubsub);
     const seenStreamIds = new Set<string>();
     const pendingRuns: AgentThreadRunRecord<any>[] = [];
     /** Outcomes to yield, a failed one after the error part its run ended with when the run itself won't replay. */
@@ -9790,7 +9825,8 @@ export class AgentThreadStreamRuntime {
         runId,
         streamId,
         streamSeq,
-        hold,
+        // It is only read here. The server that runs it has the hold that counts.
+        hold: this.#leaseHold(agent, key, pubsub),
         lifecycle: 'running',
         threadId: options.threadId,
         resourceId: options.resourceId,
@@ -9841,13 +9877,16 @@ export class AgentThreadStreamRuntime {
     const remoteStoredRegisteredRunIds = new Set<string>();
     const noteRemoteSignalsStored = (runId: string, signalsStored: boolean) =>
       state.storedSignals.noteRemoteRun(runId, signalsStored);
-    const holdsThread = (runId: string, streamId: string) =>
-      hold.holdsThread({
+    const holdsThread = (runId: string, streamId: string) => {
+      const run = {
         runId,
         agentId: remoteAgentIdsByRegisteredRunId.get(runId),
         hasClaim: generationsByStreamId.has(streamId),
         storesSignals: remoteStoredRegisteredRunIds.has(runId),
-      });
+      };
+      const picked = pickHold();
+      return picked instanceof Promise ? picked.then(hold => hold.holdsThread(run)) : picked.holdsThread(run);
+    };
     const markActiveIfLive = async (runId: string, streamId: string, local: boolean): Promise<boolean> => {
       if (!local) {
         const endedHere = state.registeredStreamIds.get(streamId);
@@ -9941,8 +9980,11 @@ export class AgentThreadStreamRuntime {
         // A run with a claim can still be on the lease, if the subscriber's agent is.
         const hasClaim = generationsByStreamId.has(streamId);
         const claim = hasClaim ? await this.readRunClaimInTime({ agent, runId }) : undefined;
-        if (hasClaim) await hold.settle();
-        const readsLease = !hasClaim || (claim !== 'live' && hold.usesLease);
+        let readsLease = !hasClaim;
+        if (hasClaim && claim !== 'live') {
+          const hold = await pickHold();
+          readsLease = hold.usesLease;
+        }
 
         let owner: string | undefined;
         try {
@@ -10773,7 +10815,7 @@ export class AgentThreadStreamRuntime {
       try {
         const history = await raceAbort(this.#loadThreadHistory(memory, options), abortSignal);
         // Read after the history, or a turn that starts while it loads would not show as active.
-        await raceAbort(Promise.resolve(hold.settle()), abortSignal);
+        const hold = await raceAbort(Promise.resolve(pickHold()), abortSignal);
         const storedRunId = hold.usesLease ? undefined : await raceAbort(hold.activeRun(), abortSignal);
         // Only activeRunId depends on the lease backend, so it must not decide whether the subscription opens.
         // All reads share one renewal interval; a stalled or failing backend falls back to this process's view.
@@ -11613,12 +11655,11 @@ export class AgentThreadStreamRuntime {
     const isLocal = record ? record.registeredElsewhere === undefined : state.threadKeysByRunId.get(runId) === key;
     if (isLocal) return undefined;
 
-    const hold = this.#startHold(agent, key, target.ifIdle?.streamOptions, pubsub);
-    const settling = hold.settle();
+    const picked = this.#startHold(agent, key, target.ifIdle?.streamOptions, pubsub);
     // A parked run keeps its lease.
-    if (!settling && hold.usesLease) return undefined;
+    if (!this.#mayUseStorage(picked)) return undefined;
 
-    return this.#freeThreadOfParkedRun(state, key, runId, agent, hold);
+    return this.#freeThreadOfParkedRun(state, key, runId, agent, picked);
   }
 
   async #freeThreadOfParkedRun(
@@ -11626,9 +11667,9 @@ export class AgentThreadStreamRuntime {
     key: string,
     runId: string,
     agent: Agent<any, any, any, any>,
-    hold: ThreadHold,
+    picked: PickedThreadHold,
   ): Promise<void> {
-    await hold.settle();
+    const hold = await picked;
     if (hold.usesLease) return;
 
     const waitsForMessage = await resumesWithNextMessage(agent, runId).catch(() => false);
@@ -11887,7 +11928,8 @@ export class AgentThreadStreamRuntime {
               }
               // The reservation lost its lease; hand this signal to the same real
               // owner before acknowledging it.
-              const hold = this.#startHold(agent, pendingKey, target.ifIdle?.streamOptions, pubsub);
+              const picked = this.#startHold(agent, pendingKey, target.ifIdle?.streamOptions, pubsub);
+              const hold = picked instanceof Promise ? await picked : picked;
               const holderRunId = admission.runId;
               const asking = hold.sendToHolder({ signal, queued: false, ifActive: 'deliver', holderRunId });
               const answer = asking && (await asking);
@@ -11976,6 +12018,7 @@ export class AgentThreadStreamRuntime {
     }
     runId = idleStart.runId;
     key ??= this.#threadKey(resourceId, threadId);
+    const reservedKey = key;
     // For a run that is already on the thread. Queued input never joins it, so `ifActive` doesn't apply then.
     const message: ThreadMessage = {
       signal: waitForIdle ? signal : (joinSignal ?? signal),
@@ -11985,9 +12028,9 @@ export class AgentThreadStreamRuntime {
       ifActive: waitForIdle ? 'deliver' : activeBehavior,
     };
     const memory = new CallMemory(agent, target.ifIdle?.streamOptions?.requestContext ?? new RequestContext());
+    const pickHold = () => this.#holdOrLease(agent, reservedKey, memory, pubsub);
     if (idleBehavior !== 'wake') {
-      const hold = this.threadHold(agent, { threadId, resourceId }, memory, pubsub);
-      const save = { agent, signal, resourceId, threadId, memory, hold };
+      const save = { agent, signal, resourceId, threadId, memory, pickHold };
       return this.#sendWithoutWaking(state, pubsub, key, runId, { save, message, idleBehavior });
     }
 
@@ -12053,12 +12096,11 @@ export class AgentThreadStreamRuntime {
 
     // No active same-agent run accepted the signal. Reserve the thread before starting
     // the idle stream so concurrent callers do not launch duplicate runs.
-    const hold = this.threadHold(agent, { threadId, resourceId }, memory, pubsub);
-    const mayUseStorage = this.#mayUseStorage(hold);
+    const picked = pickHold();
+    const mayUseStorage = this.#mayUseStorage(picked);
     state.activeThreadRunIds.set(key, runId);
     state.threadKeysByRunId.set(runId, key);
     state.reservedRunScopes.set(runId, target.ifIdle?.streamOptions?.scopes);
-    const reservedKey = key;
     const reservedRunId = runId;
     const resolvedPubSub = this.#getPubSub(pubsub);
     const leaseProvider = this.#getLeaseProvider(resolvedPubSub);
@@ -12153,6 +12195,7 @@ export class AgentThreadStreamRuntime {
         throw error;
       }
 
+      const hold = picked instanceof Promise ? await picked : picked;
       const asking = hold.sendToHolder(message);
       const answer = asking && (await asking);
       if (answer) {

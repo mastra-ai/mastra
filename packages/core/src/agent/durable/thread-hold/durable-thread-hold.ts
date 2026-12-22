@@ -2,7 +2,6 @@ import { reachesOtherProcesses } from '../../../events/reach';
 import type { WorkflowRunStatus } from '../../../workflows/types';
 import { AGENT_LEASE_RENEW_INTERVAL_MS } from '../../run-ownership';
 import { resumesWithNextMessage } from '../../suspended-run-snapshot';
-import { LeaseThreadHold } from '../../thread-hold/lease-thread-hold';
 import type {
   AnnouncedRun,
   HolderAnswer,
@@ -15,93 +14,28 @@ import { AgentThreadLeaseConflictError } from '../../thread-stream-runtime';
 import { isRunRegisteredOnBus } from '../run-registry';
 import { RemoteRunWait } from './remote-run-wait';
 import { agentUsesStorage } from './thread-store-lookup';
-import type { AdmissionAnswer, SignalRunAdmissionStore } from './thread-store-lookup';
+import type { SignalRunAdmissionStore } from './thread-store-lookup';
 import { ThreadTurn } from './thread-turn';
 import type { EnteringRun, ThreadTurnMode } from './thread-turn';
 
 export interface DurableThreadHoldOptions extends ThreadHoldOptions {
-  /** Asked again after a failure. */
-  findStore: () => AdmissionAnswer;
-  recoversCrashedHolders: () => boolean;
+  store: SignalRunAdmissionStore;
+  recoversCrashedHolders: boolean;
 }
 
-/** Durable agents hold a thread through its row in memory storage, or with the lease when their store can't do that. */
+/** Durable agents hold a thread through its row in memory storage. */
 export class DurableThreadHold implements ThreadHold {
-  /** What storage said last. Without a store, runs take the lease. */
-  #answer?: { store: SignalRunAdmissionStore | undefined } | 'failed';
-  /** Set while storage is asked. */
-  #asking?: Promise<SignalRunAdmissionStore | undefined>;
-  readonly #leased: LeaseThreadHold;
+  readonly usesLease = false;
 
-  /** Without an `answer`, storage is asked when a caller needs to know. */
-  constructor(
-    private readonly options: DurableThreadHoldOptions,
-    answer: AdmissionAnswer,
-  ) {
-    this.#leased = new LeaseThreadHold(options);
-
-    if (answer instanceof Promise) {
-      this.#asking = this.#ask(answer);
-      // A caller that needs the answer asks for it.
-      this.#asking.catch(() => {});
-    } else if (answer) {
-      this.#answer = { store: answer };
-    }
-  }
-
-  get usesLease(): boolean {
-    if (!this.#answer) {
-      throw new Error('Storage has not said yet how this thread is held. Await `hold.settle()` first.');
-    }
-    return this.#answer === 'failed' || this.#answer.store === undefined;
-  }
-
-  settle(): Promise<void> | undefined {
-    const isKnown = this.#answer !== undefined && this.#answer !== 'failed';
-    if (isKnown) return undefined;
-
-    return this.#findStore().then(
-      () => {},
-      () => {},
-    );
-  }
-
-  /** Resolves `undefined` when the lease holds the thread. Rejects when storage fails, and asks it again next time. */
-  async #findStore(): Promise<SignalRunAdmissionStore | undefined> {
-    if (this.#answer && this.#answer !== 'failed') return this.#answer.store;
-
-    this.#asking ??= this.#ask(this.options.findStore());
-    return this.#asking;
-  }
-
-  async #ask(answer: AdmissionAnswer): Promise<SignalRunAdmissionStore | undefined> {
-    try {
-      const store = await answer;
-      this.#answer = { store };
-      return store;
-    } catch (error) {
-      // Starts go on with the lease.
-      this.#answer = 'failed';
-      throw error;
-    } finally {
-      this.#asking = undefined;
-    }
-  }
+  constructor(private readonly options: DurableThreadHoldOptions) {}
 
   async activeRun(): Promise<string | undefined> {
-    const store = await this.#findStore();
-    if (!store) return this.#leased.activeRun();
-
-    const holder = await this.options.runtime.withinGrace(
-      this.#readHolder(store),
-      AGENT_LEASE_RENEW_INTERVAL_MS,
-      undefined,
-    );
+    const holder = await this.options.runtime.withinGrace(this.#readHolder(), AGENT_LEASE_RENEW_INTERVAL_MS, undefined);
     return holder?.runId;
   }
 
-  async #readHolder(store: SignalRunAdmissionStore): Promise<{ runId: string; status: WorkflowRunStatus } | undefined> {
-    const { runtime, thread, agent } = this.options;
+  async #readHolder(): Promise<{ runId: string; status: WorkflowRunStatus } | undefined> {
+    const { runtime, thread, agent, store } = this.options;
 
     // A failed read counts as a free thread: a new run asks again before it takes the thread.
     const runId = await store.getSignalRun({ threadId: thread.threadId }).catch(() => null);
@@ -116,63 +50,39 @@ export class DurableThreadHold implements ThreadHold {
   }
 
   async runToStop(): Promise<string | undefined> {
-    let store: SignalRunAdmissionStore | undefined;
-    try {
-      store = await this.#findStore();
-    } catch (error) {
-      // The run can have started on the lease. If it did not, nobody knows which run to stop.
-      const leasedRunId = await this.#leased.runToStop();
-      if (!leasedRunId) throw error;
-      return leasedRunId;
-    }
-    if (!store) return this.#leased.runToStop();
-
-    const { pubsub, threadId, resourceId } = this.options.thread;
+    const { runtime, thread, store } = this.options;
+    const { pubsub, threadId, resourceId } = thread;
     const [stored, runId] = await Promise.all([store.getThreadById({ threadId }), store.getSignalRun({ threadId })]);
     if (stored?.resourceId !== resourceId || !runId) return undefined;
 
-    // An in-process bus reaches the run only when the run is on that bus too.
+    // An in-process bus reaches the run only when the run is on that bus too. A run on the lease can still be.
     const isReachable = reachesOtherProcesses(pubsub) || isRunRegisteredOnBus(runId, pubsub);
-    return isReachable ? runId : this.#leased.runToStop();
+    return isReachable ? runId : runtime.getThreadLeaseOwnerRunId(pubsub, thread);
   }
 
   async holdsThread(run: AnnouncedRun): Promise<boolean> {
-    const { runtime, agent, memory, thread } = this.options;
+    const { runtime, agent, memory, thread, store } = this.options;
     const { runId } = run;
-
-    let store: SignalRunAdmissionStore | undefined;
-    let storageFailed = false;
-    try {
-      store = await this.#findStore();
-    } catch {
-      storageFailed = true;
-    }
-    if (!store && !storageFailed) return this.#leased.holdsThread(run);
 
     if (!run.hasClaim) {
       // Agents that use storage announce a run without a claim only to show a saved signal.
       const onlyShowsSignal = await agentUsesStorage(run.agentId, agent, memory);
-      return onlyShowsSignal ? false : this.#leased.holdsThread(run);
+      return onlyShowsSignal ? false : runtime.hasLiveThreadLease(thread.pubsub, thread.key, runId);
     }
 
-    if (store) {
-      // Read before the claim: past turns that are heard again stop here, so their claims are never read.
-      const read = store.getSignalRun({ threadId: thread.threadId }).catch(() => null);
-      const holder = await runtime.withinGrace(read, AGENT_LEASE_RENEW_INTERVAL_MS, null);
-      if (holder !== runId) return false;
-    }
+    // Read before the claim: past turns that are heard again stop here, so their claims are never read.
+    const read = store.getSignalRun({ threadId: thread.threadId }).catch(() => null);
+    const holder = await runtime.withinGrace(read, AGENT_LEASE_RENEW_INTERVAL_MS, null);
+    if (holder !== runId) return false;
 
     const claim = await runtime.readRunClaimInTime({ agent, runId });
     return claim === 'live';
   }
 
   async sendToHolder(message: ThreadMessage): Promise<HolderAnswer | undefined> {
-    const store = await this.#findStore().catch(() => undefined);
-    if (!store) return undefined;
-
-    const { runtime, thread, agent } = this.options;
+    const { runtime, thread, agent, store } = this.options;
     const { signal, queued, scopes, onlyRunId, ifActive } = message;
-    const holderRunId = message.holderRunId ?? (await this.#runForNextMessage(store));
+    const holderRunId = message.holderRunId ?? (await this.#runForNextMessage());
     if (!holderRunId) return undefined;
 
     if (onlyRunId && onlyRunId !== holderRunId) return { holderRunId, accepted: { action: 'discard' } };
@@ -196,8 +106,8 @@ export class DurableThreadHold implements ThreadHold {
   }
 
   /** A run parked until the next message is not one: a new turn answers it, and its process may be gone. */
-  async #runForNextMessage(store: SignalRunAdmissionStore): Promise<string | undefined> {
-    const holder = await this.#readHolder(store);
+  async #runForNextMessage(): Promise<string | undefined> {
+    const holder = await this.#readHolder();
     if (holder?.status !== 'suspended') return holder?.runId;
 
     // A failed read starts a new turn.
@@ -205,35 +115,21 @@ export class DurableThreadHold implements ThreadHold {
     return parkedUntilMessage ? undefined : holder.runId;
   }
 
-  async waitForRun(runId: string, untilSuspended = false): Promise<'ended' | 'suspended'> {
-    let store: SignalRunAdmissionStore | undefined;
-    try {
-      store = await this.#findStore();
-      if (!store) return this.#leased.waitForRun(runId, untilSuspended);
-    } catch {
-      // The run's events and its claim still end the wait.
-    }
-
-    return new RemoteRunWait(this.options, { runId, store, untilSuspended }).finish();
+  waitForRun(runId: string, untilSuspended = false): Promise<'ended' | 'suspended'> {
+    return new RemoteRunWait(this.options, { runId, store: this.options.store, untilSuspended }).finish();
   }
 
-  async reserve(runId: string, fromRunId?: string, fromOwner?: string) {
-    const store = await this.#findStore().catch(() => undefined);
-    if (!store) return this.#leased.reserve(runId, fromRunId, fromOwner);
-
+  async reserve(runId: string, fromRunId?: string) {
     if (fromRunId) this.options.runtime.leaveStoredThread(this.options.thread, fromRunId);
     return { acquired: true, owner: runId };
   }
 
   async entryFor(run: EnteringRun, mode: ThreadTurnMode): Promise<ThreadEntry | undefined> {
-    const { runtime, thread, agent, recoversCrashedHolders } = this.options;
+    const { runtime, thread, agent, store, recoversCrashedHolders } = this.options;
     const { threadId, resourceId } = thread;
     const { runId, runFence: fence } = run.executionFence;
     // Without a fence nothing could stop this run's late writes, so it takes the lease.
     if (!fence || !resourceId) return undefined;
-
-    const store = await this.#findStore();
-    if (!store) return undefined;
 
     const mastra = agent.getMastraInstance();
     const workflowsStore = await mastra?.getStorage()?.getStore('workflows');
@@ -249,7 +145,7 @@ export class DurableThreadHold implements ThreadHold {
       workflowsStore,
       mastra,
       agentId: agent.id,
-      recoversCrashedHolders: recoversCrashedHolders(),
+      recoversCrashedHolders,
       waitForHolder: (holderRunId, holderIsLive) => {
         const { abortSignal } = run;
         const target = { runId: holderRunId, store, refused: { holderIsLive }, abortSignal };
@@ -274,13 +170,7 @@ export class DurableThreadHold implements ThreadHold {
     };
   }
 
-  giveBack(runId: string, owner?: string): void {
-    if (!this.#answer) {
-      void this.settle()?.then(() => this.giveBack(runId, owner));
-    } else if (this.usesLease) {
-      this.#leased.giveBack(runId, owner);
-    } else {
-      this.options.runtime.leaveStoredThread(this.options.thread, runId);
-    }
+  giveBack(runId: string): void {
+    this.options.runtime.leaveStoredThread(this.options.thread, runId);
   }
 }

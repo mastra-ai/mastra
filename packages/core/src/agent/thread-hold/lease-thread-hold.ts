@@ -9,10 +9,6 @@ export class LeaseThreadHold implements ThreadHold {
 
   constructor(private readonly options: Pick<ThreadHoldOptions, 'runtime' | 'thread' | 'agent'>) {}
 
-  settle() {
-    return undefined;
-  }
-
   activeRun() {
     return this.runToStop();
   }

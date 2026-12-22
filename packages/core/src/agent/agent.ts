@@ -382,7 +382,7 @@ import {
 } from './suspended-run-snapshot';
 import { CallMemory } from './thread-hold/call-memory';
 import { LeaseThreadHold } from './thread-hold/lease-thread-hold';
-import type { ThreadEntry, ThreadHold, ThreadHoldOptions } from './thread-hold/thread-hold';
+import type { PickedThreadHold, ThreadEntry, ThreadHold, ThreadHoldOptions } from './thread-hold/thread-hold';
 import type { ActiveThreadRun, AgentThreadRunRegistration } from './thread-stream-runtime';
 import { agentThreadStreamRuntime, AgentThreadLeaseConflictError } from './thread-stream-runtime';
 import { formatToolName, recordRawToolNames } from './tool-name';
@@ -2256,13 +2256,10 @@ export class Agent<
   }
 
   /** @internal How this agent's runs hold `thread`. */
-  __threadHold(options: ThreadHoldOptions): ThreadHold {
+  __threadHold(options: ThreadHoldOptions): PickedThreadHold {
     // Asking the engine before registration would fix its choice too early.
     if (!this.#mastra) return new LeaseThreadHold(options);
-    return this.#engine().threadHold(options, {
-      find: () => this.__findThreadStore(options.memory),
-      callsMemoryFunction: this.#hasFunctionMemory(),
-    });
+    return this.#engine().threadHold(options, () => this.__findThreadStore(options.memory));
   }
 
   /** @internal The memory store that can hold this agent's threads. `undefined` when its runs take the lease. */
@@ -11012,12 +11009,26 @@ export class Agent<
 
   /** Stops the run that holds the thread, even when this process has no thread subscription. */
   async #stopThreadHolder(options: AgentAbortThreadOptions): Promise<boolean> {
-    const memory = new CallMemory(this, options.requestContext ?? new RequestContext());
-    const runId = await this.#threadHold(options, memory).runToStop();
+    const runId = await this.#runToStop(options);
     if (!runId) return false;
     // Never stop a successor run the caller didn't mean (#24422).
     if (options.expectedRunId !== undefined && options.expectedRunId !== runId) return false;
     return this.#requestRunStop(runId, options);
+  }
+
+  async #runToStop(options: AgentAbortThreadOptions): Promise<string | undefined> {
+    const memory = new CallMemory(this, options.requestContext ?? new RequestContext());
+    let hold: ThreadHold;
+    try {
+      hold = await this.#threadHold(options, memory);
+    } catch (error) {
+      // The run can have started on the lease. If it did not, nobody knows which run to stop.
+      const leasedRunId = await agentThreadStreamRuntime.getThreadLeaseOwnerRunId(this.getPubSub(), options);
+      if (!leasedRunId) throw error;
+      return leasedRunId;
+    }
+
+    return hold.runToStop();
   }
 
   async #requestRunStop(runId: string, options: AgentAbortThreadOptions): Promise<true> {
@@ -14210,7 +14221,7 @@ export class Agent<
 
       const { threadId, resourceId } = readRunThread(workflowInput);
       if (threadId && resourceId) {
-        const hold = this.#threadHold({ threadId, resourceId }, new CallMemory(this, requestContext, memory));
+        const hold = await this.#threadHold({ threadId, resourceId }, new CallMemory(this, requestContext, memory));
         const run = this.#enteringRun(executionFence);
         registryEntry.threadHold = await this.executionEngine.beforeRecoveredRun(
           hold,
@@ -15078,7 +15089,7 @@ export class Agent<
     }
   }
 
-  #threadHold(thread: AgentThreadIdentityOptions, memory: CallMemory): ThreadHold {
+  #threadHold(thread: AgentThreadIdentityOptions, memory: CallMemory): PickedThreadHold {
     const agent = this as unknown as Agent<any, any, any, any>;
     return agentThreadStreamRuntime.threadHold(agent, thread, memory, this.getPubSub());
   }
@@ -15149,7 +15160,7 @@ export class Agent<
         signalsStored: holdsThread && this.__usesSharedRunLog(),
         durableAgentName: this.name,
         findThreadEntry: async (thread, memory) => {
-          const hold = this.#threadHold(thread, new CallMemory(this, requestContext, memory));
+          const hold = await this.#threadHold(thread, new CallMemory(this, requestContext, memory));
           const run = this.#enteringRun(executionFence, {
             abortSignal: options?.abortSignal,
             storedInput: agentThreadStreamRuntime.storedStartInput(runId, this.getPubSub()),
@@ -16041,7 +16052,8 @@ export class Agent<
       let threadEntry: ThreadEntry | undefined;
       const { threadId, resourceId } = memoryInfo ?? {};
       if (threadId && resourceId) {
-        const hold = this.#threadHold({ threadId, resourceId }, new CallMemory(this, resumeRequestContext, memory));
+        const callMemory = new CallMemory(this, resumeRequestContext, memory);
+        const hold = await this.#threadHold({ threadId, resourceId }, callMemory);
         const run = this.#enteringRun(executionFence, { abortSignal: options?.abortSignal });
         threadEntry = await hold.entryFor(run, 'resume');
       }

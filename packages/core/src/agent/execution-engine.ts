@@ -2,11 +2,11 @@ import type { PubSub } from '../events/pubsub';
 import type { IMastraLogger } from '../logger';
 import type { Mastra } from '../mastra';
 import type { ExtendedRunRegistry } from './durable/run-registry';
-import type { ThreadStoreFinder } from './durable/thread-hold/thread-store-lookup';
+import type { AdmissionAnswer } from './durable/thread-hold/thread-store-lookup';
 import type { AgentStreamBus } from './streams/bus';
 import type { AgentRunRecord } from './streams/run-records';
 import { LeaseThreadHold } from './thread-hold/lease-thread-hold';
-import type { ThreadHold, ThreadHoldOptions } from './thread-hold/thread-hold';
+import type { PickedThreadHold, ThreadHoldOptions } from './thread-hold/thread-hold';
 
 /** The resource and thread a run belongs to, which the server authorizes callers against. */
 export interface AgentRunOwner {
@@ -97,8 +97,8 @@ export abstract class AgentExecutionEngine {
   /** The value of `key` in the request context a suspended run saved, or undefined. */
   abstract getSuspendedRequestContextValue(lookup: SuspendedRequestContextLookup): Promise<unknown>;
 
-  /** How this agent's runs hold a thread. `_stores` finds the memory store that could do it. */
-  threadHold(options: ThreadHoldOptions, _stores: ThreadStoreFinder): ThreadHold {
+  /** How this agent's runs hold a thread. `_findStore` finds the memory store that could do it. */
+  threadHold(options: ThreadHoldOptions, _findStore: () => AdmissionAnswer): PickedThreadHold {
     return new LeaseThreadHold(options);
   }
 }
