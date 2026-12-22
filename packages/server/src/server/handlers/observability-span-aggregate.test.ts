@@ -410,9 +410,11 @@ describe('AGGREGATE_SPANS', () => {
 
     const document = generateOpenAPIDocument([AGGREGATE_SPANS], { title: 'Test', version: '1.0.0' });
     const responses = document.paths['/observability/spans/aggregate'].post.responses;
-    expect(responses['501'].content['application/json'].schema.properties.code.const).toBe(
-      'SPAN_AGGREGATE_UNSUPPORTED',
-    );
+    expect(
+      responses['501'].content['application/json'].schema.anyOf.map(
+        (option: { properties: { code: { const: string } } }) => option.properties.code.const,
+      ),
+    ).toEqual(['SPAN_AGGREGATE_UNSUPPORTED', 'OBSERVABILITY_READER_UNSUPPORTED']);
     expect(JSON.stringify(responses['200'])).toContain('truncated');
   });
 });
