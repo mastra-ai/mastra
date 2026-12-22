@@ -41,7 +41,7 @@ const meta: Meta<typeof CardStageBar> = {
     stop: [canceled],
     previous: backlog,
     next: execute,
-    enteredAt: Date.now() - 95 * 60_000,
+    agent: 'Code agent',
     onMove: fn(),
   },
 };
@@ -51,5 +51,13 @@ type Story = StoryObj<typeof CardStageBar>;
 
 /** Moving on to Building starts a run, so it asks first; moving back to Backlog only parks the card. */
 export const InWorkingPhase: Story = {};
+
+/** The phase names one of the project's agents, which hangs in the tab under the pill. */
+export const WithProjectAgent: Story = { args: { agent: 'Gavin' } };
+
+/** A card waiting in a phase has no agent at work, so no tab. */
+export const InRestingPhase: Story = {
+  args: { current: backlog, previous: undefined, next: planning, agent: undefined },
+};
 
 export const Moving: Story = { args: { moving: true } };

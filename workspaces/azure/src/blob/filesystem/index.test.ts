@@ -616,6 +616,35 @@ describe('AzureBlobFilesystem SDK Operations', () => {
     });
   });
 
+  describe('moveFile()', () => {
+    it('refuses to move a file onto itself', async () => {
+      vi.spyOn(fs, 'copyFile').mockResolvedValue();
+      mockBlobClient.exists.mockResolvedValueOnce(true);
+
+      await expect(fs.moveFile('/a.txt', 'a.txt')).rejects.toMatchObject({ name: 'FileExistsError' });
+      expect(mockBlobClient.delete).not.toHaveBeenCalled();
+    });
+
+    it('throws FileNotFoundError when only keys under the path exist', async () => {
+      vi.spyOn(fs, 'exists').mockResolvedValue(true);
+      mockBlobClient.exists.mockResolvedValueOnce(false);
+
+      await expect(fs.moveFile('/a', 'a')).rejects.toMatchObject({ name: 'FileNotFoundError' });
+    });
+
+    it('deletes only the source key when other keys share its prefix', async () => {
+      vi.spyOn(fs, 'copyFile').mockResolvedValue();
+      vi.spyOn(fs, 'isDirectory').mockResolvedValue(true);
+      const rmdir = vi.spyOn(fs, 'rmdir').mockResolvedValue();
+
+      await fs.moveFile('/a', '/z');
+
+      expect(rmdir).not.toHaveBeenCalled();
+      expect(mockContainerClient.getBlobClient).toHaveBeenCalledExactlyOnceWith('a');
+      expect(mockBlobClient.delete).toHaveBeenCalledOnce();
+    });
+  });
+
   describe('copyFile()', () => {
     it('uses server-side copy via SAS URL for non-empty blobs', async () => {
       mockBlobClient.generateSasUrl.mockResolvedValueOnce('https://account.blob.core.windows.net/c/src?sas=token');

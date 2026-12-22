@@ -94,7 +94,10 @@ function fetchRecordTool() {
   } as any);
 }
 
-describe.each(Object.entries(PROVIDERS))('T4 background tools · %s', (provider, model) => {
+// OpenAI retired gpt-5-mini from the API, so these cells were re-recorded on gpt-5.4-mini.
+const T4_MODELS = { ...PROVIDERS, openai: 'openai/gpt-5.4-mini' };
+
+describe.each(Object.entries(T4_MODELS))('T4 background tools · %s', (provider, model) => {
   describe.each(ENGINES)('%s engine', engine => {
     // One recording file per provider × engine, covering the foreground/deferred/awaited variants.
     const mock = useRecordedMock(`${RECORDING_NAME}-${provider}-${engine}`, { transformRequest: transformT4Request });

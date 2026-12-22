@@ -77,7 +77,7 @@ export type ExecuteFunctionParams<
   bail<T>(
     result: T extends Workflow<any, any, any, any, any, infer TWorkflowOutput, any, any> ? TWorkflowOutput : T,
   ): InnerOutput;
-  abort(): void;
+  abort(): InnerOutput;
   resume?: {
     steps: string[];
     resumePayload: TResume;

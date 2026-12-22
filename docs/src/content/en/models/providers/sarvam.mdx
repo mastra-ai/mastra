@@ -7,7 +7,7 @@ description: "Browse Sarvam AI model IDs, capabilities, context windows, and pri
 
 # <img src="https://models.dev/logos/sarvam.svg" alt="Sarvam AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Sarvam AI
 
-Access 7 Sarvam AI models through Mastra's model router. Authentication is handled automatically using the `SARVAM_API_KEY` environment variable.
+Access 9 Sarvam AI models through Mastra's model router. Authentication is handled automatically using the `SARVAM_API_KEY` environment variable.
 
 Learn more in the [Sarvam AI documentation](https://docs.sarvam.ai).
 
@@ -70,6 +70,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.11702128
   },
   {
+    "model": "sarvam/deepseekv4.1-flash-1214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 384000,
+    "inputCost": 0.14893617,
+    "outputCost": 0.58510638
+  },
+  {
     "model": "sarvam/gemma4",
     "imageInput": true,
     "audioInput": false,
@@ -104,6 +116,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.14361702,
     "outputCost": 0.4787234
+  },
+  {
+    "model": "sarvam/qwen38-27b",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
+    "inputCost": 0.19148936,
+    "outputCost": 2.44680851
   },
   {
     "model": "sarvam/sarvam-105b",

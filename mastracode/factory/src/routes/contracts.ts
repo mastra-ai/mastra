@@ -1044,14 +1044,33 @@ export const sessionRowsResponseSchema = z.object({
   owners: z.array(z.object({ userId: z.string(), name: z.string().optional(), avatarUrl: z.string().optional() })),
 });
 
+/**
+ * What runs now in one project, for one reader. `sessionStatuses` and `cardStatuses` are what a sidebar row and a
+ * board card show, worked out by the same rule. `runningSessionIds` and `parkedSessionIds` are the run facts behind
+ * them, for the few readers that act on the run itself.
+ */
 export const sessionActivityResponseSchema = z.object({
+  /**
+   * Sessions with a run in flight on their thread. A host reads it to notice a run ending, not to show a status:
+   * read `sessionStatuses` for that.
+   */
   runningSessionIds: z.array(z.string()),
-  /** Sessions of a card, or of the reader, whose run waits on a person's answer. */
+  /**
+   * Sessions of a card, or of the reader, whose run waits on a person's answer to one of its tool calls: the
+   * reader can answer it from the session, a submitted plan included. A session whose card waits on a proposed
+   * move is not in it, though `sessionStatuses` shows it waiting.
+   */
   parkedSessionIds: z.array(z.string()),
   /** The status of each card's sidebar row, by card id, for the cards neither idle nor done. */
   cardStatuses: z.record(z.string(), sessionRowStatusSchema),
   /** Cards one of whose sessions is running or parked on a person: no rival run may start on them. */
   sessionHeldCardIds: z.array(z.string()),
+  /**
+   * Each session's own status, by the id its row goes by, for the sessions the reader sees that are
+   * neither idle nor done. A card's row shows its most urgent session's status instead. The status to show
+   * for a session, wherever a host lists it.
+   */
+  sessionStatuses: z.record(z.string(), sessionRowStatusSchema),
   /** Cards in `cardStatuses` working, and waiting on a person. */
   cards: z.object({ working: countSchema, waiting: countSchema }),
 });
@@ -1539,6 +1558,52 @@ const omConfigSchemaMatchesType: SameType<z.infer<typeof omConfigSchema>, OMConf
 void omConfigSchemaMatchesType;
 const memorySettingsChangedSchema = z.object({ ok: z.literal(true), config: omConfigSchema });
 const memoryFactoryIdSchema = factoryIdSchema('memory settings');
+
+const intakeSelectionSchema = z.object({
+  enabled: z.boolean().describe('Whether the service brings issues in'),
+  sourceIds: z
+    .array(z.string().min(1).max(1024))
+    .max(200)
+    .nullable()
+    .describe('The source ids to sync, from factory_intake_source_list; null selects none'),
+  repositoryByLinearProject: z
+    .record(z.string(), z.string())
+    .optional()
+    .describe('Linear only: the repository (owner/name) each Linear project works in'),
+});
+const intakeConfigSchema = z.record(z.string(), intakeSelectionSchema);
+const intakeConfigResponseSchema = z.object({ config: intakeConfigSchema });
+const intakeConfigUpdateSchema = z.record(
+  z.string(),
+  intakeSelectionSchema.extend({
+    sourceIds: intakeSelectionSchema.shape.sourceIds
+      .optional()
+      .describe('The source ids to sync, from factory_intake_source_list; null or left out selects none'),
+  }),
+);
+
+const intakeFactoryProjectIdSchema = z
+  .string()
+  .min(1)
+  .max(256)
+  .describe("This Factory's project id, from factory_project_get");
+const intakeBindingSchema = z.object({
+  integrationId: z.string(),
+  sourceId: z.string(),
+  factoryProjectId: z.string(),
+  labels: z.array(z.string()).nullable(),
+  createdAt: z.string(),
+  approvedAt: z.string().nullable(),
+});
+const intakeBindingsResponseSchema = z.object({ bindings: z.array(intakeBindingSchema) });
+const intakeBindingSourceSchema = {
+  integrationId: z.string().min(1).max(256).describe('The service, such as linear, jira or github'),
+  sourceId: z.string().min(1).max(1024).describe('The source id, from factory_intake_source_list'),
+};
+
+const intakeFailuresSchema = z
+  .array(z.object({ integrationId: z.string(), message: z.string() }))
+  .describe("Services that couldn't be read; the rest still answered");
 
 export const FACTORY_ROUTE_CONTRACTS = {
   projectList: {
@@ -2259,6 +2324,104 @@ export const FACTORY_ROUTE_CONTRACTS = {
       "Set whether memory reads files and images in a conversation: 'auto', true or false. Yours unless factoryId names this Factory's shared settings, which only organization admins change",
     bodySchema: z.object({ value: z.union([z.literal('auto'), z.boolean()]), factoryId: memoryFactoryIdSchema }),
     responseSchema: memorySettingsChangedSchema,
+  },
+  intakeConfigGet: {
+    method: 'GET',
+    path: '/web/intake/config',
+    description:
+      "Get the organization's intake config: for each service, whether it brings issues in and which of its sources it syncs",
+    responseSchema: intakeConfigResponseSchema,
+  },
+  intakeConfigUpdate: {
+    method: 'PUT',
+    path: '/web/intake/config',
+    description:
+      'Choose which sources each named service syncs: a service you name syncs exactly the sources you list, and services you leave out keep theirs. Organization admins only',
+    bodySchema: intakeConfigUpdateSchema,
+    responseSchema: intakeConfigResponseSchema,
+  },
+  intakeBindingList: {
+    method: 'GET',
+    path: '/web/intake/bindings',
+    description: 'List which Factory project each synced source feeds, with the labels it takes',
+    responseSchema: intakeBindingsResponseSchema,
+  },
+  intakeBindingSet: {
+    method: 'PUT',
+    path: '/web/intake/bindings',
+    description:
+      'Make a synced source feed a Factory project. To stop it, pass factoryProjectId null, except for Jira and Mastra Alerts: they share a source between Factories by labels, so stop one with factory_intake_binding_delete. Organization admins only',
+    bodySchema: z.object({
+      ...intakeBindingSourceSchema,
+      factoryProjectId: intakeFactoryProjectIdSchema.nullable(),
+      labels: z
+        .array(z.string().max(255))
+        .max(50)
+        .nullable()
+        .optional()
+        .describe(
+          'Jira and Mastra Alerts only: the labels whose items this Factory takes; null takes all, leaving it out keeps the filter',
+        ),
+    }),
+    responseSchema: intakeBindingsResponseSchema,
+  },
+  intakeBindingDelete: {
+    method: 'DELETE',
+    path: '/web/intake/bindings',
+    description:
+      "Stop a source feeding one Factory project, leaving its other Factories' bindings. Organization admins only",
+    querySchema: z.object({ ...intakeBindingSourceSchema, factoryProjectId: intakeFactoryProjectIdSchema }),
+    responseSchema: intakeBindingsResponseSchema,
+  },
+  intakeSourceList: {
+    method: 'GET',
+    path: '/web/intake/sources',
+    description:
+      'List the sources each connected service offers, such as Linear teams or GitHub repositories, by the id intake config and bindings take',
+    querySchema: z.object({
+      integrationId: z.string().optional().describe('Only this service, such as linear'),
+    }),
+    responseSchema: z.object({
+      sources: z.array(
+        z.object({
+          integrationId: z.string(),
+          id: z.string(),
+          name: z.string(),
+          type: z.string(),
+          metadata: z.record(z.string(), z.unknown()).optional(),
+        }),
+      ),
+      failures: intakeFailuresSchema,
+    }),
+  },
+  intakeItemList: {
+    method: 'GET',
+    path: '/web/intake/items',
+    description: 'List the issues in the synced sources, a page per call; pass nextCursor back for the next page',
+    querySchema: z.object({ cursor: z.string().optional().describe('nextCursor from the previous page') }),
+    responseSchema: z.object({
+      items: z.array(
+        z.object({
+          integrationId: z.string(),
+          sourceId: z.string(),
+          title: z.string(),
+          status: z.string().optional(),
+          labels: z.array(z.string()).optional(),
+          assignee: z.string().nullable().optional(),
+          createdAt: z.string().optional(),
+          updatedAt: z.string().optional(),
+          metadata: z.record(z.string(), z.unknown()).optional(),
+          externalSource: z.object({
+            integrationId: z.string(),
+            type: z.string(),
+            externalId: z.string(),
+            url: z.string().optional(),
+          }),
+        }),
+      ),
+      nextCursor: z.string().nullable(),
+      failures: intakeFailuresSchema,
+    }),
   },
 } as const satisfies Record<string, FactoryRouteContract>;
 
