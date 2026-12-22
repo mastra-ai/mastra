@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-20",
+  "updated": "2026-12-22",
   "scope": "all",
   "files": {
     ".github/scripts/ci-routing.test.ts": {
@@ -1608,6 +1608,14 @@
         "155541627257": {
           "date": "2026-12-18",
           "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
         }
       }
     },
@@ -1969,6 +1977,14 @@
         },
         "155541627257": {
           "date": "2026-12-18",
+          "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
           "verdict": "job-wide"
         }
       },
@@ -4528,7 +4544,7 @@
     "mastracode/factory/src/routes/boards.test.ts": {
       "tier": "in",
       "since": "2026-11-25",
-      "last_failure": "2026-12-18",
+      "last_failure": "2026-12-21",
       "reason": "pr-catch",
       "pr_failures": {
         "139383347132": {
@@ -4561,6 +4577,30 @@
         },
         "155289733025": {
           "date": "2026-12-18",
+          "verdict": "catch"
+        },
+        "157177435187": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "156301766384": {
+          "date": "2026-12-20",
+          "verdict": "other"
+        },
+        "156984972311": {
+          "date": "2026-12-21",
+          "verdict": "catch"
+        },
+        "156687644298": {
+          "date": "2026-12-21",
+          "verdict": "catch"
+        },
+        "156295017354": {
+          "date": "2026-12-20",
+          "verdict": "catch"
+        },
+        "156290072482": {
+          "date": "2026-12-20",
           "verdict": "catch"
         }
       }
@@ -6686,7 +6726,21 @@
       "tier": "out",
       "since": "2026-12-08",
       "last_failure": null,
-      "reason": "scrub-job-wide"
+      "reason": "scrub-job-wide",
+      "pr_failures": {
+        "155563375603": {
+          "date": "2026-12-19",
+          "verdict": "other"
+        },
+        "155560733752": {
+          "date": "2026-12-19",
+          "verdict": "other"
+        },
+        "155541627392": {
+          "date": "2026-12-18",
+          "verdict": "other"
+        }
+      }
     },
     "mastracode/tui/src/tui/__tests__/prompt-api-key.test.ts": {
       "tier": "out",
@@ -7823,6 +7877,14 @@
         "155541627257": {
           "date": "2026-12-18",
           "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
         }
       }
     },
@@ -8078,6 +8140,14 @@
         },
         "155541627257": {
           "date": "2026-12-18",
+          "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
           "verdict": "job-wide"
         }
       }
@@ -8337,7 +8407,33 @@
       "tier": "out",
       "since": "2026-12-08",
       "last_failure": null,
-      "reason": "clean-30-days"
+      "reason": "clean-30-days",
+      "pr_failures": {
+        "157201587095": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "157194604576": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "157191624027": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "157180876506": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "157177435214": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "157020348377": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        }
+      }
     },
     "observability/mastra/src/metrics/auto-extract.test.ts": {
       "tier": "out",
@@ -11664,10 +11760,6 @@
           "date": "2026-12-03",
           "verdict": "catch"
         },
-        "146995561927": {
-          "date": "2026-12-07",
-          "verdict": "test-fix"
-        },
         "147784021246": {
           "date": "2026-12-08",
           "verdict": "other"
@@ -12034,7 +12126,53 @@
       "tier": "out",
       "since": "2026-12-08",
       "last_failure": null,
-      "reason": "scrub-job-wide"
+      "reason": "scrub-job-wide",
+      "pr_failures": {
+        "157203913030": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "157201586875": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "157194604430": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "157191623286": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "157180876361": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "157177435036": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "157020348045": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "156856814052": {
+          "date": "2026-12-21",
+          "verdict": "test-fix"
+        },
+        "155563375724": {
+          "date": "2026-12-19",
+          "verdict": "other"
+        },
+        "155560733679": {
+          "date": "2026-12-19",
+          "verdict": "other"
+        },
+        "155541627186": {
+          "date": "2026-12-18",
+          "verdict": "other"
+        }
+      }
     },
     "packages/core/src/agent/agent-gemini.e2e.test.ts": {
       "tier": "out",
@@ -16356,10 +16494,6 @@
       "last_failure": "2026-12-03",
       "reason": "pr-catch",
       "pr_failures": {
-        "146977873337": {
-          "date": "2026-12-07",
-          "verdict": "other"
-        },
         "149888817683": {
           "date": "2026-12-11",
           "verdict": "test-fix"
@@ -18666,6 +18800,18 @@
         "149847148194": {
           "date": "2026-12-11",
           "verdict": "test-fix"
+        },
+        "155563375585": {
+          "date": "2026-12-19",
+          "verdict": "other"
+        },
+        "155560733753": {
+          "date": "2026-12-19",
+          "verdict": "other"
+        },
+        "155541627250": {
+          "date": "2026-12-18",
+          "verdict": "other"
         }
       }
     },
@@ -21234,6 +21380,14 @@
         "155541627257": {
           "date": "2026-12-18",
           "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
         }
       },
       "admitted_by": "pr-catch"
@@ -22054,6 +22208,14 @@
         "154401719986": {
           "date": "2026-12-17",
           "verdict": "other"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
         }
       },
       "admitted_by": "pr-catch"
@@ -22359,6 +22521,14 @@
         "154401719986": {
           "date": "2026-12-17",
           "verdict": "other"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
         }
       },
       "admitted_by": "scrub-job-wide"
@@ -22378,7 +22548,7 @@
     "packages/mcp-docs-server/src/tools/__tests__/docs.test.ts": {
       "tier": "in",
       "since": "2026-12-14",
-      "last_failure": "2026-12-14",
+      "last_failure": "2026-12-22",
       "reason": "pr-catch",
       "pr_failures": {
         "147099646472": {
@@ -22676,6 +22846,18 @@
         "154401719986": {
           "date": "2026-12-17",
           "verdict": "other"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
+        },
+        "157359111430": {
+          "date": "2026-12-22",
+          "verdict": "catch"
         }
       },
       "admitted_by": "pr-catch"
@@ -22689,7 +22871,7 @@
     "packages/mcp-docs-server/src/tools/__tests__/migration.test.ts": {
       "tier": "in",
       "since": "2026-11-30",
-      "last_failure": "2026-12-14",
+      "last_failure": "2026-12-22",
       "reason": "pr-catch",
       "pr_failures": {
         "141972747374": {
@@ -22991,6 +23173,18 @@
         "154401719986": {
           "date": "2026-12-17",
           "verdict": "other"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
+        },
+        "157359111430": {
+          "date": "2026-12-22",
+          "verdict": "catch"
         }
       }
     },
@@ -23235,6 +23429,14 @@
         "155541627257": {
           "date": "2026-12-18",
           "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
         }
       }
     },
@@ -23258,6 +23460,14 @@
         },
         "155541627257": {
           "date": "2026-12-18",
+          "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
           "verdict": "job-wide"
         }
       }
@@ -23283,11 +23493,15 @@
     "packages/mcp/src/client/configuration.e2e.test.ts": {
       "tier": "in",
       "since": "2026-11-27",
-      "last_failure": "2026-11-27",
+      "last_failure": "2026-12-21",
       "reason": "pr-catch",
       "pr_failures": {
         "140549413077": {
           "date": "2026-11-27",
+          "verdict": "catch"
+        },
+        "156514595365": {
+          "date": "2026-12-21",
           "verdict": "catch"
         }
       }
@@ -23480,6 +23694,14 @@
         },
         "155541627257": {
           "date": "2026-12-18",
+          "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
           "verdict": "job-wide"
         }
       }
@@ -24049,10 +24271,17 @@
       "reason": "scrub-job-wide"
     },
     "packages/memory/src/embedding-cache.test.ts": {
-      "tier": "out",
-      "since": "2026-12-08",
-      "last_failure": null,
-      "reason": "scrub-job-wide"
+      "tier": "in",
+      "since": "2026-12-20",
+      "last_failure": "2026-12-20",
+      "reason": "pr-catch",
+      "admitted_by": "pr-catch",
+      "pr_failures": {
+        "156427803689": {
+          "date": "2026-12-20",
+          "verdict": "catch"
+        }
+      }
     },
     "packages/memory/src/index.test.ts": {
       "tier": "out",
@@ -27100,12 +27329,6 @@
       }
     },
     "packages/playground-ui/src/ds/components/ai/tool-call/tool-call-group.test.tsx": {
-      "tier": "out",
-      "since": "2026-11-14",
-      "last_failure": null,
-      "reason": "seed-rule-b"
-    },
-    "packages/playground-ui/src/ds/components/ai/tool-call/tool-call-time.test.tsx": {
       "tier": "out",
       "since": "2026-11-14",
       "last_failure": null,
@@ -30347,7 +30570,7 @@
     "packages/server/src/server/handlers/agents.test.ts": {
       "tier": "in",
       "since": "2026-11-23",
-      "last_failure": "2026-12-02",
+      "last_failure": "2026-12-21",
       "reason": "pr-catch",
       "pr_failures": {
         "143350430000": {
@@ -30361,6 +30584,10 @@
         "154384617062": {
           "date": "2026-12-17",
           "verdict": "job-wide"
+        },
+        "156514595450": {
+          "date": "2026-12-21",
+          "verdict": "catch"
         }
       }
     },
@@ -32104,7 +32331,7 @@
     "stores/_test-utils/src/index.test.ts": {
       "tier": "in",
       "since": "2026-11-30",
-      "last_failure": "2026-12-16",
+      "last_failure": "2026-12-20",
       "reason": "pr-catch",
       "pr_failures": {
         "144149259481": {
@@ -32150,6 +32377,10 @@
         "154822598860": {
           "date": "2026-12-18",
           "verdict": "test-fix"
+        },
+        "156411901664": {
+          "date": "2026-12-20",
+          "verdict": "catch"
         }
       }
     },
@@ -36794,7 +37025,7 @@
     "workflows/temporal/src/index.test.ts": {
       "tier": "in",
       "since": "2026-11-30",
-      "last_failure": "2026-12-14",
+      "last_failure": "2026-12-22",
       "reason": "pr-catch",
       "pr_failures": {
         "144691814740": {
@@ -37116,6 +37347,18 @@
         "155541627257": {
           "date": "2026-12-18",
           "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
+        },
+        "157359111430": {
+          "date": "2026-12-22",
+          "verdict": "catch"
         }
       }
     },
@@ -37349,10 +37592,6 @@
       "pr_failures": {
         "147080431157": {
           "date": "2026-12-08",
-          "verdict": "test-fix"
-        },
-        "147062676705": {
-          "date": "2026-12-07",
           "verdict": "test-fix"
         }
       }
@@ -38120,6 +38359,18 @@
         "156083037622": {
           "date": "2026-12-20",
           "verdict": "fail"
+        },
+        "157261105625": {
+          "date": "2026-12-22",
+          "verdict": "flake"
+        },
+        "157109002849": {
+          "date": "2026-12-21",
+          "verdict": "flake"
+        },
+        "151863035722": {
+          "date": "2026-12-14",
+          "verdict": "fail"
         }
       }
     },
@@ -38510,7 +38761,7 @@
     "job:e2e/mcp-compat": {
       "tier": "in",
       "since": "2026-11-01",
-      "last_failure": "2026-12-15",
+      "last_failure": "2026-12-21",
       "reason": "pr-job-fail",
       "pr_failures": {
         "141552775427": {
@@ -38568,13 +38819,21 @@
         "152175909374": {
           "date": "2026-12-15",
           "verdict": "fail"
+        },
+        "156858480197": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "157202516918": {
+          "date": "2026-12-21",
+          "verdict": "fail"
         }
       }
     },
     "job:e2e/monorepo": {
       "tier": "in",
       "since": "2026-12-02",
-      "last_failure": "2026-12-19",
+      "last_failure": "2026-12-22",
       "reason": "pr-job-fail",
       "pr_failures": {
         "138239420731": {
@@ -39033,10 +39292,6 @@
           "date": "2026-12-08",
           "verdict": "test-fix"
         },
-        "146732650965": {
-          "date": "2026-12-07",
-          "verdict": "other"
-        },
         "147766896879": {
           "date": "2026-12-08",
           "verdict": "fail"
@@ -39227,6 +39482,46 @@
         },
         "155963745074": {
           "date": "2026-12-19",
+          "verdict": "fail"
+        },
+        "157273203424": {
+          "date": "2026-12-22",
+          "verdict": "test-fix"
+        },
+        "156512812439": {
+          "date": "2026-12-21",
+          "verdict": "test-fix"
+        },
+        "157269732790": {
+          "date": "2026-12-22",
+          "verdict": "fail"
+        },
+        "157202516928": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "157002816571": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "156767925733": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "156581649926": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "156569516150": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "156412770701": {
+          "date": "2026-12-20",
+          "verdict": "fail"
+        },
+        "151795975311": {
+          "date": "2026-12-14",
           "verdict": "fail"
         }
       }
@@ -39630,7 +39925,7 @@
     "job:mastracode-e2e": {
       "tier": "in",
       "since": "2026-12-01",
-      "last_failure": "2026-12-19",
+      "last_failure": "2026-12-21",
       "reason": "pr-job-fail",
       "pr_failures": {
         "138124235074": {
@@ -39824,6 +40119,78 @@
         "155607419324": {
           "date": "2026-12-19",
           "verdict": "fail"
+        },
+        "156863386139": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "156864531064": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "156859766220": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "156857922096": {
+          "date": "2026-12-21",
+          "verdict": "test-fix"
+        },
+        "156847214042": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "156846114688": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "156838207160": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "156821239674": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "157094818931": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "157107586207": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "156870860372": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "156862476430": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "156858606447": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "156808673871": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "156767086822": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "155944842387": {
+          "date": "2026-12-19",
+          "verdict": "fail"
+        },
+        "155940185071": {
+          "date": "2026-12-19",
+          "verdict": "fail"
+        },
+        "155563405791": {
+          "date": "2026-12-19",
+          "verdict": "fail"
         }
       }
     },
@@ -39906,7 +40273,7 @@
     "job:memory": {
       "tier": "in",
       "since": "2026-11-17",
-      "last_failure": "2026-12-19",
+      "last_failure": "2026-12-21",
       "reason": "pr-job-fail",
       "pr_failures": {
         "138635352188": {
@@ -40088,6 +40455,10 @@
         "155859686634": {
           "date": "2026-12-19",
           "verdict": "fail"
+        },
+        "156514595212": {
+          "date": "2026-12-21",
+          "verdict": "fail"
         }
       }
     },
@@ -40176,6 +40547,34 @@
         "153800265193": {
           "date": "2026-12-16",
           "verdict": "flake"
+        },
+        "157399801998": {
+          "date": "2026-12-22",
+          "verdict": "flake"
+        },
+        "157336583181": {
+          "date": "2026-12-22",
+          "verdict": "other"
+        },
+        "156505932128": {
+          "date": "2026-12-21",
+          "verdict": "flake"
+        },
+        "156455339789": {
+          "date": "2026-12-21",
+          "verdict": "flake"
+        },
+        "156318233902": {
+          "date": "2026-12-20",
+          "verdict": "flake"
+        },
+        "156595443900": {
+          "date": "2026-12-20",
+          "verdict": "flake"
+        },
+        "156625838581": {
+          "date": "2026-12-20",
+          "verdict": "flake"
         }
       }
     },
@@ -40199,10 +40598,17 @@
       "reason": "seed-30d-nofail"
     },
     "job:store/cloudflare-d1": {
-      "tier": "out",
-      "since": "2026-11-01",
-      "last_failure": "2026-09-30",
-      "reason": "seed-30d-nofail"
+      "tier": "in",
+      "since": "2026-12-21",
+      "last_failure": "2026-12-21",
+      "reason": "pr-job-fail",
+      "admitted_by": "pr-job-fail",
+      "pr_failures": {
+        "156942829955": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        }
+      }
     },
     "job:store/convex": {
       "tier": "in",
@@ -40213,7 +40619,7 @@
     "job:store/couchbase": {
       "tier": "in",
       "since": "2026-11-01",
-      "last_failure": "2026-12-03",
+      "last_failure": "2026-12-21",
       "reason": "pr-job-fail",
       "pr_failures": {
         "142147542840": {
@@ -40222,6 +40628,10 @@
         },
         "143972802598": {
           "date": "2026-12-03",
+          "verdict": "fail"
+        },
+        "156688960370": {
+          "date": "2026-12-21",
           "verdict": "fail"
         }
       }
@@ -40253,7 +40663,7 @@
     "job:store/lance": {
       "tier": "in",
       "since": "2026-11-01",
-      "last_failure": "2026-11-30",
+      "last_failure": "2026-12-21",
       "reason": "pr-job-fail",
       "pr_failures": {
         "138812258273": {
@@ -40275,13 +40685,17 @@
         "142153598662": {
           "date": "2026-11-30",
           "verdict": "fail"
+        },
+        "156514672734": {
+          "date": "2026-12-21",
+          "verdict": "fail"
         }
       }
     },
     "job:store/libsql": {
       "tier": "in",
       "since": "2026-11-23",
-      "last_failure": "2026-12-20",
+      "last_failure": "2026-12-22",
       "reason": "pr-job-fail",
       "pr_failures": {
         "138551988424": {
@@ -40447,13 +40861,53 @@
         "156085523713": {
           "date": "2026-12-20",
           "verdict": "fail"
+        },
+        "156552755604": {
+          "date": "2026-12-21",
+          "verdict": "test-fix"
+        },
+        "157246772604": {
+          "date": "2026-12-22",
+          "verdict": "fail"
+        },
+        "156986103761": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "156965509956": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "156318234052": {
+          "date": "2026-12-20",
+          "verdict": "fail"
+        },
+        "156595445238": {
+          "date": "2026-12-20",
+          "verdict": "fail"
+        },
+        "156625839057": {
+          "date": "2026-12-20",
+          "verdict": "fail"
+        },
+        "156627734511": {
+          "date": "2026-12-20",
+          "verdict": "fail"
+        },
+        "156253446301": {
+          "date": "2026-12-20",
+          "verdict": "fail"
+        },
+        "155356550354": {
+          "date": "2026-12-18",
+          "verdict": "fail"
         }
       }
     },
     "job:store/mongodb": {
       "tier": "in",
       "since": "2026-12-01",
-      "last_failure": "2026-12-20",
+      "last_failure": "2026-12-22",
       "reason": "pr-job-fail",
       "pr_failures": {
         "138265177841": {
@@ -41259,6 +41713,54 @@
         "155898820375": {
           "date": "2026-12-19",
           "verdict": "fail"
+        },
+        "157185970244": {
+          "date": "2026-12-21",
+          "verdict": "test-fix"
+        },
+        "156921084025": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "156864705022": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "156859996468": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "157246772448": {
+          "date": "2026-12-22",
+          "verdict": "fail"
+        },
+        "157181018488": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "157035723481": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "156986103938": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "156965510153": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "156871091188": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "156193581655": {
+          "date": "2026-12-20",
+          "verdict": "fail"
+        },
+        "156188157100": {
+          "date": "2026-12-20",
+          "verdict": "fail"
         }
       }
     },
@@ -41285,7 +41787,7 @@
     "job:store/mysql": {
       "tier": "in",
       "since": "2026-11-01",
-      "last_failure": "2026-12-19",
+      "last_failure": "2026-12-21",
       "reason": "pr-job-fail",
       "pr_failures": {
         "143977445649": {
@@ -41367,6 +41869,10 @@
         "155896572988": {
           "date": "2026-12-19",
           "verdict": "fail"
+        },
+        "156986103508": {
+          "date": "2026-12-21",
+          "verdict": "fail"
         }
       }
     },
@@ -41399,7 +41905,7 @@
     "job:store/pg": {
       "tier": "in",
       "since": "2026-12-02",
-      "last_failure": "2026-12-20",
+      "last_failure": "2026-12-22",
       "reason": "pr-job-fail",
       "pr_failures": {
         "138222180075": {
@@ -42041,6 +42547,50 @@
         "155978073133": {
           "date": "2026-12-19",
           "verdict": "fail"
+        },
+        "156921083900": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "156453177952": {
+          "date": "2026-12-21",
+          "verdict": "test-fix"
+        },
+        "156302341044": {
+          "date": "2026-12-20",
+          "verdict": "other"
+        },
+        "157246772470": {
+          "date": "2026-12-22",
+          "verdict": "fail"
+        },
+        "156986103665": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "156903572744": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "156920119008": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "156818145724": {
+          "date": "2026-12-21",
+          "verdict": "fail"
+        },
+        "156284804924": {
+          "date": "2026-12-20",
+          "verdict": "fail"
+        },
+        "156191050863": {
+          "date": "2026-12-20",
+          "verdict": "fail"
+        },
+        "151986821617": {
+          "date": "2026-12-14",
+          "verdict": "fail"
         }
       }
     },
@@ -42299,10 +42849,6 @@
       "last_failure": "2026-12-07",
       "reason": "pr-job-fail",
       "pr_failures": {
-        "147080430830": {
-          "date": "2026-12-07",
-          "verdict": "test-fix"
-        },
         "147075814204": {
           "date": "2026-12-07",
           "verdict": "fail"
@@ -42679,6 +43225,14 @@
         "155541627257": {
           "date": "2026-12-18",
           "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
         }
       },
       "admitted_by": "scrub-job-wide"
@@ -42729,6 +43283,10 @@
         },
         "153663196739": {
           "date": "2026-12-16",
+          "verdict": "other"
+        },
+        "156856516391": {
+          "date": "2026-12-21",
           "verdict": "other"
         }
       }
@@ -43136,6 +43694,14 @@
         },
         "155541627257": {
           "date": "2026-12-18",
+          "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
           "verdict": "job-wide"
         }
       },
@@ -43564,7 +44130,7 @@
     "mastracode/factory/src/boards/board-writes.test.ts": {
       "tier": "in",
       "since": "2026-11-16",
-      "last_failure": "2026-12-20",
+      "last_failure": "2026-12-21",
       "reason": "pr-catch",
       "pr_failures": {
         "143209969519": {
@@ -43597,6 +44163,14 @@
         },
         "156082390910": {
           "date": "2026-12-20",
+          "verdict": "catch"
+        },
+        "156317677978": {
+          "date": "2026-12-20",
+          "verdict": "flake"
+        },
+        "156946983752": {
+          "date": "2026-12-21",
           "verdict": "catch"
         }
       }
@@ -43794,6 +44368,10 @@
         "155289733025": {
           "date": "2026-12-18",
           "verdict": "catch"
+        },
+        "157177435187": {
+          "date": "2026-12-21",
+          "verdict": "other"
         }
       },
       "admitted_by": "pr-catch"
@@ -43820,7 +44398,13 @@
       "tier": "out",
       "since": "2026-12-16",
       "last_failure": null,
-      "reason": "clean-30-days"
+      "reason": "clean-30-days",
+      "pr_failures": {
+        "155560733689": {
+          "date": "2026-12-19",
+          "verdict": "other"
+        }
+      }
     },
     "mastracode/factory/src/routes/work-item-activity.test.ts": {
       "tier": "out",
@@ -43862,7 +44446,7 @@
     "mastracode/factory/src/sandbox/context-sandboxes.test.ts": {
       "tier": "in",
       "since": "2026-11-19",
-      "last_failure": "2026-12-17",
+      "last_failure": "2026-12-20",
       "reason": "pr-catch",
       "pr_failures": {
         "139447573546": {
@@ -43892,6 +44476,22 @@
         "155121001283": {
           "date": "2026-12-18",
           "verdict": "flake"
+        },
+        "156941452854": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "156295017354": {
+          "date": "2026-12-20",
+          "verdict": "catch"
+        },
+        "156290072482": {
+          "date": "2026-12-20",
+          "verdict": "catch"
+        },
+        "156198832720": {
+          "date": "2026-12-20",
+          "verdict": "catch"
         }
       }
     },
@@ -43910,7 +44510,7 @@
     "mastracode/factory/src/secret-key-mismatch.test.ts": {
       "tier": "in",
       "since": "2026-11-16",
-      "last_failure": "2026-12-15",
+      "last_failure": "2026-12-21",
       "reason": "pr-catch",
       "pr_failures": {
         "142168127458": {
@@ -43932,6 +44532,14 @@
         "152174445315": {
           "date": "2026-12-15",
           "verdict": "catch"
+        },
+        "156317677978": {
+          "date": "2026-12-20",
+          "verdict": "flake"
+        },
+        "156946983752": {
+          "date": "2026-12-21",
+          "verdict": "catch"
         }
       }
     },
@@ -43951,7 +44559,7 @@
     "mastracode/factory/src/storage/domains/boards/intake-routes.test.ts": {
       "tier": "in",
       "since": "2026-11-16",
-      "last_failure": "2026-12-20",
+      "last_failure": "2026-12-21",
       "reason": "pr-catch",
       "pr_failures": {
         "148025012893": {
@@ -43964,6 +44572,10 @@
         },
         "156082390910": {
           "date": "2026-12-20",
+          "verdict": "catch"
+        },
+        "156946983752": {
+          "date": "2026-12-21",
           "verdict": "catch"
         }
       },
@@ -46479,7 +47091,7 @@
     "mastracode/factory/src/session-list-changes.test.ts": {
       "tier": "in",
       "since": "2026-11-17",
-      "last_failure": "2026-12-02",
+      "last_failure": "2026-12-20",
       "reason": "pr-catch",
       "pr_failures": {
         "143774050877": {
@@ -46501,6 +47113,14 @@
         "155121001283": {
           "date": "2026-12-18",
           "verdict": "flake"
+        },
+        "156295017354": {
+          "date": "2026-12-20",
+          "verdict": "catch"
+        },
+        "156198832720": {
+          "date": "2026-12-20",
+          "verdict": "catch"
         }
       }
     },
@@ -46532,7 +47152,13 @@
       "tier": "out",
       "since": "2026-12-17",
       "last_failure": null,
-      "reason": "clean-30-days"
+      "reason": "clean-30-days",
+      "pr_failures": {
+        "157177435241": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        }
+      }
     },
     "mastracode/factory/src/storage/retired-columns.test.ts": {
       "tier": "out",
@@ -46832,10 +47458,6 @@
         "142110388535": {
           "date": "2026-11-30",
           "verdict": "catch"
-        },
-        "146999527855": {
-          "date": "2026-12-07",
-          "verdict": "test-fix"
         },
         "147088874866": {
           "date": "2026-12-08",
@@ -48199,7 +48821,7 @@
     "packages/core/src/agent/durable/__tests__/wrapper-forwarding.test.ts": {
       "tier": "in",
       "since": "2026-11-24",
-      "last_failure": "2026-12-18",
+      "last_failure": "2026-12-20",
       "reason": "pr-catch",
       "pr_failures": {
         "138840395635": {
@@ -48293,14 +48915,6 @@
         "144495736708": {
           "date": "2026-12-03",
           "verdict": "catch"
-        },
-        "146115660243": {
-          "date": "2026-12-06",
-          "verdict": "other"
-        },
-        "145986104655": {
-          "date": "2026-12-06",
-          "verdict": "other"
         },
         "145980271335": {
           "date": "2026-12-06",
@@ -48444,6 +49058,38 @@
         },
         "155374482733": {
           "date": "2026-12-18",
+          "verdict": "catch"
+        },
+        "156211298815": {
+          "date": "2026-12-20",
+          "verdict": "test-fix"
+        },
+        "156202915441": {
+          "date": "2026-12-20",
+          "verdict": "catch"
+        },
+        "156198832720": {
+          "date": "2026-12-20",
+          "verdict": "catch"
+        },
+        "156196032958": {
+          "date": "2026-12-20",
+          "verdict": "catch"
+        },
+        "156193152470": {
+          "date": "2026-12-20",
+          "verdict": "catch"
+        },
+        "156190592212": {
+          "date": "2026-12-20",
+          "verdict": "catch"
+        },
+        "156187795394": {
+          "date": "2026-12-20",
+          "verdict": "catch"
+        },
+        "156184701789": {
+          "date": "2026-12-20",
           "verdict": "catch"
         }
       }
@@ -49129,7 +49775,7 @@
     "mastracode/factory/src/storage/domains/open-runs/base.test.ts": {
       "tier": "in",
       "since": "2026-12-02",
-      "last_failure": "2026-12-16",
+      "last_failure": "2026-12-20",
       "reason": "pr-catch",
       "pr_failures": {
         "139383347132": {
@@ -49170,6 +49816,14 @@
         },
         "152263894971": {
           "date": "2026-12-15",
+          "verdict": "catch"
+        },
+        "157177435187": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "156283978119": {
+          "date": "2026-12-20",
           "verdict": "catch"
         }
       },
@@ -49590,6 +50244,14 @@
         "155506297750": {
           "date": "2026-12-18",
           "verdict": "catch"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
         }
       },
       "admitted_by": "new"
@@ -50262,6 +50924,14 @@
         },
         "155541627257": {
           "date": "2026-12-18",
+          "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
           "verdict": "job-wide"
         }
       },
@@ -52606,6 +53276,14 @@
         "155541627257": {
           "date": "2026-12-18",
           "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
         }
       },
       "admitted_by": "new"
@@ -52918,6 +53596,14 @@
         },
         "155541627257": {
           "date": "2026-12-18",
+          "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
           "verdict": "job-wide"
         }
       },
@@ -53665,6 +54351,14 @@
         "155541627257": {
           "date": "2026-12-18",
           "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
         }
       },
       "admitted_by": "new"
@@ -54402,6 +55096,14 @@
         },
         "155541627257": {
           "date": "2026-12-18",
+          "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
           "verdict": "job-wide"
         }
       },
@@ -55216,13 +55918,7 @@
       "tier": "in",
       "since": "2026-12-07",
       "last_failure": null,
-      "reason": "new",
-      "pr_failures": {
-        "147036961851": {
-          "date": "2026-12-07",
-          "verdict": "test-fix"
-        }
-      }
+      "reason": "new"
     },
     "packages/playground/src/domains/knowledge/__tests__/sequence-preview.msw.test.tsx": {
       "tier": "in",
@@ -55455,7 +56151,7 @@
     "packages/cli/src/commands/agents/agents.test.ts": {
       "tier": "in",
       "since": "2026-12-08",
-      "last_failure": "2026-12-18",
+      "last_failure": "2026-12-22",
       "reason": "pr-catch",
       "pr_failures": {
         "147938395629": {
@@ -55757,6 +56453,22 @@
         "154986657472": {
           "date": "2026-12-18",
           "verdict": "catch"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
+        },
+        "156327087757": {
+          "date": "2026-12-20",
+          "verdict": "other"
+        },
+        "157359111430": {
+          "date": "2026-12-22",
+          "verdict": "catch"
         }
       },
       "admitted_by": "new"
@@ -55764,7 +56476,7 @@
     "packages/cli/src/commands/browsers/browsers.test.ts": {
       "tier": "in",
       "since": "2026-12-08",
-      "last_failure": "2026-12-18",
+      "last_failure": "2026-12-22",
       "reason": "pr-catch",
       "pr_failures": {
         "147938395629": {
@@ -56070,6 +56782,22 @@
         "154986657472": {
           "date": "2026-12-18",
           "verdict": "catch"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
+        },
+        "156327087757": {
+          "date": "2026-12-20",
+          "verdict": "other"
+        },
+        "157359111430": {
+          "date": "2026-12-22",
+          "verdict": "catch"
         }
       },
       "admitted_by": "new"
@@ -56077,7 +56805,7 @@
     "packages/cli/src/commands/datasets/datasets.test.ts": {
       "tier": "in",
       "since": "2026-12-08",
-      "last_failure": "2026-12-18",
+      "last_failure": "2026-12-22",
       "reason": "pr-catch",
       "pr_failures": {
         "147938395629": {
@@ -56378,6 +57106,22 @@
         },
         "154986657472": {
           "date": "2026-12-18",
+          "verdict": "catch"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
+        },
+        "156327087757": {
+          "date": "2026-12-20",
+          "verdict": "other"
+        },
+        "157359111430": {
+          "date": "2026-12-22",
           "verdict": "catch"
         }
       },
@@ -56398,7 +57142,7 @@
     "packages/cli/src/commands/gateway/gateway.test.ts": {
       "tier": "in",
       "since": "2026-12-08",
-      "last_failure": "2026-12-18",
+      "last_failure": "2026-12-22",
       "reason": "pr-catch",
       "pr_failures": {
         "147938395629": {
@@ -56699,6 +57443,22 @@
         },
         "154986657472": {
           "date": "2026-12-18",
+          "verdict": "catch"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
+        },
+        "156327087757": {
+          "date": "2026-12-20",
+          "verdict": "other"
+        },
+        "157359111430": {
+          "date": "2026-12-22",
           "verdict": "catch"
         }
       },
@@ -56707,7 +57467,7 @@
     "packages/cli/src/commands/platform/platform-commands.test.ts": {
       "tier": "in",
       "since": "2026-12-08",
-      "last_failure": "2026-12-18",
+      "last_failure": "2026-12-22",
       "reason": "pr-catch",
       "pr_failures": {
         "147938395629": {
@@ -57008,6 +57768,22 @@
         },
         "154986657472": {
           "date": "2026-12-18",
+          "verdict": "catch"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
+        },
+        "156327087757": {
+          "date": "2026-12-20",
+          "verdict": "other"
+        },
+        "157359111430": {
+          "date": "2026-12-22",
           "verdict": "catch"
         }
       },
@@ -57629,12 +58405,20 @@
     "mastracode/factory/src/storage/domains/user-profiles/base.test.ts": {
       "tier": "in",
       "since": "2026-12-10",
-      "last_failure": "2026-12-15",
+      "last_failure": "2026-12-21",
       "reason": "pr-catch",
       "admitted_by": "new",
       "pr_failures": {
         "152206901672": {
           "date": "2026-12-15",
+          "verdict": "catch"
+        },
+        "156317677978": {
+          "date": "2026-12-20",
+          "verdict": "flake"
+        },
+        "156946983752": {
+          "date": "2026-12-21",
           "verdict": "catch"
         }
       }
@@ -57821,6 +58605,14 @@
         },
         "155541627257": {
           "date": "2026-12-18",
+          "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
           "verdict": "job-wide"
         }
       }
@@ -58338,7 +59130,7 @@
     "mastracode/factory/src/migrations/runner.test.ts": {
       "tier": "in",
       "since": "2026-12-11",
-      "last_failure": "2026-12-18",
+      "last_failure": "2026-12-21",
       "reason": "pr-catch",
       "admitted_by": "pr-catch",
       "pr_failures": {
@@ -58381,6 +59173,26 @@
         "155392183762": {
           "date": "2026-12-18",
           "verdict": "other"
+        },
+        "157191623820": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "157177435187": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "156301766384": {
+          "date": "2026-12-20",
+          "verdict": "other"
+        },
+        "156751609446": {
+          "date": "2026-12-21",
+          "verdict": "catch"
+        },
+        "156283978119": {
+          "date": "2026-12-20",
+          "verdict": "catch"
         }
       }
     },
@@ -58416,7 +59228,7 @@
     "mastracode/factory/src/migrations/cli.test.ts": {
       "tier": "in",
       "since": "2026-12-12",
-      "last_failure": "2026-12-20",
+      "last_failure": "2026-12-21",
       "reason": "pr-catch",
       "admitted_by": "new",
       "pr_failures": {
@@ -58443,6 +59255,14 @@
         "156082390910": {
           "date": "2026-12-20",
           "verdict": "catch"
+        },
+        "156317677978": {
+          "date": "2026-12-20",
+          "verdict": "flake"
+        },
+        "156946983752": {
+          "date": "2026-12-21",
+          "verdict": "catch"
         }
       }
     },
@@ -58455,7 +59275,7 @@
     "mastracode/factory/src/migrations/journal.test.ts": {
       "tier": "in",
       "since": "2026-12-12",
-      "last_failure": "2026-12-15",
+      "last_failure": "2026-12-21",
       "reason": "pr-catch",
       "admitted_by": "new",
       "pr_failures": {
@@ -58466,13 +59286,17 @@
         "154356547977": {
           "date": "2026-12-17",
           "verdict": "other"
+        },
+        "156946983752": {
+          "date": "2026-12-21",
+          "verdict": "catch"
         }
       }
     },
     "mastracode/factory/src/migrations/read-only.test.ts": {
       "tier": "in",
       "since": "2026-12-12",
-      "last_failure": "2026-12-18",
+      "last_failure": "2026-12-21",
       "reason": "pr-catch",
       "pr_failures": {
         "152253342386": {
@@ -58502,6 +59326,30 @@
         "155005291605": {
           "date": "2026-12-18",
           "verdict": "catch"
+        },
+        "157177435187": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "156941247002": {
+          "date": "2026-12-21",
+          "verdict": "other"
+        },
+        "156301766384": {
+          "date": "2026-12-20",
+          "verdict": "other"
+        },
+        "156984972311": {
+          "date": "2026-12-21",
+          "verdict": "catch"
+        },
+        "156687644298": {
+          "date": "2026-12-21",
+          "verdict": "catch"
+        },
+        "156295017354": {
+          "date": "2026-12-20",
+          "verdict": "catch"
         }
       },
       "admitted_by": "new"
@@ -58516,7 +59364,13 @@
       "tier": "in",
       "since": "2026-12-12",
       "last_failure": null,
-      "reason": "new"
+      "reason": "new",
+      "pr_failures": {
+        "157335544828": {
+          "date": "2026-12-22",
+          "verdict": "other"
+        }
+      }
     },
     "mastracode/factory/src/migrations/runner-kill.test.ts": {
       "tier": "in",
@@ -58647,7 +59501,7 @@
     "integrations/opencode/e2e/contract/compaction.test.ts": {
       "tier": "in",
       "since": "2026-12-14",
-      "last_failure": "2026-12-18",
+      "last_failure": "2026-12-22",
       "reason": "pr-catch",
       "pr_failures": {
         "152317743237": {
@@ -58836,6 +59690,18 @@
         },
         "154986657472": {
           "date": "2026-12-18",
+          "verdict": "catch"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
+        },
+        "157359111430": {
+          "date": "2026-12-22",
           "verdict": "catch"
         }
       },
@@ -58844,7 +59710,7 @@
     "integrations/opencode/e2e/contract/context.test.ts": {
       "tier": "in",
       "since": "2026-12-14",
-      "last_failure": "2026-12-18",
+      "last_failure": "2026-12-22",
       "reason": "pr-catch",
       "pr_failures": {
         "152317743237": {
@@ -59033,6 +59899,18 @@
         },
         "154986657472": {
           "date": "2026-12-18",
+          "verdict": "catch"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
+        },
+        "157359111430": {
+          "date": "2026-12-22",
           "verdict": "catch"
         }
       },
@@ -59041,7 +59919,7 @@
     "integrations/opencode/e2e/contract/lifecycle.test.ts": {
       "tier": "in",
       "since": "2026-12-14",
-      "last_failure": "2026-12-18",
+      "last_failure": "2026-12-22",
       "reason": "pr-catch",
       "pr_failures": {
         "152317743237": {
@@ -59230,6 +60108,18 @@
         },
         "154986657472": {
           "date": "2026-12-18",
+          "verdict": "catch"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
+        },
+        "157359111430": {
+          "date": "2026-12-22",
           "verdict": "catch"
         }
       },
@@ -59396,13 +60286,21 @@
         "155541627257": {
           "date": "2026-12-18",
           "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
         }
       }
     },
     "integrations/opencode/e2e/contract/options.test.ts": {
       "tier": "in",
       "since": "2026-12-14",
-      "last_failure": "2026-12-18",
+      "last_failure": "2026-12-22",
       "reason": "pr-catch",
       "pr_failures": {
         "152317743237": {
@@ -59592,6 +60490,18 @@
         "154986657472": {
           "date": "2026-12-18",
           "verdict": "catch"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
+        },
+        "157359111430": {
+          "date": "2026-12-22",
+          "verdict": "catch"
         }
       },
       "admitted_by": "new"
@@ -59757,6 +60667,14 @@
         "155541627257": {
           "date": "2026-12-18",
           "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
         }
       }
     },
@@ -59920,6 +60838,14 @@
         },
         "155541627257": {
           "date": "2026-12-18",
+          "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
           "verdict": "job-wide"
         }
       }
@@ -60085,6 +61011,14 @@
         "155541627257": {
           "date": "2026-12-18",
           "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
         }
       }
     },
@@ -60249,6 +61183,14 @@
         "155541627257": {
           "date": "2026-12-18",
           "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
+          "verdict": "job-wide"
         }
       }
     },
@@ -60412,6 +61354,14 @@
         },
         "155541627257": {
           "date": "2026-12-18",
+          "verdict": "job-wide"
+        },
+        "157236433520": {
+          "date": "2026-12-22",
+          "verdict": "job-wide"
+        },
+        "157191194056": {
+          "date": "2026-12-21",
           "verdict": "job-wide"
         }
       }
@@ -60756,7 +61706,13 @@
       "tier": "in",
       "since": "2026-12-15",
       "last_failure": null,
-      "reason": "new"
+      "reason": "new",
+      "pr_failures": {
+        "156604422400": {
+          "date": "2026-12-21",
+          "verdict": "test-fix"
+        }
+      }
     },
     "packages/platform/src/datasets/storage/suites.test.ts": {
       "tier": "in",
@@ -61132,14 +62088,19 @@
     "packages/core/src/vault/ee/engine.test.ts": {
       "tier": "in",
       "since": "2026-12-17",
-      "last_failure": null,
-      "reason": "new",
+      "last_failure": "2026-12-20",
+      "reason": "pr-catch",
       "pr_failures": {
         "155535150602": {
           "date": "2026-12-18",
           "verdict": "test-fix"
+        },
+        "156295017354": {
+          "date": "2026-12-20",
+          "verdict": "catch"
         }
-      }
+      },
+      "admitted_by": "new"
     },
     "packages/core/src/vault/ee/storage.test.ts": {
       "tier": "in",
@@ -61626,384 +62587,165 @@
       "since": "2026-12-20",
       "last_failure": null,
       "reason": "new"
+    },
+    "client-sdks/ai-sdk/src/__tests__/chat-route-durable-disconnect.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "client-sdks/client-js/src/resources/a2a-stream-cleanup.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "mastracode/sdk/src/__tests__/controller-shutdown.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "mastracode/sdk/src/utils/__tests__/storage-factory.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "observability/datadog/src/bundled-consumer.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "observability/mastra/src/workflow-scheduled-tracing.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "observability/mastra/src/workflow-split-process-tracing.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "packages/connect/src/__tests__/sharepoint-online-cursors.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "packages/core/src/agent/__tests__/standalone-tool-approval.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "packages/core/src/llm/model/gateways/models-dev-thought-signature.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "packages/core/src/processors/provider-history-compat.agent.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "packages/core/src/vault/ee/caller.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "packages/core/src/vault/ee/credential-source.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "packages/core/src/vault/ee/encryption.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "packages/core/src/vault/ee/environment.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "packages/core/src/vault/ee/key-rotation.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "packages/core/src/vault/ee/tool-fetch.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "packages/deployer/src/build/bundler.side-effects.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "packages/memory/src/processors/observational-memory/__tests__/mid-run-save-notification.issue-33021.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "packages/platform/src/knowledge/page-records.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "packages/server/src/server/handlers/a2a-validation-error.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "server-adapters/hono/src/__tests__/blocked-signal-409.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "stores/libsql/src/storage/domains/observability/write-lock.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "stores/libsql/src/storage/domains/workflows/ownership-atomicity.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "stores/mssql/src/storage/domains/memory/update-thread-metadata.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
+    },
+    "stores/pg/src/storage/domains/memory/exact-include.test.ts": {
+      "tier": "in",
+      "since": "2026-12-22",
+      "last_failure": null,
+      "reason": "new"
     }
   },
   "inspected_runs": {
-    "47613162671": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47612454848": {
-      "day": "2026-12-06",
-      "attempt": 2
-    },
-    "47604064745": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47603521515": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47601286486": {
-      "day": "2026-12-06",
-      "attempt": 2
-    },
-    "47599341623": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47599341529": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47598725755": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47598220438": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47598214474": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47596651213": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47596651079": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47594928020": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47594539303": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47593080525": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47592581640": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47592576691": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47592571516": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47592433878": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47592433775": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47592298762": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47592298670": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47591675451": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47591675465": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47591061444": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47590821346": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47590821229": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47590142462": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47617253421": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47616113782": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47615090629": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47614105958": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47613651715": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47613162724": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47612937307": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47611538377": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47610990769": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47608446983": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47608206439": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47608113281": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47607483036": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47607037262": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47605941780": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47605771121": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47604835736": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47604726176": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47603282724": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47602630834": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47601250477": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47598104219": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47597847875": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47597329528": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47596622302": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47596201874": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47594736087": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47593801576": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47593610063": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47593491232": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47593474085": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47593188779": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47592721982": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47591708321": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47591062777": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47590871989": {
-      "day": "2026-12-06",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47590105914": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47754748905": {
-      "day": "2026-12-07",
-      "attempt": 2
-    },
-    "47754460337": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47750152524": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47747566220": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47747566143": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47747097836": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47747097698": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47746054124": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47745102984": {
-      "day": "2026-12-07",
-      "attempt": 2
-    },
-    "47738090427": {
-      "day": "2026-12-07",
-      "attempt": 2
-    },
-    "47725823092": {
-      "day": "2026-12-07",
-      "attempt": 2
-    },
-    "47722767472": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47722767363": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47701953255": {
-      "day": "2026-12-06",
-      "attempt": 2
-    },
-    "47701022345": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47665897346": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47665877693": {
-      "day": "2026-12-06",
-      "attempt": 2
-    },
-    "47660107865": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47659434954": {
-      "day": "2026-12-06",
-      "attempt": 2
-    },
-    "47619110852": {
-      "day": "2026-12-06",
-      "attempt": 1
-    },
-    "47723717910": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47723021860": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47722895153": {
-      "day": "2026-12-07",
-      "attempt": 1,
-      "waiting": true
-    },
     "47998910826": {
       "day": "2026-12-08",
       "attempt": 1
@@ -62096,508 +62838,12 @@
       "day": "2026-12-08",
       "attempt": 1
     },
-    "47947934776": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47947934641": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47946619064": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47946618956": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47946258031": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47946258046": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47945359673": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47942856870": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47941387311": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47941387077": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47939698839": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47938889049": {
-      "day": "2026-12-07",
-      "attempt": 2
-    },
-    "47938532373": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47938107219": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47936566701": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47935981319": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47935981102": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47932822708": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47931831888": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47931508467": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47931507949": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47930707708": {
-      "day": "2026-12-07",
-      "attempt": 2
-    },
-    "47927616184": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47927575543": {
-      "day": "2026-12-07",
-      "attempt": 2
-    },
-    "47926847311": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47926823417": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47925364365": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47924241252": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47919788905": {
-      "day": "2026-12-07",
-      "attempt": 2
-    },
-    "47919255754": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47915539470": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47915539365": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47913359259": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47912429994": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47910931474": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47910535379": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47910535046": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47910272313": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47910271676": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47909079341": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47904886527": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47904134865": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47902001447": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47898478015": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47897252999": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47893634389": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47890215520": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47882756948": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47882756458": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47870959276": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47862979264": {
-      "day": "2026-12-07",
-      "attempt": 2
-    },
-    "47856799429": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47856799035": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47855930094": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47855929852": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47850488184": {
-      "day": "2026-12-07",
-      "attempt": 2
-    },
-    "47850438031": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47850437914": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47850368448": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47850368434": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47847401327": {
-      "day": "2026-12-07",
-      "attempt": 2
-    },
-    "47846910799": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47844157827": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47843327345": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47843205482": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47843205259": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47840955883": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47840955434": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47839468290": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47839468500": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47836091128": {
-      "day": "2026-12-07",
-      "attempt": 2
-    },
-    "47834405898": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47831820537": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47831612544": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47831085646": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47829943785": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47827177639": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47825827628": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47825827529": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47825607814": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47825607748": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47817887064": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47817886664": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47816967477": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47815920592": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47805405415": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47805405345": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47804315631": {
-      "day": "2026-12-07",
-      "attempt": 2
-    },
-    "47804286772": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47803345563": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47802360793": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47802360659": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47799592202": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47799592188": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47797303005": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47794254486": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47785099288": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47785099113": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47781082436": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47781082297": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47765615430": {
-      "day": "2026-12-07",
-      "attempt": 2
-    },
     "47958865860": {
       "day": "2026-12-08",
       "attempt": 2
     },
     "47956132416": {
       "day": "2026-12-08",
-      "attempt": 1
-    },
-    "47949418110": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47948286143": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47946966570": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47944832441": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47943187822": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47942070430": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47941288957": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47940157857": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47939699274": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47913307623": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47888890830": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47882800687": {
-      "day": "2026-12-07",
-      "attempt": 1,
-      "waiting": true,
-      "recheck_after": "2026-12-08T17:52:37.000Z"
-    },
-    "47877046322": {
-      "day": "2026-12-07",
-      "attempt": 1,
-      "waiting": true,
-      "recheck_after": "2026-12-08T17:24:38.000Z"
-    },
-    "47875535156": {
-      "day": "2026-12-07",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47868186954": {
-      "day": "2026-12-07",
-      "attempt": 1,
-      "waiting": true
-    },
-    "47867984210": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47848600702": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47843587585": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47835232954": {
-      "day": "2026-12-07",
-      "attempt": 1,
-      "waiting": true,
-      "recheck_after": "2026-12-08T14:00:36.000Z"
-    },
-    "47818358741": {
-      "day": "2026-12-07",
-      "attempt": 1
-    },
-    "47818336104": {
-      "day": "2026-12-07",
       "attempt": 1
     },
     "48242207595": {
@@ -68862,8 +69108,7 @@
     },
     "49382552842": {
       "day": "2026-12-14",
-      "attempt": 1,
-      "waiting": true
+      "attempt": 1
     },
     "49375381334": {
       "day": "2026-12-14",
@@ -68956,8 +69201,7 @@
     },
     "49347856051": {
       "day": "2026-12-14",
-      "attempt": 1,
-      "waiting": true
+      "attempt": 1
     },
     "49347344313": {
       "day": "2026-12-14",
@@ -69031,8 +69275,7 @@
     },
     "49329206974": {
       "day": "2026-12-14",
-      "attempt": 1,
-      "waiting": true
+      "attempt": 1
     },
     "49328771514": {
       "day": "2026-12-14",
@@ -73196,8 +73439,7 @@
     },
     "50418648519": {
       "day": "2026-12-19",
-      "attempt": 1,
-      "waiting": true
+      "attempt": 1
     },
     "50418520956": {
       "day": "2026-12-19",
@@ -73221,8 +73463,7 @@
     },
     "50417741474": {
       "day": "2026-12-19",
-      "attempt": 1,
-      "waiting": true
+      "attempt": 1
     },
     "50417246149": {
       "day": "2026-12-19",
@@ -73336,8 +73577,7 @@
     },
     "50412217667": {
       "day": "2026-12-18",
-      "attempt": 1,
-      "waiting": true
+      "attempt": 1
     },
     "50369116866": {
       "day": "2026-12-18",
@@ -73355,8 +73595,7 @@
     },
     "50358830301": {
       "day": "2026-12-18",
-      "attempt": 1,
-      "waiting": true
+      "attempt": 1
     },
     "50343101034": {
       "day": "2026-12-18",
@@ -73797,13 +74036,11 @@
     },
     "50539618158": {
       "day": "2026-12-19",
-      "attempt": 1,
-      "waiting": true
+      "attempt": 1
     },
     "50538151502": {
       "day": "2026-12-19",
-      "attempt": 1,
-      "waiting": true
+      "attempt": 1
     },
     "50531833833": {
       "day": "2026-12-19",
@@ -73812,6 +74049,1272 @@
     },
     "50522151625": {
       "day": "2026-12-19",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50989325755": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50989008570": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50984009823": {
+      "day": "2026-12-22",
+      "attempt": 2
+    },
+    "50982508532": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50982483262": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50982483169": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50980985065": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50980355700": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50980355588": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50977391799": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50977067743": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50976314582": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50975722590": {
+      "day": "2026-12-22",
+      "attempt": 2
+    },
+    "50975295643": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50975232423": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50974177338": {
+      "day": "2026-12-22",
+      "attempt": 2
+    },
+    "50973524144": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50972104450": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50972081164": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50971725943": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50971725998": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50971611002": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50971611349": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50964653817": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50959943653": {
+      "day": "2026-12-22",
+      "attempt": 2
+    },
+    "50955957572": {
+      "day": "2026-12-22",
+      "attempt": 2
+    },
+    "50953828334": {
+      "day": "2026-12-22",
+      "attempt": 2
+    },
+    "50953701613": {
+      "day": "2026-12-22",
+      "attempt": 2
+    },
+    "50948330036": {
+      "day": "2026-12-22",
+      "attempt": 2
+    },
+    "50945688288": {
+      "day": "2026-12-22",
+      "attempt": 2
+    },
+    "50945292310": {
+      "day": "2026-12-22",
+      "attempt": 2
+    },
+    "50944258095": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50944211834": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50941673319": {
+      "day": "2026-12-22",
+      "attempt": 2
+    },
+    "50937602703": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50936375973": {
+      "day": "2026-12-22",
+      "attempt": 2
+    },
+    "50935185251": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50935173978": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50934878320": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50934878315": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50934831123": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50934831012": {
+      "day": "2026-12-22",
+      "attempt": 1
+    },
+    "50931032825": {
+      "day": "2026-12-22",
+      "attempt": 2
+    },
+    "50925579701": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50925579653": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50925110704": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50925110509": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50925032860": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50924758958": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50924758853": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50924495890": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50924094871": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50923963983": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50923963922": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50923803377": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50923801982": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50923801683": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50923640030": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50923639865": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50923400721": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50923400710": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50922639146": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50922638850": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50922408704": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50921734822": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50921512186": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50921340414": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50920088159": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50919454370": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50918280516": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50917292520": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50901639584": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50901342426": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50901331123": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50901323227": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50901313186": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50901302168": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50900113056": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50900044610": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50899985118": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50899503308": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50899055369": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50898782328": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50896649696": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50893143335": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50884997491": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50875765262": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50873650880": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50872709828": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50871630512": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50869320147": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50866025190": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50861598385": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50855658379": {
+      "day": "2026-12-21",
+      "attempt": 3
+    },
+    "50855552214": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50854852624": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50854268167": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50854266097": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50854136740": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50854012645": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50854012544": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50851067686": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50851067462": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50850664613": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50849349391": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50849346499": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50849054391": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50849034254": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50845672026": {
+      "day": "2026-12-21",
+      "attempt": 3
+    },
+    "50845671874": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50844508925": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50843206584": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50838235018": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50838234950": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50837866715": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50836214090": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50831557921": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50831557870": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50828461877": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50826612621": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50826589574": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50826266715": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50825311194": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50824990354": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50824989678": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50824971465": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50824971779": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50824868177": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50824867965": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50824758416": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50824732835": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50824732878": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50822165974": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50822027364": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50821708217": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50819410258": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50818522104": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50818521822": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50814364062": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50814032443": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50813240892": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50810789808": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50803581034": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50798584058": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50794037618": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50779737302": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50779737063": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50775076800": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50773526389": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50749890860": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50742352997": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50742351014": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50742351598": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50742350296": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50738686413": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50737901609": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50737708590": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50737708453": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50735745231": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50735025396": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50734698558": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50733234931": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50728458603": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50725312489": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50722886240": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50722886151": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50722636579": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50721366699": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50721366568": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50720664908": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50720664600": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50718497699": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50718346111": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50718346056": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50715913506": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50714435410": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50713346467": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50713120586": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50711376073": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50711375959": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50705372742": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50705372670": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50703022389": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50703022414": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50702511650": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50702065202": {
+      "day": "2026-12-21",
+      "attempt": 2
+    },
+    "50701938267": {
+      "day": "2026-12-21",
+      "attempt": 1
+    },
+    "50697493501": {
+      "day": "2026-12-20",
+      "attempt": 2
+    },
+    "50695599149": {
+      "day": "2026-12-20",
+      "attempt": 2
+    },
+    "50695234029": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50695233975": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50694743296": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50694743280": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50694069590": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50693997662": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50693583294": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50693404293": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50693266217": {
+      "day": "2026-12-20",
+      "attempt": 2
+    },
+    "50691840971": {
+      "day": "2026-12-20",
+      "attempt": 2
+    },
+    "50690936035": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50689033243": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50688403471": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50687613708": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50687517463": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50662036264": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50661844716": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50661844603": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50658992276": {
+      "day": "2026-12-20",
+      "attempt": 4
+    },
+    "50656308933": {
+      "day": "2026-12-20",
+      "attempt": 2
+    },
+    "50655764400": {
+      "day": "2026-12-20",
+      "attempt": 2
+    },
+    "50653952781": {
+      "day": "2026-12-20",
+      "attempt": 2
+    },
+    "50653948809": {
+      "day": "2026-12-20",
+      "attempt": 2
+    },
+    "50651731849": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50650157624": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50648227887": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50638316529": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50634103238": {
+      "day": "2026-12-20",
+      "attempt": 2
+    },
+    "50627380807": {
+      "day": "2026-12-20",
+      "attempt": 2
+    },
+    "50627165638": {
+      "day": "2026-12-20",
+      "attempt": 2
+    },
+    "50627084222": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50626317418": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50624993333": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50622330001": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50620997027": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50620085463": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50619167034": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50618343217": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50617429995": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50616434109": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50615472610": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50614432638": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50594693721": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50594693658": {
+      "day": "2026-12-20",
+      "attempt": 1
+    },
+    "50593525554": {
+      "day": "2026-12-20",
+      "attempt": 2
+    },
+    "50986417161": {
+      "day": "2026-12-22",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50963077378": {
+      "day": "2026-12-22",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50952906888": {
+      "day": "2026-12-22",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50951473382": {
+      "day": "2026-12-22",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50936221402": {
+      "day": "2026-12-22",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50936033785": {
+      "day": "2026-12-22",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50935870628": {
+      "day": "2026-12-22",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50935680638": {
+      "day": "2026-12-22",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50935329492": {
+      "day": "2026-12-22",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50935029895": {
+      "day": "2026-12-22",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50925760069": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50925741372": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50925262053": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50924934919": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50924891353": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50924595633": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50924441480": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50924278408": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50924118506": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50924059658": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50923558495": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50923228395": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50922794934": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50922236800": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50922069645": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50921906981": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50921573254": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50921340839": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50919646216": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50918985421": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50914846117": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50911067623": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50901640471": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50901342524": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50901331160": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50901323237": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50901313645": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50901302197": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50900113405": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50900044768": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50899495635": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50899055733": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50898777969": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50888346448": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50867815098": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50867642165": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50867405725": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50851365516": {
+      "day": "2026-12-21",
+      "attempt": 2,
+      "waiting": true
+    },
+    "50842515383": {
+      "day": "2026-12-21",
+      "attempt": 2,
+      "waiting": true
+    },
+    "50827919312": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50799543992": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50799343206": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50756464865": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50753246206": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50742682183": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50738586389": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50738209309": {
+      "day": "2026-12-21",
+      "attempt": 2,
+      "waiting": true
+    },
+    "50736113845": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50729890140": {
+      "day": "2026-12-21",
+      "attempt": 2,
+      "waiting": true
+    },
+    "50698232900": {
+      "day": "2026-12-21",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50693603702": {
+      "day": "2026-12-20",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50691771034": {
+      "day": "2026-12-20",
+      "attempt": 2,
+      "waiting": true
+    },
+    "50691441216": {
+      "day": "2026-12-20",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50661685410": {
+      "day": "2026-12-20",
+      "attempt": 1,
+      "waiting": true
+    },
+    "50659739721": {
+      "day": "2026-12-20",
+      "attempt": 2,
+      "waiting": true
+    },
+    "50653945879": {
+      "day": "2026-12-20",
       "attempt": 1,
       "waiting": true
     }
