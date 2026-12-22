@@ -33,23 +33,23 @@ export const knowledge = new Knowledge({
 
 <PropertiesTable
   content={[
-  {
-    name: 'org',
-    type: 'string | false',
-    description:
-      'The tenant scope pattern. Rename it, for example `workspace:$workspaceId`, or pass `false` to leave the tenant out. With `false`, `resource:` has no `belongsTo`.',
-    isOptional: true,
-    defaultValue: "'org:$orgId'",
-  },
-  {
-    name: 'orgRole',
-    type: "'editor' | 'contributor'",
-    description:
-      "The role a run holding the tenant scope gets on it. `contributor` makes the tenant append-only: runs add pages and notes but can't edit them.",
-    isOptional: true,
-    defaultValue: "'editor'",
-  },
-]}
+    {
+      name: 'org',
+      type: 'string | false',
+      description:
+        'The tenant scope pattern. Rename it, for example `workspace:$workspaceId`, or pass `false` to leave the tenant out. With `false`, `resource:` has no `belongsTo`.',
+      isOptional: true,
+      defaultValue: "'org:$orgId'",
+    },
+    {
+      name: 'orgRole',
+      type: "'editor' | 'contributor'",
+      description:
+        "The role a run holding the tenant scope gets on it. `contributor` makes the tenant append-only: runs add pages and notes but can't edit them.",
+      isOptional: true,
+      defaultValue: "'editor'",
+    },
+  ]}
 />
 
 ## Returns

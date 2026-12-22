@@ -19,6 +19,7 @@ import type { Mastra } from '../mastra';
 import type { ObservabilityContext } from '../observability';
 import type { RequestContext } from '../request-context';
 import type { PublicSchema } from '../schema';
+import type { VaultClient } from '../vault/ee';
 import type { SuspendOptions, OutputWriter } from '../workflows';
 import type { Workspace } from '../workspace/workspace';
 import type { ElicitRequest, ElicitResult, ServerContext } from './mcp-types';
@@ -665,6 +666,13 @@ export interface ToolExecutionContext<
   workspace?: Workspace;
 
   /**
+   * Vault-backed `fetch` for this tool call, set when `Mastra` has a `vault`.
+   * Vault attaches the credential for the request host; the tool never sees it.
+   * Throws `VaultUnavailableError` when the call has no authenticated user or agent.
+   */
+  vault?: VaultClient;
+
+  /**
    * Browser available for tool execution. When provided, tools can access
    * browser capabilities for web automation, screenshots, and data extraction.
    *
@@ -866,6 +874,11 @@ export interface ToolAction<
    * Enables strict tool input generation for providers that support it.
    * When enabled, supported providers will attempt to generate arguments
    * that exactly match the tool schema.
+   * AI SDK v5 OpenAI uses one strict setting for all function tools. Mastra infers strict mode from
+   * tools only when every function tool sets `strict: true`. Native OpenAI structured output also
+   * enables strict mode for the whole request, even with mixed tools, when you use a fixed object schema
+   * without JSON prompt injection. An explicit `providerOptions.openai.strictJsonSchema` setting takes
+   * precedence.
    */
   strict?: boolean;
   /**

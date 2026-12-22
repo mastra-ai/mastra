@@ -1,10 +1,12 @@
-import { MastraConnectError } from '@mastra/connect';
-import type { ConnectClient } from '@mastra/connect';
+import { ConnectEventWorker } from '@mastra/connect';
+import type { ConnectEventWorkerOptions } from '@mastra/connect';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
+import type { FactoryStorage } from '@mastra/core/storage';
 import type { MastraWorker } from '@mastra/core/worker';
 import { Octokit } from '@octokit/rest';
+import { z } from 'zod';
 
 import type { IntegrationConnection } from '../../../capabilities/connection.js';
 import type {
@@ -43,7 +45,6 @@ import type {
   UpdatePullRequestInput,
   UpdateReviewInput,
   UpdateReviewersInput,
-  VersionControl,
 } from '../../../capabilities/version-control.js';
 import { loose } from '../../../routes/route.js';
 import { assertNoRuleOverrides } from '../../../rules/event-rules.js';
@@ -54,7 +55,7 @@ import type {
 } from '../../../storage/domains/source-control/base.js';
 import type { FactoryIntegration, IntegrationContext, IntegrationTools } from '../../base.js';
 import { attachDependabotRules } from '../../dependabot/rules.js';
-import { createDependabotSync } from '../../dependabot/sync.js';
+import { createDependabotSync, DEFAULT_DEPENDABOT_SYNC_INTERVAL_MS } from '../../dependabot/sync.js';
 import type { DependabotSync, GithubDependabotAlert } from '../../dependabot/sync.js';
 import { GithubAppIdentity } from '../../github/app-identity.js';
 import type { GithubEventRules } from '../../github/default-rules.js';
@@ -67,6 +68,7 @@ import type {
   RepoListOptions,
   RepoSummary,
 } from '../../github/integration.js';
+import { narrowRepos } from '../../github/integration.js';
 import { attachGithubIssueReconciler } from '../../github/issue-reconciler.js';
 import { reconcileInterval, reconciliationEnabled } from '../../github/reconciliation-config.js';
 import { buildGithubRoutes, ingestLinkedRepositoryBacklog } from '../../github/routes.js';
@@ -76,7 +78,7 @@ import {
   attachGithubRules,
   openPullRequestLister,
 } from '../../github/rules.js';
-import type { ReconcileIssueState, ReconcilePullRequestState } from '../../github/rules.js';
+import type { ReconcileIssueState, ReconcilePullRequestState, ReconcileRepository } from '../../github/rules.js';
 import type { GitIdentity } from '../../github/sandbox.js';
 import {
   createGithubSubscriptionTools,
@@ -86,16 +88,44 @@ import {
 import { settleOrAbort } from '../../github/settle-or-abort.js';
 import type { GithubSubscriptionStorage } from '../../github/subscriptions.js';
 import { parseAuthorizedBotsEnv } from '../../github/webhook.js';
-import { logPlatformBootInfo, logPlatformInfo, logPlatformWarn } from '../logging.js';
-import { createPlatformConnectClient, platformErrorStatus } from '../platform-connect.js';
+import type { PlatformConnectProviderRegistration } from '../connect/routes.js';
+import { PlatformConnectIntegration } from '../foundation/index.js';
+import type { PlatformConnectEventDelivery, PlatformConnectEventRoute } from '../foundation/index.js';
+import { logPlatformBootInfo, logPlatformError, logPlatformInfo, logPlatformWarn } from '../logging.js';
+import { platformErrorMessage, platformErrorStatus } from '../platform-connect.js';
 import type { PlatformConnectOption } from '../platform-connect.js';
+import { connectGithubEventHandler, FACTORY_GITHUB_PROVIDER_KEY } from './connect-events.js';
+import { GithubConnectTokens } from './connect-tokens.js';
+import { ConnectGithubTransport, githubErrorStatus, toGithubApiError } from './connect-transport.js';
 import { PlatformGithubEventWorker } from './event-worker.js';
 import type { PlatformGithubEventStorage } from './event-worker.js';
-
-type GithubActor = { login: string; avatarUrl: string | null; htmlUrl: string | null } | null;
+import { legacyGithubEventHandler } from './legacy-events.js';
+import { LegacyGithubTransport, splitRepository } from './legacy-transport.js';
+import type {
+  LegacyGithubUserConnection,
+  LegacyHiddenPersonalInstallReason,
+  LegacyInstallationRepository,
+} from './legacy-transport.js';
+import { LinkedGithubRepositories } from './linked-repositories.js';
+import { PlatformGithubModes } from './mode.js';
+import type { PlatformGithubConnectInstallation, PlatformGithubModeRecord, PlatformGithubModeStorage } from './mode.js';
+import { PlatformGithubSwitch } from './switch.js';
+import type { GithubSwitchResult } from './switch.js';
+import type {
+  GithubCall,
+  GithubComment,
+  GithubIssue,
+  GithubPullRequest,
+  GithubReview,
+  GithubReviewComment,
+  GithubReviewCommentCreate,
+  GithubTransport,
+} from './transport.js';
+import { clearGithubUserPat, getGithubUserPat, getGithubUserPatStatus, setGithubUserPat } from './user-pat.js';
+import { PlatformGithubVersionControl } from './version-control.js';
 
 /** Why Platform withheld a personal-account installation from this org's credentials. */
-type PlatformHiddenPersonalInstallReason = 'personal_install_requires_single_member_org';
+type PlatformHiddenPersonalInstallReason = LegacyHiddenPersonalInstallReason;
 
 /**
  * Status reason for a settled installation list. A personal install Platform withholds would otherwise
@@ -109,87 +139,30 @@ function githubStatusReason(
   return hiddenPersonalInstallReason ? 'personal_install_hidden' : 'not_connected';
 }
 
-type PlatformRepository = Omit<RepoSummary, 'installationId'>;
+type PlatformGithubUserConnection = LegacyGithubUserConnection;
 
-type PlatformGithubInstallation = {
-  installationId: number;
-  accountLogin: string;
-  accountType: string;
-  suspendedAt: string | null;
-  usable: boolean;
-};
+/** The Connect provider keys of the GitHub App switched orgs run on. */
+export const PLATFORM_GITHUB_PROVIDER_KEYS = [FACTORY_GITHUB_PROVIDER_KEY] as const;
+/** Slug of the GitHub App switched orgs run on, which Factory also posts as. */
+const FACTORY_GITHUB_APP_SLUG = 'mastra-factory';
 
-type PlatformGithubUserConnection = {
-  connected: boolean;
-  githubUsername: string | null;
-  reason?: 'token-invalid' | 'no-accessible-installation' | 'missing-permissions' | 'verification-unavailable' | null;
-};
-
-type GithubIssue = {
-  number: number;
-  state: 'open' | 'closed';
-  title: string;
-  body: string | null;
-  htmlUrl: string;
-  labels: string[];
-  assignees: string[];
-  commentCount: number;
-  user: GithubActor;
-  createdAt: string;
-  updatedAt: string;
-};
-
-type GithubComment = {
-  id: number;
-  body: string;
-  htmlUrl: string;
-  user: GithubActor;
-  createdAt: string;
-  updatedAt: string;
-};
-
-type GithubPullRequest = {
-  number: number;
-  title: string;
-  body: string | null;
-  state: 'open' | 'closed';
-  htmlUrl: string;
-  merged: boolean;
-  mergeable: boolean | null;
-  draft: boolean;
-  head: { ref: string; sha: string };
-  base: { ref: string; repo: { id: number; fullName: string } };
-  user: GithubActor;
-  assignees?: string[];
-  requestedReviewers?: string[];
-  labels?: string[];
-  createdAt: string;
-  updatedAt: string;
-};
-
-type GithubReview = {
-  id: number;
-  htmlUrl: string | null;
-  body: string | null;
-  state: 'PENDING' | 'COMMENTED' | 'APPROVED' | 'CHANGES_REQUESTED' | 'DISMISSED';
-  commitId: string | null;
-  submittedAt: string | null;
-  user: GithubActor;
-};
-
-type GithubReviewComment = GithubComment & {
-  path: string;
-  line: number | null;
-  side: 'LEFT' | 'RIGHT' | null;
-  commitId: string;
-  replyToId: number | null;
-};
+const useConnectionBodySchema = z.object({ connectionId: z.string().min(1) });
+const userPatBodySchema = z.object(
+  {
+    token: z
+      .string({ error: 'A token is required' })
+      .trim()
+      .min(1, 'A token is required')
+      .max(500, 'Token too long (max 500 characters)')
+      .regex(/^\S+$/, 'Token must not contain whitespace'),
+  },
+  { error: 'A token is required' },
+);
 
 const PAGE_SIZE = 30;
 // Open issues list newest-first; missed opens are recent, so a bounded scan
 // keeps each sweep's API cost flat on repositories with a large backlog.
 const OPEN_ISSUE_DISCOVERY_MAX_PAGES = 5;
-const API_PREFIX = '/v1/server';
 /** Intake config id that opts repositories into Dependabot alert sync. */
 const DEPENDABOT_INTAKE_ID = 'dependabot';
 const CHECK_TITLE_LIMIT = 255;
@@ -215,6 +188,12 @@ const INSTALLATION_REPOS_CACHE_TTL_MS = 30_000;
  */
 const REPOSITORY_ACCESS_CACHE_TTL_MS = 20 * 60_000;
 /**
+ * How long a token handed to a sandbox stays valid at least: the session
+ * re-mints after `GITHUB_TOKEN_REFRESH_AFTER_MS` (30 minutes), plus a margin.
+ * A cached grant is dropped, and a cached token re-minted, before less is left.
+ */
+const SANDBOX_TOKEN_LIFETIME_MS = 35 * 60_000;
+/**
  * How long a collaborator permission lookup may be reused. The reconcile
  * sweep re-stamps every open card's author and the event tail gates every
  * human-authored event on it, so one login can cost dozens of identical
@@ -222,8 +201,6 @@ const REPOSITORY_ACCESS_CACHE_TTL_MS = 20 * 60_000;
  * reads as trusted for at most this long.
  */
 const COLLABORATOR_PERMISSION_CACHE_TTL_MS = 30 * 60_000;
-/** Bound on the shared upstream lookup; callers race their own signal against it. */
-const COLLABORATOR_PERMISSION_LOOKUP_TIMEOUT_MS = 10_000;
 /**
  * Upper bound for both TTL caches. Entries expire lazily on re-access, so
  * without a hard cap keys that stop being queried would accumulate for the
@@ -241,7 +218,7 @@ function setBounded<K, V>(cache: Map<K, V>, key: K, value: V): void {
   }
 }
 
-const BASE_REPOSITORY_TOKEN_PERMISSIONS = {
+const REPOSITORY_TOKEN_PERMISSIONS = {
   contents: 'write',
   issues: 'write',
   pull_requests: 'write',
@@ -251,12 +228,6 @@ const BASE_REPOSITORY_TOKEN_PERMISSIONS = {
   statuses: 'read',
 } as const;
 
-/**
- * GitHub rejects pushes that touch `.github/workflows/` without `workflows`. Installations that
- * have not accepted it yet fall back to {@link BASE_REPOSITORY_TOKEN_PERMISSIONS}.
- */
-const REPOSITORY_TOKEN_PERMISSIONS = { ...BASE_REPOSITORY_TOKEN_PERMISSIONS, workflows: 'write' } as const;
-
 /** The Platform mints one installation token for at most this many named repositories. */
 const MAX_REPOSITORIES_PER_TOKEN = 10;
 
@@ -264,16 +235,27 @@ function routeBaseUrl(ctx: IntegrationContext, requestUrl: string): string {
   return (ctx.baseUrl || new URL(requestUrl).origin).replace(/\/+$/, '');
 }
 
-export class PlatformGithubIntegration implements FactoryIntegration {
-  readonly id = 'github';
+export class PlatformGithubIntegration extends PlatformConnectIntegration implements FactoryIntegration {
   readonly #rules: GithubEventRules;
 
   get rules(): GithubEventRules {
     return this.#rules;
   }
-  readonly #client: ConnectClient;
+  readonly #legacy: LegacyGithubTransport;
+  readonly #modes = new PlatformGithubModes(() => this.integrationStorage as unknown as PlatformGithubModeStorage);
+  readonly #tokens = new GithubConnectTokens(this.connect, {
+    userPat: (orgId, userId) =>
+      this.#integrationStorage ? getGithubUserPat(this.#integrationStorage, orgId, userId) : Promise.resolve(null),
+  });
+  /** One Connect transport per switched installation, keeping its token cache warm. */
+  readonly #connectTransports = new Map<string, ConnectGithubTransport>();
+  readonly #switch: PlatformGithubSwitch;
+  /** Factory storage, from the context the routes were mounted with. */
+  #factoryStorage: FactoryStorage | undefined;
+  readonly #githubApiUrl: string | undefined;
   readonly #endpointHost: string;
   readonly #slug: string | undefined;
+  readonly #eventsOptions: ConnectEventWorkerOptions;
   /**
    * Factory's own GitHub identity. Platform credentials do not carry the login
    * they post as, so this starts from the configured slug (usually absent on a
@@ -285,19 +267,30 @@ export class PlatformGithubIntegration implements FactoryIntegration {
    * notifications, merged over the built-in defaults.
    */
   readonly authorizedBots: readonly string[];
-  readonly #pollingEnabled: boolean;
-  readonly #pollingIntervalMs: number | undefined;
   readonly #pullRequestReconcileEnabled: boolean;
   readonly #issueReconcileEnabled: boolean;
   readonly #pullRequestReconcileIntervalMs: number | undefined;
   readonly #issueReconcileIntervalMs: number | undefined;
   readonly #pullRequestDiscoveryIntervalMs: number | undefined;
-  #storage: SourceControlStorageHandle | undefined;
+  readonly #pollingEnabled: boolean;
+  readonly #pollingIntervalMs: number | undefined;
   #integrationStorage: GithubSubscriptionStorage | undefined;
   #ingestFactoryEvent: ReturnType<typeof attachGithubRules>;
+  #connectEvents: ((event: PlatformConnectEventDelivery) => Promise<void>) | undefined;
+  readonly #linkedRepositories = new LinkedGithubRepositories(() => ({
+    listConfiguredExternalKeys: () => this.storage.projectRepositories.listConfiguredExternalKeys(),
+    listByExternalRepository: args => this.storage.projectRepositories.listByExternalRepository(args),
+    // A switch re-points links on whichever replica ran it; its broadcast also retires that org's cached mode here.
+    onLinkedRepositoriesChanged: listener =>
+      this.storage.onLinkedRepositoriesChanged(() => {
+        this.#modes.invalidate();
+        listener();
+      }),
+    linkedRepositoryChangesShared: () => this.storage.linkedRepositoryChangesShared(),
+  }));
   /** installationId → cached repository listing (TTL-bounded). */
   readonly #installationReposCache = new Map<number, { repos: RepoSummary[]; expiresAt: number }>();
-  /** `orgId:repositoryId` → cached repository access (TTL-bounded). */
+  /** `mode:orgId:kind:installation:repositories` → cached repository access (TTL-bounded). */
   readonly #repositoryAccessCache = new Map<string, { access: RepositoryAccess; expiresAt: number }>();
   /**
    * In-flight mints by the same key as `#repositoryAccessCache`. Sessions that
@@ -305,6 +298,28 @@ export class PlatformGithubIntegration implements FactoryIntegration {
    * own token and drained the Platform's per-installation mint budget.
    */
   readonly #repositoryAccessInFlight = new Map<string, Promise<RepositoryAccess | undefined>>();
+
+  /**
+   * A grant's cache key, under the app the org is on now: once it switches, calls stop sharing grants and
+   * mints the legacy app made, even one that finishes after the switch.
+   */
+  async #accessCacheKey(orgId: string, repositories: string): Promise<string> {
+    const mode = this.#integrationStorage ? (await this.#modes.get(orgId)).mode : 'legacy';
+    return `${mode}:${orgId}:${repositories}`;
+  }
+
+  /**
+   * Reuses a grant for at most `REPOSITORY_ACCESS_CACHE_TTL_MS`, and never once less than
+   * `SANDBOX_TOKEN_LIFETIME_MS` of its token's life is left, so each sandbox gets a token
+   * that outlives its own refresh.
+   */
+  #cacheAccess(cacheKey: string, access: RepositoryAccess, tokenExpiresAt: number | undefined): void {
+    const now = Date.now();
+    const reuseUntil = now + REPOSITORY_ACCESS_CACHE_TTL_MS;
+    const expiresAt =
+      tokenExpiresAt === undefined ? reuseUntil : Math.min(reuseUntil, tokenExpiresAt - SANDBOX_TOKEN_LIFETIME_MS);
+    if (expiresAt > now) setBounded(this.#repositoryAccessCache, cacheKey, { access, expiresAt });
+  }
 
   #mintOnce<T extends RepositoryAccess | undefined>(cacheKey: string, mint: () => Promise<T>): Promise<T> {
     const cached = this.#repositoryAccessCache.get(cacheKey);
@@ -338,18 +353,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   readonly intake: Intake = {
     resolveIntakeDispatch: input => this.#resolveIntakeDispatch(input),
     listSources: async ({ orgId, userId }) => {
-      const installations = await this.#client.request<{
-        installations: Array<{
-          installationId: number;
-          accountLogin: string;
-          accountType: string;
-          suspendedAt: string | null;
-          usable: boolean;
-        }>;
-      }>('GET', `${API_PREFIX}/github-app/installations`);
-      const usable = installations.installations.filter(
-        installation => installation.usable && !installation.suspendedAt,
-      );
+      const usable = await this.#sourceInstallations(orgId);
       const repositories = await Promise.all(
         usable.map(async installation => {
           const storedInstallation = await this.versionControl.registerInstallation({
@@ -361,15 +365,14 @@ export class PlatformGithubIntegration implements FactoryIntegration {
               accountType: installation.accountType,
             },
           });
-          const result = await this.#client.request<{
-            repositories: Array<{
-              id: number;
-              fullName: string;
-              private: boolean;
-              defaultBranch: string;
-              htmlUrl: string;
-            }>;
-          }>('GET', `${API_PREFIX}/github-app/installations/${installation.installationId}/repositories`);
+          // One installation whose app connection needs reauthorization doesn't hide the others' repositories;
+          // Source control still shows it for reconnecting, and operations on it are still refused.
+          const result = {
+            repositories: await this.#installationRepositories(installation.installationId, orgId).catch(error => {
+              if (error instanceof PlatformGithubConnectionInactiveError) return [];
+              throw error;
+            }),
+          };
           await this.versionControl.registerRepositories({
             orgId,
             installationId: storedInstallation.id,
@@ -398,11 +401,11 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         },
       }));
     },
-    listItems: async ({ sourceIds, cursor }) => {
+    listItems: async ({ orgId, sourceIds, cursor }) => {
       const page = parsePositiveCursor(cursor);
       const pages = await Promise.all(
         sourceIds.map(async sourceId => {
-          const connection = { type: 'app-installation' as const, installationId: 1 };
+          const connection = { type: 'app-installation' as const, installationId: 1, orgId };
           const [issues, pullRequests] = await Promise.all([
             this.#listIssues(connection, sourceId, page),
             this.#listPullRequests({ connection, sourceId, includeDrafts: false, cursor: String(page) }),
@@ -456,34 +459,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     updateIssue: input => this.#updateIntakeIssue(input),
   };
 
-  readonly versionControl: VersionControl = {
-    initialize: ({ storage }) => {
-      this.#storage = storage;
-    },
-    registerInstallation: ({ orgId, userId, installation }) =>
-      this.storage.installations.upsert({
-        orgId,
-        connectedByUserId: userId,
-        externalId: installation.externalId,
-        accountName: installation.accountName,
-        accountType: installation.accountType,
-        providerMetadata: installation.metadata,
-      }),
-    registerRepositories: ({ orgId, installationId, repositories }) =>
-      Promise.all(
-        repositories.map(repository =>
-          this.storage.repositories.upsert({
-            orgId,
-            input: {
-              installationId,
-              externalId: repository.externalId,
-              slug: repository.slug,
-              defaultBranch: repository.defaultBranch,
-              providerMetadata: repository.metadata,
-            },
-          }),
-        ),
-      ),
+  readonly versionControl: PlatformGithubVersionControl = new PlatformGithubVersionControl(this, {
     getRepositoryTarget: async ({ orgId, repositoryId }) => {
       const repository = await this.storage.repositories.get({ orgId, id: repositoryId });
       if (!repository) throw new Error('Version-control repository not found.');
@@ -492,35 +468,30 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       const installationId = parsePositiveInteger(installation.externalId);
       if (installationId === null) throw new Error('GitHub installation id is invalid.');
       return {
-        connection: { type: 'app-installation', installationId },
+        connection: { type: 'app-installation', installationId, orgId },
         sourceId: repository.slug,
       };
     },
     getRepositoryAccess: async ({ orgId, repositoryId }) => {
       // Every session materialization requests access; reuse a recent grant
-      // instead of re-minting through the Platform each time. The TTL keeps
-      // a wide margin under GitHub's ~60min installation-token lifetime.
-      const cacheKey = `${orgId}:${repositoryId}`;
+      // instead of re-minting through the Platform each time. The key names
+      // the repository's installation now, so a grant for the installation it
+      // moved off is never handed out, nor a mint that started before the move.
+      const repository = await this.storage.repositories.get({ orgId, id: repositoryId });
+      if (!repository) throw new Error('Version-control repository not found.');
+      const cloneUrl = `https://github.com/${repository.slug}.git`;
+      const installation = await this.storage.installations.get({ orgId, id: repository.installationId });
+      if (!installation) throw new Error('Version-control installation not found.');
+      const installationId = parsePositiveInteger(installation.externalId);
+      if (installationId === null) throw new Error('GitHub installation id is invalid.');
+      const repositoryName = splitRepository(repository.slug).repo;
+      const accessKey = (externalId: string) => this.#accessCacheKey(orgId, `one:${externalId}:${repositoryId}`);
+      const cacheKey = await accessKey(installation.externalId);
       return this.#mintOnce(cacheKey, async () => {
-        const repository = await this.storage.repositories.get({ orgId, id: repositoryId });
-        if (!repository) throw new Error('Version-control repository not found.');
-        const cloneUrl = `https://github.com/${repository.slug}.git`;
-        const installation = await this.storage.installations.get({ orgId, id: repository.installationId });
-        if (!installation) throw new Error('Version-control installation not found.');
-        const installationId = parsePositiveInteger(installation.externalId);
-        if (installationId === null) throw new Error('GitHub installation id is invalid.');
-        const repositoryName = splitRepository(repository.slug).repo;
-
         try {
-          const token = await this.#requestInstallationToken(installationId, [repositoryName]);
-          const access: RepositoryAccess = {
-            cloneUrl,
-            authorization: { scheme: 'bearer', token: token.token },
-          };
-          setBounded(this.#repositoryAccessCache, cacheKey, {
-            access,
-            expiresAt: Date.now() + REPOSITORY_ACCESS_CACHE_TTL_MS,
-          });
+          const grant = await this.#repositoryGrant({ orgId, installationId }, [repositoryName]);
+          const access: RepositoryAccess = { cloneUrl, authorization: { scheme: 'bearer', token: grant.token } };
+          this.#cacheAccess(cacheKey, access, grant.expiresAt);
           return access;
         } catch (err) {
           // Recover from stale installation: when a GitHub App is uninstalled and reinstalled,
@@ -541,9 +512,9 @@ export class PlatformGithubIntegration implements FactoryIntegration {
             const candidateInstallationId = parsePositiveInteger(candidate.externalId);
             if (candidateInstallationId === null) continue;
 
-            let token: { token: string };
+            let grant: { token: string; expiresAt: number | undefined };
             try {
-              token = await this.#requestInstallationToken(candidateInstallationId, [repositoryName]);
+              grant = await this.#repositoryGrant({ orgId, installationId: candidateInstallationId }, [repositoryName]);
             } catch (candidateErr) {
               if (isDeadInstallation(candidateErr)) continue;
               throw candidateErr;
@@ -556,14 +527,8 @@ export class PlatformGithubIntegration implements FactoryIntegration {
               newInstallationId: candidate.id,
             });
 
-            const access: RepositoryAccess = {
-              cloneUrl,
-              authorization: { scheme: 'bearer', token: token.token },
-            };
-            setBounded(this.#repositoryAccessCache, cacheKey, {
-              access,
-              expiresAt: Date.now() + REPOSITORY_ACCESS_CACHE_TTL_MS,
-            });
+            const access: RepositoryAccess = { cloneUrl, authorization: { scheme: 'bearer', token: grant.token } };
+            this.#cacheAccess(await accessKey(candidate.externalId), access, grant.expiresAt);
             return access;
           }
           throw err;
@@ -573,26 +538,25 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     getRepositoriesAccess: async ({ orgId, repositoryIds }) => {
       const ids = [...new Set(repositoryIds)];
       if (ids.length === 0 || ids.length > MAX_REPOSITORIES_PER_TOKEN) return undefined;
-      const cacheKey = `${orgId}:${[...ids].sort().join(',')}`;
+      const repositories = await Promise.all(ids.map(id => this.storage.repositories.get({ orgId, id })));
+      if (repositories.some(repository => !repository)) throw new Error('Version-control repository not found.');
+      const found = repositories as NonNullable<(typeof repositories)[number]>[];
+      // One token covers one installation; an environment spanning several
+      // cannot be served by a single credential.
+      const installationIds = new Set(found.map(repository => repository.installationId));
+      if (installationIds.size !== 1) return undefined;
+      const installation = await this.storage.installations.get({ orgId, id: found[0]!.installationId });
+      if (!installation) throw new Error('Version-control installation not found.');
+      const installationId = parsePositiveInteger(installation.externalId);
+      if (installationId === null) throw new Error('GitHub installation id is invalid.');
+      // Its own kind of key: a set's grant carries every repository's access, a single repository's doesn't.
+      const cacheKey = await this.#accessCacheKey(orgId, `set:${installation.externalId}:${[...ids].sort().join(',')}`);
       return this.#mintOnce(cacheKey, async () => {
-        const repositories = await Promise.all(ids.map(id => this.storage.repositories.get({ orgId, id })));
-        if (repositories.some(repository => !repository)) throw new Error('Version-control repository not found.');
-        const found = repositories as NonNullable<(typeof repositories)[number]>[];
-        // One token covers one installation; an environment spanning several
-        // cannot be served by a single credential.
-        const installationIds = new Set(found.map(repository => repository.installationId));
-        if (installationIds.size !== 1) return undefined;
-        const installation = await this.storage.installations.get({ orgId, id: found[0]!.installationId });
-        if (!installation) throw new Error('Version-control installation not found.');
-        const installationId = parsePositiveInteger(installation.externalId);
-        if (installationId === null) throw new Error('GitHub installation id is invalid.');
-
-        const token = await this.#requestInstallationToken(
-          installationId,
+        const grant = await this.#repositoryGrant(
+          { orgId, installationId },
           found.map(repository => splitRepository(repository.slug).repo),
         );
-        const authorization = { scheme: 'bearer' as const, token: token.token };
-        const expiresAt = Date.now() + REPOSITORY_ACCESS_CACHE_TTL_MS;
+        const authorization = { scheme: 'bearer' as const, token: grant.token };
         // Each repository's access under the shared token, handed only to the
         // caller that asked for the set. It is never cached under a single
         // repository's key, where it would widen that repository's own token.
@@ -606,13 +570,14 @@ export class PlatformGithubIntegration implements FactoryIntegration {
             ]),
           ),
         };
-        setBounded(this.#repositoryAccessCache, cacheKey, { access, expiresAt });
+        this.#cacheAccess(cacheKey, access, grant.expiresAt);
         return access;
       });
     },
     listPullRequests: input => this.#listPullRequests(input),
     getPullRequest: input => this.#getPullRequest(input),
-    getPullRequestAssigneeLogins: userIds => this.#pullRequestAssigneeLogins(userIds),
+    isFactoryAuthor: async ({ login }) => this.isFactoryCommentAuthor(login),
+    getPullRequestAssigneeLogins: ({ orgId, userIds }) => this.#orgAssigneeLogins(orgId, userIds),
     createPullRequest: input => this.#createPullRequest(input),
     updatePullRequest: input => this.#updatePullRequest(input),
     closePullRequest: input => this.#updatePullRequest({ ...input, state: 'closed' }),
@@ -637,7 +602,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     requestReviewers: input => this.#requestedReviewers('POST', input),
     removeRequestedReviewers: input => this.#requestedReviewers('DELETE', input),
     publishCommitCheck: input => this.#publishCommitCheck(input),
-  };
+  });
 
   constructor(
     options: {
@@ -645,13 +610,46 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       slug?: string;
       /** Connect client, or options for one; defaults to the platform environment. */
       connect?: PlatformConnectOption;
+      /** GitHub REST API the Connect GitHub App's tokens call. Defaults to `https://api.github.com`. */
+      githubApiUrl?: string;
+      /** How to read the project's Connect events; defaults to the platform environment. */
+      events?: ConnectEventWorkerOptions;
     } = {},
   ) {
+    super({
+      id: 'github',
+      providerKeys: PLATFORM_GITHUB_PROVIDER_KEYS,
+      connectProviders: [{ provider: FACTORY_GITHUB_PROVIDER_KEY, integrationId: FACTORY_GITHUB_PROVIDER_KEY }],
+      ...(options.connect ? { connect: options.connect } : {}),
+    });
     assertNoRuleOverrides('PlatformGithubIntegration', options);
     this.#rules = defaultGithubRules;
-    this.#client = createPlatformConnectClient(options.connect);
-    this.#endpointHost = new URL(this.#client.baseUrl).host;
+    this.#legacy = new LegacyGithubTransport(this.connect);
+    this.#endpointHost = new URL(this.connect.baseUrl).host;
     this.#slug = options.slug;
+    // The worker reads the project the switch links connections to, so its webhooks reach the orgs that switched.
+    const projectId = this.connect.projectId;
+    if (options.events?.projectId && projectId && options.events.projectId !== projectId) {
+      throw new Error(
+        `PlatformGithubIntegration: events.projectId (${options.events.projectId}) must be the Connect project (${projectId}).`,
+      );
+    }
+    this.#eventsOptions = { ...options.events, ...(projectId ? { projectId } : {}) };
+    this.#githubApiUrl = options.githubApiUrl;
+    this.#switch = new PlatformGithubSwitch({
+      integrationId: this.id,
+      connect: this.connect,
+      tokens: this.#tokens,
+      listConnections: () => this.listConnections({ fresh: true }),
+      orgConnections: {
+        unlinked: projectConnections => this.binding.unlinkedOrgConnectionDetails(projectConnections),
+        // An admin choosing a connection is explicit, so one someone detached before is linked too.
+        link: connectionId => this.linkOrgConnections({ only: new Set([connectionId]), relinkDetached: true }),
+      },
+      modes: this.#modes,
+      storage: () => this.#factoryStorage,
+      ...(options.githubApiUrl ? { githubApiUrl: options.githubApiUrl } : {}),
+    });
     // Identity is deliberately NOT taken from `options.slug`. That slug names
     // the deployment's own self-hosted GitHub App, which is a different App
     // than the one this integration posts as — and on a Platform deployment it
@@ -660,6 +658,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     // App, so it names itself, with an override for non-production Apps.
     this.identity = new GithubAppIdentity(
       process.env.MASTRA_PLATFORM_GITHUB_APP_SLUG?.trim() || PLATFORM_GITHUB_APP_SLUG,
+      [process.env.MASTRA_FACTORY_GITHUB_APP_SLUG?.trim() || FACTORY_GITHUB_APP_SLUG],
     );
     this.authorizedBots = parseAuthorizedBotsEnv(process.env.MASTRACODE_GITHUB_AUTHORIZED_BOTS) ?? [];
     this.#pollingEnabled = process.env.MASTRA_PLATFORM_GITHUB_POLLING_ENABLED?.trim().toLowerCase() !== 'false';
@@ -700,12 +699,39 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   }
 
   get storage(): SourceControlStorageHandle {
-    if (!this.#storage) throw new Error('PlatformGithubIntegration source-control storage has not been initialized.');
-    return this.#storage;
+    return this.versionControl.storage;
   }
 
   get sourceControlStorage(): SourceControlStorageHandle {
     return this.storage;
+  }
+
+  /**
+   * The app connection serves a whole org, so only its admin connects or
+   * reconnects one. A Factory org that starts an app connection claims it, so
+   * only that org switches to it, lists it or reconnects it.
+   */
+  platformConnectProviders(): PlatformConnectProviderRegistration[] {
+    return super.platformConnectProviders().map(provider => ({
+      ...provider,
+      organizationAdminOnly: true,
+      orgConnections: async ({ orgId, connectionIds }) => {
+        const [owners, record] = await Promise.all([
+          this.#modes.connectionOwners(connectionIds),
+          this.#modes.get(orgId),
+        ]);
+        // An org also uses a connection it switched to without claiming it: one on an account it held on the
+        // legacy app.
+        const recorded = new Set(record.installations?.map(installation => installation.connectionId));
+        return new Set(connectionIds.filter(id => owners.get(id) === orgId || recorded.has(id)));
+      },
+      onConnectSession: async ({ orgId, connectionId }) => {
+        // A new session's connection id is fresh, so only a storage race can leave another owner.
+        if (!(await this.#modes.claimConnection(orgId, connectionId))) {
+          throw new Error(`Another organization owns GitHub app connection ${connectionId}.`);
+        }
+      },
+    }));
   }
 
   get integrationStorage(): GithubSubscriptionStorage {
@@ -730,7 +756,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       : (await this.storage.repositories.findByExternalId({ orgId, externalId: target.repository }))?.slug;
     if (!repository) return null;
     return {
-      connection: { type: 'app-installation', installationId: 1 },
+      connection: { type: 'app-installation', installationId: 1, orgId },
       sourceId: repository,
       issueId: target.issueId,
     };
@@ -740,20 +766,22 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     this.#integrationStorage = storage as unknown as GithubSubscriptionStorage;
     logPlatformBootInfo('Platform GitHub integration initialized', {
       endpointHost: this.#endpointHost,
-      pollingEnabled: this.#pollingEnabled,
-      pollingIntervalMs: this.#pollingIntervalMs,
       pullRequestReconcileEnabled: this.#pullRequestReconcileEnabled,
       issueReconcileEnabled: this.#issueReconcileEnabled,
     });
   }
 
   routes(ctx: IntegrationContext): ApiRoute[] {
+    this.#factoryStorage = ctx.factoryStorage;
     const ingestFactoryEvent = attachGithubRules(this, ctx);
     this.#ingestFactoryEvent = ingestFactoryEvent;
     return [
       this.#statusRoute(ctx),
       this.#connectRoute(ctx),
       this.#connectUserRoute(ctx),
+      ...this.#userPatRoutes(ctx),
+      ...this.#userConnectionRoutes(ctx),
+      ...this.#switchRoutes(ctx),
       ...buildGithubRoutes({
         auth: ctx.auth,
         sandbox: ctx.sandbox,
@@ -808,19 +836,52 @@ export class PlatformGithubIntegration implements FactoryIntegration {
           });
         }
 
+        const mode = this.#integrationStorage ? (await this.#modes.get(tenant.orgId)).mode : 'legacy';
         const [{ installations, hiddenPersonalInstallReason }, userConnection] = await Promise.all([
           this.#syncInstallations(tenant.orgId, tenant.userId),
-          this.#fetchUserConnection(tenant.userId),
+          mode === 'connect'
+            ? this.#ownGithub(tenant.orgId, tenant.userId).then(
+                own =>
+                  // Writes look the connection up first, so while that lookup fails they can't run as the user.
+                  'connectionError' in own
+                    ? { connected: false, githubUsername: null }
+                    : {
+                  connected: own.connection?.status === 'active' || own.pat.configured,
+                  // Writes run as the active connection first, then the token, so name the identity they use.
+                  githubUsername:
+                    (own.connection?.status === 'active' ? own.connection.accountLabel : own.pat.login) ?? null,
+                      },
+                () => ({ connected: false, githubUsername: null }),
+              )
+            : this.#fetchUserConnection(tenant.userId),
         ]);
+        // A switched org's accounts are Connect connections in the Factory project, so the UI can
+        // send an admin to each one's page on the platform.
+        const connectionIds =
+          mode === 'connect'
+            ? new Map(
+                ((await this.#modes.get(tenant.orgId)).installations ?? []).map(installation => [
+                  String(installation.installationId),
+                  installation.connectionId,
+                ]),
+              )
+            : undefined;
+        const platformProjectId = mode === 'connect' ? this.binding.connect.projectId : undefined;
         return c.json({
           enabled: true,
+          mode,
+          ...(platformProjectId ? { platformProjectId } : {}),
           sandboxEnabled: !!ctx.sandbox,
           connected: installations.length > 0,
-          installations: installations.map(installation => ({
-            installationId: Number(installation.externalId),
-            accountLogin: installation.accountName,
-            accountType: installation.accountType,
-          })),
+          installations: installations.map(installation => {
+            const connectionId = connectionIds?.get(installation.externalId);
+            return {
+              installationId: Number(installation.externalId),
+              accountLogin: installation.accountName,
+              accountType: installation.accountType,
+              ...(connectionId ? { connectionId } : {}),
+            };
+          }),
           userConnected: userConnection.connected,
           userGithubUsername: userConnection.githubUsername,
           reason: githubStatusReason(installations.length > 0, hiddenPersonalInstallReason),
@@ -838,6 +899,17 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         await ctx.auth.ensureUser(loose(c));
         const tenant = ctx.auth.tenant(loose(c));
         if (!tenant?.orgId) return c.json({ error: 'unauthorized' }, 401);
+        // Where Factory offers the GitHub app on Connect, GitHub is set up on it; the legacy app isn't installed or
+        // managed from Factory any more.
+        if (this.#integrationStorage) {
+          return c.json(
+            {
+              error: 'legacy_github_app_retired',
+              message: 'Factory uses the GitHub app on Mastra Connect. Connect it from Settings → Source control.',
+            },
+            410,
+          );
+        }
 
         const redirectTo = c.req.query('redirectTo') || c.req.query('return_to') || '/';
         const originator = routeBaseUrl(ctx, c.req.url);
@@ -851,10 +923,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
           redirectTo,
           originator,
         });
-        const { url } = await this.#client.request<{ url: string }>(
-          'GET',
-          `${API_PREFIX}/github-app/install-url?${query}`,
-        );
+        const url = await this.#legacy.installUrl(query);
         return c.redirect(url);
       },
     });
@@ -881,13 +950,284 @@ export class PlatformGithubIntegration implements FactoryIntegration {
           redirectTo,
           originator,
         });
-        const { url } = await this.#client.request<{ url: string }>(
-          'GET',
-          `${API_PREFIX}/github-app/authenticate?${query}`,
-        );
+        const url = await this.#legacy.authenticateUrl(query);
         return c.redirect(url);
       },
     });
+  }
+
+  /**
+   * The signed-in user's own GitHub PAT, for orgs on the Connect GitHub App:
+   * writes made for them run with it when they have no end-user connection.
+   * Saving checks the token against GitHub; the token is never sent back.
+   */
+  #userPatRoutes(ctx: IntegrationContext): ApiRoute[] {
+    const caller = async (c: ReturnType<typeof loose>) => {
+      await ctx.auth.ensureUser(loose(c));
+      const tenant = ctx.auth.tenant(loose(c));
+      return tenant?.orgId && tenant.userId ? { orgId: tenant.orgId, userId: tenant.userId } : null;
+    };
+    return [
+      registerApiRoute('/web/github/user-pat', {
+        method: 'GET',
+        requiresAuth: false,
+        handler: async c => {
+          const user = await caller(c);
+          if (!user) return c.json({ error: 'unauthorized' }, 401);
+          return c.json(await getGithubUserPatStatus(this.integrationStorage, user.orgId, user.userId));
+        },
+      }),
+      registerApiRoute('/web/github/user-pat', {
+        method: 'POST',
+        requiresAuth: false,
+        handler: async c => {
+          const user = await caller(c);
+          if (!user) return c.json({ error: 'unauthorized' }, 401);
+          let json: unknown;
+          try {
+            json = await c.req.json();
+          } catch {
+            return c.json({ error: 'Invalid JSON body' }, 400);
+          }
+          const body = userPatBodySchema.safeParse(json);
+          if (!body.success) return c.json({ error: body.error.issues[0]?.message ?? 'A token is required' }, 400);
+          const { token } = body.data;
+
+          let login: string;
+          try {
+            const octokit = new Octokit({
+              auth: token,
+              request: { timeout: 15_000 },
+              ...(this.#githubApiUrl ? { baseUrl: this.#githubApiUrl } : {}),
+            });
+            login = (await octokit.request('GET /user')).data.login;
+          } catch (error) {
+            const status = githubErrorStatus(toGithubApiError(error));
+            if (status === 401 || status === 403) return c.json({ error: 'GitHub rejected this token.' }, 400);
+            logPlatformWarn('Could not check a GitHub token with GitHub', { orgId: user.orgId, status });
+            return c.json({ error: 'Could not reach GitHub to check this token. Try again.' }, 502);
+          }
+          await setGithubUserPat(this.integrationStorage, user.orgId, user.userId, token, login);
+          this.#tokens.invalidateUser(user.orgId, user.userId);
+          return c.json(await getGithubUserPatStatus(this.integrationStorage, user.orgId, user.userId));
+        },
+      }),
+      registerApiRoute('/web/github/user-pat', {
+        method: 'DELETE',
+        requiresAuth: false,
+        handler: async c => {
+          const user = await caller(c);
+          if (!user) return c.json({ error: 'unauthorized' }, 401);
+          await clearGithubUserPat(this.integrationStorage, user.orgId, user.userId);
+          this.#tokens.invalidateUser(user.orgId, user.userId);
+          return c.json(await getGithubUserPatStatus(this.integrationStorage, user.orgId, user.userId));
+        },
+      }),
+    ];
+  }
+
+  /**
+   * The signed-in user's own end-user `github` connection: writes made
+   * for them in a switched org run as them. Starting one mints a connect
+   * session scoped to the user, so the connection is theirs, not the org's.
+   */
+  #userConnectionRoutes(ctx: IntegrationContext): ApiRoute[] {
+    const caller = async (c: ReturnType<typeof loose>) => {
+      await ctx.auth.ensureUser(loose(c));
+      const tenant = ctx.auth.tenant(loose(c));
+      return tenant?.orgId && tenant.userId ? { orgId: tenant.orgId, userId: tenant.userId } : null;
+    };
+    return [
+      registerApiRoute('/web/github/user-connection', {
+        method: 'GET',
+        requiresAuth: false,
+        handler: async rawContext => {
+          const c = loose(rawContext);
+          const user = await caller(c);
+          if (!user) return c.json({ error: 'unauthorized' }, 401);
+          try {
+            return c.json(await this.#ownGithub(user.orgId, user.userId));
+          } catch (error) {
+            return c.json({ error: 'platform_request_failed', message: platformErrorMessage(error) }, 502);
+          }
+        },
+      }),
+      registerApiRoute('/web/github/user-connection/connect-session', {
+        method: 'POST',
+        requiresAuth: false,
+        handler: async rawContext => {
+          const c = loose(rawContext);
+          const user = await caller(c);
+          if (!user) return c.json({ error: 'unauthorized' }, 401);
+          try {
+            const session = await this.connect
+              .withResource(user.userId)
+              .createConnectSession(FACTORY_GITHUB_PROVIDER_KEY);
+            this.#tokens.invalidateUser(user.orgId, user.userId);
+            c.header('Cache-Control', 'no-store');
+            return c.json(session, 201);
+          } catch (error) {
+            const status = platformErrorStatus(error);
+            return c.json(
+              { error: 'platform_request_failed', message: platformErrorMessage(error) },
+              status === 403 ? 403 : 502,
+            );
+          }
+        },
+      }),
+    ];
+  }
+
+  /** The user's own end-user `github` connection and pasted PAT, as the UI shows them. */
+  async #ownGithub(orgId: string, userId: string) {
+    const [connections, pat] = await Promise.all([
+      this.connect
+        .withResource(userId)
+        .listConnections()
+        .then(
+          list => ({ list }),
+          (error: unknown) => ({ error }),
+        ),
+      getGithubUserPatStatus(this.integrationStorage, orgId, userId),
+    ]);
+    // A failed lookup doesn't mean there is no connection: say so, and still report the token.
+    if ('error' in connections) {
+      return { connection: null, connectionError: platformErrorMessage(connections.error), pat };
+    }
+    const own = connections.list.find(
+      connection => connection.integrationId === FACTORY_GITHUB_PROVIDER_KEY && connection.resourceId === userId,
+    );
+    return {
+      connection: own ? { id: own.id, status: own.status, accountLabel: own.accountLabel ?? null } : null,
+      pat,
+    };
+  }
+
+  /**
+   * The org admin's move from the legacy GitHub App to the Mastra Factory
+   * apps. `GET` reports the mode, the apps' connections and what still blocks
+   * the switch; `POST` switches, once, and never back.
+   */
+  #switchRoutes(ctx: IntegrationContext): ApiRoute[] {
+    const tenantOf = async (c: ReturnType<typeof loose>) => {
+      if (!ctx.auth.enabled()) return { response: c.json({ error: 'auth_disabled' }, 403) } as const;
+      await ctx.auth.ensureUser(loose(c));
+      const tenant = ctx.auth.tenant(loose(c));
+      if (!tenant) return { response: c.json({ error: 'unauthorized' }, 401) } as const;
+      if (!tenant.orgId) return { response: c.json({ error: 'organization_required' }, 403) } as const;
+      if (!ctx.factoryStorage) return { response: c.json({ error: 'storage_unavailable' }, 503) } as const;
+      return {
+        tenant: { orgId: tenant.orgId, userId: tenant.userId },
+        storage: ctx.factoryStorage,
+        admin: await ctx.auth.isOrganizationAdmin(loose(c), tenant.orgId),
+      } as const;
+    };
+    const adminRequired = (c: ReturnType<typeof loose>) =>
+      c.json(
+        {
+          error: 'organization_admin_required',
+          message: 'Organization administrator access is required to switch GitHub apps.',
+        },
+        403,
+      );
+    return [
+      // Uses an org app connection made through Mastra Connect elsewhere, by linking it to this Factory's project.
+      registerApiRoute('/web/integrations/platform/github/switch/connections', {
+        method: 'POST',
+        requiresAuth: false,
+        handler: async rawContext => {
+          const c = loose(rawContext);
+          const resolved = await tenantOf(c);
+          if ('response' in resolved) return resolved.response;
+          if (!resolved.admin) return adminRequired(c);
+          const body = useConnectionBodySchema.safeParse(await c.req.json().catch(() => null));
+          if (!body.success) {
+            return c.json({ error: 'invalid_body', message: 'connectionId must be a non-empty string.' }, 400);
+          }
+          try {
+            const result = await this.#switch.useConnection(resolved.tenant.orgId, body.data.connectionId);
+            if (result.status === 'not_found') return c.json({ error: 'connection_not_found' }, 404);
+            if (result.status === 'not_linked') return c.json({ error: 'link_failed', message: result.reason }, 502);
+            logPlatformInfo('Linked an org GitHub app connection to the Factory project', {
+              orgId: resolved.tenant.orgId,
+              connectionId: body.data.connectionId,
+            });
+            return c.json({ linked: true });
+          } catch (error) {
+            return c.json({ error: 'platform_request_failed', message: platformErrorMessage(error) }, 502);
+          }
+        },
+      }),
+      registerApiRoute('/web/integrations/platform/github/switch', {
+        method: 'GET',
+        requiresAuth: false,
+        handler: async rawContext => {
+          const c = loose(rawContext);
+          const resolved = await tenantOf(c);
+          if ('response' in resolved) return resolved.response;
+          if (!resolved.admin) return adminRequired(c);
+          try {
+            return c.json(await this.#switch.status(resolved.storage, resolved.tenant.orgId));
+          } catch (error) {
+            return c.json({ error: 'platform_request_failed', message: platformErrorMessage(error) }, 502);
+          }
+        },
+      }),
+      registerApiRoute('/web/integrations/platform/github/switch', {
+        method: 'POST',
+        requiresAuth: false,
+        handler: async rawContext => {
+          const c = loose(rawContext);
+          const resolved = await tenantOf(c);
+          if ('response' in resolved) return resolved.response;
+          if (!resolved.admin) return adminRequired(c);
+          const { orgId, userId } = resolved.tenant;
+          let result: GithubSwitchResult;
+          try {
+            result = await this.#switch.switch(resolved.storage, { orgId, userId });
+          } catch (error) {
+            return c.json({ error: 'switch_failed', message: platformErrorMessage(error) }, 502);
+          }
+          if (result.status === 'blocked') {
+            return c.json({ error: 'switch_preconditions_failed', plan: result.plan }, 409);
+          }
+          if (result.status === 'conflict') {
+            return c.json({ error: 'installation_conflict', conflicts: result.conflicts }, 409);
+          }
+          if (result.status === 'already_switched') {
+            return c.json({ switched: false, mode: result.record.mode, switchedAt: result.record.switchedAt ?? null });
+          }
+          logPlatformInfo('Org switched GitHub to the Connect GitHub App', {
+            orgId,
+            installations: result.record.installations?.length ?? 0,
+          });
+          // The switch has committed; a failed audit write must not report it as failed.
+          try {
+            await ctx.hooks?.emitAudit?.({
+              context: c,
+              input: {
+                action: 'factory.integration.github_apps_switched',
+                targets: (result.record.installations ?? []).map(installation => ({
+                  type: 'github_installation',
+                  id: String(installation.installationId),
+                  name: installation.accountLogin,
+                })),
+                metadata: {
+                  installations: result.record.installations?.length ?? 0,
+                  installationRowsMoved: result.plan.moves.reduce((sum, move) => sum + move.installationIds.length, 0),
+                },
+              },
+            });
+          } catch (error) {
+            logPlatformWarn('Failed to record the GitHub app switch audit event', {
+              orgId,
+              error: platformErrorMessage(error),
+            });
+          }
+          return c.json({ switched: true, mode: result.record.mode, switchedAt: result.record.switchedAt ?? null });
+        },
+      }),
+    ];
   }
 
   /**
@@ -896,10 +1236,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
    */
   async #fetchUserConnection(userId: string): Promise<PlatformGithubUserConnection> {
     try {
-      const connection = await this.#client.request<PlatformGithubUserConnection>(
-        'GET',
-        `${API_PREFIX}/github-app/user-connection?${new URLSearchParams({ userId })}`,
-      );
+      const connection: PlatformGithubUserConnection = await this.#legacy.userConnection(userId);
       if (!connection.connected && connection.reason) {
         logPlatformWarn('Platform GitHub user connection verification failed', {
           userId,
@@ -913,11 +1250,21 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   }
 
   async hasActiveConnections(): Promise<boolean> {
-    const result = await this.#client.request<{ installations: PlatformGithubInstallation[] }>(
-      'GET',
-      `${API_PREFIX}/github-app/installations`,
-    );
+    const result = await this.#legacy.listInstallations();
     return result.installations.some(installation => installation.usable && !installation.suspendedAt);
+  }
+
+  /** The org's mode, with a switched org's newly installed accounts recorded; never fails over a refresh. */
+  async #refreshedMode(orgId: string): Promise<PlatformGithubModeRecord> {
+    try {
+      return await this.#switch.refresh(orgId);
+    } catch (error) {
+      logPlatformWarn("Platform GitHub: could not refresh a switched org's installations", {
+        orgId,
+        error: platformErrorMessage(error),
+      });
+      return this.#modes.get(orgId);
+    }
   }
 
   async #syncInstallations(
@@ -927,14 +1274,20 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     installations: SourceControlInstallation[];
     hiddenPersonalInstallReason?: PlatformHiddenPersonalInstallReason;
   }> {
-    const result = await this.#client.request<{
-      installations: PlatformGithubInstallation[];
-      /** Platform sends null when it withholds nothing. */
-      hiddenPersonalInstallReason?: PlatformHiddenPersonalInstallReason | null;
-    }>('GET', `${API_PREFIX}/github-app/installations`);
-    const usableInstallations = result.installations.filter(
-      installation => installation.usable && !installation.suspendedAt,
-    );
+    // A switched org's installations are the Connect GitHub App's; listing the
+    // legacy app here would re-create the rows the switch moved. Like the
+    // legacy listing, it picks up the accounts the app was installed on since.
+    const record = this.#integrationStorage ? await this.#refreshedMode(orgId) : undefined;
+    const result =
+      record?.mode === 'connect'
+        ? { installations: await this.#sourceInstallations(orgId), hiddenPersonalInstallReason: undefined }
+        : await this.#legacy.listInstallations().then(listed => ({
+            ...listed,
+            installations: listed.installations.filter(
+              installation => installation.usable && !installation.suspendedAt,
+            ),
+          }));
+    const usableInstallations = result.installations;
     const installations = await Promise.all(
       usableInstallations.map(installation =>
         this.versionControl.registerInstallation({
@@ -951,18 +1304,30 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     return { installations, hiddenPersonalInstallReason: result.hiddenPersonalInstallReason ?? undefined };
   }
 
+  /**
+   * Polls the legacy GitHub App's event log of each linked repository, and
+   * runs the reconcile sweeps. Switched orgs' `github` events arrive from the
+   * events service ({@link #connectEventWorker}).
+   */
   workers(ctx: IntegrationContext): MastraWorker[] {
+    return [...this.#legacyEventWorkers(ctx), ...(ctx.controller ? [this.#connectEventWorker(ctx)] : [])];
+  }
+
+  #legacyEventWorkers(ctx: IntegrationContext): MastraWorker[] {
     if (!this.#pollingEnabled && !this.#pullRequestReconcileEnabled && !this.#issueReconcileEnabled) return [];
     if (!ctx.controller) {
       throw new Error('Platform GitHub event polling requires the mounted Mastra Code controller.');
     }
     return [
       new PlatformGithubEventWorker({
-        client: this.#client,
-        controller: ctx.controller,
-        github: this,
+        client: this.connect,
+        handle: legacyGithubEventHandler({
+          delivery: { controller: ctx.controller, github: this, ingestFactoryEvent: attachGithubRules(this, ctx) },
+          repositories: this.#linkedRepositories,
+          modes: this.#modes,
+        }),
+        refreshRepositoryNames: targets => this.#refreshRepositoryNames(targets),
         storage: ctx.storage.generic as unknown as PlatformGithubEventStorage,
-        ingestFactoryEvent: attachGithubRules(this, ctx),
         reconcileFactoryState: this.#pullRequestReconcileEnabled
           ? attachGithubReconciler(this, ctx, input => this.fetchPullRequestState(input))
           : undefined,
@@ -1001,6 +1366,76 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     ];
   }
 
+  /**
+   * Reads the project's Connect events and handles `github` webhooks, for
+   * orgs that switched to the Connect GitHub App. Its cursor lives in memory,
+   * so it starts at the newest event: the reconcile sweeps, which run when the
+   * legacy worker starts and on their cadence after, repair what it skipped.
+   */
+  #connectEventWorker(ctx: IntegrationContext): MastraWorker {
+    return new ConnectEventWorker<Record<string, unknown>>(
+      {
+        [FACTORY_GITHUB_PROVIDER_KEY]: async ({ event }) => {
+          // End-user connections carry users' tokens, not the app's webhooks.
+          if (event.resourceId) return;
+          await this.#handleConnectEvent({ ...event, dedupeKey: event.sourceEventId ?? event.id }, ctx);
+        },
+      },
+      {
+        ...this.#eventsOptions,
+        onGap: gap => {
+          logPlatformWarn('Platform GitHub: missed Connect events; the reconcile sweeps repair what they changed', {
+            ...gap,
+          });
+        },
+      },
+    );
+  }
+
+  /** One `github` webhook, for orgs that switched to the Connect GitHub App. */
+  async #handleConnectEvent(
+    event: PlatformConnectEventDelivery,
+    ctx: IntegrationContext,
+  ): Promise<void> {
+    if (!ctx.controller) {
+      throw new Error('Platform GitHub events require the mounted Mastra Code controller.');
+    }
+    this.#connectEvents ??= connectGithubEventHandler({
+      delivery: { controller: ctx.controller, github: this, ingestFactoryEvent: attachGithubRules(this, ctx) },
+      repositories: this.#linkedRepositories,
+      modes: this.#modes,
+      logger: {
+        debug: () => {},
+        warn: (message: string, fields?: Record<string, unknown>) => logPlatformWarn(message, fields),
+        error: (message: string, fields?: Record<string, unknown>) => logPlatformError(message, fields),
+      },
+    });
+    await this.#connectEvents(event);
+  }
+
+  /** Repositories renamed on GitHub keep their id; sweep them under the name the platform reports now. */
+  async #refreshRepositoryNames(targets: ReconcileRepository[]): Promise<void> {
+    for (const installationId of new Set(targets.map(target => target.installationId))) {
+      try {
+        const names = new Map(
+          (await this.#installationRepositories(installationId)).map(repository => [
+            repository.id,
+            repository.fullName,
+          ]),
+        );
+        for (const target of targets) {
+          const name = target.installationId === installationId ? names.get(target.id) : undefined;
+          if (name) target.fullName = name;
+        }
+      } catch (error) {
+        logPlatformWarn('Platform GitHub repository name refresh failed', {
+          installationId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+
   #dependabotSync(ctx: IntegrationContext): DependabotSync | undefined {
     const ingest = attachDependabotRules(ctx);
     if (!ingest) return undefined;
@@ -1025,16 +1460,9 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     repository: string;
     state: 'open' | 'closed';
   }): Promise<GithubDependabotAlert[]> {
-    const { owner, repo } = splitRepository(input.repository);
-    // GitHub has no "closed" alert state; closed covers the three terminal states. The 100 most
-    // recently updated are enough to close cards for recently fixed or dismissed alerts.
-    const state = input.state === 'open' ? 'open' : 'fixed,dismissed,auto_dismissed';
-    const query = new URLSearchParams({ state, per_page: '100', sort: 'updated', direction: 'desc' });
-    const result = await this.#client.request<{ alerts: GithubDependabotAlert[] }>(
-      'GET',
-      `${API_PREFIX}/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/dependabot/alerts?${query}`,
-    );
-    return result.alerts;
+    splitRepository(input.repository);
+    const github = await this.#github(installationConnection(input.installationId), input.repository);
+    return github.listDependabotAlerts({ repository: input.repository }, input.state);
   }
 
   /**
@@ -1047,49 +1475,30 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     repository: string;
     number: number;
   }): Promise<ReconcilePullRequestState | undefined> {
-    let repository: { owner: string; repo: string };
     try {
-      repository = splitRepository(input.repository);
+      splitRepository(input.repository);
     } catch {
       return undefined;
     }
     try {
-      const result = await this.#client.request<{
-        title?: string;
-        html_url?: string;
-        state?: string;
-        draft?: boolean;
-        merged?: boolean;
-        created_at?: string;
-        user?: { login?: string } | null;
-        assignees?: Array<{ login?: string }> | null;
-        requested_reviewers?: Array<{ login?: string }> | null;
-        labels?: Array<{ name?: string } | string> | null;
-        merged_by?: { login?: string } | null;
-        head?: { ref?: string };
-        base?: { ref?: string };
-      }>(
-        'GET',
-        `${API_PREFIX}/github/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/pulls/${input.number}`,
-      );
+      const github = await this.#github(installationConnection(input.installationId), input.repository);
+      // Both transports answer in the normalized shape. A field a transport doesn't supply is left out
+      // rather than sent empty, so the sweep doesn't overwrite what the card already has.
+      const result = await github.getPullRequest({ repository: input.repository }, input.number);
       return {
-        title: result.title ?? `PR ${input.number}`,
-        url: result.html_url ?? `https://github.com/${input.repository}/pull/${input.number}`,
-        state: result.state === 'closed' ? 'closed' : 'open',
-        draft: result.draft === true,
-        merged: result.merged === true,
-        assignees: (result.assignees ?? []).flatMap(assignee => (assignee.login ? [assignee.login] : [])),
-        requestedReviewers: (result.requested_reviewers ?? []).flatMap(reviewer =>
-          reviewer.login ? [reviewer.login] : [],
-        ),
-        labels: (result.labels ?? []).flatMap(label =>
-          typeof label === 'string' ? [label] : label.name ? [label.name] : [],
-        ),
-        headBranch: result.head?.ref ?? '',
-        baseBranch: result.base?.ref ?? '',
+        title: result.title,
+        url: result.htmlUrl,
+        state: result.state,
+        draft: result.draft,
+        merged: result.merged,
+        ...(result.assignees ? { assignees: result.assignees } : {}),
+        ...(result.requestedReviewers ? { requestedReviewers: result.requestedReviewers } : {}),
+        ...(result.labels ? { labels: result.labels } : {}),
+        headBranch: result.head.ref,
+        baseBranch: result.base.ref,
         ...(result.user?.login ? { author: result.user.login } : {}),
-        ...(result.created_at ? { createdAt: result.created_at } : {}),
-        ...(result.merged_by?.login ? { mergedBy: result.merged_by.login } : {}),
+        createdAt: result.createdAt,
+        ...(result.mergedBy ? { mergedBy: result.mergedBy } : {}),
       };
     } catch {
       return undefined;
@@ -1106,41 +1515,25 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     repository: string;
     number: number;
   }): Promise<ReconcileIssueState | undefined> {
-    let repository: { owner: string; repo: string };
     try {
-      repository = splitRepository(input.repository);
+      splitRepository(input.repository);
     } catch {
       return undefined;
     }
     try {
-      const result = await this.#client.request<{
-        title?: string;
-        html_url?: string;
-        state?: string;
-        state_reason?: string | null;
-        created_at?: string;
-        updated_at?: string;
-        user?: { login?: string } | null;
-        assignees?: Array<{ login?: string }> | null;
-        labels?: Array<{ name?: string } | string> | null;
-        pull_request?: unknown;
-      }>(
-        'GET',
-        `${API_PREFIX}/github/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/issues/${input.number}`,
-      );
-      if (result.pull_request) return undefined;
+      const github = await this.#github(installationConnection(input.installationId), input.repository);
+      const result = await github.getIssue({ repository: input.repository }, input.number);
+      if (result.pullRequest) return undefined;
       return {
-        title: result.title ?? `Issue ${input.number}`,
-        url: result.html_url ?? `https://github.com/${input.repository}/issues/${input.number}`,
-        state: result.state === 'closed' ? 'closed' : 'open',
-        ...(result.state_reason ? { stateReason: result.state_reason } : {}),
-        assignees: (result.assignees ?? []).flatMap(assignee => (assignee.login ? [assignee.login] : [])),
-        labels: (result.labels ?? [])
-          .map(label => (typeof label === 'string' ? label : label.name))
-          .filter((name): name is string => Boolean(name)),
+        title: result.title,
+        url: result.htmlUrl,
+        state: result.state,
+        ...(result.stateReason ? { stateReason: result.stateReason } : {}),
+        assignees: result.assignees,
+        labels: result.labels,
         ...(result.user?.login ? { author: result.user.login } : {}),
-        ...(result.created_at ? { createdAt: result.created_at } : {}),
-        ...(result.updated_at ? { updatedAt: result.updated_at } : {}),
+        createdAt: result.createdAt,
+        updatedAt: result.updatedAt,
       };
     } catch {
       return undefined;
@@ -1152,11 +1545,12 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     repository: string;
   }): Promise<Array<ReconcileIssueState & { number: number }>> {
     const issues: Array<ReconcileIssueState & { number: number }> = [];
+    const github = await this.#github(installationConnection(input.installationId), input.repository);
     for (let page = 1; page <= OPEN_ISSUE_DISCOVERY_MAX_PAGES; page += 1) {
-      const query = new URLSearchParams({ state: 'open', page: String(page), per_page: String(PAGE_SIZE) });
-      const result = await this.#client.request<{ issues: GithubIssue[] }>(
-        'GET',
-        `${repositoryPath(input.repository, 'issues')}?${query}`,
+      splitRepository(input.repository);
+      const result = await github.listIssues(
+        { repository: input.repository },
+        { state: 'open', page, perPage: PAGE_SIZE },
       );
       for (const issue of result.issues) {
         issues.push({
@@ -1171,21 +1565,20 @@ export class PlatformGithubIntegration implements FactoryIntegration {
           updatedAt: issue.updatedAt,
         });
       }
-      if (result.issues.length < PAGE_SIZE) break;
+      if (!result.more) break;
     }
     return issues;
   }
 
   async upsertFactoryTriageComment(input: GithubTriageCommentUpsertInput): Promise<GithubTriageCommentUpsertResult> {
     const comments: GithubComment[] = [];
+    splitRepository(input.repository);
+    const github = await this.#github(installationConnection(input.installationId), input.repository);
+    const call = { repository: input.repository };
     for (let page = 1; ; page += 1) {
-      const query = new URLSearchParams({ page: String(page), per_page: String(PAGE_SIZE) });
-      const result = await this.#client.request<{ comments: GithubComment[] }>(
-        'GET',
-        `${repositoryPath(input.repository, `issues/${input.issueNumber}/comments`)}?${query}`,
-      );
-      comments.push(...result.comments);
-      if (result.comments.length < PAGE_SIZE) break;
+      const result = await github.listIssueComments(call, input.issueNumber, { page, perPage: PAGE_SIZE });
+      comments.push(...result);
+      if (result.length < PAGE_SIZE) break;
     }
     const existing = comments
       .filter(
@@ -1194,19 +1587,11 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       )
       .sort((left, right) => left.id - right.id)[0];
     if (existing) {
-      const comment = await this.#client.request<GithubComment>(
-        'PATCH',
-        repositoryPath(input.repository, `issues/comments/${existing.id}`),
-        { body: { body: input.body } },
-      );
+      const comment = await github.updateIssueComment(call, existing.id, input.body);
       this.#observeSelfAuthor(comment, undefined);
       return { action: 'updated', commentId: String(comment.id), url: comment.htmlUrl };
     }
-    const comment = await this.#client.request<GithubComment>(
-      'POST',
-      repositoryPath(input.repository, `issues/${input.issueNumber}/comments`),
-      { body: { body: input.body } },
-    );
+    const comment = await github.createIssueComment(call, input.issueNumber, input.body);
     this.#observeSelfAuthor(comment, undefined);
     return { action: 'created', commentId: String(comment.id), url: comment.htmlUrl };
   }
@@ -1256,7 +1641,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   }
 
   async getRepositoryCollaboratorPermission(
-    _installationId: number,
+    installationId: number,
     repoFullName: string,
     username: string,
     signal?: AbortSignal,
@@ -1275,18 +1660,15 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     if (inFlight) return settleOrAbort(inFlight, signal, undefined);
     const lookup = (async () => {
       try {
-        const result = await this.#client.request<{ permission: GithubRepositoryPermission }>(
-          'GET',
-          `${API_PREFIX}/github/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/collaborators/${encodeURIComponent(username)}/permission`,
-          { signal: AbortSignal.timeout(COLLABORATOR_PERMISSION_LOOKUP_TIMEOUT_MS) },
-        );
+        const github = await this.#github(installationConnection(installationId), repoFullName);
+        const permission = await github.getCollaboratorPermission({ repository: repoFullName }, username);
         // Failures are not cached: a rate-limited or aborted lookup must retry
         // on the next call rather than pin the login as unknown.
         setBounded(this.#collaboratorPermissionCache, cacheKey, {
-          permission: result.permission,
+          permission,
           expiresAt: Date.now() + COLLABORATOR_PERMISSION_CACHE_TTL_MS,
         });
-        return result.permission;
+        return permission;
       } catch {
         return undefined;
       } finally {
@@ -1301,17 +1683,14 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     // A narrowed listing (the repo picker) asks the Platform to search or
     // trim, so accounts with hundreds of repositories never page them all.
     if (options?.query || options?.limit) {
-      const params = new URLSearchParams();
-      if (options.query) params.set('q', options.query.slice(0, 100));
-      if (options.limit) params.set('limit', String(options.limit));
-      const result = await this.#client.request<{ repositories: PlatformRepository[] }>(
-        'GET',
-        `${API_PREFIX}/github-app/installations/${installationId}/repositories?${params}`,
-      );
+      const repositories = await this.#installationRepositories(installationId, undefined, {
+        query: options.query,
+        limit: options.limit,
+      });
       // A refresh means the grant may have changed, so a cached full listing
       // could now miss a repository this narrowed one shows.
       if (options.fresh) this.#installationReposCache.delete(installationId);
-      return result.repositories.map(repository => ({ ...repository, installationId }));
+      return repositories.map(repository => ({ ...repository, installationId }));
     }
 
     // Read by single-repository lookups and token minting (which re-lists
@@ -1322,10 +1701,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     if (!options?.fresh && cached && cached.expiresAt > Date.now()) return cached.repos;
     this.#installationReposCache.delete(installationId);
 
-    const result = await this.#client.request<{ repositories: PlatformRepository[] }>(
-      'GET',
-      `${API_PREFIX}/github-app/installations/${installationId}/repositories`,
-    );
+    const result = { repositories: await this.#installationRepositories(installationId) };
     const repos = result.repositories.map(repository => ({ ...repository, installationId }));
     setBounded(this.#installationReposCache, installationId, {
       repos,
@@ -1354,79 +1730,42 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     return searched ?? find(await this.listInstallationRepos(installationId));
   }
 
-  /**
-   * Mints an installation token with {@link REPOSITORY_TOKEN_PERMISSIONS}. An installation that has
-   * not accepted the `workflows` permission rejects that request outright, so retry without it
-   * rather than lose every token for the installation. If the retry fails too, the original
-   * failure surfaces.
-   */
-  async #requestInstallationToken(installationId: number, repositories: string[]): Promise<{ token: string }> {
-    const path = `${API_PREFIX}/github-app/installations/${installationId}/token`;
-    try {
-      return await this.#client.request<{ token: string }>('POST', path, {
-        body: { repositories, permissions: REPOSITORY_TOKEN_PERMISSIONS },
-      });
-    } catch (err) {
-      if (!isTokenMintRejected(err)) throw err;
-      let token: { token: string };
-      try {
-        token = await this.#client.request<{ token: string }>('POST', path, {
-          body: { repositories, permissions: BASE_REPOSITORY_TOKEN_PERMISSIONS },
-        });
-      } catch (retryErr) {
-        // A dead installation must still reach the reinstall recovery in `getRepositoryAccess`.
-        throw isDeadInstallation(retryErr) ? retryErr : err;
-      }
-      logPlatformWarn('GitHub installation has not granted the workflows permission; minted without it', {
-        installationId,
-      });
-      return token;
-    }
-  }
-
   async mintInstallationToken(installationId: number): Promise<string> {
     const repositories = await this.listInstallationRepos(installationId);
     if (repositories.length === 0 || repositories.length > MAX_REPOSITORIES_PER_TOKEN) {
       throw new Error('Platform GitHub token minting requires between one and ten installation repositories.');
     }
-    const result = await this.#requestInstallationToken(
-      installationId,
+    return this.#repositoryToken(
+      { installationId },
       repositories.map(repository => repository.name),
     );
-    return result.token;
   }
 
   async addIssueLabels(
-    _installationId: number,
+    installationId: number,
     sourceId: string,
     issueNumber: number,
     labels: string[],
   ): Promise<string[]> {
-    const result = await this.#client.request<{ labels: string[] }>(
-      'POST',
-      repositoryPath(sourceId, `issues/${issueNumber}/labels`),
-      { body: { labels } },
-    );
-    return result.labels;
+    splitRepository(sourceId);
+    const github = await this.#github(installationConnection(installationId), sourceId);
+    return github.addIssueLabels({ repository: sourceId }, issueNumber, labels);
   }
 
-  async removeIssueLabel(_installationId: number, sourceId: string, issueNumber: number, label: string): Promise<void> {
+  async removeIssueLabel(installationId: number, sourceId: string, issueNumber: number, label: string): Promise<void> {
     const name = label.trim();
     if (!name) return;
-    await this.#client.request<void>(
-      'DELETE',
-      repositoryPath(sourceId, `issues/${issueNumber}/labels/${encodeURIComponent(name)}`),
-    );
+    splitRepository(sourceId);
+    const github = await this.#github(installationConnection(installationId), sourceId);
+    await github.removeIssueLabel({ repository: sourceId }, issueNumber, name);
   }
 
-  getInstallationOctokit(_installationId: number): ReturnType<GithubIntegration['getInstallationOctokit']> {
+  getInstallationOctokit(installationId: number): ReturnType<GithubIntegration['getInstallationOctokit']> {
     return {
       pulls: {
         get: async ({ owner, repo, pull_number }: { owner: string; repo: string; pull_number: number }) => {
-          const data = await this.#client.request<GithubPullRequest>(
-            'GET',
-            repositoryPath(`${owner}/${repo}`, `pulls/${pull_number}`),
-          );
+          const github = await this.#github(installationConnection(installationId), `${owner}/${repo}`);
+          const data = await github.getPullRequest({ repository: `${owner}/${repo}` }, pull_number);
           return {
             data: {
               number: data.number,
@@ -1442,14 +1781,21 @@ export class PlatformGithubIntegration implements FactoryIntegration {
 
   async #listIssues(connection: IntegrationConnection, sourceId: string, page: number, labels?: string[]) {
     requireGithubConnection(connection);
-    const path = repositoryPath(sourceId, 'issues');
-    const query = new URLSearchParams({ state: 'open', page: String(page), per_page: String(PAGE_SIZE) });
+    splitRepository(sourceId);
     const normalizedLabels = normalizeLabels(labels);
-    if (normalizedLabels.length > 0) query.set('label', normalizedLabels.join(','));
-    const result = await this.#client.request<{ issues: GithubIssue[] }>('GET', `${path}?${query}`);
+    const github = await this.#github(connection, sourceId);
+    const result = await github.listIssues(
+      { repository: sourceId },
+      {
+        state: 'open',
+        page,
+        perPage: PAGE_SIZE,
+        ...(normalizedLabels.length > 0 ? { labels: normalizedLabels } : {}),
+      },
+    );
     return {
       issues: result.issues.map(issue => parseIntakeIssue(sourceId, issue)),
-      nextCursor: result.issues.length > 0 ? String(page + 1) : null,
+      nextCursor: result.more ? String(page + 1) : null,
     };
   }
 
@@ -1457,15 +1803,14 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     requireGithubConnection(connection);
     const repository = requireSource(sourceId, 'GitHub Intake requires a repository source.');
     const issueNumber = requirePositiveId(issueId, 'issue');
+    splitRepository(repository);
+    const github = await this.#github(connection, repository);
     try {
       const [issue, comments] = await Promise.all([
-        this.#client.request<GithubIssue>('GET', repositoryPath(repository, `issues/${issueNumber}`)),
-        this.#client.request<{ comments: GithubComment[] }>(
-          'GET',
-          `${repositoryPath(repository, `issues/${issueNumber}/comments`)}?per_page=100`,
-        ),
+        github.getIssue({ repository }, issueNumber),
+        github.listIssueComments({ repository }, issueNumber, { perPage: 100 }),
       ]);
-      return parseIntakeIssueDetail(repository, issue, comments.comments);
+      return parseIntakeIssueDetail(repository, issue, comments);
     } catch (error) {
       if (isNotFound(error)) return null;
       throw error;
@@ -1487,8 +1832,11 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     // Reject PR targets: probe the pulls endpoint. A 200 means the number is a
     // pull request, not an issue. Factory does not close PRs via updateIssue —
     // PR merges/closes go through the version-control pipeline.
+    splitRepository(repository);
+    const github = await this.#github(input.connection, repository);
+    const call = { repository, ...(input.actingUserId ? { actingUserId: input.actingUserId } : {}) };
     try {
-      await this.#client.request<GithubPullRequest>('GET', repositoryPath(repository, `pulls/${issueNumber}`));
+      await github.getPullRequest({ repository }, issueNumber);
       logPlatformWarn(`Platform GitHub: updateIssue rejected — target ${repository}#${issueNumber} is a pull request.`);
       return null;
     } catch (error) {
@@ -1496,17 +1844,10 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       // 404 on pulls means it's an issue (or nothing) — fall through to PATCH.
     }
     try {
-      const issue = await this.#client.request<GithubIssue>(
-        'PATCH',
-        repositoryPath(repository, `issues/${issueNumber}`),
-        {
-          body: {
-            state: targetState,
-            ...(stateReason ? { state_reason: stateReason } : {}),
-          },
-          ...actingUser(input.actingUserId),
-        },
-      );
+      const issue = await github.updateIssue(call, issueNumber, {
+        state: targetState,
+        ...(stateReason ? { stateReason } : {}),
+      });
       return parseIntakeIssue(repository, issue);
     } catch (error) {
       if (isNotFound(error)) return null;
@@ -1528,11 +1869,13 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     requireGithubConnection(input.connection);
     const repository = requireSource(input.sourceId, 'GitHub Intake requires a repository source.');
     const issueNumber = requirePositiveId(input.issueId, 'issue');
+    splitRepository(repository);
+    const github = await this.#github(input.connection, repository);
     try {
-      const comment = await this.#client.request<GithubComment>(
-        'POST',
-        repositoryPath(repository, `issues/${issueNumber}/comments`),
-        { body: { body: input.body }, ...actingUser(input.actingUserId) },
+      const comment = await github.createIssueComment(
+        { repository, ...(input.actingUserId ? { actingUserId: input.actingUserId } : {}) },
+        issueNumber,
+        input.body,
       );
       this.#observeSelfAuthor(comment, input.actingUserId);
       return { id: String(comment.id), url: comment.htmlUrl };
@@ -1545,15 +1888,14 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   async #listPullRequests(input: ListPullRequestsInput) {
     requireGithubConnection(input.connection);
     const page = parsePositiveCursor(input.cursor);
-    const query = new URLSearchParams({
-      state: input.state ?? 'open',
-      page: String(page),
-      per_page: String(PAGE_SIZE),
-    });
-    const result = await this.#client.request<{ pullRequests: GithubPullRequest[] }>(
-      'GET',
-      `${repositoryPath(input.sourceId, 'pulls')}?${query}`,
-    );
+    splitRepository(input.sourceId);
+    const github = await this.#github(input.connection, input.sourceId);
+    const result = {
+      pullRequests: await github.listPullRequests(
+        { repository: input.sourceId },
+        { state: input.state ?? 'open', page, perPage: PAGE_SIZE },
+      ),
+    };
     return {
       pullRequests: result.pullRequests
         .filter(pullRequest => input.includeDrafts !== false || !pullRequest.draft)
@@ -1563,10 +1905,9 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   }
 
   async #getPullRequest(input: PullRequestRef) {
+    const { github, call, number } = await this.#pullRequestCall(input);
     try {
-      return parsePullRequest(
-        await this.#client.request<GithubPullRequest>('GET', pullRequestPath(input, input.pullRequestId)),
-      );
+      return parsePullRequest(await github.getPullRequest(call, number));
     } catch (error) {
       if (isNotFound(error)) return null;
       throw error;
@@ -1575,16 +1916,12 @@ export class PlatformGithubIntegration implements FactoryIntegration {
 
   async #createPullRequest(input: CreatePullRequestInput) {
     requireGithubConnection(input.connection);
-    const result = await this.#client.request<GithubPullRequest>('POST', repositoryPath(input.sourceId, 'pulls'), {
-      body: {
-        head: input.headBranch,
-        base: input.baseBranch,
-        title: input.title,
-        body: input.body,
-        draft: input.draft,
-      },
-      ...actingUser(input.actingUserId),
-    });
+    splitRepository(input.sourceId);
+    const github = await this.#github(input.connection, input.sourceId);
+    const result = await github.createPullRequest(
+      { repository: input.sourceId, ...(input.actingUserId ? { actingUserId: input.actingUserId } : {}) },
+      { head: input.headBranch, base: input.baseBranch, title: input.title, body: input.body, draft: input.draft },
+    );
     const created = parsePullRequest(result);
     const assignees = await this.#assignPullRequest(
       input,
@@ -1593,39 +1930,79 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         (id): id is string => Boolean(id),
       ),
       created.url,
+      github,
     );
     if (assignees) created.assignees = assignees;
     return created;
   }
 
-  async #pullRequestAssigneeLogins(userIds: string[]): Promise<string[]> {
+  /**
+   * Verified GitHub logins of the given people, deduplicated. A switched org's
+   * people have their own Mastra Factory app connection; anyone else, the
+   * legacy app's user record.
+   */
+  async #pullRequestAssigneeLogins(userIds: string[], github?: GithubTransport): Promise<string[]> {
     const logins = new Map<string, string>();
     for (const userId of new Set(userIds)) {
-      const user = await this.#fetchUserConnection(userId);
-      if (user.connected && user.githubUsername) logins.set(user.githubUsername.toLowerCase(), user.githubUsername);
+      let login: string | null | undefined;
+      if (github instanceof ConnectGithubTransport) {
+        // One person's rejected credential leaves the others to resolve.
+        login = await github.userLogin(userId).catch((error: unknown) => {
+          logPlatformWarn("Platform GitHub: could not read a participant's GitHub login", {
+            userId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return null;
+        });
+      } else {
+        const user = await this.#fetchUserConnection(userId);
+        login = user.connected ? user.githubUsername : undefined;
+      }
+      if (login) logins.set(login.toLowerCase(), login);
     }
     return [...logins.values()];
   }
 
+  /** An org's people's logins, read the way its mode reads them: a switched org through its Mastra Factory app. */
+  async #orgAssigneeLogins(orgId: string, userIds: string[]): Promise<string[]> {
+    const record = this.#integrationStorage ? await this.#modes.get(orgId) : undefined;
+    if (record?.mode !== 'connect') return this.#pullRequestAssigneeLogins(userIds);
+    const installation = record.installations?.[0];
+    if (!installation) return [];
+    return this.#pullRequestAssigneeLogins(userIds, this.#transportFor(orgId, installation));
+  }
+
+  /**
+   * Assigns a pull request to the people it was opened for, as the app (a
+   * person's own token may not reach a private repository the installation
+   * covers). Best effort: a missing login or a refusal only warns.
+   */
   async #assignPullRequest(
     input: Pick<CreatePullRequestInput, 'connection' | 'sourceId'>,
     number: number,
     userIds: string[],
     url: string,
-  ) {
-    if (userIds.length === 0 || input.connection.type !== 'app-installation') return;
+    github?: GithubTransport,
+  ): Promise<string[] | undefined> {
+    if (userIds.length === 0) return;
     try {
-      const logins = await this.#pullRequestAssigneeLogins(userIds);
+      const transport = github ?? (await this.#github(input.connection, input.sourceId).catch(() => this.#legacy));
+      const connection = input.connection;
+      if (!(transport instanceof ConnectGithubTransport) && connection.type !== 'app-installation') return;
+      const logins = await this.#pullRequestAssigneeLogins(userIds, transport);
       if (logins.length === 0) return;
       const { owner, repo } = splitRepository(input.sourceId);
-      const { token } = await this.#requestInstallationToken(input.connection.installationId, [repo]);
-      const octokit = new Octokit({ auth: token, request: { timeout: 15_000 } });
-      const { data } = await octokit.issues.addAssignees({
-        owner,
-        repo,
-        issue_number: number,
-        assignees: logins,
-      });
+      const addAssignees = async (octokit: Octokit) =>
+        (await octokit.issues.addAssignees({ owner, repo, issue_number: number, assignees: logins })).data;
+      const data =
+        transport instanceof ConnectGithubTransport
+          ? await transport.asApp('assignPullRequest', addAssignees)
+          : connection.type === 'app-installation'
+            ? await addAssignees(
+                new Octokit({ auth: await this.#repositoryToken(connection, [repo]), request: { timeout: 15_000 } }),
+              )
+            : undefined;
+      if (!data) return;
       const assigned = data.assignees?.flatMap(assignee => (assignee.login ? [assignee.login] : [])) ?? [];
       for (const login of logins) {
         if (!assigned.some(assignee => assignee.toLowerCase() === login.toLowerCase())) {
@@ -1642,35 +2019,33 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   }
 
   async #updatePullRequest(input: UpdatePullRequestInput) {
-    const result = await this.#client.request<GithubPullRequest>('PATCH', pullRequestPath(input, input.pullRequestId), {
-      body: {
-        title: input.title,
-        body: input.body === null ? '' : input.body,
-        base: input.baseBranch,
-        state: input.state,
-      },
-      ...actingUser(input.actingUserId),
+    const { github, call, number } = await this.#pullRequestCall(input);
+    const result = await github.updatePullRequest(call, number, {
+      title: input.title,
+      body: input.body === null ? '' : input.body,
+      base: input.baseBranch,
+      state: input.state,
     });
     return parsePullRequest(result);
   }
 
-  #mergePullRequest(input: MergePullRequestInput) {
-    return this.#client.request<{ merged: boolean; message: string; sha: string | null }>(
-      'PUT',
-      `${pullRequestPath(input, input.pullRequestId)}/merge`,
-      {
-        body: { commitTitle: input.commitTitle, commitMessage: input.commitMessage, method: input.method },
-        ...actingUser(input.actingUserId),
-      },
-    );
+  async #mergePullRequest(input: MergePullRequestInput) {
+    const { github, call, number } = await this.#pullRequestCall(input);
+    return github.mergePullRequest(call, number, {
+      commitTitle: input.commitTitle,
+      commitMessage: input.commitMessage,
+      method: input.method,
+    });
   }
 
   async #listComments(input: ListPullRequestCommentsInput) {
     const page = parsePositiveCursor(input.cursor);
-    const result = await this.#client.request<{ comments: GithubComment[] }>(
-      'GET',
-      `${repositoryPath(input.sourceId, `issues/${requirePositiveId(input.pullRequestId, 'pull request')}/comments`)}?page=${page}&per_page=${PAGE_SIZE}`,
-    );
+    const number = requirePositiveId(input.pullRequestId, 'pull request');
+    splitRepository(input.sourceId);
+    const github = await this.#github(input.connection, input.sourceId);
+    const result = {
+      comments: await github.listIssueComments({ repository: input.sourceId }, number, { page, perPage: PAGE_SIZE }),
+    };
     return {
       comments: result.comments.map(parseComment),
       nextCursor: result.comments.length === PAGE_SIZE ? String(page + 1) : null,
@@ -1678,40 +2053,39 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   }
 
   async #createComment(input: CreatePullRequestCommentInput) {
-    const comment = await this.#client.request<GithubComment>(
-      'POST',
-      repositoryPath(input.sourceId, `issues/${requirePositiveId(input.pullRequestId, 'pull request')}/comments`),
-      { body: { body: input.body }, ...actingUser(input.actingUserId) },
-    );
+    const number = requirePositiveId(input.pullRequestId, 'pull request');
+    splitRepository(input.sourceId);
+    const github = await this.#github(input.connection, input.sourceId);
+    const comment = await github.createIssueComment(actingCall(input.sourceId, input.actingUserId), number, input.body);
     this.#observeSelfAuthor(comment, input.actingUserId);
     return parseComment(comment);
   }
 
   async #updateComment(input: UpdatePullRequestCommentInput) {
     requireGithubConnection(input.connection);
-    const comment = await this.#client.request<GithubComment>(
-      'PATCH',
-      repositoryPath(input.sourceId, `issues/comments/${requirePositiveId(input.commentId, 'comment')}`),
-      { body: { body: input.body }, ...actingUser(input.actingUserId) },
+    splitRepository(input.sourceId);
+    const commentId = requirePositiveId(input.commentId, 'comment');
+    const github = await this.#github(input.connection, input.sourceId);
+    const comment = await github.updateIssueComment(
+      actingCall(input.sourceId, input.actingUserId),
+      commentId,
+      input.body,
     );
     return parseComment(comment);
   }
 
   async #deleteComment(input: DeletePullRequestCommentInput) {
     requireGithubConnection(input.connection);
-    await this.#client.request<void>(
-      'DELETE',
-      repositoryPath(input.sourceId, `issues/comments/${requirePositiveId(input.commentId, 'comment')}`),
-      { ...actingUser(input.actingUserId) },
-    );
+    splitRepository(input.sourceId);
+    const commentId = requirePositiveId(input.commentId, 'comment');
+    const github = await this.#github(input.connection, input.sourceId);
+    await github.deleteIssueComment(actingCall(input.sourceId, input.actingUserId), commentId);
   }
 
   async #listReviews(input: ListReviewsInput) {
     const page = parsePositiveCursor(input.cursor);
-    const result = await this.#client.request<{ reviews: GithubReview[] }>(
-      'GET',
-      `${pullRequestPath(input, input.pullRequestId)}/reviews?page=${page}&per_page=${PAGE_SIZE}`,
-    );
+    const { github, call, number } = await this.#pullRequestCall(input);
+    const result = { reviews: await github.listReviews(call, number, { page, perPage: PAGE_SIZE }) };
     return {
       reviews: result.reviews.map(parseReview),
       nextCursor: result.reviews.length === PAGE_SIZE ? String(page + 1) : null,
@@ -1719,13 +2093,10 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   }
 
   async #getReview(input: ReviewRef) {
+    const { github, call, number } = await this.#pullRequestCall(input);
+    const reviewId = requirePositiveId(input.reviewId, 'review');
     try {
-      return parseReview(
-        await this.#client.request<GithubReview>(
-          'GET',
-          `${pullRequestPath(input, input.pullRequestId)}/reviews/${requirePositiveId(input.reviewId, 'review')}`,
-        ),
-      );
+      return parseReview(await github.getReview(call, number, reviewId));
     } catch (error) {
       if (isNotFound(error)) return null;
       throw error;
@@ -1741,14 +2112,12 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     if (input.connection.type === 'oauth') {
       return parseReview(await this.#createReviewWithToken(input, input.connection.accessToken));
     }
-    const review = await this.#client.request<GithubReview>(
-      'POST',
-      `${pullRequestPath(input, input.pullRequestId)}/reviews`,
-      {
-        body: { body: input.body, commitId: input.commitId, event: input.event ? reviewEvent(input.event) : undefined },
-        ...actingUser(input.actingUserId),
-      },
-    );
+    const { github, call, number } = await this.#pullRequestCall(input);
+    const review = await github.createReview(call, number, {
+      body: input.body,
+      commitId: input.commitId,
+      event: input.event ? reviewEvent(input.event) : undefined,
+    });
     return parseReview(review);
   }
 
@@ -1780,69 +2149,53 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   async #publishCommitCheck(input: PublishCommitCheckInput): Promise<CommitCheck> {
     requireGithubConnection(input.connection);
     // Every call creates a new run; GitHub shows the latest run per app and name.
-    const run = await this.#client.request<{ id: number; htmlUrl: string }>(
-      'POST',
-      repositoryPath(input.sourceId, 'check-runs'),
-      {
-        body: {
-          name: input.name,
-          headSha: input.headSha,
-          ...(input.status === 'in-progress'
-            ? { status: 'in_progress' }
-            : { status: 'completed', conclusion: input.status }),
-          output: {
-            title: input.title.slice(0, CHECK_TITLE_LIMIT),
-            summary: input.summary.slice(0, CHECK_TEXT_LIMIT),
-            ...(input.details ? { text: input.details.slice(0, CHECK_TEXT_LIMIT) } : {}),
-          },
-        },
-        ...actingUser(input.actingUserId),
+    splitRepository(input.sourceId);
+    const github = await this.#github(input.connection, input.sourceId);
+    const run = await github.createCheckRun(actingCall(input.sourceId, input.actingUserId), {
+      name: input.name,
+      headSha: input.headSha,
+      ...(input.status === 'in-progress'
+        ? { status: 'in_progress' as const }
+        : { status: 'completed' as const, conclusion: input.status }),
+      output: {
+        title: input.title.slice(0, CHECK_TITLE_LIMIT),
+        summary: input.summary.slice(0, CHECK_TEXT_LIMIT),
+        ...(input.details ? { text: input.details.slice(0, CHECK_TEXT_LIMIT) } : {}),
       },
-    );
+    });
     return { id: String(run.id), name: input.name, headSha: input.headSha, status: input.status, url: run.htmlUrl };
   }
 
   async #updateReview(input: UpdateReviewInput) {
-    const review = await this.#client.request<GithubReview>(
-      'PUT',
-      `${pullRequestPath(input, input.pullRequestId)}/reviews/${requirePositiveId(input.reviewId, 'review')}`,
-      { body: { body: input.body }, ...actingUser(input.actingUserId) },
-    );
+    const { github, call, number } = await this.#pullRequestCall(input);
+    const review = await github.updateReview(call, number, requirePositiveId(input.reviewId, 'review'), input.body);
     return parseReview(review);
   }
 
   async #submitReview(input: SubmitReviewInput) {
-    const review = await this.#client.request<GithubReview>(
-      'POST',
-      `${pullRequestPath(input, input.pullRequestId)}/reviews/${requirePositiveId(input.reviewId, 'review')}/events`,
-      { body: { body: input.body, event: reviewEvent(input.event) }, ...actingUser(input.actingUserId) },
-    );
+    const { github, call, number } = await this.#pullRequestCall(input);
+    const review = await github.submitReview(call, number, requirePositiveId(input.reviewId, 'review'), {
+      body: input.body,
+      event: reviewEvent(input.event),
+    });
     return parseReview(review);
   }
 
   async #dismissReview(input: DismissReviewInput) {
-    const review = await this.#client.request<GithubReview>(
-      'PUT',
-      `${pullRequestPath(input, input.pullRequestId)}/reviews/${requirePositiveId(input.reviewId, 'review')}/dismissals`,
-      { body: { message: input.message }, ...actingUser(input.actingUserId) },
-    );
+    const { github, call, number } = await this.#pullRequestCall(input);
+    const review = await github.dismissReview(call, number, requirePositiveId(input.reviewId, 'review'), input.message);
     return parseReview(review);
   }
 
   async #deletePendingReview(input: ReviewRef) {
-    await this.#client.request<void>(
-      'DELETE',
-      `${pullRequestPath(input, input.pullRequestId)}/reviews/${requirePositiveId(input.reviewId, 'review')}`,
-      { ...actingUser(input.actingUserId) },
-    );
+    const { github, call, number } = await this.#pullRequestCall(input);
+    await github.deletePendingReview(call, number, requirePositiveId(input.reviewId, 'review'));
   }
 
   async #listReviewComments(input: ListReviewCommentsInput) {
     const page = parsePositiveCursor(input.cursor);
-    const result = await this.#client.request<{ comments: GithubReviewComment[] }>(
-      'GET',
-      `${pullRequestPath(input, input.pullRequestId)}/comments?page=${page}&per_page=${PAGE_SIZE}`,
-    );
+    const { github, call, number } = await this.#pullRequestCall(input);
+    const result = { comments: await github.listReviewComments(call, number, { page, perPage: PAGE_SIZE }) };
     return {
       comments: result.comments.map(parseReviewComment),
       nextCursor: result.comments.length === PAGE_SIZE ? String(page + 1) : null,
@@ -1850,7 +2203,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   }
 
   async #createReviewComment(input: CreateReviewCommentInput) {
-    let body: Record<string, unknown>;
+    let body: GithubReviewCommentCreate;
     if (input.replyToId !== undefined) {
       body = { body: input.body, replyToId: requirePositiveId(input.replyToId, 'review comment') };
     } else {
@@ -1867,73 +2220,218 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         startSide: input.startSide?.toUpperCase(),
       };
     }
-    return parseReviewComment(
-      await this.#client.request<GithubReviewComment>(
-        'POST',
-        `${pullRequestPath(input, input.pullRequestId)}/comments`,
-        { body: body, ...actingUser(input.actingUserId) },
-      ),
-    );
+    const { github, call, number } = await this.#pullRequestCall(input);
+    return parseReviewComment(await github.createReviewComment(call, number, body));
   }
 
   async #updateReviewComment(input: UpdatePullRequestCommentInput) {
     requireGithubConnection(input.connection);
+    splitRepository(input.sourceId);
+    const commentId = requirePositiveId(input.commentId, 'review comment');
+    const github = await this.#github(input.connection, input.sourceId);
     return parseReviewComment(
-      await this.#client.request<GithubReviewComment>(
-        'PATCH',
-        repositoryPath(input.sourceId, `pulls/comments/${requirePositiveId(input.commentId, 'review comment')}`),
-        { body: { body: input.body }, ...actingUser(input.actingUserId) },
-      ),
+      await github.updateReviewComment(actingCall(input.sourceId, input.actingUserId), commentId, input.body),
     );
   }
 
   async #deleteReviewComment(input: DeletePullRequestCommentInput) {
     requireGithubConnection(input.connection);
-    await this.#client.request<void>(
-      'DELETE',
-      repositoryPath(input.sourceId, `pulls/comments/${requirePositiveId(input.commentId, 'review comment')}`),
-      { ...actingUser(input.actingUserId) },
-    );
+    splitRepository(input.sourceId);
+    const commentId = requirePositiveId(input.commentId, 'review comment');
+    const github = await this.#github(input.connection, input.sourceId);
+    await github.deleteReviewComment(actingCall(input.sourceId, input.actingUserId), commentId);
   }
 
   async #resolveReviewThread(input: ResolveReviewThreadInput) {
     requireGithubConnection(input.connection);
-    await this.#client.request<void>(
-      'PUT',
-      repositoryPath(input.sourceId, `pulls/comments/${requirePositiveId(input.commentId, 'review comment')}/thread`),
-      { body: { resolved: input.resolved }, ...actingUser(input.actingUserId) },
+    splitRepository(input.sourceId);
+    const commentId = requirePositiveId(input.commentId, 'review comment');
+    const github = await this.#github(input.connection);
+    await github.resolveReviewThread(actingCall(input.sourceId, input.actingUserId), commentId, input.resolved);
+  }
+
+  /**
+   * A token for at most ten named repositories of one installation. Agent
+   * sandboxes get these, never an installation-wide token.
+   */
+  async #repositoryToken(target: { installationId: number; orgId?: string }, repositories: string[]): Promise<string> {
+    return (await this.#repositoryGrant(target, repositories)).token;
+  }
+
+  /** `#repositoryToken`, with when the token expires (epoch ms) when the platform says. */
+  async #repositoryGrant(
+    target: { installationId: number; orgId?: string },
+    repositories: string[],
+  ): Promise<{ token: string; expiresAt: number | undefined }> {
+    const org = await this.#connectOrg({ type: 'app-installation', ...target });
+    if (!org) {
+      return this.#legacy.mintRepositoryToken(target.installationId, repositories, REPOSITORY_TOKEN_PERMISSIONS);
+    }
+    if (repositories.length === 0 || repositories.length > MAX_REPOSITORIES_PER_TOKEN) {
+      throw new Error('A repository-scoped GitHub token needs between one and ten repositories.');
+    }
+    const installation = org.record.installations?.find(
+      candidate => candidate.installationId === target.installationId,
+    );
+    if (!installation) throw new PlatformGithubInstallationNotFoundError(org.orgId, undefined);
+    await this.#requireActive(installation);
+    return this.#tokens.repositoryGrant(
+      installation.connectionId,
+      { repositories, permissions: REPOSITORY_TOKEN_PERMISSIONS },
+      { minLifetimeMs: SANDBOX_TOKEN_LIFETIME_MS },
     );
   }
 
-  #requestedReviewers(method: 'GET' | 'POST' | 'DELETE', input: UpdateReviewersInput) {
+  /** The installations an org's repositories come from: its switched installations, or the legacy app's usable ones. */
+  async #sourceInstallations(
+    orgId: string,
+  ): Promise<Array<{ installationId: number; accountLogin: string; accountType: string }>> {
+    const record = this.#integrationStorage ? await this.#modes.get(orgId) : undefined;
+    if (record?.mode === 'connect') {
+      return (record.installations ?? []).map(installation => ({
+        installationId: installation.installationId,
+        accountLogin: installation.accountLogin,
+        accountType: installation.accountType ?? 'Organization',
+      }));
+    }
+    const installations = await this.#legacy.listInstallations();
+    return installations.installations.filter(installation => installation.usable && !installation.suspendedAt);
+  }
+
+  /** Every repository an installation reaches, from whichever app it belongs to. */
+  /**
+   * An installation's repositories. With a `query` or `limit`, only the
+   * matching ones, most recently pushed first: the legacy platform searches
+   * for us, while GitHub can't, so a switched org's listing is narrowed here.
+   */
+  async #installationRepositories(
+    installationId: number,
+    orgId?: string,
+    search?: { query?: string; limit?: number },
+  ): Promise<LegacyInstallationRepository[]> {
+    const transport = await this.#connectTransport(
+      { type: 'app-installation', installationId, ...(orgId ? { orgId } : {}) },
+      undefined,
+    );
+    if (!transport) return this.#legacy.listInstallationRepositories(installationId, search);
+    const repositories = await transport.listInstallationRepositories();
+    return search ? narrowRepos(repositories, search.query, search.limit) : repositories;
+  }
+
+  /**
+   * The transport serving a connection. The org's mode is the only branch
+   * point: an org that has not switched, and any connection whose org can't be
+   * named, stays on the legacy routes. A switched org never falls back to them.
+   */
+  async #github(connection: IntegrationConnection, repository?: string): Promise<GithubTransport> {
+    return (await this.#connectTransport(connection, repository)) ?? this.#legacy;
+  }
+
+  /**
+   * The switched org a connection belongs to, or null when it runs on the
+   * legacy app. A connection that doesn't name its org takes a switched org
+   * that recorded the installation: only Mastra Factory app installations are
+   * claimed, so a legacy org's installation never resolves here, and every
+   * claimant reaches it through the same project connection.
+   */
+  async #connectOrg(
+    connection: IntegrationConnection,
+  ): Promise<{ orgId: string; record: PlatformGithubModeRecord } | null> {
+    if (connection.type !== 'app-installation' || !this.#integrationStorage) return null;
+    if (connection.orgId) {
+      const record = await this.#modes.get(connection.orgId);
+      return record.mode === 'connect' ? { orgId: connection.orgId, record } : null;
+    }
+    for (const orgId of await this.#modes.orgsForInstallation(connection.installationId)) {
+      const record = await this.#modes.get(orgId);
+      if (
+        record.mode === 'connect' &&
+        record.installations?.some(installation => installation.installationId === connection.installationId)
+      ) {
+        return { orgId, record };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * The Connect transport for a switched org's installation: the one the
+   * connection names, else the one installed on the repository's owner.
+   */
+  async #connectTransport(
+    connection: IntegrationConnection,
+    repository: string | undefined,
+  ): Promise<ConnectGithubTransport | null> {
+    const org = await this.#connectOrg(connection);
+    if (!org || connection.type !== 'app-installation') return null;
+    const installations = org.record.installations ?? [];
+    const owner = repository ? splitRepository(repository).owner.toLowerCase() : undefined;
+    const installation =
+      installations.find(candidate => candidate.installationId === connection.installationId) ??
+      (owner ? installations.find(candidate => candidate.accountLogin.toLowerCase() === owner) : undefined);
+    if (!installation) throw new PlatformGithubInstallationNotFoundError(org.orgId, repository);
+    await this.#requireActive(installation);
+    return this.#transportFor(org.orgId, installation);
+  }
+
+  /** The app's connection must be live: a switched org never falls back to the legacy app. */
+  async #requireActive(installation: PlatformGithubConnectInstallation): Promise<void> {
+    const github = await this.connectionFor(
+      FACTORY_GITHUB_PROVIDER_KEY,
+      connection => connection.id === installation.connectionId && connection.resourceId === null,
+    );
+    if (!github) throw new PlatformGithubConnectionInactiveError(installation.accountLogin);
+  }
+
+  #transportFor(orgId: string, installation: PlatformGithubConnectInstallation): ConnectGithubTransport {
+    const key = `${orgId}:${installation.installationId}:${installation.connectionId}`;
+    let transport = this.#connectTransports.get(key);
+    if (!transport) {
+      transport = new ConnectGithubTransport({
+        orgId,
+        installation,
+        tokens: this.#tokens,
+        isFactoryLogin: login => this.isFactoryCommentAuthor(login),
+        ...(this.#githubApiUrl ? { baseUrl: this.#githubApiUrl } : {}),
+      });
+      this.#connectTransports.set(key, transport);
+    }
+    return transport;
+  }
+
+  /** Validates a pull request reference in the order the legacy routes did, then picks its transport. */
+  async #pullRequestCall(input: {
+    connection: IntegrationConnection;
+    sourceId: string;
+    pullRequestId: string;
+    actingUserId?: string;
+  }): Promise<{ github: GithubTransport; call: GithubCall; number: number }> {
     requireGithubConnection(input.connection);
-    return this.#client.request<{ users: string[]; teams: string[] }>(
-      method,
-      `${pullRequestPath(input, input.pullRequestId)}/requested-reviewers`,
-      method === 'GET' ? {} : { body: { users: input.users, teams: input.teams }, ...actingUser(input.actingUserId) },
-    );
+    splitRepository(input.sourceId);
+    const number = requirePositiveId(input.pullRequestId, 'pull request');
+    return {
+      github: await this.#github(input.connection, input.sourceId),
+      call: actingCall(input.sourceId, input.actingUserId),
+      number,
+    };
+  }
+
+  async #requestedReviewers(method: 'GET' | 'POST' | 'DELETE', input: UpdateReviewersInput) {
+    const { github, call, number } = await this.#pullRequestCall(input);
+    if (method === 'GET') return github.listRequestedReviewers({ repository: call.repository }, number);
+    const reviewers = { users: input.users, teams: input.teams };
+    return method === 'POST'
+      ? github.requestReviewers(call, number, reviewers)
+      : github.removeRequestedReviewers(call, number, reviewers);
   }
 }
 
-function repositoryPath(sourceId: string, suffix: string): string {
-  const { owner, repo } = splitRepository(sourceId);
-  return `${API_PREFIX}/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${suffix}`;
+function installationConnection(installationId: number): IntegrationConnection {
+  return { type: 'app-installation', installationId };
 }
 
-function pullRequestPath(
-  input: { connection: IntegrationConnection; sourceId: string },
-  pullRequestId: string,
-): string {
-  requireGithubConnection(input.connection);
-  return repositoryPath(input.sourceId, `pulls/${requirePositiveId(pullRequestId, 'pull request')}`);
-}
-
-function splitRepository(sourceId: string): { owner: string; repo: string } {
-  const slash = sourceId.indexOf('/');
-  if (slash <= 0 || slash === sourceId.length - 1) {
-    throw new Error('GitHub capabilities require an owner/repository source.');
-  }
-  return { owner: sourceId.slice(0, slash), repo: sourceId.slice(slash + 1) };
+function actingCall(repository: string, actingUserId: string | undefined): GithubCall {
+  return { repository, ...(actingUserId ? { actingUserId } : {}) };
 }
 
 function parseIntakeIssue(sourceId: string, issue: GithubIssue): IntakeIssue {
@@ -2097,28 +2595,39 @@ function reviewEvent(event: 'approve' | 'request-changes' | 'comment') {
  * Names the Factory user a platform GitHub write acts for, so the platform
  * authors it with that user's GitHub connection instead of the App bot.
  */
-function actingUser(actingUserId: string | undefined): { headers?: Record<string, string> } {
-  return actingUserId ? { headers: { 'x-acting-user-id': actingUserId } } : {};
-}
-
 function isNotFound(error: unknown): boolean {
-  return platformErrorStatus(error) === 404;
+  return githubErrorStatus(error) === 404;
 }
 
 // Platform answers 404 when the installation row is gone, 409 when it is suspended or soft-deleted.
 // A 502 also covers a dead installation but is indistinguishable from a transient GitHub outage.
 function isDeadInstallation(error: unknown): boolean {
-  const status = platformErrorStatus(error);
+  // A switched org's stale installation can have an inactive connection, or be gone from its record once a
+  // reinstall replaced it: dead too, so the replacement is tried.
+  if (error instanceof PlatformGithubConnectionInactiveError) return true;
+  if (error instanceof PlatformGithubInstallationNotFoundError) return true;
+  const status = githubErrorStatus(error);
   return status === 404 || status === 409;
 }
 
-// The Platform token endpoint hides GitHub's 422 "permissions requested are not granted" behind
-// an opaque 502 `github_app_token_mint_failed`, sent as plain JSON so `problemCode` stays unset.
-// The same answer follows GitHub 5xx retries Platform gave up on, so this can also match an outage.
-const TOKEN_MINT_REJECTED_PROBLEM = 'github_app_token_mint_failed';
-const TOKEN_MINT_REJECTED_DETAIL = 'GitHub rejected the installation token request';
+/** A switched org has no Mastra Factory app installation for the repository's owner. */
+export class PlatformGithubInstallationNotFoundError extends Error {
+  readonly status = 404;
 
-function isTokenMintRejected(error: unknown): boolean {
-  if (platformErrorStatus(error) !== 502 || !(error instanceof MastraConnectError)) return false;
-  return error.problemCode === TOKEN_MINT_REJECTED_PROBLEM || !!error.detail?.startsWith(TOKEN_MINT_REJECTED_DETAIL);
+  constructor(orgId: string, repository: string | undefined) {
+    super(
+      `Org ${orgId} switched to the Mastra Factory GitHub apps, but none of its installations serves ${repository ?? 'this connection'}.`,
+    );
+    this.name = 'PlatformGithubInstallationNotFoundError';
+  }
+}
+
+/** One of a switched org's Mastra Factory app connections is no longer active. */
+export class PlatformGithubConnectionInactiveError extends Error {
+  readonly status = 409;
+
+  constructor(accountLogin: string) {
+    super(`The GitHub connection for ${accountLogin} is not active. Reconnect it in Factory settings.`);
+    this.name = 'PlatformGithubConnectionInactiveError';
+  }
 }

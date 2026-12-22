@@ -57,7 +57,7 @@ describe('loadHooksConfig', () => {
       }),
     );
 
-    const config = loadHooksConfig(projectDir, '.acme-code');
+    const config = loadHooksConfig(projectDir, '.acme-code', undefined, true);
 
     expect(config.PreToolUse?.map(hook => hook.command)).toEqual(['echo global-pre', 'echo project-pre']);
     expect(config.Notification?.map(hook => hook.command)).toEqual(['echo global-notify', 'echo project-notify']);

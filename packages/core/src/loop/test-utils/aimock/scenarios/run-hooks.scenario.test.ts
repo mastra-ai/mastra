@@ -322,6 +322,37 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     expect(Object.values(log[0]!.event.totalUsage).every(tokens => tokens === 0)).toBe(true);
   });
 
+  it('report a run a tool step fails in its first iteration once', async () => {
+    const log: Logged[] = [];
+
+    await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup: lookupTool() },
+      stopWhen: stepCountIs(5),
+      runHooks: recordingHooks('agent', log),
+      agentOutputProcessors: [
+        {
+          id: 'result-check',
+          processOutputStream: async ({ part }: { part: { type: string } }) => {
+            if (part.type === 'tool-result') throw new Error('result check broke');
+            return part;
+          },
+        },
+      ],
+      onError: () => {},
+      expectStreamError: true,
+      fixtures: toolThenAnswer,
+    });
+
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onError'));
+    // A second report would come after the stream ended.
+    await new Promise(resolve => setTimeout(resolve, 1_000));
+    expect(sequence(log)).toEqual(['agent:onError']);
+    expect(log[0]!.event.error.message).toContain('result check broke');
+  });
+
   // The regular loop doesn't call onError when stopWhen throws, as on main; durable engines report it
   // from their own failure path.
   (isDurableEngineVariant(engine) ? it : it.skip)(

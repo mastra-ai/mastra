@@ -11,6 +11,7 @@ import { InMemoryStore } from '../../../storage';
 import type { ChunkType } from '../../../stream/types';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
+import { createSignal } from '../../signals';
 import { createDurableAgent } from '../create-durable-agent';
 import { createEventedAgent } from '../create-evented-agent';
 import { globalRunRegistry } from '../run-registry';
@@ -1521,5 +1522,81 @@ describe.each(['durable', 'evented', 'evented-split', 'evented-json'] as const)(
         await customPubsub?.close();
       }
     },
+  );
+});
+
+describe.each(['durable', 'evented', 'evented-split', 'evented-json'] as const)('%s initial signal echoes', engine => {
+  it.each([
+    ['a process without the prepared echoes', false],
+    ['the process that prepared the run', true],
+  ] as const)(
+    'echoes the starting signal once when %s replaces a first request preempted on another process',
+    async (_where, replacementPrepared) => {
+      let started = false;
+      const prompts: unknown[] = [];
+      const memory = new MockMemory();
+      const { agent, customPubsub } = createOwner(engine, {
+        id: crypto.randomUUID(),
+        name: 'Cold replacement',
+        instructions: 'Test',
+        memory,
+        model: new MockLanguageModelV2({
+          doStream: async ({ prompt, abortSignal }) => {
+            prompts.push(prompt);
+            if (prompts.length > 1) return { stream: convertArrayToReadableStream(answer()), warnings: [] };
+            started = true;
+            await rejectOnAbort(abortSignal!);
+            throw new Error('Unreachable');
+          },
+        }),
+      });
+      // The first request runs on a process that did not prepare the run. The replacement runs either on another such
+      // process or back on the preparing one, which still holds the echoes it prepared.
+      const originalGet = globalRunRegistry.get.bind(globalRunRegistry);
+      let prepared: NonNullable<ReturnType<typeof originalGet>>['initialSignalEchoes'];
+      let restored = false;
+      const getSpy = vi.spyOn(globalRunRegistry, 'get').mockImplementation((runId: string) => {
+        const entry = originalGet(runId);
+        if (!entry) return entry;
+        if (!started || !replacementPrepared) {
+          if (entry.initialSignalEchoes?.length) prepared = entry.initialSignalEchoes;
+          delete entry.initialSignalEchoes;
+        } else if (!restored && prepared) {
+          restored = true;
+          entry.initialSignalEchoes = prepared;
+        }
+        return entry;
+      });
+      const scope = { threadId: crypto.randomUUID(), resourceId: crypto.randomUUID() };
+      const kickoff = createSignal({ type: 'user', contents: 'KICKOFF_MARKER' });
+      const stream = await agent.stream([kickoff.toDBMessage()], {
+        memory: { thread: scope.threadId, resource: scope.resourceId },
+        maxSteps: 1,
+      });
+      const chunks: ChunkType[] = [];
+      const consumption = collect(stream.fullStream, chunks);
+      try {
+        await vi.waitFor(() => expect(started).toBe(true));
+        const admission = await agent.sendSignal({ type: 'user', contents: 'PREEMPT_MARKER' }, scope);
+        await expect(admission.accepted).resolves.toMatchObject({ action: 'deliver', runId: stream.runId });
+        await within(consumption);
+        await within(originalGet(stream.runId)?.workflowExecution);
+        expect(prompts).toHaveLength(2);
+        expect(restored).toBe(replacementPrepared);
+        const echoed = chunks
+          .filter(chunk => chunk.type === 'data-signal' || chunk.type === 'data-user-message')
+          .map(chunk => (chunk as { data: { contents?: unknown } }).data.contents);
+        expect(echoed.filter(contents => contents === 'KICKOFF_MARKER')).toHaveLength(1);
+        expect(echoed.filter(contents => contents === 'PREEMPT_MARKER')).toHaveLength(1);
+      } finally {
+        getSpy.mockRestore();
+        stream.abort();
+        await settle(consumption);
+        await settle(globalRunRegistry.get(stream.runId)?.workflowExecution);
+        stream.cleanup();
+        await customPubsub?.close();
+      }
+    },
+    15_000,
   );
 });
