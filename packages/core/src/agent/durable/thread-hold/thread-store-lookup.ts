@@ -1,13 +1,14 @@
-import type { PubSub } from '../../events/pubsub';
-import { reachesOtherProcesses } from '../../events/reach';
-import type { Mastra } from '../../mastra';
-import type { MastraMemory } from '../../memory/memory';
-import type { MastraCompositeStore } from '../../storage/base';
-import { InMemoryDB } from '../../storage/domains/inmemory-db';
-import type { MemoryStorage } from '../../storage/domains/memory/base';
-import { memoryStorageOf, pendingSignalsStoreOf } from '../stored-signals';
-import type { CallMemory } from '../thread-hold';
-import { supportsRunFencing } from './execution-fence';
+import type { PubSub } from '../../../events/pubsub';
+import { reachesOtherProcesses } from '../../../events/reach';
+import type { Mastra } from '../../../mastra';
+import type { MastraMemory } from '../../../memory/memory';
+import type { MastraCompositeStore } from '../../../storage/base';
+import { InMemoryDB } from '../../../storage/domains/inmemory-db';
+import type { MemoryStorage } from '../../../storage/domains/memory/base';
+import type { Agent } from '../../agent';
+import { memoryStorageOf, pendingSignalsStoreOf } from '../../stored-signals';
+import { CallMemory } from '../../thread-hold/call-memory';
+import { supportsRunFencing } from '../execution-fence';
 
 export type SignalRunAdmissionStore = MemoryStorage & Required<Pick<MemoryStorage, 'tryAdmitSignalRun'>>;
 
@@ -139,4 +140,34 @@ async function readAdmissionStore(
 function inMemoryDbOf(store: object | undefined): InMemoryDB | undefined {
   const db = (store as { __inMemoryDb?: unknown } | undefined)?.__inMemoryDb;
   return db instanceof InMemoryDB ? db : undefined;
+}
+
+type StoringAgent = { __findThreadStore?: (memory: CallMemory) => AdmissionAnswer };
+
+/** Whether agent `agentId` holds its threads through storage. False for an agent that `viewer`'s server doesn't know. */
+export async function agentUsesStorage(
+  agentId: string | undefined,
+  viewer: Agent<any, any, any, any>,
+  memory: CallMemory,
+): Promise<boolean> {
+  const isViewer = agentId === undefined || agentId === viewer.id;
+  const agent = isViewer ? viewer : findAgent(viewer, agentId);
+  if (!agent) return false;
+
+  // The viewer's memory must not answer for another agent.
+  const agentMemory = isViewer ? memory : new CallMemory(agent, memory.requestContext);
+  try {
+    const store = await (agent as StoringAgent).__findThreadStore?.(agentMemory);
+    return store !== undefined;
+  } catch {
+    return true;
+  }
+}
+
+function findAgent(viewer: Agent<any, any, any, any>, agentId: string): Agent<any, any, any, any> | undefined {
+  try {
+    return viewer.getMastraInstance?.()?.getAgentById(agentId);
+  } catch {
+    return undefined;
+  }
 }

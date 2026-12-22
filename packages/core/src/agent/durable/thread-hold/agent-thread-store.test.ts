@@ -1,18 +1,18 @@
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { describe, expect, it, vi } from 'vitest';
-import { EventEmitterPubSub } from '../../events/event-emitter';
-import { Mastra } from '../../mastra';
-import type { MastraMemory } from '../../memory/memory';
-import { MockMemory } from '../../memory/mock';
-import { RequestContext } from '../../request-context';
-import { InMemoryStore } from '../../storage';
-import { InMemoryDB } from '../../storage/domains/inmemory-db';
-import { InMemoryMemory } from '../../storage/domains/memory/inmemory';
-import type { DynamicArgument } from '../../types';
-import { Agent } from '../agent';
-import { maySignalsBeStored } from '../stored-signals';
-import { CallMemory } from '../thread-hold';
-import { closeStoredSignalRun } from './stored-signal-drain';
+import { EventEmitterPubSub } from '../../../events/event-emitter';
+import { Mastra } from '../../../mastra';
+import type { MastraMemory } from '../../../memory/memory';
+import { MockMemory } from '../../../memory/mock';
+import { RequestContext } from '../../../request-context';
+import { InMemoryStore } from '../../../storage';
+import { InMemoryDB } from '../../../storage/domains/inmemory-db';
+import { InMemoryMemory } from '../../../storage/domains/memory/inmemory';
+import type { DynamicArgument } from '../../../types';
+import { Agent } from '../../agent';
+import { maySignalsBeStored } from '../../stored-signals';
+import { CallMemory } from '../../thread-hold/call-memory';
+import { closeStoredSignalRun } from '../stored-signal-drain';
 
 /** Storage whose memory store admits signal runs, as a shared database's adapter does. */
 function admittingStorage() {
@@ -63,9 +63,18 @@ function nativeAgent(memory: DynamicArgument<MastraMemory>, storage: InMemorySto
   return { agent: mastra.getAgent('agent'), mastra };
 }
 
-// The engine's own answers (storage swaps, the in-memory rules, failed lookups) are proven in
-// thread-admission-rules.test.ts; these are the agent's uses of them.
-describe('threadAdmissionStore', () => {
+// The answers themselves (storage swaps, the in-memory rules, failed lookups) are proven in thread-rules.test.ts.
+describe('what an agent does with the store of its threads', () => {
+  // A fork is made for one request. Asking again would leave its first senders without an answer.
+  it('a fork knows at once what its agent found out', async () => {
+    const storage = new InMemoryStore();
+    const { agent } = nativeAgent(new MockMemory({ storage }), storage);
+    const store = await agent.__findThreadStore();
+
+    expect(store).toBeDefined();
+    expect(agent.__fork().__findThreadStore()).toBe(store);
+  });
+
   it('a stop fails when the lookup fails and the lease names no run', async () => {
     const admitting = admittingStorage();
     const { agent } = nativeAgent(new MockMemory({ storage: admitting.storage }), new InMemoryStore());

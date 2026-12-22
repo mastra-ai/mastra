@@ -3,7 +3,7 @@ import type { MastraDBMessage } from '../memory/types';
 import { MASTRA_INHERITED_MEMORY_KEY } from '../request-context';
 import type { RequestContext } from '../request-context';
 import type { MemoryStorage } from '../storage/domains/memory/base';
-import type { AdmissionAnswer } from './durable/thread-admission';
+import type { AdmissionAnswer } from './durable/thread-hold/thread-store-lookup';
 import { mastraDBMessageToSignal } from './signals';
 import type { CreatedAgentSignal } from './signals';
 

@@ -40,7 +40,8 @@ import type { ActiveRunSignalQueues } from './active-run-signal-queues';
 import type { Agent } from './agent';
 import type { AgentExecutionOptions } from './agent.types';
 import { DurableStepIds } from './durable/constants';
-import type { SignalRunAdmissionStore, StoredStartInput } from './durable/thread-admission';
+import { agentUsesStorage } from './durable/thread-hold/thread-store-lookup';
+import type { SignalRunAdmissionStore, StoredStartInput } from './durable/thread-hold/thread-store-lookup';
 import type { MessageListInput } from './message-list';
 import { createRecentRequests } from './recent-requests';
 import { RemoteStreamFilters } from './remote-stream-filters';
@@ -65,8 +66,9 @@ import { publishSignalAvailable } from './streams/abort-transport';
 import { hasDurableExecution } from './streams/execution-capability';
 import { resumesWithNextMessage } from './suspended-run-snapshot';
 import { createThreadHistoryFilter, getPartProducedAt, stampPartProducedAt } from './thread-history';
-import { agentUsesStorage, CallMemory, LeaseThreadHold } from './thread-hold';
-import type { AnnouncedRun, HeldThread, HolderAnswer, ThreadHold, ThreadMessage } from './thread-hold';
+import { CallMemory } from './thread-hold/call-memory';
+import { LeaseThreadHold } from './thread-hold/lease-thread-hold';
+import type { AnnouncedRun, HeldThread, HolderAnswer, ThreadHold, ThreadMessage } from './thread-hold/thread-hold';
 import { onThreadMessagesSaved } from './thread-saves';
 import { AGENT_THREAD_KEY_SEPARATOR, agentThreadStreamKey, agentThreadStreamTopicForKey } from './thread-stream-topic';
 import type {
@@ -1746,7 +1748,7 @@ export class AgentThreadStreamRuntime {
 
   // The next methods are for `ThreadHold` only.
 
-  /** @internal */
+  /** @internal Legacy, for `LeaseThreadHold`. */
   giveBackLease({ pubsub, key }: HeldThread, runId: string, owner?: string): void {
     this.#releaseThreadLease(pubsub, key, runId, owner);
   }

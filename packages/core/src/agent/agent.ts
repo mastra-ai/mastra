@@ -286,9 +286,9 @@ import {
 } from './durable/stream-adapter';
 import { threadPartsOfEvent } from './durable/stream-parts';
 import { toLiveStructuredOutputSchema } from './durable/structured-output-null-transform';
-import { ThreadStoreLookup } from './durable/thread-admission';
-import type { AdmissionAnswer } from './durable/thread-admission';
-import type { EnteringRun } from './durable/thread-turn';
+import { ThreadStoreLookup } from './durable/thread-hold/thread-store-lookup';
+import type { AdmissionAnswer } from './durable/thread-hold/thread-store-lookup';
+import type { EnteringRun } from './durable/thread-hold/thread-turn';
 import type {
   DurableAgentRecoveredRun,
   DurableAgentListActiveRunsOptions,
@@ -380,8 +380,9 @@ import {
   getSuspendedToolCalls,
   getSuspendedToolInfo,
 } from './suspended-run-snapshot';
-import { CallMemory, LeaseThreadHold } from './thread-hold';
-import type { ThreadEntry, ThreadHold, ThreadHoldOptions } from './thread-hold';
+import { CallMemory } from './thread-hold/call-memory';
+import { LeaseThreadHold } from './thread-hold/lease-thread-hold';
+import type { ThreadEntry, ThreadHold, ThreadHoldOptions } from './thread-hold/thread-hold';
 import type { ActiveThreadRun, AgentThreadRunRegistration } from './thread-stream-runtime';
 import { agentThreadStreamRuntime, AgentThreadLeaseConflictError } from './thread-stream-runtime';
 import { formatToolName, recordRawToolNames } from './tool-name';

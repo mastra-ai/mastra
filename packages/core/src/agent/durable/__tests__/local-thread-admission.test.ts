@@ -19,7 +19,7 @@ import { Agent } from '../../agent';
 import { agentThreadStreamKey, agentThreadStreamTopicForKey } from '../../thread-stream-topic';
 import { DurableStepIds } from '../constants';
 import { globalRunRegistry } from '../run-registry';
-import type { SignalRunAdmissionStore } from '../thread-admission';
+import type { SignalRunAdmissionStore } from '../thread-hold/thread-store-lookup';
 
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 type Prompt = Array<{ role: string; content: unknown }>;

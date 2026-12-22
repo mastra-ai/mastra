@@ -4,20 +4,21 @@
  */
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { EventEmitterPubSub } from '../../events/event-emitter';
-import { Mastra } from '../../mastra';
-import { MockMemory } from '../../memory/mock';
-import { RequestContext } from '../../request-context';
-import { InMemoryStore } from '../../storage';
-import { createSignal } from '../signals';
-import { CallMemory, LeaseThreadHold } from '../thread-hold';
-import type { AnnouncedRun, HeldThread, ThreadHold, ThreadHoldOptions } from '../thread-hold';
-import { AgentThreadStreamRuntime } from '../thread-stream-runtime';
-import { agentThreadStreamKey } from '../thread-stream-topic';
+import { EventEmitterPubSub } from '../../../events/event-emitter';
+import { Mastra } from '../../../mastra';
+import { MockMemory } from '../../../memory/mock';
+import { RequestContext } from '../../../request-context';
+import { InMemoryStore } from '../../../storage';
+import { createSignal } from '../../signals';
+import { CallMemory } from '../../thread-hold/call-memory';
+import { LeaseThreadHold } from '../../thread-hold/lease-thread-hold';
+import type { AnnouncedRun, HeldThread, ThreadHold, ThreadHoldOptions } from '../../thread-hold/thread-hold';
+import { AgentThreadStreamRuntime } from '../../thread-stream-runtime';
+import { agentThreadStreamKey } from '../../thread-stream-topic';
+import { DefaultAgentExecutionEngine } from '../execution-engine';
+import { ExecutionFence } from '../execution-fence';
 import { DurableThreadHold } from './durable-thread-hold';
-import { DefaultAgentExecutionEngine } from './execution-engine';
-import { ExecutionFence } from './execution-fence';
-import type { AdmissionAnswer, SignalRunAdmissionStore } from './thread-admission';
+import type { AdmissionAnswer, SignalRunAdmissionStore } from './thread-store-lookup';
 
 const threadId = 'thread';
 

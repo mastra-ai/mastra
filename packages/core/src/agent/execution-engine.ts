@@ -2,11 +2,11 @@ import type { PubSub } from '../events/pubsub';
 import type { IMastraLogger } from '../logger';
 import type { Mastra } from '../mastra';
 import type { ExtendedRunRegistry } from './durable/run-registry';
-import type { ThreadStoreFinder } from './durable/thread-admission';
+import type { ThreadStoreFinder } from './durable/thread-hold/thread-store-lookup';
 import type { AgentStreamBus } from './streams/bus';
 import type { AgentRunRecord } from './streams/run-records';
-import { LeaseThreadHold } from './thread-hold';
-import type { ThreadHold, ThreadHoldOptions } from './thread-hold';
+import { LeaseThreadHold } from './thread-hold/lease-thread-hold';
+import type { ThreadHold, ThreadHoldOptions } from './thread-hold/thread-hold';
 
 /** The resource and thread a run belongs to, which the server authorizes callers against. */
 export interface AgentRunOwner {
