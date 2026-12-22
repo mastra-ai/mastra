@@ -188,6 +188,7 @@ export async function fireDurableErrorHooks(
   lookup: AgentLookup,
   error: unknown,
   totalUsage?: AccumulatedUsage | RunHookUsage,
+  failedStepUsage?: RunHookUsage,
 ): Promise<void> {
   await fireDurableRunHooks(
     'onError',
@@ -195,6 +196,7 @@ export async function fireDurableErrorHooks(
       eventId: runHookEventId(event.runId, 'error'),
       ...event,
       error: runHookError(error),
+      ...(failedStepUsage && Object.keys(failedStepUsage).length ? { usage: failedStepUsage } : {}),
       totalUsage: runUsageOf(error) ?? runHookUsage(totalUsage),
     },
     lookup,
