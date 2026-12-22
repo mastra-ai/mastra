@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, fireEvent, screen, within } from '@testing-library/react';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '../../../../test/render';
 import { fitWords } from '../../lib/circleText';
@@ -305,23 +305,36 @@ describe('KnowledgePageGraph', () => {
   });
 
   describe('lines while the circles move', () => {
-    const turn = () => screen.getByTestId('knowledge-page-graph').dataset.linesTurn;
+    // jsdom has neither Web Animations nor matchMedia; stand in for both and record what the lines are asked to do.
+    const animate = vi.fn();
+    beforeEach(() => {
+      animate.mockClear();
+      Element.prototype.animate = animate;
+      vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('no-preference') }));
+    });
+    afterEach(() => {
+      // @ts-expect-error jsdom has no animate of its own to put back
+      delete Element.prototype.animate;
+      vi.unstubAllGlobals();
+    });
+    const lineFades = () =>
+      animate.mock.contexts.filter(target => target instanceof Element && target.matches('.react-flow__edges')).length;
     const graph = (selectedPageId: string) => (
       <div style={{ width: 800, height: 600 }}>
         <KnowledgePageGraph pages={pages} edges={[]} selectedPageId={selectedPageId} onSelect={() => {}} />
       </div>
     );
 
-    it('restart their fade-in when a refocus moves the circles, and not when a page is hovered', async () => {
+    it('fade in again when a refocus moves the circles, and not when a page is hovered', async () => {
       const { rerender } = renderWithProviders(graph('org'));
-      const first = turn();
+      const first = lineFades();
       fireEvent.mouseEnter((await screen.findAllByTestId('knowledge-page-node'))[0]);
-      expect(turn()).toBe(first);
+      expect(lineFades()).toBe(first);
       rerender(graph('refunds'));
-      expect(turn()).not.toBe(first);
+      expect(lineFades()).toBeGreaterThan(first);
     });
 
-    it('keep every circle in the order it first appeared, so a refocus glides it instead of re-adding it', () => {
+    it('keep the circles in one order across a refocus, so each glides instead of being re-added', () => {
       const order = () => [...document.querySelectorAll('.react-flow__node')].map(node => node.getAttribute('data-id'));
       const tree = [
         page('org', null, { name: 'Acme' }),
@@ -340,7 +353,6 @@ describe('KnowledgePageGraph', () => {
       const before = order();
       rerender(at('docs', [...tree].reverse()));
       const after = order();
-      expect(before.indexOf('docs')).toBeGreaterThan(before.indexOf('org'));
       expect(after.filter(id => before.includes(id))).toEqual(before.filter(id => after.includes(id)));
     });
   });

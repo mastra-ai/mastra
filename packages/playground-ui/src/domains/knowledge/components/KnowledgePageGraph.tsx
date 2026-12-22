@@ -882,6 +882,42 @@ const LEGEND_SWATCH = cn(
 );
 
 /** The line styles the graph draws, which its legend names. */
+type Point = { x: number; y: number };
+
+function isMove(from: Point | undefined, to: Point): boolean {
+  return !!from && (from.x !== to.x || from.y !== to.y);
+}
+
+function byNodeId(a: { id: string }, b: { id: string }): number {
+  if (a.id === b.id) return 0;
+  return a.id < b.id ? -1 : 1;
+}
+
+/** The colours the drawn dots take from their branches, for the legend's "farther out" mark. */
+function branchColorsOfDots(laidOut: {
+  nodes: PageFlowNode[];
+  shape: { form: ReadonlyMap<string, GraphNodeForm>; branch: ReadonlyMap<string, string> };
+  colors: ReadonlyMap<string, string>;
+}): string[] {
+  const colors = new Set<string>();
+  for (const node of laidOut.nodes) {
+    if (laidOut.shape.form.get(node.id) !== 'dot' || isChildPlaceholder(node.data.page)) continue;
+    const branch = laidOut.shape.branch.get(node.id);
+    const color = branch ? laidOut.colors.get(branch) : undefined;
+    if (color) colors.add(color);
+  }
+  return [...colors];
+}
+
+/** The legend row a line that isn't a link of the focused page belongs to. */
+function lineKind(kinds: { mention: boolean; grant: boolean; denial: boolean; link: boolean }): EdgeStyleKey {
+  if (kinds.mention) return 'mention';
+  if (kinds.grant) return 'grant';
+  if (kinds.denial) return 'denial';
+  if (kinds.link) return 'link';
+  return 'hierarchy';
+}
+
 /** One column for every legend mark, so circles, lines and icons of different widths line their labels up. */
 function LegendMark({ children }: { children: ReactNode }) {
   return (
@@ -1390,15 +1426,6 @@ function KnowledgePageGraphInner({
     return { nodes: flow.nodes, edges: flow.edges, positions, shape, colors };
   }, [graphPages, allEdges, selectedPageId, centerId, linkCounts, showCounts, nearIds, openTimeline]);
   const pageById = useMemo(() => new Map(graphPages.map(page => [page.id, page])), [graphPages]);
-  // Lines are drawn where the circles end up, while the circles fade in and glide there. Each time the circles
-  // move, knowledge.css swaps the lines' animation between two identical keyframes, which restarts it, so the
-  // lines come in as the circles land instead of pointing at empty space.
-  const layoutKey = useMemo(
-    () => [...laidOut.positions].map(([id, { x, y }]) => `${id}@${Math.round(x)},${Math.round(y)}`).join('|'),
-    [laidOut.positions],
-  );
-  const linesTurn = useRef({ key: layoutKey, odd: false });
-  if (linesTurn.current.key !== layoutKey) linesTurn.current = { key: layoutKey, odd: !linesTurn.current.odd };
   // The page above whatever the graph is centred on, if it is drawn.
   const focusParentId = useMemo(() => {
     const parentId = laidOut.shape.center ? pageById.get(laidOut.shape.center)?.parentId : undefined;
@@ -1409,18 +1436,8 @@ function KnowledgePageGraphInner({
     for (const [id, level] of laidOut.shape.level) if (laidOut.shape.form.get(id) === 'full') kinds.add(level);
     return [...kinds];
   }, [laidOut]);
-  // Each dot takes its branch's colour; the legend says which circle each colour hangs under.
   // The colours the drawn dots take from their branches, for the legend's "farther out" mark.
-  const dotColors = useMemo(() => {
-    const colors = new Set<string>();
-    for (const node of laidOut.nodes) {
-      if (laidOut.shape.form.get(node.id) !== 'dot' || isChildPlaceholder(node.data.page)) continue;
-      const branch = laidOut.shape.branch.get(node.id);
-      const color = branch ? laidOut.colors.get(branch) : undefined;
-      if (color) colors.add(color);
-    }
-    return [...colors];
-  }, [laidOut]);
+  const dotColors = branchColorsOfDots(laidOut);
 
   const pinned = useMemo(() => new Set(pinnedIds), [pinnedIds]);
   // Pages with children none of which is drawn yet (stand-ins don't count) carry their child count.
@@ -1828,9 +1845,7 @@ function KnowledgePageGraphInner({
                 ? 'in'
                 : undefined
             : undefined;
-        drawn.add(
-          direction ?? (mention ? 'mention' : grant ? 'grant' : denial ? 'denial' : link ? 'link' : 'hierarchy'),
-        );
+        drawn.add(direction ?? lineKind({ mention, grant, denial, link }));
         return {
           ...edge,
           type: 'rim',
@@ -1923,17 +1938,14 @@ function KnowledgePageGraphInner({
   const leavingNodes = useLeavingNodes(emphasisedNodes, prefersMotion());
   // The layout lists the focus first, so a refocus reorders the nodes. React then moves their elements, and a
   // moved element restarts its fade-in and skips its glide: a circle blinks and jumps instead of sliding.
-  // Handing React Flow every node in the order it first appeared keeps each element where it is; the page list
-  // can't be used, since it reorders with the focus too.
-  const firstSeen = useRef(new Map<string, number>());
-  const drawnNodes = useMemo(() => {
-    const seen = firstSeen.current;
-    for (const node of leavingNodes) if (!seen.has(node.id)) seen.set(node.id, seen.size);
-    return [...leavingNodes].sort((a, b) => (seen.get(a.id) ?? 0) - (seen.get(b.id) ?? 0));
-  }, [leavingNodes]);
+  // Handing React Flow the nodes in page-id order keeps every element where it is: ids never change, so no
+  // refocus can reorder two circles that are both drawn.
+  const drawnNodes = leavingNodes.toSorted(byNodeId);
   // A refocus moves each circle along a gentle arc instead of a straight line, so a parent and child that swap
   // places swing past each other rather than through each other. knowledge.css leaves transform out of its
-  // transition for this; the animation overrides React Flow's inline position until the circle lands.
+  // transition for this; the animation overrides React Flow's inline position until the circle lands. Lines are
+  // drawn where the circles end up, so while any circle moves or appears they wait out the glide and fade in as
+  // the circles land, instead of pointing at empty space.
   const lastPositions = useRef(new Map<string, { x: number; y: number }>());
   useLayoutEffect(() => {
     const previous = lastPositions.current;
@@ -1941,15 +1953,22 @@ function KnowledgePageGraphInner({
     lastPositions.current = next;
     const root = containerRef.current;
     if (!root || !prefersMotion()) return;
+    const timing = { duration: KNOWLEDGE_GRAPH_TRANSITION_MS, easing: 'cubic-bezier(0.65, 0, 0.35, 1)' };
+    const arrived = [...next.keys()].some(id => !previous.has(id));
+    const moved = [...next].some(([id, to]) => isMove(previous.get(id), to));
+    const lines = root.querySelector<HTMLElement>('.react-flow__edges');
+    if ((arrived || moved) && typeof lines?.animate === 'function') {
+      lines.animate([{ opacity: 0 }, { opacity: 0, offset: 0.55 }, { opacity: 1 }], timing);
+    }
     for (const [id, to] of next) {
       const from = previous.get(id);
-      if (!from || (from.x === to.x && from.y === to.y)) continue;
+      if (!from || !isMove(from, to)) continue;
       const element = root.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`);
       // jsdom has no Web Animations; there the circle simply lands.
       if (typeof element?.animate !== 'function') continue;
       element.animate(
         arcPoints(from, to).map(point => ({ transform: `translate(${point.x}px, ${point.y}px)` })),
-        { duration: KNOWLEDGE_GRAPH_TRANSITION_MS, easing: 'cubic-bezier(0.65, 0, 0.35, 1)' },
+        timing,
       );
     }
   }, [drawnNodes]);
@@ -2285,7 +2304,6 @@ function KnowledgePageGraphInner({
       style={paneStyle}
       className="knowledge-graph relative size-full rounded-[inherit]"
       data-emphasis={neighbours ? 'on' : undefined}
-      data-lines-turn={linesTurn.current.odd ? 'odd' : 'even'}
       data-testid="knowledge-page-graph"
       onKeyDown={onKeyDown}
       onWheelCapture={stopSettling}
