@@ -111,14 +111,20 @@ describe('graphShape', () => {
       expect(reached.level.get('nested')).toBe('scope');
     });
 
-    it('keeps the number of far circles bounded', () => {
-      const scopes = Array.from({ length: 15 }, (_, index) =>
-        page(`s${String(index).padStart(2, '0')}`, 'guide', { isScope: true, address: `thread:${index}` }),
-      );
-      const shape = graphShape([...pages, ...scopes], 'draft');
-      // The path up (blog, site) counts against the cap with the scopes.
-      const circles = ['blog', 'site', ...scopes.map(scope => scope.id)].filter(id => shape.form.get(id) === 'full');
-      expect(circles).toHaveLength(HIGHER_LEVEL_CAP);
+    it('keeps the number of far circles under one page bounded, whatever other pages show', () => {
+      const scopes = (parent: string, count: number) =>
+        Array.from({ length: count }, (_, index) =>
+          page(`${parent}-s${String(index).padStart(2, '0')}`, parent, {
+            isScope: true,
+            address: `thread:${parent}-${index}`,
+          }),
+        );
+      const [guide, post] = [scopes('guide', 15), scopes('post-2', 6)];
+      const shape = graphShape([...pages, ...guide, ...post], 'draft');
+      const circles = (list: KnowledgePagePayload[]) => list.filter(({ id }) => shape.form.get(id) === 'full');
+      expect(circles(guide)).toHaveLength(HIGHER_LEVEL_CAP);
+      expect(circles(post)).toHaveLength(6);
+      expect(circles(pages.filter(({ id }) => id === 'blog' || id === 'site'))).toHaveLength(2);
     });
   });
 
@@ -859,6 +865,37 @@ describe('loading a level keeps the graph still', () => {
       const before = focused([...path, ...kids], []);
       const after = focused([...path, ...kids, ...siblings], ['parent']);
       for (const id of ['great', 'grand', 'parent', 'focus', ...kids.map(k => k.id)]) {
+        expect(after.positions.get(id), id).toEqual(before.positions.get(id));
+      }
+    });
+  });
+
+  describe('with six scopes already shown under a later page', () => {
+    const scopesUnder = (parent: string) =>
+      mixedScopes(6).map(scope => ({ ...scope, id: `${parent}-${scope.id}`, parentId: parent }));
+    const top = page('top', null, { address: 'org:acme', childCount: 5 });
+    const level = (parent: string) =>
+      ['a', 'b', 'c', 'd', 'e'].map(id => page(id, parent, { childCount: id === 'a' || id === 'd' ? 6 : 0 }));
+
+    it.each([
+      ['nothing focused', null, [top, ...level('top')]],
+      ['a page focused', 'focus', [top, page('focus', 'top', { childCount: 5 }), ...level('focus')]],
+    ])('draws every page where it was once an earlier page loads six more, with %s', (_, focusId, around) => {
+      const draw = (loaded: string[]) => {
+        const loadedParents = new Set(['', 'top', 'focus', ...loaded]);
+        const graph = lazyGraph({
+          ...base,
+          pages: [...around, ...loaded.flatMap(scopesUnder)],
+          loadedParents,
+          focusId,
+        });
+        return { graph, ...laidOut(graph.pages, graph.hub) };
+      };
+      const before = draw(['d']);
+      const after = draw(['a', 'd']);
+      expect(before.positions.has('d-s5')).toBe(true);
+      expect(after.positions.has('a-s5')).toBe(true);
+      for (const { id } of before.graph.pages.filter(p => !isChildPlaceholder(p))) {
         expect(after.positions.get(id), id).toEqual(before.positions.get(id));
       }
     });
