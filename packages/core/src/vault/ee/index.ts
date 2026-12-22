@@ -172,6 +172,14 @@ export interface VaultAuditRecord {
   /** Upstream status, or the vault's own status on rejection. */
   status: number;
   rejection?: VaultRejection;
+  /** Which tool call used the credential, for sessions opened by `ctx.vault`. */
+  context?: VaultToolContext;
+}
+
+export interface VaultToolContext {
+  toolName?: string;
+  agentId?: string;
+  runId?: string;
 }
 
 type BindingContext = VaultScope & {
@@ -262,6 +270,12 @@ export interface VaultCallerInput {
   toolName?: string;
 }
 
+/** A tool call's Vault access. Call `close()` when the tool call finishes. */
+export interface VaultToolSession {
+  client: VaultClient;
+  close(): Promise<void>;
+}
+
 /** The scope and principal a tool call uses Vault as. */
 export type VaultCaller = VaultScope & { principal: VaultPrincipal };
 
@@ -329,7 +343,7 @@ export interface VaultBroker {
   fetch(input: { token: string | null | undefined; request: Request }): Promise<Response>;
 }
 
-export { Vault } from './engine';
+export { Vault, VaultUnavailableError } from './engine';
 export { CredentialSource } from './source';
 export type {
   CredentialParams,

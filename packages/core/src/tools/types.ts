@@ -19,6 +19,7 @@ import type { Mastra } from '../mastra';
 import type { ObservabilityContext } from '../observability';
 import type { RequestContext } from '../request-context';
 import type { PublicSchema } from '../schema';
+import type { VaultClient } from '../vault/ee';
 import type { SuspendOptions, OutputWriter } from '../workflows';
 import type { Workspace } from '../workspace/workspace';
 import type { ElicitRequest, ElicitResult, ServerContext } from './mcp-types';
@@ -663,6 +664,13 @@ export interface ToolExecutionContext<
    * This allows tools to work with the agent's configured workspace.
    */
   workspace?: Workspace;
+
+  /**
+   * Vault-backed `fetch` for this tool call, set when `Mastra` has a `vault`.
+   * Vault attaches the credential for the request host; the tool never sees it.
+   * Throws `VaultUnavailableError` when the call has no authenticated user or agent.
+   */
+  vault?: VaultClient;
 
   /**
    * Browser available for tool execution. When provided, tools can access
