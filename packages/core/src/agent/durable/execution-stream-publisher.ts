@@ -124,6 +124,13 @@ function recordingProducer(
 ): AgentStreamProducer {
   const existing = recordingProducers.get(attached);
   if (existing) return existing;
+  // Only the run's owner identity may authorize replay. A claim without it (resume, recovery, unfenced runs) must
+  // not leave a record that skips the resource and thread checks, so such workers write nothing.
+  const owner = context.executionClaim.resourceId ? context.executionClaim : context.memoryInfo;
+  if (!owner?.resourceId) {
+    recordingProducers.set(attached, attached);
+    return attached;
+  }
   const cache = context.bus.getRunRecordCache(context.usesSharedRunLog);
   let recorded = false;
   const producer: AgentStreamProducer = {
@@ -134,8 +141,8 @@ function recordingProducer(
         await writeDurableReplayProducer(cache, {
           agentId,
           runId,
-          resourceId: context.executionClaim.resourceId ?? context.memoryInfo?.resourceId,
-          threadId: context.executionClaim.threadId ?? context.memoryInfo?.threadId,
+          resourceId: owner.resourceId,
+          threadId: owner.threadId,
         });
         recorded = true;
       }),

@@ -24,6 +24,11 @@ function startProcess(pubsub: EventEmitterPubSub, storage: InMemoryStore, cache:
 }
 
 async function claimRun(pubsub: EventEmitterPubSub, storage: InMemoryStore, runId: string) {
+  return { ...(await claimWithoutOwner(pubsub, storage, runId)), ...owner };
+}
+
+/** The claim a worker gets on resume or recovery: execution authority, but no owner identity. */
+async function claimWithoutOwner(pubsub: EventEmitterPubSub, storage: InMemoryStore, runId: string) {
   await storage.init();
   const fence = await ExecutionFence.claim({
     leaseProvider: pubsub,
@@ -32,7 +37,7 @@ async function claimRun(pubsub: EventEmitterPubSub, storage: InMemoryStore, runI
     runId,
     mode: 'acquire',
   });
-  return { ...fence.claim, ...owner };
+  return fence.claim;
 }
 
 afterEach(() => {
@@ -88,6 +93,39 @@ describe('replay ownership of a run whose output another process produced (COR-1
       await vi.waitFor(async () => expect(await cache.get(durableReplayProducerKey(agentId, runId))).toBeUndefined());
       expect(await starter.agent.__getReplayOwner(runId)).toBeUndefined();
       expect(await worker.agent.__getReplayOwner(runId)).toBeUndefined();
+    } finally {
+      await producer.detach();
+      await reader.detach();
+      deleteRunRegistryEntry(runId, starter.mastra);
+      deleteRunRegistryEntry(runId, worker.mastra);
+    }
+  });
+
+  it('writes no replay record when the worker does not know who owns the run', async () => {
+    const pubsub = new EventEmitterPubSub();
+    const storage = new InMemoryStore();
+    const workerCache = new InMemoryServerCache();
+    const starter = startProcess(pubsub, storage, new InMemoryServerCache());
+    const worker = startProcess(pubsub, storage, workerCache);
+    const runId = crypto.randomUUID();
+    const workerClaim = await claimWithoutOwner(pubsub, storage, runId);
+    expect(workerClaim.resourceId).toBeUndefined();
+
+    const reader = getExecutionStreamOwner({
+      runId,
+      agentId,
+      mastra: starter.mastra,
+      claim: { ...workerClaim, ...owner },
+    })!;
+    const producer = getExecutionStreamProducer({ runId, agentId, mastra: worker.mastra, claim: workerClaim })!;
+    try {
+      await reader.ready;
+      await producer.publishEvent({ type: 'iteration-start', runId, data: {} });
+
+      expect(await starter.agent.__getReplayOwner(runId)).toEqual(owner);
+      // An id-less record would skip the resource and thread checks, so the worker must not grant replay at all.
+      expect(await worker.agent.__getReplayOwner(runId)).toBeUndefined();
+      expect(await workerCache.get(durableReplayProducerKey(agentId, runId))).toBeUndefined();
     } finally {
       await producer.detach();
       await reader.detach();

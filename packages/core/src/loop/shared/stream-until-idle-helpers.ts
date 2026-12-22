@@ -511,6 +511,7 @@ export async function runIdleLoop<
   };
 
   // --- Close / idle timer ---
+  let settledWithInnerRuns = false;
   const forceClose = (opts?: { keepInnerRuns?: boolean; settled?: boolean }) => {
     if (closed) return;
     detached = opts?.keepInnerRuns === true;
@@ -530,7 +531,9 @@ export async function runIdleLoop<
       // Cancelling the inner reader only unsubscribes this wrapper; the
       // parked run and its registry entry stay in place for the resume.
       void innerReader?.cancel().catch(() => {});
-    } else if (!opts?.settled) {
+    } else if (opts?.settled) {
+      settledWithInnerRuns = true;
+    } else {
       hooks?.onForceClose?.();
     }
   };
@@ -930,7 +933,15 @@ export async function runIdleLoop<
 
   return buildResult(first, {
     combinedStream,
-    forceClose: () => forceClose(),
+    forceClose: () => {
+      // Settling left the inner runs to their scheduled cleanup; an explicit call still releases them now.
+      if (closed && settledWithInnerRuns) {
+        settledWithInnerRuns = false;
+        hooks?.onForceClose?.();
+        return;
+      }
+      forceClose();
+    },
     abort: () => abortWrapper(),
     threadId,
     resourceId,

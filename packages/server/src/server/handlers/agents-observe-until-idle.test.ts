@@ -7,7 +7,7 @@ import { MockMemory } from '@mastra/core/memory';
 import { MASTRA_RESOURCE_ID_KEY, RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { OBSERVE_AGENT_STREAM_ROUTE } from './agents';
 
@@ -62,7 +62,7 @@ describe.each([
   ['native durable', 1],
   ['native durable', 2],
 ] as const)('observe after durable streamUntilIdle (%s, storage v%s)', (kind, storageVersion) => {
-  it('replays every run the idle loop started after it has finished', async () => {
+  async function runUntilIdle(cleanupTimeoutMs?: number) {
     const make = (extra: Record<string, unknown>) =>
       new Agent({
         id: 'bg-agent',
@@ -87,10 +87,10 @@ describe.each([
       });
     const agent: any =
       kind === 'createDurableAgent'
-        ? createDurableAgent({ agent: make({}), storageVersion })
+        ? createDurableAgent({ agent: make({}), storageVersion, cleanupTimeoutMs })
         : kind === 'evented engine'
-          ? make({ durable: { executionEngine: 'evented', storageVersion } })
-          : make({ durable: { storageVersion } });
+          ? make({ durable: { executionEngine: 'evented', storageVersion, cleanupTimeoutMs } })
+          : make({ durable: { storageVersion, cleanupTimeoutMs } });
     const mastra = new Mastra({
       logger: false,
       storage: new InMemoryStore(),
@@ -108,19 +108,39 @@ describe.each([
       if (chunk.runId) runIds.add(chunk.runId);
     }
     expect(runIds.size).toBe(2);
+    return { mastra, result, runIds };
+  }
 
+  function observe(mastra: Mastra, runId: string) {
     const requestContext = new RequestContext();
     requestContext.set(MASTRA_RESOURCE_ID_KEY, 'user-1');
+    return OBSERVE_AGENT_STREAM_ROUTE.handler({
+      mastra,
+      agentId: 'agent',
+      runId,
+      requestContext,
+      abortSignal: new AbortController().signal,
+    } as any);
+  }
+
+  it('replays every run the idle loop started after it has finished', async () => {
+    const { mastra, runIds } = await runUntilIdle();
     for (const runId of runIds) {
-      const replay = await OBSERVE_AGENT_STREAM_ROUTE.handler({
-        mastra,
-        agentId: 'agent',
-        runId,
-        requestContext,
-        abortSignal: new AbortController().signal,
-      } as any);
-      const types = await readAll(replay as ReadableStream<any>);
+      const types = await readAll((await observe(mastra, runId)) as ReadableStream<any>);
       expect(types.at(-1), `run ${runId}`).toBe('finish');
     }
   }, 15_000);
+
+  // The native engine's until-idle result has no cleanup handle; its runs are released by their own cleanup.
+  it.skipIf(kind === 'native durable')(
+    'releases every run when cleanup() is called after it has finished',
+    async () => {
+      const { mastra, result, runIds } = await runUntilIdle(0);
+      result.cleanup();
+      for (const runId of runIds) {
+        await vi.waitFor(() => expect(observe(mastra, runId), `run ${runId}`).rejects.toMatchObject({ status: 404 }));
+      }
+    },
+    15_000,
+  );
 });
