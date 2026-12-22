@@ -1618,6 +1618,7 @@ export class Workspace<
     filesystem: WorkspaceFilesystem | undefined,
     sandbox: WorkspaceSandbox | undefined,
     opts?: { requestContext?: RequestContext },
+    resolvedFsInstructions?: string,
   ): string {
     const parts: string[] = [];
 
@@ -1660,11 +1661,22 @@ export class Workspace<
       }
     } else {
       // No mounts or no sandbox — fall back to filesystem-level instructions
-      const fsInstructions = filesystem?.getInstructions?.(opts);
+      const fsInstructions = resolvedFsInstructions ?? filesystem?.getInstructions?.(opts);
       if (fsInstructions) parts.push(fsInstructions);
     }
 
     return parts.join('\n\n');
+  }
+
+  private async getInstructionsForProvidersAsync(
+    filesystem: WorkspaceFilesystem | undefined,
+    sandbox: WorkspaceSandbox | undefined,
+    opts?: { requestContext?: RequestContext },
+  ): Promise<string> {
+    // Mount listings replace the filesystem text, so don't resolve it when they apply.
+    const hasMounts = (sandbox?.mounts?.entries.size ?? 0) > 0;
+    const fsInstructions = hasMounts ? undefined : await filesystem?.getInstructionsAsync?.(opts);
+    return this.getInstructionsForProviders(filesystem, sandbox, opts, fsInstructions);
   }
 
   getInstructions(opts?: { requestContext?: RequestContext }): string {
@@ -1688,12 +1700,12 @@ export class Workspace<
         typeof this._dynamicSandboxInstructions === 'function'
           ? this._dynamicSandboxInstructions({ requestContext })
           : DYNAMIC_SANDBOX_INSTRUCTIONS;
-      const fsText = this.getInstructionsForProviders(filesystem, undefined, resolvedOpts);
+      const fsText = await this.getInstructionsForProvidersAsync(filesystem, undefined, resolvedOpts);
       return [sandboxText, fsText].filter(Boolean).join('\n\n');
     }
 
     const sandbox = this._sandboxResolver ? await this.resolveSandbox({ requestContext }) : this._sandbox;
-    return this.getInstructionsForProviders(filesystem, sandbox, resolvedOpts);
+    return this.getInstructionsForProvidersAsync(filesystem, sandbox, resolvedOpts);
   }
 
   /**

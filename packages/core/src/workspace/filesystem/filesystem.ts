@@ -292,6 +292,16 @@ export interface WorkspaceFilesystem extends FilesystemLifecycle<FilesystemInfo>
   getInstructions?(opts?: { requestContext?: RequestContext }): string;
 
   /**
+   * Async form of `getInstructions()`, for filesystems that must resolve
+   * something first, such as a remote root path. `Workspace.getInstructionsAsync()`
+   * prefers it when present.
+   *
+   * @param opts - Optional options including request context for per-request customisation
+   * @returns A string describing how to use this filesystem
+   */
+  getInstructionsAsync?(opts?: { requestContext?: RequestContext }): Promise<string>;
+
+  /**
    * Get mount configuration for this filesystem.
    * Used by sandboxes that support FUSE mounting (e.g., E2B with s3fs).
    *

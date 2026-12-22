@@ -1616,6 +1616,17 @@ Line 3 conclusion`;
   // getInstructions
   // ===========================================================================
   describe('getInstructions', () => {
+    it('waits for filesystem instructions that resolve asynchronously (#32249)', async () => {
+      const filesystem = Object.assign(new LocalFilesystem({ basePath: tempDir }), {
+        getInstructions: () => 'Files are at an unknown path.',
+        getInstructionsAsync: async () => 'Files are at /workspace/repo.',
+      });
+      const workspace = new Workspace({ filesystem });
+
+      expect(await workspace.getInstructionsAsync()).toBe('Files are at /workspace/repo.');
+      expect(workspace.getInstructions()).toBe('Files are at an unknown path.');
+    });
+
     it('should return filesystem instructions when only filesystem configured', async () => {
       const filesystem = new LocalFilesystem({ basePath: tempDir });
       const workspace = new Workspace({ filesystem });

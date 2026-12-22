@@ -395,6 +395,30 @@ describe('SandboxFilesystem', () => {
       expect(resolves).toBe(1);
     });
 
+    it('waits for the lazy workdir before describing its paths (#32249)', async () => {
+      const fs = new SandboxFilesystem({ sandbox: new FakeSandbox(), workdir: async () => WORKDIR });
+
+      const firstStep = await fs.getInstructionsAsync();
+
+      expect(firstStep).toContain(`remote sandbox at ${WORKDIR}.`);
+      expect(firstStep).toBe(fs.getInstructions());
+    });
+
+    it('still returns instructions when the lazy workdir fails, and retries on the next file operation', async () => {
+      let attempt = 0;
+      const fs = new SandboxFilesystem({
+        sandbox: new FakeSandbox(),
+        workdir: async () => {
+          attempt += 1;
+          if (attempt === 1) throw new Error('VM not up');
+          return WORKDIR;
+        },
+      });
+
+      await expect(fs.getInstructionsAsync()).resolves.toContain('Files are stored in a remote sandbox');
+      await expect(fs.exists('/a.txt')).resolves.toBe(true);
+    });
+
     it('rejects when a lazy workdir resolves to an empty path', async () => {
       const fs = new SandboxFilesystem({ sandbox: new FakeSandbox(), workdir: async () => '' });
       await expect(fs.getCommandCwd()).rejects.toThrow('Sandbox workspace root resolution returned an empty path');
