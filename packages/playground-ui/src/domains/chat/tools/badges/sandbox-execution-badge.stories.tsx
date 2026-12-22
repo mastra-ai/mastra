@@ -35,7 +35,7 @@ const testOutput = [
 ];
 
 const meta = {
-  title: 'AI/Tool Badges/Sandbox Execution Badge',
+  title: 'AI/Tools/Badges/Sandbox Execution Badge',
   component: SandboxExecutionBadge,
   args: {
     toolName: 'mastra_workspace_execute_command',

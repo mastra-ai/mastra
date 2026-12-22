@@ -17,7 +17,11 @@ import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 const meta: Meta<typeof ChatShell> = {
   title: 'Design System/Layout/ChatShell',
   component: ChatShell,
-  parameters: { layout: 'fullscreen' },
+  parameters: {
+    layout: 'fullscreen',
+    // The stories lay out their own examples, so there are no props to change here.
+    controls: { disable: true },
+  },
 };
 
 export default meta;

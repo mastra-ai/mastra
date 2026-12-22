@@ -31,7 +31,7 @@ function inSession(session: SessionState) {
 }
 
 const meta = {
-  title: 'Factory/Session/StatusLine',
+  title: 'Factory/Session/Status Line',
   component: StatusLine,
   subcomponents: { ConnectionActivity, GoalStatus, QueuedFollowUps, RuntimeActivity, OperationalMemoryStatus },
   parameters: { layout: 'padded', ...inSession({}) },

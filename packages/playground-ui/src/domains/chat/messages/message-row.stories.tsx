@@ -89,7 +89,7 @@ const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false 
 const noMcpServers = async () => Response.json({ servers: [], totalCount: 0 });
 
 const meta = {
-  title: 'AI/Message Row',
+  title: 'AI/Messages/Message Row',
   component: MessageRow,
   decorators: [
     (Story, { args, parameters }) => (

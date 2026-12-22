@@ -7,7 +7,7 @@ import { ToolResumeAnswer } from './tool-resume-answer';
 const actions = toolCallSpies();
 
 const meta = {
-  title: 'AI/Tool Badges/Tool Badge',
+  title: 'AI/Tools/Badges/Tool Badge',
   component: ToolBadge,
   args: {
     toolName: 'get_order',
@@ -31,7 +31,7 @@ const meta = {
     docs: {
       description: {
         component:
-          'The row Studio’s chat draws for any tool call without a dedicated badge, with the props `ToolCard` passes it. The call’s arguments and result open below the row; a suspended call shows what it is waiting for. Approval states are in AI/Tool Approval.',
+          'The row Studio’s chat draws for any tool call without a dedicated badge, with the props `ToolCard` passes it. The call’s arguments and result open below the row; a suspended call shows what it is waiting for. Approval states are in AI/Tools/Approval.',
       },
     },
   },

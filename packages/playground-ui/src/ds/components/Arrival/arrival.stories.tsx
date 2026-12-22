@@ -11,7 +11,11 @@ import { ARRIVING_CLASS } from '@/ds/tokens';
 const meta: Meta<typeof ArrivalScope> = {
   title: 'Design System/Motion/Arrival',
   component: ArrivalScope,
-  parameters: { layout: 'centered' },
+  parameters: {
+    layout: 'centered',
+    // The stories lay out their own examples, so there are no props to change here.
+    controls: { disable: true },
+  },
 };
 
 export default meta;
@@ -48,6 +52,7 @@ function ArrivalDemo() {
   );
 }
 
+/** What was already there stays still, and what is added fades in. */
 export const ExistingAndNewContent: Story = {
   render: () => <ArrivalDemo />,
 };

@@ -6,9 +6,18 @@ import { ActivityStretchLine } from '@/domains/chat/activity';
 import { SignalActivity } from '@/ds/components/ai/activity';
 
 const meta: Meta<typeof SkillMessage> = {
-  title: 'AI/Skill message',
+  title: 'AI/Messages/Skill Message',
   component: SkillMessage,
-  parameters: { layout: 'padded' },
+  parameters: {
+    layout: 'padded',
+    // The stories lay out their own examples, so there are no props to change here.
+    controls: { disable: true },
+    docs: {
+      description: {
+        component: 'A skill the agent loaded, as a line in the transcript that opens onto its instructions.',
+      },
+    },
+  },
 };
 
 export default meta;

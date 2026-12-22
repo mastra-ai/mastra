@@ -12,7 +12,7 @@ console.log(\`\${large.length} large refunds\`);
 return large.map(order => order.id);`;
 
 const meta = {
-  title: 'AI/Tool Badges/Code Mode Badge',
+  title: 'AI/Tools/Badges/Code Mode Badge',
   component: CodeModeBadge,
   args: {
     toolName: 'execute_typescript',

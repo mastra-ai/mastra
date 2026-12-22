@@ -38,7 +38,7 @@ const meta = {
     docs: {
       description: {
         component:
-          "One tool call in a session's transcript. The row names what the call does; it opens onto what it ran and got back, when there is something to read. Studio's chat has its own cards, under AI/Tool Badges.",
+          "One tool call in a session's transcript. The row names what the call does; it opens onto what it ran and got back, when there is something to read. Studio's chat has its own cards, under AI/Tools/Badges.",
       },
     },
   },

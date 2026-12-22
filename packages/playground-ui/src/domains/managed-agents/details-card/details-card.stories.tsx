@@ -6,7 +6,7 @@ import { DetailsCard } from './index';
 const onEdit = fn();
 
 const meta = {
-  title: 'Domains/Managed Agents/Details Card',
+  title: 'Managed Agents/Details Card',
   component: DetailsCard,
   args: {
     onClose: fn(),

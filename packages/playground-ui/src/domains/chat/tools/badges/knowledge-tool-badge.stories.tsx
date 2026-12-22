@@ -18,7 +18,7 @@ const refundPolicy = { id: 'page-refunds', name: 'Refund policy', ref: 'docs:sup
 const searchInput = { query: 'refunds over $500' };
 
 const meta = {
-  title: 'AI/Tool Badges/Knowledge Tool Badge',
+  title: 'AI/Tools/Badges/Knowledge Tool Badge',
   component: KnowledgeToolBadge,
   args: {
     toolName: 'knowledge_search',

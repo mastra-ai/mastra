@@ -59,7 +59,7 @@ function TestChat({ picker, children }: { picker: keyof typeof pickers; children
 }
 
 const meta = {
-  title: 'AI/Save to Dataset',
+  title: 'AI/Messages/Save to Dataset',
   component: DatasetSaveAction,
   args: { messageText: QUESTION },
   decorators: [

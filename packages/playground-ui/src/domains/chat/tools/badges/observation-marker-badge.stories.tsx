@@ -3,7 +3,7 @@ import { expect, userEvent, within } from 'storybook/test';
 import { ObservationMarkerBadge } from './observation-marker-badge';
 
 const meta = {
-  title: 'AI/Tool Badges/Observation Marker Badge',
+  title: 'AI/Tools/Badges/Observation Marker Badge',
   component: ObservationMarkerBadge,
   args: { toolName: 'mastra-memory-om-observation' },
   decorators: [
