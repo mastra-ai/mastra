@@ -511,6 +511,10 @@ describe('Temporal prebuild integration', () => {
           }),
         });
         export const currentSpanWorkflow = createWorkflow({ id: 'current-span-workflow' }).then(currentSpanStep).commit();
+        async function tracingContext({ inputData }) {
+          return inputData;
+        }
+        export const namedMapWorkflow = createWorkflow({ id: 'named-map-workflow' }).map(tracingContext).commit();
         export const mapWorkflow = createWorkflow({ id: 'map-workflow' })
           .map(async ({ inputData, tracingContext }) => {
             tracingContext.currentSpan.createChildSpan({ type: 'generic', name: 'inside map' }).end();
@@ -645,6 +649,15 @@ describe('Temporal prebuild integration', () => {
         `└── workflow_step: "workflow step: 'mapping_map-workflow_0'"`,
         `    └── generic: "inside map"`,
       ]);
+    });
+
+    it('runs a map callback that has the name of a value the callback receives', async () => {
+      const { workflows } = await buildWorker();
+
+      await expect(workflows.namedMapWorkflow!({ inputData: { city: 'Delhi' } })).resolves.toMatchObject({
+        status: 'success',
+        result: { city: 'Delhi' },
+      });
     });
 
     it('runs a step inside its span', async () => {

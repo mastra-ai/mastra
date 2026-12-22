@@ -266,9 +266,17 @@ function createMappingActivityStatements(
         .filter(name => name !== 'requestContext')
         .map(name => t.objectProperty(t.identifier(name), t.identifier(name), false, true)),
     ]);
-    const callbackExpression = t.cloneNode(callback, true) as t.Expression;
-    const body = t.callExpression(callbackExpression, [callbackContext]);
+    // The callback stays outside the generated function, so the parameters hide no binding that it uses.
+    let callbackName = `${exportName}Callback`;
+    while (usedExportNames.has(callbackName)) {
+      callbackName = `${callbackName}_`;
+    }
+    usedExportNames.add(callbackName);
+    const body = t.callExpression(t.identifier(callbackName), [callbackContext]);
     statements.push(
+      t.variableDeclaration('const', [
+        t.variableDeclarator(t.identifier(callbackName), t.cloneNode(callback, true) as t.Expression),
+      ]),
       t.exportNamedDeclaration(
         t.variableDeclaration('const', [
           t.variableDeclarator(t.identifier(exportName), t.arrowFunctionExpression([params], body, true)),
