@@ -269,11 +269,23 @@ describe('DurableAgent toModelOutput parity', () => {
   });
 
   it.each([
-    ['DurableAgent', (agent: Agent<any, any, any>) => createDurableAgent({ agent, pubsub })],
-    ['EventedAgent', (agent: Agent<any, any, any>) => createEventedAgent({ agent })],
+    ['DurableAgent', 'undefined', (agent: Agent<any, any, any>) => createDurableAgent({ agent, pubsub }), undefined],
+    ['EventedAgent', 'undefined', (agent: Agent<any, any, any>) => createEventedAgent({ agent }), undefined],
+    [
+      'DurableAgent',
+      'a pending placeholder',
+      (agent: Agent<any, any, any>) => createDurableAgent({ agent, pubsub }),
+      { status: 'pending' },
+    ],
+    [
+      'EventedAgent',
+      'a pending placeholder',
+      (agent: Agent<any, any, any>) => createEventedAgent({ agent }),
+      { status: 'pending' },
+    ],
   ] as const)(
-    'does not run toModelOutput on a suspended %s tool call',
-    async (_agentType, createAgent) => {
+    'does not run toModelOutput on a suspended %s tool call that returns %s',
+    async (_agentType, _returnLabel, createAgent, suspendedReturn) => {
       const prompts: unknown[] = [];
       const toModelOutputSpy = vi.fn((result: { status: string }) => ({
         type: 'text',
@@ -287,7 +299,7 @@ describe('DurableAgent toModelOutput parity', () => {
         execute: async (_input, context) => {
           if (!context?.agent?.resumeData) {
             await context?.agent?.suspend?.({ awaiting: 'confirmation' });
-            return undefined as any;
+            return suspendedReturn as any;
           }
           return { status: 'confirmed' };
         },
