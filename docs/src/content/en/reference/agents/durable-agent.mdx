@@ -96,70 +96,70 @@ Returns: `DurableAgent`
 
 <PropertiesTable
   content={[
-  {
-    name: 'agent',
-    type: 'Agent',
-    isOptional: false,
-    description: 'The Agent to wrap with durable execution capabilities. Agent methods delegate to this agent.',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    isOptional: true,
-    description: 'ID override.',
-    defaultValue: 'agent.id',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    isOptional: true,
-    description: 'Name override.',
-    defaultValue: 'agent.name',
-  },
-  {
-    name: 'cache',
-    type: 'MastraServerCache | false',
-    isOptional: true,
-    description:
-      'Cache for stored stream events, which enables resumable streams. If omitted, the agent inherits the cache from the Mastra instance, or uses an InMemoryServerCache. Set to `false` to disable caching, which makes streams non-resumable.',
-  },
-  {
-    name: 'pubsub',
-    type: 'PubSub',
-    isOptional: true,
-    description:
-      'PubSub instance for streaming events. Takes precedence over `mastra.pubsub`. When omitted, a registered agent publishes on `mastra.pubsub` and an unregistered agent uses an in-process `EventEmitterPubSub`.',
-    defaultValue: 'mastra.pubsub, or EventEmitterPubSub when unregistered',
-  },
-  {
-    name: 'maxSteps',
-    type: 'number',
-    isOptional: true,
-    description: 'Maximum number of steps for the agentic loop.',
-  },
-  {
-    name: 'shouldCache',
-    type: '(topic: string) => boolean',
-    isOptional: true,
-    description:
-      'Per-topic opt-out of the replay cache. Return `false` to publish a topic straight to the underlying PubSub without recording it; subscribers of that topic receive live events only and cannot resume from an offset. Useful for trading replay for minimum publish latency on hot topics when the cache is remote (for example, cross-region Redis). Run-local topics are always excluded, regardless of this option.',
-  },
-  {
-    name: 'shouldPersistSnapshot',
-    type: '(params: { stepResults, workflowStatus }) => boolean',
-    isOptional: true,
-    description:
-      "Predicate controlling which workflow snapshots the durable run persists. The default always persists `pending`, `paused`, and `suspended` (required for human-in-the-loop resume) and persists `running` checkpoints only when the Mastra instance is configured with `recovery.durableAgents: 'auto'`. Pass a predicate that includes `running` to keep crash-recovery checkpoints for manual `listActiveRuns()` / `recoverActiveRuns()` without enabling automatic recovery. Mastra logs a warning when a predicate excludes `suspended` or `paused`, or excludes `running` while `recovery.durableAgents` is `'auto'`.",
-  },
-  {
-    name: 'storageVersion',
-    type: '1 | 2',
-    isOptional: true,
-    description:
-      'Experimental. How new runs of this agent are stored. `1` rewrites the whole run on every save. `2` saves only what changed at each step, which cuts storage writes for long runs. Version 2 needs a storage adapter that supports it: in-memory, `@mastra/pg`, or `@mastra/libsql`. On another adapter, the agent stores new runs as version 1, and logs a warning when version 2 was set on the agent or on `Mastra`. A run keeps the version it was stored with, so a run resumed after changing this option continues in that version.',
-    defaultValue: "Mastra's `durable.storageVersion`, else 1",
-  },
-]}
+    {
+      name: 'agent',
+      type: 'Agent',
+      isOptional: false,
+      description: 'The Agent to wrap with durable execution capabilities. Agent methods delegate to this agent.',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      isOptional: true,
+      description: 'ID override.',
+      defaultValue: 'agent.id',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      isOptional: true,
+      description: 'Name override.',
+      defaultValue: 'agent.name',
+    },
+    {
+      name: 'cache',
+      type: 'MastraServerCache | false',
+      isOptional: true,
+      description:
+        'Cache for stored stream events, which enables resumable streams. If omitted, the agent inherits the cache from the Mastra instance, or uses an InMemoryServerCache. Set to `false` to disable caching, which makes streams non-resumable.',
+    },
+    {
+      name: 'pubsub',
+      type: 'PubSub',
+      isOptional: true,
+      description:
+        'PubSub instance for streaming events. Takes precedence over `mastra.pubsub`. When omitted, a registered agent publishes on `mastra.pubsub` and an unregistered agent uses an in-process `EventEmitterPubSub`.',
+      defaultValue: 'mastra.pubsub, or EventEmitterPubSub when unregistered',
+    },
+    {
+      name: 'maxSteps',
+      type: 'number',
+      isOptional: true,
+      description: 'Maximum number of steps for the agentic loop.',
+    },
+    {
+      name: 'shouldCache',
+      type: '(topic: string) => boolean',
+      isOptional: true,
+      description:
+        'Per-topic opt-out of the replay cache. Return `false` to publish a topic straight to the underlying PubSub without recording it; subscribers of that topic receive live events only and cannot resume from an offset. Useful for trading replay for minimum publish latency on hot topics when the cache is remote (for example, cross-region Redis). Run-local topics are always excluded, regardless of this option.',
+    },
+    {
+      name: 'shouldPersistSnapshot',
+      type: '(params: { stepResults, workflowStatus }) => boolean',
+      isOptional: true,
+      description:
+        "Predicate controlling which workflow snapshots the durable run persists. The default always persists `pending`, `paused`, and `suspended` (required for human-in-the-loop resume) and persists `running` checkpoints only when the Mastra instance is configured with `recovery.durableAgents: 'auto'`. Pass a predicate that includes `running` to keep crash-recovery checkpoints for manual `listActiveRuns()` / `recoverActiveRuns()` without enabling automatic recovery. Mastra logs a warning when a predicate excludes `suspended` or `paused`, or excludes `running` while `recovery.durableAgents` is `'auto'`.",
+    },
+    {
+      name: 'storageVersion',
+      type: '1 | 2',
+      isOptional: true,
+      description:
+        'Experimental. How new runs of this agent are stored. `1` rewrites the whole run on every save. `2` saves only what changed at each step, which cuts storage writes for long runs. Version 2 needs a storage adapter that supports it: in-memory, `@mastra/pg`, or `@mastra/libsql`. On another adapter, the agent stores new runs as version 1, and logs a warning when version 2 was set on the agent or on `Mastra`. A run keeps the version it was stored with, so a run resumed after changing this option continues in that version.',
+      defaultValue: "Mastra's `durable.storageVersion`, else 1",
+    },
+  ]}
 />
 
 ## `createEventedAgent(options)`
@@ -182,56 +182,56 @@ Returns: `EventedAgent` (a subclass of `DurableAgent`)
 
 <PropertiesTable
   content={[
-  {
-    name: 'agent',
-    type: 'Agent',
-    isOptional: false,
-    description: 'The Agent to wrap with evented durable execution capabilities.',
-  },
-  {
-    name: 'cache',
-    type: 'MastraServerCache | false',
-    isOptional: true,
-    description:
-      'Cache for stored stream events, which enables resumable streams. If omitted, the agent inherits the cache from the Mastra instance, or uses an InMemoryServerCache. Once the agent is registered, evented run frames use the Mastra cache instead, because evented steps append there. Set to `false` to disable caching.',
-  },
-  {
-    name: 'pubsub',
-    type: 'PubSub',
-    isOptional: true,
-    description:
-      'PubSub instance for streaming events. Once the agent is registered, evented run frames use `mastra.pubsub` instead, because evented steps publish there.',
-    defaultValue: 'mastra.pubsub, or EventEmitterPubSub when unregistered',
-  },
-  {
-    name: 'maxSteps',
-    type: 'number',
-    isOptional: true,
-    description: 'Maximum number of steps for the agentic loop.',
-  },
-  {
-    name: 'shouldCache',
-    type: '(topic: string) => boolean',
-    isOptional: true,
-    description:
-      'Per-topic opt-out of the replay cache. Return `false` to publish a topic straight to the underlying PubSub without recording it; subscribers of that topic receive live events only and cannot resume from an offset. Useful for trading replay for minimum publish latency on hot topics when the cache is remote (for example, cross-region Redis). Run-local topics are always excluded, regardless of this option.',
-  },
-  {
-    name: 'shouldPersistSnapshot',
-    type: '(params: { stepResults, workflowStatus }) => boolean',
-    isOptional: true,
-    description:
-      'Accepted for API symmetry with the default engine, but ignored: the evented engine requires the full snapshot set (`pending`, `paused`, `suspended`, `running`) because the initial `running` write creates the base row that suspend-merges and multi-worker coordination build on. A warning is logged if set.',
-  },
-  {
-    name: 'storageVersion',
-    type: '1 | 2',
-    isOptional: true,
-    description:
-      'Experimental. How new runs of this agent are stored. `1` rewrites the whole run on every save. `2` saves only what changed at each step, which cuts storage writes for long runs. Version 2 needs a storage adapter that supports it: in-memory, `@mastra/pg`, or `@mastra/libsql`. On another adapter, the agent stores new runs as version 1, and logs a warning when version 2 was set on the agent or on `Mastra`. A run keeps the version it was stored with, so a run resumed after changing this option continues in that version.',
-    defaultValue: "Mastra's `durable.storageVersion`, else 2",
-  },
-]}
+    {
+      name: 'agent',
+      type: 'Agent',
+      isOptional: false,
+      description: 'The Agent to wrap with evented durable execution capabilities.',
+    },
+    {
+      name: 'cache',
+      type: 'MastraServerCache | false',
+      isOptional: true,
+      description:
+        'Cache for stored stream events, which enables resumable streams. If omitted, the agent inherits the cache from the Mastra instance, or uses an InMemoryServerCache. Once the agent is registered, evented run frames use the Mastra cache instead, because evented steps append there. Set to `false` to disable caching.',
+    },
+    {
+      name: 'pubsub',
+      type: 'PubSub',
+      isOptional: true,
+      description:
+        'PubSub instance for streaming events. Once the agent is registered, evented run frames use `mastra.pubsub` instead, because evented steps publish there.',
+      defaultValue: 'mastra.pubsub, or EventEmitterPubSub when unregistered',
+    },
+    {
+      name: 'maxSteps',
+      type: 'number',
+      isOptional: true,
+      description: 'Maximum number of steps for the agentic loop.',
+    },
+    {
+      name: 'shouldCache',
+      type: '(topic: string) => boolean',
+      isOptional: true,
+      description:
+        'Per-topic opt-out of the replay cache. Return `false` to publish a topic straight to the underlying PubSub without recording it; subscribers of that topic receive live events only and cannot resume from an offset. Useful for trading replay for minimum publish latency on hot topics when the cache is remote (for example, cross-region Redis). Run-local topics are always excluded, regardless of this option.',
+    },
+    {
+      name: 'shouldPersistSnapshot',
+      type: '(params: { stepResults, workflowStatus }) => boolean',
+      isOptional: true,
+      description:
+        'Accepted for API symmetry with the default engine, but ignored: the evented engine requires the full snapshot set (`pending`, `paused`, `suspended`, `running`) because the initial `running` write creates the base row that suspend-merges and multi-worker coordination build on. A warning is logged if set.',
+    },
+    {
+      name: 'storageVersion',
+      type: '1 | 2',
+      isOptional: true,
+      description:
+        'Experimental. How new runs of this agent are stored. `1` rewrites the whole run on every save. `2` saves only what changed at each step, which cuts storage writes for long runs. Version 2 needs a storage adapter that supports it: in-memory, `@mastra/pg`, or `@mastra/libsql`. On another adapter, the agent stores new runs as version 1, and logs a warning when version 2 was set on the agent or on `Mastra`. A run keeps the version it was stored with, so a run resumed after changing this option continues in that version.',
+      defaultValue: "Mastra's `durable.storageVersion`, else 2",
+    },
+  ]}
 />
 
 ## Constructor parameters
@@ -240,78 +240,78 @@ The `DurableAgent` class accepts the following options.
 
 <PropertiesTable
   content={[
-  {
-    name: 'agent',
-    type: 'Agent',
-    isOptional: false,
-    description: 'The Agent to wrap with durable execution capabilities.',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    isOptional: true,
-    description: 'ID override.',
-    defaultValue: 'agent.id',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    isOptional: true,
-    description: 'Name override.',
-    defaultValue: 'agent.name',
-  },
-  {
-    name: 'cache',
-    type: 'MastraServerCache | false',
-    isOptional: true,
-    description:
-      'Cache for stored stream events. If omitted, inherits from the Mastra instance or uses an InMemoryServerCache. Set to `false` to disable caching.',
-  },
-  {
-    name: 'pubsub',
-    type: 'PubSub',
-    isOptional: true,
-    description:
-      'PubSub instance for streaming events. Takes precedence over `mastra.pubsub`. When omitted, a registered agent publishes on `mastra.pubsub` and an unregistered agent uses an in-process `EventEmitterPubSub`.',
-    defaultValue: 'mastra.pubsub, or EventEmitterPubSub when unregistered',
-  },
-  {
-    name: 'maxSteps',
-    type: 'number',
-    isOptional: true,
-    description: 'Maximum number of steps for the agentic loop.',
-  },
-  {
-    name: 'shouldCache',
-    type: '(topic: string) => boolean',
-    isOptional: true,
-    description:
-      'Per-topic opt-out of the replay cache. Return `false` to publish a topic straight to the underlying PubSub without recording it; subscribers of that topic receive live events only and cannot resume from an offset. Useful for trading replay for minimum publish latency on hot topics when the cache is remote (for example, cross-region Redis). Run-local topics are always excluded, regardless of this option.',
-  },
-  {
-    name: 'shouldPersistSnapshot',
-    type: '(params: { stepResults, workflowStatus }) => boolean',
-    isOptional: true,
-    description:
-      "Predicate controlling which workflow snapshots the durable run persists. The default always persists `pending`, `paused`, and `suspended` (required for human-in-the-loop resume) and persists `running` checkpoints only when the Mastra instance is configured with `recovery.durableAgents: 'auto'`.",
-  },
-  {
-    name: 'storageVersion',
-    type: '1 | 2',
-    isOptional: true,
-    description:
-      'Experimental. How new runs of this agent are stored. See `storageVersion` in [native agent execution](#native-agent-execution).',
-    defaultValue: "Mastra's `durable.storageVersion`, else 1, or 2 on `EventedAgent`",
-  },
-  {
-    name: 'cleanupTimeoutMs',
-    type: 'number',
-    isOptional: true,
-    description:
-      'Grace period in milliseconds before registry entries are cleaned up automatically after a stream finishes or errors. Set to 0 to disable auto-cleanup and require a manual `cleanup()` call. Auto-cleanup does not fire on suspended events.',
-    defaultValue: '30000',
-  },
-]}
+    {
+      name: 'agent',
+      type: 'Agent',
+      isOptional: false,
+      description: 'The Agent to wrap with durable execution capabilities.',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      isOptional: true,
+      description: 'ID override.',
+      defaultValue: 'agent.id',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      isOptional: true,
+      description: 'Name override.',
+      defaultValue: 'agent.name',
+    },
+    {
+      name: 'cache',
+      type: 'MastraServerCache | false',
+      isOptional: true,
+      description:
+        'Cache for stored stream events. If omitted, inherits from the Mastra instance or uses an InMemoryServerCache. Set to `false` to disable caching.',
+    },
+    {
+      name: 'pubsub',
+      type: 'PubSub',
+      isOptional: true,
+      description:
+        'PubSub instance for streaming events. Takes precedence over `mastra.pubsub`. When omitted, a registered agent publishes on `mastra.pubsub` and an unregistered agent uses an in-process `EventEmitterPubSub`.',
+      defaultValue: 'mastra.pubsub, or EventEmitterPubSub when unregistered',
+    },
+    {
+      name: 'maxSteps',
+      type: 'number',
+      isOptional: true,
+      description: 'Maximum number of steps for the agentic loop.',
+    },
+    {
+      name: 'shouldCache',
+      type: '(topic: string) => boolean',
+      isOptional: true,
+      description:
+        'Per-topic opt-out of the replay cache. Return `false` to publish a topic straight to the underlying PubSub without recording it; subscribers of that topic receive live events only and cannot resume from an offset. Useful for trading replay for minimum publish latency on hot topics when the cache is remote (for example, cross-region Redis). Run-local topics are always excluded, regardless of this option.',
+    },
+    {
+      name: 'shouldPersistSnapshot',
+      type: '(params: { stepResults, workflowStatus }) => boolean',
+      isOptional: true,
+      description:
+        "Predicate controlling which workflow snapshots the durable run persists. The default always persists `pending`, `paused`, and `suspended` (required for human-in-the-loop resume) and persists `running` checkpoints only when the Mastra instance is configured with `recovery.durableAgents: 'auto'`.",
+    },
+    {
+      name: 'storageVersion',
+      type: '1 | 2',
+      isOptional: true,
+      description:
+        'Experimental. How new runs of this agent are stored. See `storageVersion` in [native agent execution](#native-agent-execution).',
+      defaultValue: "Mastra's `durable.storageVersion`, else 1, or 2 on `EventedAgent`",
+    },
+    {
+      name: 'cleanupTimeoutMs',
+      type: 'number',
+      isOptional: true,
+      description:
+        'Grace period in milliseconds before registry entries are cleaned up automatically after a stream finishes or errors. Set to 0 to disable auto-cleanup and require a manual `cleanup()` call. Auto-cleanup does not fire on suspended events.',
+      defaultValue: '30000',
+    },
+  ]}
 />
 
 ## Methods
@@ -548,43 +548,43 @@ interface DurableAgentListActiveRunsResult {
 
 <PropertiesTable
   content={[
-  {
-    name: 'options.threadId',
-    type: 'string',
-    isOptional: true,
-    description: 'Only return runs that belong to this memory thread.',
-  },
-  {
-    name: 'options.resourceId',
-    type: 'string',
-    isOptional: true,
-    description: 'Only return runs that belong to this memory resource.',
-  },
-  {
-    name: 'options.fromDate',
-    type: 'Date',
-    isOptional: true,
-    description: 'Only return runs created at or after this date.',
-  },
-  {
-    name: 'options.toDate',
-    type: 'Date',
-    isOptional: true,
-    description: 'Only return runs created at or before this date.',
-  },
-  {
-    name: 'options.perPage',
-    type: 'number',
-    isOptional: true,
-    description: 'Runs per page. Applies only when `page` is also set. Must be a positive integer.',
-  },
-  {
-    name: 'options.page',
-    type: 'number',
-    isOptional: true,
-    description: 'Zero-indexed page number. Applies only when `perPage` is also set. Must be a non-negative integer.',
-  },
-]}
+    {
+      name: 'options.threadId',
+      type: 'string',
+      isOptional: true,
+      description: 'Only return runs that belong to this memory thread.',
+    },
+    {
+      name: 'options.resourceId',
+      type: 'string',
+      isOptional: true,
+      description: 'Only return runs that belong to this memory resource.',
+    },
+    {
+      name: 'options.fromDate',
+      type: 'Date',
+      isOptional: true,
+      description: 'Only return runs created at or after this date.',
+    },
+    {
+      name: 'options.toDate',
+      type: 'Date',
+      isOptional: true,
+      description: 'Only return runs created at or before this date.',
+    },
+    {
+      name: 'options.perPage',
+      type: 'number',
+      isOptional: true,
+      description: 'Runs per page. Applies only when `page` is also set. Must be a positive integer.',
+    },
+    {
+      name: 'options.page',
+      type: 'number',
+      isOptional: true,
+      description: 'Zero-indexed page number. Applies only when `perPage` is also set. Must be a non-negative integer.',
+    },
+  ]}
 />
 
 #### `recoverActiveRuns(options?)`
@@ -643,13 +643,13 @@ interface DurableAgentRecoverActiveRunsResult {
 
 <PropertiesTable
   content={[
-  {
-    name: 'options.runId',
-    type: 'string',
-    isOptional: true,
-    description: 'Recover a specific run by ID. When set, the discovery filters and pagination are ignored.',
-  },
-]}
+    {
+      name: 'options.runId',
+      type: 'string',
+      isOptional: true,
+      description: 'Recover a specific run by ID. When set, the discovery filters and pagination are ignored.',
+    },
+  ]}
 />
 
 #### `recover(runId, options?)`
@@ -688,15 +688,15 @@ The server's `POST /agents/:agentId/recover` route returns ownership, already-in
 
 <PropertiesTable
   content={[
-  {
-    name: 'options.force',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      'Take the run over even while another execution holds it. That execution loses the run and stops, and streams for the run drop the events it still publishes. Its writes are rejected when the storage adapter supports [run fencing](/docs/harness/durable-agents#run-ownership). Tools still running in that execution can finish, so the same tool call can run twice. See [make tools safe to repeat](/docs/harness/durable-agents#make-tools-safe-to-repeat).',
-  },
-]}
+    {
+      name: 'options.force',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        'Take the run over even while another execution holds it. That execution loses the run and stops, and streams for the run drop the events it still publishes. Its writes are rejected when the storage adapter supports [run fencing](/docs/harness/durable-agents#run-ownership). Tools still running in that execution can finish, so the same tool call can run twice. See [make tools safe to repeat](/docs/harness/durable-agents#make-tools-safe-to-repeat).',
+    },
+  ]}
 />
 
 Returns: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
@@ -707,248 +707,248 @@ Returns: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
 
 <PropertiesTable
   content={[
-  {
-    name: 'runId',
-    type: 'string',
-    isOptional: true,
-    description: 'Unique identifier for this run. Use it later with `resume()`, `observe()`, or `abortRunStream()`.',
-  },
-  {
-    name: 'instructions',
-    type: "AgentExecutionOptions['instructions']",
-    isOptional: true,
-    description:
-      "Overrides the agent's default instructions for this run. Accepts a static string or the same dynamic instructions value the agent supports.",
-  },
-  {
-    name: 'context',
-    type: 'ModelMessage[]',
-    isOptional: true,
-    description: 'Additional context messages to provide to the agent.',
-  },
-  {
-    name: 'memory',
-    type: 'object',
-    isOptional: true,
-    description: 'Memory configuration for conversation persistence and retrieval.',
-  },
-  {
-    name: 'requestContext',
-    type: 'RequestContext',
-    isOptional: true,
-    description: 'Request context carrying dynamic configuration and state for this run.',
-  },
-  {
-    name: 'maxSteps',
-    type: 'number',
-    isOptional: true,
-    description: 'Maximum number of steps to run for this stream.',
-  },
-  {
-    name: 'toolsets',
-    type: 'object',
-    isOptional: true,
-    description: 'Additional tool sets available for this run.',
-  },
-  {
-    name: 'clientTools',
-    type: 'object',
-    isOptional: true,
-    description: 'Client-side tools available during execution.',
-  },
-  {
-    name: 'toolChoice',
-    type: "'auto' | 'none' | 'required' | { type: 'tool'; toolName: string }",
-    isOptional: true,
-    description: 'Tool selection strategy.',
-  },
-  {
-    name: 'activeTools',
-    type: 'string[]',
-    isOptional: true,
-    description: "Restricts execution to the named subset of the agent's tools.",
-  },
-  {
-    name: 'modelSettings',
-    type: 'object',
-    isOptional: true,
-    description:
-      'Model-specific settings such as temperature. Credential-bearing headers (`Authorization`, `X-Api-Key`, and similar) are stripped from the serialized snapshot before it crosses process boundaries.',
-  },
-  {
-    name: 'stopWhen',
-    type: "AgentExecutionOptions['stopWhen']",
-    isOptional: true,
-    description:
-      'Predicate or composition that ends the agentic loop early. If it throws, `fullStream` rejects without emitting a `step-finish` or `error` chunk. Durable transports preserve the error name and message, but not its stack, cause, or subclass identity. The closure rides on the in-process run registry; cross-process resumes degrade to `maxSteps` only.',
-  },
-  {
-    name: 'system',
-    type: 'string | string[]',
-    isOptional: true,
-    description: 'Additional system message appended after the agent instructions and before user messages.',
-  },
-  {
-    name: 'requireToolApproval',
-    type: 'boolean | ((args: { toolName: string; args: unknown; requestContext: RequestContext; workspace?: string }) => boolean | Promise<boolean>)',
-    isOptional: true,
-    description:
-      'Require approval for tool calls. Pass `true` or `false` to gate all or none, or a function for per-call policy. Function-form policies live on the in-process run registry; cross-process resumes fall back to a `true` shadow.',
-  },
-  {
-    name: 'autoResumeSuspendedTools',
-    type: 'boolean',
-    isOptional: true,
-    description: 'Automatically resume tools that suspended, instead of waiting for an external `resume()` call.',
-  },
-  {
-    name: 'closeOnSuspend',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      'When `true`, close the stream when the run suspends (for example for tool approval) so `fullStream`, `text`, and `getFullOutput()` resolve at the suspension boundary instead of staying open, matching non-durable `Agent.stream()`. Useful for callers such as AG-UI or A2A that need the stream to end. Defaults to `false`, which keeps the stream open across suspension so a later resume can continue streaming on the same reader. `resume()`/`resumeStream()` always return a fresh stream.',
-  },
-  {
-    name: 'toolCallConcurrency',
-    type: 'number',
-    isOptional: true,
-    description: 'Maximum number of tool calls to execute concurrently.',
-  },
-  {
-    name: 'includeRawChunks',
-    type: 'boolean',
-    isOptional: true,
-    description: 'Include raw provider chunks in the stream output.',
-  },
-  {
-    name: 'maxProcessorRetries',
-    type: 'number',
-    isOptional: true,
-    description: 'Maximum number of processor retries per generation.',
-  },
-  {
-    name: 'structuredOutput',
-    type: 'object',
-    isOptional: true,
-    description: 'Structured output configuration.',
-  },
-  {
-    name: 'untilIdle',
-    type: 'boolean | { maxIdleMs?: number }',
-    isOptional: true,
-    description:
-      'When set, keeps the stream open across background-task continuations until the agent is idle. Pass `true` for the default 5-minute idle timeout, or `{ maxIdleMs }` to customise. Equivalent to the deprecated `streamUntilIdle()` method. Also supported on `resume()`.',
-  },
-  {
-    name: 'disableBackgroundTasks',
-    type: 'boolean',
-    isOptional: true,
-    description: 'Disable background-task dispatch for this run. Background-eligible tools execute inline instead.',
-  },
-  {
-    name: 'tracingOptions',
-    type: "AgentExecutionOptions['tracingOptions']",
-    isOptional: true,
-    description:
-      'Tracing metadata, tags, trace ID, parent span ID, and `requestContextKeys` forwarded to the agent and model spans. Fully JSON-serializable.',
-  },
-  {
-    name: 'actor',
-    type: "AgentExecutionOptions['actor']",
-    isOptional: true,
-    description: 'Per-call actor signal forwarded to FGA checks and tool execution.',
-  },
-  {
-    name: 'transform',
-    type: "AgentExecutionOptions['transform']",
-    isOptional: true,
-    description:
-      'Per-invocation tool payload transform policy. The `transformToolPayload` closure lives on the in-process run registry; only the JSON-safe `targets` shadow is serialized. Recovery after a process restart cannot restore the closure. For crash-survivable transcript transforms, configure `transform.transcript` on the tool with `createTool()` so the durable worker can re-resolve it from the registered tool.',
-  },
-  {
-    name: 'prepareStep',
-    type: "AgentExecutionOptions['prepareStep']",
-    isOptional: true,
-    description:
-      'Per-step preparation hook invoked as a `PrepareStepProcessor` at the start of every iteration. Closure-only — stored on the in-process run registry. Cross-process resumes lose the hook.',
-  },
-  {
-    name: 'isTaskComplete',
-    type: "AgentExecutionOptions['isTaskComplete']",
-    isOptional: true,
-    description:
-      'Per-call completion policy. Scorer instances and `onComplete` live on the in-process run registry; the JSON-safe primitives (`strategy`, `timeout`, `parallel`, `suppressFeedback`, `scorerNames`) are serialized for cross-process observability.',
-  },
-  {
-    name: 'delegation',
-    type: "AgentExecutionOptions['delegation']",
-    isOptional: true,
-    description:
-      "Sub-agent delegation hooks (`onDelegationStart`, `onDelegationComplete`, `messageFilter`). Callbacks passed per call are baked into the sub-agent tool wrappers at prepare time, and cross-process resumes lose them, so a fresh worker falls back to default delegation behavior. Hooks configured in the agent's `defaultOptions.delegation` are merged back in when recovery rebuilds tools, so put hooks that must survive a restart there.",
-  },
-  {
-    name: 'versions',
-    type: 'object',
-    isOptional: true,
-    description: 'Version overrides for sub-agent delegation.',
-  },
-  {
-    name: 'abortSignal',
-    type: 'AbortSignal',
-    isOptional: true,
-    description:
-      "External abort signal. Forwarded to the durable run's internal `AbortController`, so either source can cancel the run. Cross-process resumes cannot recover the signal — pass a fresh one to `resume()` if you need post-resume abortability.",
-  },
-  {
-    name: 'onChunk',
-    type: '(chunk: ChunkType) => void | Promise<void>',
-    isOptional: true,
-    description: 'Called for each streamed chunk.',
-  },
-  {
-    name: 'onStepFinish',
-    type: '(result: AgentStepFinishEventData) => void | Promise<void>',
-    isOptional: true,
-    description:
-      'Called when a step in the agentic loop finishes. Only the stream of the process that started the run calls it. Use `runHooks.onStepFinish` on the agent to see every step. See [Report on runs](/docs/harness/durable-agents#report-on-runs).',
-  },
-  {
-    name: 'onFinish',
-    type: '(result: AgentFinishEventData) => void | Promise<void>',
-    isOptional: true,
-    description:
-      'Called when the run completes successfully. Aborted runs call `onAbort`; failed runs call `onError`. Only the stream of the process that started the run calls it. Use `runHooks.onFinish` on the agent to report every run. See [Report on runs](/docs/harness/durable-agents#report-on-runs).',
-  },
-  {
-    name: 'onError',
-    type: '(error: Error) => void | Promise<void>',
-    isOptional: true,
-    description:
-      "Called when the run errors. Only the stream of the process that started the run calls it. Use `runHooks.onError` on the agent to report failures from every process. Inngest agents don't call it when Inngest gives up on a run after a worker crash or exhausted retries. See [Report on runs](/docs/harness/durable-agents#report-on-runs).",
-  },
-  {
-    name: 'onSuspended',
-    type: '(data: AgentSuspendedEventData) => void | Promise<void>',
-    isOptional: true,
-    description:
-      'Called when the run suspends, for example for tool approval. Only the stream of the process that started the run calls it. Use `runHooks.onSuspend` on the agent to see every suspension. See [Report on runs](/docs/harness/durable-agents#report-on-runs).',
-  },
-  {
-    name: 'onAbort',
-    type: "AgentExecutionOptions['onAbort']",
-    isOptional: true,
-    description:
-      'Called when the run is aborted via `abortSignal`, `result.abort()`, `abortRunStream()`, or `abortThreadStream()`. Receives the steps completed before the abort and, in `text`, the assistant text streamed so far.',
-  },
-  {
-    name: 'onIterationComplete',
-    type: "AgentExecutionOptions['onIterationComplete']",
-    isOptional: true,
-    description:
-      'Called after every agentic-loop iteration with the latest `messageList`, `finishReason`, and `isFinal` flag. Return `continue: true` to request another iteration or `continue: false` to stop. Feedback is added as a synthetic assistant message when the loop runs another iteration. If the model has stopped, feedback alone or `continue: false` with feedback does not start another iteration. When the loop was already going to continue, `continue: false` with feedback runs one final feedback-guided iteration before stopping.',
-  },
-]}
+    {
+      name: 'runId',
+      type: 'string',
+      isOptional: true,
+      description: 'Unique identifier for this run. Use it later with `resume()`, `observe()`, or `abortRunStream()`.',
+    },
+    {
+      name: 'instructions',
+      type: "AgentExecutionOptions['instructions']",
+      isOptional: true,
+      description:
+        "Overrides the agent's default instructions for this run. Accepts a static string or the same dynamic instructions value the agent supports.",
+    },
+    {
+      name: 'context',
+      type: 'ModelMessage[]',
+      isOptional: true,
+      description: 'Additional context messages to provide to the agent.',
+    },
+    {
+      name: 'memory',
+      type: 'object',
+      isOptional: true,
+      description: 'Memory configuration for conversation persistence and retrieval.',
+    },
+    {
+      name: 'requestContext',
+      type: 'RequestContext',
+      isOptional: true,
+      description: 'Request context carrying dynamic configuration and state for this run.',
+    },
+    {
+      name: 'maxSteps',
+      type: 'number',
+      isOptional: true,
+      description: 'Maximum number of steps to run for this stream.',
+    },
+    {
+      name: 'toolsets',
+      type: 'object',
+      isOptional: true,
+      description: 'Additional tool sets available for this run.',
+    },
+    {
+      name: 'clientTools',
+      type: 'object',
+      isOptional: true,
+      description: 'Client-side tools available during execution.',
+    },
+    {
+      name: 'toolChoice',
+      type: "'auto' | 'none' | 'required' | { type: 'tool'; toolName: string }",
+      isOptional: true,
+      description: 'Tool selection strategy.',
+    },
+    {
+      name: 'activeTools',
+      type: 'string[]',
+      isOptional: true,
+      description: "Restricts execution to the named subset of the agent's tools.",
+    },
+    {
+      name: 'modelSettings',
+      type: 'object',
+      isOptional: true,
+      description:
+        'Model-specific settings such as temperature. Credential-bearing headers (`Authorization`, `X-Api-Key`, and similar) are stripped from the serialized snapshot before it crosses process boundaries.',
+    },
+    {
+      name: 'stopWhen',
+      type: "AgentExecutionOptions['stopWhen']",
+      isOptional: true,
+      description:
+        'Predicate or composition that ends the agentic loop early. If it throws, `fullStream` rejects without emitting a `step-finish` or `error` chunk. Durable transports preserve the error name and message, but not its stack, cause, or subclass identity. The closure rides on the in-process run registry; cross-process resumes degrade to `maxSteps` only.',
+    },
+    {
+      name: 'system',
+      type: 'string | string[]',
+      isOptional: true,
+      description: 'Additional system message appended after the agent instructions and before user messages.',
+    },
+    {
+      name: 'requireToolApproval',
+      type: 'boolean | ((args: { toolName: string; args: unknown; requestContext: RequestContext; workspace?: string }) => boolean | Promise<boolean>)',
+      isOptional: true,
+      description:
+        'Require approval for tool calls. Pass `true` or `false` to gate all or none, or a function for per-call policy. Function-form policies live on the in-process run registry; cross-process resumes fall back to a `true` shadow.',
+    },
+    {
+      name: 'autoResumeSuspendedTools',
+      type: 'boolean',
+      isOptional: true,
+      description: 'Automatically resume tools that suspended, instead of waiting for an external `resume()` call.',
+    },
+    {
+      name: 'closeOnSuspend',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        'When `true`, close the stream when the run suspends (for example for tool approval) so `fullStream`, `text`, and `getFullOutput()` resolve at the suspension boundary instead of staying open, matching non-durable `Agent.stream()`. Useful for callers such as AG-UI or A2A that need the stream to end. Defaults to `false`, which keeps the stream open across suspension so a later resume can continue streaming on the same reader. `resume()`/`resumeStream()` always return a fresh stream.',
+    },
+    {
+      name: 'toolCallConcurrency',
+      type: 'number',
+      isOptional: true,
+      description: 'Maximum number of tool calls to execute concurrently.',
+    },
+    {
+      name: 'includeRawChunks',
+      type: 'boolean',
+      isOptional: true,
+      description: 'Include raw provider chunks in the stream output.',
+    },
+    {
+      name: 'maxProcessorRetries',
+      type: 'number',
+      isOptional: true,
+      description: 'Maximum number of processor retries per generation.',
+    },
+    {
+      name: 'structuredOutput',
+      type: 'object',
+      isOptional: true,
+      description: 'Structured output configuration.',
+    },
+    {
+      name: 'untilIdle',
+      type: 'boolean | { maxIdleMs?: number }',
+      isOptional: true,
+      description:
+        'When set, keeps the stream open across background-task continuations until the agent is idle. Pass `true` for the default 5-minute idle timeout, or `{ maxIdleMs }` to customise. Equivalent to the deprecated `streamUntilIdle()` method. Also supported on `resume()`.',
+    },
+    {
+      name: 'disableBackgroundTasks',
+      type: 'boolean',
+      isOptional: true,
+      description: 'Disable background-task dispatch for this run. Background-eligible tools execute inline instead.',
+    },
+    {
+      name: 'tracingOptions',
+      type: "AgentExecutionOptions['tracingOptions']",
+      isOptional: true,
+      description:
+        'Tracing metadata, tags, trace ID, parent span ID, and `requestContextKeys` forwarded to the agent and model spans. Fully JSON-serializable.',
+    },
+    {
+      name: 'actor',
+      type: "AgentExecutionOptions['actor']",
+      isOptional: true,
+      description: 'Per-call actor signal forwarded to FGA checks and tool execution.',
+    },
+    {
+      name: 'transform',
+      type: "AgentExecutionOptions['transform']",
+      isOptional: true,
+      description:
+        'Per-invocation tool payload transform policy. The `transformToolPayload` closure lives on the in-process run registry; only the JSON-safe `targets` shadow is serialized. Recovery after a process restart cannot restore the closure. For crash-survivable transcript transforms, configure `transform.transcript` on the tool with `createTool()` so the durable worker can re-resolve it from the registered tool.',
+    },
+    {
+      name: 'prepareStep',
+      type: "AgentExecutionOptions['prepareStep']",
+      isOptional: true,
+      description:
+        'Per-step preparation hook invoked as a `PrepareStepProcessor` at the start of every iteration. Closure-only — stored on the in-process run registry. Cross-process resumes lose the hook.',
+    },
+    {
+      name: 'isTaskComplete',
+      type: "AgentExecutionOptions['isTaskComplete']",
+      isOptional: true,
+      description:
+        'Per-call completion policy. Scorer instances and `onComplete` live on the in-process run registry; the JSON-safe primitives (`strategy`, `timeout`, `parallel`, `suppressFeedback`, `scorerNames`) are serialized for cross-process observability.',
+    },
+    {
+      name: 'delegation',
+      type: "AgentExecutionOptions['delegation']",
+      isOptional: true,
+      description:
+        "Sub-agent delegation hooks (`onDelegationStart`, `onDelegationComplete`, `messageFilter`). Callbacks passed per call are baked into the sub-agent tool wrappers at prepare time, and cross-process resumes lose them, so a fresh worker falls back to default delegation behavior. Hooks configured in the agent's `defaultOptions.delegation` are merged back in when recovery rebuilds tools, so put hooks that must survive a restart there.",
+    },
+    {
+      name: 'versions',
+      type: 'object',
+      isOptional: true,
+      description: 'Version overrides for sub-agent delegation.',
+    },
+    {
+      name: 'abortSignal',
+      type: 'AbortSignal',
+      isOptional: true,
+      description:
+        "External abort signal. Forwarded to the durable run's internal `AbortController`, so either source can cancel the run. Cross-process resumes cannot recover the signal — pass a fresh one to `resume()` if you need post-resume abortability.",
+    },
+    {
+      name: 'onChunk',
+      type: '(chunk: ChunkType) => void | Promise<void>',
+      isOptional: true,
+      description: 'Called for each streamed chunk.',
+    },
+    {
+      name: 'onStepFinish',
+      type: '(result: AgentStepFinishEventData) => void | Promise<void>',
+      isOptional: true,
+      description:
+        'Called when a step in the agentic loop finishes. Only the stream of the process that started the run calls it. Use `runHooks.onStepFinish` on the agent to see every step. See [Report on runs](/docs/harness/durable-agents#report-on-runs).',
+    },
+    {
+      name: 'onFinish',
+      type: '(result: AgentFinishEventData) => void | Promise<void>',
+      isOptional: true,
+      description:
+        'Called when the run completes successfully. Aborted runs call `onAbort`; failed runs call `onError`. Only the stream of the process that started the run calls it. Use `runHooks.onFinish` on the agent to report every run. See [Report on runs](/docs/harness/durable-agents#report-on-runs).',
+    },
+    {
+      name: 'onError',
+      type: '(error: Error) => void | Promise<void>',
+      isOptional: true,
+      description:
+        "Called when the run errors. Only the stream of the process that started the run calls it. Use `runHooks.onError` on the agent to report failures from every process. Inngest agents don't call it when Inngest gives up on a run after a worker crash or exhausted retries. See [Report on runs](/docs/harness/durable-agents#report-on-runs).",
+    },
+    {
+      name: 'onSuspended',
+      type: '(data: AgentSuspendedEventData) => void | Promise<void>',
+      isOptional: true,
+      description:
+        'Called when the run suspends, for example for tool approval. Only the stream of the process that started the run calls it. Use `runHooks.onSuspend` on the agent to see every suspension. See [Report on runs](/docs/harness/durable-agents#report-on-runs).',
+    },
+    {
+      name: 'onAbort',
+      type: "AgentExecutionOptions['onAbort']",
+      isOptional: true,
+      description:
+        'Called when the run is aborted via `abortSignal`, `result.abort()`, `abortRunStream()`, or `abortThreadStream()`. Receives the steps completed before the abort and, in `text`, the assistant text streamed so far.',
+    },
+    {
+      name: 'onIterationComplete',
+      type: "AgentExecutionOptions['onIterationComplete']",
+      isOptional: true,
+      description:
+        'Called after every agentic-loop iteration with the latest `messageList`, `finishReason`, and `isFinal` flag. Return `continue: true` to request another iteration or `continue: false` to stop. Feedback is added as a synthetic assistant message when the loop runs another iteration. If the model has stopped, feedback alone or `continue: false` with feedback does not start another iteration. When the loop was already going to continue, `continue: false` with feedback runs one final feedback-guided iteration before stopping.',
+    },
+  ]}
 />
 
 `resume()`, `observe()`, and `recover()` accept the same lifecycle callbacks (`onChunk`, `onStepFinish`, `onFinish`, `onError`, `onAbort`, `onSuspended`). `observe()` also accepts an `offset` to control where replay starts.
@@ -973,58 +973,58 @@ interface DurableAgentStreamResult<OUTPUT = undefined> {
 
 <PropertiesTable
   content={[
-  {
-    name: 'output',
-    type: 'MastraModelOutput',
-    description: 'The streaming output. Await `output.text` for the full text, or consume `output.fullStream`.',
-  },
-  {
-    name: 'fullStream',
-    type: 'ReadableStream',
-    description: 'The full event stream, delegating to `output.fullStream`.',
-  },
-  {
-    name: 'runId',
-    type: 'string',
-    description: 'The unique run ID. Pass it to `resume()` or `observe()` to reconnect.',
-  },
-  {
-    name: 'threadId',
-    type: 'string',
-    isOptional: true,
-    description: 'Thread ID when using memory.',
-  },
-  {
-    name: 'resourceId',
-    type: 'string',
-    isOptional: true,
-    description: 'Resource ID when using memory.',
-  },
-  {
-    name: 'traceId',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Trace ID of the run when the run is traced. Use it to link a score, feedback, or a log line to the trace.',
-  },
-  {
-    name: 'spanId',
-    type: 'string',
-    isOptional: true,
-    description: 'ID of the agent run span when the run is traced.',
-  },
-  {
-    name: 'cleanup',
-    type: '() => void',
-    description: 'Unsubscribes from PubSub and clears registry entries for the run. Call it when done with the run.',
-  },
-  {
-    name: 'abort',
-    type: '() => void',
-    description:
-      'Aborts the run by flipping the internal `AbortController`. Surfaces as an `AbortError` inside the durable LLM-execution step and fires the `onAbort` callback. Safe to call after the run has finished — a no-op in that case.',
-  },
-]}
+    {
+      name: 'output',
+      type: 'MastraModelOutput',
+      description: 'The streaming output. Await `output.text` for the full text, or consume `output.fullStream`.',
+    },
+    {
+      name: 'fullStream',
+      type: 'ReadableStream',
+      description: 'The full event stream, delegating to `output.fullStream`.',
+    },
+    {
+      name: 'runId',
+      type: 'string',
+      description: 'The unique run ID. Pass it to `resume()` or `observe()` to reconnect.',
+    },
+    {
+      name: 'threadId',
+      type: 'string',
+      isOptional: true,
+      description: 'Thread ID when using memory.',
+    },
+    {
+      name: 'resourceId',
+      type: 'string',
+      isOptional: true,
+      description: 'Resource ID when using memory.',
+    },
+    {
+      name: 'traceId',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Trace ID of the run when the run is traced. Use it to link a score, feedback, or a log line to the trace.',
+    },
+    {
+      name: 'spanId',
+      type: 'string',
+      isOptional: true,
+      description: 'ID of the agent run span when the run is traced.',
+    },
+    {
+      name: 'cleanup',
+      type: '() => void',
+      description: 'Unsubscribes from PubSub and clears registry entries for the run. Call it when done with the run.',
+    },
+    {
+      name: 'abort',
+      type: '() => void',
+      description:
+        'Aborts the run by flipping the internal `AbortController`. Surfaces as an `AbortError` inside the durable LLM-execution step and fires the `onAbort` callback. Safe to call after the run has finished — a no-op in that case.',
+    },
+  ]}
 />
 
 ## Related
