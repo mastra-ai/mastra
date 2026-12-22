@@ -268,6 +268,40 @@ class WaitUntilDeployer extends Deployer {
     );
   });
 
+  describe('side-effect imports', { concurrent: false }, () => {
+    // The user-code bundle used `treeshake: 'smallest'`, which dropped `import './setup'` (#32986).
+    it(
+      "keeps the project's own side-effect imports in the build output (#32986)",
+      async () => {
+        const isolatedFixturePath = await mkdtemp(join(tmpdir(), `mastra-monorepo-side-effects-${pkgManager}-`));
+        try {
+          await setupMonorepo(isolatedFixturePath, pkgManager);
+
+          const appDir = join(isolatedFixturePath, 'apps', 'custom');
+          const mastraDir = join(appDir, 'src', 'mastra');
+          const mastraConfigPath = join(mastraDir, 'index.ts');
+          await writeFile(join(mastraDir, 'setup.ts'), `process.env.MASTRA_SIDE_EFFECT_MARKER = 'side-effect-ran';\n`);
+          await writeFile(mastraConfigPath, `import './setup';\n${await readFile(mastraConfigPath, 'utf-8')}`);
+
+          const buildResult = await execa(pkgManager, ['build'], {
+            cwd: appDir,
+            reject: false,
+            env: { ...process.env, MASTRA_BUILD_SKIP_INSTALL: 'true' },
+          });
+          expect(buildResult.exitCode, `${buildResult.stdout}\n${buildResult.stderr}`).toBe(0);
+
+          const outputDir = join(appDir, '.mastra', 'output');
+          const files = (await readdir(outputDir, { recursive: true })).filter(f => f.endsWith('.mjs'));
+          const code = (await Promise.all(files.map(f => readFile(join(outputDir, f), 'utf-8')))).join('\n');
+          expect(code).toContain('side-effect-ran');
+        } finally {
+          await rm(isolatedFixturePath, { recursive: true, force: true });
+        }
+      },
+      timeout,
+    );
+  });
+
   describe('bundler options with file-based agents', { concurrent: false }, () => {
     // `mastra build` bundles a generated wrapper when file-based agents exist. The wrapper has no
     // `new Mastra({...})`, so the `bundler` block was dropped for defaults (#29048), and the

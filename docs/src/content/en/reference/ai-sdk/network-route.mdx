@@ -62,44 +62,44 @@ export const mastra = new Mastra({
 
 <PropertiesTable
   content={[
-  {
-    name: 'version',
-    type: "'v5' | 'v6' | 'v7'",
-    description:
-      "Selects the AI SDK stream contract to emit. Omit it or pass `'v5'` for the existing default behavior. Pass `'v6'` when your app is typed against AI SDK v6 response helpers. Pass `'v7'` when your app is typed against AI SDK v7.",
-    isOptional: true,
-    defaultValue: "'v5'",
-  },
-  {
-    name: 'path',
-    type: 'string',
-    description:
-      'The route path (e.g., `/network` or `/network/:agentId`). Include `:agentId` for dynamic agent routing.',
-    isOptional: false,
-    defaultValue: "'/network/:agentId'",
-  },
-  {
-    name: 'agent',
-    type: 'string',
-    description:
-      "The ID of the routing agent to use for this network route. Required if the path doesn't include `:agentId`.",
-    isOptional: true,
-  },
-  {
-    name: 'agentVersion',
-    type: "{ versionId: string } | { status?: 'draft' | 'published' }",
-    description:
-      "Selects a specific agent version. Pass `{ versionId: '<id>' }` to target an exact version, or `{ status: 'draft' }` / `{ status: 'published' }` to resolve by status. When the route is called, query parameters `?versionId=<id>` or `?status=draft|published` take precedence over this static value. Requires the [Editor](/docs/studio/editor) to be configured.",
-    isOptional: true,
-  },
-  {
-    name: 'defaultOptions',
-    type: 'NetworkOptions',
-    description:
-      'Default options passed to `agent.network()`. These can include memory configuration, `maxSteps`, `modelSettings`, routing, and completion settings.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'version',
+      type: "'v5' | 'v6' | 'v7'",
+      description:
+        "Selects the AI SDK stream contract to emit. Omit it or pass `'v5'` for the existing default behavior. Pass `'v6'` when your app is typed against AI SDK v6 response helpers. Pass `'v7'` when your app is typed against AI SDK v7.",
+      isOptional: true,
+      defaultValue: "'v5'",
+    },
+    {
+      name: 'path',
+      type: 'string',
+      description:
+        'The route path (e.g., `/network` or `/network/:agentId`). Include `:agentId` for dynamic agent routing.',
+      isOptional: false,
+      defaultValue: "'/network/:agentId'",
+    },
+    {
+      name: 'agent',
+      type: 'string',
+      description:
+        "The ID of the routing agent to use for this network route. Required if the path doesn't include `:agentId`.",
+      isOptional: true,
+    },
+    {
+      name: 'agentVersion',
+      type: "{ versionId: string } | { status?: 'draft' | 'published' }",
+      description:
+        "Selects a specific agent version. Pass `{ versionId: '<id>' }` to target an exact version, or `{ status: 'draft' }` / `{ status: 'published' }` to resolve by status. When the route is called, query parameters `?versionId=<id>` or `?status=draft|published` take precedence over this static value. Requires the [Editor](/docs/studio/editor) to be configured.",
+      isOptional: true,
+    },
+    {
+      name: 'defaultOptions',
+      type: 'NetworkOptions',
+      description:
+        'Default options passed to `agent.network()`. These can include memory configuration, `maxSteps`, `modelSettings`, routing, and completion settings.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Additional configuration

@@ -1,4 +1,4 @@
-import type { FactoryMigration, FactoryMigrationKind, FactoryMigrationScope, MigrationEstimateUnit } from './define.js';
+import type { FactoryMigration, FactoryMigrationKind, FactoryMigrationScope } from './define.js';
 import type { ProjectScope } from './inventory.js';
 import { boundError, GLOBAL_SCOPE_KEY, projectScopeKey } from './journal.js';
 import type { MigrationScopeRow, MigrationScopeStatus } from './journal.js';
@@ -27,10 +27,11 @@ export interface MigrationEntryReport {
   /** Why the entry reads as it does when the journal cannot say, such as a store never migrated. */
   note?: string;
   /**
-   * Dry-run only: what each unfinished scope still needs, from the entry's residual check. `rows`
-   * holds the total in `unit`: rows, or projects for migrations that count a project as one.
+   * Dry-run only: what each unfinished scope still needs, from the entry's residual check. `rows` is
+   * the sum of those checks: a row count, or projects still due for migrations whose residual returns
+   * 0 or 1 per project, like the built-in board migrations.
    */
-  estimate?: { rows: number; unit: MigrationEstimateUnit; byScope: Record<string, number> };
+  estimate?: { rows: number; byScope: Record<string, number> };
   /** Dry-run only: collections the entry needs that the store cannot provide yet. */
   missing?: MigrationMissingCollection[];
 }

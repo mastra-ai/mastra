@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useEffect, useState } from 'react';
+import { expect, userEvent, within } from 'storybook/test';
 import { TaskList } from './task-list';
 import type { TaskListItem } from './task-list';
 
@@ -34,6 +35,15 @@ export const MixedProgress: Story = {
   },
 };
 
+export const Collapsed: Story = {
+  args: MixedProgress.args,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(canvas.getByRole('button', { name: 'Collapse tasks' }));
+    await expect(canvas.getByRole('button', { name: 'Show all tasks' })).toBeInTheDocument();
+  },
+};
+
 export const OneActiveTask: Story = {
   args: {
     tasks: [
@@ -45,10 +55,6 @@ export const OneActiveTask: Story = {
       },
     ],
   },
-};
-
-export const Collapsed: Story = {
-  args: { ...MixedProgress.args, defaultOpen: false },
 };
 
 export const LongList: Story = {
@@ -80,16 +86,6 @@ export const LongList: Story = {
         status: 'pending',
         activeForm: 'Posting the handoff',
       },
-    ],
-  },
-};
-
-export const Completed: Story = {
-  args: {
-    hideWhenComplete: false,
-    tasks: [
-      { id: 'tests', content: 'Run tests', status: 'completed', activeForm: 'Running tests' },
-      { id: 'build', content: 'Build package', status: 'completed', activeForm: 'Building package' },
     ],
   },
 };

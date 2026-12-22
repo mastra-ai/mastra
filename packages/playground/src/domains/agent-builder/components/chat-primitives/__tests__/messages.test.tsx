@@ -29,18 +29,17 @@ interface BuilderToolInput {
   output?: unknown;
 }
 
-const builderToolPart = (toolInput: BuilderToolInput): ToolPart =>
-  ({
-    type: 'tool-invocation',
-    toolInvocation: {
-      state: 'result',
-      step: 0,
-      toolCallId: toolInput.toolCallId,
-      toolName: toolInput.toolName,
-      args: toolInput.input,
-      result: 'output' in toolInput ? toolInput.output : { success: true },
-    },
-  }) as unknown as ToolPart;
+const builderToolPart = (toolInput: BuilderToolInput): ToolPart => ({
+  type: 'tool-invocation',
+  toolInvocation: {
+    state: 'result',
+    step: 0,
+    toolCallId: toolInput.toolCallId,
+    toolName: toolInput.toolName,
+    args: toolInput.input,
+    result: 'output' in toolInput ? toolInput.output : { success: true },
+  },
+});
 
 interface PrimitivesMock {
   agentId: string;
@@ -103,16 +102,15 @@ const renderMessage = (message: MastraDBMessage, defaultValues?: Partial<AgentBu
 const renderRow = (parts: ToolPart[], defaultValues?: Partial<AgentBuilderEditFormValues>) =>
   renderMessage(buildMessage(parts), defaultValues);
 
-const buildMessage = (parts: ToolPart[]): MastraDBMessage =>
-  ({
-    id: 'msg-1',
-    role: 'assistant',
-    createdAt: new Date(),
-    content: {
-      format: 2,
-      parts,
-    },
-  }) as unknown as MastraDBMessage;
+const buildMessage = (parts: ToolPart[]): MastraDBMessage => ({
+  id: 'msg-1',
+  role: 'assistant',
+  createdAt: new Date(),
+  content: {
+    format: 2,
+    parts,
+  },
+});
 
 describe('MessageRow dynamic-tool rendering', () => {
   beforeAll(() => {
@@ -205,7 +203,7 @@ describe('MessageRow dynamic-tool rendering', () => {
       },
     });
 
-    expect(container.textContent).toContain('system-reminder');
+    expect(container.textContent).toContain('System reminder');
     expect(container.textContent).toContain('reactive signal body');
   });
 
@@ -218,7 +216,7 @@ describe('MessageRow dynamic-tool rendering', () => {
         format: 2,
         parts: [{ type: 'text', text: 'hello **world**' }],
       },
-    } as unknown as MastraDBMessage);
+    });
 
     expect(container.querySelector('[data-slot="message"][data-from="user"]')).not.toBeNull();
     expect(container.querySelector('strong')?.textContent).toBe('world');
@@ -259,7 +257,7 @@ describe('MessageRow dynamic-tool rendering', () => {
           format: 2,
           parts: [{ type: 'text', text: '[System reference](https://example.com/reference)' }],
         },
-      } as unknown as MastraDBMessage);
+      });
 
       const link = getByRole('link', { name: 'System reference' });
 
@@ -286,7 +284,7 @@ describe('MessageRow dynamic-tool rendering', () => {
         parts: [{ type: 'text', text: 'blocked for safety' }],
         metadata: { mode: 'stream', status: 'tripwire' },
       },
-    } as unknown as MastraDBMessage);
+    });
 
     expect(container.textContent).toContain('Content Blocked');
     expect(container.textContent).toContain('blocked for safety');
@@ -302,7 +300,7 @@ describe('MessageRow dynamic-tool rendering', () => {
         parts: [{ type: 'text', text: 'heads up about this' }],
         metadata: { mode: 'stream', status: 'warning' },
       },
-    } as unknown as MastraDBMessage);
+    });
 
     expect(container.textContent).toContain('Warning');
     expect(container.textContent).toContain('heads up about this');

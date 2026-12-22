@@ -8,6 +8,7 @@ import type {
   ChannelProvider,
   StreamingConfig,
 } from '@mastra/core/channels';
+import { coreFeatures } from '@mastra/core/features';
 import type { Agent } from '@mastra/core/agent';
 import type { Mastra } from '@mastra/core/mastra';
 import type { ApiRoute, ApiRouteHandler } from '@mastra/core/server';
@@ -77,6 +78,11 @@ export class TelegramProvider implements ChannelProvider {
   #connectingBotTokens = new Set<string>();
 
   constructor(config: TelegramProviderConfig = {}) {
+    // The peer range admits cores that accept dispatchAgent and ignore it, which would
+    // silently run every thread on the default agent.
+    if (config.dispatchAgent && !coreFeatures.has('channel-dispatch-agent')) {
+      throw new Error('dispatchAgent requires a newer @mastra/core. Upgrade @mastra/core alongside @mastra/telegram.');
+    }
     // The union type in TelegramCredentialsConfig makes this a compile-time
     // error, but callers coming in through @mastra/connect (or JS) pass
     // Record<string, unknown> — guard at runtime so silently preferring one
@@ -671,6 +677,7 @@ export class TelegramProvider implements ChannelProvider {
       chatOptions: cfg.chatOptions ?? existingConfig?.chatOptions,
       tools: cfg.tools ?? existingConfig?.tools,
       resolveResourceId: cfg.resolveResourceId ?? existingConfig?.resolveResourceId,
+      dispatchAgent: cfg.dispatchAgent ?? existingConfig?.dispatchAgent,
       waitUntil: cfg.waitUntil ?? existingConfig?.waitUntil,
       resolveWaitUntil: cfg.resolveWaitUntil ?? existingConfig?.resolveWaitUntil,
     });

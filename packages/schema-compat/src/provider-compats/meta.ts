@@ -124,7 +124,7 @@ export class MetaSchemaCompatLayer extends SchemaCompatLayer {
     const isArrayType =
       resolved.type === 'array' || (Array.isArray(resolved.type) && (resolved.type as string[]).includes('array'));
     if (isArrayType) {
-      if (!Array.isArray(value)) {
+      if (!Array.isArray(value) || resolved.items === undefined) {
         return value;
       }
       return value.map(item => this.#traverse(item, resolved.items as Record<string, unknown>));

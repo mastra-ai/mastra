@@ -364,6 +364,10 @@ export class InngestWorkflow<
 
     // Return a new Run instance with object parameters
     const existingInMemoryRun = this.runs.get(runIdToUse);
+    // A cached run takes the resourceId passed here, as a new one does.
+    if (existingInMemoryRun && options?.resourceId !== undefined) {
+      (existingInMemoryRun as { resourceId?: string }).resourceId = options.resourceId;
+    }
     const newRun = new InngestRun<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext>(
       {
         workflowId: this.id,
@@ -586,7 +590,23 @@ export class InngestWorkflow<
 
           initialState ??= snapshot?.value;
           if (resume.stepResults === undefined && snapshot?.context !== undefined) {
-            resume = { ...resume, stepResults: snapshot.context };
+            const stepResults = { ...snapshot.context };
+            const resumedId = resume.steps?.[0];
+            const resumesForeach = this.executionGraph.steps.some(
+              entry =>
+                entry.type === 'foreach' &&
+                (entry.step.type === 'step' ? entry.step.step.id : entry.step.id) === resumedId,
+            );
+            if (resumesForeach) {
+              // Each item's start write replaces the foreach's stored record, so a later replay would
+              // lose the finished items. Only this record is memoized: the whole snapshot can exceed
+              // Inngest's step output limit.
+              stepResults[resumedId] = await step.run(
+                `workflow.${this.id}.resume-foreach.${resumedId}`,
+                async () => snapshot.context[resumedId],
+              );
+            }
+            resume = { ...resume, stepResults };
           }
         }
 
@@ -746,28 +766,32 @@ export class InngestWorkflow<
             if (result.status === 'failed' && durableAgentInput) {
               const { error, delivery } = durableAgentWorkflowError(result.error);
               // Before the ERROR event reports the failure to the caller, as on the regular loop.
-              await fireDurableErrorHooks(
-                {
-                  mastra,
-                  agentId: durableAgentInput.agentId,
-                  runId: durableAgentInput.runId,
-                  threadId: durableAgentInput.state?.threadId,
-                  resourceId: durableAgentInput.state?.resourceId,
-                  requestContext: restoreRequestContext(
-                    durableAgentInput.requestContextEntries,
-                    requestContext,
-                    undefined,
-                    durableAgentInput.state?.scopeGrant,
-                  ),
-                },
-                {
-                  agentVersionId: durableAgentInput.agentVersionId,
-                  logger: this.logger,
-                  options: durableAgentInput.options,
-                },
-                error,
-                getRunRegistryEntry(durableAgentInput.runId, mastra)?.completedStepsUsage,
-              );
+              // An iteration's nested workflow carries the agent input too; its failure fails the
+              // run's own workflow, which reports it.
+              if (!parentStream) {
+                await fireDurableErrorHooks(
+                  {
+                    mastra,
+                    agentId: durableAgentInput.agentId,
+                    runId: durableAgentInput.runId,
+                    threadId: durableAgentInput.state?.threadId,
+                    resourceId: durableAgentInput.state?.resourceId,
+                    requestContext: restoreRequestContext(
+                      durableAgentInput.requestContextEntries,
+                      requestContext,
+                      undefined,
+                      durableAgentInput.state?.scopeGrant,
+                    ),
+                  },
+                  {
+                    agentVersionId: durableAgentInput.agentVersionId,
+                    logger: this.logger,
+                    options: durableAgentInput.options,
+                  },
+                  error,
+                  getRunRegistryEntry(durableAgentInput.runId, mastra)?.completedStepsUsage,
+                );
+              }
               try {
                 await emitErrorEvent(pubsub, durableAgentInput.runId, error, undefined, delivery);
               } catch (e) {
