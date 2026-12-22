@@ -10,7 +10,10 @@ import { comparePagePosition } from './pageTree';
 /** Why a page far from the focus still draws as a labelled circle. */
 export type GraphLevel = 'scope' | 'ancestor';
 
-/** Most scopes and ancestors beyond the first ring that draw as circles; any more fall back to dots. */
+/**
+ * Most scopes under one page beyond the first ring that draw as circles; any more fall back to dots. Counted
+ * per page, so a level that loads never turns another level's circles into dots.
+ */
 export const HIGHER_LEVEL_CAP = 10;
 
 /** Full circles carry a label; dots are small coloured markers that name themselves on hover. */
@@ -176,7 +179,12 @@ export function graphShape(
   const rootCircles = promotedCircles(children, centerPage);
   const form = new Map<string, GraphNodeForm>();
   const linked = new Set<string>();
-  let farCircles = 0;
+  const farCircles = new Map<string | null, number>();
+  const takeFarCircle = (parentId: string | null) => {
+    const taken = farCircles.get(parentId) ?? 0;
+    farCircles.set(parentId, taken + 1);
+    return taken < HIGHER_LEVEL_CAP;
+  };
   for (const page of live) {
     const at = depth.get(page.id);
     const near = at !== undefined && (at <= FULL_CIRCLE_DEPTH || rootCircles.has(page.id)) && !isChildPlaceholder(page);
@@ -184,7 +192,7 @@ export function graphShape(
     // The focus's own link ends are as much its neighbours as its children: they read as named circles too.
     const linkedEnd = at === undefined && linkEnds.has(page.id) && !isChildPlaceholder(page);
     if (linkedEnd) linked.add(page.id);
-    form.set(page.id, near || linkedEnd || (higher && farCircles++ < HIGHER_LEVEL_CAP) ? 'full' : 'dot');
+    form.set(page.id, near || linkedEnd || (higher && takeFarCircle(page.parentId)) ? 'full' : 'dot');
   }
   return { depth, form, branch, via, level, linked, center };
 }
@@ -301,16 +309,18 @@ export function radialLayout(
   firstRing.forEach(weigh);
 
   // Ring radii: the first fits its full circles side by side; dot rings sit beyond it.
-  // A ring of full circles is wide enough for them side by side; the ring after one leaves room for their size.
-  const circleWidth = new Map<number, number>();
+  // Past the first, only the path up from the focus leaves room for its size: it is always drawn, where a
+  // level that loads must not move the rings.
+  let firstWidth = 0;
+  const pathRings = new Set<number>();
   for (const [id, at] of shape.depth) {
     const page = byId.get(id);
     if (!page || id === shape.center || shape.form.get(id) !== 'full') continue;
-    circleWidth.set(at, (circleWidth.get(at) ?? 0) + sizeOf(page) + 30);
+    if (at === 1) firstWidth += sizeOf(page) + 30;
+    else if (page.parentId !== shape.via.get(id)) pathRings.add(at);
   }
   // Circles that would need a huge ring to sit side by side stagger over a few rows instead, so the
   // whole first level stays within reach of the centre at a readable zoom.
-  const firstWidth = circleWidth.get(1) ?? 0;
   const ringRows = Math.max(1, Math.ceil(firstWidth / (2 * Math.PI * MAX_CIRCLE_RING)));
   const fullCount = [...shape.depth].filter(
     ([id, at]) => at === 1 && id !== shape.center && shape.form.get(id) === 'full' && byId.has(id),
@@ -321,9 +331,9 @@ export function radialLayout(
     while (radii.length <= at) {
       const next = radii.length;
       const last = radii[next - 1] as number;
-      const gap = circleWidth.has(next - 1) && next > 1 ? FIRST_DOT_RING_GAP : DOT_RING_GAP;
+      const gap = (next === 2 && firstWidth) || pathRings.has(next - 1) ? FIRST_DOT_RING_GAP : DOT_RING_GAP;
       const outer = next === 2 ? (ringRows - 1) * rowStep : 0;
-      radii.push(Math.max(last + gap + outer, (circleWidth.get(next) ?? 0) / (2 * Math.PI)));
+      radii.push(last + gap + outer);
     }
     return radii[at] as number;
   };
