@@ -60,7 +60,7 @@ A durable agent can record in its memory storage which run has a thread, instead
 Mastra does this when all of these are true:
 
 - The agent is registered with Mastra and runs on the `'default'` or `'evented'` execution engine. Inngest agents aren't included.
-- Mastra's workflows storage supports [run fencing](/docs/harness/durable-agents#run-ownership).
+- Mastra's workflows storage supports [run fencing](/docs/harness/durable-agents#run-ownership). When servers share the memory store, they must share the workflows storage too. Without `storage` on Mastra, workflows stay in memory and the agent takes a lease.
 - The agent has its own `memory`, a `Memory` instance or a function that returns one, on a store from the following table.
 - The call has a `threadId` and a `resourceId`.
 

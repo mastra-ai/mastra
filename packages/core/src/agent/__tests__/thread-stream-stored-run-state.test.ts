@@ -198,8 +198,14 @@ describe('thread stream runtime reads stored run state', () => {
     await flush();
     expect(collected.map(part => part.type)).toEqual(['text-delta']);
 
-    claimRead.mockRestore();
+    // The status says `running`, which can't tell a working run from a dead one while its claim can't be read.
     statusRead.mockRestore();
+    await vi.advanceTimersByTimeAsync(LEASE_TTL_MS * 2);
+    await streamPart({ type: 'text-delta', payload: { text: 'and still here' } });
+    await flush();
+    expect(collected.map(part => part.type)).toEqual(['text-delta', 'text-delta']);
+
+    claimRead.mockRestore();
     await vi.advanceTimersByTimeAsync(LEASE_TTL_MS * 2);
     subscription.unsubscribe();
     await consumed;
