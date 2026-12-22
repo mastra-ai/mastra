@@ -466,12 +466,13 @@ describe('DurableAgent tool payload transform', () => {
         instructions: 'x',
         model: model as any,
         tools: { redactedTool: tool },
+        defaultOptions: {
+          transform: { targets: ['display'], transformToolPayload: ctx => `[redacted ${ctx.phase}]` },
+        },
       }),
       pubsub,
     });
-    const { output, cleanup } = await durableAgent.stream('run it', {
-      transform: { targets: ['display'], transformToolPayload: ctx => `[redacted ${ctx.phase}]` },
-    });
+    const { output, cleanup } = await durableAgent.stream('run it');
     const chunks = await drain(output.fullStream as unknown as ReadableStream<any>);
     await cleanup();
 
