@@ -1,4 +1,5 @@
 import '@/test/english-locale';
+import { countTraceAggregateBuckets } from '@mastra/core/storage/trace-aggregate-limits';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   bucketCountRows,
@@ -16,12 +17,9 @@ const range = (start: Date, end: Date) => ({ from: start.toISOString(), to: end.
 const lastDays = (days: number, end = new Date(Date.UTC(2026, 9, 21, 9, 37))) =>
   range(new Date(end.getTime() - days * DAY), end);
 
-/** Mirrors `countTraceAggregateBuckets` in `@mastra/core/storage`: the buckets the server would answer. */
-const API_INTERVAL_MS = { '1m': MINUTE, '5m': 5 * MINUTE, '15m': 15 * MINUTE, '1h': HOUR, '1d': DAY };
-const apiBuckets = ({ from, to }: { from: string; to: string }, interval: keyof typeof API_INTERVAL_MS) => {
-  const ms = API_INTERVAL_MS[interval];
-  return Math.floor((Date.parse(to) - 1) / ms) - Math.floor(Date.parse(from) / ms) + 1;
-};
+/** The buckets the server would answer. */
+const apiBuckets = ({ from, to }: { from: string; to: string }, interval: '1m' | '5m' | '15m' | '1h' | '1d') =>
+  countTraceAggregateBuckets(Date.parse(from), Date.parse(to), interval);
 
 describe('histogramPlan', () => {
   describe.each([

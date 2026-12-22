@@ -3,11 +3,11 @@ import type { SelectItem } from '@earendil-works/pi-tui';
 import { loadSettings, saveSettings } from '@mastra/code-sdk/onboarding/settings';
 import { BUNDLED_THEME_PAIRS } from '../bundled-themes.js';
 import { MenuList, menuNote } from '../components/menu-list.js';
-import type { IToolExecutionComponent } from '../components/tool-execution-interface.js';
 import { getThemesDir, listBundledThemes, listCustomThemes, loadCustomTheme } from '../custom-themes.js';
 import { detectTerminalTheme } from '../detect-theme.js';
 import type { ThemeDetectionResult } from '../detect-theme.js';
 import { showModalOverlay } from '../overlay.js';
+import type { TUIState } from '../state.js';
 import { applyThemeMode, getThemeMode, theme } from '../theme.js';
 import type { SlashCommandContext } from './types.js';
 
@@ -25,12 +25,22 @@ function parseThemePair(pref: string): { light: string; dark: string } | undefin
   return { light, dark };
 }
 
+/** The preference this session runs on: its /theme choice, else MASTRA_THEME, else the saved one, else auto. */
+export function activeThemePreference(state: Pick<TUIState, 'themePreference'>): string {
+  return (
+    state.themePreference ??
+    (normalizeThemePreference(process.env.MASTRA_THEME ?? '') || loadSettings().preferences.theme || 'auto')
+  );
+}
+
 export function normalizeThemePreference(pref: string): string {
   const lower = pref.toLowerCase();
   if (lower === 'auto' || lower === 'dark' || lower === 'light') return lower;
   const pair = BUNDLED_THEME_PAIRS.find(({ light, dark }) => `${light}/${dark}` === lower);
   return pair ? lower : pref;
 }
+
+type ThemeApplyResult = { applied: string; error?: string };
 
 /**
  * Apply a stored theme preference: 'auto', 'dark', 'light', the name of a
@@ -40,30 +50,42 @@ export function normalizeThemePreference(pref: string): string {
  * custom theme (after falling back to auto-detection so the UI is never left
  * unstyled).
  */
-export async function applyThemePreference(
+export async function applyThemePreference(pref: string): Promise<ThemeApplyResult & { stale?: boolean }> {
+  const detected = await detectForPreference(pref);
+  if (detected.stale) return { applied: pref, stale: true };
+  return applyThemePreferenceWithDetection(pref, detected.detection);
+}
+
+/** Detect the terminal when `pref` depends on it. Stale when a newer apply started meanwhile. */
+async function detectForPreference(
   pref: string,
-): Promise<{ applied: string; error?: string; stale?: boolean }> {
+): Promise<{ stale: true } | { stale?: false; detection?: ThemeDetectionResult }> {
   const requestId = ++applyRequestId;
+  const detection = isDetectionDependentPreference(pref) ? await detectTerminalTheme() : undefined;
+  return requestId === applyRequestId ? { detection } : { stale: true };
+}
+
+/**
+ * Apply `pref` with a terminal detection the caller already made, such as the
+ * TUI's own background query. It runs synchronously and takes no request id,
+ * so it applies right away and never cancels a /theme command still detecting.
+ * `detection` is only read for preferences that depend on it.
+ */
+export function applyThemePreferenceWithDetection(
+  pref: string,
+  detection: ThemeDetectionResult | undefined,
+): ThemeApplyResult {
+  const detected = (): ThemeDetectionResult => {
+    if (!detection) throw new Error(`Theme preference "${pref}" needs a terminal detection`);
+    return detection;
+  };
   if (pref === 'dark' || pref === 'light') {
     applyThemeMode(pref);
     return { applied: pref };
   }
 
-  let detection: ThemeDetectionResult | undefined;
-  const detect = async (): Promise<ThemeDetectionResult | undefined> => {
-    detection ??= await detectTerminalTheme();
-    return requestId === applyRequestId ? detection : undefined;
-  };
-
   const pair = parseThemePair(pref);
-  let themeName: string | undefined;
-  if (pair) {
-    const detected = await detect();
-    if (!detected) return { applied: pref, stale: true };
-    themeName = detected.mode === 'light' ? pair.light : pair.dark;
-  } else if (pref !== 'auto') {
-    themeName = pref;
-  }
+  const themeName = pair ? (detected().mode === 'light' ? pair.light : pair.dark) : pref === 'auto' ? undefined : pref;
 
   if (themeName !== undefined) {
     const result = loadCustomTheme(themeName);
@@ -72,22 +94,16 @@ export async function applyThemePreference(
       if (bg) {
         applyThemeMode(appearance, undefined, colors, bg);
       } else {
-        const detected = await detect();
-        if (!detected) return { applied: pref, stale: true };
-        applyThemeMode(appearance, detected.detectedBgHex, colors);
+        applyThemeMode(appearance, detected().detectedBgHex, colors);
       }
-      return { applied: `${result.theme.name} (${pair && detection ? detection.mode : appearance})` };
+      return { applied: `${result.theme.name} (${pair ? detected().mode : appearance})` };
     }
-    const detected = await detect();
-    if (!detected) return { applied: pref, stale: true };
-    applyThemeMode(detected.mode, detected.detectedBgHex);
-    return { applied: `auto (detected: ${detected.mode})`, error: result.error };
+    applyThemeMode(detected().mode, detected().detectedBgHex);
+    return { applied: `auto (detected: ${detected().mode})`, error: result.error };
   }
 
-  const detected = await detect();
-  if (!detected) return { applied: pref, stale: true };
-  applyThemeMode(detected.mode, detected.detectedBgHex);
-  return { applied: `auto (detected: ${detected.mode})` };
+  applyThemeMode(detected().mode, detected().detectedBgHex);
+  return { applied: `auto (detected: ${detected().mode})` };
 }
 
 /**
@@ -96,22 +112,37 @@ export async function applyThemePreference(
  * those caches so already-rendered messages pick up the new colors. Tool rows
  * bake their colors into text at build time, so they also need a refresh().
  */
-function repaint(ctx: SlashCommandContext): void {
-  for (const tool of ctx.state.allToolComponents as IToolExecutionComponent[]) {
+export function repaintTheme(state: Pick<TUIState, 'allToolComponents' | 'ui'>): void {
+  for (const tool of state.allToolComponents) {
     tool.refresh?.();
   }
-  ctx.state.ui.invalidate();
-  ctx.state.ui.requestRender(true);
+  state.ui.invalidate();
+  state.ui.requestRender(true);
+}
+
+/**
+ * Whether applying `pref` depends on the terminal background: true for
+ * 'auto', light/dark pairs and custom themes without their own `bg`.
+ * 'dark', 'light' and custom themes that set `bg` are pinned.
+ */
+export function isDetectionDependentPreference(pref: string): boolean {
+  if (pref === 'dark' || pref === 'light') return false;
+  if (pref === 'auto' || parseThemePair(pref)) return true;
+  const result = loadCustomTheme(pref);
+  return !result.ok || !result.theme.bg;
 }
 
 async function setThemePreference(ctx: SlashCommandContext, pref: string): Promise<boolean> {
-  const result = await applyThemePreference(pref);
-  if (result.stale) return false;
-  repaint(ctx);
+  const detected = await detectForPreference(pref);
+  if (detected.stale) return false;
+  // Apply and save in one synchronous step, so a theme sync never sees the new theme with the old preference.
+  const result = applyThemePreferenceWithDetection(pref, detected.detection);
+  repaintTheme(ctx.state);
   if (result.error) {
     ctx.showError(`Could not load theme: ${result.error}`);
     return false;
   }
+  ctx.state.themePreference = pref;
   try {
     const settings = loadSettings();
     settings.preferences.theme = pref;
@@ -126,10 +157,8 @@ async function setThemePreference(ctx: SlashCommandContext, pref: string): Promi
 
 /** Interactive theme picker with live preview while navigating. */
 async function showThemePicker(ctx: SlashCommandContext): Promise<void> {
-  const settings = loadSettings();
-  // The effective theme may differ from the saved preference (MASTRA_THEME
-  // overrides it at startup) — restore what's actually active on cancel.
-  const currentPref = normalizeThemePreference(process.env.MASTRA_THEME ?? '') || settings.preferences.theme || 'auto';
+  // Restore what's actually active on cancel, which may differ from the saved preference.
+  const currentPref = activeThemePreference(ctx.state);
   const customNames = listCustomThemes();
   const bundledNames = listBundledThemes().filter(name => !customNames.includes(name));
 
@@ -169,7 +198,7 @@ async function showThemePicker(ctx: SlashCommandContext): Promise<void> {
   // apply raced ahead) skip the repaint — the winner already repainted.
   const preview = (pref: string) =>
     void applyThemePreference(pref).then(result => {
-      if (!result.stale) repaint(ctx);
+      if (!result.stale) repaintTheme(ctx.state);
     });
   const restore = () => preview(currentPref);
 
@@ -177,7 +206,9 @@ async function showThemePicker(ctx: SlashCommandContext): Promise<void> {
     const container = new Container();
     const selectList = new MenuList(items, Math.min(items.length, 12));
 
+    ctx.state.themePickerOpen = true;
     const closeOverlay = () => {
+      ctx.state.themePickerOpen = false;
       ctx.state.ui.hideOverlay();
       ctx.state.ui.requestRender();
     };

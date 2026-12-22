@@ -17,9 +17,11 @@ export {
   handleOMActivation,
 } from './om.js';
 export { handleAskQuestion, handleSandboxAccessRequest, handlePlanApproval } from './prompts.js';
+export { handleGenericSuspension } from './suspension-prompt.js';
 export { handleSubagentStart, handleSubagentToolStart, handleSubagentToolEnd, handleSubagentEnd } from './subagent.js';
 export {
   formatToolResult,
+  handleCodeModeSuspended,
   handleToolApprovalRequired,
   handleToolStart,
   handleToolUpdate,

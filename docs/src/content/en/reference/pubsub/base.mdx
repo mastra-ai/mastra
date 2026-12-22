@@ -124,11 +124,13 @@ The default implementation is a no-op because transports that retain nothing per
 await pubsub.clearTopic('workflow.events.v2.run-123')
 ```
 
-#### `trimTopic(topic, { runId, producedBefore? })`
+#### `trimTopic(topic, { runId, producedBefore?, retainTerminalEvents? })`
 
 Deletes every retained entry on the topic that was published with `runId`. Other entries are untouched. Mastra calls this once a run completes successfully and its messages are saved to storage, so finished runs leave the topic while runs still in progress or waiting for approval stay. The default implementation is a no-op. [`RedisStreamsPubSub`](/reference/pubsub/redis-streams) overrides it. Same best-effort contract as `clearTopic`.
 
 With `producedBefore` (epoch ms), only entries whose `data.producedAt` is at or before it are deleted, and entries marked `data.pinned` (approval and suspension prompts) are kept. Mastra uses this while a run continues: each time the run's messages are saved mid-run, the parts up to the last finished step leave the topic.
+
+With `retainTerminalEvents: true`, final run-completed, run-failed, and run-aborted events and run-registered authority metadata are kept, so subscribers can still recover the run outcome and reject superseded executions. Completion events with status `suspended` aren't final and can still be trimmed.
 
 ```typescript
 await pubsub.trimTopic('agent.thread.thread-abc', { runId: 'run-123' })
@@ -173,36 +175,36 @@ await pubsub.subscribeFromOffset('my-topic', 42, event => {
 
 <PropertiesTable
   content={[
-  {
-    name: 'supportedModes',
-    type: 'ReadonlyArray<"pull" | "push">',
-    description: 'Delivery modes the implementation supports. Defaults to `["pull"]`.',
-  },
-  {
-    name: 'supportsNativeBatching',
-    type: 'boolean',
-    description:
-      'Whether the implementation honors `options.batch` on `subscribe()`. Defaults to `false`. Backends that integrate batching internally override this and return `true`.',
-  },
-  {
-    name: 'supportsOffsets',
-    type: 'boolean',
-    description:
-      'Whether `subscribeFromOffset()` honors numeric offsets. Defaults to `false`. A non-zero offset on an unsupported implementation falls back to replay subscription and logs a warning with `console.warn`. Implementations can override `onUnsupportedOffset()` to use their own logger.',
-  },
-  {
-    name: 'deliversAcrossProcesses',
-    type: 'boolean',
-    description:
-      'Whether a published event can reach a subscriber in another process. Defaults to `true`, so Mastra coordinates runs with other processes unless the implementation says otherwise. Return `false` only when every subscriber lives in the publishing process, as `EventEmitterPubSub` does. With `true`, set a server cache that every process shares on `Mastra`, because agent runs keep their stream events and ownership record there.',
-  },
-  {
-    name: 'redeliversUnacked',
-    type: 'boolean',
-    description:
-      "Whether an event delivered to a consumer that neither acks nor nacks it, for example because its process stopped, is delivered again to another consumer of the same group once the broker considers it abandoned. Defaults to `false`. Workflow recovery doesn't restart evented runs on a pubsub that returns `true`, so return `true` only when the broker does this. Evented workflows and agents that run on several processes need `true`. See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents).",
-  },
-]}
+    {
+      name: 'supportedModes',
+      type: 'ReadonlyArray<"pull" | "push">',
+      description: 'Delivery modes the implementation supports. Defaults to `["pull"]`.',
+    },
+    {
+      name: 'supportsNativeBatching',
+      type: 'boolean',
+      description:
+        'Whether the implementation honors `options.batch` on `subscribe()`. Defaults to `false`. Backends that integrate batching internally override this and return `true`.',
+    },
+    {
+      name: 'supportsOffsets',
+      type: 'boolean',
+      description:
+        'Whether `subscribeFromOffset()` honors numeric offsets. Defaults to `false`. A non-zero offset on an unsupported implementation falls back to replay subscription and logs a warning with `console.warn`. Implementations can override `onUnsupportedOffset()` to use their own logger.',
+    },
+    {
+      name: 'deliversAcrossProcesses',
+      type: 'boolean',
+      description:
+        'Whether a published event can reach a subscriber in another process. Defaults to `true`, so Mastra coordinates runs with other processes unless the implementation says otherwise. Return `false` only when every subscriber lives in the publishing process, as `EventEmitterPubSub` does. With `true`, set a server cache that every process shares on `Mastra`, because agent runs keep their stream events and ownership record there.',
+    },
+    {
+      name: 'redeliversUnacked',
+      type: 'boolean',
+      description:
+        "Whether an event delivered to a consumer that neither acks nor nacks it, for example because its process stopped, is delivered again to another consumer of the same group once the broker considers it abandoned. Defaults to `false`. Workflow recovery doesn't restart evented runs on a pubsub that returns `true`, so return `true` only when the broker does this. Evented workflows and agents that run on several processes need `true`. See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents).",
+    },
+  ]}
 />
 
 ## Types
@@ -211,74 +213,74 @@ await pubsub.subscribeFromOffset('my-topic', 42, event => {
 
 <PropertiesTable
   content={[
-  {
-    name: 'type',
-    type: 'string',
-    description: 'Event type identifier.',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique event ID, assigned by the implementation on publish.',
-  },
-  {
-    name: 'data',
-    type: 'any',
-    description: 'Event payload.',
-  },
-  {
-    name: 'runId',
-    type: 'string',
-    description: 'Run the event belongs to.',
-  },
-  {
-    name: 'createdAt',
-    type: 'Date',
-    description: 'Timestamp assigned by the implementation on publish.',
-  },
-  {
-    name: 'index',
-    type: 'number',
-    description: 'Sequential position used to resume from a specific offset.',
-    isOptional: true,
-  },
-  {
-    name: 'deliveryAttempt',
-    type: 'number',
-    description:
-      'Number of times the event has been delivered. Starts at 1. Defaults to 1 when the backend does not track redelivery.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'type',
+      type: 'string',
+      description: 'Event type identifier.',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique event ID, assigned by the implementation on publish.',
+    },
+    {
+      name: 'data',
+      type: 'any',
+      description: 'Event payload.',
+    },
+    {
+      name: 'runId',
+      type: 'string',
+      description: 'Run the event belongs to.',
+    },
+    {
+      name: 'createdAt',
+      type: 'Date',
+      description: 'Timestamp assigned by the implementation on publish.',
+    },
+    {
+      name: 'index',
+      type: 'number',
+      description: 'Sequential position used to resume from a specific offset.',
+      isOptional: true,
+    },
+    {
+      name: 'deliveryAttempt',
+      type: 'number',
+      description:
+        'Number of times the event has been delivered. Starts at 1. Defaults to 1 when the backend does not track redelivery.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### `SubscribeOptions`
 
 <PropertiesTable
   content={[
-  {
-    name: 'group',
-    type: 'string',
-    description:
-      'When set, subscribers with the same group compete for messages and each event is delivered to one member. When omitted, every subscriber receives every event.',
-    isOptional: true,
-  },
-  {
-    name: 'batch',
-    type: 'SubscribeBatchOptions',
-    description:
-      'Opt in to batched delivery for this subscription. When omitted, events are delivered one at a time. Honored only by backends where `supportsNativeBatching` is `true`.',
-    isOptional: true,
-  },
-  {
-    name: 'startFrom',
-    type: '"earliest" | "latest"',
-    description:
-      'Starting position used when a backend creates a new consumer group. `"earliest"` includes retained events. `"latest"` receives only events published after group creation. Existing groups keep their checkpoint.',
-    isOptional: true,
-    defaultValue: '"earliest"',
-  },
-]}
+    {
+      name: 'group',
+      type: 'string',
+      description:
+        'When set, subscribers with the same group compete for messages and each event is delivered to one member. When omitted, every subscriber receives every event.',
+      isOptional: true,
+    },
+    {
+      name: 'batch',
+      type: 'SubscribeBatchOptions',
+      description:
+        'Opt in to batched delivery for this subscription. When omitted, events are delivered one at a time. Honored only by backends where `supportsNativeBatching` is `true`.',
+      isOptional: true,
+    },
+    {
+      name: 'startFrom',
+      type: '"earliest" | "latest"',
+      description:
+        'Starting position used when a backend creates a new consumer group. `"earliest"` includes retained events. `"latest"` receives only events published after group creation. Existing groups keep their checkpoint.',
+      isOptional: true,
+      defaultValue: '"earliest"',
+    },
+  ]}
 />
 
 ### `SubscribeBatchOptions`
@@ -287,57 +289,57 @@ Per-subscription batching policy. The callback signature doesn't change. A batch
 
 <PropertiesTable
   content={[
-  {
-    name: 'maxSize',
-    type: 'number',
-    description: 'Maximum events held before forcing a flush.',
-    isOptional: true,
-  },
-  {
-    name: 'maxWaitMs',
-    type: 'number',
-    description:
-      'Maximum time in milliseconds the oldest event may sit in the buffer. The timer starts when the buffer transitions from empty to non-empty.',
-    isOptional: true,
-  },
-  {
-    name: 'minIntervalMs',
-    type: 'number',
-    description:
-      'Minimum time in milliseconds between consecutive batch deliveries. Even when `maxSize` or `maxWaitMs` would fire, the buffer holds until this interval has elapsed since the last delivery.',
-    isOptional: true,
-  },
-  {
-    name: 'isImmediate',
-    type: '(event: Event) => boolean',
-    description:
-      'When it returns `true` for an event, the buffer flushes immediately on publish, subject to `minIntervalMs`. A per-event escape hatch.',
-    isOptional: true,
-  },
-  {
-    name: 'coalesce',
-    type: '(events: Event[]) => Event[]',
-    description:
-      'Applied to the queued batch before delivery to drop superseded events. Must return a subset of its input by reference identity; returning freshly constructed `Event` objects is a contract violation and discards the whole batch. Ordering of kept events is preserved.',
-    isOptional: true,
-  },
-  {
-    name: 'maxBufferSize',
-    type: 'number',
-    description:
-      'Maximum events the buffer may hold before overflow handling kicks in. Events flagged immediate are never dropped on overflow.',
-    isOptional: true,
-    defaultValue: '256',
-  },
-  {
-    name: 'overflow',
-    type: '"drop-oldest" | "drop-newest" | "coalesce-or-drop-oldest"',
-    description:
-      'Overflow strategy when the buffer exceeds `maxBufferSize`. `coalesce-or-drop-oldest` runs `coalesce` first, then drops oldest if still over budget.',
-    isOptional: true,
-    defaultValue: 'coalesce-or-drop-oldest',
-  },
-]}
+    {
+      name: 'maxSize',
+      type: 'number',
+      description: 'Maximum events held before forcing a flush.',
+      isOptional: true,
+    },
+    {
+      name: 'maxWaitMs',
+      type: 'number',
+      description:
+        'Maximum time in milliseconds the oldest event may sit in the buffer. The timer starts when the buffer transitions from empty to non-empty.',
+      isOptional: true,
+    },
+    {
+      name: 'minIntervalMs',
+      type: 'number',
+      description:
+        'Minimum time in milliseconds between consecutive batch deliveries. Even when `maxSize` or `maxWaitMs` would fire, the buffer holds until this interval has elapsed since the last delivery.',
+      isOptional: true,
+    },
+    {
+      name: 'isImmediate',
+      type: '(event: Event) => boolean',
+      description:
+        'When it returns `true` for an event, the buffer flushes immediately on publish, subject to `minIntervalMs`. A per-event escape hatch.',
+      isOptional: true,
+    },
+    {
+      name: 'coalesce',
+      type: '(events: Event[]) => Event[]',
+      description:
+        'Applied to the queued batch before delivery to drop superseded events. Must return a subset of its input by reference identity; returning freshly constructed `Event` objects is a contract violation and discards the whole batch. Ordering of kept events is preserved.',
+      isOptional: true,
+    },
+    {
+      name: 'maxBufferSize',
+      type: 'number',
+      description:
+        'Maximum events the buffer may hold before overflow handling kicks in. Events flagged immediate are never dropped on overflow.',
+      isOptional: true,
+      defaultValue: '256',
+    },
+    {
+      name: 'overflow',
+      type: '"drop-oldest" | "drop-newest" | "coalesce-or-drop-oldest"',
+      description:
+        'Overflow strategy when the buffer exceeds `maxBufferSize`. `coalesce-or-drop-oldest` runs `coalesce` first, then drops oldest if still over budget.',
+      isOptional: true,
+      defaultValue: 'coalesce-or-drop-oldest',
+    },
+  ]}
 />
 
 ### `EventCallback`
@@ -346,29 +348,29 @@ The callback signature for subscribers: `(event: Event, ack?: () => Promise<void
 
 <PropertiesTable
   content={[
-  {
-    name: 'event',
-    type: 'Event',
-    description: 'The delivered event.',
-  },
-  {
-    name: 'ack',
-    type: '() => Promise<void>',
-    description: 'Acknowledge successful processing. The event is removed from the queue.',
-    isOptional: true,
-  },
-  {
-    name: 'nack',
-    type: '() => Promise<void>',
-    description: 'Negative acknowledge. The event is requeued for redelivery after a delay.',
-    isOptional: true,
-  },
-  {
-    name: 'extend',
-    type: '() => Promise<void>',
-    description:
-      "Renew the delivery's lease so the broker doesn't redeliver the event while the handler is still running. Omitted by backends that can't extend a delivery.",
-    isOptional: true,
-  },
-]}
+    {
+      name: 'event',
+      type: 'Event',
+      description: 'The delivered event.',
+    },
+    {
+      name: 'ack',
+      type: '() => Promise<void>',
+      description: 'Acknowledge successful processing. The event is removed from the queue.',
+      isOptional: true,
+    },
+    {
+      name: 'nack',
+      type: '() => Promise<void>',
+      description: 'Negative acknowledge. The event is requeued for redelivery after a delay.',
+      isOptional: true,
+    },
+    {
+      name: 'extend',
+      type: '() => Promise<void>',
+      description:
+        "Renew the delivery's lease so the broker doesn't redeliver the event while the handler is still running. Omitted by backends that can't extend a delivery.",
+      isOptional: true,
+    },
+  ]}
 />

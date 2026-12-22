@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { BUILTIN_MODEL_PACKS } from '../onboarding/builtin-model-packs.js';
 import { getAppDataDir } from '../utils/project.js';
 import { anthropicOAuthProvider } from './providers/anthropic.js';
 import { githubCopilotOAuthProvider } from './providers/github-copilot.js';
@@ -44,14 +45,11 @@ function exportApiKey(envVar: string, provider: string, key: string): void {
  * Used when auto-selecting a model after login.
  */
 export const PROVIDER_DEFAULT_MODELS: Record<OAuthProviderId, string> = {
-  anthropic: 'anthropic/claude-fable-5',
-  'openai-codex': 'openai/gpt-5.6-sol',
-  // gpt-4.1 routes through `/chat/completions` (which our OpenAI-compatible
-  // adapter handles); Anthropic-shaped Copilot models (Claude on `/v1/messages`)
-  // are not yet wired up, so picking one as the post-login default would error.
-  'github-copilot': 'github-copilot/gpt-4.1',
-  'kimi-for-coding': 'kimi-code-plan-cn/kimi-for-coding',
-  xai: 'xai/grok-4.5',
+  anthropic: BUILTIN_MODEL_PACKS.anthropic.build,
+  'openai-codex': BUILTIN_MODEL_PACKS.openai.build,
+  'github-copilot': BUILTIN_MODEL_PACKS['github-copilot'].build,
+  'kimi-for-coding': BUILTIN_MODEL_PACKS['kimi-code-plan-cn'].build,
+  xai: BUILTIN_MODEL_PACKS.xai.build,
 };
 
 // Provider registry

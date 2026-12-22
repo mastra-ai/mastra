@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TRACE_COLUMN_CATALOGS } from '../../../trace-list-columns';
 import type { TraceColumnPreferences } from '../../../trace-list-columns';
+import { renderRecordedToolCall } from '../../__tests__/recorded-tool-call';
 import type { FeedbackOptions } from '../../feedback-options';
 import { SpanDataPanel } from '../../span-data-panel';
 import type { TraceNavigation } from '../../trace-navigation';
@@ -222,45 +223,48 @@ function AppTracePanel({ openTrace, options }: { openTrace: AppData['openTrace']
           <TracePanel.Header
             navigation={<TracesExplorer.PanelNavigation />}
             title={<TracePanel.TraceId />}
-            actions={
+            meta={
+              <TracePanel.Meta
+                entity={<TracePanel.Entity />}
+                status={<TracePanel.Status />}
+                stats={<TracePanel.Stats />}
+              />
+            }
+            actions={<TracePanel.CloseButton />}
+          />
+        }
+        toolbar={
+          <TracePanel.Toolbar
+            end={
               <>
                 {options.renderDatasetDialog && <TracesExplorer.DatasetButton />}
                 <TracePanel.OpenPageButton />
                 {options.onDownload && <TracePanel.DownloadButton onDownload={options.onDownload} />}
-                <TracePanel.CloseButton />
               </>
             }
-          />
-        }
-        summary={
-          <TracePanel.Summary
-            entity={<TracePanel.Entity />}
-            status={<TracePanel.Status />}
-            stats={<TracePanel.Stats />}
-          />
+          >
+            {selection.traceId && options.renderFeedback && (
+              <TracePanel.Feedback>
+                {options.renderFeedback({ traceId: selection.traceId, feedbackOptions })}
+              </TracePanel.Feedback>
+            )}
+          </TracePanel.Toolbar>
         }
         body={
           <TracePanel.Body
-            side={
-              <TracePanel.Side
-                actions={
-                  openTrace.threadHasOtherTraces && options.renderThread && <TracesExplorer.OpenFullThreadButton />
-                }
-              >
-                <TracePanel.SideView value="messages">
-                  <TracePanel.Messages spans={openTrace.fullTraceSpans} />
-                </TracePanel.SideView>
-                {selection.traceId && options.renderFeedback && (
-                  <TracePanel.SideView value="feedback">
-                    {options.renderFeedback({ traceId: selection.traceId, feedbackOptions })}
-                  </TracePanel.SideView>
-                )}
-              </TracePanel.Side>
-            }
             main={
               <TracePanel.Main
                 notices={<TracePanel.RootError />}
                 spans={options.spans ?? <TracesExplorer.Spans traceSpans={openTrace.fullTraceSpans} />}
+                messages={
+                  <TracePanel.Messages
+                    renderToolCall={renderRecordedToolCall}
+                    spans={openTrace.fullTraceSpans}
+                    leading={
+                      openTrace.threadHasOtherTraces && options.renderThread && <TracesExplorer.OpenFullThreadButton />
+                    }
+                  />
+                }
               />
             }
             span={
@@ -272,7 +276,7 @@ function AppTracePanel({ openTrace, options }: { openTrace: AppData['openTrace']
                   <SpanDataPanel.Input />
                 </SpanDataPanel.Tab>
                 <SpanDataPanel.Tab value="output">
-                  <SpanDataPanel.Output traceSpans={openTrace.fullTraceSpans} />
+                  <SpanDataPanel.Output renderToolCall={renderRecordedToolCall} traceSpans={openTrace.fullTraceSpans} />
                 </SpanDataPanel.Tab>
                 {options.renderSpanFeedback && selection.traceId && selection.spanId && (
                   <SpanDataPanel.Tab value="feedback">
@@ -676,6 +680,7 @@ describe('The traces page in an app other than Studio', () => {
         />,
       );
 
+      fireEvent.click(await screen.findByRole('tab', { name: /Messages/ }));
       fireEvent.click(await screen.findByRole('button', { name: 'Open full thread' }));
 
       expect(renderThread).toHaveBeenLastCalledWith(expect.objectContaining({ threadId: TRACE_THREAD_ID, open: true }));

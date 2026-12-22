@@ -3,6 +3,7 @@ import type { GetObservabilityCapabilitiesResponse, QueryTraceThreadsResult } fr
 import { OBSERVABILITY_LIST_POLL_INTERVAL_MS } from '@mastra/react/hooks/observability';
 import type { SavedViewsSource } from '@mastra/react/hooks/observability';
 import type { ThreadQueryArgs } from '@mastra/react/hooks/traces';
+import { useTraceColumnPreferencesStorageKey } from '@mastra/react/hooks/traces';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -77,8 +78,8 @@ const renderExplorerAtUrl = (initial: string, savedViews?: SavedViewsSource) => 
 
 /** The explorer next to the traces and spans column selections, which live in their own storage. */
 function ExplorerWithOtherListsColumns() {
-  const traces = useTraceColumnPreferences();
-  const spans = useTraceColumnPreferences({ scope: 'spans' });
+  const traces = useTraceColumnPreferences({ storageKey: useTraceColumnPreferencesStorageKey() });
+  const spans = useTraceColumnPreferences({ scope: 'spans', storageKey: useTraceColumnPreferencesStorageKey('spans') });
   return (
     <>
       <StudioThreadsExplorer selectedThreadId={undefined} onSelectedThreadChange={() => {}} />

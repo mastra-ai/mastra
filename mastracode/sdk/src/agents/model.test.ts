@@ -9,9 +9,14 @@ const { appDataDir, previousEnv } = vi.hoisted(() => {
   return { appDataDir: dir, previousEnv: previous };
 });
 
-import { rmSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { Agent } from '@mastra/core/agent';
 import { MastraGateway } from '@mastra/core/llm';
-import { RequestContext } from '@mastra/core/request-context';
+import { Mastra } from '@mastra/core/mastra';
+import { MockMemory } from '@mastra/core/memory';
+import { MASTRA_THREAD_ID_KEY, RequestContext } from '@mastra/core/request-context';
+import { InMemoryStore } from '@mastra/core/storage';
+import { createMockModel } from '@mastra/core/test-utils/llm-mock';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { setRequestAccountSelection } from '../auth/account-routing-context.js';
 import type { CredentialStore } from '../auth/types.js';
@@ -19,7 +24,7 @@ import { MODEL_ROUTE_MAX_ENTRIES } from '../constants.js';
 import { MODEL_FALLBACK_STATE_KEY } from '../model-fallback.js';
 import type { PendingModelFallback } from '../model-fallback.js';
 import { loadSettings } from '../onboarding/settings.js';
-import { setCredentialStoreProvider } from './credential-resolver.js';
+import { setCredentialStoreProvider, withCredentialTenantPreparation } from './credential-resolver.js';
 import { MastraCodeGateway } from './mastracode-gateway.js';
 import {
   activeHostRouteModelIds,
@@ -27,7 +32,9 @@ import {
   createRequestScopedCredentialStore,
   getActiveRouteMemoryModelId,
   getDynamicModel,
+  getGoalJudgeModel,
   resolveModel,
+  resolveRunHostModelRoute,
   setHostModelRoute,
   startHostModelRouteOnRecentFallback,
 } from './model.js';
@@ -192,6 +199,36 @@ describe('request-scoped credentials', () => {
     // An unrouted provider on the same request is not narrowed.
     await scoped.getApiKey('openai-codex');
     expect(base.getApiKey).toHaveBeenCalledWith('openai-codex', undefined);
+  });
+
+  it('never resolves a control call on the context clone of a model call in flight', async () => {
+    const lookedUp: RequestContext[] = [];
+    const pending: Array<() => void> = [];
+    setCredentialStoreProvider(
+      () => undefined,
+      requestContext =>
+        new Promise(resolve => {
+          lookedUp.push(requestContext);
+          pending.push(() => resolve(undefined));
+        }),
+    );
+    const requestContext = new RequestContext();
+    const model = resolveModel('anthropic/claude-opus-5-5', { requestContext }) as unknown as {
+      doStream(options: unknown): Promise<unknown>;
+      resolveApiProviderId(): Promise<string | undefined>;
+    };
+
+    const stream = model.doStream({ prompt: [] }).catch(() => undefined);
+    await vi.waitFor(() => expect(lookedUp).toHaveLength(1));
+    const providerId = model.resolveApiProviderId();
+    await vi.waitFor(() => expect(lookedUp).toHaveLength(2));
+
+    // Each call prepares credentials on its own copy of the request context.
+    expect(lookedUp[1]).not.toBe(lookedUp[0]);
+    expect(lookedUp).not.toContain(requestContext);
+    for (const settle of pending) settle();
+    await expect(providerId).resolves.toBeUndefined();
+    await stream;
   });
 });
 
@@ -557,6 +594,79 @@ describe('getDynamicModel model route', () => {
     advanceHostModelRoute(request.requestContext);
     expect(activeHostRouteModelIds(request.requestContext)).toEqual(['openai/gpt-5.6-sol']);
   });
+
+  /** Gives the request the run's pins as core does: `saved` is what the run's binding holds. */
+  function withRunPins(request: { requestContext: RequestContext }, saved: Record<string, unknown> = {}) {
+    const controller = request.requestContext.get('controller') as Record<string, unknown>;
+    controller.runPins = {
+      get: (key: string) => saved[key],
+      set: (key: string, value: unknown) => {
+        saved[key] = value;
+      },
+    };
+    return saved;
+  }
+
+  const modelIds = (model: ReturnType<typeof getDynamicModel>) =>
+    (Array.isArray(model) ? model : [model]).map(entry => entry.id);
+
+  // COR-1702: the host resolves its route from a selection the user can change during a run. A
+  // server that rebuilt the run for a later step resolved it again and answered with another model.
+  it.each([
+    {
+      started: 'the host route',
+      pickedAtStart: [{ modelId: 'anthropic/claude-fable-5' }, { modelId: 'openai/gpt-5.6-sol' }],
+      runsOn: ['anthropic/claude-fable-5', 'openai/gpt-5.6-sol'],
+    },
+    // Without a host route the run is on the session model alone.
+    { started: 'no host route', pickedAtStart: undefined, runsOn: ['anthropic/claude-fable-5'] },
+  ])('keeps $started a run started with when the host would now resolve another', async ({ pickedAtStart, runsOn }) => {
+    const pickedDuringTheRun = [{ modelId: 'github-copilot/gpt-4.1' }];
+
+    const start = requestWithSession('anthropic/claude-fable-5');
+    const saved = withRunPins(start);
+    await resolveRunHostModelRoute(start.requestContext, () => pickedAtStart);
+    expect(modelIds(getDynamicModel(start))).toEqual(runsOn);
+
+    // Another server gets the run's pins as a JSON copy, after the user picked another pack.
+    const rebuilt = requestWithSession('anthropic/claude-fable-5');
+    withRunPins(rebuilt, JSON.parse(JSON.stringify(saved)));
+    await resolveRunHostModelRoute(rebuilt.requestContext, () => pickedDuringTheRun);
+    expect(modelIds(getDynamicModel(rebuilt))).toEqual(runsOn);
+
+    // The next run starts with no pins and takes the new pick.
+    const next = requestWithSession('anthropic/claude-fable-5');
+    withRunPins(next);
+    await resolveRunHostModelRoute(next.requestContext, () => pickedDuringTheRun);
+    expect(modelIds(getDynamicModel(next))).toEqual(['github-copilot/gpt-4.1']);
+  });
+
+  it('starts a kept host route on the model the run fell back to', async () => {
+    const start = requestWithSession('anthropic/claude-fable-5');
+    const saved = withRunPins(start);
+    await resolveRunHostModelRoute(start.requestContext, () => [
+      { modelId: 'anthropic/claude-fable-5' },
+      { modelId: 'openai/gpt-5.6-sol' },
+    ]);
+
+    // The run fell back on the server that started it and recorded that on the thread.
+    const rebuilt = requestWithSession('anthropic/claude-fable-5', {
+      threadId: 'thread-1',
+      threadPending: {
+        fromEntryId: 'anthropic/claude-fable-5',
+        toEntryId: 'openai/gpt-5.6-sol',
+        toModelId: 'openai/gpt-5.6-sol',
+        threadId: 'thread-1',
+        routeEntryIds: ['anthropic/claude-fable-5', 'openai/gpt-5.6-sol'],
+        reason: 'pool-exhausted',
+        at: new Date().toISOString(),
+      },
+    });
+    withRunPins(rebuilt, JSON.parse(JSON.stringify(saved)));
+    await resolveRunHostModelRoute(rebuilt.requestContext, () => [{ modelId: 'github-copilot/gpt-4.1' }]);
+
+    expect(modelIds(getDynamicModel(rebuilt))).toEqual(['openai/gpt-5.6-sol', 'anthropic/claude-fable-5']);
+  });
 });
 
 describe('getActiveRouteMemoryModelId', () => {
@@ -592,5 +702,151 @@ describe('getActiveRouteMemoryModelId', () => {
     };
     expect(getActiveRouteMemoryModelId(state, 'thread-1')).toBe('openai/gpt-5.4-mini');
     expect(getActiveRouteMemoryModelId(state, 'thread-2')).toBe('anthropic/claude-haiku-4-5');
+  });
+});
+
+function anthropicTextStream(text: string): Response {
+  const events = [
+    {
+      type: 'message_start',
+      message: {
+        id: 'msg_1',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-opus-5-5',
+        content: [],
+        stop_reason: null,
+        usage: { input_tokens: 1, output_tokens: 1 },
+      },
+    },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } },
+    { type: 'message_stop' },
+  ];
+  const body = events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('');
+  return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
+describe('goal judge on a deployed host', () => {
+  const THREAD = 'thread-1';
+  const RESOURCE = 'resource-1';
+  const STORED_KEY = 'sk-ant-tenant-stored';
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  // Factory judges a phase goal with the session's model, named on the goal; the
+  // key lives only in the tenant's store. Before, every phase goal paused with
+  // "Could not find API key process.env.ANTHROPIC_API_KEY".
+  it("judges a goal with the model its record names, using the tenant's stored key", async () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', undefined);
+    const tenantStore: CredentialStore = {
+      allowEnvironmentFallback: false,
+      reload() {},
+      get: () => ({ type: 'api_key', key: STORED_KEY }),
+      getStoredApiKey: provider => (provider === 'anthropic' ? STORED_KEY : undefined),
+      getApiKey: async provider => (provider === 'anthropic' ? STORED_KEY : undefined),
+    };
+    setCredentialStoreProvider(
+      () => tenantStore,
+      async requestContext =>
+        requestContext.get('user') ? { userId: 'user-1', orgId: 'org-1', credentialScope: 'factory' } : undefined,
+    );
+
+    const judgeKeys: Array<string | null> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        judgeKeys.push(new Headers(init?.headers).get('x-api-key'));
+        return anthropicTextStream(JSON.stringify({ decision: 'done', reason: 'goal satisfied' }));
+      }),
+    );
+
+    const agent = new Agent({
+      id: 'goal-agent',
+      name: 'goal-agent',
+      instructions: 'You work toward goals.',
+      model: createMockModel({ mockText: 'Done.' }),
+      memory: new MockMemory(),
+      // Mastra Code's own wiring (sdk/src/index.ts), with no `goalJudgeModel` setting.
+      goal: { judge: withCredentialTenantPreparation(ctx => getGoalJudgeModel(ctx)), maxRuns: 5 },
+    });
+    new Mastra({ agents: { 'goal-agent': agent }, storage: new InMemoryStore(), logger: false });
+    await agent.setObjective('Reach the goal', {
+      threadId: THREAD,
+      resourceId: RESOURCE,
+      judgeModelId: 'anthropic/claude-opus-5-5',
+    });
+
+    const requestContext = new RequestContext();
+    requestContext.set('user', { workosId: 'user-1', organizationId: 'org-1' });
+    // AgentController stamps every run's context with its thread.
+    requestContext.set(MASTRA_THREAD_ID_KEY, THREAD);
+    const stream = await agent.stream('go', {
+      memory: { resource: RESOURCE, thread: { id: THREAD } },
+      requestContext,
+      maxSteps: 5,
+    });
+    for await (const _chunk of stream.fullStream) {
+      // drain
+    }
+
+    const record = await agent.getObjective({ threadId: THREAD });
+    expect(record?.pausedReason).toBeUndefined();
+    expect(record?.status).toBe('done');
+    expect(judgeKeys).toContain(STORED_KEY);
+  });
+
+  it("prefers the goal's judge model over the goalJudgeModel setting, falling back to the setting", async () => {
+    const settingsPath = `${appDataDir}/goal-judge-settings.json`;
+    mkdirSync(appDataDir, { recursive: true });
+    writeFileSync(settingsPath, JSON.stringify({ models: { goalJudgeModel: 'openai/gpt-5.1' } }));
+
+    const agent = new Agent({
+      id: 'goal-agent',
+      name: 'goal-agent',
+      instructions: 'You work toward goals.',
+      model: createMockModel({ mockText: 'Done.' }),
+      memory: new MockMemory(),
+    });
+    const mastra = new Mastra({ agents: { 'goal-agent': agent }, storage: new InMemoryStore(), logger: false });
+    await agent.setObjective('Reach the goal', {
+      threadId: THREAD,
+      resourceId: RESOURCE,
+      judgeModelId: 'anthropic/claude-opus-5-5',
+    });
+
+    const judgeFor = async (threadId: string) => {
+      const requestContext = new RequestContext();
+      requestContext.set(MASTRA_THREAD_ID_KEY, threadId);
+      const model = await getGoalJudgeModel({ requestContext, mastra }, settingsPath);
+      return model && 'modelId' in model ? model.modelId : undefined;
+    };
+
+    expect(await judgeFor(THREAD)).toBe('claude-opus-5-5');
+    expect(await judgeFor('thread-without-goal')).toBe('gpt-5.1');
+  });
+
+  // Core asks for the judge before it turns judge failures into a paused goal,
+  // so a failed goal read must not throw out of the resolver.
+  it('falls back to the goalJudgeModel setting when the goal cannot be read', async () => {
+    const settingsPath = `${appDataDir}/goal-judge-settings.json`;
+    mkdirSync(appDataDir, { recursive: true });
+    writeFileSync(settingsPath, JSON.stringify({ models: { goalJudgeModel: 'openai/gpt-5.1' } }));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const mastra = new Mastra({ storage: new InMemoryStore(), logger: false });
+    vi.spyOn(mastra, 'getStorage').mockImplementation(() => {
+      throw new Error('storage is down');
+    });
+
+    const requestContext = new RequestContext();
+    requestContext.set(MASTRA_THREAD_ID_KEY, THREAD);
+    const model = await getGoalJudgeModel({ requestContext, mastra }, settingsPath);
+
+    expect(model && 'modelId' in model ? model.modelId : undefined).toBe('gpt-5.1');
   });
 });

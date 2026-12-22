@@ -18,6 +18,15 @@ export type WaitUntilFn = (promise: Promise<unknown>) => void;
 export type WaitUntilResolver = (c: Context) => WaitUntilFn | undefined;
 
 /**
+ * The parts of a Hono `Context` that {@link resolveWaitUntil} reads. Typed structurally so a
+ * `Context` from any installed Hono version can be passed in.
+ */
+export interface WaitUntilContext {
+  readonly executionCtx: unknown;
+  readonly env: unknown;
+}
+
+/**
  * Resolve `waitUntil` from the Hono context using runtime-specific conventions.
  *
  * Lookup order:
@@ -35,7 +44,7 @@ export type WaitUntilResolver = (c: Context) => WaitUntilFn | undefined;
  *
  * @returns A bound `waitUntil` function when the runtime provides one, otherwise undefined.
  */
-export function resolveWaitUntil(c: Context): WaitUntilFn | undefined {
+export function resolveWaitUntil(c: WaitUntilContext): WaitUntilFn | undefined {
   // 1. Cloudflare Workers (and anything else that bridges executionCtx through Hono)
   let execCtx: { waitUntil?: WaitUntilFn } | undefined;
   try {

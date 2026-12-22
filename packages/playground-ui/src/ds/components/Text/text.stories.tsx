@@ -8,7 +8,7 @@ import { IconMapPin } from '@/ds/icons/central/IconMapPin';
 import { IconUser } from '@/ds/icons/central/IconUser';
 
 const meta: Meta<typeof TextAndIcon> = {
-  title: 'DataDisplay/TextAndIcon',
+  title: 'Design System/DataDisplay/TextAndIcon',
   component: TextAndIcon,
   parameters: {
     layout: 'centered',
@@ -92,14 +92,21 @@ export const AllExamples: Story = {
   ),
 };
 
-export const CustomClassName: Story = {
-  args: {
-    className: 'text-success-indicator',
-    children: (
-      <>
+export const VariantAndTone: Story = {
+  render: () => (
+    <div className="flex flex-col gap-3">
+      <TextAndIcon variant="column">
         <IconClock />
-        Custom styled text
-      </>
-    ),
-  },
+        Column header
+      </TextAndIcon>
+      <TextAndIcon tone="ink">
+        <IconUser />
+        The value itself
+      </TextAndIcon>
+      <TextAndIcon tone="success">
+        <IconClock />
+        Success
+      </TextAndIcon>
+    </div>
+  ),
 };

@@ -7,7 +7,7 @@ description: "Browse Databricks model IDs, capabilities, context windows, and pr
 
 # <img src="https://models.dev/logos/databricks.svg" alt="Databricks logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Databricks
 
-Access 62 Databricks models through Mastra's model router. Authentication is handled automatically using the `DATABRICKS_TOKEN` environment variable. Configure `DATABRICKS_HOST` as well.
+Access 67 Databricks models through Mastra's model router. Authentication is handled automatically using the `DATABRICKS_TOKEN` environment variable. Configure `DATABRICKS_HOST` as well.
 
 Learn more in the [Databricks documentation](https://docs.databricks.com/aws/en/machine-learning/foundation-models/).
 
@@ -31,7 +31,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -179,18 +179,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 20
   },
   {
-    "model": "databricks/databricks-claude-sonnet-4-5",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 200000,
-    "maxOutput": 64000,
-    "inputCost": 3,
-    "outputCost": 15
-  },
-  {
     "model": "databricks/databricks-claude-sonnet-4-6",
     "imageInput": true,
     "audioInput": false,
@@ -216,7 +204,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "databricks/databricks-claude-sonnet-5-5",
-    "imageInput": false,
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
@@ -239,6 +227,42 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.2
   },
   {
+    "model": "databricks/databricks-deepseek-v4-1-flash-1017-fast",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 384000,
+    "inputCost": 0.6,
+    "outputCost": 2.4
+  },
+  {
+    "model": "databricks/databricks-deepseek-v4-1-flash-1214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 384000,
+    "inputCost": 0.25,
+    "outputCost": 1
+  },
+  {
+    "model": "databricks/databricks-deepseek-v4-1-flash-1214-fast",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 384000,
+    "inputCost": 0.5,
+    "outputCost": 2
+  },
+  {
     "model": "databricks/databricks-gemini-3-1-flash-lite",
     "imageInput": true,
     "audioInput": true,
@@ -247,8 +271,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 0.25,
-    "outputCost": 1.5
+    "inputCost": 0.3125,
+    "outputCost": 1.875
   },
   {
     "model": "databricks/databricks-gemini-3-1-pro",
@@ -259,8 +283,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 2,
-    "outputCost": 12
+    "inputCost": 2.5,
+    "outputCost": 15
   },
   {
     "model": "databricks/databricks-gemini-3-5-flash",
@@ -271,8 +295,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 1.5,
-    "outputCost": 9
+    "inputCost": 1.875,
+    "outputCost": 11.25
   },
   {
     "model": "databricks/databricks-gemini-3-5-flash-lite",
@@ -283,20 +307,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 0.3,
-    "outputCost": 2.5
-  },
-  {
-    "model": "databricks/databricks-gemini-3-7-flash",
-    "imageInput": true,
-    "audioInput": true,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 65536,
-    "inputCost": 0.75,
-    "outputCost": 3.75
+    "inputCost": 0.375,
+    "outputCost": 3.125
   },
   {
     "model": "databricks/databricks-gemini-3-8-flash",
@@ -307,8 +319,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 0.75,
-    "outputCost": 3.75
+    "inputCost": 1.5,
+    "outputCost": 7.5
   },
   {
     "model": "databricks/databricks-gemini-3-flash",
@@ -319,8 +331,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 0.5,
-    "outputCost": 3
+    "inputCost": 0.625,
+    "outputCost": 3.75
   },
   {
     "model": "databricks/databricks-gemini-4-argon",
@@ -369,6 +381,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.15,
     "outputCost": 0.5
+  },
+  {
+    "model": "databricks/databricks-glm-5-4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
+    "inputCost": 1.4,
+    "outputCost": 4.4
   },
   {
     "model": "databricks/databricks-gpt-5-1",
@@ -595,8 +619,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 500000,
     "maxOutput": 500000,
-    "inputCost": 2,
-    "outputCost": 6
+    "inputCost": 2.5,
+    "outputCost": 7.5
   },
   {
     "model": "databricks/databricks-grok-4-7",
@@ -607,8 +631,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 500000,
     "maxOutput": 500000,
-    "inputCost": 2,
-    "outputCost": 6
+    "inputCost": 2.5,
+    "outputCost": 7.5
   },
   {
     "model": "databricks/databricks-kimi-k3",
@@ -633,6 +657,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 1048576,
     "inputCost": 2,
     "outputCost": 10
+  },
+  {
+    "model": "databricks/databricks-kimi-k3-1-pro-fast",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 4,
+    "outputCost": 20
   },
   {
     "model": "databricks/databricks-llama-4-maverick",
@@ -671,6 +707,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.5
   },
   {
+    "model": "databricks/databricks-qwen3-next-80b-a3b-instruct",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 262144,
+    "maxOutput": 10000,
+    "inputCost": 0.15,
+    "outputCost": 1.2
+  },
+  {
+    "model": "databricks/databricks-qwen35-122b-a10b",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 25000,
+    "inputCost": 0.22,
+    "outputCost": 2.2
+  },
+  {
     "model": "databricks/system.ai.claude-fable-5-2",
     "imageInput": true,
     "audioInput": false,
@@ -696,9 +756,9 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "databricks/system.ai.gemini-4-hydrogen",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
@@ -741,6 +801,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": 2,
     "outputCost": 10
+  },
+  {
+    "model": "databricks/system.ai.gpt-6-3-astra",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 8,
+    "outputCost": 40
   }
 ]}
 />
@@ -757,6 +829,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://${DATABRICKS_HOST}/ai-gateway/mlflow/v1",
     id: "databricks/databricks-claude-fable-5",
@@ -776,10 +849,11 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "databricks/system.ai.gpt-6-2-sol"
+      ? "databricks/system.ai.gpt-6-3-astra"
       : "databricks/databricks-claude-fable-5";
   }
 });

@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { currentDeliveryOwnership } from '../events/delivery-ownership';
+import type { DeliveryOwnership } from '../events/delivery-ownership';
 import { MastraWorker } from './worker';
 import type { WorkerDeps } from './worker';
 import { BackgroundTaskWorker } from './workers/background-task-worker';
@@ -101,6 +103,141 @@ describe('OrchestrationWorker', () => {
     expect(deps._pubsub.subscribe).toHaveBeenCalledWith('workflows', expect.any(Function), {
       group: 'mastra-orchestration',
     });
+  });
+
+  it('subscribes once when start() is called concurrently (#29085)', async () => {
+    let releaseSubscribe!: () => void;
+    deps._pubsub.subscribe.mockImplementationOnce(() => new Promise<void>(r => (releaseSubscribe = r)));
+    const mastra = mastraStub();
+    deps.mastra = mastra;
+    worker = new OrchestrationWorker();
+    await worker.init(deps);
+
+    const first = worker.start();
+    const second = worker.start();
+    await vi.waitFor(() => expect(releaseSubscribe).toBeDefined());
+    releaseSubscribe();
+    await Promise.all([first, second]);
+
+    expect(deps._pubsub.subscribe).toHaveBeenCalledTimes(1);
+    expect(mastra.__registerWorkflowEventConsumer).toHaveBeenCalledTimes(1);
+    expect(worker.isRunning).toBe(true);
+  });
+
+  it('can start again after a failed start', async () => {
+    deps._pubsub.subscribe.mockRejectedValueOnce(new Error('broker down'));
+    deps.mastra = mastraStub();
+    worker = new OrchestrationWorker();
+    await worker.init(deps);
+
+    await expect(worker.start()).rejects.toThrow('broker down');
+    expect(worker.isRunning).toBe(false);
+
+    await worker.start();
+    expect(worker.isRunning).toBe(true);
+    expect(deps._pubsub.subscribe).toHaveBeenCalledTimes(2);
+  });
+
+  it('stop() during an in-flight start() leaves the worker stopped', async () => {
+    let releaseSubscribe!: () => void;
+    deps._pubsub.subscribe.mockImplementationOnce(() => new Promise<void>(r => (releaseSubscribe = r)));
+    deps.mastra = mastraStub();
+    worker = new OrchestrationWorker();
+    await worker.init(deps);
+
+    const starting = worker.start();
+    await vi.waitFor(() => expect(releaseSubscribe).toBeDefined());
+    const stopping = worker.stop();
+    releaseSubscribe();
+    await Promise.all([starting, stopping]);
+
+    expect(worker.isRunning).toBe(false);
+    expect(deps._pubsub.unsubscribe).toHaveBeenCalled();
+  });
+
+  it('Mastra.stopWorkers() during an explicit in-flight start leaves nothing subscribed', async () => {
+    const { Mastra } = await import('../mastra');
+    let releaseSubscribe!: () => void;
+    const subscribers = new Set<unknown>();
+    const pubsub = {
+      supportedModes: ['pull'],
+      publish: vi.fn().mockResolvedValue(undefined),
+      subscribe: vi.fn(async (_topic: string, cb: unknown) => {
+        await new Promise<void>(r => (releaseSubscribe = r));
+        subscribers.add(cb);
+      }),
+      unsubscribe: vi.fn(async (_topic: string, cb: unknown) => {
+        subscribers.delete(cb);
+      }),
+      flush: vi.fn().mockResolvedValue(undefined),
+    };
+    worker = new OrchestrationWorker();
+    const mastra = new Mastra({ logger: false, pubsub: pubsub as any, workers: [worker] });
+
+    const starting = mastra.startWorkers('orchestration');
+    await vi.waitFor(() => expect(releaseSubscribe).toBeDefined());
+    const stopping = mastra.stopWorkers();
+    releaseSubscribe();
+    await Promise.allSettled([starting, stopping]);
+
+    expect(worker.isRunning).toBe(false);
+    expect(subscribers.size).toBe(0);
+  });
+
+  it('does not report local workflow execution while start() is still subscribing', async () => {
+    const { Mastra } = await import('../mastra');
+    let releaseSubscribe!: () => void;
+    const pubsub = {
+      supportedModes: ['pull'],
+      publish: vi.fn().mockResolvedValue(undefined),
+      subscribe: vi.fn(async () => {
+        await new Promise<void>(r => (releaseSubscribe = r));
+      }),
+      unsubscribe: vi.fn().mockResolvedValue(undefined),
+      flush: vi.fn().mockResolvedValue(undefined),
+    };
+    worker = new OrchestrationWorker();
+    const mastra = new Mastra({ logger: false, pubsub: pubsub as any, workers: [worker] });
+
+    const starting = mastra.startWorkers('orchestration');
+    await vi.waitFor(() => expect(releaseSubscribe).toBeDefined());
+    expect(worker.isRunning).toBe(true);
+    expect(mastra.__hasLocalWorkflowExecution()).toBe(false);
+
+    releaseSubscribe();
+    await starting;
+    expect(mastra.__hasLocalWorkflowExecution()).toBe(true);
+    await mastra.stopWorkers();
+  });
+
+  it('a second Mastra.startWorkers() waits for the in-flight start and sees its failure', async () => {
+    const { Mastra } = await import('../mastra');
+    let failSubscribe!: (e: Error) => void;
+    const pubsub = {
+      supportedModes: ['pull'],
+      publish: vi.fn().mockResolvedValue(undefined),
+      subscribe: vi.fn(() => new Promise<void>((_, reject) => (failSubscribe = reject))),
+      unsubscribe: vi.fn().mockResolvedValue(undefined),
+      flush: vi.fn().mockResolvedValue(undefined),
+    };
+    worker = new OrchestrationWorker();
+    const mastra = new Mastra({ logger: false, pubsub: pubsub as any, workers: [worker] });
+
+    const first = mastra.startWorkers('orchestration');
+    await vi.waitFor(() => expect(failSubscribe).toBeDefined());
+    const second = mastra.startWorkers('orchestration');
+    let secondSettled = false;
+    void second.then(
+      () => (secondSettled = true),
+      () => (secondSettled = true),
+    );
+    await new Promise(r => setTimeout(r, 10));
+    expect(secondSettled).toBe(false);
+
+    failSubscribe(new Error('broker down'));
+    await expect(first).rejects.toThrow('broker down');
+    await expect(second).rejects.toThrow('broker down');
+    expect(pubsub.subscribe).toHaveBeenCalledTimes(1);
   });
 
   it('renews the delivery lease while a long event is handled, then acks', async () => {
@@ -263,6 +400,35 @@ describe('OrchestrationWorker', () => {
       const calls = extend.mock.calls.length;
       await new Promise(r => setTimeout(r, 20));
       expect(extend).toHaveBeenCalledTimes(calls);
+      restore();
+    });
+
+    it('tells the running handler once the broker hands its delivery to another consumer', async () => {
+      const a = instance();
+      let ownership: DeliveryOwnership | undefined;
+      let proceed!: () => void;
+      const checks: boolean[] = [];
+      a.__delegateWorkflowEvent.mockImplementation(async () => {
+        ownership = currentDeliveryOwnership();
+        checks.push(await ownership!.verify());
+        await new Promise<void>(r => (proceed = r));
+        // Past the confirmation window, as after the process was paused.
+        await new Promise(r => setTimeout(r, 1_100));
+        checks.push(await ownership!.verify());
+        return { ok: true };
+      });
+      const { route, restore } = await startWith(async () => ({ mastra: a }), { leaseRenewIntervalMs: 60_000 });
+      const ack = vi.fn().mockResolvedValue(undefined);
+      const extend = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+      await route(event('x'), ack, vi.fn(), extend);
+      await vi.waitFor(() => expect(checks).toEqual([true]));
+      // The first check asks the broker: being handed the event is not a broker confirmation.
+      expect(extend).toHaveBeenCalledTimes(1);
+      proceed();
+      await vi.waitFor(() => expect(ack).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+      expect(checks).toEqual([true, false]);
+      expect(ownership!.isLost()).toBe(true);
+      expect(currentDeliveryOwnership()).toBeUndefined();
       restore();
     });
 

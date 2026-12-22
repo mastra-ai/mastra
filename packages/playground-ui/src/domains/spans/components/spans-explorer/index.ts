@@ -83,6 +83,7 @@ export type {
   SpansExplorerBodyProps,
   SpansExplorerFilterBarProps,
   SpansExplorerHistogramProps,
+  SpansExplorerListErrorProps,
 } from './spans-explorer-parts';
 export type { SpansExplorerListProps } from './spans-explorer-list';
 export type { SpansExplorerListRowsProps } from './spans-explorer-list-rows';

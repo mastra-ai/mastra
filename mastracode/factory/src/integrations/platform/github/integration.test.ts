@@ -2,14 +2,16 @@ import { RequestContext } from '@mastra/core/request-context';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBoardRegistry } from '../../../boards/index.js';
-
 import { groupedRepositoryAccess } from '../../../environment/repository-access.js';
+
 import type { SourceControlStorageHandle } from '../../../storage/domains/source-control/base.js';
 import type { IntegrationContext } from '../../base.js';
+import { defaultGithubRules } from '../../github/default-rules.js';
 
 import { registerGithubRefreshTarget } from '../../github/token-refresh.js';
 import { createPlatformStorageForTests, mountApiRoutes } from '../test-utils.js';
 import { PlatformGithubIntegration } from './integration.js';
+import { PlatformGithubModes } from './mode.js';
 
 const config = {
   baseUrl: 'https://platform.example.com',
@@ -54,6 +56,11 @@ const pullRequest = {
   createdAt: '2026-07-01T00:00:00Z',
   updatedAt: '2026-07-02T00:00:00Z',
 };
+
+/** A minted token's expiry: GitHub's installation tokens last an hour. */
+function inAnHour(): string {
+  return new Date(Date.now() + 60 * 60_000).toISOString();
+}
 
 function json(data: unknown, status = 200): Response {
   return new Response(status === 204 ? null : JSON.stringify(data), {
@@ -326,13 +333,20 @@ describe('PlatformGithubIntegration', () => {
     await expect(integration.intake.getIssue({ connection, sourceId: 'acme/app', issueId: '99' })).resolves.toBeNull();
   });
 
-  it('exposes the base repository id and head ref through the octokit pulls shim', async () => {
+  it('exposes the number, URL, base repository id and head ref through the octokit pulls shim, so provenance can verify the pull request', async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(json(pullRequest));
     const integration = createIntegration(fetchImpl);
 
     await expect(
       integration.getInstallationOctokit(7).pulls.get({ owner: 'acme', repo: 'app', pull_number: 34 }),
-    ).resolves.toEqual({ data: { base: { repo: { id: 101 } }, head: { ref: 'feat/intake' } } });
+    ).resolves.toEqual({
+      data: {
+        number: 34,
+        html_url: 'https://github.com/acme/app/pull/34',
+        base: { repo: { id: 101 } },
+        head: { ref: 'feat/intake' },
+      },
+    });
     expect(String(fetchImpl.mock.calls[0]?.[0])).toContain('/repos/acme/app/pulls/34');
   });
 
@@ -653,6 +667,20 @@ describe('PlatformGithubIntegration', () => {
     expect(headers[1]?.has('x-acting-user-id')).toBe(false);
   });
 
+  it("tells a session's source control tools its people's verified GitHub logins", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async input => {
+      const url = String(input);
+      if (url.includes('/user-connection?userId=user-42')) return json({ connected: true, githubUsername: 'grace' });
+      if (url.includes('/user-connection?')) return json({ connected: false, githubUsername: null });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    const integration = createIntegration(fetchImpl);
+
+    await expect(
+      integration.versionControl.getPullRequestAssigneeLogins?.({ orgId: 'org-1', userIds: ['user-42', 'user-7', 'user-42'] }),
+    ).resolves.toEqual(['grace']);
+  });
+
   it('assigns a PR to the verified GitHub account of its opener', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input);
@@ -803,14 +831,55 @@ describe('PlatformGithubIntegration', () => {
       },
       requestContext,
     });
-    expect(lookups).toEqual([
-      'https://platform.example.com/v1/server/github-app/user-connection?userId=slack-requester',
-    ]);
-    expect(assignments).toEqual([{ assignees: ['grace'] }]);
+    expect(lookups).toEqual([]);
+    expect(assignments).toEqual([]);
     expect(await sourceControl.sessionRepositories.listBySession({ sessionId: 'session-1' })).toEqual([
       expect.objectContaining({ changeRequestId: '34', projectRepositoryId: link.id }),
     ]);
   });
+
+  it.each([
+    { creator: 'creator', login: 'ada', expected: ['grace', 'ada'] },
+    { creator: 'starter', login: 'grace', expected: ['grace'] },
+    { creator: 'creator', login: 'GRACE', expected: ['GRACE'] },
+    { creator: 'unlinked', login: null, expected: ['grace'] },
+  ])(
+    'assigns verified participants at creation without replacing assignees: $creator/$login',
+    async ({ creator, login, expected }) => {
+      const lookups: string[] = [];
+      const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input);
+        if (url.endsWith('/pulls')) return json(pullRequest);
+        if (url.includes('/user-connection?')) {
+          const id = new URL(url).searchParams.get('userId')!;
+          lookups.push(id);
+          return json({
+            connected: id === 'starter' || Boolean(login),
+            githubUsername: id === 'starter' ? 'grace' : login,
+          });
+        }
+        if (url.endsWith('/token')) return json({ token: 'installation-token' });
+        if (url.endsWith('/issues/34/assignees')) {
+          expect(JSON.parse(String(init?.body))).toEqual({ assignees: expected });
+          return json({ assignees: ['existing', ...expected].map(login => ({ login })) });
+        }
+        throw new Error('Unexpected request: ' + url);
+      });
+      const integration = createIntegration(fetchImpl);
+      const created = await integration.versionControl.createPullRequest({
+        connection: { type: 'app-installation', installationId: 7 },
+        sourceId: 'acme/app',
+        title: 'Ship it',
+        baseBranch: 'main',
+        headBranch: 'feat/intake',
+        actingUserId: 'credential-owner',
+        assigneeUserId: 'starter',
+        additionalAssigneeUserIds: [creator, creator],
+      });
+      expect(lookups).toEqual([...new Set(['starter', creator])]);
+      expect(created.assignees).toEqual(['existing', ...expected]);
+    },
+  );
 
   it('does not claim an assignment when GitHub silently ignores the requested user', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async input => {
@@ -989,7 +1058,7 @@ describe('PlatformGithubIntegration', () => {
     const { sourceControl } = await createPlatformStorageForTests();
     const fetchImpl = vi
       .fn<typeof fetch>()
-      .mockResolvedValue(json({ token: 'ghs_scoped', expiresAt: '2026-07-21T18:00:00Z' }));
+      .mockResolvedValue(json({ token: 'ghs_scoped', expiresAt: inAnHour() }));
     const integration = createIntegration(fetchImpl);
     integration.versionControl.initialize({ storage: sourceControl.forIntegration('github') });
     const installation = await integration.versionControl.registerInstallation({
@@ -1048,7 +1117,7 @@ describe('PlatformGithubIntegration', () => {
     it('mints one token naming every repository of a single installation', async () => {
       const fetchImpl = vi
         .fn<typeof fetch>()
-        .mockResolvedValue(json({ token: 'ghs_environment', expiresAt: '2026-07-21T18:00:00Z' }));
+        .mockResolvedValue(json({ token: 'ghs_environment', expiresAt: inAnHour() }));
       const { integration, repositories } = await seed(fetchImpl);
 
       const access = await integration.versionControl.getRepositoriesAccess!({
@@ -1084,8 +1153,8 @@ describe('PlatformGithubIntegration', () => {
     it("returns each repository's access under the group token without widening its own token", async () => {
       const fetchImpl = vi
         .fn<typeof fetch>()
-        .mockResolvedValueOnce(json({ token: 'ghs_environment', expiresAt: '2026-07-21T18:00:00Z' }))
-        .mockResolvedValueOnce(json({ token: 'ghs_docs_only', expiresAt: '2026-07-21T18:00:00Z' }));
+        .mockResolvedValueOnce(json({ token: 'ghs_environment', expiresAt: inAnHour() }))
+        .mockResolvedValueOnce(json({ token: 'ghs_docs_only', expiresAt: inAnHour() }));
       const { integration, repositories } = await seed(fetchImpl);
       const [app, docs] = repositories;
 
@@ -1149,7 +1218,7 @@ describe('PlatformGithubIntegration', () => {
       let minted = 0;
       const fetchImpl = vi
         .fn<typeof fetch>()
-        .mockImplementation(async () => json({ token: `ghs_${++minted}`, expiresAt: '2026-07-21T18:00:00Z' }));
+        .mockImplementation(async () => json({ token: `ghs_${++minted}`, expiresAt: inAnHour() }));
       const { integration, acme } = await seed(fetchImpl);
       const many = await integration.versionControl.registerRepositories({
         orgId: 'org-1',
@@ -1191,7 +1260,7 @@ describe('PlatformGithubIntegration', () => {
           ],
         }),
       )
-      .mockResolvedValueOnce(json({ token: 'ghs_installation', expiresAt: '2026-07-21T18:00:00Z' }));
+      .mockResolvedValueOnce(json({ token: 'ghs_installation', expiresAt: inAnHour() }));
     const integration = createIntegration(fetchImpl);
 
     await expect(integration.mintInstallationToken(7)).resolves.toBe('ghs_installation');
@@ -1373,7 +1442,7 @@ describe('PlatformGithubIntegration', () => {
       const { sourceControl } = await createPlatformStorageForTests();
       const fetchImpl = vi
         .fn<typeof fetch>()
-        .mockImplementation(async () => json({ token: 'ghs_scoped', expiresAt: '2026-07-21T18:00:00Z' }));
+        .mockImplementation(async () => json({ token: 'ghs_scoped', expiresAt: inAnHour() }));
       const integration = createIntegration(fetchImpl);
       integration.versionControl.initialize({ storage: sourceControl.forIntegration('github') });
       const installation = await integration.versionControl.registerInstallation({
@@ -1395,6 +1464,127 @@ describe('PlatformGithubIntegration', () => {
 
       // Expired grants re-mint through the platform.
       vi.advanceTimersByTime(20 * 60_000 + 1_000);
+      await integration.versionControl.getRepositoryAccess(input);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never hands a set the grant of one of its repositories, nor the other way round', async () => {
+    const { sourceControl } = await createPlatformStorageForTests();
+    let minted = 0;
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => json({ token: `ghs_${++minted}`, expiresAt: inAnHour() }));
+    const integration = createIntegration(fetchImpl);
+    integration.versionControl.initialize({ storage: sourceControl.forIntegration('github') });
+    const installation = await integration.versionControl.registerInstallation({
+      orgId: 'org-1',
+      userId: 'user-1',
+      installation: { externalId: '7', accountName: 'acme', accountType: 'Organization' },
+    });
+    const [repository] = await integration.versionControl.registerRepositories({
+      orgId: 'org-1',
+      installationId: installation.id,
+      repositories: [{ externalId: '101', slug: 'acme/app', defaultBranch: 'main' }],
+    });
+
+    // Asked at once, so a shared mint would hand one kind's answer to the other.
+    const [one, set] = await Promise.all([
+      integration.versionControl.getRepositoryAccess({ orgId: 'org-1', repositoryId: repository!.id }),
+      integration.versionControl.getRepositoriesAccess!({ orgId: 'org-1', repositoryIds: [repository!.id] }),
+    ]);
+    expect(one).not.toHaveProperty('repositories');
+    expect(set).toMatchObject({ repositories: { [repository!.id]: { cloneUrl: 'https://github.com/acme/app.git' } } });
+
+    // And from the cache.
+    const again = await integration.versionControl.getRepositoriesAccess!({
+      orgId: 'org-1',
+      repositoryIds: [repository!.id],
+    });
+    expect(again).toBe(set);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it("mints for a repository's new installation once it moved, though its old grant is still cached", async () => {
+    const { sourceControl } = await createPlatformStorageForTests();
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async input => {
+      const installationId = /installations\/(\d+)\/token/.exec(String(input))?.[1];
+      return json({ token: `ghs_${installationId}`, expiresAt: inAnHour() });
+    });
+    const integration = createIntegration(fetchImpl);
+    const storage = sourceControl.forIntegration('github');
+    integration.versionControl.initialize({ storage });
+    const old = await integration.versionControl.registerInstallation({
+      orgId: 'org-1',
+      userId: 'user-1',
+      installation: { externalId: '7', accountName: 'acme', accountType: 'Organization' },
+    });
+    const replacement = await integration.versionControl.registerInstallation({
+      orgId: 'org-1',
+      userId: 'user-1',
+      installation: { externalId: '8', accountName: 'acme', accountType: 'Organization' },
+    });
+    const [repository] = await integration.versionControl.registerRepositories({
+      orgId: 'org-1',
+      installationId: old.id,
+      repositories: [{ externalId: '101', slug: 'acme/app', defaultBranch: 'main' }],
+    });
+    const input = { orgId: 'org-1', repositoryId: repository!.id };
+    const sets = { orgId: 'org-1', repositoryIds: [repository!.id] };
+
+    expect((await integration.versionControl.getRepositoryAccess(input)).authorization).toMatchObject({
+      token: 'ghs_7',
+    });
+    expect((await integration.versionControl.getRepositoriesAccess!(sets))?.authorization).toMatchObject({
+      token: 'ghs_7',
+    });
+    await storage.repositories.migrateInstallation({
+      orgId: 'org-1',
+      id: repository!.id,
+      newInstallationId: replacement.id,
+    });
+
+    expect((await integration.versionControl.getRepositoryAccess(input)).authorization).toMatchObject({
+      token: 'ghs_8',
+    });
+    expect((await integration.versionControl.getRepositoriesAccess!(sets))?.authorization).toMatchObject({
+      token: 'ghs_8',
+    });
+  });
+
+  it('stops reusing a grant before its token has too little life left for a sandbox', async () => {
+    vi.useFakeTimers();
+    try {
+      const { sourceControl } = await createPlatformStorageForTests();
+      // The platform hands out a token it minted a while ago: it expires in 40 minutes.
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockImplementation(async () =>
+          json({ token: 'ghs_scoped', expiresAt: new Date(Date.now() + 40 * 60_000).toISOString() }),
+        );
+      const integration = createIntegration(fetchImpl);
+      integration.versionControl.initialize({ storage: sourceControl.forIntegration('github') });
+      const installation = await integration.versionControl.registerInstallation({
+        orgId: 'org-1',
+        userId: 'user-1',
+        installation: { externalId: '7', accountName: 'acme', accountType: 'Organization' },
+      });
+      const [repository] = await integration.versionControl.registerRepositories({
+        orgId: 'org-1',
+        installationId: installation.id,
+        repositories: [{ externalId: '101', slug: 'acme/app', defaultBranch: 'main' }],
+      });
+      const input = { orgId: 'org-1', repositoryId: repository!.id };
+
+      await integration.versionControl.getRepositoryAccess(input);
+      vi.advanceTimersByTime(4 * 60_000);
+      await integration.versionControl.getRepositoryAccess(input);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      // Five minutes on, a sandbox given it would see it expire before its 30-minute refresh.
+      vi.advanceTimersByTime(60_000 + 1_000);
       await integration.versionControl.getRepositoryAccess(input);
       expect(fetchImpl).toHaveBeenCalledTimes(2);
     } finally {
@@ -1428,7 +1618,7 @@ describe('PlatformGithubIntegration', () => {
     const pending = Array.from({ length: 5 }, () => integration.versionControl.getRepositoryAccess(input));
     await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalled());
     await new Promise(resolve => setTimeout(resolve, 20));
-    for (const mint of mints) mint(json({ token: 'ghs_scoped', expiresAt: '2026-07-21T18:00:00Z' }));
+    for (const mint of mints) mint(json({ token: 'ghs_scoped', expiresAt: inAnHour() }));
     const grants = await Promise.all(pending);
 
     expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -1440,7 +1630,7 @@ describe('PlatformGithubIntegration', () => {
     const fetchImpl = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(json({ error: 'Per-installation token mint rate limit exceeded.' }, 429))
-      .mockResolvedValueOnce(json({ token: 'ghs_scoped', expiresAt: '2026-07-21T18:00:00Z' }));
+      .mockResolvedValueOnce(json({ token: 'ghs_scoped', expiresAt: inAnHour() }));
     const integration = createIntegration(fetchImpl);
     integration.versionControl.initialize({ storage: sourceControl.forIntegration('github') });
     const installation = await integration.versionControl.registerInstallation({
@@ -1509,7 +1699,8 @@ describe('PlatformGithubIntegration', () => {
       'github_subscribe_pr',
       'github_unsubscribe_pr',
     ]);
-    expect(integration.workers(context).map(worker => worker.name)).toEqual(['platform-github-events']);
+    // Without a Factory runtime there is nothing to reconcile, but legacy and Connect events are still read.
+    expect(integration.workers(context).map(worker => worker.name)).toEqual(['platform-github-events', 'connect-events']);
     expect(integration.diagnostics()).toEqual({
       mode: 'platform',
       endpointHost: 'platform.example.com',
@@ -1522,29 +1713,33 @@ describe('PlatformGithubIntegration', () => {
     expect(JSON.stringify(integration.diagnostics())).not.toContain(config.accessToken);
   });
 
-  it('maps pull request relevance from the Platform reconcile response', async () => {
+  it("maps pull request relevance from the legacy route's response, leaving out what it doesn't say", async () => {
+    // The platform's legacy route answers in its normalized shape (`parsePullRequest`), without labels or
+    // who merged; a sweep must not read those as empty and clear them on the card.
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
       json({
+        number: 34,
         title: 'Ship intake',
-        html_url: 'https://github.com/acme/app/pull/34',
+        body: null,
         state: 'closed',
-        draft: false,
+        htmlUrl: 'https://github.com/acme/app/pull/34',
         merged: true,
-        created_at: '2026-07-01T00:00:00Z',
-        user: { login: 'ada' },
-        assignees: [{ login: 'linus' }],
-        requested_reviewers: [{ login: 'margaret' }],
-        labels: [{ name: 'bug' }, 'urgent'],
-        merged_by: { login: 'grace' },
-        head: { ref: 'feat/intake' },
-        base: { ref: 'main' },
+        mergeable: null,
+        draft: false,
+        head: { ref: 'feat/intake', sha: 'abc' },
+        base: { ref: 'main', repo: { id: 101, fullName: 'acme/app' } },
+        user: { login: 'ada', avatarUrl: null, htmlUrl: null },
+        assignees: ['linus'],
+        requestedReviewers: ['margaret'],
+        createdAt: '2026-07-01T00:00:00Z',
+        updatedAt: '2026-07-02T00:00:00Z',
       }),
     );
     const integration = createIntegration(fetchImpl);
 
     await expect(
       integration.fetchPullRequestState({ installationId: 7, repository: 'acme/app', number: 34 }),
-    ).resolves.toEqual({
+    ).resolves.toStrictEqual({
       title: 'Ship intake',
       url: 'https://github.com/acme/app/pull/34',
       state: 'closed',
@@ -1552,32 +1747,54 @@ describe('PlatformGithubIntegration', () => {
       merged: true,
       assignees: ['linus'],
       requestedReviewers: ['margaret'],
-      labels: ['bug', 'urgent'],
       headBranch: 'feat/intake',
       baseBranch: 'main',
       author: 'ada',
       createdAt: '2026-07-01T00:00:00Z',
-      mergedBy: 'grace',
     });
     expect(String(fetchImpl.mock.calls[0]?.[0])).toBe(
       'https://platform.example.com/v1/server/github/repos/acme/app/pulls/34',
     );
   });
 
-  it('isolates frozen constructor rules and rejects unknown events', () => {
-    const handler = vi.fn();
-    const rules = { issueOpened: handler, issueClosed: null };
-    const first = new PlatformGithubIntegration({ rules });
-    rules.issueOpened = vi.fn();
-    const second = new PlatformGithubIntegration();
-    expect(first.rules.issueOpened).toBe(handler);
-    expect(first.rules.issueClosed).toBeNull();
-    expect(second.rules.issueOpened).not.toBe(handler);
-    expect(second.rules.issueClosed).toBeTypeOf('function');
-    expect(Object.isFrozen(first.rules)).toBe(true);
-    expect(first.rules).not.toBe(second.rules);
-    // @ts-expect-error Verify JavaScript configuration validation.
-    expect(() => new PlatformGithubIntegration({ rules: { unknown: null } })).toThrow();
+  it("reconciles an issue from the legacy route, and refuses a number that is a pull request's", async () => {
+    // The legacy route answers in its normalized shape (`parseIssue`), which drops GitHub's `pull_request`
+    // field; a pull request's URL still says what it is.
+    const issue = (number: number, kind: 'issues' | 'pull') => ({
+      number,
+      title: `Item ${number}`,
+      body: null,
+      state: 'open',
+      htmlUrl: `https://github.com/acme/app/${kind}/${number}`,
+      labels: ['bug'],
+      assignees: ['linus'],
+      commentCount: 0,
+      user: { login: 'ada', avatarUrl: null, htmlUrl: null },
+      createdAt: '2026-07-01T00:00:00Z',
+      updatedAt: '2026-07-02T00:00:00Z',
+    });
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(json(issue(5, 'issues')))
+      .mockResolvedValueOnce(json(issue(6, 'pull')));
+    const integration = createIntegration(fetchImpl);
+
+    await expect(
+      integration.fetchIssueState({ installationId: 7, repository: 'acme/app', number: 5 }),
+    ).resolves.toMatchObject({ title: 'Item 5', url: 'https://github.com/acme/app/issues/5', state: 'open' });
+    await expect(
+      integration.fetchIssueState({ installationId: 7, repository: 'acme/app', number: 6 }),
+    ).resolves.toBeUndefined();
+  });
+
+  it('rejects the removed rules option', () => {
+    expect(() => new PlatformGithubIntegration({ rules: {} } as never)).toThrow(
+      "PlatformGithubIntegration: 'rules' was removed.",
+    );
+  });
+
+  it('runs the built-in rules', () => {
+    expect(new PlatformGithubIntegration().rules).toBe(defaultGithubRules);
   });
 
   it('imports a linked repository backlog through GitHub rules', async () => {
@@ -1593,8 +1810,10 @@ describe('PlatformGithubIntegration', () => {
     vi.stubGlobal('fetch', fetchImpl);
     const onIssue = vi.fn();
     const onPullRequest = vi.fn();
-    const integration = new PlatformGithubIntegration({
-      rules: { issueOpened: onIssue, pullRequestOpened: onPullRequest },
+    const integration = new PlatformGithubIntegration();
+    // Integrations always run their built-in handlers; swap two in to record what reaches them.
+    Object.defineProperty(integration, 'rules', {
+      value: Object.freeze({ ...defaultGithubRules, issueOpened: onIssue, pullRequestOpened: onPullRequest }),
     });
     const sourceControl = seed.sourceControl.forIntegration('github');
     const project = await seed.projects.create({
@@ -1715,8 +1934,8 @@ describe('PlatformGithubIntegration', () => {
     });
     mountApiRoutes(app as never, integration.routes(context));
 
-    const status = await app.request('/web/github/status');
-    await expect(status.json()).resolves.toMatchObject({
+    const status = await (await app.request('/web/github/status')).json();
+    expect(status).toMatchObject({
       enabled: true,
       connected: true,
       installations: [{ installationId: 7, accountLogin: 'acme', accountType: 'Organization' }],
@@ -1724,6 +1943,9 @@ describe('PlatformGithubIntegration', () => {
       userGithubUsername: 'ada',
       reason: 'ready',
     });
+    // The legacy app's installations aren't Connect connections, so there's no platform page to point at.
+    expect(status).not.toHaveProperty('platformProjectId');
+    expect(status.installations[0]).not.toHaveProperty('connectionId');
     expect(fetchImpl).toHaveBeenCalledWith(
       'https://platform.example.com/v1/server/github-app/user-connection?userId=user-1',
       expect.anything(),
@@ -1732,13 +1954,14 @@ describe('PlatformGithubIntegration', () => {
       expect.objectContaining({ externalId: '7', accountName: 'acme' }),
     ]);
 
-    const connect = await app.request('/auth/github/connect');
-    expect(connect.status).toBe(302);
-    expect(connect.headers.get('location')).toBe(
-      'https://github.com/apps/mastra/installations/new?state=platform-state',
-    );
-    expect(fetchImpl).toHaveBeenCalledWith(
-      'https://platform.example.com/v1/server/github-app/install-url?action=install&redirectTo=%2F&originator=https%3A%2F%2Ffactory.example',
+    // Factory offers the GitHub app on Connect here, so the legacy app can't be installed or managed from it.
+    for (const path of ['/auth/github/connect', '/auth/github/connect?manage=1&redirectTo=%2Fsettings']) {
+      const connect = await app.request(path);
+      expect(connect.status).toBe(410);
+      expect(await connect.json()).toMatchObject({ error: 'legacy_github_app_retired' });
+    }
+    expect(fetchImpl).not.toHaveBeenCalledWith(
+      expect.stringContaining('/v1/server/github-app/install-url'),
       expect.anything(),
     );
 
@@ -1978,6 +2201,8 @@ describe('PlatformGithubIntegration', () => {
 
     const first = integration.getRepositoryCollaboratorPermission(7, 'acme/app', 'grace');
     const second = integration.getRepositoryCollaboratorPermission(7, 'acme/app', 'GRACE');
+    // The lookup picks the org's transport before it fetches.
+    await new Promise(resolve => setTimeout(resolve, 0));
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     release(json({ permission: 'write', roleName: 'write', user: actor }));
     await expect(Promise.all([first, second])).resolves.toEqual(['write', 'write']);
@@ -2024,28 +2249,52 @@ describe('PlatformGithubIntegration', () => {
     }
   });
 
-  it('keeps the reconciliation worker alive when polling is disabled', async () => {
-    vi.stubEnv('MASTRA_PLATFORM_GITHUB_POLLING_ENABLED', 'false');
-    const seed = await createPlatformStorageForTests();
-    const integration = createIntegration();
-    const context = {
+  function reconcileContext(seed: Awaited<ReturnType<typeof createPlatformStorageForTests>>) {
+    return {
       controller: {},
       storage: {
         generic: seed.integrations.forIntegration('github'),
         sourceControl: seed.sourceControl.forIntegration('github'),
       },
+      runtime: { configVersion: 'test-rules', workItems: seed.workItems, boards: createBoardRegistry() },
     } as unknown as IntegrationContext;
+  }
+
+  it('runs the legacy event poller, which also runs the reconcile sweeps', async () => {
+    const seed = await createPlatformStorageForTests();
+    const integration = createIntegration();
+    const context = reconcileContext(seed);
     integration.versionControl.initialize({ storage: context.storage.sourceControl });
 
     const workers = integration.workers(context);
-    expect(workers).toHaveLength(1);
+    expect(workers.map(worker => worker.name)).toEqual(['platform-github-events', 'connect-events']);
     expect(integration.diagnostics()).toMatchObject({
-      polling: { enabled: false },
+      polling: { enabled: true },
       reconcile: {
         pullRequests: { enabled: true },
         issues: { enabled: true },
       },
     });
+  });
+
+  it('runs no Connect event worker without the mounted controller, when the legacy one is off', async () => {
+    vi.stubEnv('MASTRA_PLATFORM_GITHUB_POLLING_ENABLED', 'false');
+    vi.stubEnv('MASTRA_PLATFORM_GITHUB_RECONCILE_ENABLED', 'false');
+    const seed = await createPlatformStorageForTests();
+    const integration = createIntegration();
+
+    expect(integration.workers({ ...reconcileContext(seed), controller: undefined })).toEqual([]);
+  });
+
+  it('keeps the worker alive for the reconcile sweeps when polling is disabled', async () => {
+    vi.stubEnv('MASTRA_PLATFORM_GITHUB_POLLING_ENABLED', 'false');
+    const seed = await createPlatformStorageForTests();
+    const integration = createIntegration();
+    const context = reconcileContext(seed);
+    integration.versionControl.initialize({ storage: context.storage.sourceControl });
+
+    expect(integration.workers(context).map(worker => worker.name)).toEqual(['platform-github-events', 'connect-events']);
+    expect(integration.diagnostics()).toMatchObject({ polling: { enabled: false } });
   });
 
   it('allows issue reconciliation to override a disabled legacy reconcile switch', async () => {
@@ -2054,23 +2303,24 @@ describe('PlatformGithubIntegration', () => {
     vi.stubEnv('MASTRACODE_PLATFORM_GITHUB_ISSUE_RECONCILE_ENABLED', 'true');
     const seed = await createPlatformStorageForTests();
     const integration = createIntegration();
-    const context = {
-      controller: {},
-      storage: {
-        generic: seed.integrations.forIntegration('github'),
-        sourceControl: seed.sourceControl.forIntegration('github'),
-      },
-    } as unknown as IntegrationContext;
+    const context = reconcileContext(seed);
     integration.versionControl.initialize({ storage: context.storage.sourceControl });
 
     const workers = integration.workers(context);
-    expect(workers).toHaveLength(1);
+    expect(workers.map(worker => worker.name)).toEqual(['platform-github-events', 'connect-events']);
     expect(integration.diagnostics()).toMatchObject({
       reconcile: {
         pullRequests: { enabled: false },
         issues: { enabled: true },
       },
     });
+  });
+
+  it('still polls events when both sweeps are switched off', async () => {
+    vi.stubEnv('MASTRA_PLATFORM_GITHUB_RECONCILE_ENABLED', 'false');
+    const seed = await createPlatformStorageForTests();
+    const integration = createIntegration();
+    expect(integration.workers(reconcileContext(seed)).map(worker => worker.name)).toEqual(['platform-github-events', 'connect-events']);
   });
 
   it('removes one issue label through the Platform proxy and surfaces a missing label as a 404', async () => {
@@ -2087,6 +2337,34 @@ describe('PlatformGithubIntegration', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
+  describe('transport selection by org mode', () => {
+    async function switchedIntegration() {
+      const seed = await createPlatformStorageForTests();
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(json({ pullRequests: [] }));
+      const integration = createIntegration(fetchImpl);
+      const generic = seed.integrations.forIntegration('github');
+      integration.initialize?.({ storage: generic });
+      integration.versionControl.initialize({ storage: seed.sourceControl.forIntegration('github') });
+      await new PlatformGithubModes(() => generic).saveConnect('org-switched', {
+        switchedAt: Date.parse('2026-11-13T00:00:00.000Z'),
+        installations: [{ installationId: 900, connectionId: 'conn-github' }],
+      });
+      return { integration, fetchImpl };
+    }
+
+    it('keeps an org that has not switched on the legacy routes', async () => {
+      const { integration, fetchImpl } = await switchedIntegration();
+
+      await integration.versionControl.listPullRequests({
+        connection: { type: 'app-installation', installationId: 1, orgId: 'org-legacy' },
+        sourceId: 'acme/app',
+      });
+
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(String(fetchImpl.mock.calls[0]![0])).toContain('/v1/server/github/repos/acme/app/pulls');
+    });
+  });
+
   describe('resolveIntakeDispatch', () => {
     it('derives repository + issue number from the intake externalId format', async () => {
       const integration = createIntegration();
@@ -2096,7 +2374,7 @@ describe('PlatformGithubIntegration', () => {
           externalSource: { type: 'issue', externalId: 'acme/app:34' },
         }),
       ).resolves.toEqual({
-        connection: { type: 'app-installation', installationId: 1 },
+        connection: { type: 'app-installation', installationId: 1, orgId: 'org-1' },
         sourceId: 'acme/app',
         issueId: '34',
       });
@@ -2188,7 +2466,7 @@ describe('PlatformGithubIntegration', () => {
             headers: { 'content-type': 'application/json' },
           }),
         )
-        .mockResolvedValueOnce(json({ token: 'ghs_recovered', expiresAt: '2026-07-21T18:00:00Z' }));
+        .mockResolvedValueOnce(json({ token: 'ghs_recovered', expiresAt: inAnHour() }));
 
       const integration = createIntegration(fetchImpl);
       integration.versionControl.initialize({ storage });
@@ -2244,7 +2522,7 @@ describe('PlatformGithubIntegration', () => {
             headers: { 'content-type': 'application/json' },
           }),
         )
-        .mockResolvedValueOnce(json({ token: 'ghs_recovered', expiresAt: '2026-07-21T18:00:00Z' }));
+        .mockResolvedValueOnce(json({ token: 'ghs_recovered', expiresAt: inAnHour() }));
 
       const integration = createIntegration(fetchImpl);
       integration.versionControl.initialize({ storage });
@@ -2280,7 +2558,7 @@ describe('PlatformGithubIntegration', () => {
         });
       const fetchImpl = vi.fn<typeof fetch>(async input =>
         String(input).includes('/installations/789/token')
-          ? json({ token: 'ghs_live', expiresAt: '2026-07-21T18:00:00Z' })
+          ? json({ token: 'ghs_live', expiresAt: inAnHour() })
           : dead(),
       );
 
@@ -2318,7 +2596,7 @@ describe('PlatformGithubIntegration', () => {
       await seedThirdInstall(storage);
       const fetchImpl = vi.fn<typeof fetch>(async input =>
         String(input).includes('/installations/456/token')
-          ? json({ token: 'ghs_older_live', expiresAt: '2026-07-21T18:00:00Z' })
+          ? json({ token: 'ghs_older_live', expiresAt: inAnHour() })
           : new Response(JSON.stringify({ error: 'Installation not found' }), {
               status: 404,
               headers: { 'content-type': 'application/json' },
@@ -2344,9 +2622,9 @@ describe('PlatformGithubIntegration', () => {
       const fetchImpl = vi.fn<typeof fetch>(async input => {
         const url = String(input);
         if (url.includes('/installations/789/token'))
-          return json({ token: 'ghs_newest', expiresAt: '2026-07-21T18:00:00Z' });
+          return json({ token: 'ghs_newest', expiresAt: inAnHour() });
         if (url.includes('/installations/456/token'))
-          return json({ token: 'ghs_older', expiresAt: '2026-07-21T18:00:00Z' });
+          return json({ token: 'ghs_older', expiresAt: inAnHour() });
         return new Response(JSON.stringify({ error: 'Installation not found' }), {
           status: 404,
           headers: { 'content-type': 'application/json' },

@@ -148,85 +148,89 @@ export function NewExperimentDialog({
 
         <DialogBody>
           {/* A plain block, so the closed Advanced panel adds no gap below the toggle. */}
-          <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen} className="py-3">
-            <div className="space-y-6">
-              <ExperimentNameField
-                name={experimentName.name}
-                defaultName={experimentName.defaultName}
-                onNameChange={experimentName.setName}
-                disabled={isRunning}
-              />
-              <div className="flex flex-col gap-6 sm:flex-row sm:items-start sm:gap-4">
-                <TargetField
-                  options={targetChoice.options}
-                  isLoading={targetChoice.isLoading}
-                  target={target}
-                  onTargetValueChange={handleTargetValueChange}
-                  container={contentRef}
-                  className="min-w-0 flex-1"
+          <div className="py-3">
+            <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+              <div className="space-y-6">
+                <ExperimentNameField
+                  name={experimentName.name}
+                  defaultName={experimentName.defaultName}
+                  onNameChange={experimentName.setName}
+                  disabled={isRunning}
                 />
-                {isAgentTarget && (
-                  <AgentModelField
-                    value={{ provider: agentModelChoice.provider, modelId: agentModelChoice.modelId }}
-                    agentModel={target?.defaultModel}
-                    canReset={agentModelChoice.canReset}
-                    onValueChange={agentModelChoice.setModel}
-                    onReset={agentModelChoice.reset}
+                <div className="flex flex-col gap-6 sm:flex-row sm:items-start sm:gap-4">
+                  <TargetField
+                    options={targetChoice.options}
+                    isLoading={targetChoice.isLoading}
+                    target={target}
+                    onTargetValueChange={handleTargetValueChange}
+                    container={contentRef}
+                    className="min-w-0 flex-1"
+                  />
+                  {isAgentTarget && (
+                    <AgentModelField
+                      value={{ provider: agentModelChoice.provider, modelId: agentModelChoice.modelId }}
+                      agentModel={target?.defaultModel}
+                      canReset={agentModelChoice.canReset}
+                      onValueChange={agentModelChoice.setModel}
+                      onReset={agentModelChoice.reset}
+                    />
+                  )}
+                </div>
+                {isAgentTarget && target && (
+                  <AgentVersionField
+                    agentId={target.id}
+                    version={agentVersion}
+                    onVersionChange={setAgentVersion}
+                    container={contentRef}
                   />
                 )}
-              </div>
-              {isAgentTarget && target && (
-                <AgentVersionField
-                  agentId={target.id}
-                  version={agentVersion}
-                  onVersionChange={setAgentVersion}
-                  container={contentRef}
-                />
-              )}
-              <ExperimentDatasetField
-                datasets={datasetChoice.datasets}
-                datasetId={datasetId}
-                version={datasetChoice.version}
-                onDatasetChange={handleDatasetChange}
-                container={contentRef}
-                loadFailed={Boolean(allDatasets.error)}
-                onRetry={() => void allDatasets.refetch()}
-              />
-              <ScorersField
-                scorerIds={scorerChoice.scorerIds}
-                usesDefaultScorers={scorerChoice.usesDefaultScorers}
-                onScorerIdsChange={scorerChoice.setScorerIds}
-                container={contentRef}
-              />
-            </div>
-
-            <div className="mt-6">
-              <AdvancedToggle />
-            </div>
-
-            <CollapsibleContent className="space-y-6 pt-4">
-              {datasetId && (
-                <DatasetVersionField
+                <ExperimentDatasetField
+                  datasets={datasetChoice.datasets}
                   datasetId={datasetId}
                   version={datasetChoice.version}
-                  onVersionChange={datasetChoice.setVersion}
+                  onDatasetChange={handleDatasetChange}
+                  container={contentRef}
+                  loadFailed={Boolean(allDatasets.error)}
+                  onRetry={() => void allDatasets.refetch()}
+                />
+                <ScorersField
+                  scorerIds={scorerChoice.scorerIds}
+                  usesDefaultScorers={scorerChoice.usesDefaultScorers}
+                  onScorerIdsChange={scorerChoice.setScorerIds}
                   container={contentRef}
                 />
-              )}
-              <ExperimentDescriptionField
-                description={description}
-                onDescriptionChange={setDescription}
-                disabled={isRunning}
-              />
-              <RequestContextField
-                key={requestContextKey}
-                schema={requestContextInput.schema}
-                raw={requestContextInput.raw}
-                onRawChange={requestContextInput.setRaw}
-                onValuesChange={requestContextInput.setValues}
-              />
-            </CollapsibleContent>
-          </Collapsible>
+              </div>
+
+              <div className="mt-6">
+                <AdvancedToggle />
+              </div>
+
+              <CollapsibleContent gap="blocks">
+                <div className="flex flex-col gap-6">
+                  {datasetId && (
+                    <DatasetVersionField
+                      datasetId={datasetId}
+                      version={datasetChoice.version}
+                      onVersionChange={datasetChoice.setVersion}
+                      container={contentRef}
+                    />
+                  )}
+                  <ExperimentDescriptionField
+                    description={description}
+                    onDescriptionChange={setDescription}
+                    disabled={isRunning}
+                  />
+                  <RequestContextField
+                    key={requestContextKey}
+                    schema={requestContextInput.schema}
+                    raw={requestContextInput.raw}
+                    onRawChange={requestContextInput.setRaw}
+                    onValuesChange={requestContextInput.setValues}
+                  />
+                </div>
+              </CollapsibleContent>
+            </Collapsible>
+          </div>
         </DialogBody>
 
         <DialogFooter>

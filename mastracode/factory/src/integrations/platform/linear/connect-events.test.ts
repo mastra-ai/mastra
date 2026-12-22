@@ -5,6 +5,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createBoardRegistry } from '../../../boards/index.js';
 import { createFactoryStorageForTests } from '../../../storage/test-utils.js';
 import type { IntegrationContext } from '../../base.js';
+import { defaultLinearRules } from '../../linear/default-rules.js';
 import type { LinearRulesIngress } from '../../linear/rules.js';
 import { PlatformConnectEventPoller } from '../foundation/connect-event-poller.js';
 import type { PlatformConnectEventPollerStorage } from '../foundation/connect-event-poller.js';
@@ -456,13 +457,15 @@ describe('PlatformLinearIntegration through the Connect event poller', () => {
   async function start(fake: FakeLinear) {
     const { context } = await seedCard();
     const observed: Array<{ title: string; state: string; tracked: boolean }> = [];
-    const linear = new PlatformLinearIntegration({
-      connect: fake.platform.connect(),
-      rules: {
+    const linear = new PlatformLinearIntegration({ connect: fake.platform.connect() });
+    // Integrations always run their built-in handlers; swap one in to record what reaches it.
+    Object.defineProperty(linear, 'rules', {
+      value: Object.freeze({
+        ...defaultLinearRules,
         issueObserved: (rule: FactoryLinearRuleContext) => {
           observed.push({ title: rule.issue.title, state: rule.issue.state, tracked: Boolean(rule.item) });
         },
-      },
+      }),
     });
     // Registered at boot, whether or not any workspace is migrated yet.
     const route = linear.connectEventRoute(context);

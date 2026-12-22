@@ -18,13 +18,12 @@ export const AgentProfileAvatar = ({ disabled = false }: AgentProfileAvatarProps
 
   return (
     <AgentAvatarUpload
-      className="scale-[1.65]"
+      size="lg"
       name={draftName}
       avatarUrl={draftAvatarUrl}
       disabled={disabled}
       onChange={features.avatarUpload ? dataUrl => setValue('avatarUrl', dataUrl, { shouldDirty: true }) : undefined}
-      color={agentColor.background}
-      textColor={agentColor.foreground}
+      hue={agentColor.hue}
     />
   );
 };

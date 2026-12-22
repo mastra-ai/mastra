@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { useDatasetMutations } from '@mastra/react/hooks/datasets';
+import { useScorers } from '@mastra/react/hooks/scores';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it, vi } from 'vitest';
 
+import { describe, expect, it, vi } from 'vitest';
 import { EditDatasetForm } from '../edit-dataset-form';
 import { buildDataset } from './fixtures/datasets';
 import { itemScorers } from './fixtures/item-scorers';
-import { useScorers } from '@/domains/scores/hooks';
 import { server } from '@/test/msw-server';
 import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';

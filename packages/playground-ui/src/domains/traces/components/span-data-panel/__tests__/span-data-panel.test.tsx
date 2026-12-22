@@ -5,9 +5,11 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { SpanTab } from '../../../types';
 import { spanFixture } from '../../__tests__/fixtures/span-data-panel';
+import { renderRecordedToolCall } from '../../__tests__/recorded-tool-call';
 import { toolCallsGenerationSpan, TOOL_CALLS_TRACE_ID } from '../../span-payload/__tests__/fixtures/span-tool-calls';
 import { SpanDataPanel, SpanDataPanelError, SpanDataPanelSkeleton } from '../index';
 import type { SpanDataPanelProps } from '../index';
+import { SessionExpired } from '@/domains/auth/components/session-expired';
 
 // jsdom does not provide PointerEvent, which Base UI tabs dispatch.
 beforeAll(() => vi.stubGlobal('PointerEvent', MouseEvent));
@@ -31,7 +33,7 @@ const inputTab = (
 );
 const outputTab = (
   <SpanDataPanel.Tab value="output">
-    <SpanDataPanel.Output />
+    <SpanDataPanel.Output renderToolCall={renderRecordedToolCall} />
   </SpanDataPanel.Tab>
 );
 const feedbackTab = (count?: number) => (
@@ -268,7 +270,11 @@ describe('SpanDataPanel', () => {
 
   describe('when the host fills the fallback with the load error', () => {
     it('says the span failed to load', () => {
-      renderPanel({ ...everyTab, span: undefined, fallback: <SpanDataPanelError error={new Error('store down')} /> });
+      renderPanel({
+        ...everyTab,
+        span: undefined,
+        fallback: <SpanDataPanelError sessionExpired={<SessionExpired />} error={new Error('store down')} />,
+      });
 
       expect(screen.getByText('Failed to load span')).toBeTruthy();
     });

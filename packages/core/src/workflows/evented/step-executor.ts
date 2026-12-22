@@ -31,12 +31,14 @@ import {
   validateStepInput,
   validateStepStateData,
   applyStateDelta,
+  toPortableStateDelta,
   createDeprecationProxy,
   omitPriorSuspensionFields,
   runCountDeprecationMessage,
   validateStepSuspendData,
   defineStateAccessors,
 } from '../utils';
+import type { PortableStateDelta } from '../utils';
 import { keepsRunLogsInProcess } from './setup-warning';
 import { currentStorageVersion } from './workflow-event-processor/storage-scope';
 
@@ -85,7 +87,7 @@ export class StepExecutor extends MastraBase {
    * workers publish unnumbered (live-only). Mastra warns about that setup when
    * the evented agent is registered (`warnProcessLocalServerCache`).
    */
-  #getStepPubsub(): PubSub {
+  getStepPubsub(): PubSub {
     if (this.#stepPubsub) return this.#stepPubsub;
     const inner = this.mastra!.pubsub;
     const cache = this.mastra?.serverCache;
@@ -280,38 +282,12 @@ export class StepExecutor extends MastraBase {
       if (validationError) {
         throw validationError;
       }
-      if (params.workflowId === DurableStepIds.AGENTIC_LOOP || params.workflowId === DurableStepIds.AGENTIC_EXECUTION) {
-        const live = requestContext.get('controller') as { getState?: unknown } | undefined;
-        const initial = stepResults.input as
-          | {
-              agentId?: string;
-              runId?: string;
-              state?: { threadId?: string; resourceId?: string };
-              requestContextEntries?: Record<string, unknown>;
-            }
-          | undefined;
-        // After a handoff, the controller can arrive without its methods. Use the binding captured at run
-        // preparation, not the incoming step context, to restore it for the same agent and thread.
-        const binding = initial?.requestContextEntries?.[CONTROLLER_RUN_BINDING_KEY];
-        if (initial && binding !== undefined && typeof live?.getState !== 'function') {
-          const parsed = controllerRunBindingSchema.parse(binding);
-          if (
-            initial.agentId !== parsed.agentId ||
-            initial.state?.threadId !== parsed.threadId ||
-            initial.state.resourceId !== parsed.resourceId
-          ) {
-            throw new Error('Controller binding does not match this durable run');
-          }
-          const controller = this.mastra?.getAgentControllerById(parsed.controllerId);
-          if (!controller) throw new Error('Controller is not registered on this worker');
-          requestContext = await controller.__restoreWorkerRequestContext(
-            requestContext,
-            parsed,
-            abortController.signal,
-            initial.runId,
-          );
-        }
-      }
+      requestContext = await this.#restoreController(
+        params.workflowId,
+        stepResults,
+        requestContext,
+        abortController.signal,
+      );
 
       const callId = globalThis.crypto.randomUUID();
       const outputWriter = this.createOutputWriter(runId);
@@ -355,7 +331,9 @@ export class StepExecutor extends MastraBase {
                       if (value === undefined) written[key] = undefined;
                       else if (Object.prototype.hasOwnProperty.call(stateData, key)) written[key] = stateData[key];
                     }
-                    stateUpdate = { ...(stateUpdate ?? params.state), ...written };
+                    // The view drops deleted keys; the delta keeps them as `undefined` so branch merges delete them too.
+                    stateUpdate = { ...(stateUpdate ?? params.state) };
+                    applyStateDelta(stateUpdate, written);
                     stateDelta = { ...stateDelta, ...written };
                   },
                   retryCount,
@@ -409,10 +387,10 @@ export class StepExecutor extends MastraBase {
                     },
                     outputWriter,
                   ),
-                  abort: () => {
+                  abort: (): InnerOutput => {
                     abortController?.abort();
                   },
-                  [PUBSUB_SYMBOL]: this.#getStepPubsub(),
+                  [PUBSUB_SYMBOL]: this.getStepPubsub(),
                   [STREAM_FORMAT_SYMBOL]: params.format,
                   engine: {},
                   abortSignal: abortController?.signal,
@@ -452,7 +430,7 @@ export class StepExecutor extends MastraBase {
       const baseStepInfo = omitPriorSuspensionFields(stepInfo) as typeof stepInfo;
       let finalResult: StepResult<any, any, any, any> & {
         __state?: Record<string, any>;
-        __stateDelta?: Record<string, any>;
+        __stateDelta?: PortableStateDelta;
       };
       if (suspended) {
         finalResult = {
@@ -492,7 +470,7 @@ export class StepExecutor extends MastraBase {
       }
 
       if (stateDelta) {
-        finalResult.__stateDelta = stateDelta;
+        finalResult.__stateDelta = toPortableStateDelta(stateDelta);
       }
 
       completeWorkflowSpan(workflowStepSpan, {
@@ -640,6 +618,43 @@ export class StepExecutor extends MastraBase {
     return idxs;
   }
 
+  /**
+   * After a handoff, the run's controller can arrive without its methods. Restores it from the binding captured
+   * at run preparation, not the incoming context, for the same agent and thread.
+   */
+  async #restoreController(
+    workflowId: string,
+    stepResults: Record<string, StepResult<any, any, any, any>>,
+    requestContext: RequestContext,
+    signal: AbortSignal,
+  ): Promise<RequestContext> {
+    if (workflowId !== DurableStepIds.AGENTIC_LOOP && workflowId !== DurableStepIds.AGENTIC_EXECUTION) {
+      return requestContext;
+    }
+    const live = requestContext.get('controller') as { getState?: unknown } | undefined;
+    const initial = stepResults.input as
+      | {
+          agentId?: string;
+          runId?: string;
+          state?: { threadId?: string; resourceId?: string };
+          requestContextEntries?: Record<string, unknown>;
+        }
+      | undefined;
+    const binding = initial?.requestContextEntries?.[CONTROLLER_RUN_BINDING_KEY];
+    if (!initial || binding === undefined || typeof live?.getState === 'function') return requestContext;
+    const parsed = controllerRunBindingSchema.parse(binding);
+    if (
+      initial.agentId !== parsed.agentId ||
+      initial.state?.threadId !== parsed.threadId ||
+      initial.state.resourceId !== parsed.resourceId
+    ) {
+      throw new Error('Controller binding does not match this durable run');
+    }
+    const controller = this.mastra?.getAgentControllerById(parsed.controllerId);
+    if (!controller) throw new Error('Controller is not registered on this worker');
+    return controller.__restoreWorkerRequestContext(requestContext, parsed, signal, initial.runId);
+  }
+
   async evaluateCondition({
     workflowId,
     condition,
@@ -670,6 +685,8 @@ export class StepExecutor extends MastraBase {
     /** The run's storage version. Defaults to the dispatch's. */
     storageVersion?: 1 | 2;
   }): Promise<boolean> {
+    // The condition can run on a worker that ran no step of the run, so restore the controller here too.
+    requestContext = await this.#restoreController(workflowId, stepResults, requestContext, abortController.signal);
     const callId = globalThis.crypto.randomUUID();
     const outputWriter = this.createOutputWriter(runId);
 
@@ -698,10 +715,10 @@ export class StepExecutor extends MastraBase {
               },
               outputWriter,
             ),
-            abort: () => {
+            abort: (): InnerOutput => {
               abortController?.abort();
             },
-            [PUBSUB_SYMBOL]: this.#getStepPubsub(),
+            [PUBSUB_SYMBOL]: this.getStepPubsub(),
             [STREAM_FORMAT_SYMBOL]: undefined, // TODO
             engine: {},
             abortSignal: abortController?.signal,
@@ -781,7 +798,7 @@ export class StepExecutor extends MastraBase {
               bail: (_result: any) => {
                 throw new Error('Not implemented');
               },
-              abort: () => {
+              abort: (): InnerOutput => {
                 abortController?.abort();
               },
               writer: new ToolStream(
@@ -793,7 +810,7 @@ export class StepExecutor extends MastraBase {
                 },
                 outputWriter,
               ),
-              [PUBSUB_SYMBOL]: this.#getStepPubsub(),
+              [PUBSUB_SYMBOL]: this.getStepPubsub(),
               [STREAM_FORMAT_SYMBOL]: undefined, // TODO
               engine: {},
               abortSignal: abortController?.signal,
@@ -876,7 +893,7 @@ export class StepExecutor extends MastraBase {
               bail: (_result: any) => {
                 throw new Error('Not implemented');
               },
-              abort: () => {
+              abort: (): InnerOutput => {
                 abortController?.abort();
               },
               writer: new ToolStream(
@@ -888,7 +905,7 @@ export class StepExecutor extends MastraBase {
                 },
                 outputWriter,
               ),
-              [PUBSUB_SYMBOL]: this.#getStepPubsub(),
+              [PUBSUB_SYMBOL]: this.getStepPubsub(),
               [STREAM_FORMAT_SYMBOL]: undefined, // TODO
               engine: {},
               abortSignal: abortController?.signal,

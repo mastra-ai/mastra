@@ -1,12 +1,12 @@
 {
   "name": "create-mastra",
-  "version": "1.42.0-alpha.1",
+  "version": "1.44.2-alpha.9",
   "description": "Create Mastra apps with one command",
   "license": "Apache-2.0",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
-    "create-mastra": "./dist/index.js"
+    "create-mastra": "./dist/bin.js"
   },
   "files": [
     "dist",
@@ -39,12 +39,12 @@
   ],
   "devDependencies": {
     "@internal/lint": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "commander": "^14.0.3",
     "mastra": "workspace:^",
     "posthog-node": "^5.57.1",
     "tinyexec": "^1.3.1",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.10",
     "typescript": "catalog:",
     "vitest": "catalog:"
   },

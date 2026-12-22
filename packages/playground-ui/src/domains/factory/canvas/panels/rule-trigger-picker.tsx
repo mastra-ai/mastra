@@ -35,7 +35,7 @@ export function TriggerPicker<Event extends string>({
     <DropdownMenu>
       <DropdownMenu.Trigger variant="default" size="sm" aria-label="When" className="max-w-full min-w-0">
         {label}
-        <IconChevronDownMedium className="size-icon-xs shrink-0 text-muted-foreground" aria-hidden />
+        <IconChevronDownMedium className="size-icon-xs shrink-0" aria-hidden />
       </DropdownMenu.Trigger>
       <DropdownMenu.Content align="end">
         {sections.map(section => (
@@ -59,7 +59,7 @@ export function TriggerPicker<Event extends string>({
                   <span className="min-w-0 flex-1 truncate">{text.label}</span>
                   {text.githubOnly && (
                     <>
-                      <GithubIcon className="size-icon-xs shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <GithubIcon className="size-icon-xs shrink-0" aria-hidden="true" />
                       <span className="sr-only">GitHub only</span>
                     </>
                   )}

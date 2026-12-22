@@ -17,11 +17,17 @@ import type { SpanSelection } from '@mastra/playground-ui/domains/spans/span-sel
 import { ColumnsMenuSkeleton } from '@mastra/playground-ui/domains/traces/components/columns-menu';
 import type { TracesListErrorRow } from '@mastra/playground-ui/domains/traces/components/traces-list';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
-import { useSpanFilterSuggestions, useSpansListSource, useTraceColumnsSupport } from '@mastra/react/hooks/traces';
+import {
+  useSpanFilterSuggestions,
+  useSpansListSource,
+  useTraceColumnPreferencesStorageKey,
+  useTraceColumnsSupport,
+} from '@mastra/react/hooks/traces';
 import { useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { SpanDetailSidePanel } from './span-detail-side-panel';
 import { SpansHistogram } from './spans-histogram';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { StudioTraceErrorDetails } from '@/domains/traces/components/studio-trace-error-details';
 
 /** A failed row's full error, loaded on hover. Module-level, so the list's props keep their identity. */
@@ -44,7 +50,10 @@ export function SpansExplorerPage({ capabilities }: { capabilities: GetObservabi
     { searchParams, setSearchParams },
     { sortFields: SPAN_LIST_SORT_FIELDS, withTokenSearch },
   );
-  const columns = useTraceColumnPreferences({ scope: 'spans' });
+  const columns = useTraceColumnPreferences({
+    scope: 'spans',
+    storageKey: useTraceColumnPreferencesStorageKey('spans'),
+  });
   const { query, where } = useSpansListRequest({ filters, capabilities, columns: columns.preferences });
   const list = useSpansListSource({ query, rolling: filters.rolling, fixedStart: filters.datePreset === 'custom' });
   const suggestions = useSpanFilterSuggestions({ timeRange: filters.timeRange });
@@ -104,7 +113,12 @@ export function SpansExplorerPage({ capabilities }: { capabilities: GetObservabi
             </ActionRow>
           }
           chart={<SpansHistogram timeRange={filters.timeRange} where={where} />}
-          fallback={list.isError && !list.isFetchNextPageError && <SpansExplorer.ListError error={list.error} />}
+          fallback={
+            list.isError &&
+            !list.isFetchNextPageError && (
+              <SpansExplorer.ListError sessionExpired={<StudioSessionExpired />} error={list.error} />
+            )
+          }
         >
           {list.isLoading ? <SpansExplorer.ListSkeleton /> : spansList}
         </SpansExplorer.Body>

@@ -1,6 +1,5 @@
 import { useMemo } from 'react';
 import type { ReactNode } from 'react';
-import { Panel } from 'react-resizable-panels';
 
 import { useTraceSearchResult } from '../../hooks/use-trace-search';
 import type { TraceSearchResult } from '../../hooks/use-trace-search';
@@ -12,17 +11,18 @@ import type { TraceSpanTreeProps } from '../trace-span-tree';
 import { TraceSpanTreeSkeleton } from '../trace-span-tree-skeleton';
 import { TracesErrorContent } from '../traces-error-content';
 import { useTracePanel } from './trace-panel-context';
-import type { TracePanelSpan } from './trace-panel-context';
+import type { TracePanelSpan, TraceSpanView } from './trace-panel-context';
 import { TracePanelSpanRows } from './trace-panel-span-rows';
-import { Button } from '@/ds/components/Button';
 import { getStopReasonFacts, getStoppedOutcome } from '@/ds/components/DataList/TracesDataList/trace-outcome';
 import { DataPanel } from '@/ds/components/DataPanel';
 import { Notice } from '@/ds/components/Notice';
+import { SearchInput } from '@/ds/components/SearchInput';
+import { Tab, TabContent, TabList, Tabs } from '@/ds/components/Tabs';
 import { Txt } from '@/ds/components/Txt';
+import { IconChatBubble7 } from '@/ds/icons/central/IconChatBubble7';
 import { IconCodeTree } from '@/ds/icons/central/IconCodeTree';
-import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { IconGanttChart } from '@/ds/icons/central/IconGanttChart';
-import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
+import { Icon } from '@/ds/icons/Icon';
 
 const NO_SPANS: TracePanelSpan[] = [];
 
@@ -47,47 +47,91 @@ function getSpanError(error: unknown): { name?: string; message: string } | unde
 }
 
 export interface TracePanelMainProps {
-  /** The bar above the spans, typically a `TracePanel.SpansToolbar`. */
-  toolbar?: ReactNode;
+  /** Above the spans on the Timeline and Span tree tabs, typically a `TracePanel.Search`. */
+  search?: ReactNode;
   /** Above the spans, e.g. `TracePanel.RootError`. */
   notices?: ReactNode;
   /** Typically a `TracePanel.Spans`. */
   spans: ReactNode;
-}
-
-/**
- * The main column: toolbar, then notices above the spans. It only lays its slots out: the part in `spans`
- * knows its data, so it draws its own loading and empty states (`TracePanel.Spans` says when a trace has no span).
- */
-export function TracePanelMain({ toolbar, notices, spans }: TracePanelMainProps) {
-  return (
-    <>
-      {toolbar}
-      <DataPanel.Content>
-        {notices}
-        {spans}
-      </DataPanel.Content>
-    </>
-  );
-}
-
-export interface TracePanelSpansToolbarProps {
-  /** Typically a `TracePanel.Search`; it fills the bar. */
-  search?: ReactNode;
-  /** At the end of the bar, e.g. `TracePanel.SpanViewSwitch`. */
+  /** Offers a Messages tab showing it, typically a `TracePanel.Messages` (or its skeleton or error). */
+  messages?: ReactNode;
+  /** At the end of the tab row. */
   actions?: ReactNode;
 }
 
+type TraceMainTab = TraceSpanView | 'messages';
+
 /**
- * The bar above the spans. The bar itself is the search field: no pill inside the square panel, the
- * bottom rule is its only edge, and keyboard focus lights that rule like a field's rim.
+ * The main column: one tab per way to read the trace (Span tree, the default, Timeline, and Messages when the host offers
+ * them), then the search and notices above the spans, or the messages. It only lays its slots out: the part in
+ * `spans` knows its data, so it draws its own loading and empty states (`TracePanel.Spans` says when a trace
+ * has no span).
  */
-export function TracePanelSpansToolbar({ search, actions }: TracePanelSpansToolbarProps) {
+export function TracePanelMain({ search, notices, spans, messages, actions }: TracePanelMainProps) {
+  const { spanView, setSpanView, mainView, setMainView } = useTracePanel();
+  const showMessages = !!messages && mainView === 'messages';
+  const tab: TraceMainTab = showMessages ? 'messages' : spanView;
+  const pick = (value: TraceMainTab) => {
+    if (value === 'messages') {
+      setMainView('messages');
+      return;
+    }
+    setSpanView(value);
+    setMainView('spans');
+  };
+
   return (
-    <DataPanel.Header className="gap-1 border-b border-surface-rim has-[input:focus-visible]:[--surface-rim:var(--field-rim-focus)]">
-      {search}
-      {actions && <div className="ml-auto flex shrink-0 items-center gap-0.5">{actions}</div>}
-    </DataPanel.Header>
+    // `fill`: the tab row sits over the panel, which takes the rest of the column.
+    <Tabs<TraceMainTab> defaultTab={tab} value={tab} onValueChange={pick} layout="fill" className="min-h-0 flex-1">
+      {/* One row + a shrinkable tab column: the tab list's scroll wrapper is full-width,
+            so in a wrapping row it would push the actions onto a second line. `p-2` on every
+            side, and the search below only `pb-2`, so the tabs sit in an even 8px frame. */}
+      <div className="flex shrink-0 items-center gap-0.5 p-2">
+        <div className="min-w-0 flex-1">
+          <TabList variant="pill-ghost" size="sm">
+            <Tab value="tree">
+              <Icon size="xs">
+                <IconCodeTree />
+              </Icon>
+              Span tree
+            </Tab>
+            <Tab value="timeline">
+              <Icon size="xs">
+                <IconGanttChart />
+              </Icon>
+              Timeline
+            </Tab>
+            {messages && (
+              <Tab value="messages">
+                <Icon size="xs">
+                  <IconChatBubble7 />
+                </Icon>
+                Messages
+              </Tab>
+            )}
+          </TabList>
+        </div>
+        {actions && <div className="flex shrink-0 items-center gap-0.5 whitespace-nowrap">{actions}</div>}
+      </div>
+      {/* One panel whose value follows the open tab, so it is always the selected tab's panel, and switching
+            between the tree and the timeline keeps the spans mounted (their expanded rows and scroll). */}
+      <TabContent value={tab} flush>
+        {/* The panel never scrolls itself: its `DataPanel.Content` does, under the search. */}
+        <div className="flex h-full min-h-0 flex-col">
+          {showMessages ? (
+            <DataPanel.Content flush>{messages}</DataPanel.Content>
+          ) : (
+            <>
+              {search && <div className="shrink-0 px-2 pb-2">{search}</div>}
+              <DataPanel.Content>
+                {notices}
+                {spans}
+              </DataPanel.Content>
+            </>
+          )}
+        </div>
+      </TabContent>
+    </Tabs>
   );
 }
 
@@ -95,56 +139,7 @@ export function TracePanelSpansToolbar({ search, actions }: TracePanelSpansToolb
 export function TracePanelSearch() {
   const { query, setQuery } = useTracePanel();
   return (
-    <>
-      <IconMagnifyingGlass aria-hidden className="ml-1 size-icon-md shrink-0 text-muted-foreground" />
-      <input
-        type="search"
-        aria-label="Search spans"
-        placeholder="Search spans"
-        value={query}
-        onChange={event => setQuery(event.target.value)}
-        className="h-full min-w-0 flex-1 bg-transparent px-1.5 text-label text-foreground outline-hidden placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:appearance-none"
-      />
-      {query && (
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label="Clear search"
-          className="rounded-md"
-          onClick={() => setQuery('')}
-        >
-          <IconCrossMedium />
-        </Button>
-      )}
-    </>
-  );
-}
-
-const SPAN_VIEWS = [
-  { view: 'tree', label: 'Span tree', icon: <IconCodeTree /> },
-  { view: 'timeline', label: 'Timeline', icon: <IconGanttChart /> },
-] as const;
-
-/** Switches the spans between the tree and the timeline, as flat square icons. */
-export function TracePanelSpanViewSwitch() {
-  const { spanView, setSpanView } = useTracePanel();
-  return (
-    <div role="group" aria-label="Span view" className="flex shrink-0 items-center gap-0.5">
-      {SPAN_VIEWS.map(({ view, label, icon }) => (
-        <Button
-          key={view}
-          size="icon-sm"
-          variant={spanView === view ? 'subtle' : 'ghost'}
-          aria-label={label}
-          aria-pressed={spanView === view}
-          tooltip={label}
-          className="rounded-md"
-          onClick={() => setSpanView(view)}
-        >
-          {icon}
-        </Button>
-      ))}
-    </div>
+    <SearchInput label="Search spans" placeholder="Search spans" size="sm" value={query} onValueChange={setQuery} />
   );
 }
 
@@ -159,7 +154,7 @@ export interface TracePanelSpansProps {
   traceSpans?: TraceSpanRecord[];
   /** Full-width, above the span rows (both layouts). */
   leading?: ReactNode;
-  /** A cell at the end of each row of the span tree. */
+  /** A cell at the end of each span row, in both layouts (tree and timeline). */
   renderRowTrailing?: TraceSpanTreeProps['renderTrailing'];
 }
 
@@ -230,13 +225,20 @@ export function TracePanelSpansSkeleton() {
 export interface TracePanelSpansErrorProps {
   /** The error the host's request for the trace's spans failed with. */
   error: unknown;
+  /** Shown when the session expired (a 401), with the host's way to log in again, e.g. `SessionExpired`. */
+  sessionExpired?: ReactNode;
 }
 
 /** The span tree's place when the host's request for the trace's spans failed. */
-export function TracePanelSpansError({ error }: TracePanelSpansErrorProps) {
+export function TracePanelSpansError({ error, sessionExpired }: TracePanelSpansErrorProps) {
   return (
     <div className="flex min-h-32 items-center justify-center p-4">
-      <TracesErrorContent error={error} resource="trace" errorTitle="Failed to load trace" />
+      <TracesErrorContent
+        error={error}
+        resource="trace"
+        errorTitle="Failed to load trace"
+        sessionExpired={sessionExpired}
+      />
     </div>
   );
 }
@@ -255,7 +257,7 @@ export function TracePanelRootError() {
   if (rootError) {
     return (
       <Notice variant="destructive" title={rootError.name ?? 'Error'} action={action} className="mb-4">
-        <Notice.Message className="line-clamp-3">{rootError.message}</Notice.Message>
+        <Notice.Message lines={3}>{rootError.message}</Notice.Message>
       </Notice>
     );
   }
@@ -266,15 +268,17 @@ export function TracePanelRootError() {
   return (
     <Notice variant="warning" title={`The run ${stopped}`} action={action} className="mb-4">
       {rootSpan.stopReason && (
-        <Notice.Message className="flex flex-wrap gap-x-2">
-          <Txt as="span" variant="body-sm" font="mono">
-            {rootSpan.stopReason}
-          </Txt>
-          {facts.map(fact => (
-            <Txt key={fact} as="span" variant="body-sm" tone="muted">
-              {fact}
+        <Notice.Message>
+          <div className="flex flex-wrap gap-x-2">
+            <Txt as="span" variant="body-sm" font="mono">
+              {rootSpan.stopReason}
             </Txt>
-          ))}
+            {facts.map(fact => (
+              <Txt key={fact} as="span" variant="body-sm" tone="muted">
+                {fact}
+              </Txt>
+            ))}
+          </div>
         </Notice.Message>
       )}
     </Notice>

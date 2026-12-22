@@ -1,42 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { InMemoryStore } from '../../storage';
 import type { MastraStorage } from '../../storage';
-import { MastraVector } from '../../vector';
-import type { MastraEmbeddingModel, QueryResult } from '../../vector';
+import type { MastraEmbeddingModel } from '../../vector';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
 import type { KnowledgeChangeEvent } from '../index';
 
-/** Records which ids are embedded; enough of a vector store for writes. */
-class RecordingVector extends MastraVector {
-  rows = new Set<string>();
-  indexes = new Set<string>();
-  constructor() {
-    super({ id: 'recording' });
-  }
-  async upsert({ ids }: any): Promise<string[]> {
-    ids.forEach((id: string) => this.rows.add(id));
-    return ids;
-  }
-  async deleteVectors({ ids }: any): Promise<void> {
-    for (const id of ids ?? []) this.rows.delete(id);
-  }
-  async createIndex({ indexName }: any): Promise<void> {
-    this.indexes.add(indexName);
-  }
-  async listIndexes(): Promise<string[]> {
-    return [...this.indexes];
-  }
-  async query(): Promise<QueryResult[]> {
-    return [];
-  }
-  async describeIndex(): Promise<any> {
-    return { dimension: 2, count: this.rows.size, metric: 'cosine' };
-  }
-  async deleteIndex(): Promise<void> {}
-  async updateVector(): Promise<void> {}
-  async deleteVector(): Promise<void> {}
-}
+import { MemoryVector } from './semantic-fixtures';
 
 const embedder = {
   specificationVersion: 'v2',
@@ -50,7 +20,7 @@ const embedder = {
 const memory = knowledgeMemoryScopes();
 
 function setup(storage: MastraStorage = new InMemoryStore()) {
-  const vector = new RecordingVector();
+  const vector = new MemoryVector();
   const knowledge = new Knowledge({
     storage,
     vector,
@@ -96,7 +66,7 @@ describe('Knowledge.movePage (host)', () => {
     const s = await store();
     expect((await s.listNotes({ pageId: page.id, read: 'all' })).notes.map(n => n.id)).toEqual([note.id]);
     expect((await s.listPins({ audience: 'all', read: 'all' })).pins.map(pin => pin.pageId)).toEqual([page.id]);
-    expect([...vector.rows]).toEqual(
+    expect(vector.sources()).toEqual(
       expect.arrayContaining([`page:${page.id}`, `page:${child.id}`, `note:${note.id}`]),
     );
     expect(events).toEqual([expect.objectContaining({ kind: 'page', op: 'move', pageId: page.id })]);
@@ -141,6 +111,28 @@ describe('Knowledge.movePage (host)', () => {
     expect(await out()).toEqual([]);
     await knowledge.movePage({ scope: 'org:acme', path: 'old/doc', parent: 'new' });
     expect(await out()).toEqual([part.id]);
+  });
+
+  it('refreshes inbound page links even when moved item links fail', async () => {
+    const { knowledge, store } = setup();
+    const hub = (
+      await knowledge.upsertPage({ scope: 'org:acme', path: 'hub', name: 'Hub', body: '[[org:acme#new/doc]]' })
+    ).page;
+    const doc = (await knowledge.upsertPage({ scope: 'org:acme', path: 'old/doc', name: 'Doc' })).page;
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'new', name: 'New' });
+    const s = await store();
+    const summaries = s.sequences!.listSequenceSummaries.bind(s.sequences);
+    s.sequences!.listSequenceSummaries = async () => {
+      throw new Error('item index unavailable');
+    };
+    try {
+      await knowledge.movePage({ scope: 'org:acme', path: 'old/doc', parent: 'new' });
+      expect(
+        (await s.listPageLinks({ pageIds: [hub.id], read: 'all', direction: 'out' })).map(link => link.toPageId),
+      ).toEqual([doc.id]);
+    } finally {
+      s.sequences!.listSequenceSummaries = summaries;
+    }
   });
 
   it('re-resolves name links held by every page the move carries to another scope', async () => {
@@ -200,11 +192,128 @@ describe('Knowledge.movePage (host)', () => {
 
   it('refuses a move past the depth limit', async () => {
     const { knowledge } = setup();
-    const deep = Array.from({ length: 9 }, (_, i) => `k${i}`).join('/');
+    const deep = Array.from({ length: 99 }, (_, i) => `k${i}`).join('/');
     await knowledge.upsertPage({ scope: 'org:acme', path: deep, name: 'Deep' });
     await knowledge.upsertPage({ scope: 'org:acme', path: 'x/y', name: 'Y' });
     await expect(knowledge.movePage({ scope: 'org:acme', path: 'x', parent: deep })).rejects.toThrow(
-      /more than 10 levels/,
+      /more than 100 levels/,
     );
+  });
+
+  describe('expected', () => {
+    const plan = { scope: 'org:acme', path: 'inbox/plan' };
+
+    it('moves the page it read, at the version it read, whatever expectedVersion says', async () => {
+      const { knowledge, at } = setup();
+      const page = (await knowledge.upsertPage({ ...plan, name: 'Plan' })).page;
+      await knowledge.upsertPage({ scope: 'org:acme', path: 'done', name: 'Done' });
+      // `expected` takes the place of `expectedVersion`.
+      const moved = await knowledge.movePage({
+        ...plan,
+        parent: 'done',
+        expectedVersion: 7,
+        expected: { id: page.id, version: 1 },
+      });
+      expect(moved).toMatchObject({ id: page.id, version: 2 });
+      expect((await at('org:acme', 'done/plan'))?.id).toBe(page.id);
+    });
+
+    it('refuses a different page that took the path at the same version, and moves nothing', async () => {
+      const { knowledge, at } = setup();
+      const page = (await knowledge.upsertPage({ ...plan, name: 'Plan' })).page;
+      await knowledge.upsertPage({ scope: 'org:acme', path: 'shelf', name: 'Shelf' });
+      await knowledge.movePage({ ...plan, parent: 'shelf' });
+      const newcomer = (await knowledge.upsertPage({ ...plan, name: 'Newcomer' })).page;
+      expect(newcomer.version).toBe(1);
+
+      await expect(
+        knowledge.movePage({ ...plan, toScope: 'docs:acme', expected: { id: page.id, version: 1 } }),
+      ).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+      expect(await at('org:acme', 'inbox/plan')).toMatchObject({ id: newcomer.id, version: 1 });
+      expect(await at('docs:acme', 'plan')).toBeNull();
+    });
+
+    it('refuses a page edited, or gone, before the lookup', async () => {
+      const { knowledge } = setup();
+      const page = (await knowledge.upsertPage({ ...plan, name: 'Plan' })).page;
+      await knowledge.upsertPage({ ...plan, name: 'Plan', body: 'edited' });
+      const conflict = { name: 'KnowledgeConflictError' };
+      await expect(knowledge.movePage({ ...plan, expected: { id: page.id, version: 1 } })).rejects.toMatchObject(
+        conflict,
+      );
+      await knowledge.removePage(plan);
+      await expect(knowledge.movePage({ ...plan, expected: { id: page.id, version: 2 } })).rejects.toMatchObject(
+        conflict,
+      );
+    });
+
+    it('refuses when the page is replaced, edited or removed between the lookup and the move', async () => {
+      const { knowledge, store, at } = setup();
+      const s = await store();
+      const move = s.movePage.bind(s);
+      await knowledge.upsertPage({ scope: 'org:acme', path: 'shelf', name: 'Shelf' });
+      const races: Array<(id: string) => Promise<unknown>> = [
+        // Moved away, and a fresh page at version 1 takes the path.
+        async id => {
+          const shelf = (await at('org:acme', 'shelf'))!;
+          await move({ id, expectedVersion: 1, parentId: shelf.id, provenance: { author: 'agent:a' } });
+          await knowledge.upsertPage({ ...plan, name: 'Newcomer' });
+        },
+        id => s.updatePage({ id, expectedVersion: 1, body: 'edited', provenance: { author: 'agent:a' } }),
+        id => s.deletePage({ id, expectedVersion: 1, deletedBy: 'agent:a' }),
+      ];
+      for (const race of races) {
+        const page = (await knowledge.upsertPage({ ...plan, name: 'Plan' })).page;
+        s.movePage = async input => {
+          s.movePage = move;
+          await race(page.id);
+          return move(input);
+        };
+        await expect(
+          knowledge.movePage({ ...plan, toScope: 'docs:acme', expected: { id: page.id, version: 1 } }),
+        ).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+        expect(await at('docs:acme', 'plan')).toBeNull();
+        await knowledge.removePage(plan);
+      }
+    });
+
+    it('refuses when an ancestor moves between the lookup and the move, and moves nothing', async () => {
+      const { knowledge, store, at } = setup();
+      const s = await store();
+      const page = (await knowledge.upsertPage({ ...plan, name: 'Plan' })).page;
+      await knowledge.upsertPage({ scope: 'org:acme', path: 'shelf', name: 'Shelf' });
+      const lookup = s.getPageByPath.bind(s);
+      s.getPageByPath = async input => {
+        s.getPageByPath = lookup;
+        const found = await lookup(input);
+        // The page keeps its id and version; only its path changes.
+        await knowledge.movePage({ scope: 'org:acme', path: 'inbox', parent: 'shelf' });
+        return found;
+      };
+
+      await expect(
+        knowledge.movePage({ ...plan, toScope: 'docs:acme', expected: { id: page.id, version: 1 } }),
+      ).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+      expect(await at('org:acme', 'shelf/inbox/plan')).toMatchObject({ id: page.id, version: 1 });
+      expect(await at('docs:acme', 'plan')).toBeNull();
+    });
+
+    it('reports a destination removed between the lookup and the move as not found', async () => {
+      const { knowledge, store, at } = setup();
+      const s = await store();
+      const move = s.movePage.bind(s);
+      const page = (await knowledge.upsertPage({ ...plan, name: 'Plan' })).page;
+      const shelf = (await knowledge.upsertPage({ scope: 'org:acme', path: 'shelf', name: 'Shelf' })).page;
+      s.movePage = async input => {
+        s.movePage = move;
+        await s.deletePage({ id: shelf.id, expectedVersion: shelf.version, deletedBy: 'agent:a' });
+        return move(input);
+      };
+
+      await expect(
+        knowledge.movePage({ ...plan, parent: 'shelf', expected: { id: page.id, version: 1 } }),
+      ).rejects.toMatchObject({ name: 'KnowledgeNotFoundError' });
+      expect(await at('org:acme', 'inbox/plan')).toMatchObject({ id: page.id, version: 1 });
+    });
   });
 });

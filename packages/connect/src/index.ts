@@ -1,4 +1,6 @@
 export { tools } from './tools.js';
+export { slackChannelTools, SLACK_CHANNEL_TOOLS_EXCLUDED } from './slack-channel-tools.js';
+export type { SlackChannelToolsOptions } from './slack-channel-tools.js';
 export type {
   ToolsOptions,
   ToolsOptionsInput,
@@ -43,7 +45,13 @@ export type {
   ConnectEventWorkerOptions,
 } from './event-worker.js';
 export type { ConnectEventFilter, ConnectEventFilterOptions, FilteredConnectEvent } from './event-filter.js';
-export { eventFields, eventTypes, matchesConnectEventFields, unknownConnectEventFields } from './event-fields.js';
+export {
+  eventFieldOptions,
+  eventFields,
+  eventTypes,
+  matchesConnectEventFields,
+  unknownConnectEventFields,
+} from './event-fields.js';
 export type { ConnectEventFieldFilters, ConnectEventFieldValue } from './event-fields.js';
 export type {
   ConnectEvent,

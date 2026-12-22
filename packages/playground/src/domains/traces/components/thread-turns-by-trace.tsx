@@ -4,6 +4,7 @@ import type { UseTracesListSourceArgs } from '@mastra/react/hooks/traces';
 import { useMemo } from 'react';
 import { LoadedThread } from './loaded-thread';
 import type { ThreadViewByTraceProps } from './thread-view-by-trace';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 
 // `queryTraces` requires a time range; start at the epoch so it covers the whole thread, like the legacy endpoint.
 const THREAD_WINDOW_FROM = new Date(0).toISOString();
@@ -48,7 +49,7 @@ export function ThreadTurnsByTrace({
 
   // A failed older page keeps the turns already shown and says so above them, with a retry.
   const firstPageFailed = !!error && traces.length === 0;
-  if (firstPageFailed) return <ThreadTrace.Error error={error} />;
+  if (firstPageFailed) return <ThreadTrace.Error sessionExpired={<StudioSessionExpired />} error={error} />;
   const olderTurnsFailed = !!error && !isFetchingNextPage;
   // Placeholder rows belong to the previous thread: they never reach the view.
   if (isLoading || isPlaceholderData) return <ThreadTrace.Skeleton withFeedback={!!turnFeedback} />;

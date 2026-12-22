@@ -1,9 +1,11 @@
 import { createContext, useContext } from 'react';
 import type { ReactNode } from 'react';
-import type { BoardNavigation } from '..';
 import type { IntakeProvider } from '../board-page/board-source-filters';
+import type { BoardNavigation } from '../index';
 
+import type { ToolCatalogState } from '../tools/tool-catalog';
 import type { CanvasFocus } from './canvas-focus';
+
 import type { SourceOption } from './source-options';
 
 export interface BoardSettingsSkill {
@@ -20,13 +22,6 @@ export interface BoardSettingsSkill {
 export interface BoardSettingsSkills {
   skills: BoardSettingsSkill[];
   canEdit?: boolean;
-}
-
-/** What blocks leaving a board's settings with unsaved edits. */
-export interface BoardSettingsLeaveGuard {
-  blocked: boolean;
-  stay: () => void;
-  leave: () => void;
 }
 
 /**
@@ -68,11 +63,8 @@ export interface BoardSettingsHost {
   skills: BoardSettingsSkills | undefined;
   /** Values `source.repository` takes for the project's items. */
   sourceSuggestions: SourceOption[];
-  /**
-   * Holds navigation away from this board's settings while `changed()` is true. Leaving for routing counts as leaving.
-   * A hook: called once per render of the canvas.
-   */
-  useLeaveGuard: (boardId: string, changed: () => boolean) => BoardSettingsLeaveGuard;
+  /** The session tools a phase can grant. */
+  toolCatalog: ToolCatalogState;
 }
 
 export const BoardSettingsHostContext = createContext<BoardSettingsHost | null>(null);

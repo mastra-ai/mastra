@@ -65,7 +65,7 @@ const LayoutStory = ({ reconnecting = false, status = false, singleProvider = fa
     <div className="flex h-[420px] flex-col justify-end gap-1.5">
       <p className="text-body-sm text-muted-foreground">Transcript content stays put when the header opens.</p>
       <Composer aria-label="Message composer">
-        <ComposerHeader placement="overlay" open={reconnecting}>
+        <ComposerHeader open={reconnecting}>
           <ComposerHeaderRow role="status" aria-live="polite">
             <Spinner size="sm" aria-hidden="true" role="presentation" />
             <ComposerHeaderContent>Reconnecting…</ComposerHeaderContent>
@@ -145,7 +145,7 @@ const meta: Meta<typeof LayoutStory> = {
     docs: {
       description: {
         component:
-          'Shared composer layout for Studio and Factory. Idle, it is one line: "+", input, model picker, voice and Send. Focusing the input or writing a draft opens it, giving the input its own row above the actions, which stay where they were. The status footer below holds session context on the left and runtime readings on the right, and gives its row back while it has nothing to show. The overlay header never moves the transcript. The model picker holds the thinking level and a link to connect a provider, and opens as a popover, or as a bottom sheet on small screens.',
+          'Shared composer layout for Studio and Factory. Idle, it is one line: "+", input, model picker, voice and Send. Focusing it shows the model name and other hidden details; once the placeholder or draft no longer fits beside the actions it opens, giving the input its own row above them, which stay where they were. The status footer below holds session context on the left and runtime readings on the right, and gives its row back while it has nothing to show. The overlay header never moves the transcript. The model picker holds the thinking level and a link to connect a provider, and opens as a popover, or as a bottom sheet on small screens.',
       },
     },
   },

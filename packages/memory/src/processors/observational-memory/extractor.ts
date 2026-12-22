@@ -2,7 +2,7 @@ import type { ProcessorContext, ProcessorStreamWriter } from '@mastra/core/proce
 import type { RequestContext } from '@mastra/core/request-context';
 import { z } from 'zod';
 
-import type { Memory } from '../..';
+import type { Memory } from '../../index';
 
 type ExtractorMode = 'inline' | 'structured' | 'hook';
 export type ExtractorSource = 'observer' | 'reflector';

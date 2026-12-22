@@ -9,6 +9,9 @@ import { SessionExpired } from '@/domains/auth/components/session-expired';
 import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders } from '@/test/render';
 
+/** The host's login: it leaves the page, so it never settles here. */
+const startLogin = () => new Promise<void>(() => {});
+
 const httpError = (status: number, message = `HTTP ${status}`) =>
   new MastraClientError(status, `Status ${status}`, message);
 
@@ -40,7 +43,10 @@ describe('DatasetsPageError', () => {
       const requests = recordRequests();
 
       renderWithProviders(
-        <DatasetsPageError error={httpError(401)} sessionExpired={<SessionExpired variant="fill" />} />,
+        <DatasetsPageError
+          error={httpError(401)}
+          sessionExpired={<SessionExpired variant="fill" onLogIn={startLogin} />}
+        />,
       );
 
       expect(screen.getByText('Session Expired')).toBeTruthy();

@@ -135,9 +135,23 @@ export function SpansExplorerListSkeleton() {
   );
 }
 
+export interface SpansExplorerListErrorProps {
+  /** The error the host's list request failed with. */
+  error: unknown;
+  /** Shown when the session expired (a 401), with the host's way to log in again, e.g. `SessionExpired`. */
+  sessionExpired?: ReactNode;
+}
+
 /** The list failed to load: pass it as `SpansExplorer.Body`'s `fallback`. */
-export function SpansExplorerListError({ error }: { error: unknown }) {
-  return <TracesErrorContent error={error} resource="spans" errorTitle="Failed to load spans" />;
+export function SpansExplorerListError({ error, sessionExpired }: SpansExplorerListErrorProps) {
+  return (
+    <TracesErrorContent
+      error={error}
+      resource="spans"
+      errorTitle="Failed to load spans"
+      sessionExpired={sessionExpired}
+    />
+  );
 }
 
 /** The end of the list while the host has another page: asks for it once scrolled into view. */

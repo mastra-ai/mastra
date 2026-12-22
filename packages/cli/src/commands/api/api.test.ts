@@ -146,6 +146,28 @@ describe('api command registration', () => {
     });
   });
 
+  it('marks word-search help examples as Mastra Platform only, directly above the command', async () => {
+    const renderHelp = async (group: string) => {
+      let help = '';
+      const program = new Command()
+        .exitOverride()
+        .configureOutput({ writeOut: text => (help += text), writeErr: () => {} });
+      registerApiCommand(program);
+      await program.parseAsync(['node', 'mastra', 'api', group, 'query', '--help']).catch(() => {});
+      return help;
+    };
+
+    for (const group of ['trace', 'span']) {
+      const lines = (await renderHelp(group)).split('\n');
+      const searchLine = lines.findIndex(line => line.includes('"op":"hasAllTokens"'));
+      expect(searchLine).toBeGreaterThan(0);
+      expect(lines[searchLine - 1]).toBe(
+        '  # Word search (hasAllTokens) works only on Mastra Platform; self-hosted servers reject it.',
+      );
+      expect(lines.filter(line => line.trimStart().startsWith('#'))).toHaveLength(1);
+    }
+  });
+
   it('exposes score and feedback deletion commands', () => {
     const program = new Command();
     registerApiCommand(program);
@@ -191,6 +213,34 @@ describe('api command executor', () => {
     });
     expect(stderr).toBe('');
     expect(process.exitCode).toBeUndefined();
+  });
+
+  it('adds a local-server hint when hosted observability rejects the request', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Unauthorized' }, { status: 401 }));
+
+    await executeDescriptor(API_COMMANDS.traceList, [], undefined, {
+      url: 'https://observability.mastra.ai',
+      header: ['Authorization: Bearer explicit', 'X-Mastra-Project-Id: project-1'],
+      pretty: false,
+    });
+
+    const { error } = JSON.parse(stderr);
+    expect(error.code).toBe('HTTP_ERROR');
+    expect(error.details.status).toBe(401);
+    expect(error.details.hint).toContain('--url http://localhost:4111');
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('does not add the observability hint for other targets', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Unauthorized' }, { status: 401 }));
+
+    await executeDescriptor(API_COMMANDS.traceList, [], undefined, {
+      url: 'https://example.com',
+      header: [],
+      pretty: false,
+    });
+
+    expect(JSON.parse(stderr).error.details.hint).toBeUndefined();
   });
 
   it('forwards --header values to API requests', async () => {

@@ -9,17 +9,17 @@ import { act, fireEvent, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AgentRuns } from '../../metrics/components/__tests__/fixtures/hosts/agent-runs';
+import { Breakdown } from '../../metrics/components/__tests__/fixtures/hosts/breakdown';
+import { DistinctIds } from '../../metrics/components/__tests__/fixtures/hosts/distinct-ids';
+import { Latency } from '../../metrics/components/__tests__/fixtures/hosts/latency';
+import { TokenUsage } from '../../metrics/components/__tests__/fixtures/hosts/token-usage';
 import {
   distinctIdsSeriesFixture,
   distinctIdsTotalsFixture,
 } from '../../metrics/components/__tests__/fixtures/trace-aggregate';
 import { seedMetrics, TRACE_AGGREGATE_API } from '../../metrics/components/__tests__/metrics-msw';
-import { AgentRunsCard } from '../../metrics/components/agent-runs-card';
-import { BreakdownCard } from '../../metrics/components/breakdown-card';
-import { DistinctIdsCard } from '../../metrics/components/distinct-ids-card';
-import { LatencyCard } from '../../metrics/components/latency-card';
 import { MetricsGrid } from '../../metrics/components/metrics-grid/metrics-grid';
-import { TokenUsageCard } from '../../metrics/components/token-usage-card';
 import { buildLogsDrilldownUrl, buildTracesDrilldownUrl } from '../../metrics/drilldown';
 import type { DrilldownScope } from '../../metrics/drilldown';
 import { MetricsProvider, useMetrics } from '../../metrics/hooks/use-metrics';
@@ -40,6 +40,7 @@ import {
   settle,
 } from './equality-harness';
 import type { Rendered } from './equality-harness';
+import { DashboardHostWidget } from './fixtures/dashboard-host-widget';
 import { useFixedChartSize } from '@/test/chart-size';
 import { server } from '@/test/msw-server';
 import { renderWithProviders } from '@/test/render';
@@ -87,20 +88,17 @@ function ComposedMetricsPage({ project, urls }: { project: boolean; urls: string
   return (
     <>
       <Card id="breakdown">
-        <BreakdownCard onRowClick={openTraces} />
+        <Breakdown onRowClick={openTraces} />
       </Card>
       <MetricsGrid columns={2}>
         <MetricsGrid.Item>
           <Card id="token-usage">
-            <TokenUsageCard
-              onViewTraces={() => openTraces()}
-              onTimeRangeClick={range => openTraces({ window: range })}
-            />
+            <TokenUsage onViewTraces={() => openTraces()} onTimeRangeClick={range => openTraces({ window: range })} />
           </Card>
         </MetricsGrid.Item>
         <MetricsGrid.Item>
           <Card id="agent-runs">
-            <AgentRunsCard
+            <AgentRuns
               onTimeRangeClick={range => openTraces({ rootEntityType: agent, window: range })}
               onViewErrors={() => openLogs({ rootEntityType: agent, status: 'error' })}
               onFailureTimeRangeClick={range => openTraces({ rootEntityType: agent, status: 'error', window: range })}
@@ -109,7 +107,7 @@ function ComposedMetricsPage({ project, urls }: { project: boolean; urls: string
         </MetricsGrid.Item>
         <MetricsGrid.Item>
           <Card id="latency">
-            <LatencyCard
+            <Latency
               onViewTraces={rootEntityType => openTraces({ rootEntityType })}
               onTimeRangeClick={range => openTraces({ window: range })}
             />
@@ -117,7 +115,7 @@ function ComposedMetricsPage({ project, urls }: { project: boolean; urls: string
         </MetricsGrid.Item>
         <MetricsGrid.Item>
           <Card id="distinct-ids">
-            <DistinctIdsCard onTimeRangeClick={openTraces} />
+            <DistinctIds onTimeRangeClick={openTraces} />
           </Card>
         </MetricsGrid.Item>
       </MetricsGrid>
@@ -130,6 +128,7 @@ function DefinedMetricsPage({ project, urls }: { project: boolean; urls: string[
   const { openTraces, openLogs } = useOpen(project, urls);
   return (
     <DashboardRenderer
+      renderWidget={widget => <DashboardHostWidget {...widget} />}
       definition={METRICS_DASHBOARD}
       scope={project ? 'project' : 'org'}
       onDrilldown={(page, scope) => {

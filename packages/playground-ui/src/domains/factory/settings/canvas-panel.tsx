@@ -1,17 +1,13 @@
-import { PhaseNotFoundPanel, canRemovePhase, kindLocked } from '..';
+import { PhaseNotFoundPanel, canRemovePhase, kindLocked } from '../index';
 
-import type { StoredBoardInfo, StoredPhaseInfo, RuleField } from '..';
+import type { PhaseToolChanges, StoredBoardInfo, StoredPhaseInfo, RuleField } from '../index';
 import type { BoardSettingsSkills } from './board-settings-host';
 import { useBoardSettingsHost } from './board-settings-host';
-import type { CanvasFocus } from './canvas-focus';
 import { PhasePanel } from './phase-panel';
-import { RulePanel } from './rule-panel';
-import { TestPanel } from './test-panel';
+import type { PhaseRunners } from './phase-runners';
 
 interface CanvasPanelProps {
-  factoryId: string;
   boardId: string;
-  focus: CanvasFocus | undefined;
   /** The phase the page names; undefined when the board has no such phase. */
   phase: StoredPhaseInfo | undefined;
   /** What the phase panel's editors start over on: another phase, a new revision, a discard or a breakpoint. */
@@ -20,76 +16,38 @@ interface CanvasPanelProps {
   boardTitle: string;
   codeBehaviour: StoredBoardInfo['codeBehaviour'];
   skills: BoardSettingsSkills | undefined;
+  runners: PhaseRunners;
   disabled: boolean;
   totals: ReadonlyMap<string, number>;
-  onFocus: (focus: CanvasFocus) => void;
   onClose: () => void;
   onChange: (phase: StoredPhaseInfo) => void;
+  onTools: (changes: PhaseToolChanges) => void;
   /** The rule fields with a half-filled condition row on the open phase. */
   unfinished: readonly RuleField[];
   onUnfinished: (field: RuleField, unfinished: boolean) => void;
   onRemove: (phaseKey: string) => void;
 }
 
-/** What the canvas's side panel shows: a rule, a new rule, a test, the open phase, or that the phase is gone. */
+/** The canvas's side panel for the open phase, or that the phase is gone. A rule or test's panel is the host's. */
 export function CanvasPanel({
-  factoryId,
   boardId,
-  focus,
   phase,
   phasePage,
   phases,
   boardTitle,
   codeBehaviour,
   skills,
+  runners,
   disabled,
   totals,
-  onFocus,
   onClose,
   onChange,
+  onTools,
   unfinished,
   onUnfinished,
   onRemove,
 }: CanvasPanelProps) {
   const host = useBoardSettingsHost();
-  if (focus && 'rule' in focus) {
-    return (
-      <RulePanel
-        key={focus.rule}
-        factoryId={factoryId}
-        boardId={boardId}
-        focus={{ rule: focus.rule }}
-        backTo={focus.test}
-        onFocus={onFocus}
-        onClose={onClose}
-      />
-    );
-  }
-  if (focus && 'newRule' in focus) {
-    const { on, into, board: target } = focus.newRule;
-    return (
-      <RulePanel
-        key={`new:${on ?? ''}:${into ?? ''}:${target ?? ''}`}
-        factoryId={factoryId}
-        boardId={boardId}
-        focus={focus}
-        onFocus={onFocus}
-        onClose={onClose}
-      />
-    );
-  }
-  if (focus) {
-    const { test } = focus;
-    return (
-      <TestPanel
-        factoryId={factoryId}
-        boardId={boardId}
-        subject={test}
-        onEditRule={rule => onFocus({ rule, test })}
-        onClose={onClose}
-      />
-    );
-  }
   if (phase) {
     const removable = !disabled && canRemovePhase(phases, phase.key, codeBehaviour);
     return (
@@ -102,12 +60,12 @@ export function CanvasPanel({
         kindLocked={kindLocked(phases, phase.key, codeBehaviour)}
         skills={skills?.skills}
         skillsEditable={skills?.canEdit ?? false}
-        factoryId={factoryId}
-        boardId={boardId}
+        runners={runners}
         disabled={disabled}
         total={totals.get(phase.key)}
         unfinished={unfinished}
         onChange={onChange}
+        onTools={onTools}
         onUnfinished={onUnfinished}
         onRemove={removable ? () => onRemove(phase.key) : undefined}
         onClose={onClose}

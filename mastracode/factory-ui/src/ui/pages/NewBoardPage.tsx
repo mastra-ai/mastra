@@ -1,5 +1,6 @@
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { NewBoardAdminOnlyNotice, NewBoardForm, useNewBoard } from '@mastra/playground-ui/domains/factory';
+import { NewBoardAdminOnlyNotice, NewBoardForm } from '@mastra/playground-ui/domains/factory';
+import { useNewBoard } from '@mastra/react/hooks/factory';
 import { useNavigate } from 'react-router';
 
 import { boardConfigPath } from '../domains/boardConfig/boardConfigPaths';
@@ -21,7 +22,7 @@ export function NewBoardPage() {
       title="New board"
       LinkComponent={HrefLink}
     >
-      {access.isPending ? null : !access.canEdit ? (
+      {access.isPending ? null : !access.data?.canEdit ? (
         <NewBoardAdminOnlyNotice />
       ) : (
         <NewBoardForm

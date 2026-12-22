@@ -28,8 +28,8 @@ import type { ApiRoute } from '@mastra/core/server';
 import type { MastraWorker } from '@mastra/core/worker';
 import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
-
 import type { IntakeItemLookup } from '../../boards/intake-lookup.js';
+
 import type { IntegrationConnection } from '../../capabilities/connection.js';
 import type {
   CreateIntakeCommentInput,
@@ -48,13 +48,15 @@ import type {
   ReviewComment,
   VersionControl,
 } from '../../capabilities/version-control.js';
+import { assertNoRuleOverrides } from '../../rules/event-rules.js';
 import type { FactoryIntegration, IntegrationContext, IntegrationTools } from '../base.js';
-import type { GithubEventRules, GithubRuleOverrides } from './default-rules.js';
-import { resolveGithubRules } from './default-rules.js';
+import type { GithubEventRules } from './default-rules.js';
+import { defaultGithubRules } from './default-rules.js';
 import { githubIntakeLookup } from './intake-lookup.js';
 import { attachGithubIssueReconciler } from './issue-reconciler.js';
 import { GithubReconcileWorker } from './reconcile-worker.js';
 import { reconcileInterval, reconciliationEnabled } from './reconciliation-config.js';
+import { resolveReviewThreadOfComment } from './review-threads.js';
 import { buildGithubRoutes, ingestLinkedRepositoryBacklog } from './routes.js';
 import {
   attachGithubPullRequestDiscovery,
@@ -124,7 +126,11 @@ export interface RepoListOptions {
 }
 
 /** Repositories whose full name contains `query`, most recently pushed first, at most `limit`. */
-export function narrowRepos(repos: RepoSummary[], query = '', limit?: number): RepoSummary[] {
+export function narrowRepos<T extends Pick<RepoSummary, 'fullName' | 'pushedAt'>>(
+  repos: T[],
+  query = '',
+  limit?: number,
+): T[] {
   const needle = query.trim().toLowerCase();
   return repos
     .filter(repo => repo.fullName.toLowerCase().includes(needle))
@@ -193,8 +199,7 @@ export interface ListRepoOpenIssuesOptions {
 }
 
 export interface GithubIntegrationConfig {
-  /** Replace an event handler, or disable it with null; omitted events keep defaults. */
-  rules?: GithubRuleOverrides;
+
   /** GitHub App id (the numeric id, as a string). */
   appId: string;
   /**
@@ -386,6 +391,7 @@ export class GithubIntegration implements FactoryIntegration {
     },
     listPullRequests: input => this.#listPullRequests(input),
     getPullRequest: input => this.#getPullRequest(input),
+    isFactoryAuthor: async ({ login }) => this.isFactoryCommentAuthor(login),
     createPullRequest: input => this.#createPullRequest(input),
     updatePullRequest: input => this.#updatePullRequest(input),
     closePullRequest: input => this.#closePullRequest(input),
@@ -442,7 +448,8 @@ export class GithubIntegration implements FactoryIntegration {
   readonly #installationOctokits = new Map<number, Octokit>();
 
   constructor(config: GithubIntegrationConfig) {
-    this.#rules = resolveGithubRules(config.rules);
+    assertNoRuleOverrides('GithubIntegration', config);
+    this.#rules = defaultGithubRules;
     const missing = REQUIRED_FIELDS.filter(field => !config[field]);
     if (missing.length > 0) {
       throw new Error(
@@ -1140,27 +1147,7 @@ export class GithubIntegration implements FactoryIntegration {
   async #resolveReviewThread(input: InputOf<'resolveReviewThread'>) {
     const { octokit, parts } = this.#repositoryClient(input.connection, input.sourceId);
     const commentId = requirePositiveId(input.commentId, 'review comment');
-    let pullRequestUrl: string;
-    try {
-      const { data } = await octokit.pulls.getReviewComment({ ...parts, comment_id: commentId });
-      pullRequestUrl = data.pull_request_url;
-    } catch (err) {
-      if (isNotFoundError(err)) {
-        throw new Error(
-          `GitHub review comment ${commentId} was not found in ${input.sourceId}. List the pull request's diff comments and pass the id of one of them.`,
-        );
-      }
-      throw err;
-    }
-    const pullNumber = requirePullRequestNumber(pullRequestUrl.slice(pullRequestUrl.lastIndexOf('/') + 1));
-    const threadId = await findReviewThreadId(octokit, parts, pullNumber, commentId);
-    if (!threadId) {
-      throw new Error(
-        `GitHub review comment ${commentId} on pull request #${pullNumber} is not part of a published review thread, so there is no thread to resolve. Comments in a pending review join a thread once that review is submitted; submit the review first, or pass the id of a published diff comment.`,
-      );
-    }
-    const mutation = input.resolved ? RESOLVE_REVIEW_THREAD_MUTATION : UNRESOLVE_REVIEW_THREAD_MUTATION;
-    await octokit.graphql(mutation, { threadId });
+    await resolveReviewThreadOfComment(octokit, parts, input.sourceId, commentId, input.resolved);
   }
 
   async #listRequestedReviewers(input: InputOf<'listRequestedReviewers'>) {
@@ -1216,7 +1203,12 @@ export class GithubIntegration implements FactoryIntegration {
         },
       })
       .catch((error: unknown) => {
-        if ((error as { status?: number } | null)?.status === 403) {
+        // A rate limit is a 403 too: only GitHub's permission wording means the app may not publish checks.
+        const refused = error as { status?: number; message?: unknown } | null;
+        if (
+          refused?.status === 403 &&
+          /resource not accessible by integration/i.test(String(refused.message ?? ''))
+        ) {
           throw new Error(
             'github cannot publish commit checks: the GitHub App lacks the "checks: write" permission; nothing was published.',
           );
@@ -1625,7 +1617,7 @@ interface GithubPullRequestData {
   merged_at?: string | null;
   mergeable?: boolean | null;
   base: { ref: string };
-  head: { ref: string; sha: string };
+  head: { ref: string; sha: string; repo?: { id: number } | null };
   created_at: string;
   updated_at: string;
 }
@@ -1674,6 +1666,7 @@ function parsePullRequest(pr: GithubPullRequestData): PullRequest {
     baseBranch: pr.base.ref,
     headBranch: pr.head.ref,
     headSha: pr.head.sha,
+    ...(pr.head.repo?.id != null ? { headRepositoryExternalId: String(pr.head.repo.id) } : {}),
     createdAt: pr.created_at,
     updatedAt: pr.updated_at,
   };
@@ -1750,125 +1743,6 @@ function requirePositiveId(value: string, resource: string): number {
   const parsed = parsePositiveInteger(value);
   if (parsed === null) throw new Error(`GitHub ${resource} id must be a positive integer.`);
   return parsed;
-}
-
-const REVIEW_THREAD_PAGE_SIZE = 100;
-
-const REVIEW_THREADS_QUERY = `
-  query ($owner: String!, $repo: String!, $number: Int!, $cursor: String, $pageSize: Int!) {
-    repository(owner: $owner, name: $repo) {
-      pullRequest(number: $number) {
-        reviewThreads(first: $pageSize, after: $cursor) {
-          nodes {
-            id
-            comments(first: $pageSize) {
-              nodes { fullDatabaseId }
-              pageInfo { hasNextPage endCursor }
-            }
-          }
-          pageInfo { hasNextPage endCursor }
-        }
-      }
-    }
-  }
-`;
-
-const REVIEW_THREAD_COMMENTS_QUERY = `
-  query ($threadId: ID!, $cursor: String, $pageSize: Int!) {
-    node(id: $threadId) {
-      ... on PullRequestReviewThread {
-        comments(first: $pageSize, after: $cursor) {
-          nodes { fullDatabaseId }
-          pageInfo { hasNextPage endCursor }
-        }
-      }
-    }
-  }
-`;
-
-const RESOLVE_REVIEW_THREAD_MUTATION = `
-  mutation ($threadId: ID!) {
-    resolveReviewThread(input: { threadId: $threadId }) { thread { id } }
-  }
-`;
-
-const UNRESOLVE_REVIEW_THREAD_MUTATION = `
-  mutation ($threadId: ID!) {
-    unresolveReviewThread(input: { threadId: $threadId }) { thread { id } }
-  }
-`;
-
-interface GraphqlPageInfo {
-  hasNextPage: boolean;
-  endCursor: string | null;
-}
-
-interface GraphqlReviewThreadComments {
-  // GitHub serializes the BigInt scalar as a string.
-  nodes: Array<{ fullDatabaseId: string | null } | null> | null;
-  pageInfo: GraphqlPageInfo;
-}
-
-interface ReviewThreadsResponse {
-  repository: {
-    pullRequest: {
-      reviewThreads: {
-        nodes: Array<{ id: string; comments: GraphqlReviewThreadComments } | null> | null;
-        pageInfo: GraphqlPageInfo;
-      };
-    } | null;
-  } | null;
-}
-
-interface ReviewThreadCommentsResponse {
-  node: { comments?: GraphqlReviewThreadComments } | null;
-}
-
-function containsComment(comments: GraphqlReviewThreadComments, commentId: number): boolean {
-  const id = String(commentId);
-  return (comments.nodes ?? []).some(comment => comment?.fullDatabaseId === id);
-}
-
-/**
- * GitHub exposes review threads only through GraphQL, keyed by node id, while
- * Factory tools carry REST comment ids. Walk every thread (and every comment of
- * long threads) until one holds the comment; replies match their own thread.
- */
-async function findReviewThreadId(
-  octokit: Octokit,
-  parts: { owner: string; repo: string },
-  pullNumber: number,
-  commentId: number,
-): Promise<string | null> {
-  let cursor: string | null = null;
-  do {
-    const response: ReviewThreadsResponse = await octokit.graphql<ReviewThreadsResponse>(REVIEW_THREADS_QUERY, {
-      ...parts,
-      number: pullNumber,
-      cursor,
-      pageSize: REVIEW_THREAD_PAGE_SIZE,
-    });
-    const threads = response.repository?.pullRequest?.reviewThreads;
-    if (!threads) return null;
-    const threadNodes = (threads.nodes ?? []).filter(thread => thread !== null);
-    const match = threadNodes.find(thread => containsComment(thread.comments, commentId));
-    if (match) return match.id;
-    // Only threads longer than one page can still hide the comment.
-    for (const thread of threadNodes) {
-      let comments = thread.comments;
-      while (comments.pageInfo.hasNextPage) {
-        const page: ReviewThreadCommentsResponse = await octokit.graphql<ReviewThreadCommentsResponse>(
-          REVIEW_THREAD_COMMENTS_QUERY,
-          { threadId: thread.id, cursor: comments.pageInfo.endCursor, pageSize: REVIEW_THREAD_PAGE_SIZE },
-        );
-        if (!page.node?.comments) break;
-        comments = page.node.comments;
-        if (containsComment(comments, commentId)) return thread.id;
-      }
-    }
-    cursor = threads.pageInfo.hasNextPage ? threads.pageInfo.endCursor : null;
-  } while (cursor);
-  return null;
 }
 
 function getGithubInstallationId(connection: IntegrationConnection): number {

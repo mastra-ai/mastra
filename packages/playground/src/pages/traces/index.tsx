@@ -5,7 +5,12 @@ import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/
 import { useTracesDiscoveryRequest } from '@mastra/playground-ui/domains/traces/hooks/use-traces-discovery-request';
 import { useTracesListRequest } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-request';
 import { TRACE_PROPERTY_FILTER_PARAM_BY_FIELD } from '@mastra/playground-ui/domains/traces/trace-filters';
-import { useTraceMetadataFilterFields, useTracesCapabilities, useTracesListSource } from '@mastra/react/hooks/traces';
+import {
+  useTraceColumnPreferencesStorageKey,
+  useTraceMetadataFilterFields,
+  useTracesCapabilities,
+  useTracesListSource,
+} from '@mastra/react/hooks/traces';
 import { useMemo } from 'react';
 import { useSearchParams } from 'react-router';
 import { STUDIO_TRACES_FEATURES } from './features';
@@ -17,6 +22,7 @@ import { TracesListRows } from './traces-list-rows';
 import { TracesPageFrame } from './traces-page-frame';
 import { TracesPanel } from './traces-panel';
 import { TracesToolbar } from './traces-toolbar';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { useObservabilityStorageCapabilities } from '@/domains/configuration/hooks/use-observability-storage-capabilities';
 
 type TracesPageProps = {
@@ -51,7 +57,7 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
   );
 
   // The explorer never fetches: the page loads its records through the Mastra client and picks each part.
-  const columns = useTraceColumnPreferences();
+  const columns = useTraceColumnPreferences({ storageKey: useTraceColumnPreferencesStorageKey() });
   const list = useTracesListSource(
     useTracesListRequest({
       filters: route.filters,
@@ -127,7 +133,13 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
             chart={<TracesChart filters={route.filters} capabilities={capabilities.data} />}
             fallback={
               list.error &&
-              !list.isFetchNextPageError && <TracesExplorer.ListError error={list.error} onRetry={list.refetch} />
+              !list.isFetchNextPageError && (
+                <TracesExplorer.ListError
+                  sessionExpired={<StudioSessionExpired />}
+                  error={list.error}
+                  onRetry={list.refetch}
+                />
+              )
             }
           >
             {listSlot}

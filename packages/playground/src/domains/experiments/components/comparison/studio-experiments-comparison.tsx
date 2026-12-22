@@ -1,5 +1,5 @@
-import { useTraceQueryAvailable } from '@mastra/playground-ui/domains/capabilities';
 import { buildComparisonRows, ExperimentsComparison } from '@mastra/playground-ui/domains/experiments';
+import { useTraceQueryAvailable } from '@mastra/react/hooks/capabilities';
 import {
   useAllDatasetExperimentResultsQueries,
   useCompareExperiments,

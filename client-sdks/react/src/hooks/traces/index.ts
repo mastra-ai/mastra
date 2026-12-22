@@ -33,6 +33,7 @@ export * from './use-span-filter-suggestions';
 export * from './use-spans-histogram';
 export * from './use-spans-list-source';
 export * from './use-thread-trace-spans';
+export * from './use-threads-list-source';
 export * from './use-trace-as-item-data';
 export * from './use-trace-columns-support';
 export * from './use-trace-filter-suggestions';

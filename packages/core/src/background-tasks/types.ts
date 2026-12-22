@@ -576,7 +576,8 @@ export interface ToolExecutor {
        * on the suspend path. Resume the task with
        * `manager.resume(taskId, resumeData)`.
        */
-      suspend?: (data?: unknown) => Promise<void>;
+      // Resolves with the manager's id for this `suspend()` call, used internally to match its suspend hook.
+      suspend?: (data?: unknown) => Promise<number | void>;
       /**
        * Set when the task was resumed via `manager.resume(taskId, resumeData)` —
        * carries whatever was passed as the second arg. Undefined on the initial
@@ -624,6 +625,8 @@ export type ToolExecutionInjector = (params: {
   suspendedAt?: Date;
   /** The payload the task suspended with; set together with `suspendedAt`. */
   suspendPayload?: unknown;
+  /** @internal Which `suspend()` call was stored, as returned by the manager when it was made. */
+  suspendRequest?: number;
 }) => void | Promise<void>;
 
 // --- Per-task context ---

@@ -1,8 +1,6 @@
 import { createContext, useContext } from 'react';
 import type { ReactNode } from 'react';
 
-import type { ModelRoutingViewProps } from '../models/model-routing-view';
-
 import type { FactorySettingsBehavior } from './behavior-section';
 import type { FactorySettingsIntake } from './intake-section';
 import type { FactorySettingsManage } from './manage-factory-section';
@@ -12,7 +10,8 @@ import type { FactorySettingsTools } from './tools-section';
 
 /** What the Models section shows: the routing cards and, when the host has it, voice input. */
 export interface FactorySettingsModels {
-  routing: ModelRoutingViewProps;
+  /** `ModelRoutingView`, or its `.Skeleton` or `.Error` part while the host's routing loads or fails. */
+  routing: ReactNode;
   voice?: ReactNode;
 }
 

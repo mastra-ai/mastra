@@ -7,7 +7,7 @@ description: "Browse OpenAI model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/openai.svg" alt="OpenAI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />OpenAI
 
-Access 43 OpenAI models through Mastra's model router. Authentication is handled automatically using the `OPENAI_API_KEY` environment variable.
+Access 41 OpenAI models through Mastra's model router. Authentication is handled automatically using the `OPENAI_API_KEY` environment variable.
 
 Learn more in the [OpenAI documentation](https://platform.openai.com/docs/models).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -208,6 +208,18 @@ for await (const chunk of stream) {
     "outputCost": 0.5
   },
   {
+    "model": "openai/gpt-6-luna-healthcare",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 0.1,
+    "outputCost": 0.5
+  },
+  {
     "model": "openai/gpt-6-sol",
     "imageInput": true,
     "audioInput": false,
@@ -245,6 +257,18 @@ for await (const chunk of stream) {
   },
   {
     "model": "openai/gpt-6.1-terra",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 1,
+    "outputCost": 5
+  },
+  {
+    "model": "openai/gpt-6.1-terra-healthcare",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
@@ -304,6 +328,30 @@ for await (const chunk of stream) {
     "outputCost": 10
   },
   {
+    "model": "openai/gpt-6.3-astra",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 8,
+    "outputCost": 40
+  },
+  {
+    "model": "openai/gpt-6.3-astra-healthcare",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 8,
+    "outputCost": 40
+  },
+  {
     "model": "openai/text-embedding-3-large",
     "imageInput": false,
     "audioInput": false,
@@ -354,6 +402,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     id: "openai/gpt-4.1",
     apiKey: process.env.OPENAI_API_KEY,
@@ -372,8 +421,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "openai/text-embedding-ada-002"
       : "openai/gpt-4.1";
@@ -461,7 +511,7 @@ const response = await agent.generate("Hello!", {
     },
     {
         "name": "promptCacheOptions",
-        "type": "{ mode?: \"implicit\" | \"explicit\" | undefined; ttl?: \"30m\" | \"12h\" | undefined; prewarm?: boolean | undefined; } | undefined",
+        "type": "{ mode?: \"implicit\" | \"explicit\" | undefined; ttl?: \"30m\" | \"12h\" | undefined; prewarm?: boolean | undefined; comparisonResponseId?: string | undefined; } | undefined",
         "description": "",
         "isOptional": true
     },
@@ -538,6 +588,12 @@ const response = await agent.generate("Hello!", {
         "isOptional": true
     },
     {
+        "name": "textFormat",
+        "type": "{ type: \"text\"; } | { type: \"json_schema\"; name: string; schema: Record<string, JSONValue>; description?: string | undefined; strict?: boolean | undefined; } | undefined",
+        "description": "",
+        "isOptional": true
+    },
+    {
         "name": "truncation",
         "type": "\"auto\" | \"disabled\" | null | undefined",
         "description": "",
@@ -551,7 +607,7 @@ const response = await agent.generate("Hello!", {
     },
     {
         "name": "systemMessageMode",
-        "type": "\"developer\" | \"system\" | \"remove\" | undefined",
+        "type": "\"system\" | \"developer\" | \"remove\" | undefined",
         "description": "",
         "isOptional": true
     },

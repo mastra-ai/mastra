@@ -1,11 +1,10 @@
-import { queryOptions, skipToken, useQueries } from '@tanstack/react-query';
+import { pullRequestSubscriptionsQueryOptions, useFactoryWeb } from '@mastra/react/hooks/factory';
+import { useQueries } from '@tanstack/react-query';
 
-import { queryKeys } from '../api/keys';
 import type {
   ChangeRequestProvider,
   PullRequestSubscription,
 } from '../ui/domains/factory/services/githubSubscriptions';
-import { listPullRequestSubscriptions } from '../ui/domains/factory/services/githubSubscriptions';
 
 export interface SessionPullRequestTarget {
   sessionId: string;
@@ -14,25 +13,21 @@ export interface SessionPullRequestTarget {
 }
 
 export function useSessionPullRequestSubscriptions({
-  baseUrl,
   targets,
   enabled,
 }: {
-  baseUrl: string;
   targets: readonly SessionPullRequestTarget[];
   enabled: boolean;
 }): Record<string, readonly PullRequestSubscription[] | undefined> {
+  const web = useFactoryWeb();
   const queries = useQueries({
-    queries: targets.map(target =>
-      queryOptions({
-        queryKey: queryKeys.sidebarPullRequestSubscriptions(target.provider, target.sessionId, target.threadId),
-        queryFn: enabled
-          ? () => listPullRequestSubscriptions(baseUrl, target.sessionId, target.threadId, target.provider)
-          : skipToken,
-        // The feed provider refreshes this. A hidden tab holds no stream, so refresh on return.
-        refetchOnWindowFocus: true,
-      }),
-    ),
+    // The session page reads the same key, so a session open in both asks once.
+    queries: targets.map(target => ({
+      ...pullRequestSubscriptionsQueryOptions(web, target.sessionId, target.threadId, target.provider),
+      enabled,
+      // The feed provider refreshes this. A hidden tab holds no stream, so refresh on return.
+      refetchOnWindowFocus: true,
+    })),
   });
 
   return Object.fromEntries(

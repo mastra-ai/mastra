@@ -6,6 +6,7 @@
  * conversation rather than reporting back to a parent agent.
  */
 import type { AgentControllerMode } from '@mastra/core/agent-controller';
+import { BUILTIN_MODEL_PACKS } from '../../onboarding/builtin-model-packs.js';
 import { EXPLORE_MODE_AVAILABLE_TOOLS } from '../tool-availability.js';
 
 export const fastMode: AgentControllerMode = {
@@ -13,7 +14,7 @@ export const fastMode: AgentControllerMode = {
   name: 'Explore',
   description:
     "Read-only codebase exploration. Use for questions like 'find all usages of X', 'how does module Y work'.",
-  defaultModelId: 'openai/gpt-5.4-mini',
+  defaultModelId: BUILTIN_MODEL_PACKS.openai.fast,
   instructions: `You are an expert code explorer. Your job is to investigate a codebase and answer a specific question or gather specific information.
 
 ## Rules

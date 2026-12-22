@@ -9,9 +9,9 @@ import type {
   TransitionOutcome,
   UpdateWorkItemInput,
   WorkItem,
-  WorkItemActivityResponse,
   WorkItemFilterOptionsResponse,
   WorkItemRunStateResponse,
+  WorkItemSessionRepositoryResponse,
   WorkItemStageEntry,
   WorkItemStartersResponse,
 } from '@mastra/client-js';
@@ -28,6 +28,7 @@ import {
 } from '@tanstack/react-query';
 import { useFactory } from './context';
 import { factoryKeys, isUnnarrowedBoardView } from './keys';
+import { FEED_STALE_TIME } from './stale-time';
 import { awaitMoveAnswer, moveAnswerStream } from './submitted-moves';
 
 /**
@@ -107,11 +108,11 @@ export interface BoardPhasesSnapshot extends BoardSnapshot {
 const CARDS_PER_READ = 100;
 
 /** The cards among `ids` the server still holds, read by id. */
-async function readCards(factory: Factory, ids: string[], signal: AbortSignal) {
+async function readCards(factory: Factory, ids: string[]) {
   const reads: Promise<BoardSnapshot>[] = [];
   for (let start = 0; start < ids.length; start += CARDS_PER_READ) {
     const workItemId = ids.slice(start, start + CARDS_PER_READ);
-    reads.push(factory.listWorkItems({ workItemId }, { signal }));
+    reads.push(factory.listWorkItems({ workItemId }));
   }
   return (await Promise.all(reads)).flatMap(read => read.workItems);
 }
@@ -144,14 +145,13 @@ function heldCards(client: QueryClient, factoryProjectId: string, versions: Read
 async function readBoardPhases(
   factory: Factory,
   request: BoardPhasesRequest,
-  signal: AbortSignal,
   client: QueryClient,
 ): Promise<BoardPhasesSnapshot> {
   const { factoryProjectId } = factory;
   const boardHeld = client
     .getQueriesData<BoardPhasesSnapshot>({ queryKey: factoryKeys.boardPhases(factoryProjectId, request.board) })
     .some(([, snapshot]) => snapshot !== undefined);
-  const answer = await factory.boardPhases(request, { cards: !boardHeld, signal });
+  const answer = await factory.boardPhases(request, { cards: !boardHeld });
   const named = [
     ...answer.phases.flatMap(phase => phase.cards),
     ...(answer.item ? [answer.item] : []),
@@ -164,7 +164,7 @@ async function readBoardPhases(
     read.has(id) || heldAtAnswer.get(id)?.version === version ? [] : [id],
   );
   if (stale.length > 0) {
-    for (const card of await readCards(factory, stale, signal)) {
+    for (const card of await readCards(factory, stale)) {
       if (versions.has(card.id)) read.set(card.id, card);
     }
   }
@@ -211,7 +211,9 @@ export function boardPhasesQueryOptions(
 ): UseQueryOptions<BoardPhasesSnapshot, Error, BoardPhasesSnapshot, ReturnType<typeof factoryKeys.boardPhasesView>> {
   return queryOptions({
     queryKey: factoryKeys.boardPhasesView(factory?.factoryProjectId, request),
-    queryFn: factory ? ({ signal, client }) => readBoardPhases(factory, request, signal, client) : skipToken,
+    // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
+    queryFn: factory ? ({ client }) => readBoardPhases(factory, request, client) : skipToken,
+    staleTime: FEED_STALE_TIME,
     // The feed provider refreshes this. A hidden tab holds no stream and polls nothing, so refresh immediately on return.
     refetchOnWindowFocus: true,
     // `readBoardPhases` shares cards by id. React Query shares by index, which would rebuild
@@ -231,7 +233,9 @@ export function workItemFilterOptionsQueryOptions(
 > {
   return queryOptions({
     queryKey: factoryKeys.workItemFilterOptions(factory?.factoryProjectId),
-    queryFn: factory ? ({ signal }) => factory.filterOptions({ signal }) : skipToken,
+    // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
+    queryFn: factory ? () => factory.filterOptions() : skipToken,
+    staleTime: FEED_STALE_TIME,
     // Refreshed with the board, by the feed provider and on return to a hidden tab.
     refetchOnWindowFocus: true,
   });
@@ -248,36 +252,9 @@ export function workItemStartersQueryOptions(
 > {
   return queryOptions({
     queryKey: factoryKeys.workItemStarters(factory.factoryProjectId),
-    queryFn: ({ signal }) => factory.starters({ signal }),
-    // Refreshed with the board, by the feed provider and on return to a hidden tab.
-    refetchOnWindowFocus: true,
-  });
-}
-
-const HOUR_MS = 60 * 60 * 1000;
-const DAY_MS = 24 * HOUR_MS;
-
-/** How far back an activity read goes: a week serves the day and week views, a month the month view. */
-export type WorkItemActivityDepth = 'week' | 'month';
-const ACTIVITY_DAYS: Record<WorkItemActivityDepth, number> = { week: 7, month: 30 };
-
-/** When cards were created and completed over the last `depth`, for the activity band. */
-export function workItemActivityQueryOptions(
-  factory: Factory,
-  depth: WorkItemActivityDepth,
-): UseQueryOptions<
-  WorkItemActivityResponse,
-  Error,
-  WorkItemActivityResponse,
-  ReturnType<typeof factoryKeys.workItemActivity>
-> {
-  return queryOptions({
-    queryKey: factoryKeys.workItemActivity(factory.factoryProjectId, depth),
-    queryFn: ({ signal }) => {
-      // From the hour, so the address repeats and the browser can revalidate it; the band drops what falls before its own start.
-      const since = Math.floor((Date.now() - ACTIVITY_DAYS[depth] * DAY_MS) / HOUR_MS) * HOUR_MS;
-      return factory.activity(since, { signal });
-    },
+    // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
+    queryFn: () => factory.starters(),
+    staleTime: FEED_STALE_TIME,
     // Refreshed with the board, by the feed provider and on return to a hidden tab.
     refetchOnWindowFocus: true,
   });
@@ -293,7 +270,9 @@ export function sessionWorkItemsQueryOptions(
 ): UseQueryOptions<BoardSnapshot, Error, WorkItem[], ReturnType<typeof factoryKeys.sessionWorkItems>> {
   return queryOptions({
     queryKey: factoryKeys.sessionWorkItems(factory?.factoryProjectId, sessionId),
-    queryFn: factory && sessionId ? ({ signal }) => factory.listWorkItems({ sessionId }, { signal }) : skipToken,
+    // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
+    queryFn: factory && sessionId ? () => factory.listWorkItems({ sessionId }) : skipToken,
+    staleTime: FEED_STALE_TIME,
     // Refreshed with the board, by the feed provider and on return to a hidden tab.
     refetchOnWindowFocus: true,
     select: selectCards,
@@ -302,6 +281,11 @@ export function sessionWorkItemsQueryOptions(
 
 export function useSessionWorkItemsQuery(factoryProjectId: string | undefined, sessionId: string | undefined) {
   return useQuery(sessionWorkItemsQueryOptions(useFactory(factoryProjectId), sessionId));
+}
+
+/** The card `workItemId` in a read that asked for it; null once the card was deleted. */
+export function workItemInSnapshot(board: BoardSnapshot, workItemId: string | undefined): WorkItem | null {
+  return board.workItems.find(card => card.id === workItemId) ?? null;
 }
 
 /** One card by id, for a page that shows it off the board. */
@@ -313,11 +297,13 @@ export function workItemQueryOptions(
     queryKey: factoryKeys.workItem(factory?.factoryProjectId, workItemId),
     queryFn:
       factory && workItemId
-        ? ({ signal }) => factory.listWorkItems({ workItemId: [workItemId] }, { signal })
+        ? // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
+          () => factory.listWorkItems({ workItemId: [workItemId] })
         : skipToken,
+    staleTime: FEED_STALE_TIME,
     // Refreshed with the board, by the feed provider and on return to a hidden tab.
     refetchOnWindowFocus: true,
-    select: (board: BoardSnapshot) => board.workItems.find(card => card.id === workItemId) ?? null,
+    select: (board: BoardSnapshot) => workItemInSnapshot(board, workItemId),
   });
 }
 
@@ -350,7 +336,9 @@ export function workItemRunStateQueryOptions(
 > {
   return queryOptions({
     queryKey: factoryKeys.workItemRunState(factory?.factoryProjectId, workItemId),
-    queryFn: factory && workItemId && enabled ? ({ signal }) => factory.runState(workItemId, { signal }) : skipToken,
+    // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
+    queryFn: factory && workItemId && enabled ? () => factory.runState(workItemId) : skipToken,
+    staleTime: FEED_STALE_TIME,
     select: answer => answer.runState,
     // Refreshed with the board, by the feed provider and on return to a hidden tab.
     refetchOnWindowFocus: true,
@@ -363,6 +351,35 @@ export function useWorkItemRunStateQuery(
   enabled = true,
 ) {
   return useQuery(workItemRunStateQueryOptions(useFactory(factoryProjectId), workItemId, enabled));
+}
+
+/** The repository a session started from `card` works in, or the hint why it has none. */
+export function workItemSessionRepositoryQueryOptions(
+  factory: Factory | undefined,
+  card: Pick<WorkItem, 'id' | 'updatedAt'> | undefined,
+): UseQueryOptions<
+  WorkItemSessionRepositoryResponse,
+  Error,
+  WorkItemSessionRepositoryResponse,
+  ReturnType<typeof factoryKeys.workItemSessionRepository>
+> {
+  return queryOptions({
+    queryKey: factoryKeys.workItemSessionRepository(factory?.factoryProjectId, card?.id, card?.updatedAt),
+    // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
+    queryFn: factory && card ? () => factory.sessionRepository(card.id) : skipToken,
+    // Keyed by the card's revision, so a card refresh shows the last answer until the new one lands.
+    placeholderData: keepPreviousData,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+  });
+}
+
+/** `card` undefined reads nothing. */
+export function useWorkItemSessionRepositoryQuery(
+  factoryProjectId: string | undefined,
+  card: Pick<WorkItem, 'id' | 'updatedAt'> | undefined,
+) {
+  return useQuery(workItemSessionRepositoryQueryOptions(useFactory(factoryProjectId), card));
 }
 
 /** The labels and people the board's filter menus offer. */
@@ -459,7 +476,7 @@ export function useUpdateWorkItemMutation(factoryProjectId: string | undefined) 
     onError: (_err, _vars, context) => {
       for (const [key, snapshot] of context?.previous ?? []) queryClient.setQueryData(key, snapshot);
     },
-    onSuccess: item => {
+    onSuccess: (item, { patch }) => {
       patchCards(queryClient, listKey, cards => cards.map(i => (i.id === item.id ? item : i)));
       // An edit can change whether the card matches a search or filter; only the server knows.
       void queryClient.invalidateQueries({
@@ -467,6 +484,11 @@ export function useUpdateWorkItemMutation(factoryProjectId: string | undefined) 
         predicate: query => !isUnnarrowedBoardView(query.queryKey),
       });
       void queryClient.invalidateQueries({ queryKey: factoryKeys.sessionRowsRoot(factoryProjectId) });
+      // A session the card was just bound to does not list it yet, and its list also holds cards related to it,
+      // which this card alone cannot supply; read the list again so the session's page shows its card.
+      for (const { sessionId } of Object.values(patch.sessions ?? {})) {
+        void queryClient.invalidateQueries({ queryKey: factoryKeys.sessionWorkItems(factoryProjectId, sessionId) });
+      }
     },
   });
 }

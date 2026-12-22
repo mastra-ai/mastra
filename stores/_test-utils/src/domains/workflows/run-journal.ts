@@ -2066,6 +2066,26 @@ export function createRunJournalTests({ getStore }: { getStore: () => WorkflowsS
     });
 
     describe('reads, lists and deletes', () => {
+      it("reads each version's status for a shared run id when a version is given", async ctx => {
+        if (!(store as { supportsVersionedRunStatus?: () => boolean }).supportsVersionedRunStatus?.()) {
+          return ctx.skip();
+        }
+        await store.persistWorkflowSnapshot({
+          workflowName,
+          runId: 'shared-run',
+          resourceId: 'res',
+          snapshot: makeSnapshot('shared-run', { status: 'suspended' }),
+        });
+        await checkpoint('shared-run', makeSnapshot('shared-run', { status: 'pending' }), { resourceId: 'res' });
+
+        expect(await store.loadWorkflowRunStatus({ workflowName, runId: 'shared-run', storageVersion: 1 })).toBe(
+          'suspended',
+        );
+        expect(await store.loadWorkflowRunStatus({ workflowName, runId: 'shared-run', storageVersion: 2 })).toBe(
+          'pending',
+        );
+      });
+
       it('finds runs of either version, unless a version is given', async () => {
         await store.persistWorkflowSnapshot({
           workflowName,

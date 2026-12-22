@@ -1,7 +1,8 @@
 {
-  "attachment": ["deepseek-v4-1-flash", "gemma4-31b", "inkling-2-small", "kimi-k3-1-pro"],
+  "attachment": ["deepseek-v4-1-flash", "deepseek-v4-1-flash-1214", "gemma4-31b", "inkling-2-small", "kimi-k3-1-pro"],
   "temperature": [
     "deepseek-v4-1-flash",
+    "deepseek-v4-1-flash-1214",
     "gemma4-31b",
     "glm-5-3",
     "gpt-oss-120b",
@@ -11,6 +12,7 @@
   ],
   "structuredOutput": [
     "deepseek-v4-1-flash",
+    "deepseek-v4-1-flash-1214",
     "gemma4-31b",
     "glm-5-3",
     "gpt-oss-120b",
@@ -19,10 +21,10 @@
     "kimi-k3-1-pro"
   ],
   "reasoning": {
-    "gpt-oss-safeguard-120b": [
+    "gemma4-31b": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
     "inkling-2-small": [
@@ -43,10 +45,16 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "gemma4-31b": [
+    "deepseek-v4-1-flash-1214": [
       {
         "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        "values": ["none", "low", "high", "xhigh", "max"]
+      }
+    ],
+    "gpt-oss-safeguard-120b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
       }
     ],
     "kimi-k3-1-pro": [

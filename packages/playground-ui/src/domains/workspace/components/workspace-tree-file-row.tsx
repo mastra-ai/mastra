@@ -1,5 +1,5 @@
 import { useWorkspaceContext } from './use-workspace-context';
-import type { WorkspaceTreeRowActions } from './workspace-tree-row-actions';
+import type { WorkspaceEntryRef } from './use-workspace-context';
 import { DeleteButton, RowActions } from './workspace-tree-row-actions';
 import type { WorkspaceEntryRow } from './workspace-tree-rows';
 import { TreeIcon } from '@/ds/components/Tree/tree-icon';
@@ -13,10 +13,16 @@ const formatBytes = (bytes: number) => {
   return `${parseFloat((bytes / 1024 ** i).toFixed(1))} ${units[i]}`;
 };
 
-export function FileRow({ row, actions }: { row: WorkspaceEntryRow; actions: WorkspaceTreeRowActions }) {
-  const { onDelete, isReadOnly } = useWorkspaceContext();
+export interface FileRowProps {
+  row: WorkspaceEntryRow;
+  /** Asks to delete the file. Omit to offer no delete. */
+  onRequestDelete?: (entry: WorkspaceEntryRef) => void;
+}
+
+export function FileRow({ row, onRequestDelete }: FileRowProps) {
+  const { isReadOnly } = useWorkspaceContext();
   const { name, size } = row.entry;
-  const canDelete = onDelete && !isReadOnly(row.path);
+  const canDelete = onRequestDelete && !isReadOnly(row.path);
 
   return (
     <>
@@ -31,7 +37,7 @@ export function FileRow({ row, actions }: { row: WorkspaceEntryRow; actions: Wor
           </Txt>
         ) : null}
         {canDelete ? (
-          <DeleteButton name={name} onClick={() => actions.onRequestDelete({ path: row.path, type: 'file' })} />
+          <DeleteButton name={name} onClick={() => onRequestDelete({ path: row.path, type: 'file' })} />
         ) : null}
       </RowActions>
     </>
