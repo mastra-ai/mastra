@@ -113,7 +113,7 @@ function readHandler(route: ServerRoute<any, any, any>, unsupportedParams: Reado
     // Studio reads a 401 as the caller's expired session and a 403 as their missing permission, but these
     // are about the reader's own credentials.
     if (response.status === 401 || response.status === 403) {
-      await response.body?.cancel();
+      discardBody(response);
       throw new HTTPException(502, {
         message: `The observability reader was refused (${response.status}) for ${path}: check its credentials`,
       });
@@ -132,7 +132,7 @@ function readHandler(route: ServerRoute<any, any, any>, unsupportedParams: Reado
           res: new Response(await response.arrayBuffer(), { status: response.status, headers }),
         });
       }
-      await response.body?.cancel();
+      discardBody(response);
       const error = `The observability reader answered ${path} with ${response.status} (${contentType ?? 'no content type'})`;
       throw new HTTPException(response.status as never, {
         message: error,
@@ -142,13 +142,21 @@ function readHandler(route: ServerRoute<any, any, any>, unsupportedParams: Reado
 
     const contentType = response.headers.get('content-type');
     if (!contentType?.includes('application/json')) {
-      await response.body?.cancel();
+      discardBody(response);
       throw new HTTPException(502, {
         message: `The observability reader answered ${path} with ${contentType ?? 'no content type'}, not JSON`,
       });
     }
     return response.json();
   };
+}
+
+/**
+ * Tells the reader its body won't be read, without waiting: the app's answer doesn't depend on it, so a
+ * body whose cancel rejects or never settles mustn't replace or hold up that answer.
+ */
+function discardBody(response: Response) {
+  response.body?.cancel().catch(() => {});
 }
 
 // The reader is sent only the query params the route declares, never the caller's raw query string.

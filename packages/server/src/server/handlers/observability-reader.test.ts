@@ -607,6 +607,20 @@ describe('observability reader', () => {
         await changed(store, (result as { result: unknown }).result);
       },
     );
+
+    // The trace itself is left alone either way, so watch the scoring run starting.
+    it.each([
+      [true, []],
+      [false, ['__batch-scoring-traces']],
+    ])('POST /observability/traces/score with a reader (%s) starts the scoring runs %j', async (reader, started) => {
+      const s = setup({ reader });
+      await seed(s);
+      const getWorkflow = vi.spyOn(s.mastra, '__getInternalWorkflow');
+
+      await send(s, SCORE_TRACES_ROUTE, { body: { scorerName: 'always-one', targets: [{ traceId: 't1' }] } });
+
+      expect(getWorkflow.mock.calls.map(([id]) => id)).toEqual(started);
+    });
   });
 
   // The reader's request carries only what the route validated: anything else the caller put in the
@@ -1140,6 +1154,44 @@ describe('observability reader', () => {
         body: { error: `The observability reader was refused (${status}) for /scores: check its credentials` },
       });
     });
+
+    // The app's answer doesn't depend on the reader's body, so a cancel that never settles or rejects
+    // mustn't hold it up or replace it.
+    it.each([
+      ['refused (401)', 401, 'text/plain', 502],
+      ['an HTML error', 503, 'text/html', 503],
+      ['a success without JSON', 200, 'text/html', 502],
+    ])(
+      "answers %s without waiting for the reader's body to be cancelled",
+      async (_name, status, contentType, expected) => {
+        const cancels: string[] = [];
+        const body = (cancel: () => Promise<void>) =>
+          new ReadableStream({
+            cancel: () => {
+              cancels.push('called');
+              return cancel();
+            },
+          });
+        const never = setup({
+          respond: () =>
+            new Response(
+              body(() => new Promise(() => {})),
+              { status, headers: { 'content-type': contentType } },
+            ),
+        });
+        const rejects = setup({
+          respond: () =>
+            new Response(
+              body(() => Promise.reject(new Error('cancel failed'))),
+              { status, headers: { 'content-type': contentType } },
+            ),
+        });
+
+        expect(await send(never, LIST_SCORES)).toMatchObject({ ok: false, status: expected });
+        expect(await send(rejects, LIST_SCORES)).toMatchObject({ ok: false, status: expected });
+        expect(cancels).toEqual(['called', 'called']);
+      },
+    );
 
     // HTTP adapters decode `%2E%2E` to a `..` path param without `dispatchRoute`'s check, and the reader's URL
     // would resolve it: `/traces/../../scores` is `/scores`.

@@ -101,9 +101,13 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
   beforeEach(() => setMastraDev('true'));
 
   afterEach(async () => {
-    await server?.close();
+    const closing = server;
     server = undefined;
-    setMastraDev(initialMastraDev);
+    try {
+      await closing?.close();
+    } finally {
+      setMastraDev(initialMastraDev);
+    }
   });
 
   async function start(
