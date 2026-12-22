@@ -518,7 +518,7 @@ describe('a run that wants its thread', () => {
     expect(await scenario.holderRunId()).toBe(run.runId);
   });
 
-  it.each(['before it asks', 'while it reads the holder'] as const)(
+  it.each(['before it asks', 'while it reads the holder', 'while it takes over'] as const)(
     'a run aborted %s displaces nobody: a parked holder keeps the thread',
     async when => {
       const scenario = await ThreadScenario.create();
@@ -529,6 +529,12 @@ describe('a run that wants its thread', () => {
       const abort = () => caller.abort(new Error('caller gone'));
       if (when === 'before it asks') {
         abort();
+      } else if (when === 'while it takes over') {
+        const raiseFence = scenario.memoryStore.raiseRunFence.bind(scenario.memoryStore);
+        vi.spyOn(scenario.memoryStore, 'raiseRunFence').mockImplementationOnce(async fence => {
+          abort();
+          return raiseFence(fence);
+        });
       } else {
         // The last read of a parked holder before the takeover.
         const loadStatus = scenario.workflows.loadWorkflowRunStatus.bind(scenario.workflows);
@@ -542,8 +548,9 @@ describe('a run that wants its thread', () => {
 
       expect(await scenario.holderRunId()).toBe(parked.run.runId);
       expect(scenario.waits).toEqual([]);
-      // Its writes still go through.
-      expect(await scenario.takeSignals(parked.run)).toEqual([]);
+      // Its approval can still be answered.
+      const resumed = await scenario.recoverRun(parked.run.runId, 'billing');
+      expect(await scenario.takeSignals(resumed)).toEqual([]);
     },
   );
 
