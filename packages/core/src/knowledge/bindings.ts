@@ -54,6 +54,12 @@ export function pageFunction(page: KnowledgePage): KnowledgePageFunction | undef
 
 const localName = /^[a-z][a-z0-9_-]{0,63}$/;
 
+function checkSettings(minimumRole: KnowledgeRole, config: unknown) {
+  if (!['viewer', 'contributor', 'editor', 'owner'].includes(minimumRole)) throw new TypeError('Invalid minimum role.');
+  if (isJsonValue(config, 32) !== true || Array.isArray(config) || typeof config !== 'object')
+    throw new TypeError('Invalid action configuration.');
+}
+
 function describe(action: KnowledgeAction): {
   description: string;
   inputSchema: JSONSchema7;
@@ -132,11 +138,8 @@ export class KnowledgeActions {
       throw new TypeError('Expected a named owner on a caller-only binding.');
     if (!this.resolve({ instanceId, definition, revision })) throw new Error('Action implementation unavailable.');
     if (input.action !== undefined && !localName.test(input.action)) throw new TypeError('Invalid action name.');
-    if (!['viewer', 'contributor', 'editor', 'owner'].includes(minimumRole))
-      throw new TypeError('Invalid minimum role.');
     const config = input.config ?? {};
-    if (isJsonValue(config, 32) !== true || Array.isArray(config) || typeof config !== 'object')
-      throw new TypeError('Invalid action configuration.');
+    checkSettings(minimumRole, config);
     const page = await storage.getPage({ id: pageId, read: 'all' });
     if (!page || page.deletedAt || page.isScope || page.version !== expectedVersion)
       throw new Error('Expected a current ordinary page.');
@@ -217,6 +220,7 @@ export class KnowledgeActions {
     const instance = this.#instances.get(importer);
     const action = instance?.actions && Object.hasOwn(instance.actions, name) ? instance.actions[name] : undefined;
     if (!instance || !action) throw new Error(`Importer "${importer}" declares no action "${name}".`);
+    checkSettings(minimumRole, config);
     return {
       instanceId: importer,
       definition: `${instance.binding.importer}/${name}`,
