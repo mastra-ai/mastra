@@ -862,15 +862,18 @@ export async function runIdleLoop<
   };
   // A subscription that arrives after the bound missed whatever finished
   // before it; recheck everything still tracked.
-  void subscribed.then(async () => {
-    if (!subscribeTimedOut) return;
-    await reconcileFromStorage([...runningTaskIds]);
-    if (isProcessing || closed) return;
-    if (runningTaskIds.size === 0 && pendingCompletions.length > 0) void processIfIdle();
-    else {
-      tryClose();
-      updateIdleTimer();
-    }
+  const recheckWhenSubscribed = (taskIds: () => string[]) =>
+    void subscribed.then(async () => {
+      await reconcileFromStorage(taskIds());
+      if (isProcessing || closed) return;
+      if (runningTaskIds.size === 0 && pendingCompletions.length > 0) void processIfIdle();
+      else {
+        tryClose();
+        updateIdleTimer();
+      }
+    });
+  void subscriptionReady.then(() => {
+    if (subscribeTimedOut) recheckWhenSubscribed(() => [...runningTaskIds]);
   });
   const bgReader = bgStream.getReader();
   void (async () => {
@@ -969,9 +972,11 @@ export async function runIdleLoop<
         status: ['running', 'pending'],
       });
       if (adoptionAbandoned) return;
-      for (const task of tasks) {
-        if (!settledTaskIds.has(task.id)) runningTaskIds.add(task.id);
-      }
+      const adopted = tasks.filter(task => !settledTaskIds.has(task.id)).map(task => task.id);
+      for (const taskId of adopted) runningTaskIds.add(taskId);
+      // Read while the subscription was still connecting: an adopted task may
+      // have finished before it did.
+      if (subscribeTimedOut) recheckWhenSubscribed(() => adopted);
     } catch {
       // Best-effort: on a failed lookup the wrapper behaves as before the
       // adoption pass (tracks only tasks whose events it sees itself).

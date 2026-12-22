@@ -527,4 +527,43 @@ describe('runIdleLoop settles tracked tasks that finished before its subscriptio
       vi.useRealTimers();
     }
   });
+  it('rechecks tasks adopted by a lookup that started before a late subscription', async () => {
+    vi.useFakeTimers();
+    try {
+      const gate = Promise.withResolvers<void>();
+      const lookup = Promise.withResolvers<{ tasks: Array<{ id: string }>; total: number }>();
+      const continuation = vi.fn(async () => ({
+        fullStream: streamOf(textChunks('continuation answer')),
+        runId: 'run-2',
+      }));
+      const listTasks = vi.fn(() => lookup.promise);
+      const getTask = vi.fn(async (id: string) => completedTask(id));
+
+      const ctxPromise = runIdleLoopWithDeps({
+        listTasks,
+        getTask,
+        maxIdleMs: 60_000,
+        subscribeGate: gate.promise,
+        bgStream: makeBgStream().stream,
+        streamForContinuation: continuation,
+      });
+      // Past the bound the lookup starts and sees a running task; the task
+      // finishes and the subscription connects before the lookup returns.
+      await vi.advanceTimersByTimeAsync(5_001);
+      const ctx = await ctxPromise;
+      const drainPromise = drain(ctx.combinedStream);
+      expect(listTasks).toHaveBeenCalledTimes(1);
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      lookup.resolve({ tasks: [{ id: 'task-adopted' }], total: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const chunks = await drainPromise;
+      expect(getTask).toHaveBeenCalledWith('task-adopted');
+      expect(continuation).toHaveBeenCalledTimes(1);
+      expect(chunks.filter(c => c.type === 'background-task-completed')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
