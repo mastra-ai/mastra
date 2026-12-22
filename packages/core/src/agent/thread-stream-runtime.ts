@@ -938,6 +938,8 @@ type AgentThreadRuntimeState = {
   preparedRunsById: Map<string, PreparedThreadRun>;
   resumeTailsByRunId: Map<string, Promise<void>>;
   abortedRunIds: Set<string>;
+  /** Durable runs started here that wait for the thread, with the run each waits for. A thread abort stops that one. */
+  awaitedRunIds: Map<string, string>;
   resumeFencedRunIds: Set<string>;
   startingQueuedRunIds: Set<string>;
   /** Run ids an idle `persist` signal holds while its storage write is pending. */
@@ -1330,6 +1332,7 @@ function createRuntimeState(): AgentThreadRuntimeState {
     preparedRunsById: new Map(),
     resumeTailsByRunId: new Map(),
     abortedRunIds: new Set(),
+    awaitedRunIds: new Map(),
     resumeFencedRunIds: new Set(),
     startingQueuedRunIds: new Set(),
     persistingIdleRunIds: new Set(),
@@ -5654,7 +5657,8 @@ export class AgentThreadStreamRuntime {
       this.#cancelPendingSignals(state, key, undefined, pubsub, this.#threadSignalsStore(state, key), forRunId);
     }
     try {
-      if (!runId) return false;
+      // A run that still waits for the thread is not its running reply: the agent stops the run it waits for.
+      if (!runId || (!options.expectedRunId && !options.localOnly && state.awaitedRunIds.has(runId))) return false;
       if (options.localOnly && this.#isParkedRun(state, runId) && !state.preparedRunsById.has(runId)) {
         this.#releaseSupersededParkedRun(state, resolvedPubSub, key, runId);
         return true;
@@ -9355,16 +9359,28 @@ export class AgentThreadStreamRuntime {
     thread: { threadId: string; resourceId?: string },
     runId: string,
     live: boolean,
+    waitingRunId: string,
     pubsub?: PubSub,
     lookup?: AdmissionLookup,
   ): Promise<void> {
-    await this.#waitForRemoteRunToFinish(pubsub, this.#threadKey(thread.resourceId, thread.threadId), runId, false, {
-      agent,
-      threadId: thread.threadId,
-      admitting: true,
-      live,
-      lookup,
-    });
+    const { awaitedRunIds } = this.#getState(pubsub);
+    awaitedRunIds.set(waitingRunId, runId);
+    try {
+      await this.#waitForRemoteRunToFinish(pubsub, this.#threadKey(thread.resourceId, thread.threadId), runId, false, {
+        agent,
+        threadId: thread.threadId,
+        admitting: true,
+        live,
+        lookup,
+      });
+    } finally {
+      awaitedRunIds.delete(waitingRunId);
+    }
+  }
+
+  /** The run that `runId`, a durable run started here, waits for before it gets their thread. */
+  awaitedRunOf(runId: string | undefined, pubsub?: PubSub): string | undefined {
+    return runId === undefined ? undefined : this.#getState(pubsub).awaitedRunIds.get(runId);
   }
 
   /**
@@ -10964,6 +10980,10 @@ export class AgentThreadStreamRuntime {
       },
       abort: abortOptions => {
         const abort = { ...options, ...abortOptions };
+        // Only the agent reaches the run a run started here waits for.
+        if (this.awaitedRunOf(this.getActiveThreadRunId(abort, resolvedPubSub), resolvedPubSub)) {
+          return agent.abortThreadStream(abort);
+        }
         // A parked storage-backed run is closed as the agent's own abort closes it.
         return this.abortThread(
           abort,

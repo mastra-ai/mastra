@@ -767,12 +767,14 @@ describe('a thread runs one turn at a time across servers', () => {
         const done = owner.next('done');
         d.release('first');
 
-      expect(await done).toMatchObject({ reply: 'noted' });
-      expect(d.events('model-open').filter(call => call.signal)).toEqual([]);
-      expect(await storedWith(d, 'SIGNAL_T kept')).toBe(1);
-      expect(await storedWith(d, 'SIGNAL_T dropped')).toBe(0);
-      expect(await d.pendingSignals()).toEqual([]);
-    }, 180_000);
+        expect(await done).toMatchObject({ reply: 'noted' });
+        expect(d.events('model-open').filter(call => call.signal)).toEqual([]);
+        expect(await storedWith(d, 'SIGNAL_T kept')).toBe(1);
+        expect(await storedWith(d, 'SIGNAL_T dropped')).toBe(0);
+        expect(await d.pendingSignals()).toEqual([]);
+      },
+      180_000,
+    );
 
     // The rule of #34045, on a server that never saw the thread.
     it.each(['wake', 'persist', 'discard'])(
@@ -2173,6 +2175,52 @@ describe('a thread runs one turn at a time across servers', () => {
       },
       180_000,
     );
+
+    // The user stops the reply that runs, whichever server is asked; the turn waiting behind it then runs.
+    it.each([
+      ['where the reply runs', 'owner'],
+      ['where the other turn waits', 'waiter'],
+      ['that saw neither', 'cold'],
+    ])(
+      'stops the running reply and not the turn waiting behind it, asked on the server %s',
+      async (_, asked) => {
+        const d = await start(engine);
+        const [owner, waiter] = await Promise.all([d.server('owner'), d.server('waiter')]);
+        d.hold('first');
+        owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+        const running = owner.next('done');
+        await d.opened('first');
+        waiter.send({ cmd: 'stream', text: 'ask: what is my name?' });
+        const waited = waiter.next('done');
+        expect(await d.waitedOrWent('second')).toBe('waited');
+        const server = { owner, waiter, cold: undefined }[asked] ?? (await d.server('cold', { NO_WORKERS: '1' }));
+        server.send({ cmd: 'abort', ...d.thread });
+        expect(await server.next('abort')).toMatchObject({ aborted: true });
+
+        expect(await d.closed('first')).toMatchObject({ aborted: true });
+        expect((await running).reply).toBe('');
+        const second = await waited;
+        expect(second.error).toBeUndefined();
+        expect(second.reply).toMatch(/^name-known:/);
+        expect(d.events('model-close', 'second').map(call => call.aborted)).toEqual([false]);
+      },
+      180_000,
+    );
+
+    it('stops the running reply and not the turn waiting behind it on the same server', async () => {
+      const d = await start(engine);
+      const server = await d.server('server');
+      d.hold('first');
+      server.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      await d.opened('first');
+      server.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      server.send({ cmd: 'abort', ...d.thread });
+      expect(await server.next('abort')).toMatchObject({ aborted: true });
+      expect(await d.closed('first')).toMatchObject({ aborted: true });
+      await until(() => server.all('done').length === 2, 'both turns to end');
+      expect(server.all('done').map(event => event.reply)).toEqual(['', expect.stringMatching(/^name-known:/)]);
+      expect(d.events('model-close', 'second').map(call => call.aborted)).toEqual([false]);
+    }, 180_000);
 
     // The saved message is announced like a run, but no run and no lease is behind it.
     it.each(['this', 'another'])(

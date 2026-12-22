@@ -10947,11 +10947,21 @@ export class Agent<
     }
   }
 
+  /** `options` for the run holding the thread, named when the thread's run here only waits for it to end. */
+  #abortOfThreadHolder(options: AgentAbortThreadOptions): AgentAbortThreadOptions {
+    if (options.expectedRunId !== undefined || options.localOnly) return options;
+    const pubsub = this.getPubSub();
+    const activeRunId = agentThreadStreamRuntime.getActiveThreadRunId(options, pubsub);
+    const expectedRunId = agentThreadStreamRuntime.awaitedRunOf(activeRunId, pubsub);
+    return expectedRunId ? { ...options, expectedRunId } : options;
+  }
+
   abortThreadStream(options: AgentAbortThreadOptions): boolean {
+    const holderOptions = this.#abortOfThreadHolder(options);
     const aborted = this.#abortThreadStreamLocally(options);
     // The synchronous API cannot report the asynchronous lease-owner lookup.
     if (!aborted && !options.localOnly && this.#engine().abortsRemoteExecutors) {
-      void this.#abortThreadLeaseOwner(options).catch(error => {
+      void this.#abortThreadLeaseOwner(holderOptions).catch(error => {
         this.#mastra?.getLogger?.()?.warn?.('Failed to abort durable agent thread run on another process', {
           agentId: this.id,
           threadId: options.threadId,
@@ -11111,9 +11121,10 @@ export class Agent<
   /** @internal Abort the thread's run even when another process executes it, reporting whether one was asked to stop. */
   async __abortThreadStreamAcrossProcesses(options: AgentAbortThreadOptions): Promise<boolean> {
     if (!this.#engine().abortsRemoteExecutors) return this.abortThreadStream(options);
+    const holderOptions = this.#abortOfThreadHolder(options);
     const aborted = this.#abortThreadStreamLocally(options);
     if (aborted || options.localOnly) return aborted;
-    return this.#abortThreadLeaseOwner(options);
+    return this.#abortThreadLeaseOwner(holderOptions);
   }
 
   /** Stop the lease owner even when this process has no thread subscription. */
@@ -15040,6 +15051,7 @@ export class Agent<
           thread,
           holder,
           live,
+          executionFence.runId,
           this.getPubSub(),
           lookup,
         ),
