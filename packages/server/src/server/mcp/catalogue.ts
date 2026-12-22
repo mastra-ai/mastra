@@ -188,7 +188,7 @@ export async function buildBuiltinMCPTools(
   config: ResolvedBuiltinMCPConfig,
 ): Promise<Record<string, MCPTool>> {
   const { mastra, requestContext } = ctx;
-  const capabilities = await getBuiltinMCPCapabilities(mastra);
+  const capabilities = await getBuiltinMCPCapabilities(mastra, config.toolsets);
   const routeContext: ServerContext = {
     mastra,
     requestContext,
