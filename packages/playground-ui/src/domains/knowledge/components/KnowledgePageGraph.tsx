@@ -111,13 +111,21 @@ const SEQUENCE_STACK = [22, 11] as const;
 /** A farther page drawn as a named circle: an ordinary page surface, its name muted so it reads as further away. */
 const FAR_STYLE: CircleStyle = { '--knowledge-color': 'var(--border-focus)' };
 
-// Every parent-to-child line, the focus's own parent included: one quiet dashed grey with no head. The level
-// icons on the circles already say which way is up, so the lines only have to say "these belong together".
+// Every parent-to-child line, the focus's own parent included: one quiet dashed grey, with an open chevron at the
+// child so each line still says which way it runs.
 const HIERARCHY_EDGE_STYLE = {
   stroke: 'var(--foreground)',
   strokeOpacity: 0.3,
   strokeDasharray: '4 4',
   strokeWidth: 1,
+};
+const HIERARCHY_ARROW_COLOR = 'var(--muted-foreground)';
+const HIERARCHY_ARROW = {
+  type: MarkerType.Arrow,
+  color: HIERARCHY_ARROW_COLOR,
+  width: 12,
+  height: 12,
+  strokeWidth: 1.5,
 };
 const MENTION_EDGE_COLOR = 'var(--chart-blue)';
 // Grants: purple dash-dot from the principal scope to the scope it reaches, so neither colour nor pattern
@@ -931,6 +939,14 @@ function branchColorsOfDots(laidOut: {
   return [...colors];
 }
 
+/** The head on a line that isn't a link of the focused page or a mention: a no-access line ends in its bar instead. */
+function lineHead(kinds: { grant: boolean; denial: boolean; link: boolean }) {
+  if (kinds.grant) return GRANT_ARROW;
+  if (kinds.denial) return undefined;
+  if (kinds.link) return LINK_ARROW;
+  return HIERARCHY_ARROW;
+}
+
 /** The legend row a line that isn't a link of the focused page belongs to. */
 function lineKind(kinds: { mention: boolean; grant: boolean; denial: boolean; link: boolean }): EdgeStyleKey {
   if (kinds.mention) return 'mention';
@@ -963,11 +979,21 @@ function LegendRow({ mark, label, testId }: { mark: ReactNode; label: ReactNode;
   );
 }
 
-function LegendLine({ style, head }: { style: SVGProps<SVGLineElement>; head?: string }) {
+function LegendLine({ style, head, chevron }: { style: SVGProps<SVGLineElement>; head?: string; chevron?: string }) {
   return (
     <svg width="16" height="8" aria-hidden className="shrink-0">
-      <line x1="0" y1="4" x2={head ? 12 : 16} y2="4" {...style} strokeWidth={1.25} />
+      <line x1="0" y1="4" x2={head ? 12 : 15} y2="4" {...style} strokeWidth={1.25} />
       {head ? <polygon points="11,1 16,4 11,7" fill={head} /> : null}
+      {chevron ? (
+        <polyline
+          points="11,1 15,4 11,7"
+          fill="none"
+          stroke={chevron}
+          strokeWidth="1.25"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ) : null}
     </svg>
   );
 }
@@ -1112,7 +1138,12 @@ function GraphLegend({
         {drawn.has('hierarchy') ? (
           <LegendRow
             testId="knowledge-legend-hierarchy"
-            mark={<LegendLine style={{ ...HIERARCHY_EDGE_STYLE, strokeDasharray: '3 2', strokeOpacity: 0.6 }} />}
+            mark={
+              <LegendLine
+                style={{ ...HIERARCHY_EDGE_STYLE, strokeDasharray: '3 2', strokeOpacity: 0.6 }}
+                chevron={HIERARCHY_ARROW_COLOR}
+              />
+            }
             label="Parent and child"
           />
         ) : null}
@@ -1899,11 +1930,7 @@ function KnowledgePageGraphInner({
             ? DIRECTION_ARROW[direction]
             : mention
               ? { type: MarkerType.ArrowClosed, color: MENTION_EDGE_COLOR, width: 14, height: 14 }
-              : grant
-                ? GRANT_ARROW
-                : link
-                  ? LINK_ARROW
-                  : undefined,
+              : lineHead({ grant, denial, link }),
         };
       });
     return { flowEdges, drawnEdgeStyles: drawn };

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, fireEvent, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '../../../../test/render';
@@ -450,15 +451,19 @@ describe('KnowledgePageGraph', () => {
       expect(parent?.style.strokeDasharray).toBe('4 4');
     });
 
-    it('draws parent lines with no head, and keeps the head on a mention', async () => {
+    it('points each parent line at its child with an open chevron, unlike the filled head on a mention', async () => {
       const { container } = renderGraph({ pages: withBilling, edges: mention });
       await screen.findAllByTestId('knowledge-page-node');
-      const head = (edgeId: string) =>
-        container
-          .querySelector<SVGPathElement>(`[data-id="${edgeId}"] path.react-flow__edge-path`)
-          ?.getAttribute('marker-end');
-      expect(head('parent:org->refunds')).toBeFalsy();
-      expect(head('mention:refunds->billing')).toBeTruthy();
+      const markerOf = (edgeId: string) => {
+        const path = container.querySelector<SVGPathElement>(`[data-id="${edgeId}"] path.react-flow__edge-path`);
+        const ref = path?.getAttribute('marker-end')?.match(/^url\('#(.*)'\)$/)?.[1];
+        return [...container.querySelectorAll('marker')].find(marker => marker.id === ref);
+      };
+      const parent = markerOf('parent:org->refunds');
+      const mentionHead = markerOf('mention:refunds->billing');
+      expect(parent?.querySelector('polyline')?.getAttribute('fill')).toBe('none');
+      expect(mentionHead).toBeTruthy();
+      expect(mentionHead?.id).not.toBe(parent?.id);
     });
 
     it('reports both ends and where it was clicked when a mention line is clicked', async () => {
