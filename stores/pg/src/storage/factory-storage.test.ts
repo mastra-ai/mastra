@@ -30,6 +30,41 @@ describe('PgFactoryStorage capabilities', () => {
     }
   });
 
+  it.each(['one instance is', 'separate instances are'])(
+    'creates a collection once when %s asked for it concurrently',
+    async mode => {
+      const storages = Array.from(
+        { length: mode === 'one instance is' ? 1 : 6 },
+        () => new PgFactoryStorage({ connectionString }),
+      );
+      const pool = storages[0]!.authDatabase().pool;
+      const tables = Array.from({ length: 10 }, (_, round) => `concurrent_init_${round}`);
+      const drop = () => pool.query(`DROP TABLE IF EXISTS ${tables.join(', ')}`);
+
+      try {
+        await drop();
+        for (const table of tables) {
+          const schema: CollectionSchema = {
+            name: table,
+            columns: { id: { type: 'uuid-pk' }, org_id: { type: 'text' }, name: { type: 'text' } },
+            uniqueIndexes: [{ name: `${table}_name_idx`, columns: ['org_id', 'name'] }],
+            indexes: [{ name: `${table}_org_idx`, columns: ['org_id'] }],
+          };
+          await Promise.all(
+            Array.from({ length: 6 }, (_, i) => storages[i % storages.length]!.ensureCollections([schema])),
+          );
+          const { rows } = await pool.query('SELECT indexname FROM pg_indexes WHERE tablename = $1 ORDER BY 1', [
+            table,
+          ]);
+          expect(rows.map(row => row.indexname)).toEqual([`${table}_name_idx`, `${table}_org_idx`, `${table}_pkey`]);
+        }
+      } finally {
+        await drop();
+        await Promise.all(storages.map(storage => storage.close()));
+      }
+    },
+  );
+
   it('retries serializable transactions after serialization failures', async () => {
     const storage = new PgFactoryStorage({ connectionString });
     const serializationFailure = Object.assign(new Error('serialization failure'), { code: '40001' });

@@ -516,6 +516,60 @@ describe('DuckDBVector', () => {
         expect(await matchingIds({})).toEqual(['delete-num']);
       });
     });
+
+    // A plain Date used to compile to no condition, so a filtered delete cleared the index. (#34061)
+    describe('date operands', () => {
+      const jan = new Date('2024-01-01T00:00:00.000Z');
+      const feb = new Date('2024-02-01T00:00:00.000Z');
+
+      beforeEach(async () => {
+        await seed([
+          { id: 'jan', metadata: { createdAt: jan } },
+          { id: 'feb', metadata: { createdAt: feb } },
+        ]);
+      });
+
+      it.each<[string, DuckDBVectorFilter, string[]]>([
+        ['plain date', { createdAt: jan }, ['jan']],
+        ['$eq', { createdAt: { $eq: jan } }, ['jan']],
+        ['$ne', { createdAt: { $ne: jan } }, ['feb']],
+        ['$in', { createdAt: { $in: [jan] } }, ['jan']],
+        ['$nin', { createdAt: { $nin: [jan] } }, ['feb']],
+      ])('matches by date with %s', async (_name, filter, expected) => {
+        expect(await matchingIds(filter)).toEqual(expected);
+      });
+
+      it('deletes only the rows with that date', async () => {
+        await vectorDB.deleteVectors({ indexName: scalarIndexName, filter: { createdAt: jan } });
+        expect(await matchingIds({})).toEqual(['feb']);
+      });
+
+      it('updates only the rows with that date', async () => {
+        await vectorDB.updateVector({
+          indexName: scalarIndexName,
+          filter: { createdAt: jan },
+          update: { metadata: { touched: true } },
+        });
+        expect(await metadataById('jan')).toEqual({ touched: true });
+        expect(await metadataById('feb')).toEqual({ createdAt: feb.toISOString() });
+      });
+
+      it.each<[string, any]>([
+        ['an empty field condition', { createdAt: {} }],
+        ['an empty $and', { $and: [] }],
+        ['an $and of empty filters', { $and: [{}] }],
+        ['an $or with an empty branch', { $or: [{ createdAt: jan }, {}] }],
+      ])('refuses to delete or update with %s', async (_name, filter) => {
+        await expect(vectorDB.deleteVectors({ indexName: scalarIndexName, filter })).rejects.toThrow(
+          'matches every vector',
+        );
+        await expect(
+          vectorDB.updateVector({ indexName: scalarIndexName, filter, update: { metadata: { touched: true } } }),
+        ).rejects.toThrow('matches every vector');
+        expect(await matchingIds({})).toEqual(['feb', 'jan']);
+        expect(await metadataById('jan')).toEqual({ createdAt: jan.toISOString() });
+      });
+    });
   });
 
   describe('DuckDB-Specific Features', () => {

@@ -36,7 +36,17 @@ const initialMessages: DemoMessage[] = [
 const meta: Meta<typeof MessageScroller> = {
   title: 'Design System/Layout/MessageScroller',
   component: MessageScroller,
-  parameters: { layout: 'centered' },
+  parameters: {
+    layout: 'centered',
+    // The stories lay out their own examples, so there are no props to change here.
+    controls: { disable: true },
+    docs: {
+      description: {
+        component:
+          'The scrolling area of a conversation. It keeps your place when older messages load above, and its button takes you back to the latest one.',
+      },
+    },
+  },
 };
 
 export default meta;
@@ -104,6 +114,7 @@ function MessageScrollerDemo({ autoScroll = false }: { autoScroll?: boolean }) {
   );
 }
 
+/** A new turn scrolls into view, and loading older history keeps your place. */
 export const Conversation: Story = {
   render: () => <MessageScrollerDemo />,
   play: async ({ canvasElement }) => {
@@ -115,10 +126,12 @@ export const Conversation: Story = {
   },
 };
 
+/** With `autoScroll`, the view also stays at the end while a reply grows. */
 export const AutoFollow: Story = {
   render: () => <MessageScrollerDemo autoScroll />,
 };
 
+/** Nothing to scroll, so both buttons stay hidden. */
 export const InactiveControls: Story = {
   render: () => (
     <MessageScrollerProvider>

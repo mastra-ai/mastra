@@ -141,20 +141,22 @@ export class PlatformAgentConfigConflictError extends MastraPlatformError {
   }
 }
 
-const unknownBlock = z.looseObject({ type: z.string() });
+const unknownBlock = z.object({ type: z.string() }).passthrough();
 const storedInstructions = z.union([z.string(), z.array(unknownBlock)]);
-const detailsSchema = z.looseObject({
-  name: z.string(),
-  description: z.string().nullish(),
-  instructions: z.unknown().optional(),
-  storedInstructions: storedInstructions.nullish(),
-  provider: z.string().nullish(),
-  modelId: z.string().nullish(),
-  tools: z.record(z.string(), z.unknown()).nullish(),
-  metadata: z.looseObject({}).nullish(),
-  attachedSkills: z.array(z.object({ id: z.string(), label: z.string().nullish() })).nullish(),
-  attachedConnections: z.array(z.looseObject({ id: z.string() })).nullish(),
-});
+const detailsSchema = z
+  .object({
+    name: z.string(),
+    description: z.string().nullish(),
+    instructions: z.unknown().optional(),
+    storedInstructions: storedInstructions.nullish(),
+    provider: z.string().nullish(),
+    modelId: z.string().nullish(),
+    tools: z.record(z.string(), z.unknown()).nullish(),
+    metadata: z.object({}).passthrough().nullish(),
+    attachedSkills: z.array(z.object({ id: z.string(), label: z.string().nullish() })).nullish(),
+    attachedConnections: z.array(z.object({ id: z.string() }).passthrough()).nullish(),
+  })
+  .passthrough();
 const stringList = z.array(z.string());
 
 const ids = (list: z.ZodArray<z.ZodString>) =>
@@ -351,7 +353,9 @@ export class PlatformAgentConfiguration {
     });
     const parsed = z
       .object({
-        skills: z.array(z.looseObject({ id: z.string(), name: z.string(), description: z.string().nullish() })),
+        skills: z.array(
+          z.object({ id: z.string(), name: z.string(), description: z.string().nullish() }).passthrough(),
+        ),
         total: z.number(),
         page: z.number(),
         perPage: z.number().or(z.literal(false)),

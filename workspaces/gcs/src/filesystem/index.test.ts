@@ -750,15 +750,36 @@ describe('GCSFilesystem SDK Operations', () => {
       const mockFile = mockBucket.file();
       // copy
       mockFile.copy.mockResolvedValueOnce(undefined);
-      // deleteFile → isDirectory check
-      mockBucket.getFiles.mockResolvedValueOnce([[]]);
-      // deleteFile → file.delete (with force: true)
+      // file.delete (with force: true)
       mockFile.delete.mockResolvedValueOnce(undefined);
 
       await fs.moveFile('/src.txt', '/dest.txt');
 
       expect(mockFile.copy).toHaveBeenCalled();
       expect(mockFile.delete).toHaveBeenCalled();
+    });
+
+    it('refuses to move a file onto itself', async () => {
+      mockFile.exists.mockResolvedValueOnce([true]);
+
+      await expect(fs.moveFile('/a.txt', 'a.txt')).rejects.toMatchObject({ name: 'FileExistsError' });
+      expect(mockFile.delete).not.toHaveBeenCalled();
+    });
+
+    it('throws FileNotFoundError when only keys under the path exist', async () => {
+      mockFile.exists.mockResolvedValue([false]);
+      mockBucket.getFiles.mockResolvedValue([[{ name: 'a/keep.txt' }]]);
+
+      await expect(fs.moveFile('/a', 'a')).rejects.toMatchObject({ name: 'FileNotFoundError' });
+    });
+
+    it('deletes only the source key when other keys share its prefix', async () => {
+      mockBucket.getFiles.mockResolvedValue([[{ name: 'a/keep.txt' }]]);
+
+      await fs.moveFile('/a', '/z');
+
+      expect(mockBucket.deleteFiles).not.toHaveBeenCalled();
+      expect(mockFile.delete).toHaveBeenCalledOnce();
     });
   });
 

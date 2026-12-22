@@ -1447,7 +1447,8 @@ export class InternalMastraMCPClient extends MastraBase {
         continue;
       }
 
-      if (failedTransport && this.transport && this.transport !== failedTransport) {
+      // A call that started with no transport (the old one already closed) treats any live one as its replacement.
+      if (this.transport && this.transport !== failedTransport) {
         this.log('debug', 'Connection was already replaced after the failed operation; skipping reconnect');
         return;
       }

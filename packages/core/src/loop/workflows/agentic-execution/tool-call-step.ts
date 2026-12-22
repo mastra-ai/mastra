@@ -130,6 +130,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
   returnScorerData,
   autoResumeSuspendedTools,
   mastra,
+  snapshotMastra,
   requireToolApproval: requireToolApprovalFromFactory,
   actor,
   mcp,
@@ -156,7 +157,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
           : (callerAbortSignal ?? options?.abortSignal);
       // Resolve run-scoped state from either the Mastra-managed RunScope (production
       // path via loop.ts hydration) or the legacy `_internal` bag (tests).
-      const scopeCtx: RunScopeContext = { mastra, runId, _internal };
+      const scopeCtx: RunScopeContext = { mastra: mastra ?? snapshotMastra, runId, _internal };
       const isEagerExecution = Boolean((executionContext as any)[EAGER_TOOL_EXECUTION_MARKER]);
       // Present only on an eager dispatch. Marked before bailing out, so the dispatcher
       // can reject a settlement whose bailout the tool swallowed.
