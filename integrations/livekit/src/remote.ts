@@ -95,7 +95,7 @@ async function safeReadBody(response: Response): Promise<object | null> {
     if (!text) return null;
     try {
       const parsed: unknown = JSON.parse(text);
-      return parsed && typeof parsed === 'object' ? (parsed as object) : { message: String(parsed) };
+      return parsed && typeof parsed === 'object' ? parsed : { message: String(parsed) };
     } catch {
       return { message: text };
     }
@@ -140,7 +140,7 @@ export async function* readMastraSSE(
         } catch {
           continue; // tolerate a stray non-JSON line
         }
-        if (json && typeof json === 'object') yield json as RawChunk;
+        if (json && typeof json === 'object') yield json;
       }
     }
   } finally {
@@ -277,7 +277,7 @@ export function createRemoteAgentReplyGenerator(options: RemoteAgentReplyGenerat
               }
 
               for await (const chunk of readMastraSSE(
-                response.body as unknown as globalThis.ReadableStream<Uint8Array>,
+                response.body,
                 abortController.signal,
               )) {
                 if (cancelled) break;

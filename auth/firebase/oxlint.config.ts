@@ -1,5 +1,5 @@
 import { defineConfig } from 'oxlint';
-import rootConfig from '../../oxlint.config.ts';
+import rootConfig, { noExplicitAny, noUselessCasts } from '../../oxlint.config.ts';
 
 const noCoreImports = [
   'error',
@@ -24,5 +24,7 @@ export default defineConfig({
       files: ['src/**/*.{ts,tsx,js,jsx}'],
       rules: { 'no-restricted-imports': noCoreImports },
     },
+    noExplicitAny(['src/**/*.{ts,tsx}']),
+    noUselessCasts(['src/**/*.{ts,tsx}']),
   ],
 });

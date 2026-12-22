@@ -512,7 +512,7 @@ function parseGithubRepo(cloneUrl: string): { owner: string; repo: string } | un
 export async function resolveDefaultBranchHead(
   cloneUrl: string,
   token?: string,
-  execute: GitExec = execFileAsync as GitExec,
+  execute: GitExec = execFileAsync,
   fetchImpl: typeof fetch = fetch,
 ): Promise<string | undefined> {
   const github = parseGithubRepo(cloneUrl);

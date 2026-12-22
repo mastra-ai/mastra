@@ -34,19 +34,19 @@ export function getTokenIssuer(decoded: JwtPayload | null) {
   return decoded.payload.iss;
 }
 
-export async function verifyHmac(accessToken: string, secret: string, options?: JWTVerifyOptions) {
+export async function verifyHmac(accessToken: string, secret: string, options?: JWTVerifyOptions): Promise<JwtPayload> {
   if (!(await decodeToken(accessToken))) throw new Error('Invalid token');
 
   const { payload } = await jwtVerify(accessToken, new TextEncoder().encode(secret), {
     ...options,
     algorithms: HMAC_ALGORITHMS,
   });
-  return payload as JwtPayload;
+  return payload;
 }
 
-export async function verifyJwks(accessToken: string, jwksUri: string) {
+export async function verifyJwks(accessToken: string, jwksUri: string): Promise<JwtPayload> {
   if (!(await decodeToken(accessToken))) throw new Error('Invalid token');
 
   const { payload } = await jwtVerify(accessToken, createRemoteJWKSet(new URL(jwksUri)));
-  return payload as JwtPayload;
+  return payload;
 }

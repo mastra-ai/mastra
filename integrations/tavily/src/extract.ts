@@ -62,12 +62,12 @@ export function createTavilyExtractTool(config?: TavilyClientOptions) {
       });
 
       return {
-        results: ((response.results || []) as any[]).map(r => ({
+        results: (response.results || []).map(r => ({
           url: r.url,
           rawContent: r.rawContent,
           images: r.images || undefined,
         })),
-        failedResults: ((response.failedResults || []) as any[]).map(r => ({
+        failedResults: (response.failedResults || []).map(r => ({
           url: r.url,
           error: r.error,
         })),

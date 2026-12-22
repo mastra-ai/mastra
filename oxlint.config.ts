@@ -1,6 +1,36 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'oxlint';
 
+// Tests keep their casts: partial mocks and invalid input need them.
+const castTestFiles = [
+  '**/*.{test,spec,test-d,mock}.*',
+  '**/__tests__/**',
+  '**/__fixtures__/**',
+  '**/test-utils/**',
+  '**/_test-utils/**',
+  '**/tests/**',
+];
+
+/**
+ * Flags casts and `!` that don't change a type (`user as User` when `user` is already a `User`).
+ *
+ * `pnpm lint` runs before packages are built, so types imported from another workspace package are unresolved there and
+ * needed casts to them can look useless. Add a package only when `lint` passes both before and after `turbo build`.
+ * Don't trust `--fix` blindly: a cast in a `return` can be what sets a public function's inferred type.
+ */
+export const noUselessCasts = (files: string[], excludeFiles: string[] = []) => ({
+  files,
+  excludeFiles: [...castTestFiles, ...excludeFiles],
+  rules: { 'typescript/no-unnecessary-type-assertion': 'error' as const },
+});
+
+/** Bans explicit `any`, including `as any`, in packages whose source has none. Not type-aware, so it needs no build. */
+export const noExplicitAny = (files: string[]) => ({
+  files,
+  excludeFiles: castTestFiles,
+  rules: { 'typescript/no-explicit-any': 'error' as const },
+});
+
 export default defineConfig({
   plugins: ['import', 'unicorn', 'react', 'typescript', 'vitest'],
   // Absolute specifier: package configs extend this one, and oxlint rejects relative ones there.
@@ -180,6 +210,26 @@ export default defineConfig({
         'typescript/no-misused-promises': ['error', { checksVoidReturn: false }],
       },
     },
+    // These globs only reach packages without their own oxlint config. Packages and folders that have one (auth/*,
+    // stores, voice, ...) call the helpers there, because oxlint resolves globs from the config that extends this one.
+    noUselessCasts([
+      'auth/neon/src/**/*.{ts,tsx}',
+      'browser/{browser-viewer,firecrawl,stagehand}/src/**/*.{ts,tsx}',
+      'code-mode/{isolated-vm,quickjs}/src/**/*.{ts,tsx}',
+      'deployers/*/src/**/*.{ts,tsx}',
+      'integrations/*/src/**/*.{ts,tsx}',
+      'observability/{arize,arthur,deepeval,laminar,langfuse,otel-bridge,posthog,sentry}/src/**/*.{ts,tsx}',
+      'packages/{_changeset-cli,_external-types,_llm-recorder,loggers,mcp-docs-server,mcp-registry-registry}/src/**/*.{ts,tsx}',
+      'packages/_internals/{auth,deployer,factory-contract,find-workspaces,icons,workspace}/src/**/*.{ts,tsx}',
+      'packages/_vendored/*/src/**/*.{ts,tsx}',
+      'pubsub/*/src/**/*.{ts,tsx}',
+      'workspaces/*/src/**/*.{ts,tsx}',
+    ]),
+    noExplicitAny([
+      'auth/neon/src/**/*.{ts,tsx}',
+      'integrations/*/src/**/*.{ts,tsx}',
+      'workspaces/*/src/**/*.{ts,tsx}',
+    ]),
     {
       files: [
         '**/tests/**',

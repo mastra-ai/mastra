@@ -438,7 +438,7 @@ export class OtelBridge extends BaseExporter implements ObservabilityBridge {
       this.logger.debug(`[OtelBridge] Ending OTEL span [mastraId=${mastraSpan.id}] [name=${mastraSpan.name}]`);
 
       // Use SpanConverter to get consistent span formatting with otel-exporter
-      const readableSpan = await this.spanConverter!.convertSpan(mastraSpan);
+      const readableSpan = await this.spanConverter.convertSpan(mastraSpan);
 
       // Update span name to match the converter's formatting
       otelSpan.updateName(readableSpan.name);
@@ -569,7 +569,7 @@ export class OtelBridge extends BaseExporter implements ObservabilityBridge {
         provider &&
         typeof provider === 'object' &&
         'getDelegate' in provider &&
-        typeof (provider as { getDelegate: unknown }).getDelegate === 'function'
+        typeof provider.getDelegate === 'function'
       ) {
         provider = (provider as { getDelegate: () => unknown }).getDelegate();
       }
@@ -577,7 +577,7 @@ export class OtelBridge extends BaseExporter implements ObservabilityBridge {
         provider &&
         typeof provider === 'object' &&
         'forceFlush' in provider &&
-        typeof (provider as { forceFlush: unknown }).forceFlush === 'function'
+        typeof provider.forceFlush === 'function'
       ) {
         await (provider as { forceFlush: () => Promise<void> }).forceFlush();
         this.logger.debug(`[OtelBridge] Flushed ${label} provider`);

@@ -1,5 +1,5 @@
 import { defineConfig } from 'oxlint';
-import rootConfig from '../oxlint.config.ts';
+import rootConfig, { noUselessCasts } from '../oxlint.config.ts';
 
 export default defineConfig({
   extends: [rootConfig],
@@ -14,6 +14,9 @@ export default defineConfig({
     'pg/**/performance-test.ts',
   ],
   overrides: [
+    noUselessCasts([
+      '{astra,chroma,opensearch,pinecone,qdrant,turbopuffer,turso,vectorize,weaviate}/src/**/*.{ts,tsx}',
+    ]),
     {
       // ESLint never linted these (the root ignorePatterns reached it relative to each package), only oxlint did.
       files: ['azure-ai-search/examples/**'],

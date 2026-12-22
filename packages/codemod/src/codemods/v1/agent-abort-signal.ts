@@ -1,11 +1,4 @@
-import type {
-  ObjectProperty,
-  Property,
-  ObjectExpression,
-  SpreadElement,
-  ObjectMethod,
-  SpreadProperty,
-} from 'jscodeshift';
+import type { ObjectProperty, Property, SpreadElement, ObjectMethod, SpreadProperty } from 'jscodeshift';
 import { createTransformer } from '../lib/create-transformer';
 import { trackClassInstances } from '../lib/utils';
 
@@ -73,7 +66,7 @@ export default createTransformer((_fileInfo, _api, _options, context) => {
     if (!modelSettingsProp || modelSettingsProp.value?.type !== 'ObjectExpression') return;
     if (modelSettingsIndex === -1) return;
 
-    const modelSettingsValue = modelSettingsProp.value as ObjectExpression;
+    const modelSettingsValue = modelSettingsProp.value;
 
     // Find abortSignal property inside modelSettings
     let abortSignalProp: Property | ObjectProperty | undefined;

@@ -106,7 +106,7 @@ export function getErrorFromUnknown<SERIALIZABLE extends boolean = true>(
 
     error = new Error(errorMessage, errorCause ? { cause: errorCause } : undefined);
 
-    Object.assign(error as Error, unknown);
+    Object.assign(error, unknown);
     error.stack = 'stack' in unknown && typeof unknown.stack === 'string' ? unknown.stack : undefined;
   } else if (unknown && typeof unknown === 'string') {
     error = new Error(unknown);

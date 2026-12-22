@@ -712,7 +712,7 @@ export function runAppleContainerCli(
   options: AppleContainerCommandRunnerOptions = {},
 ): Promise<AppleContainerCliResult> {
   const handle = new AppleContainerCliProcess(binary, args, options);
-  return handle.wait() as Promise<AppleContainerCliResult>;
+  return handle.wait();
 }
 
 class AppleContainerCliProcess extends ProcessHandle {

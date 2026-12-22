@@ -26,7 +26,7 @@ export async function fetchServersFromRegistry(registryId: string): Promise<Serv
       throw new Error(`Failed to fetch servers from ${registry.servers_url}: ${response.statusText}`);
     }
 
-    const data = (await response.json()) as unknown;
+    const data: unknown = await response.json();
 
     // If the registry has a custom post-processing function, use it
     if (registry.postProcessServers) {

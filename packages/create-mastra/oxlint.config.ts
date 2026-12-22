@@ -1,6 +1,6 @@
 import { e18ePlugin, e18eRules } from '@internal/lint/e18e';
 import { defineConfig } from 'oxlint';
-import rootConfig from '../../oxlint.config.ts';
+import rootConfig, { noUselessCasts } from '../../oxlint.config.ts';
 
 export default defineConfig({
   extends: [rootConfig],
@@ -9,4 +9,5 @@ export default defineConfig({
   rules: {
     ...e18eRules,
   },
+  overrides: [noUselessCasts(['src/**/*.{ts,tsx}'])],
 });

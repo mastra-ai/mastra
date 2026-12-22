@@ -158,7 +158,7 @@ export class ElevenLabsVoice extends MastraVoice {
     return await this.getSpeechClient().generate({
       text,
       voice: speaker,
-      model_id: this.speechModel?.name as ElevenLabsModel,
+      model_id: this.speechModel?.name,
       stream: true,
       ...(options?.outputFormat && { output_format: options.outputFormat as any }),
     });

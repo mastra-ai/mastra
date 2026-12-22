@@ -2,7 +2,6 @@ import type { ToolsInput } from '@mastra/core/agent';
 import type { Mastra } from '@mastra/core/mastra';
 import type { ApiRoute } from '@mastra/core/server';
 import { MastraServer } from '@mastra/hono';
-import type { HonoApp } from '@mastra/hono';
 import { InMemoryTaskStore } from '@mastra/server/a2a/store';
 import { Hono } from 'hono';
 
@@ -111,7 +110,7 @@ async function initApp(mastra: Mastra, tools: ToolsInput, prefix: string): Promi
 
   // Create the MastraServer adapter
   const honoServerAdapter = new MastraServer({
-    app: app as unknown as HonoApp,
+    app: app,
     mastra,
     tools,
     taskStore,

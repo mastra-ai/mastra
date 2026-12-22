@@ -1,9 +1,4 @@
-import type {
-  Ai,
-  Ai_Cf_Openai_Whisper_Large_V3_Turbo_Output,
-  Ai_Cf_Openai_Whisper_Output,
-  Ai_Cf_Openai_Whisper_Tiny_En_Output,
-} from '@cloudflare/workers-types';
+import type { Ai } from '@cloudflare/workers-types';
 import { MastraVoice } from '@internal/voice';
 import Cloudflare from 'cloudflare';
 
@@ -12,11 +7,6 @@ interface CloudflareListenOptions {
   model?: '@cf/openai/whisper-tiny-en' | '@cf/openai/whisper' | '@cf/openai/whisper-large-v3-turbo';
   account_id?: string;
 }
-
-type CloudflareListenOutput =
-  | Ai_Cf_Openai_Whisper_Tiny_En_Output
-  | Ai_Cf_Openai_Whisper_Large_V3_Turbo_Output
-  | Ai_Cf_Openai_Whisper_Output;
 
 const defaultListeningModel = {
   model: '@cf/openai/whisper-large-v3-turbo' as const,
@@ -89,9 +79,9 @@ export class CloudflareVoice extends MastraVoice {
     // Use native binding if available, otherwise use REST API
     if (this.binding) {
       // Using Workers AI binding
-      const response = (await this.binding.run(model, {
+      const response = await this.binding.run(model, {
         audio: base64Audio,
-      })) as CloudflareListenOutput;
+      });
       return response.text;
     } else if (this.client) {
       // Using REST API client

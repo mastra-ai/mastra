@@ -14,7 +14,7 @@ import type {
   SSOLoginConfig,
 } from '@internal/auth';
 import { getRequestHeader } from '@internal/auth';
-import type { MastraAuthOAuthMetadata, MastraAuthProviderOptions } from '@internal/auth/provider';
+import type { MastraAuthOAuthMetadata } from '@internal/auth/provider';
 import { MastraAuthProvider } from '@internal/auth/provider';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 
@@ -210,7 +210,7 @@ export class MastraAuthOkta
       );
     }
 
-    this.registerOptions(options as MastraAuthProviderOptions<OktaUser>);
+    this.registerOptions(options);
   }
 
   // ============================================================================

@@ -54,11 +54,11 @@ export function describeOptionsError(error: z.ZodError): string {
           return issue.keys.map(name => texts.unknownOption(where === '' ? name : `${where}.${name}`)).join('; ');
         case 'too_small': {
           const bound = issue.inclusive ? texts.BOUNDS.atLeast : texts.BOUNDS.moreThan;
-          return texts.mustBe(subject, bound, formatNumber(issue.minimum as number));
+          return texts.mustBe(subject, bound, formatNumber(issue.minimum));
         }
         case 'too_big': {
           const bound = issue.inclusive ? texts.BOUNDS.atMost : texts.BOUNDS.lessThan;
-          return texts.mustBe(subject, bound, formatNumber(issue.maximum as number));
+          return texts.mustBe(subject, bound, formatNumber(issue.maximum));
         }
         case 'invalid_type':
           return texts.mustBeType(subject, texts.TYPE_NAMES[issue.expected] ?? issue.expected);

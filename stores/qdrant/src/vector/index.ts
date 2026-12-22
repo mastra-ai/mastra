@@ -458,9 +458,7 @@ export class QdrantVector extends MastraVector {
       return {
         dimension: config.params.vectors?.size as number,
         count: points_count || 0,
-        metric: (Object.keys(DISTANCE_MAPPING) as (keyof typeof DISTANCE_MAPPING)[]).find(
-          key => DISTANCE_MAPPING[key] === distance,
-        ) as IndexStats['metric'],
+        metric: Object.keys(DISTANCE_MAPPING).find(key => DISTANCE_MAPPING[key] === distance) as IndexStats['metric'],
       };
     } catch (error) {
       throw new MastraError(

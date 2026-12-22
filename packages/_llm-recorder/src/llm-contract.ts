@@ -242,7 +242,7 @@ function compareSchemas(
     for (const key of Object.keys(expected.properties)) {
       if (key in (actual.properties || {})) {
         const fieldPath = currentPath ? `${currentPath}.${key}` : key;
-        compareSchemas(expected.properties[key]!, actual.properties![key]!, fieldPath, options, differences);
+        compareSchemas(expected.properties[key]!, actual.properties[key]!, fieldPath, options, differences);
       }
     }
   }

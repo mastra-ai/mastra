@@ -72,7 +72,7 @@ function defaultExec(request: FakeExecRequest, activeMounts: Set<string>): FakeE
   const argv = [...request.argv];
   if (argv[0] === 'env') {
     argv.shift();
-    while (argv.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0]!)) argv.shift();
+    while (argv.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0])) argv.shift();
   }
   // The provider's re-mount probe: report mount paths that are no longer mountpoints.
   const script = argv[0] === '/bin/bash' && argv[1] === '-c' ? argv[2] : undefined;
@@ -107,10 +107,10 @@ export function createFakeBridge(options: { apiToken?: string; baseUrl?: string 
       bridge.files.clear();
       bridge.activeMounts.clear();
     },
-    fetch: (async (input: Parameters<typeof globalThis.fetch>[0], init: RequestInit = {}) => {
+    fetch: async (input: Parameters<typeof globalThis.fetch>[0], init: RequestInit = {}) => {
       const url = String(input);
       const method = (init.method ?? 'GET').toUpperCase();
-      const headers = new Headers(init.headers as ConstructorParameters<typeof Headers>[0]);
+      const headers = new Headers(init.headers);
       const authorization = headers.get('authorization') ?? undefined;
       const bodyText = typeof init.body === 'string' ? init.body : undefined;
       bridge.requests.push({ method, url, authorization, body: bodyText });
@@ -229,7 +229,7 @@ export function createFakeBridge(options: { apiToken?: string; baseUrl?: string 
       }
 
       return new Response('not found', { status: 404 });
-    }) as typeof globalThis.fetch,
+    },
   };
 
   return bridge;

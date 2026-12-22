@@ -98,7 +98,7 @@ function resolveStripper(module: unknown): QuickJsStripTypes {
   for (let depth = 0; depth < 4; depth++) {
     if (typeof candidate === 'function') return candidate as QuickJsStripTypes;
     if (candidate !== null && typeof candidate === 'object' && 'default' in candidate) {
-      candidate = (candidate as { default: unknown }).default;
+      candidate = candidate.default;
       continue;
     }
     break;
@@ -674,7 +674,7 @@ export class QuickJsCodeModeTransport implements CodeModeTransport {
         // Once the context is gone there is nothing left to free, and touching a
         // handle from it would crash the module.
         if (finished) return;
-        abandonedGuestResult = result as VmResultHandles;
+        abandonedGuestResult = result;
       });
 
       pumpJobs();

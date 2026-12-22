@@ -231,7 +231,7 @@ export class ModelsLabVoice extends MastraVoice {
       if (typeof chunk === 'string') {
         chunks.push(Buffer.from(chunk));
       } else {
-        chunks.push(chunk as Buffer);
+        chunks.push(chunk);
       }
     }
     return Buffer.concat(chunks).toString('utf-8');

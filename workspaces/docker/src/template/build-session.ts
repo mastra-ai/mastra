@@ -13,7 +13,7 @@
  * hijacked `/session` endpoint itself and registers both services.
  */
 import { Server, ServerCredentials } from '@grpc/grpc-js';
-import type { ServiceDefinition, UntypedServiceImplementation } from '@grpc/grpc-js';
+import type { ServiceDefinition } from '@grpc/grpc-js';
 import type Docker from 'dockerode';
 import { createAbortError, throwIfAborted } from '../abort';
 
@@ -85,12 +85,12 @@ export function openBuildSession(
             }
             callback(null, { data: Buffer.from(value, 'utf8') });
           },
-        } as UntypedServiceImplementation);
+        });
         server.addService(authService, {
           Credentials(_call: unknown, callback: (err: Error | null, res?: Record<string, never>) => void) {
             callback(null, {});
           },
-        } as UntypedServiceImplementation);
+        });
         resolve({
           id,
           close() {

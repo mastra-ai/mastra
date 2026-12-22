@@ -106,7 +106,7 @@ export default createTransformer((fileInfo: FileInfo, api: API, options: Options
       const filterProp = j.property(
         'init',
         j.identifier('filter'),
-        j.objectExpression([j.property('init', j.identifier('resourceId'), resourceIdProp.value as any)]),
+        j.objectExpression([j.property('init', j.identifier('resourceId'), resourceIdProp.value)]),
       );
 
       // Update the method name

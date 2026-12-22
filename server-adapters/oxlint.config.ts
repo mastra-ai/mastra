@@ -1,5 +1,5 @@
 import { defineConfig } from 'oxlint';
-import rootConfig from '../oxlint.config.ts';
+import rootConfig, { noUselessCasts } from '../oxlint.config.ts';
 
 export default defineConfig({
   extends: [rootConfig],
@@ -16,6 +16,7 @@ export default defineConfig({
     'koa/**/performance-test.ts',
   ],
   overrides: [
+    noUselessCasts(['{elysia,koa,next,tanstack-start}/src/**/*.{ts,tsx}']),
     {
       // ESLint never linted these (the root ignorePatterns reached it relative to each package), only oxlint did.
       files: ['*/examples/**'],
