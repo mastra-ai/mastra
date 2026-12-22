@@ -98,6 +98,8 @@ const meta: Meta<typeof TranscriptQuotes> = {
   component: TranscriptQuotes,
   parameters: {
     layout: 'padded',
+    // The stories lay out their own examples, so there are no props to change here.
+    controls: { disable: true },
     docs: {
       description: {
         component:
@@ -110,6 +112,7 @@ const meta: Meta<typeof TranscriptQuotes> = {
 export default meta;
 type Story = StoryObj<typeof TranscriptQuotes>;
 
+/** Select part of a reply to quote it. */
 export const SelectAndQuote: Story = {
   render: () => (
     <ChatAnnotationsProvider>
@@ -118,6 +121,7 @@ export const SelectAndQuote: Story = {
   ),
 };
 
+/** Quotes waiting to go with the next message. */
 export const WaitingQuotes: Story = {
   render: () => {
     const offPage = { element: document.createElement('p'), start: 0, end: 0, text: '', textBefore: '', textAfter: '' };

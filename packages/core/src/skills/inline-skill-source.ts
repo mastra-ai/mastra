@@ -83,7 +83,10 @@ export class InlineSkillSource implements SkillSource {
     const prefix = 'inline/';
     if (!inputPath.startsWith(prefix)) return null;
 
-    const rest = inputPath.slice(prefix.length).replace(/\/+$/, '');
+    let end = inputPath.length;
+    // A loop, not /\/+$/: that regex is quadratic on a long run of slashes followed by more text.
+    while (end > prefix.length && inputPath[end - 1] === '/') end--;
+    const rest = inputPath.slice(prefix.length, end);
     const slashIdx = rest.indexOf('/');
     const name = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
     const tree = this.#trees.get(name);

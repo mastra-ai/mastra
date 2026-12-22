@@ -386,6 +386,9 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     };
   }
 
+  /** @internal Local counter only. No query, even after this transaction rolled back. */
+  getTransactionStatementCount?(): number | undefined;
+
   /**
    * Runs `operation` against a view of this store whose reads and writes all belong to one
    * transaction: it commits when `operation` resolves and rolls back when it throws, and no other

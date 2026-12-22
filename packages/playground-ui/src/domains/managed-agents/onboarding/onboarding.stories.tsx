@@ -296,7 +296,7 @@ function Onboarding() {
 }
 
 const meta = {
-  title: 'Managed agents/Onboarding',
+  title: 'Managed Agents/Onboarding',
   parameters: {
     layout: 'fullscreen',
     docs: {
@@ -313,6 +313,7 @@ type Story = StoryObj<typeof meta>;
 
 export const Default: Story = { render: () => <Onboarding /> };
 
+/** Continue brings the next step to the front and moves focus to it. */
 export const MovesToTheNextStep: Story = {
   render: () => <Onboarding />,
   play: async ({ canvasElement }) => {

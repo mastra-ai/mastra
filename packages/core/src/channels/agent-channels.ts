@@ -3298,13 +3298,15 @@ function parseLastSender(value: unknown): LastSender | undefined {
 
 /**
  * Folder for saved attachments. A composite filesystem only accepts paths
- * under one of its mounts, so the folder goes in the first writable mount.
+ * under one of its mounts, so the folder goes in the first writable mount. A
+ * "/" mount is used only when no other mount is writable.
  */
 function attachmentDirFor(fs: WorkspaceFilesystem): string | undefined {
   if (!(fs instanceof CompositeFilesystem)) return ATTACHMENT_DIR;
-  // A "/" mount is skipped: CompositeFilesystem only routes the exact path "/" to it.
-  const mount = fs.mountPaths.find(path => path !== '/' && !fs.mounts.get(path)?.readOnly);
-  return mount === undefined ? undefined : `${mount}/${ATTACHMENT_DIR}`;
+  const writable = fs.mountPaths.filter(path => !fs.mounts.get(path)?.readOnly);
+  const mount = writable.find(path => path !== '/') ?? writable[0];
+  if (mount === undefined) return undefined;
+  return mount === '/' ? `/${ATTACHMENT_DIR}` : `${mount}/${ATTACHMENT_DIR}`;
 }
 
 /** Total size of the files under `dir` (0 when the folder doesn't exist yet). */
