@@ -73,6 +73,7 @@ import {
   applyClientToolModelOutput,
   fireClientToolOutputHooks,
 } from '../workflows/prepare-stream/client-tool-output-hooks';
+import type { ThreadAdmitter } from './execution-engine';
 import { authorizeDurableMemory } from './memory-fga';
 import { recordRunSavedMessages } from './run-message-refs';
 import { setRunScorerInstances } from './run-registry';
@@ -276,9 +277,7 @@ export interface PreparationOptions<OUTPUT = undefined> {
    * knows the store's holder reaches it with a row.
    * @internal
    */
-  threadAdmission?: (
-    memory: MastraMemory,
-  ) => Promise<((args: { threadId: string; resourceId: string }) => Promise<void>) | undefined>;
+  threadAdmission?: (memory: MastraMemory) => Promise<ThreadAdmitter | undefined>;
 }
 
 /**

@@ -15132,7 +15132,7 @@ export class Agent<
                   threadId: thread.threadId,
                   runId,
                   consumedIds: [],
-                  fence: { runId, generation: executionFence.generation!, ownerId: executionFence.executionId },
+                  fence: executionFence.runFence,
                 });
                 await agentThreadStreamRuntime.announceUnstartedRun(runId, thread, this.getPubSub());
               };

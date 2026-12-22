@@ -1465,7 +1465,8 @@ export class AgentThreadStreamRuntime {
       }
       // A run without a resource is no signal run: it takes the lease, and its claim says whether it still runs.
       if (store && threadOfKey(key)) {
-        // Bounded like the claim's read: a subscriber's later events wait for this answer.
+        // Bounded like the claim's read: a subscriber's later events wait for this answer. Read first, alone: a
+        // subscriber asks for each past turn it hears again, and those hold no thread, so their claims are never read.
         const holder = await this.#withinGrace(
           store.getSignalRun({ threadId: threadOfKey(key)?.threadId ?? '' }).catch(() => null),
           AGENT_THREAD_LEASE_RENEW_INTERVAL_MS,
@@ -9523,6 +9524,7 @@ export class AgentThreadStreamRuntime {
     };
     const checkClaim = async () => {
       if (settled) return;
+      // Not together with the store's holder, whose read has no deadline: stalled, it would hold up a claim found gone.
       const gone = await claimGone();
       if (settled) return;
       if (gone || (await movedOn())) {
@@ -9544,7 +9546,7 @@ export class AgentThreadStreamRuntime {
       reading = true;
       while (readAgain && !settled) {
         readAgain = false;
-        if ((await movedOn()) || (parkHeard && (await claimGone()))) {
+        if ((await Promise.all([movedOn(), parkHeard && claimGone()])).some(Boolean)) {
           clearRemoteActive();
           finish();
         }
@@ -9595,7 +9597,7 @@ export class AgentThreadStreamRuntime {
         });
       subscribed = true;
       // The thread may have moved on, or a holder read as live let go of it, before this subscription could see it.
-      if (waiter?.admitting && ((await movedOn()) || (waiter.live && (await claimGone())))) finish();
+      if (waiter?.admitting && (await Promise.all([movedOn(), waiter.live && claimGone()])).some(Boolean)) finish();
       // It may have parked before this subscription could see it.
       if (untilSuspended && this.#isSuspendedRun(this.#getState(resolvedPubSub), runId)) {
         outcome = 'suspended';
@@ -10750,7 +10752,8 @@ export class AgentThreadStreamRuntime {
       try {
         const history = await this.#loadThreadHistory(agent, options, admissionLookup);
         // An admitted run holds no lease: the thread's signal run answers, bounded like a lease read.
-        // A run without a resource takes the lease.
+        // A run without a resource takes the lease. Read after the history, as the lease is: read beside it, a turn that
+        // starts while the history loads would not be shown as active.
         const admittedRead = threadOfKey(key)
           ? admittedOrLeased(
               agent,

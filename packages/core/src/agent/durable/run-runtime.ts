@@ -40,7 +40,7 @@ import { getExecutionStreamOwner } from './execution-stream-publisher';
 import { persistDurableRunInput } from './persist-run-input';
 import { endRunSpansWithError, getRunRegistryEntry } from './run-registry';
 import type { ExtendedRunRegistry } from './run-registry';
-import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun } from './stored-signal-drain';
+import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun, savedWorkflowState } from './stored-signal-drain';
 import { createRunGenerationFilter, emitAbortEvent, emitErrorEvent } from './stream-adapter';
 import type { DurableStreamAdapterOptions } from './stream-adapter';
 import type { AgentStreamEvent, DurableAgenticWorkflowInput, RunRegistryEntry } from './types';
@@ -308,7 +308,7 @@ export class DurableRunRuntime {
     }
     if (!snapshot) return;
     await loadMessageListStateForResume({
-      state: (snapshot.context as Record<string, unknown> | undefined)?.__state ?? snapshot.value,
+      state: savedWorkflowState(snapshot),
       getInitData: () => snapshot.context?.input,
       mastra: this.#mastra,
       requestContext,
@@ -798,9 +798,7 @@ export class DurableRunRuntime {
           runId,
           input: endedInput,
           state: outcome.state,
-          ...(fence?.generation !== undefined
-            ? { fence: { runId, generation: fence.generation, ownerId: fence.executionId } }
-            : {}),
+          fence: fence?.runFence,
         });
         if (closing) await closing;
       }
