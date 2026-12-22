@@ -829,7 +829,7 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     30_000,
   );
 
-  it('report how a run aborted after its last step ends, once', async () => {
+  it('report a run aborted after its last step ends once: aborted on the regular loop, finished on a durable engine', async () => {
     const log: Logged[] = [];
     const llm = getMock();
     llm.on({ endpoint: 'chat' }, { content: ANSWER, usage: { input_tokens: 4, output_tokens: 6 } });
@@ -848,10 +848,11 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     }
     result.cleanup?.();
 
-    const terminal = () => sequence(log).filter(entry => entry === 'agent:onFinish' || entry === 'agent:onAbort');
-    await vi.waitFor(() => expect(terminal()).toHaveLength(1));
+    // The regular loop sees the caller's abort once its last step ends. A durable run has finished by then.
+    const expected = isDurableEngineVariant(engine) ? 'agent:onFinish' : 'agent:onAbort';
+    await vi.waitFor(() => expect(sequence(log)).toContain(expected));
     await new Promise(resolve => setTimeout(resolve, 100));
-    expect(terminal()).toHaveLength(1);
+    expect(sequence(log)).toEqual(['agent:onStepFinish', expected]);
   });
 
   it('report a run aborted while it waits for approval', async () => {
