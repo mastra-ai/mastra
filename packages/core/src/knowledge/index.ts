@@ -656,7 +656,7 @@ export class Knowledge extends MastraBase {
     if (full && (!cursor || cursor === probeCursor)) {
       cursor = undefined;
       try {
-        await index.preflight(manifest);
+        await index.preflight(manifest, current?.state.ready === false);
       } catch (error) {
         const reason = pauseReason(error);
         if (!reason) throw error;
@@ -696,7 +696,19 @@ export class Knowledge extends MastraBase {
       // A failed scan cannot activate, but it can still select its first dimension.
       const status = manifest.awaitingFirstPublication ? (failed ? 'failed-first' : 'first') : failed ? 'failed' : 'ok';
       result.nextCursor = `${state?.generation ?? 'empty'}.${status}.${result.nextCursor}`;
-    } else if (state && !failed) await manifest.activate(state.indexName);
+    } else if (state && !failed) {
+      // A final scope walk can finish without sending a single input.
+      if (!state.ready) {
+        try {
+          await index.verifyDimension(manifest, state.dimension);
+        } catch (error) {
+          const reason = pauseReason(error);
+          if (!reason) throw error;
+          return { ...result, [reason]: true, nextCursor: options?.cursor ?? probeCursor };
+        }
+      }
+      await manifest.activate(state.indexName);
+    }
     return result;
   }
 
