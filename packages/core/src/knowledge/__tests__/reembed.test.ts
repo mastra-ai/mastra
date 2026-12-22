@@ -89,6 +89,7 @@ type EmbedderState = {
   calls: number;
   /** Texts containing this word fail permanently (a 400, like an input the provider refuses). */
   reject?: string;
+  rejectionCode?: string | null;
   pauseOn?: string;
   pauseAt?: number;
   beforeEmbed?: (call: number) => Promise<void>;
@@ -145,7 +146,7 @@ function embedder(state: EmbedderState): MastraEmbeddingModel<string> {
           url: 'https://api.voyageai.com/v1/embeddings',
           requestBodyValues: {},
           statusCode: 400,
-          data: { error: { code: 'invalid_input' } },
+          data: { error: { code: state.rejectionCode === undefined ? 'invalid_input' : state.rejectionCode, type: 'invalid_request_error', param: null, message: state.rejectionCode === null ? 'maximum context length is 8192 tokens' : 'bad request' } },
           isRetryable: false,
         });
       }
@@ -221,6 +222,16 @@ describe('Knowledge reembed()', () => {
     };
     beforeEach(() => {
       batches.length = 0;
+    });
+    it.each([null, 'unknown'])('isolates but never accepts an unclassified 400 (%s)', async code => {
+      state.reject = 'A note';
+      state.rejectionCode = code;
+      const onRejectedInput = vi.fn();
+      const result = await make(8).reembed({ scope, onRejectedInput });
+      expect(result.failed).toMatchObject([{ kind: 'note' }]);
+      expect(result.embedded.pages).toBe(5);
+      expect(onRejectedInput).not.toHaveBeenCalled();
+      expect(batches.length).toBeLessThanOrEqual(7);
     });
     it('does not bisect a request-level failure without an input code', async () => {
       state.pauseAt = 1;
