@@ -3,6 +3,7 @@ import type { ToolSet } from '@internal/ai-sdk-v5';
 import type { MastraDBMessage, MastraMessagePart } from '../../../agent/message-list';
 import { isSpanChunk, MessagePartSpans } from '../../../agent/message-list/message-part-spans';
 import { preserveResponseItemIdsOnMerge } from '../../../agent/message-list/utils/response-item-metadata';
+import { preserveToolArgsOrder, withToolArgsOrder } from '../../../agent/message-list/utils/tool-args-order';
 import { getErrorFromUnknown } from '../../../error';
 import type {
   FilePayload,
@@ -145,7 +146,10 @@ export function buildMessagesFromChunks({
         const p = chunk.payload as ToolCallPayload;
         const toolDef = tools?.[p.toolName] || findProviderToolByName(tools, p.toolName);
         const providerExecuted = inferProviderExecuted(p.providerExecuted, toolDef);
-        const providerMetadata = withToolPayloadTransformProviderMetadata(p.providerMetadata, chunk.metadata);
+        const providerMetadata = withToolArgsOrder(
+          withToolPayloadTransformProviderMetadata(p.providerMetadata, chunk.metadata),
+          p.args,
+        );
         const title = p.title ?? getToolTitle(toolDef);
 
         // Check if we have a matching result from a provider-executed tool
@@ -162,10 +166,13 @@ export function buildMessagesFromChunks({
               args: p.args,
               ...getToolResultInvocationState(result),
             },
-            providerMetadata: preserveResponseItemIdsOnMerge(
+            providerMetadata: preserveToolArgsOrder(
               providerMetadata,
-              result.providerMetadata,
-              result.providerMetadata ?? providerMetadata,
+              preserveResponseItemIdsOnMerge(
+                providerMetadata,
+                result.providerMetadata,
+                result.providerMetadata ?? providerMetadata,
+              ),
             ),
             providerExecuted: resultProviderExecuted,
             title,

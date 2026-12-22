@@ -7,6 +7,7 @@ import {
   RESPONSE_ITEM_ID_PROVIDERS,
   RESPONSE_RESULT_ITEM_ID_KEY,
 } from '../agent/message-list/utils/response-item-metadata';
+import { hasToolArgsOrder } from '../agent/message-list/utils/tool-args-order';
 import type {
   Processor,
   ProcessAPIErrorArgs,
@@ -1241,6 +1242,7 @@ export const toolCallEmptyInput: CompatRule = {
  * order, and some (e.g. OpenAI reasoning models) then write a call that mixes both orders into broken
  * JSON (#33168). This puts each call's top-level keys back in the order of the tool's schema, with
  * keys the schema doesn't declare after them in their existing order. The result is still deterministic.
+ * A call saved with the order the model wrote keeps that order.
  */
 function toolPropertyOrder(tool: unknown): string[] | undefined {
   const params =
@@ -1263,6 +1265,8 @@ export const toolCallSchemaKeyOrder: CompatRule = {
         if (part.type !== 'tool-call' || !part.input || typeof part.input !== 'object' || Array.isArray(part.input)) {
           return part;
         }
+        // A saved order is the one the model wrote, so the schema's order must not replace it.
+        if (hasToolArgsOrder(part.input, part.providerOptions)) return part;
         const order = toolPropertyOrder(tools[part.toolName]);
         if (!order) return part;
         const input = part.input as Record<string, unknown>;

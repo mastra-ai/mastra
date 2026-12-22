@@ -1,6 +1,7 @@
 import { CacheKeyGenerator } from '../cache/CacheKeyGenerator';
 import type { MastraDBMessage, MastraMessageContentV2 } from '../state/types';
 import { stampPart, stampToolPartUpdate } from '../utils/stamp-part';
+import { preserveToolArgsOrder } from '../utils/tool-args-order';
 
 type MessagePart = MastraMessageContentV2['parts'][number];
 
@@ -159,10 +160,10 @@ export class MessageMerger {
             stampToolPartUpdate(existingCallPart, before, part.updatedAt);
             // Preserve providerMetadata from the result part (e.g. toModelOutput stored at mastra.modelOutput)
             if (part.providerMetadata) {
-              existingCallPart.providerMetadata = {
+              existingCallPart.providerMetadata = preserveToolArgsOrder(existingCallPart.providerMetadata, {
                 ...existingCallPart.providerMetadata,
                 ...part.providerMetadata,
-              };
+              });
             }
             if (!latestMessage.content.toolInvocations) {
               latestMessage.content.toolInvocations = [];
@@ -201,10 +202,10 @@ export class MessageMerger {
             stampToolPartUpdate(existingCallPart, before, part.updatedAt);
 
             if (part.providerMetadata) {
-              existingCallPart.providerMetadata = {
+              existingCallPart.providerMetadata = preserveToolArgsOrder(existingCallPart.providerMetadata, {
                 ...existingCallPart.providerMetadata,
                 ...part.providerMetadata,
-              };
+              });
             }
 
             if ('providerExecuted' in part && part.providerExecuted !== undefined) {

@@ -22,9 +22,10 @@ import type {
   MessageSource,
 } from '../state/types';
 import type { AIV5Type } from '../types';
-import { findToolCallArgs } from '../utils/provider-compat';
+import { findToolCall } from '../utils/provider-compat';
 import { hasReplayableReasoningMetadata } from '../utils/reasoning-metadata';
 import { preserveResponseItemIdsOnMerge } from '../utils/response-item-metadata';
+import { dropStaleToolArgsOrder, preserveToolArgsOrder } from '../utils/tool-args-order';
 import { sanitizeToolName } from '../utils/tool-name';
 import { normalizeToolOutput, unwrapLegacyToolOutput } from '../utils/unwrap-legacy-tool-output';
 
@@ -350,12 +351,17 @@ export class AIV5Adapter {
         // Handle tool-invocation parts
         if (part.type === 'tool-invocation' && part.toolInvocation) {
           const inv = part.toolInvocation;
+          const input = getDisplayTransform(part.providerMetadata, 'input-available', inv.args, transformToolPayloads);
+          const callProviderMetadata = mergeMastraCreatedAt(
+            dropStaleToolArgsOrder(part.providerMetadata, input),
+            part.createdAt,
+          );
 
           if (inv.state === 'result') {
             parts.push({
               type: `tool-${inv.toolName}`,
               toolCallId: inv.toolCallId,
-              input: getDisplayTransform(part.providerMetadata, 'input-available', inv.args, transformToolPayloads),
+              input,
               output: getDisplayTransform(
                 part.providerMetadata,
                 'output-available',
@@ -363,14 +369,14 @@ export class AIV5Adapter {
                 transformToolPayloads,
               ),
               state: 'output-available',
-              callProviderMetadata: mergeMastraCreatedAt(part.providerMetadata, part.createdAt),
+              callProviderMetadata,
               providerExecuted: (part as { providerExecuted?: boolean }).providerExecuted,
             } satisfies AIV5Type.ToolUIPart);
           } else if (inv.state === 'output-error') {
             parts.push({
               type: `tool-${inv.toolName}`,
               toolCallId: inv.toolCallId,
-              input: getDisplayTransform(part.providerMetadata, 'input-available', inv.args, transformToolPayloads),
+              input,
               errorText: getDisplayTransform(
                 part.providerMetadata,
                 'error',
@@ -378,7 +384,7 @@ export class AIV5Adapter {
                 transformToolPayloads,
               ) as string,
               state: 'output-error',
-              callProviderMetadata: mergeMastraCreatedAt(part.providerMetadata, part.createdAt),
+              callProviderMetadata,
               providerExecuted: (part as { providerExecuted?: boolean }).providerExecuted,
             } satisfies AIV5Type.ToolUIPart);
           } else if (inv.state === 'output-denied') {
@@ -388,19 +394,19 @@ export class AIV5Adapter {
             parts.push({
               type: `tool-${inv.toolName}`,
               toolCallId: inv.toolCallId,
-              input: getDisplayTransform(part.providerMetadata, 'input-available', inv.args, transformToolPayloads),
+              input,
               output: inv.approval?.reason ?? 'Tool call was not approved by the user',
               state: 'output-available',
-              callProviderMetadata: mergeMastraCreatedAt(part.providerMetadata, part.createdAt),
+              callProviderMetadata,
               providerExecuted: (part as { providerExecuted?: boolean }).providerExecuted,
             } satisfies AIV5Type.ToolUIPart);
           } else {
             parts.push({
               type: `tool-${inv.toolName}`,
               toolCallId: inv.toolCallId,
-              input: getDisplayTransform(part.providerMetadata, 'input-available', inv.args, transformToolPayloads),
+              input,
               state: 'input-available',
-              callProviderMetadata: mergeMastraCreatedAt(part.providerMetadata, part.createdAt),
+              callProviderMetadata,
               providerExecuted: (part as { providerExecuted?: boolean }).providerExecuted,
             } satisfies AIV5Type.ToolUIPart);
           }
@@ -1082,13 +1088,11 @@ export class AIV5Adapter {
         // recover the original args from prior persisted messages before falling
         // back to the tool-result's own `input` field, then finally to `{}`.
         // Persisting `args: {}` poisons the LLM via in-context learning (issue #16017).
-        const recoveredArgs = context.dbMessages
-          ? findToolCallArgs(context.dbMessages, toolResultPart.toolCallId)
-          : undefined;
+        const recovered = context.dbMessages ? findToolCall(context.dbMessages, toolResultPart.toolCallId) : undefined;
         const fallbackArgs =
-          recoveredArgs && Object.keys(recoveredArgs).length > 0
-            ? recoveredArgs
-            : ((toolResultPart as AIV5Type.ToolResultPart & { input?: Record<string, unknown> }).input ?? {});
+          recovered?.args ??
+          (toolResultPart as AIV5Type.ToolResultPart & { input?: Record<string, unknown> }).input ??
+          {};
 
         if (matchingCall) {
           updateMatchingCallInvocationResult(toolResultPart, matchingCall);
@@ -1114,11 +1118,14 @@ export class AIV5Adapter {
             // When the call and result carry different Responses item ids
             // (e.g. OpenAI hosted tool_search: tsc_… call / tso_… output),
             // keep both so next-turn replay can reference each item.
-            matchingV2Part.providerMetadata = preserveResponseItemIdsOnMerge(
-              matchingV2Part.providerMetadata as Record<string, unknown> | undefined,
-              toolResultPart.providerOptions as Record<string, unknown> | undefined,
-              toolResultPart.providerOptions as Record<string, unknown>,
-            ) as AIV5Type.ProviderMetadata;
+            matchingV2Part.providerMetadata = preserveToolArgsOrder(
+              matchingV2Part.providerMetadata,
+              preserveResponseItemIdsOnMerge(
+                matchingV2Part.providerMetadata as Record<string, unknown> | undefined,
+                toolResultPart.providerOptions as Record<string, unknown> | undefined,
+                toolResultPart.providerOptions as Record<string, unknown>,
+              ) as AIV5Type.ProviderMetadata,
+            );
             matchingV2Part.createdAt = getMastraCreatedAt(toolResultPart.providerOptions) ?? matchingV2Part.createdAt;
           }
         } else {
@@ -1135,8 +1142,12 @@ export class AIV5Adapter {
           if (resultProviderExecuted !== undefined) {
             (toolInvocationPart as { providerExecuted?: boolean }).providerExecuted = resultProviderExecuted;
           }
-          if (toolResultPart.providerOptions) {
-            toolInvocationPart.providerMetadata = toolResultPart.providerOptions;
+          const recoveredOrderMetadata = preserveToolArgsOrder(
+            recovered?.providerMetadata,
+            toolResultPart.providerOptions,
+          );
+          if (recoveredOrderMetadata) {
+            toolInvocationPart.providerMetadata = recoveredOrderMetadata;
             toolInvocationPart.createdAt = getMastraCreatedAt(toolResultPart.providerOptions);
           }
           mastraDBParts.push(toolInvocationPart);

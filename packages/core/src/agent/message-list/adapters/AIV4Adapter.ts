@@ -19,11 +19,13 @@ import type {
   MastraDBMessage,
   MastraMessageContentV2,
   MastraMessagePart,
+  MastraProviderMetadata,
   UIMessageV4Part,
   MessageSource,
   UIMessageWithMetadata,
 } from '../state/types';
-import { findToolCallArgs } from '../utils/provider-compat';
+import { findToolCall } from '../utils/provider-compat';
+import { preserveToolArgsOrder } from '../utils/tool-args-order';
 
 function getDisplayTransform(
   providerMetadata: unknown,
@@ -518,6 +520,7 @@ export class AIV4Adapter {
             {
               // Try to find args from the corresponding tool-call in previous messages
               let toolArgs: Record<string, unknown> = {};
+              let recoveredMetadata: MastraProviderMetadata | undefined;
 
               // First, check if there's a tool-call in the same message
               const toolCallInSameMsg = coreMessage.content.find(
@@ -529,7 +532,9 @@ export class AIV4Adapter {
 
               // If not found, look in previous messages for the corresponding tool-call
               if (Object.keys(toolArgs).length === 0 && ctx.dbMessages) {
-                toolArgs = findToolCallArgs(ctx.dbMessages, aiV4Part.toolCallId);
+                const recovered = findToolCall(ctx.dbMessages, aiV4Part.toolCallId);
+                toolArgs = recovered?.args ?? {};
+                recoveredMetadata = recovered?.providerMetadata;
               }
 
               // Only use part-level providerOptions if present
@@ -546,8 +551,9 @@ export class AIV4Adapter {
                 toolInvocation: invocation,
               };
 
-              if (aiV4Part.providerOptions) {
-                part.providerMetadata = aiV4Part.providerOptions;
+              const partMetadata = preserveToolArgsOrder(recoveredMetadata, aiV4Part.providerOptions);
+              if (partMetadata) {
+                part.providerMetadata = partMetadata;
               }
 
               parts.push(part);

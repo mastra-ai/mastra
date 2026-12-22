@@ -1,7 +1,7 @@
 import type { ModelMessage, ToolResultPart } from '@internal/ai-sdk-v5';
 
 import type { IMastraLogger } from '../../../logger';
-import type { MastraDBMessage } from '../state/types';
+import type { MastraDBMessage, MastraProviderMetadata } from '../state/types';
 import { getResponseProviderItemId } from './response-item-metadata';
 import type { ResponseItemIdProvider } from './response-item-metadata';
 
@@ -459,6 +459,15 @@ export function createToolCallArgsLookup(messages: MastraDBMessage[]): (toolCall
  * @returns The args object from the matching tool call, or an empty object if not found
  */
 export function findToolCallArgs(messages: MastraDBMessage[], toolCallId: string): Record<string, unknown> {
+  // If not found in DB messages, return empty object
+  return findToolCall(messages, toolCallId)?.args ?? {};
+}
+
+/** Finds a tool call that has arguments in the DB messages, with the metadata saved beside it. */
+export function findToolCall(
+  messages: MastraDBMessage[],
+  toolCallId: string,
+): { args: Record<string, unknown>; providerMetadata?: MastraProviderMetadata } | undefined {
   // Search through all messages in reverse order (most recent first) for better performance
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
@@ -476,7 +485,7 @@ export function findToolCallArgs(messages: MastraDBMessage[], toolCallId: string
       if (toolCallPart && toolCallPart.type === 'tool-invocation') {
         const args = toolCallPart.toolInvocation.args || {};
         if (typeof args === 'object' && Object.keys(args).length > 0) {
-          return args;
+          return { args, providerMetadata: toolCallPart.providerMetadata };
         }
       }
     }
@@ -488,12 +497,11 @@ export function findToolCallArgs(messages: MastraDBMessage[], toolCallId: string
       if (toolInvocation) {
         const args = toolInvocation.args || {};
         if (typeof args === 'object' && Object.keys(args).length > 0) {
-          return args;
+          return { args };
         }
       }
     }
   }
 
-  // If not found in DB messages, return empty object
-  return {};
+  return undefined;
 }

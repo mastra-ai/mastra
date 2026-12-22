@@ -8,6 +8,7 @@ import type { Agent, StructuredOutputOptions } from '../../../agent';
 import { needsNullToUndefined } from '../../../agent/durable/structured-output-null-transform';
 import type { MessageList } from '../../../agent/message-list';
 import { isDownloadAssetsError } from '../../../agent/message-list/prompt/download-assets';
+import { withStreamedToolArgsOrder } from '../../../agent/message-list/utils/tool-args-order';
 import { startRunStep } from '../../../agent/run-lease-fence';
 import { createSignal } from '../../../agent/signals';
 import { TripWire } from '../../../agent/trip-wire';
@@ -803,11 +804,13 @@ async function processOutputStream<OUTPUT = undefined>({
       continue;
     }
 
-    chunk = await addToolPayloadTransformToChunk(chunk, {
-      resolveTool,
-      policy: toolPayloadTransform,
-      logger,
-    });
+    chunk = withStreamedToolArgsOrder(
+      await addToolPayloadTransformToChunk(chunk, {
+        resolveTool,
+        policy: toolPayloadTransform,
+        logger,
+      }),
+    );
 
     let toolInputStartToolDef: ToolSet[string] | undefined;
     if (chunk.type === 'tool-call-input-streaming-start') {

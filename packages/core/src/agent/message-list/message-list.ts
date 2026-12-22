@@ -70,6 +70,7 @@ import { dropCrossProviderExecutedParts, pruneOpenAICompactionHistory } from './
 import { repairStoredToolModelOutput } from './utils/repair-stored-tool-model-output';
 import { preserveResponseItemIdsOnMerge } from './utils/response-item-metadata';
 import { stampPart, stampToolPartUpdate } from './utils/stamp-part';
+import { dropStaleToolArgsOrder } from './utils/tool-args-order';
 import {
   advancesToolInvocationState,
   isClientToolInvocationUpdate,
@@ -2013,7 +2014,10 @@ export class MessageList {
               : undefined;
 
         if (!inputTransform && !outputTransform) {
-          return part;
+          const providerMetadata = dropStaleToolArgsOrder(part.providerMetadata, part.toolInvocation.args);
+          if (providerMetadata === part.providerMetadata) return part;
+          changed = true;
+          return { ...part, providerMetadata };
         }
 
         changed = true;
@@ -2054,6 +2058,7 @@ export class MessageList {
 
         return {
           ...part,
+          providerMetadata: dropStaleToolArgsOrder(part.providerMetadata, transformedArgs),
           toolInvocation: {
             ...part.toolInvocation,
             args: transformedArgs,

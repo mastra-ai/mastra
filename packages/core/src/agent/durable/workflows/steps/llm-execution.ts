@@ -93,6 +93,7 @@ import type { DefaultEngineType } from '../../../../workflows/types';
 import { createStep } from '../../../../workflows/workflow';
 import { getInitialSignalEchoes } from '../../../helpers';
 import { isDownloadAssetsError } from '../../../message-list/prompt/download-assets';
+import { withStreamedToolArgsOrder } from '../../../message-list/utils/tool-args-order';
 import { addRunHookUsage, runHookUsage } from '../../../run-hooks';
 import { startRunStep } from '../../../run-lease-fence';
 import { narrowDurableRunScopeGrant, restoreRunAgentScopes } from '../../../scopes';
@@ -2480,7 +2481,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 persistProcessorDataChunk(messageList, currentMessageId, r.part);
                 // Released text never passed through processAndEmitChunk, but it is part of the answer.
                 const marks = await publishObjectFor(r.part);
-                await emitChunkEvent(pubsub, runId, r.part, true, marks);
+                await emitChunkEvent(pubsub, runId, withStreamedToolArgsOrder(r.part), true, marks);
                 if (r.part.type === 'tool-result') releasedToolResultIds.push(r.part.payload.toolCallId);
                 collectedChunks.push({
                   type: r.part.type,
@@ -2790,15 +2791,16 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 // Deferred tool-result chunks were already enriched in the patch
                 // block above (`deferredEnrichedChunk`) — reuse that result
                 // instead of transforming the chunk again here.
-                const clientChunk =
+                const clientChunk = withStreamedToolArgsOrder(
                   deferredEnrichedChunk ??
-                  (registryEntry?.toolPayloadTransform || transformTools
-                    ? await applyToolPayloadTransformToChunk(rawChunk, {
-                        policy: registryEntry?.toolPayloadTransform,
-                        tools: transformTools,
-                        logger: logger as any,
-                      })
-                    : rawChunk);
+                    (registryEntry?.toolPayloadTransform || transformTools
+                      ? await applyToolPayloadTransformToChunk(rawChunk, {
+                          policy: registryEntry?.toolPayloadTransform,
+                          tools: transformTools,
+                          logger: logger as any,
+                        })
+                      : rawChunk),
+                );
 
                 // ── Client-tool observability injection ──
                 // For tool-call streaming chunks, inject CLIENT_TOOL_CALL spans
@@ -2909,14 +2911,15 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                           // A processor may return a new part without the transform metadata computed
                           // for clientChunk. Compute it from what was emitted, as the regular loop does
                           // after its processors, or a rebuilt tool call is published and saved unredacted.
-                          const chunk =
+                          const chunk = withStreamedToolArgsOrder(
                             registryEntry?.toolPayloadTransform || transformTools
                               ? await applyToolPayloadTransformToChunk(emitted, {
                                   policy: registryEntry?.toolPayloadTransform,
                                   tools: transformTools,
                                   logger: logger as any,
                                 })
-                              : emitted;
+                              : emitted,
+                          );
                           // processAndEmitChunk publishes a tripwire chunk only when a processor blocks.
                           if (chunk.type === 'tripwire') {
                             endTripwireSpans(chunk.payload);

@@ -16,6 +16,7 @@ import {
   omitResponseResultItemIds,
   preserveResponseItemIdsOnMerge,
 } from '../utils/response-item-metadata';
+import { dropStaleToolArgsOrder } from '../utils/tool-args-order';
 import { sanitizeToolName } from '../utils/tool-name';
 import { unwrapLegacyToolOutput } from '../utils/unwrap-legacy-tool-output';
 import { AIV5Adapter } from './AIV5Adapter';
@@ -627,6 +628,7 @@ export class AIV6Adapter {
 
   private static toUIPart(part: MastraMessagePart): AIV6Type.UIMessage['parts'][number] | undefined {
     if (part.type === 'tool-invocation') {
+      const input = getDisplayTransform(part.providerMetadata, 'input-available', part.toolInvocation.args);
       const base = withOptionalFields(
         {
           type: `tool-${sanitizeToolName(part.toolInvocation.toolName)}`,
@@ -640,7 +642,7 @@ export class AIV6Adapter {
           // metadata — v6's own convertToModelMessages would forward it to the
           // provider as `providerOptions.openai.resultItemId`.
           callProviderMetadata: omitResponseResultItemIds(
-            part.providerMetadata as Record<string, unknown> | undefined,
+            dropStaleToolArgsOrder(part.providerMetadata as Record<string, unknown> | undefined, input),
           ) as typeof part.providerMetadata,
           title: part.title,
         },
@@ -651,21 +653,21 @@ export class AIV6Adapter {
           return {
             ...base,
             state: 'input-streaming',
-            input: getDisplayTransform(part.providerMetadata, 'input-available', part.toolInvocation.args),
+            input,
           } as AIV6Type.UIMessage['parts'][number];
 
         case 'call':
           return {
             ...base,
             state: 'input-available',
-            input: getDisplayTransform(part.providerMetadata, 'input-available', part.toolInvocation.args),
+            input,
           } as AIV6Type.UIMessage['parts'][number];
 
         case 'approval-requested':
           return {
             ...base,
             state: 'approval-requested',
-            input: getDisplayTransform(part.providerMetadata, 'input-available', part.toolInvocation.args),
+            input,
             approval: {
               id: part.toolInvocation.approval?.id || part.toolInvocation.toolCallId,
             },
@@ -675,7 +677,7 @@ export class AIV6Adapter {
           return {
             ...base,
             state: 'approval-responded',
-            input: getDisplayTransform(part.providerMetadata, 'input-available', part.toolInvocation.args),
+            input,
             approval: {
               id: part.toolInvocation.approval?.id || part.toolInvocation.toolCallId,
               approved: part.toolInvocation.approval?.approved ?? false,
@@ -688,7 +690,7 @@ export class AIV6Adapter {
             {
               ...base,
               state: 'output-error',
-              input: getDisplayTransform(part.providerMetadata, 'input-available', part.toolInvocation.args),
+              input,
               errorText: getDisplayTransform(
                 part.providerMetadata,
                 'error',
@@ -718,7 +720,7 @@ export class AIV6Adapter {
           return {
             ...base,
             state: 'output-denied',
-            input: getDisplayTransform(part.providerMetadata, 'input-available', part.toolInvocation.args),
+            input,
             approval: {
               id: part.toolInvocation.approval?.id || part.toolInvocation.toolCallId,
               approved: false,
@@ -731,7 +733,7 @@ export class AIV6Adapter {
             {
               ...base,
               state: 'output-available',
-              input: getDisplayTransform(part.providerMetadata, 'input-available', part.toolInvocation.args),
+              input,
               output: getDisplayTransform(
                 part.providerMetadata,
                 'output-available',
