@@ -251,12 +251,13 @@ function createResumeClaimReleaseFunction(inngest: Inngest, workflow: InngestWor
       const message = (event.data as { error?: { message?: string } }).error?.message;
       const failure = new Error(message ?? 'The resumed agent run failed.');
       // The resume event carries no agent, so the hooks read the run from its snapshot. A failed read throws before
-      // the claim is released, so Inngest runs this again instead of dropping the report.
+      // the end is published and the claim released, so Inngest runs this again instead of dropping the report.
       const snapshot = await store.loadWorkflowSnapshot({
         runId: original.runId,
         workflowName: InngestDurableStepIds.AGENTIC_LOOP,
       });
       const input = snapshot?.context?.input as DurableAgenticWorkflowInput | undefined;
+      let report: (() => Promise<void>) | undefined;
       if (input?.agentId) {
         // The resumed segment holds the scopes the run's checkpoints narrowed it to, not the ones it started with.
         const scopeGrant = await loadCheckpointScopeGrant(store, snapshot ?? undefined, {
@@ -279,9 +280,10 @@ function createResumeClaimReleaseFunction(inngest: Inngest, workflow: InngestWor
           ),
         };
         const agentLookup = { agentVersionId: input.agentVersionId, logger: mastra?.getLogger?.() };
-        await (cancelled
-          ? fireDurableAbortHooks(hookEvent, agentLookup)
-          : fireDurableErrorHooks(hookEvent, agentLookup, failure));
+        report = () =>
+          cancelled
+            ? fireDurableAbortHooks(hookEvent, agentLookup)
+            : fireDurableErrorHooks(hookEvent, agentLookup, failure);
       }
       const defaultPubsub = new InngestPubSub(inngest, workflow.id, mastra?.getLogger?.());
       const pubsub = workflow.__getPubsubFactory()?.(defaultPubsub) ?? defaultPubsub;
@@ -294,6 +296,9 @@ function createResumeClaimReleaseFunction(inngest: Inngest, workflow: InngestWor
       } catch (error) {
         mastra?.getLogger?.()?.warn?.(`[InngestAgent] run ${original.runId} failed to publish its end`, error);
       }
+      // Best effort: the run's subscribers see its end without waiting for a slow hook. The claim stays held until
+      // the hooks settle, so a later resume can't start while they run.
+      await report?.();
       await store.releaseRunOwnership(claim);
     },
   );
