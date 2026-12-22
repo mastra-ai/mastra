@@ -179,10 +179,9 @@ export function createSignalAdmissionTest({
         expect(winners.length).toBeLessThanOrEqual(1);
 
         const next = winners[0] ?? (await startRun(peer, thread));
-        const accepted = signals.filter((_, index) => {
-          const result = sent[index]!;
-          return result.status === 'fulfilled' && result.value === 'accepted';
-        });
+        const answers = sent.map(result => (result.status === 'fulfilled' ? result.value : result.reason));
+        for (const answer of answers) expect(['accepted', 'run-closed']).toContain(answer);
+        const accepted = signals.filter((_, index) => answers[index] === 'accepted');
         const delivered = ids(await claim(peer, thread, next));
         expect([...delivered].sort()).toEqual(ids(accepted).sort());
         expect(await claim(peer, thread, next, delivered)).toEqual([]);
