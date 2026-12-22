@@ -33,25 +33,29 @@ export interface PlatformConnectLaunch {
 
 const providersSchema = z.object({
   providers: z.array(
-    z.looseObject({ id: z.string(), displayName: z.string().nullish(), authType: z.string().nullish() }),
+    z.object({ id: z.string(), displayName: z.string().nullish(), authType: z.string().nullish() }).passthrough(),
   ),
 });
-const connectionSchema = z.looseObject({
-  id: z.string(),
-  integrationId: z.string(),
-  displayName: z.string().nullish(),
-  status: z.string(),
-  accountLabel: z.string().nullish(),
-  scope: z.enum(['global', 'user']).or(z.string()),
-});
+const connectionSchema = z
+  .object({
+    id: z.string(),
+    integrationId: z.string(),
+    displayName: z.string().nullish(),
+    status: z.string(),
+    accountLabel: z.string().nullish(),
+    scope: z.enum(['global', 'user']).or(z.string()),
+  })
+  .passthrough();
 const connectionsSchema = z.object({ connections: z.array(connectionSchema) });
-const statusSchema = z.looseObject({ id: z.string(), status: z.string(), scope: z.string() });
-const sessionSchema = z.looseObject({
-  connectionId: z.string(),
-  integrationId: z.string(),
-  launchUrl: z.string(),
-  expiresAt: z.string(),
-});
+const statusSchema = z.object({ id: z.string(), status: z.string(), scope: z.string() }).passthrough();
+const sessionSchema = z
+  .object({
+    connectionId: z.string(),
+    integrationId: z.string(),
+    launchUrl: z.string(),
+    expiresAt: z.string(),
+  })
+  .passthrough();
 const idSchema = z.string().trim().min(1, 'An id is required').max(256);
 
 const toOwned = (connection: z.infer<typeof connectionSchema>): PlatformOwnedConnection => ({
