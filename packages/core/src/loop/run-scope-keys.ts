@@ -88,6 +88,8 @@ export const DRAIN_PENDING_SIGNALS_KEY =
   createRunScopeKey<(runId: string, scope?: 'pending' | 'pre-run') => CreatedAgentSignal[]>('loop:drainPendingSignals');
 export const SUBSCRIBE_PENDING_SIGNALS_KEY =
   createRunScopeKey<(runId: string, listener: PendingSignalListener) => () => void>('loop:subscribePendingSignals');
+export const RETURN_UNANSWERED_SIGNALS_KEY =
+  createRunScopeKey<(runId: string, signals: readonly CreatedAgentSignal[]) => void>('loop:returnUnansweredSignals');
 export const INITIAL_SIGNAL_ECHOES_KEY = createRunScopeKey<CreatedAgentSignal[]>('loop:initialSignalEchoes');
 
 // --- Tool payload transform ------------------------------------------------

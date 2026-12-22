@@ -1877,6 +1877,17 @@ export class Agent<
   }
 
   /**
+   * Returns a closure that hands drained-but-unanswered signals for a run back
+   * to the shared `AgentThreadStreamRuntime` queue. Companion of
+   * `__getDrainPendingSignals` for the durable run registry.
+   * @internal
+   */
+  __getReturnUnansweredSignals(): (runId: string, signals: readonly CreatedAgentSignal[]) => void {
+    const pubsub = this.getPubSub();
+    return (runId, signals) => agentThreadStreamRuntime.returnUnansweredSignals(runId, signals, pubsub);
+  }
+
+  /**
    * Returns a closure that queues a signal on a durable run through
    * `sendSignal`, so the run's drain delivers it to the next model request.
    * @internal
@@ -9736,6 +9747,8 @@ export class Agent<
         agentThreadStreamRuntime.drainPendingSignals(runId, threadStreamPubSub, scope),
       subscribePendingSignals: (runId, listener) =>
         agentThreadStreamRuntime.subscribePendingSignals(runId, listener, threadStreamPubSub),
+      returnUnansweredSignals: (runId, signals) =>
+        agentThreadStreamRuntime.returnUnansweredSignals(runId, signals, threadStreamPubSub),
     });
 
     // Register Mastra (if any) on the workflow for storage/observability access.
@@ -13862,6 +13875,8 @@ export class Agent<
         ? {}
         : {
             drainPendingSignals: (scope?: 'pending' | 'pre-run') => wrapped.__getDrainPendingSignals()(runId, scope),
+            returnUnansweredSignals: (signals: readonly CreatedAgentSignal[]) =>
+              wrapped.__getReturnUnansweredSignals()(runId, signals),
             enqueuePendingSignal: (signalInput: AgentSignalInput) =>
               wrapped.__getEnqueuePendingSignal()({ runId, resourceId, threadId }, signalInput),
           }),

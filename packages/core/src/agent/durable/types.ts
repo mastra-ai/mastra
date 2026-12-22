@@ -1076,6 +1076,11 @@ export interface RunRegistryEntry {
    */
   drainPendingSignals?: (scope?: 'pending' | 'pre-run') => CreatedAgentSignal[];
   /**
+   * Hands signals the loop drained but no model request saw back to the
+   * thread's follow-up queue when the run stops, so the next turn answers them.
+   */
+  returnUnansweredSignals?: (signals: readonly CreatedAgentSignal[]) => void;
+  /**
    * Queues a signal on `AgentThreadStreamRuntime` for this run, where the
    * drain closure picks it up. Processors that keep a step's `sendSignal`
    * and call it after that step returned are routed here, because the step's

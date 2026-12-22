@@ -290,6 +290,12 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
   readonly #options?: DurableAgenticWorkflowOptions;
   readonly #maxSteps: number;
   readonly #shouldPersistSnapshot: ShouldPersistSnapshotFn;
+  /**
+   * Signals the in-process drain sites appended this iteration, by run. No
+   * model request has seen them, so a stop decision hands them back to the
+   * runtime for the next turn. Store-backed drains are not tracked.
+   */
+  readonly #unansweredSignals = new Map<string, CreatedAgentSignal[]>();
 
   constructor(options?: DurableAgenticWorkflowOptions) {
     // The durable loop resolves its runtime from the run registry and
@@ -362,6 +368,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
       // runId is pre-bound at registry-entry creation; scope defaults to
       // 'pending' in the underlying stream runtime.
       drainPendingSignals: registryEntry?.drainPendingSignals,
+      returnUnansweredSignals: registryEntry?.returnUnansweredSignals,
       pubsub:
         pubsub &&
         withExecutionStreamProducer(pubsub, {
@@ -505,6 +512,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
           if (!outcome.drained || !drainList) return execOutput;
           const drainedState = drainList.serialize();
           stored?.captureForDeadline(drainedState);
+          if (!stored) this.#unansweredSignals.set(rt.runId, outcome.signals);
           return {
             ...execOutput,
             ...(await storeMessageListState(stepParams, drainedState, stored?.state())),
@@ -833,11 +841,10 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
    * iteration-complete observability event.
    */
   protected override buildContinuationPredicate(): LoopContinuationPredicate {
-    return async (params: any) => {
+    const decide = async (params: any, rt: DurableLoopRuntime): Promise<boolean> => {
       const state = params.inputData as IterationState;
       const steps = await loadAccumulatedSteps(params, state);
       const initData = params.getInitData() as DurableAgenticWorkflowInput;
-      const rt = this.resolveRuntime(params);
 
       // Opened once per step; the abort exits below emit before it is opened.
       let transcript: Awaited<ReturnType<typeof openMessageListState>> | undefined;
@@ -992,6 +999,12 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             const drainedState = drainList.serialize();
             stored?.captureForDeadline(drainedState);
             transcript.write(drainedState, consumed);
+            if (!stored) {
+              this.#unansweredSignals.set(rt.runId, [
+                ...(this.#unansweredSignals.get(rt.runId) ?? []),
+                ...drainOutcome.signals,
+              ]);
+            }
 
             // Force continuation — the LLM must see the injected signals
             if (state.lastStepResult) {
@@ -1177,6 +1190,21 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
       }
 
       return !isFinal;
+    };
+
+    return async (params: any) => {
+      const rt = this.resolveRuntime(params);
+      try {
+        const continues = await decide(params, rt);
+        const unanswered = this.#unansweredSignals.get(rt.runId) ?? [];
+        // A stop condition, iteration hook, or step budget can end the run right
+        // after a drain; no request consumes those signals, so the runtime's
+        // end-of-run handoff answers them in a follow-up turn instead (#33381).
+        if (!continues && unanswered.length > 0) rt.returnUnansweredSignals?.(unanswered);
+        return continues;
+      } finally {
+        this.#unansweredSignals.delete(rt.runId);
+      }
     };
   }
 

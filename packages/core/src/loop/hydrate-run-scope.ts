@@ -17,6 +17,7 @@ import {
   BACKGROUND_TASK_MANAGER_KEY,
   CURRENT_DATE_KEY,
   DRAIN_PENDING_SIGNALS_KEY,
+  RETURN_UNANSWERED_SIGNALS_KEY,
   FIXED_MEMORY_KEY,
   GENERATE_ID_KEY,
   INITIAL_SIGNAL_ECHOES_KEY,
@@ -65,6 +66,7 @@ export function hydrateRunScopeFromInternal(mastra: Mastra, runId: string, inter
     scope.set(BACKGROUND_TASK_MANAGER_CONFIG_KEY, internal.backgroundTaskManagerConfig);
   if (internal.skipBgTaskWait !== undefined) scope.set(SKIP_BG_TASK_WAIT_KEY, internal.skipBgTaskWait);
   if (internal.drainPendingSignals) scope.set(DRAIN_PENDING_SIGNALS_KEY, internal.drainPendingSignals);
+  if (internal.returnUnansweredSignals) scope.set(RETURN_UNANSWERED_SIGNALS_KEY, internal.returnUnansweredSignals);
   if (internal.subscribePendingSignals) scope.set(SUBSCRIBE_PENDING_SIGNALS_KEY, internal.subscribePendingSignals);
   if (internal.initialSignalEchoes) scope.set(INITIAL_SIGNAL_ECHOES_KEY, internal.initialSignalEchoes);
   if (internal.toolPayloadTransform) scope.set(TOOL_PAYLOAD_TRANSFORM_KEY, internal.toolPayloadTransform);

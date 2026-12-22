@@ -152,6 +152,7 @@ interface DurablePreparationAgent {
   getBackgroundTasksConfig(): AgentBackgroundConfig | undefined;
   getToolPayloadTransform?(): ToolPayloadTransformPolicy | undefined;
   __getDrainPendingSignals(): (runId: string, scope?: 'pending' | 'pre-run') => CreatedAgentSignal[];
+  __getReturnUnansweredSignals(): (runId: string, signals: readonly CreatedAgentSignal[]) => void;
   __getSubscribePendingSignals(): (runId: string, listener: PendingSignalListener) => () => void;
   __getEnqueuePendingSignal(): (
     target: { runId: string; resourceId?: string; threadId?: string },
@@ -1100,6 +1101,8 @@ async function prepareInScope<OUTPUT>(
       ? {}
       : {
           drainPendingSignals: (scope?: 'pending' | 'pre-run') => typedAgent.__getDrainPendingSignals()(runId, scope),
+          returnUnansweredSignals: (signals: readonly CreatedAgentSignal[]) =>
+            typedAgent.__getReturnUnansweredSignals()(runId, signals),
           enqueuePendingSignal: (signalInput: AgentSignalInput) =>
             typedAgent.__getEnqueuePendingSignal()({ runId, resourceId, threadId }, signalInput),
         }),

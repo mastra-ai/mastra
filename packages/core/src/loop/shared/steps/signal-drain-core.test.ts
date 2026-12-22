@@ -95,7 +95,11 @@ describe('drainSignalsToTranscript — error policy split', () => {
       errorPolicy: policy,
       drainPendingSignals: () => [{ id: 'sig-1' } as any, { id: 'sig-2' } as any],
     });
-    await expect(drainSignalsToTranscript(deps)).resolves.toEqual({ drained: true, nextMessageId: 'msg-next' });
+    await expect(drainSignalsToTranscript(deps)).resolves.toEqual({
+      drained: true,
+      nextMessageId: 'msg-next',
+      signals: [{ id: 'sig-1' }, { id: 'sig-2' }],
+    });
     expect(emitted).toHaveLength(2);
   });
 });
@@ -118,7 +122,11 @@ describe('drainSignalsToTranscript with sync and async drains', () => {
       sealMessageId: 'msg-1',
     });
 
-    await expect(drainSignalsToTranscript(deps)).resolves.toEqual({ drained: true, nextMessageId: 'msg-next' });
+    await expect(drainSignalsToTranscript(deps)).resolves.toEqual({
+      drained: true,
+      nextMessageId: 'msg-next',
+      signals: [signal('sig-1'), signal('sig-2'), signal('sig-3')],
+    });
     expect(rotations).toEqual(['msg-1']);
     expect(transcript).toEqual(['sig-1', 'sig-2', 'sig-3']);
     expect(emitted).toEqual([

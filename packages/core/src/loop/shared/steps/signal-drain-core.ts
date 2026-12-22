@@ -1,7 +1,9 @@
 import type { CreatedAgentSignal } from '../../../agent/signals';
 import type { IMastraLogger } from '../../../logger';
 
-export type SignalDrainOutcome = { drained: false } | { drained: true; nextMessageId: string };
+export type SignalDrainOutcome =
+  | { drained: false }
+  | { drained: true; nextMessageId: string; signals: CreatedAgentSignal[] };
 
 /**
  * Shared signal-drain behavior: drain signals
@@ -67,7 +69,7 @@ export async function drainSignalsToTranscript(deps: {
       const signalForTranscript = deps.addSignal(pendingSignal);
       await deps.emitChunk(signalForTranscript.toDataPart());
     }
-    return { drained: true, nextMessageId };
+    return { drained: true, nextMessageId, signals: pendingSignals };
   } catch (error) {
     if (deps.errorPolicy === 'fatal') {
       throw error;
