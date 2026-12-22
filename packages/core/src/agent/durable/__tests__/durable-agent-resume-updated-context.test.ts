@@ -6,7 +6,7 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { Mastra } from '../../../mastra';
-import { RequestContext } from '../../../request-context';
+import { MASTRA_VERSIONS_KEY, RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
@@ -146,14 +146,42 @@ describe('durable agent cold resume keeps request context values updated before 
     expect(callerContext.get('format')).toBe('card');
   });
 
-  it('sees the updated value when resuming in the same process', async () => {
+  it("never copies the suspended run's framework state onto the caller's context", async () => {
     const run = await suspendForApproval();
+    const workflows = (await run.storage.getStore('workflows'))!;
+    const stored = await workflows.loadWorkflowSnapshot({
+      workflowName: DurableStepIds.AGENTIC_LOOP,
+      runId: run.runId,
+    });
+    await workflows.persistWorkflowSnapshot({
+      workflowName: DurableStepIds.AGENTIC_LOOP,
+      runId: run.runId,
+      snapshot: {
+        ...stored!,
+        requestContext: {
+          ...stored!.requestContext,
+          [MASTRA_VERSIONS_KEY]: { agents: { stale: { versionId: 'frozen' } } },
+          MastraMemory: { thread: { id: 'stale' } },
+        },
+      },
+    });
+    const freshProcess = startProcess(run.storage, run.seen);
+    const callerContext = new RequestContext<unknown>([['format', 'card']]);
+    const seenByPrepare: string[][] = [];
+    const prepare = (freshProcess as any).prepare.bind(freshProcess);
+    vi.spyOn(freshProcess as any, 'prepare').mockImplementation(async (messages, options) => {
+      seenByPrepare.push([...(options as any).requestContext.keys(), ...callerContext.keys()]);
+      return prepare(messages, options);
+    });
 
-    expect(await approve(run.agent, run.runId, run.toolCallId, new RequestContext<unknown>([['format', 'card']]))).toBe(
-      'done',
-    );
+    expect(await approve(freshProcess, run.runId, run.toolCallId, callerContext)).toBe('done');
 
     expect(run.seen).toEqual(['blue']);
+    expect(seenByPrepare.length).toBeGreaterThan(0);
+    for (const keys of seenByPrepare) {
+      expect(keys).not.toContain(MASTRA_VERSIONS_KEY);
+      expect(keys).not.toContain('MastraMemory');
+    }
   });
 
   it("keeps the caller's explicit value on a cold resume", async () => {

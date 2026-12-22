@@ -336,7 +336,7 @@ import { MessageList } from './message-list';
 import { createStoredMessageLoader } from './message-list/memory-message-refs';
 import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
-import { MASTRA_DURABLE_EXECUTIONS_KEY } from './request-context-snapshot';
+import { isRunStateKey } from './request-context-snapshot';
 import { validateAgentRequestContext } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
 import type { RunHooks } from './run-hooks';
@@ -15594,7 +15594,7 @@ export class Agent<
         const callerKeys = new Set(options.requestContext.keys());
         const suspendedEntries = Object.entries(withoutLiveRequestKeys(snapshot?.requestContext ?? {}));
         for (const [key, value] of [...snapshotRequestContext.entries(), ...suspendedEntries]) {
-          if (key === MASTRA_SCOPES_KEY || key === MASTRA_DURABLE_EXECUTIONS_KEY) continue;
+          if (key === MASTRA_SCOPES_KEY || isRunStateKey(key)) continue;
           if (!callerKeys.has(key)) options.requestContext.set(key, value);
         }
       }
