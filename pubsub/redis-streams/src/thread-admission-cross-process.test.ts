@@ -1672,6 +1672,37 @@ describe('a thread runs one turn at a time across servers', () => {
     );
   });
 
+  // A server that follows the thread waits for the turn it sees running elsewhere, and hears the thread's past turns again.
+  describe.each(ENGINES)('%s', engine => {
+    it('a turn that waits on a thread with many past turns reads its holder a few times, and runs when the thread is free', async () => {
+      const d = await start(engine);
+      const [owner, waiter] = await Promise.all([d.server('owner'), d.server('waiter', { REPORT_HOLDER_READS: '1' })]);
+      waiter.send({ cmd: 'subscribe' });
+      await until(() => waiter.all('sub')[0], 'the client to follow the thread');
+      for (let turn = 0; turn < 10; turn++) {
+        owner.send({ cmd: 'stream', text: 'direct: hello' });
+        expect((await owner.next('done')).error).toBeUndefined();
+      }
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      await d.opened('first');
+      const { runId } = owner.all('started').at(-1)!;
+      await until(() => waiter.all('sub').some(event => event.runId === runId), 'the client to see the turn');
+
+      const before = waiter.all('holder-read').length;
+      waiter.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      const done = waiter.next('done');
+      // Every past event is delivered by then, and the turn is still waiting.
+      await new Promise(resolve => setTimeout(resolve, 2_000));
+      expect(d.events('model-open', 'second')).toEqual([]);
+      const reads = waiter.all('holder-read').length - before;
+      d.release('first');
+      expect(await done).toMatchObject({ reply: 'name-known:true' });
+      expect(reads).toBeGreaterThan(0);
+      expect(reads).toBeLessThanOrEqual(6);
+    }, 180_000);
+  });
+
   // A deploy stops a server that has a turn waiting for the thread.
   describe.each(ENGINES)('%s', engine => {
     it('a turn waiting on a server that is stopping never gets the thread, and the next turn elsewhere runs at once', async () => {

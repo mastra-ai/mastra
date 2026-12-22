@@ -9460,6 +9460,23 @@ export class AgentThreadStreamRuntime {
       if (!settled) timer = setTimeout(() => void check(), AGENT_THREAD_LEASE_TTL_MS);
     };
     const check = () => (store === undefined ? checkLease() : checkClaim(waiter!.agent));
+    // A new wait hears the thread's past events again: one read at a time answers them all, and one more follows when
+    // events arrived during it, so a change they announce is never missed.
+    let reading = false;
+    let readAgain = false;
+    const finishIfMovedOn = async () => {
+      readAgain = true;
+      if (reading) return;
+      reading = true;
+      while (readAgain && !settled) {
+        readAgain = false;
+        if (await movedOn()) {
+          clearRemoteActive();
+          finish();
+        }
+      }
+      reading = false;
+    };
     const onEvent: EventCallback = async (event, ack) => {
       const data = event.data as AgentThreadStreamRuntimeEvent | undefined;
       const isEnd =
@@ -9483,10 +9500,9 @@ export class AgentThreadStreamRuntime {
       } else if (untilSuspended && data?.type === 'run-suspended' && data.runId === runId) {
         outcome = 'suspended';
         finish();
-      } else if ((isEnd || data?.type === 'run-registered') && !settled && (await movedOn())) {
+      } else if (isEnd || data?.type === 'run-registered') {
         // Another run started or ended on the thread after it took it over from `runId`, which may never end itself.
-        clearRemoteActive();
-        finish();
+        void finishIfMovedOn();
       }
     };
 
