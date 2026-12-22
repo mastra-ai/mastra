@@ -1350,7 +1350,7 @@ export class Mastra<
 
   #events: {
     [topic: string]: ((event: Event) => Promise<void> | void)[];
-  } = {};
+  } = Object.create(null);
   #internalMastraWorkflows: Record<string, AnyWorkflow> = Object.create(null);
   // Unscoped internal workflow ids that every process registers identically
   // (e.g. the evented durable-agent loop), so any process's workers can run
@@ -3081,7 +3081,7 @@ export class Mastra<
    * ```
    */
   public listAgents() {
-    return this.#agents;
+    return { ...this.#agents } as TAgents;
   }
 
   /**
@@ -3126,7 +3126,7 @@ export class Mastra<
    * registration key.
    */
   public listAgentControllers(): Record<string, AgentController<any>> {
-    return this.#harnesses;
+    return { ...this.#harnesses };
   }
 
   /** Make the standalone controller discoverable for worker restoration without owning its lifecycle. @internal */
@@ -4047,7 +4047,7 @@ export class Mastra<
    * ```
    */
   public listVectors(): TVectors | undefined {
-    return this.#vectors;
+    return { ...this.#vectors } as TVectors;
   }
 
   /**
@@ -5542,7 +5542,7 @@ export class Mastra<
    * ```
    */
   public listScorers() {
-    return this.#scorers;
+    return { ...this.#scorers } as TScorers;
   }
 
   /**
@@ -5730,7 +5730,7 @@ export class Mastra<
    * Returns all registered classifiers keyed by their registration key.
    */
   public listClassifiers() {
-    return this.#classifiers;
+    return { ...this.#classifiers } as TClassifiers;
   }
 
   /**
@@ -5837,7 +5837,7 @@ export class Mastra<
    * Returns all registered prompt blocks.
    */
   public listPromptBlocks(): Record<string, StorageResolvedPromptBlockType> {
-    return this.#promptBlocks;
+    return { ...this.#promptBlocks };
   }
 
   /**
@@ -6023,7 +6023,7 @@ export class Mastra<
    * ```
    */
   public listTools(): TTools | undefined {
-    return this.#tools;
+    return { ...this.#tools } as TTools;
   }
 
   /**
@@ -6206,7 +6206,7 @@ export class Mastra<
    * ```
    */
   public listProcessors(): TProcessors | undefined {
-    return this.#processors;
+    return { ...this.#processors } as TProcessors;
   }
 
   /**
@@ -6470,7 +6470,7 @@ export class Mastra<
    * ```
    */
   public listMemory(): TMemory | undefined {
-    return this.#memory;
+    return { ...this.#memory } as TMemory;
   }
 
   /**
@@ -7654,7 +7654,7 @@ export class Mastra<
    * ```
    */
   public getTTS() {
-    return this.#tts;
+    return { ...this.#tts } as TTTS;
   }
 
   /**
@@ -7989,7 +7989,7 @@ export class Mastra<
    * ```
    */
   public listMCPServers(): Record<string, MCPServerBase> | undefined {
-    return this.#mcpServers;
+    return { ...this.#mcpServers } as TMCPServers;
   }
 
   /**
@@ -9037,7 +9037,7 @@ export class Mastra<
    * ```
    */
   public listGateways(): Record<string, MastraModelGatewayInterface> | undefined {
-    return this.#gateways;
+    return { ...this.#gateways };
   }
 
   /**

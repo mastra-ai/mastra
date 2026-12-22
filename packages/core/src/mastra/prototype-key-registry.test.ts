@@ -62,4 +62,31 @@ describe('Mastra registries with Object.prototype key names', () => {
     const spread = { ...mastra.listProcessors() };
     expect(Object.keys(spread)).toEqual(['toString']);
   });
+
+  it('keeps list getters returning ordinary objects', () => {
+    const agent = new Agent({ id: 'x', name: 'x', instructions: 'x', model: 'openai/gpt-4o' });
+    const tool = createTool({ id: 'x', description: 'x', execute: async () => ({}) });
+    const mastra = new Mastra({ logger: false });
+    mastra.addAgent(agent, 'x');
+    mastra.addTool(tool as any, 'x');
+    mastra.addProcessor(makeProcessor('x') as any);
+
+    for (const record of [mastra.listAgents(), mastra.listTools(), mastra.listProcessors()] as any[]) {
+      expect(Object.getPrototypeOf(record)).toBe(Object.prototype);
+      expect(record.hasOwnProperty('x')).toBe(true);
+      expect(record.hasOwnProperty('toString')).toBe(false);
+      expect(String(record)).toBe('[object Object]');
+    }
+  });
+
+  it('lists a __proto__ entry as an own key on an ordinary object', () => {
+    const mastra = new Mastra({ logger: false });
+    const processor = makeProcessor('__proto__');
+    mastra.addProcessor(processor as any);
+    const listed = mastra.listProcessors() as any;
+
+    expect(Object.getPrototypeOf(listed)).toBe(Object.prototype);
+    expect(Object.hasOwn(listed, '__proto__')).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(listed, '__proto__')?.value).toBe(processor);
+  });
 });
