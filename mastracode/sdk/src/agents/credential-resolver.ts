@@ -29,6 +29,14 @@ export interface CredentialTenant {
 }
 
 /**
+ * The Factory itself, running work no person started (`factoryPrincipalId` in `@mastra/factory`). Nobody can sign in
+ * as it, so it never has personal credentials.
+ */
+export function isFactoryTenant(tenant: Pick<CredentialTenant, 'userId'> | undefined): boolean {
+  return tenant?.userId.startsWith('factory-project:') === true;
+}
+
+/**
  * Returns a tenant-scoped {@link CredentialStore}, or `undefined` when tenant
  * storage is unavailable. Must be synchronous — implementations serve from a
  * primed snapshot and do authoritative async work inside `getApiKey`.

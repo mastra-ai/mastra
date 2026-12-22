@@ -572,6 +572,28 @@ describe('resolveModel', () => {
       expect(() => resolveModel(modelId, { requestContext })).toThrow(ProviderAuthRequiredError);
     });
 
+    // An automatic run on Personal routing: nobody can sign in as the Factory, so "connect the provider" is a dead end.
+    it.each([
+      { chosen: true, missing: 'No usable openai credential is available for openai/gpt-4o.' },
+      { chosen: false, missing: 'No model is set for this chat.' },
+    ])('points a session the Factory runs itself at model routing (model chosen: $chosen)', ({ chosen, missing }) => {
+      setCredentialStoreProvider(() => ({
+        allowEnvironmentFallback: false,
+        reload() {},
+        get: () => undefined,
+        getStoredApiKey: () => undefined,
+        getApiKey: async () => undefined,
+      }));
+      const requestContext = new RequestContext();
+      requestContext.set('user', { workosId: 'factory-project:factory-1', organizationId: 'org-1' });
+      if (!chosen) requestContext.set('controller', { state: { factoryUnchosenModelId: 'openai/gpt-4o' } });
+
+      expect(() => resolveModel('openai/gpt-4o', { requestContext })).toThrow(
+        `${missing} This session runs as the Factory, which has no personal credentials, but model routing sends it to personal ones. Switch model routing to Hybrid or Factory under Settings → Models, then try again.`,
+      );
+      expect(() => resolveModel('openai/gpt-4o', { requestContext })).toThrow(ProviderAuthRequiredError);
+    });
+
     it('names organization scope when an organization-scoped Factory has no credential', async () => {
       setCredentialStoreProvider(
         () => ({

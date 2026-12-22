@@ -1,4 +1,4 @@
-import type { ModelSelectionRequest } from '@internal/factory-contract';
+import type { ModelSelectionRequest, ProviderInfo } from '@internal/factory-contract';
 import type { AgentControllerEvent, MastraDBMessage } from '@mastra/client-js';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -470,6 +470,119 @@ describe('chat run errors', () => {
     await user.click(screen.getByRole('button', { name: 'New session' }));
 
     expect(await screen.findByText('New session draft')).toBeVisible();
+  });
+});
+
+describe('chat run errors on a provider nobody connected', () => {
+  const notConnected = failedReply(
+    'No usable openai credential is available for openai/gpt-6.3-astra.',
+    'ProviderAuthRequiredError',
+  );
+  const openai: ProviderInfo = {
+    provider: 'openai',
+    envVar: 'OPENAI_API_KEY',
+    source: 'none',
+    oauth: { supported: true, modes: ['device-code'] },
+  };
+
+  /** Serves OpenAI as not connected until a key is saved, and records what the page sends. */
+  function serveOpenAI({
+    modelScope = 'user',
+    orgKeyAdmin = true,
+  }: { modelScope?: string; orgKeyAdmin?: boolean } = {}) {
+    const savedKeys: unknown[] = [];
+    const sentMessages: unknown[] = [];
+    server.use(
+      http.get(`${TEST_BASE_URL}/auth/me`, () =>
+        HttpResponse.json({ authenticated: true, authEnabled: true, user: { userId: 'user-1' } }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/factory/projects/factory-1`, () =>
+        HttpResponse.json({ project: { id: 'factory-1', modelScope } }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
+        HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/config/models`, () =>
+        HttpResponse.json({ models: [], modelScope, defaultModelId: null }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/config/providers`, () =>
+        HttpResponse.json({
+          providers: [savedKeys.length ? { ...openai, source: 'stored-user', userCredential: 'api_key' } : openai],
+          orgKeyAdmin,
+        }),
+      ),
+      http.put(`${TEST_BASE_URL}/web/config/providers/openai/key`, async ({ request }) => {
+        savedKeys.push(await request.json());
+        return HttpResponse.json({ ok: true });
+      }),
+      http.post(
+        `${TEST_BASE_URL}/api/agent-controller/${AGENT_CONTROLLER_ID}/sessions/:sessionId/messages`,
+        async ({ request }) => {
+          sentMessages.push(await request.json());
+          return HttpResponse.json({ ok: true });
+        },
+      ),
+    );
+    return { savedKeys, sentMessages };
+  }
+
+  it('saves a key for the provider and continues the run without leaving the chat', async () => {
+    const { savedKeys, sentMessages } = serveOpenAI();
+    const user = userEvent.setup();
+    renderWithProviders(<ErrorSession messages={[notConnected]} modelId="openai/gpt-6.3-astra" />);
+
+    await user.click(await screen.findByRole('button', { name: 'Add OpenAI API key' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByLabelText(/API key/i), 'sk-mine');
+    await user.click(within(dialog).getByRole('button', { name: /save/i }));
+
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+
+    expect(savedKeys).toEqual([{ key: 'sk-mine', envVar: 'OPENAI_API_KEY', scope: 'user' }]);
+    await waitFor(() => expect(sentMessages).toMatchObject([{ message: 'Continue from where you stopped.' }]));
+  });
+
+  it('starts the provider sign-in from the card', async () => {
+    serveOpenAI();
+    const starts: unknown[] = [];
+    server.use(
+      http.post(`${TEST_BASE_URL}/web/config/providers/openai/oauth/start`, async ({ request }) => {
+        starts.push(await request.json());
+        return HttpResponse.json({ error: 'OpenAI sign-in is unavailable' }, { status: 503 });
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<ErrorSession messages={[notConnected]} modelId="openai/gpt-6.3-astra" />);
+
+    await user.click(await screen.findByRole('button', { name: 'Sign in to OpenAI' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('OpenAI sign-in is unavailable');
+    expect(starts).toMatchObject([{ scope: 'user' }]);
+    expect(screen.queryByRole('button', { name: 'Continue' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    {
+      when: 'only an admin may connect the organization’s provider',
+      serve: { modelScope: 'factory', orgKeyAdmin: false },
+      messages: [notConnected],
+      href: '/factories/factory-1/settings/models#factory-defaults',
+    },
+    {
+      when: 'the thread has moved on from the failure',
+      serve: {},
+      messages: [notConnected, userMessage('Try again.')],
+      href: '/factories/factory-1/settings/models#personal-defaults',
+    },
+  ])('links to the credential settings when $when', async ({ serve, messages, href }) => {
+    serveOpenAI(serve);
+    const { client } = renderWithProviders(<ErrorSession messages={messages} modelId="openai/gpt-6.3-astra" />);
+
+    expect(await screen.findByRole('link', { name: 'Review credentials' })).toHaveAttribute('href', href);
+    await waitForMutationsIdle(client);
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.getByRole('link', { name: 'Review credentials' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: /OpenAI/ })).not.toBeInTheDocument();
   });
 });
 
