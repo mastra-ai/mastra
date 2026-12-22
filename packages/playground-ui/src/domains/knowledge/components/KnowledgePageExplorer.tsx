@@ -1944,7 +1944,9 @@ export function KnowledgePageExplorer({
                   onTransitionEnd={event => {
                     if (!drawerPageId && event.target === event.currentTarget) setDrawerLastId(undefined);
                   }}
-                  className={`absolute top-[calc(var(--knowledge-toolbar-inset)+0.5rem)] right-2 bottom-2 z-10 flex w-96 transition duration-slow ease-out-custom motion-reduce:transition-none ${drawerPageId ? 'translate-x-0 opacity-100' : 'pointer-events-none translate-x-4 opacity-0'}`}
+                  // Clipped: unclipped, the drawer's content leaks into the page's scroll height, and focusing a node
+                  // on click then scrolls the whole explorer.
+                  className={`absolute top-[calc(var(--knowledge-toolbar-inset)+0.5rem)] right-2 bottom-2 z-10 flex w-96 overflow-hidden transition duration-slow ease-out-custom motion-reduce:transition-none ${drawerPageId ? 'translate-x-0 opacity-100' : 'pointer-events-none translate-x-4 opacity-0'}`}
                 >
                   {drawerShownId ? (
                     <DataPanel variant="inline" title="Page details">
@@ -2000,7 +2002,7 @@ export function KnowledgePageExplorer({
                 <section
                   ref={focusPageTabOnMount}
                   aria-label="Selected page"
-                  className="absolute inset-y-2 right-2 left-[calc(var(--knowledge-tree-inset)+0.5rem)] z-20 flex transition-[left] duration-slow ease-out-custom motion-reduce:transition-none"
+                  className="absolute inset-y-2 right-2 left-[calc(var(--knowledge-tree-inset)+0.5rem)] z-20 flex overflow-hidden transition-[left] duration-slow ease-out-custom motion-reduce:transition-none"
                 >
                   <DataPanel variant="inline" title="Page">
                     <DataPanel.Header>
