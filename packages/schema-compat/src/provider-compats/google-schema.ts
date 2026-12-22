@@ -91,6 +91,8 @@ function textLength(value: unknown, lengths: Map<object, number>): number {
   return length;
 }
 
+const OMITTED = 'a schema omitted here because it is too large';
+
 /** Writes a subschema into a description. */
 type Quote = (schema: unknown) => string;
 
@@ -107,7 +109,7 @@ function createQuote(root: Node): Quote {
         return text;
       }
     }
-    return 'a schema omitted here because it is too large';
+    return OMITTED;
   };
 }
 
@@ -147,8 +149,10 @@ function pointRefsAtDefinitions(schema: Node): void {
   const group = schema['$defs'] ? '$defs' : 'definitions';
   const definitions = (schema[group] as Node) ?? {};
   const names = new Map<Node, string>();
+  const subschemas = new Set<Node>();
   let next = 0;
   function collect(node: Node) {
+    subschemas.add(node);
     const ref = node['$ref'];
     if (typeof ref === 'string') {
       const target = referenceTarget(schema, ref);
@@ -171,14 +175,23 @@ function pointRefsAtDefinitions(schema: Node): void {
   const lengths = new Map<object, number>();
   let copied = 0;
   for (const target of names.keys()) copied += textLength(target, lengths);
-  // Targets nested in each other would each copy the levels below. Past the limit, a copy refers to them instead.
+  // Targets nested in each other would each copy the levels below. Past the limit, a copy refers to nested
+  // subschemas instead. A target outside the places a schema can be (`#/properties`) is copied while it fits.
   const copy = (value: unknown, top = true): unknown => {
     if (copied <= REPEATED_TEXT_LIMIT) return structuredClone(value);
     if (Array.isArray(value)) return value.map(item => copy(item, false));
     if (!isNode(value)) return value;
-    const name = top ? undefined : names.get(value);
+    const name = top || !subschemas.has(value) ? undefined : names.get(value);
     if (name) return { $ref: `#/${group}/${name}` };
     return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, copy(child, false)]));
+  };
+  let remaining = REPEATED_TEXT_LIMIT;
+  const fits = (target: Node) => {
+    if (copied <= REPEATED_TEXT_LIMIT || subschemas.has(target)) return true;
+    const length = textLength(target, lengths);
+    if (length > remaining) return false;
+    remaining -= length;
+    return true;
   };
   const additions: Node = {};
   for (const [target, name] of names) {
@@ -186,7 +199,7 @@ function pointRefsAtDefinitions(schema: Node): void {
       const { $schema: _, definitions: _definitions, $defs: _defs, ...root } = schema;
       additions[name] = copy(root);
     } else {
-      additions[name] = copy(target);
+      additions[name] = fits(target) ? copy(target) : { type: 'object', description: `Must match ${OMITTED}.` };
     }
   }
   if (names.size) schema[group] = { ...definitions, ...additions };
