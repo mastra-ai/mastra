@@ -1,3 +1,14 @@
+import type { WorkflowRunStatus } from './types';
+
+/** The stored statuses a run never leaves. */
+export const TERMINAL_WORKFLOW_RUN_STATUSES: ReadonlySet<WorkflowRunStatus> = new Set<WorkflowRunStatus>([
+  'success',
+  'failed',
+  'canceled',
+  'tripwire',
+  'bailed',
+]);
+
 // Symbol used to inject pubsub into step context without exposing it in the public API.
 // Steps can access pubsub via context[PUBSUB_SYMBOL] for internal event publishing.
 export const PUBSUB_SYMBOL = Symbol('pubsub');

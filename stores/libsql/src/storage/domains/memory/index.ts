@@ -2140,6 +2140,7 @@ export class MemoryLibSQL extends MemoryStorage {
     try {
       // `BEGIN IMMEDIATE` holds the database's write lock from the first read, so no other connection
       // or process writes between the checks and the writes. A refusal throws to roll back the raise.
+      // One statement at a time: the rollback of a refused one must not meet another still running.
       return await this.#db.executeWriteOperationWithRetry(
         () =>
           inWriteTransaction(this.#client, async tx => {

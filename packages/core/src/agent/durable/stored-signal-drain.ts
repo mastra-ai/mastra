@@ -3,6 +3,7 @@ import type { Mastra } from '../../mastra';
 import type { RequestContext } from '../../request-context';
 import { resolveRunFence } from '../../storage/run-fencing';
 import type { RunFence } from '../../storage/run-fencing';
+import type { WorkflowRunState } from '../../workflows/types';
 import type { MessageList } from '../message-list';
 import type { SerializedMessageListState } from '../message-list/state';
 import type { CreatedAgentSignal } from '../signals';
@@ -18,6 +19,11 @@ import { resolveRunMemory } from './utils/resolve-runtime';
  * skips them, and the run's close deletes the ones that never reached memory.
  */
 export const CONSUMED_SIGNAL_IDS_KEY = 'consumedSignalIds';
+
+/** The workflow state a run's snapshot saved. */
+export function savedWorkflowState(snapshot: WorkflowRunState | null | undefined): unknown {
+  return (snapshot?.context as Record<string, unknown> | undefined)?.__state ?? snapshot?.value;
+}
 
 /** The consumed set in workflow state. A run started before the set existed has consumed nothing. */
 export function readConsumedSignalIds(state: unknown): string[] {

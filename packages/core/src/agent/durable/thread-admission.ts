@@ -6,12 +6,14 @@
 import type { MastraMemory } from '../../memory/memory';
 import { RequestContext } from '../../request-context';
 import type { MemoryStorage } from '../../storage/domains/memory/base';
+import { TERMINAL_WORKFLOW_RUN_STATUSES } from '../../workflows/constants';
 import type { WorkflowRunState } from '../../workflows/types';
 import { supportsRunFencing } from './execution-fence';
 
 export type SignalRunAdmissionStore = MemoryStorage & Required<Pick<MemoryStorage, 'tryAdmitSignalRun'>>;
 
-type AdmissionAnswer = SignalRunAdmissionStore | undefined;
+/** The store that admits an agent's runs, `undefined` when they take the lease; a promise while that is resolving. */
+export type AdmissionAnswer = SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>;
 
 /**
  * The stored message a follow-up starts with. Its admission takes the message's row; when the row no longer waits
@@ -47,19 +49,15 @@ export const runLookup = (call: { requestContext?: RequestContext } | undefined)
  * `AgentExecutionEngine.threadAdmissionStore`), or `undefined` for an object that is no agent. The agent
  * gives its own code (preparation, resume and abort) the same answer, so they agree with the thread runtime.
  */
-export function threadAdmissionStore(
-  agent: unknown,
-  lookup?: AdmissionLookup,
-): AdmissionAnswer | Promise<AdmissionAnswer> {
-  const owner = agent as
-    | { __threadAdmissionStore?: (lookup?: AdmissionLookup) => AdmissionAnswer | Promise<AdmissionAnswer> }
-    | undefined;
+export function threadAdmissionStore(agent: unknown, lookup?: AdmissionLookup): AdmissionAnswer {
+  const owner = agent as { __threadAdmissionStore?: (lookup?: AdmissionLookup) => AdmissionAnswer } | undefined;
   return typeof owner?.__threadAdmissionStore === 'function' ? owner.__threadAdmissionStore(lookup) : undefined;
 }
 
 /**
- * `agent`'s `__admittedOrLeased` (see `AgentExecutionEngine.admittedOrLeased`), or `leased` for an object that is no
- * agent.
+ * Decides between the two ways `agent`'s runs hold a thread: `admitted`, with the store that admits them, so they hold
+ * no thread lease; `leased` otherwise, as for every run that takes the lease and for a lookup that fails. Runs without
+ * waiting where {@link threadAdmissionStore} answers without a promise, as it does for plain agents.
  */
 export function admittedOrLeased<T>(
   agent: unknown,
@@ -67,18 +65,12 @@ export function admittedOrLeased<T>(
   leased: () => T | Promise<T>,
   lookup?: AdmissionLookup,
 ): T | Promise<T> {
-  const owner = agent as
-    | {
-        __admittedOrLeased?: <U>(
-          admitted: (store: SignalRunAdmissionStore) => U | Promise<U>,
-          leased: () => U | Promise<U>,
-          lookup?: AdmissionLookup,
-        ) => U | Promise<U>;
-      }
-    | undefined;
-  return typeof owner?.__admittedOrLeased === 'function'
-    ? owner.__admittedOrLeased(admitted, leased, lookup)
-    : leased();
+  const store = threadAdmissionStore(agent, lookup);
+  if (!(store instanceof Promise)) return store ? admitted(store) : leased();
+  return store.then(
+    found => (found ? admitted(found) : leased()),
+    () => leased(),
+  );
 }
 
 /**
@@ -87,9 +79,9 @@ export function admittedOrLeased<T>(
  * snapshot: the step's failure was saved, the run's end never was. `undefined` for a run that has not ended.
  */
 export function endedRunStatus(snapshot: WorkflowRunState): WorkflowRunState['status'] | undefined {
-  if (snapshot.status !== 'running') return ENDED_RUN_STATUSES.has(snapshot.status) ? snapshot.status : undefined;
+  if (snapshot.status !== 'running') {
+    return TERMINAL_WORKFLOW_RUN_STATUSES.has(snapshot.status) ? snapshot.status : undefined;
+  }
   const steps = Object.entries((snapshot.context ?? {}) as Record<string, { status?: string } | undefined>);
   return steps.some(([id, result]) => id !== 'input' && result?.status === 'failed') ? 'failed' : undefined;
 }
-
-const ENDED_RUN_STATUSES = new Set<string>(['success', 'failed', 'canceled', 'tripwire', 'bailed']);

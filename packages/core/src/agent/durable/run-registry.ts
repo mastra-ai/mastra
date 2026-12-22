@@ -377,11 +377,15 @@ export function __coldBuildWaitersForTests(runId: string, mastra: Mastra): numbe
 }
 
 /** `promise`, or a rejection with the signal's reason as soon as `signal` aborts, after `onAbort` ran. */
-function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined, onAbort: () => void): Promise<T> {
+export function untilAborted<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbort?: () => void,
+): Promise<T> {
   if (!signal) return promise;
   return new Promise<T>((resolve, reject) => {
     const abort = () => {
-      onAbort();
+      onAbort?.();
       reject(signal.reason);
     };
     // The caller's `start` may have aborted the signal before this listener existed; it would never fire.
