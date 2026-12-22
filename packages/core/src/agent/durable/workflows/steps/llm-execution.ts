@@ -3084,7 +3084,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       toolCallId: payload.toolCallId,
                       toolName: payload.toolName,
                       args: payload.args,
-                      providerMetadata: payload.providerMetadata,
+                      // The published chunk's metadata holds the argument order, which the result chunk repeats.
+                      providerMetadata: (clientChunk.payload as ToolCallPayload).providerMetadata,
                       providerExecuted: payload.providerExecuted,
                       output: payload.output,
                       activeTools: currentActiveTools ?? null,
