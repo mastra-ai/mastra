@@ -55,6 +55,7 @@ import type {
 import type { Workflow } from '../../../workflows/workflow';
 import { workflowTermination, completeWorkflowSpan } from '../../execution-outcome';
 import { isLegacyStepResultRecord } from '../../legacy-stored-result';
+import { changedNestedState } from '../../nested-state';
 import { hydrateStepResults, isStepResultStub } from '../../run-journal';
 import { createRunStorage } from '../../run-storage';
 import type { HeaderPatchResult, RunStorage } from '../../run-storage';
@@ -62,6 +63,7 @@ import { computeScheduleDefinitionHash } from '../../scheduler/definition-hash';
 import type { ScheduledWorkflowTrigger } from '../../scheduler/types';
 import {
   applyPortableStateDelta,
+  toPortableStateDelta,
   createRestartExecutionParams,
   createTimeTravelExecutionParams,
   getSingleStepEntryId,
@@ -70,6 +72,7 @@ import {
   omitPriorCompletionFields,
   validateStepResumeData,
 } from '../../utils';
+import type { PortableStateDelta } from '../../utils';
 import {
   endCanceledRunSpan,
   isNonRedeliverable,
@@ -105,6 +108,7 @@ import {
   STEP_MESSAGES,
   storageVersionOf,
   storedResults,
+  storedStateBase,
 } from './storage-scope';
 import { endedPaused, getNestedWorkflow, getStepId, isExecutableStep, toStepExecutionParentWorkflow } from './utils';
 
@@ -5170,7 +5174,14 @@ export class WorkflowEventProcessor extends EventProcessor {
     // For all other steps the delta is redundant with __state and is dropped.
     const isParallelBranch =
       (rawStep?.type === 'parallel' || rawStep?.type === 'conditional') && executionPath.length > 1;
-    const branchStateDelta = isParallelBranch ? (extractedStateDelta as Record<string, any> | undefined) : undefined;
+    // A nested workflow hands back its whole state, so its delta is what it changed since the
+    // parent's state, which stays as it was while the branches run (#29732).
+    let branchStateDelta: PortableStateDelta | undefined;
+    if (isParallelBranch) {
+      branchStateDelta = parentContext
+        ? toPortableStateDelta(changedNestedState(storedStateBase(runId) ?? stepResults?.__state ?? {}, currentState))
+        : extractedStateDelta;
+    }
     prevResult = cleanPrevResult as typeof prevResult;
 
     // The just-finished entry. Keep it raw (declarative agent / tool / mapping
