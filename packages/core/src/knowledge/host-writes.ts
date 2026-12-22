@@ -525,6 +525,7 @@ export async function restoreDeletedKnowledgePage(
   host: KnowledgeHostWriter,
   input: KnowledgeRestoreDeletedPageInput,
 ): Promise<KnowledgePage> {
+  await host.runtime.resolve();
   const storage = await host.getStorage();
   if (!storage.restoreDeletedPage) throw new KnowledgeUnsupportedCapabilityError('restoreDeletedPage');
   await host.runtime.checkDeclarations();
