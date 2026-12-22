@@ -52,7 +52,7 @@ import { getRunRegistryEntry } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun, savedWorkflowState } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
-import type { AdmissionAnswer } from './thread-admission';
+import type { ThreadStoreFinder } from './thread-admission';
 import {
   isActiveSnapshot,
   lastIterationRunId,
@@ -744,12 +744,15 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     });
   }
 
-  override threadHold(options: ThreadHoldOptions, findStore: () => AdmissionAnswer): ThreadHold {
-    const store = options.thread.resourceId ? findStore() : undefined;
-    if (!store) return super.threadHold(options, findStore);
+  override threadHold(options: ThreadHoldOptions, stores: ThreadStoreFinder): ThreadHold {
+    if (!options.thread.resourceId) return super.threadHold(options, stores);
+
+    // A memory function only runs once a caller needs the answer.
+    const store = stores.callsMemoryFunction ? undefined : stores.find();
+    if (!store && !stores.callsMemoryFunction) return super.threadHold(options, stores);
 
     const recoversCrashedHolders = () => this.recoversCrashedHolders();
-    return new DurableThreadHold({ ...options, findStore, recoversCrashedHolders }, store);
+    return new DurableThreadHold({ ...options, findStore: stores.find, recoversCrashedHolders }, store);
   }
 
   /** Whether a crashed run that holds a thread is recovered. Otherwise the next run takes the thread over. */

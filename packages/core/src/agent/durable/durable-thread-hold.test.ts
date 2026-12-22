@@ -45,7 +45,12 @@ async function setup() {
     resourceId,
   });
   /** The hold of one server. */
-  const hold = (findStore: () => AdmissionAnswer, resourceId = 'customer', runtime = new AgentThreadStreamRuntime()) =>
+  const hold = (
+    findStore: () => AdmissionAnswer,
+    resourceId = 'customer',
+    runtime = new AgentThreadStreamRuntime(),
+    callsMemoryFunction = false,
+  ) =>
     engine.threadHold(
       {
         runtime,
@@ -53,7 +58,7 @@ async function setup() {
         agent,
         memory: new CallMemory({ getMemory: async () => new MockMemory({ storage }) }, new RequestContext()),
       },
-      findStore,
+      { find: findStore, callsMemoryFunction },
     );
 
   const claimRun = async () => {
@@ -104,6 +109,17 @@ describe('how a durable agent holds a thread', () => {
     await held.settle();
     expect(held.settle()).toBeUndefined();
     expect(held.usesLease).toBe(false);
+  });
+
+  it('calls a memory function only once a caller needs the answer', async () => {
+    const { hold, store } = await setup();
+    const findStore = vi.fn(async () => store);
+    const held = hold(findStore, 'customer', undefined, true);
+    expect(findStore).not.toHaveBeenCalled();
+
+    expect(await held.activeRun()).toBeUndefined();
+    expect(held.usesLease).toBe(false);
+    expect(findStore).toHaveBeenCalledTimes(1);
   });
 
   it('is the lease after a failure, until storage answers', async () => {

@@ -33,9 +33,10 @@ export class DurableThreadHold implements ThreadHold {
   #asking?: Promise<SignalRunAdmissionStore | undefined>;
   readonly #leased: LeaseThreadHold;
 
+  /** Without an `answer`, storage is asked when a caller needs to know. */
   constructor(
     private readonly options: DurableThreadHoldOptions,
-    answer: NonNullable<AdmissionAnswer>,
+    answer: AdmissionAnswer,
   ) {
     this.#leased = new LeaseThreadHold(options);
 
@@ -43,7 +44,7 @@ export class DurableThreadHold implements ThreadHold {
       this.#asking = this.#ask(answer);
       // A caller that needs the answer asks for it.
       this.#asking.catch(() => {});
-    } else {
+    } else if (answer) {
       this.#answer = { store: answer };
     }
   }
@@ -56,7 +57,7 @@ export class DurableThreadHold implements ThreadHold {
   }
 
   settle(): Promise<void> | undefined {
-    const isKnown = !this.#asking && this.#answer !== 'failed';
+    const isKnown = this.#answer !== undefined && this.#answer !== 'failed';
     if (isKnown) return undefined;
 
     return this.#findStore().then(

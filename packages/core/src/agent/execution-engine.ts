@@ -2,7 +2,7 @@ import type { PubSub } from '../events/pubsub';
 import type { IMastraLogger } from '../logger';
 import type { Mastra } from '../mastra';
 import type { ExtendedRunRegistry } from './durable/run-registry';
-import type { AdmissionAnswer } from './durable/thread-admission';
+import type { ThreadStoreFinder } from './durable/thread-admission';
 import type { AgentStreamBus } from './streams/bus';
 import type { AgentRunRecord } from './streams/run-records';
 import { LeaseThreadHold } from './thread-hold';
@@ -97,8 +97,8 @@ export abstract class AgentExecutionEngine {
   /** The value of `key` in the request context a suspended run saved, or undefined. */
   abstract getSuspendedRequestContextValue(lookup: SuspendedRequestContextLookup): Promise<unknown>;
 
-  /** How this agent's runs hold a thread. `_findStore` finds the memory store that could do it. */
-  threadHold(options: ThreadHoldOptions, _findStore: () => AdmissionAnswer): ThreadHold {
+  /** How this agent's runs hold a thread. `_stores` finds the memory store that could do it. */
+  threadHold(options: ThreadHoldOptions, _stores: ThreadStoreFinder): ThreadHold {
     return new LeaseThreadHold(options);
   }
 }
