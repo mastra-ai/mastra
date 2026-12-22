@@ -460,23 +460,27 @@ export function toGeminiJSONSchema(schema: JSONSchema7): JSONSchema7 {
   return result as JSONSchema7;
 }
 
-/** Google provider 1.x ignores references. Inline one level on the wire only, as in the legacy adapter. */
+/** Google provider 1.x ignores references. Expand references on the wire until a path repeats. */
 export function inlineLegacyReferences(schema: JSONSchema7): JSONSchema7 {
   const root = schema as Node;
   const result = { ...root };
   delete result.definitions;
   delete result.$defs;
-  const expand = (node: Node, nested: boolean) => {
-    if (typeof node.$ref === 'string') {
-      const target = nested ? undefined : derefLocal(node, root);
-      delete node.$ref;
-      const fields = target && target !== node && !target.$ref ? structuredClone(target) : { type: 'object' };
-      Object.assign(node, fields, { ...node });
-      nested = true;
+  const open = new Set<Node>();
+  const expand = (node: Node) => {
+    if (typeof node.$ref !== 'string') return forEachSubschema(node, expand);
+    const target = derefLocal(node, root);
+    delete node.$ref;
+    if (target === node || target.$ref || open.has(target)) {
+      node.type = 'object';
+      return;
     }
-    forEachSubschema(node, child => expand(child, nested));
+    open.add(target);
+    Object.assign(node, structuredClone(target), { ...node });
+    forEachSubschema(node, expand);
+    open.delete(target);
   };
-  expand(result, false);
+  expand(result);
   return result as JSONSchema7;
 }
 

@@ -13,12 +13,24 @@ import { derefLocal, inlineLegacyReferences, toGeminiJSONSchema, withoutMastraMa
 
 /** Whether `schema` accepts `null`. */
 function allowsNull(schema: Record<string, unknown>, root: Record<string, unknown>): boolean {
-  const node = derefLocal(schema, root);
-  if (node.type === 'null' || (Array.isArray(node.type) && node.type.includes('null'))) return true;
-  if (Array.isArray(node.enum) && node.enum.includes(null)) return true;
-  if (node.type === undefined && node.anyOf === undefined && node.enum === undefined && node.$ref === undefined)
-    return true;
-  return Array.isArray(node.anyOf) && node.anyOf.some(branch => allowsNull(branch as Record<string, unknown>, root));
+  const pending = [schema];
+  const seen = new Set<Record<string, unknown>>();
+  while (pending.length) {
+    const node = derefLocal(pending.pop()!, root);
+    if (seen.has(node)) continue;
+    seen.add(node);
+    if (node.type === 'null' || (Array.isArray(node.type) && node.type.includes('null'))) return true;
+    if (Array.isArray(node.enum) && node.enum.includes(null)) return true;
+    if (node.type === undefined && node.anyOf === undefined && node.enum === undefined && node.$ref === undefined)
+      return true;
+    if (Array.isArray(node.anyOf)) {
+      for (const branch of node.anyOf) {
+        if (branch === true) return true;
+        if (branch && typeof branch === 'object') pending.push(branch);
+      }
+    }
+  }
+  return false;
 }
 
 /**
