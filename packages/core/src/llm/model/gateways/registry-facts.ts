@@ -17,8 +17,8 @@ export function registryFacts(
   for (const id of models) {
     const { provider, modelId } = describedBy(id);
     const known = registry[provider];
-    const dates = known?.modelReleaseDates ?? {};
-    if (Object.hasOwn(dates, modelId)) modelReleaseDates[id] = dates[modelId]!;
+    const releaseDate = known?.modelReleaseDates?.[modelId];
+    if (releaseDate) modelReleaseDates[id] = releaseDate;
     if (known?.deprecatedModels?.includes(modelId)) deprecatedModels.push(id);
   }
   return {

@@ -1,5 +1,5 @@
 import { MODEL_ID_PATTERN } from '@internal/factory-contract';
-import { compareNewestModels } from '@mastra/core/llm/model-order';
+import { newestFirst } from '@mastra/core/llm/model-order';
 import { Combobox } from '@mastra/playground-ui/components/Combobox';
 import type { ComboboxOption, ComboboxSingleProps } from '@mastra/playground-ui/components/Combobox';
 import { formatModelName } from '@mastra/playground-ui/utils/model';
@@ -88,9 +88,8 @@ export function ModelCombobox({
   const customId = query.trim();
   const autoEffectiveModelId = auto ? (auto.effectiveModelId ?? null) : undefined;
   const options = useMemo(() => {
-    const catalog = models
-      .filter(m => !m.deprecated || m.id === value)
-      .toSorted((a, b) => a.provider.localeCompare(b.provider) || compareNewestModels(a, b))
+    const catalog = newestFirst(models.filter(m => !m.deprecated || m.id === value))
+      .sort((a, b) => a.provider.localeCompare(b.provider))
       .map(m => modelOption(m.id, m.provider));
     const known = new Set(catalog.map(o => o.value));
     const autoChoice = autoEffectiveModelId === undefined ? [] : [autoOption(autoEffectiveModelId)];

@@ -1,4 +1,4 @@
-import { compareNewestModels } from '@mastra/core/llm/model-order';
+import { newestFirst } from '@mastra/core/llm/model-order';
 import { SearchInput } from '@mastra/playground-ui/components/SearchInput';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { ProviderLogo, cleanProviderId } from '@mastra/playground-ui/domains/llm';
@@ -308,7 +308,7 @@ function groupModelsByProvider(
   }
 
   for (const group of groupsById.values()) {
-    group.models.sort((a, b) => compareNewestModels({ ...a, id: a.model }, { ...b, id: b.model }));
+    group.models = newestFirst(group.models.map(entry => ({ ...entry, id: entry.model })));
   }
 
   return Array.from(groupsById.values()).sort((a, b) => {

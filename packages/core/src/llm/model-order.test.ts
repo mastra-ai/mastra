@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { compareModelReleaseDates, compareNewestModels } from './model-order';
+import { compareModelReleaseDates, newestFirst } from './model-order';
 
-const order = (models: { id: string; releaseDate?: string }[]) => models.toSorted(compareNewestModels).map(m => m.id);
+const order = (models: { id: string; releaseDate?: string }[]) => newestFirst(models).map(m => m.id);
 
-describe('compareNewestModels', () => {
+describe('newestFirst', () => {
   it('puts the latest release first, whatever the names say', () => {
     expect(
       order([
@@ -12,6 +12,27 @@ describe('compareNewestModels', () => {
         { id: 'anthropic/claude-haiku-5-5', releaseDate: '2026-10-07' },
       ]),
     ).toEqual(['anthropic/claude-opus-5-6', 'anthropic/claude-haiku-5-5', 'anthropic/claude-fable-5']);
+  });
+
+  it("puts a model too new to have a date ahead of its family's dated ones", () => {
+    expect(
+      order([
+        { id: 'anthropic/claude-opus-5-5', releaseDate: '2026-09-22' },
+        { id: 'anthropic/claude-haiku-5-5', releaseDate: '2026-10-07' },
+        { id: 'anthropic/claude-opus-5-6' },
+      ]),
+    ).toEqual(['anthropic/claude-opus-5-6', 'anthropic/claude-haiku-5-5', 'anthropic/claude-opus-5-5']);
+  });
+
+  it('keeps an undated model last when it is an older version, a snapshot, or of an unknown family', () => {
+    expect(
+      order([
+        { id: 'openai/chat-latest' },
+        { id: 'openai/gpt-5.4' },
+        { id: 'openai/gpt-5.5-2026-04-23' },
+        { id: 'openai/gpt-5.5', releaseDate: '2026-04-23' },
+      ]),
+    ).toEqual(['openai/gpt-5.5', 'openai/chat-latest', 'openai/gpt-5.5-2026-04-23', 'openai/gpt-5.4']);
   });
 
   it('without dates, keeps families together with their newest version first', () => {

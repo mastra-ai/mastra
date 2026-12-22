@@ -5,7 +5,7 @@ import type { BackgroundTaskManagerConfig } from '../background-tasks';
 import type { MastraBrowser } from '../browser/browser';
 import type { AgentControllerChannelsConfig } from '../channels/agent-controller-channels';
 import type { PubSub } from '../events/pubsub';
-import type { MastraModelGatewayInterface } from '../llm/model/gateways';
+import type { GatewayModel, MastraModelGatewayInterface } from '../llm/model/gateways';
 import type { MastraModelConfig } from '../llm/model/shared.types';
 import type { LoopOptions } from '../loop/types';
 import type { MastraMemory } from '../memory/memory';
@@ -553,21 +553,7 @@ export interface ModelAuthStatus {
 /**
  * Info about an available model from the provider registry.
  */
-export interface AvailableModel {
-  /** Full model ID (e.g., "anthropic/claude-sonnet-4-20250514") */
-  id: string;
-  /** Provider prefix (e.g., "anthropic") */
-  provider: string;
-  /** Model name without provider prefix */
-  modelName: string;
-  /** ISO release date, when supplied by the model catalog. */
-  releaseDate?: string;
-  /** Still served, but due to be retired: keep it running where it's in use, and don't offer it for new picks. */
-  deprecated?: true;
-  /** Whether the provider has valid authentication */
-  hasApiKey: boolean;
-  /** Environment variable for the provider's API key */
-  apiKeyEnvVar?: string;
+export interface AvailableModel extends GatewayModel {
   /** Number of times this model has been used (from external tracking) */
   useCount: number;
 }

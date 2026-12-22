@@ -5,7 +5,7 @@
 import { decodeKittyPrintable, fuzzyFilter, getKeybindings, matchesKey } from '@earendil-works/pi-tui';
 import type { Component, Focusable, TUI } from '@earendil-works/pi-tui';
 import { parseCodexModelSelection } from '@mastra/code-sdk/providers/model-ids';
-import { compareNewestModels } from '@mastra/core/llm/model-order';
+import { newestFirst } from '@mastra/core/llm/model-order';
 import type { MouseAware, MousePoint, MouseTarget } from '../mouse/hit-test.js';
 import { theme } from '../theme.js';
 import type { ListWindow } from './list-window.js';
@@ -215,9 +215,9 @@ export class ModelSelectorComponent implements Component, Focusable, Filterable,
   }
 
   private sortModels(models: ModelItem[], currentModelId?: string): ModelItem[] {
-    const sorted = [...models];
+    const sorted = newestFirst(models);
 
-    // Sort: current first, then API key available, then by use count (desc), then newest first within each lab
+    // Sort: current first, then API key available, then by use count (desc), then by lab. Ties stay newest first.
     sorted.sort((a, b) => {
       // Current model always first
       const aIsCurrent = a.id === currentModelId;
@@ -239,10 +239,7 @@ export class ModelSelectorComponent implements Component, Focusable, Filterable,
       if (providerCompare !== 0) return providerCompare;
 
       // Then by lab, for routers that resell several
-      const labCompare = labPrefix(a).localeCompare(labPrefix(b));
-      if (labCompare !== 0) return labCompare;
-
-      return compareNewestModels(a, b);
+      return labPrefix(a).localeCompare(labPrefix(b));
     });
 
     return this.keepFastEntriesNextToStandard(sorted, currentModelId);

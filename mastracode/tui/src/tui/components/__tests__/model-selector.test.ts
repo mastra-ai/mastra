@@ -361,6 +361,22 @@ describe('model order', () => {
     ]);
   });
 
+  it('puts a model too new to have a date at the top of its lab', () => {
+    expect(
+      rows([
+        netlify('anthropic/claude-haiku-5-5', '2026-10-07'),
+        netlify('anthropic/claude-opus-5-5', '2026-09-22'),
+        netlify('anthropic/claude-opus-5-6'),
+        netlify('openai/gpt-6-sol', '2026-09-22'),
+      ]),
+    ).toEqual([
+      'netlify/anthropic/claude-opus-5-6',
+      'netlify/anthropic/claude-haiku-5-5',
+      'netlify/anthropic/claude-opus-5-5',
+      'netlify/openai/gpt-6-sol',
+    ]);
+  });
+
   it("puts a family's newest version first when there are no dates", () => {
     expect(
       rows([

@@ -230,7 +230,7 @@ async function listCatalogModels(
     modelName,
     hasApiKey: false,
     releaseDate: gateway?.modelReleaseDates?.[modelName],
-    ...(deprecated.has(modelName) ? { deprecated: true as const } : {}),
+    deprecated: deprecated.has(modelName) || undefined,
   }));
   return [...models, ...gatewayModels];
 }
@@ -897,7 +897,7 @@ export async function buildModelCatalog({
             provider,
             modelName,
             releaseDate,
-            ...(deprecated ? { deprecated } : {}),
+            deprecated,
             hasApiKey: true as const,
             reasoningOptions: getModelReasoningOptions(id),
             ...tenantModelCredential(tenantCredentials, provider),

@@ -1,4 +1,4 @@
-import { compareModelVersions, compareNewestModels, modelFamilyKey } from '@mastra/core/llm/model-order';
+import { modelFamilyKey, newestFirst } from '@mastra/core/llm/model-order';
 import type { ModelPickerFeatured, ModelPickerModel, ModelPickerProvider } from './model-picker-types';
 import { formatProviderName } from '@/utils/model';
 
@@ -71,24 +71,7 @@ export interface ModelPickerLab {
   entries: ModelPickerEntry[];
 }
 
-export const byNewest = (a: ModelPickerEntry, b: ModelPickerEntry) => compareNewestModels(a.model, b.model);
-
-const isDated = (entry: ModelPickerEntry) => Number.isFinite(Date.parse(entry.model.releaseDate ?? ''));
-
-/**
- * The newest of one family's models, given newest first. Dates decide between dated models. An undated one is newest
- * only when its version is higher: a model that came out after the host's catalog was built has no date yet.
- */
-function newestInFamily(family: ModelPickerEntry[]): ModelPickerEntry | undefined {
-  const dated = family.find(isDated);
-  const [undated] = family
-    .filter(entry => !isDated(entry))
-    .sort((a, b) => compareModelVersions(a.model.id, b.model.id));
-  if (!dated || !undated) return dated ?? undated;
-  return compareModelVersions(undated.model.id, dated.model.id) < 0 ? undated : dated;
-}
-
-/** Entries by lab, each newest first: featured labs in their order, then the rest by size and name. */
+/** Entries by lab, each in the order given: featured labs in their order, then the rest by size and name. */
 export function groupByLab(entries: ModelPickerEntry[], featured: ModelPickerFeatured): ModelPickerLab[] {
   const byLab = new Map<string, ModelPickerEntry[]>();
   for (const entry of entries) {
@@ -99,7 +82,7 @@ export function groupByLab(entries: ModelPickerEntry[], featured: ModelPickerFea
   const order = Object.keys(featured);
   const rank = (lab: string) => (order.includes(lab) ? order.indexOf(lab) : order.length);
   return [...byLab]
-    .map(([id, list]) => ({ id, name: labName(id), entries: list.toSorted(byNewest) }))
+    .map(([id, list]) => ({ id, name: labName(id), entries: list }))
     .sort((a, b) => rank(a.id) - rank(b.id) || b.entries.length - a.entries.length || a.name.localeCompare(b.name));
 }
 
@@ -116,14 +99,18 @@ export function featuredEntries(lab: ModelPickerLab, featured: ModelPickerFeatur
   const models = lab.entries.filter(entry => !isModelAlias(entry.model.id));
   const picks: ModelPickerEntry[] = [];
   for (const family of families) {
-    const newest = newestInFamily(
-      models.filter(entry => {
-        // A host's `g` or `y` pattern keeps its place between tests: each test starts from the top.
-        family.lastIndex = 0;
-        return family.test(modelFamilyKey(entry.model.id));
-      }),
+    const members = models.filter(entry => {
+      // A host's `g` or `y` pattern keeps its place between tests: each test starts from the top.
+      family.lastIndex = 0;
+      return family.test(modelFamilyKey(entry.model.id));
+    });
+    // The pattern is the family, whatever the names: Kimi K3 and K3.1 Pro compete for one place.
+    const [newest] = newestFirst(
+      members.map(entry => entry.model),
+      () => family.source,
     );
-    if (newest && !picks.includes(newest)) picks.push(newest);
+    const pick = members.find(entry => entry.model === newest);
+    if (pick && !picks.includes(pick)) picks.push(pick);
   }
   return picks.length ? picks : models.slice(0, FALLBACK_FEATURED_COUNT);
 }

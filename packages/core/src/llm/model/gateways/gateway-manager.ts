@@ -272,7 +272,7 @@ export class GatewayManager {
           provider,
           modelName,
           releaseDate: providerConfig.modelReleaseDates?.[modelName],
-          ...(deprecated.has(modelName) ? { deprecated: true as const } : {}),
+          deprecated: deprecated.has(modelName) || undefined,
           hasApiKey,
           apiKeyEnvVar: apiKeyEnvVar || undefined,
         });

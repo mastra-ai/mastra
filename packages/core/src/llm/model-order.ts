@@ -29,7 +29,7 @@ function modelVersion(modelId: string): number[] {
 }
 
 /** Compares two ids by the version they name, newest first. Only meaningful within a family. */
-export function compareModelVersions(a: string, b: string): number {
+function compareModelVersions(a: string, b: string): number {
   const [aVersion, bVersion] = [modelVersion(a), modelVersion(b)];
   for (let i = 0; i < Math.max(aVersion.length, bVersion.length); i++) {
     const difference = (bVersion[i] ?? -1) - (aVersion[i] ?? -1);
@@ -48,9 +48,44 @@ export function compareModelReleaseDates(a?: string, b?: string): number {
   return Number(bKnown) - Number(aKnown);
 }
 
-/** Newest first; undated models follow by family, each family's newest version first. */
-export const compareNewestModels = (a: OrderableModel, b: OrderableModel): number =>
-  compareModelReleaseDates(a.releaseDate, b.releaseDate) ||
-  familyName(a.id).localeCompare(familyName(b.id)) ||
-  compareModelVersions(a.id, b.id) ||
-  a.id.localeCompare(b.id);
+const isDated = (model: OrderableModel) => Number.isFinite(Date.parse(model.releaseDate ?? ''));
+
+/** The undated models whose version is above their family's latest dated one: released after the catalog was built. */
+function newerThanCatalog(models: readonly OrderableModel[], familyOf: (modelId: string) => string) {
+  const latestReleases = new Map<string, OrderableModel>();
+  for (const model of models) {
+    if (!isDated(model)) continue;
+    const family = familyOf(model.id);
+    const latest = latestReleases.get(family);
+    if (!latest || compareModelReleaseDates(model.releaseDate, latest.releaseDate) < 0) {
+      latestReleases.set(family, model);
+    }
+  }
+  return new Set(
+    models.filter(model => {
+      if (isDated(model)) return false;
+      const latest = latestReleases.get(familyOf(model.id));
+      return latest !== undefined && compareModelVersions(model.id, latest.id) < 0;
+    }),
+  );
+}
+
+/**
+ * A copy of the list, newest first: models too new to have a date, then dated ones, then the other undated ones by
+ * family and version. It takes the whole list because an undated model is only new next to its family's dated ones.
+ * `familyOf` replaces how ids group into families, for a caller that has its own.
+ */
+export function newestFirst<T extends OrderableModel>(
+  models: readonly T[],
+  familyOf: (modelId: string) => string = familyName,
+): T[] {
+  const newer = newerThanCatalog(models, familyOf);
+  return models.toSorted(
+    (a, b) =>
+      Number(newer.has(b)) - Number(newer.has(a)) ||
+      compareModelReleaseDates(a.releaseDate, b.releaseDate) ||
+      familyOf(a.id).localeCompare(familyOf(b.id)) ||
+      compareModelVersions(a.id, b.id) ||
+      a.id.localeCompare(b.id),
+  );
+}
