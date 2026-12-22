@@ -17,6 +17,7 @@ import { MastraLanguageModelV2Mock, simulateReadableStream } from '../../../test
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import { agentThreadStreamKey, agentThreadStreamTopicForKey } from '../../thread-stream-topic';
+import type { ToolsInput } from '../../types';
 import { DurableStepIds } from '../constants';
 import { globalRunRegistry } from '../run-registry';
 import type { SignalRunAdmissionStore } from '../thread-hold/thread-store-lookup';
@@ -61,30 +62,53 @@ afterEach(async () => {
   for (const mastra of instances.splice(0)) await mastra.shutdown().catch(() => {});
 });
 
-/** Answers each turn with "answer to: <question>"; a question in `holds` waits for its promise first. */
-function makeModel(prompts: Prompt[], holds: Map<string, Promise<void>>) {
+interface ModelCall {
+  prompt: Prompt;
+  abortSignal?: AbortSignal;
+}
+/** What a model call returns: a text, or a call of a tool. */
+type Reply = string | { toolCallId: string; toolName: string; input: object };
+
+function modelReplying(reply: (call: ModelCall) => Promise<Reply>) {
   return new MastraLanguageModelV2Mock({
-    doStream: async ({ prompt }: { prompt: Prompt }) => {
-      prompts.push(prompt);
-      const users = prompt.filter(m => m.role === 'user');
-      const last = JSON.stringify(users[users.length - 1]?.content ?? '');
-      const text = last.match(/[a-z]+ question/)?.[0] ?? 'unknown';
-      await holds.get(text);
+    doStream: async (call: ModelCall) => {
+      const answer = await reply(call);
+      const chunks =
+        typeof answer === 'string'
+          ? [
+              { type: 'text-start', id: 't' },
+              { type: 'text-delta', id: 't', delta: answer },
+              { type: 'text-end', id: 't' },
+              { type: 'finish', finishReason: 'stop', usage },
+            ]
+          : [
+              { type: 'tool-call', ...answer, input: JSON.stringify(answer.input) },
+              { type: 'finish', finishReason: 'tool-calls', usage },
+            ];
       return {
         rawCall: { rawPrompt: null, rawSettings: {} },
         warnings: [],
-        stream: simulateReadableStream({
-          chunks: [
-            { type: 'stream-start', warnings: [] },
-            { type: 'text-start', id: 't' },
-            { type: 'text-delta', id: 't', delta: `answer to: ${text}` },
-            { type: 'text-end', id: 't' },
-            { type: 'finish', finishReason: 'stop', usage },
-          ],
-        }),
+        stream: simulateReadableStream({ chunks: [{ type: 'stream-start', warnings: [] }, ...chunks] }),
       };
     },
   } as never);
+}
+
+/** The text of the last user message, or "tool result" when the model is called with one. */
+function askedIn(prompt: Prompt) {
+  if (prompt.at(-1)?.role === 'tool') return 'tool result';
+  const parts = prompt.filter(message => message.role === 'user').at(-1)?.content as Array<{ text?: string }>;
+  return parts.map(part => part.text ?? '').join('');
+}
+
+/** Answers each turn with "answer to: <question>"; a question in `holds` waits for its promise first. */
+function makeModel(prompts: Prompt[], holds: Map<string, Promise<void>>) {
+  return modelReplying(async ({ prompt }) => {
+    prompts.push(prompt);
+    const question = askedIn(prompt).match(/[a-z]+ question/)?.[0] ?? 'unknown';
+    await holds.get(question);
+    return `answer to: ${question}`;
+  });
 }
 
 function startMastra(
@@ -113,6 +137,27 @@ function startMastra(
   return mastra.getAgent('support');
 }
 
+/** Asked for a refund, calls the refund tool and then answers "refunded". Asked anything else, answers "noted". */
+function replyToRefund(asked: string): Reply {
+  if (asked === 'tool result') return 'refunded';
+  if (!asked.includes('Refund')) return 'noted';
+  return { toolCallId: 'call-refund', toolName: 'refund', input: { order: 'A-1' } };
+}
+
+/** Waits for approval. `refunds` gets each order it refunds. */
+function refundTool(refunds: string[]) {
+  return createTool({
+    id: 'refund',
+    description: 'Refund the order.',
+    inputSchema: z.object({ order: z.string() }),
+    requireApproval: true,
+    execute: async ({ order }) => {
+      refunds.push(order);
+      return { refunded: order };
+    },
+  });
+}
+
 /**
  * A support agent whose refund tool waits for approval, then answers "refunded". Other turns answer "noted", after
  * `otherTurns` settled.
@@ -123,49 +168,16 @@ function startRefundMastra(
   refunds: string[],
   { otherTurns, pubsub = new EventEmitterPubSub() }: { otherTurns?: Promise<void>; pubsub?: PubSub } = {},
 ) {
-  const refund = createTool({
-    id: 'refund',
-    description: 'Refund the order.',
-    inputSchema: z.object({ order: z.string() }),
-    requireApproval: true,
-    execute: async ({ order }) => {
-      refunds.push(order);
-      return { refunded: order };
-    },
-  });
-  const model = new MastraLanguageModelV2Mock({
-    doStream: async ({ prompt }: { prompt: Prompt }) => {
-      const answered = prompt.at(-1)?.role === 'tool';
-      const asksRefund = JSON.stringify(prompt.filter(m => m.role === 'user').at(-1)?.content ?? '').includes('Refund');
-      if (!answered && !asksRefund) await otherTurns;
-      return {
-        rawCall: { rawPrompt: null, rawSettings: {} },
-        warnings: [],
-        stream: simulateReadableStream({
-          chunks:
-            answered || !asksRefund
-              ? [
-                  { type: 'stream-start', warnings: [] },
-                  { type: 'text-start', id: 't' },
-                  { type: 'text-delta', id: 't', delta: answered ? 'refunded' : 'noted' },
-                  { type: 'text-end', id: 't' },
-                  { type: 'finish', finishReason: 'stop', usage },
-                ]
-              : [
-                  { type: 'stream-start', warnings: [] },
-                  { type: 'tool-call', toolCallId: 'call-refund', toolName: 'refund', input: '{"order":"A-1"}' },
-                  { type: 'finish', finishReason: 'tool-calls', usage },
-                ],
-        }),
-      };
-    },
-  } as never);
   const agent = new Agent({
     id: 'support',
     name: 'support',
     instructions: 'Help the customer.',
-    model,
-    tools: { refund },
+    model: modelReplying(async ({ prompt }) => {
+      const reply = replyToRefund(askedIn(prompt));
+      if (reply === 'noted') await otherTurns;
+      return reply;
+    }),
+    tools: { refund: refundTool(refunds) },
     memory: new MockMemory({ storage, options: { lastMessages: 20 } }),
     durable: { executionEngine: executionEngineOf(engine) },
   });
@@ -174,20 +186,76 @@ function startRefundMastra(
   return mastra.getAgent('support');
 }
 
+/**
+ * One Mastra with a support and a billing agent, whose model calls `reply` answers. `calls` lists each call as it
+ * starts and ends, so an entry between the two belongs to an overlapping call.
+ */
+function startTwoAgents(
+  engine: Engine,
+  reply: (asked: string, call: ModelCall) => Promise<Reply>,
+  tools: ToolsInput = {},
+) {
+  const storage = new InMemoryStore();
+  const calls: string[] = [];
+  const agentNamed = (id: string) =>
+    new Agent({
+      id,
+      name: id,
+      instructions: 'Help the customer.',
+      model: modelReplying(async call => {
+        const asked = askedIn(call.prompt);
+        calls.push(`${id} asked: ${asked}`);
+        try {
+          return await reply(asked, call);
+        } finally {
+          calls.push(`${id} done: ${asked}`);
+        }
+      }),
+      tools,
+      memory: new MockMemory({ storage, options: { lastMessages: 20 } }),
+      durable: { executionEngine: executionEngineOf(engine) },
+    });
+  const agents = { support: agentNamed('support'), billing: agentNamed('billing') };
+  const mastra = new Mastra({
+    logger: false,
+    agents,
+    storage,
+    pubsub: new EventEmitterPubSub(),
+    ...recoveryOf(engine),
+  });
+  instances.push(mastra);
+  return { storage, calls, support: mastra.getAgent('support'), billing: mastra.getAgent('billing') };
+}
+
 /** Starts a refund turn and waits until it is parked on the tool's approval. */
 async function parkOnRefund(agent: ReturnType<typeof startRefundMastra>, storage: InMemoryStore) {
   const output = await agent.stream('Refund order A-1', { memory });
   void textOf(output).catch(() => {});
+  await untilSuspended(output.runId!, storage);
+  return output.runId!;
+}
+
+async function untilSuspended(runId: string, storage: InMemoryStore) {
   const workflows = (await storage.getStore('workflows'))!;
   await expect
     .poll(
-      async () =>
-        (await workflows.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId: output.runId! }))
-          ?.status,
+      async () => (await workflows.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId }))?.status,
       { timeout: 10_000 },
     )
     .toBe('suspended');
-  return output.runId!;
+}
+
+/** Reads a turn until its approval prompt arrives. The turn may not have finished parking then. */
+async function untilApprovalPrompt(output: { fullStream: AsyncIterable<any> }) {
+  for await (const chunk of output.fullStream) if (chunk.type === 'tool-call-approval') return;
+  throw new Error('the turn ended without asking for approval');
+}
+
+/** The thread's saved messages that contain `text`. */
+async function savedWith(storage: InMemoryStore, text: string) {
+  const store = (await storage.getStore('memory'))!;
+  const { messages } = await store.listMessages({ threadId: memory.thread, perPage: false });
+  return messages.filter(message => JSON.stringify(message.content).includes(text));
 }
 
 async function textOf(output: { fullStream: AsyncIterable<any> }) {
@@ -1095,4 +1163,289 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     expect(refunds).toEqual(['A-1']);
     await expect.poll(() => memoryStore.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
   }, 30_000);
+
+  // A run shows its prompt before it gives up its claim, so the turn sent then is refused first. The claim is held here
+  // until that refusal; the turn must then run at once, not at the 15 s recheck.
+  it('a turn sent as the approval prompt arrives runs once, and an approval given meanwhile runs once after it', async () => {
+    const refunds: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>(resolve => (release = resolve));
+    const { support, storage, calls } = startTwoAgents(
+      engine,
+      async asked => {
+        if (asked === 'Anything else?') await held;
+        return replyToRefund(asked);
+      },
+      { refund: refundTool(refunds) },
+    );
+    const { admit } = await watchAdmissions(storage);
+    const workflows = (await storage.getStore('workflows'))!;
+    const releaseClaim = workflows.releaseRunOwnership.bind(workflows);
+    let finishParking!: () => void;
+    const parked = new Promise<void>(resolve => (finishParking = resolve));
+    vi.spyOn(workflows, 'releaseRunOwnership').mockImplementationOnce(async claim => {
+      await parked;
+      return releaseClaim(claim);
+    });
+
+    const asking = await support.stream('Refund order A-1', { memory });
+    await untilApprovalPrompt(asking);
+    const next = support.stream('Anything else?', { memory }).then(textOf);
+    await expect.poll(async () => (await admit.mock.results.at(-1)?.value)?.acquired, { timeout: 10_000 }).toBe(false);
+    finishParking();
+    await expect.poll(() => calls.at(-1), { timeout: 5_000 }).toBe('support asked: Anything else?');
+    const approved = support.approveToolCall({ runId: asking.runId!, toolCallId: 'call-refund', memory }).then(textOf);
+    await expect.poll(async () => (await admit.mock.results.at(-1)?.value)?.acquired, { timeout: 10_000 }).toBe(false);
+    release();
+
+    expect(await next).toBe('noted');
+    expect(await approved).toBe('refunded');
+    expect(refunds).toEqual(['A-1']);
+    expect(calls).toEqual([
+      'support asked: Refund order A-1',
+      'support done: Refund order A-1',
+      'support asked: Anything else?',
+      'support done: Anything else?',
+      'support asked: tool result',
+      'support done: tool result',
+    ]);
+  }, 30_000);
+
+  it("another agent's turn runs at once while an approval is pending, and the approval refunds once after it", async () => {
+    const refunds: string[] = [];
+    const { support, billing, storage, calls } = startTwoAgents(engine, async asked => replyToRefund(asked), {
+      refund: refundTool(refunds),
+    });
+    const { store } = await watchAdmissions(storage);
+    const runId = await parkOnRefund(support, storage);
+
+    const invoice = billing.stream('Send me the invoice', { memory }).then(textOf);
+    await expect.poll(() => calls.at(-1), { timeout: 5_000 }).toBe('billing done: Send me the invoice');
+    expect(await invoice).toBe('noted');
+    expect(refunds).toEqual([]);
+
+    const approved = await support.approveToolCall({ runId, toolCallId: 'call-refund', memory });
+    expect(await textOf(approved)).toBe('refunded');
+    expect(refunds).toEqual(['A-1']);
+    await expect.poll(() => store.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+  }, 30_000);
+
+  // Asking for approval ends no run, so without a wake-up the waiting turn would sit until the 15 s recheck.
+  it.each(['support', 'billing'] as const)(
+    'a turn of the %s agent that waits for the thread runs as soon as the turn before it asks for approval',
+    async waitingAgent => {
+      const refunds: string[] = [];
+      let release!: () => void;
+      const held = new Promise<void>(resolve => (release = resolve));
+      const agents = startTwoAgents(
+        engine,
+        async asked => {
+          if (asked.includes('Refund')) await held;
+          return replyToRefund(asked);
+        },
+        { refund: refundTool(refunds) },
+      );
+      const asking = await agents.support.stream('Refund order A-1', { memory });
+      await expect.poll(() => agents.calls.length, { timeout: 10_000 }).toBe(1);
+      const waiting = agents[waitingAgent].stream('Anything else?', { memory }).then(textOf);
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(agents.calls).toEqual(['support asked: Refund order A-1']);
+
+      release();
+      await untilApprovalPrompt(asking);
+      await expect.poll(() => agents.calls.at(-1), { timeout: 5_000 }).toBe(`${waitingAgent} done: Anything else?`);
+      expect(await waiting).toBe('noted');
+      expect(refunds).toEqual([]);
+
+      const approved = await agents.support.approveToolCall({
+        runId: asking.runId!,
+        toolCallId: 'call-refund',
+        memory,
+      });
+      expect(await textOf(approved)).toBe('refunded');
+      expect(refunds).toEqual(['A-1']);
+    },
+    30_000,
+  );
+
+  it('a message queued during a turn is answered once after it, and its prompt has that reply', async () => {
+    const storage = new InMemoryStore();
+    const prompts: Prompt[] = [];
+    let release!: () => void;
+    const holds = new Map([['first question', new Promise<void>(resolve => (release = resolve))]]);
+    const agent = startMastra(engine, storage, prompts, holds);
+    const { store } = await watchAdmissions(storage);
+
+    const firstText = textOf(await agent.stream('first question', { memory }));
+    await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(1);
+    await agent.queueMessage('second question', { resourceId: memory.resource, threadId: memory.thread }).accepted;
+    release();
+    expect(await firstText).toBe('answer to: first question');
+
+    await expect.poll(() => savedWith(storage, 'answer to: second question'), { timeout: 10_000 }).toHaveLength(1);
+    expect(seesInOrder(prompts[1]!, 'first question', 'second question')).toBe(true);
+    // By the end of a later turn, a second answer would have been asked for too.
+    await textOf(await agent.stream('third question', { memory }));
+    expect(prompts).toHaveLength(3);
+    expect(await store.listPendingSignals({ threadId: memory.thread })).toEqual([]);
+  }, 30_000);
+
+  it('a message queued during a read-only turn is answered once after it', async () => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => (release = resolve));
+    const { support, storage, calls } = startTwoAgents(engine, async asked => {
+      if (asked === 'Summarize this') await held;
+      return `answer to: ${asked}`;
+    });
+
+    const readOnly = { ...memory, options: { readOnly: true } };
+    const summary = textOf(await support.stream('Summarize this', { memory: readOnly }));
+    await expect.poll(() => calls.length, { timeout: 10_000 }).toBe(1);
+    await support.queueMessage('And then?', { resourceId: memory.resource, threadId: memory.thread }).accepted;
+    release();
+    expect(await summary).toBe('answer to: Summarize this');
+
+    await expect.poll(() => calls.at(-1), { timeout: 10_000 }).toBe('support done: And then?');
+    // By the end of a later turn, a second answer would have been asked for too.
+    await textOf(await support.stream('Thanks', { memory }));
+    expect(calls).toEqual([
+      'support asked: Summarize this',
+      'support done: Summarize this',
+      'support asked: And then?',
+      'support done: And then?',
+      'support asked: Thanks',
+      'support done: Thanks',
+    ]);
+  }, 30_000);
+
+  it('a read-only turn that a tool starts on the thread of its own turn is answered inside that turn', async () => {
+    const summarize = createTool({
+      id: 'summarize',
+      description: 'Summarize the conversation.',
+      inputSchema: z.object({}),
+      execute: async () => {
+        const readOnly = { ...memory, options: { readOnly: true } };
+        return { summary: await textOf(await support.stream('Summarize this', { memory: readOnly })) };
+      },
+    });
+    const { support, calls } = startTwoAgents(
+      engine,
+      async (asked, { prompt }) => {
+        if (asked === 'Summarize this') return 'a short summary';
+        if (asked === 'tool result') return `summary: ${JSON.stringify(prompt.at(-1)).includes('a short summary')}`;
+        return { toolCallId: 'call-summarize', toolName: 'summarize', input: {} };
+      },
+      { summarize },
+    );
+
+    expect(await textOf(await support.stream('What did we say?', { memory }))).toBe('summary: true');
+    expect(calls.filter(call => call.includes('asked'))).toEqual([
+      'support asked: What did we say?',
+      'support asked: Summarize this',
+      'support asked: tool result',
+    ]);
+  }, 30_000);
+
+  it('stopping the thread stops the running reply and not the turn waiting behind it', async () => {
+    const aborted: Record<string, boolean | undefined> = {};
+    const { support, calls } = startTwoAgents(engine, async (asked, { abortSignal }) => {
+      if (asked === 'Tell me a long story') {
+        await new Promise<void>(resolve => abortSignal!.addEventListener('abort', () => resolve(), { once: true }));
+      }
+      aborted[asked] = abortSignal?.aborted;
+      return `answer to: ${asked}`;
+    });
+
+    const story = textOf(await support.stream('Tell me a long story', { memory }));
+    await expect.poll(() => calls.length, { timeout: 10_000 }).toBe(1);
+    const waiting = support.stream('What time is it?', { memory }).then(textOf);
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(support.abortThreadStream({ resourceId: memory.resource, threadId: memory.thread })).toBe(true);
+
+    expect(await story).toBe('');
+    expect(await waiting).toBe('answer to: What time is it?');
+    expect(aborted).toEqual({ 'Tell me a long story': true, 'What time is it?': false });
+  }, 30_000);
+
+  it("a message for another agent, to be saved only, is saved once and never shown to this agent's running turn", async () => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => (release = resolve));
+    const prompts: Prompt[] = [];
+    const { support, billing, storage, calls } = startTwoAgents(engine, async (asked, { prompt }) => {
+      prompts.push(prompt);
+      await held;
+      return `answer to: ${asked}`;
+    });
+    const { store } = await watchAdmissions(storage);
+
+    const turn = textOf(await support.stream('Hello', { memory }));
+    await expect.poll(() => calls.length, { timeout: 10_000 }).toBe(1);
+    const sent = billing.sendSignal(
+      { type: 'user-message', contents: 'The invoice is paid' },
+      { resourceId: memory.resource, threadId: memory.thread, ifIdle: { behavior: 'persist' } },
+    );
+    expect(await sent.accepted).toMatchObject({ action: 'persist' });
+    await sent.persisted;
+    release();
+
+    expect(await turn).toBe('answer to: Hello');
+    expect(calls).toEqual(['support asked: Hello', 'support done: Hello']);
+    expect(JSON.stringify(prompts)).not.toContain('The invoice is paid');
+    expect(await savedWith(storage, 'The invoice is paid')).toHaveLength(1);
+    expect(await store.listPendingSignals({ threadId: memory.thread })).toEqual([]);
+  }, 30_000);
+
+  // With `autoResumeSuspendedTools`, the next message on the thread is the answer to the tool's question.
+  it.each(['sendMessage', 'queueMessage'] as const)(
+    'a tool that asked the user a question gets the answer once from the next message (%s)',
+    async method => {
+      const booked: string[] = [];
+      const book = createTool({
+        id: 'book',
+        description: 'Book a table.',
+        inputSchema: z.object({}),
+        suspendSchema: z.object({ question: z.string() }),
+        resumeSchema: z.object({ city: z.string() }),
+        execute: async (_input, context) => {
+          const answer = context?.agent?.resumeData as { city: string } | undefined;
+          if (!answer) return context?.agent?.suspend({ question: 'In which city?' });
+          booked.push(answer.city);
+          return { booked: answer.city };
+        },
+      });
+      const { support, storage, calls } = startTwoAgents(
+        engine,
+        async asked => {
+          if (asked === 'Book a table') return { toolCallId: 'call-ask', toolName: 'book', input: {} };
+          if (asked === 'tool result') return 'Your table is booked';
+          if (asked !== 'Paris') return 'noted';
+          const input = { suspendedToolCallId: 'call-ask', resumeData: { city: 'Paris' } };
+          return { toolCallId: 'call-answer', toolName: 'book', input };
+        },
+        { book },
+      );
+      const asking = await support.stream('Book a table', { memory, autoResumeSuspendedTools: true });
+      void textOf(asking).catch(() => {});
+      await untilSuspended(asking.runId!, storage);
+
+      await support[method]('Paris', {
+        resourceId: memory.resource,
+        threadId: memory.thread,
+        ifIdle: { streamOptions: { autoResumeSuspendedTools: true } },
+      }).accepted;
+      await expect.poll(() => savedWith(storage, 'Your table is booked'), { timeout: 10_000 }).toHaveLength(1);
+      // By the end of a later turn, a second answer would have been asked for too.
+      await textOf(await support.stream('Thanks', { memory }));
+
+      expect(booked).toEqual(['Paris']);
+      expect(calls.filter(call => call.includes('asked'))).toEqual([
+        'support asked: Book a table',
+        'support asked: Paris',
+        'support asked: tool result',
+        'support asked: Thanks',
+      ]);
+      expect(await savedWith(storage, 'Your table is booked')).toHaveLength(1);
+    },
+    30_000,
+  );
 });
