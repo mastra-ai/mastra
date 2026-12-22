@@ -450,7 +450,7 @@ function applyRules(node: Node): void {
 
 /**
  * Returns the schema to send to Gemini: `schema` with only the changes Gemini needs. It keeps Mastra's markers;
- * remove them with {@link withoutMastraMarkers} before sending.
+ * remove them with {@link toGeminiWireSchema} before sending.
  */
 export function toGeminiJSONSchema(schema: JSONSchema7): JSONSchema7 {
   const result = structuredClone(schema) as Node;
@@ -492,11 +492,26 @@ export function inlineLegacyReferences(schema: JSONSchema7): JSONSchema7 {
 }
 
 /** Returns a copy of `schema` without Mastra's validation markers, ready to send. */
-export function withoutMastraMarkers(schema: JSONSchema7): JSONSchema7 {
+export function toGeminiWireSchema(schema: JSONSchema7, specificationVersion?: string): JSONSchema7 {
   const copy = structuredClone(schema) as Node;
   const strip = (node: Node) => {
     for (const marker of MASTRA_MARKERS) delete node[marker];
     forEachSubschema(node, strip);
+    // Core's AI SDK 5+ tool preparation assigns typeless properties a union that excludes arrays.
+    // Make unrestricted fields explicit before that step, without changing the schema used for validation.
+    if (specificationVersion && specificationVersion !== 'v1' && isNode(node.properties)) {
+      for (const field of Object.values(node.properties)) {
+        if (
+          isNode(field) &&
+          Object.keys(field).every(key => ['description', 'title', 'default', 'examples'].includes(key))
+        ) {
+          field.anyOf = [
+            ...['string', 'number', 'boolean', 'object', 'null'].map(type => ({ type })),
+            { type: 'array', items: {} },
+          ];
+        }
+      }
+    }
   };
   strip(copy);
   return copy as JSONSchema7;

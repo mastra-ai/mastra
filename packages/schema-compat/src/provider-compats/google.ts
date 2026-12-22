@@ -9,7 +9,7 @@ import type { PublicSchema } from '../schema.types';
 import { standardSchemaToJSONSchema, toStandardSchema } from '../standard-schema/standard-schema';
 import type { StandardSchemaWithJSON } from '../standard-schema/standard-schema.types';
 import type { ModelInformation } from '../types';
-import { derefLocal, inlineLegacyReferences, toGeminiJSONSchema, withoutMastraMarkers } from './google-schema';
+import { derefLocal, inlineLegacyReferences, toGeminiJSONSchema, toGeminiWireSchema } from './google-schema';
 
 /** Whether `schema` accepts `null`. */
 function allowsNull(schema: Record<string, unknown>, root: Record<string, unknown>): boolean {
@@ -73,7 +73,7 @@ export class GoogleSchemaCompatLayer extends SchemaCompatLayer {
   }
 
   #wireSchema(marked: JSONSchema7): JSONSchema7 {
-    const schema = withoutMastraMarkers(marked);
+    const schema = toGeminiWireSchema(marked, this.#specificationVersion);
     return this.#specificationVersion === 'v1' ? inlineLegacyReferences(schema) : schema;
   }
 

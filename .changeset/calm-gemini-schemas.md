@@ -5,6 +5,8 @@
 
 Fixed Gemini tool calls that returned empty objects for recursive child nodes. Mastra changes only what Gemini, or the AI SDK's Gemini conversion, rejects or ignores. Before, every schema was rewritten: `additionalProperties` and `$schema` were removed, type arrays became `nullable`, `z.any()` became a long `anyOf`, and every constraint was moved into description text.
 
+AI SDK 7 now sends nullable fields as JSON Schema null unions, including the fields added by `autoResumeSuspendedTools`. AI SDK 6 converts them to OpenAPI `nullable`. Unrestricted fields such as `z.any()` and `resumeData` explicitly include arrays so tool preparation does not exclude them.
+
 What still changes, and why:
 
 - A recursive schema keeps its `$ref`. Before, recursion was cut off, and Gemini then sent child nodes as empty objects. Root self-references and pointers to nested schemas now point to root-level definitions, because the AI SDK conversion only follows those. For `@ai-sdk/google` 1.x, which ignores references, Mastra expands nested references. Cycles and references beyond 128 open definitions or 256 KiB of copied definitions fall back to a plain object. Recursive unions no longer cause a stack overflow when an optional argument is null.
