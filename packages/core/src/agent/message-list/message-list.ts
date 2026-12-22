@@ -211,7 +211,8 @@ function withoutStaleToolStates(stored: MastraDBMessage, live: MastraDBMessage):
  * what was saved (an output processor may rewrite text before it is persisted), so none of it is
  * layered onto the stored copy. Only the new state and its outcome fields are taken; the call's
  * arguments and metadata stay as stored. A provider-executed call can only take an approval
- * answer, since the provider, not the client, produces its outcome.
+ * answer, since the provider, not the client, produces its outcome. A mapped tool output comes
+ * from `modelOutputs`, which only the server writes, never from the client's part metadata.
  */
 function userTurnText(message: MastraDBMessage): string {
   const parts = message.content.parts
@@ -221,7 +222,11 @@ function userTurnText(message: MastraDBMessage): string {
   return typeof message.content.content === 'string' ? `${message.content.content}\n${parts}` : parts;
 }
 
-function clientToolOutcomes(stored: MastraDBMessage, live: MastraDBMessage): MastraDBMessage {
+function clientToolOutcomes(
+  stored: MastraDBMessage,
+  live: MastraDBMessage,
+  modelOutputs: ReadonlyMap<string, ClientToolModelOutput>,
+): MastraDBMessage {
   const storedCalls = new Map<string, MastraToolInvocationPart>();
   for (const part of stored.content.parts) {
     if (part.type === 'tool-invocation') storedCalls.set(part.toolInvocation.toolCallId, part);
@@ -245,10 +250,23 @@ function clientToolOutcomes(stored: MastraDBMessage, live: MastraDBMessage): Mas
       errorText,
       approval: approval ?? storedCall.toolInvocation.approval,
     };
-    return [{ type: 'tool-invocation' as const, toolInvocation }];
+    const mapped = state === 'result' ? modelOutputs.get(toolCallId) : undefined;
+    if (!mapped || mapped.toolName !== storedCall.toolInvocation.toolName) {
+      return [{ type: 'tool-invocation' as const, toolInvocation }];
+    }
+    const mastra = {
+      ...storedCall.providerMetadata?.mastra,
+      modelOutputComputed: true,
+      ...(mapped.modelOutput != null ? { modelOutput: mapped.modelOutput } : {}),
+    };
+    const providerMetadata = { mastra } as unknown as MastraToolInvocationPart['providerMetadata'];
+    return [{ type: 'tool-invocation' as const, toolInvocation, providerMetadata }];
   });
   return { ...live, content: { format: 2, parts } };
 }
+
+/** `modelOutput` is absent when `toModelOutput` returned nothing and the raw result is used. */
+type ClientToolModelOutput = { toolName: string; modelOutput?: unknown };
 
 type MessageListAddOptions = {
   merge?: boolean;
@@ -360,6 +378,10 @@ export class MessageList {
   // writers (the SemanticRecall output processor and Memory.saveMessages through the save queue)
   // read and update it, so whichever runs second skips what the first one embedded.
   #embeddedMessages = new Map<string, string>();
+
+  // Tool call id -> what the server mapped a client-run tool's result to. Kept off the message
+  // parts because clients can write part metadata.
+  #clientToolModelOutputs = new Map<string, ClientToolModelOutput>();
 
   // Ids of stored messages that changed after loading (e.g. a token count added to a part) and must be
   // saved again. Kept apart from newUserMessages and newResponseMessages so they never show up as new
@@ -740,6 +762,11 @@ export class MessageList {
    */
   public getEmbeddedMessages(): Map<string, string> {
     return this.#embeddedMessages;
+  }
+
+  /** @internal */
+  public setClientToolModelOutput(toolCallId: string, output: ClientToolModelOutput): void {
+    this.#clientToolModelOutputs.set(toolCallId, output);
   }
 
   /**
@@ -2975,7 +3002,7 @@ export class MessageList {
     ) {
       const replacementIndex = this.messages.indexOf(replacementTarget);
       if (replacementTargetSource === 'input') {
-        MessageMerger.merge(messageV2, clientToolOutcomes(messageV2, replacementTarget));
+        MessageMerger.merge(messageV2, clientToolOutcomes(messageV2, replacementTarget, this.#clientToolModelOutputs));
       } else if (messageV2.role === 'user' && replacementTarget.role === 'user') {
         // The authored-turn mark belongs to the text it was set on, so the stored mark only
         // carries over when the live message keeps the same text.

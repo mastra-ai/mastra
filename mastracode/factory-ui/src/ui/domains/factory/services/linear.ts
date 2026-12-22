@@ -41,11 +41,13 @@ export interface LinearMigrationStatus {
   lastError?: { message: string; at: string } | null;
 }
 
-/** A Connect connection that can't be reconnected in place: it needs a fresh connect. */
-export interface LinearFreshConnect {
+/** A Connect connection that stopped working until someone authorizes Linear again. */
+export interface LinearExpiredConnection {
   connectionId: string;
   accountLabel: string | null;
   linearWorkspaceId: string | null;
+  /** False for a connection moved from the platform's legacy tokens, which only a new connection replaces. */
+  reconnectable: boolean;
 }
 
 export interface LinearStatus {
@@ -58,8 +60,8 @@ export interface LinearStatus {
   reason?: LinearStatusReason;
   /** Platform servers only. */
   migration?: LinearMigrationStatus;
-  /** Platform servers only: connections Linear revoked, which only a fresh connect restores. */
-  requiresFreshConnect?: LinearFreshConnect[];
+  /** Platform servers only: connections that need Linear authorized again. */
+  requiresReconnect?: LinearExpiredConnection[];
   /** Platform servers only: connections whose workspace Linear didn't name on the last check. */
   unidentified?: Array<{ connectionId: string; error: string }>;
 }
