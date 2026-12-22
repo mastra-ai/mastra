@@ -22,22 +22,31 @@ const { getSharedInngest, getSharedMastra, setupSharedTestInfrastructure, teardo
   await import('../durable-agent.test.utils');
 
 // Vitest runs this file again for every test file, but the shared Mastra is built once, so its
-// run hooks read the current scenario's from global state rather than from this module.
-const globalState = globalThis as { __inngestAimockReady?: Promise<void>; __inngestAimockRunHooks?: RunHooks };
+// run hooks read the current scenario's from global state rather than from this module. The shared
+// Mastra also runs earlier scenarios' agents, whose runs can still be finishing, so only events from
+// the current scenario's agent reach its hooks.
+const globalState = globalThis as {
+  __inngestAimockReady?: Promise<void>;
+  __inngestAimockRunHooks?: { agentId: string; hooks: RunHooks };
+};
+const scenarioHooks = (agentId: string) => {
+  const current = globalState.__inngestAimockRunHooks;
+  return current?.agentId === agentId ? current.hooks : undefined;
+};
 const runHooks: RunHooks = {
-  onStepFinish: event => globalState.__inngestAimockRunHooks?.onStepFinish?.(event),
-  onFinish: event => globalState.__inngestAimockRunHooks?.onFinish?.(event),
-  onError: event => globalState.__inngestAimockRunHooks?.onError?.(event),
-  onSuspend: event => globalState.__inngestAimockRunHooks?.onSuspend?.(event),
-  onTitleGenerated: event => globalState.__inngestAimockRunHooks?.onTitleGenerated?.(event),
+  onStepFinish: event => scenarioHooks(event.agentId)?.onStepFinish?.(event),
+  onFinish: event => scenarioHooks(event.agentId)?.onFinish?.(event),
+  onError: event => scenarioHooks(event.agentId)?.onError?.(event),
+  onSuspend: event => scenarioHooks(event.agentId)?.onSuspend?.(event),
+  onTitleGenerated: event => scenarioHooks(event.agentId)?.onTitleGenerated?.(event),
 };
 
 setScenarioEngineHost({
   engine: 'inngest',
   getMastra: getSharedMastra,
   wrapAgent: (agent: Agent) => createInngestAgent({ agent, inngest: getSharedInngest() }),
-  setMastraRunHooks: hooks => {
-    globalState.__inngestAimockRunHooks = hooks;
+  setMastraRunHooks: (hooks, agentId) => {
+    globalState.__inngestAimockRunHooks = hooks && { agentId, hooks };
   },
 });
 
