@@ -7,7 +7,7 @@ Fixed Gemini tool calls that returned empty objects for recursive child nodes. M
 
 What still changes, and why:
 
-- A recursive schema keeps its `$ref`. Before, recursion was cut off, and Gemini then sent child nodes as empty objects. Root self-references and pointers to nested schemas now point to root-level definitions, because the AI SDK conversion only follows those. For `@ai-sdk/google` 1.x, which ignores references, Mastra still inlines one level.
+- A recursive schema keeps its `$ref`. Before, recursion was cut off, and Gemini then sent child nodes as empty objects. Root self-references and pointers to nested schemas now point to root-level definitions, because the AI SDK conversion only follows those. For `@ai-sdk/google` 1.x, which ignores references, Mastra expands nested references. Cycles and references beyond 128 open definitions or 256 KiB of copied definitions fall back to a plain object. Recursive unions no longer cause a stack overflow when an optional argument is null.
 - The `allOf` that zod puts around a described `$ref` is merged into the property. With the wrapper, Gemini sent the object as a string. Mastra converts date strings in intersection members back to dates before validation. String discriminators select the matching object before Mastra removes omitted fields.
 - A root union of objects (for example `z.discriminatedUnion`) becomes one object, because Gemini needs an object root.
 - A tuple's `items` list becomes one `items` schema, and an array without `items` gets one. Gemini rejects both.

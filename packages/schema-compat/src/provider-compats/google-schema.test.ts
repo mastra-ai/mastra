@@ -661,9 +661,8 @@ it('round-trips seeded recursive schemas with unions, intersections, optional fi
           ],
           'number',
         );
-      const result = await provider
-        .processToCompatSchema(schema)
-        ['~standard'].validate(JSON.parse(JSON.stringify(expected)));
+      const compat = provider.processToCompatSchema(schema);
+      const result = await compat['~standard'].validate(JSON.parse(JSON.stringify(expected)));
       expect(result).toEqual({ value: schema.parse(expected) });
     }
   }

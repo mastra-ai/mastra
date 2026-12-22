@@ -466,15 +466,22 @@ export function inlineLegacyReferences(schema: JSONSchema7): JSONSchema7 {
   const result = { ...root };
   delete result.definitions;
   delete result.$defs;
+  // Shared definitions can double the expanded tree at every level. Charge each copy,
+  // not just each distinct definition, and keep long chains off the call stack.
+  const sizes = new Map<Node, number>();
+  let remaining = 256 * 1024;
   const open = new Set<Node>();
   const expand = (node: Node) => {
     if (typeof node.$ref !== 'string') return forEachSubschema(node, expand);
     const target = derefLocal(node, root);
     delete node.$ref;
-    if (target === node || target.$ref || open.has(target)) {
+    const size = sizes.get(target) ?? new TextEncoder().encode(JSON.stringify(target)).length;
+    sizes.set(target, size);
+    if (target === node || target.$ref || open.has(target) || open.size >= 128 || size > remaining) {
       node.type = 'object';
       return;
     }
+    remaining -= size;
     open.add(target);
     Object.assign(node, structuredClone(target), { ...node });
     forEachSubschema(node, expand);
