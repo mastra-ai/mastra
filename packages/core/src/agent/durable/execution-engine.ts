@@ -63,7 +63,7 @@ import {
 } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
 import { admissionStoreOf, endedRunStatus } from './thread-admission';
-import type { SignalRunAdmissionStore, StoredStartInput } from './thread-admission';
+import type { AdmissionAnswer, SignalRunAdmissionStore, StoredStartInput } from './thread-admission';
 import type {
   DurableAgentActiveRun,
   DurableAgentListActiveRunsOptions,
@@ -151,7 +151,7 @@ interface ThreadAdmission extends Pick<ThreadAdmissionRun, 'recoverHolder' | 'ab
 export interface ThreadAdmissionRun {
   executionFence: ExecutionFence;
   /** Reads `threadAdmissionStore` for the run's memory. */
-  admissionStore: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>;
+  admissionStore: () => AdmissionAnswer;
   /** The thread's existing wait for a run that holds it, until that run ends or parks. `live`: its claim was live. */
   waitForHolder: (thread: { threadId: string; resourceId: string }, runId: string, live: boolean) => Promise<unknown>;
   /**
@@ -841,11 +841,11 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
    * no step of it runs to close them. Closed with the consumed ids its committed state records; left open when those
    * can't be read, for the thread's next run to settle as it settles any ended run.
    */
-  async closeEndedRunSignals(runId: string, snapshot: WorkflowRunState, fence: RunFence): Promise<void> {
+  async #closeEndedRunSignals(runId: string, snapshot: WorkflowRunState, fence: RunFence): Promise<void> {
     const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
     const input = (snapshot.context as Record<string, any> | undefined)?.input;
     if (!workflowsStore) return;
-    const consumedIds = input?.signalsStored ? await this.committedConsumedSignalIds(workflowsStore, snapshot) : [];
+    const consumedIds = input?.signalsStored ? await this.#committedConsumedSignalIds(workflowsStore, snapshot) : [];
     if (!consumedIds) return;
     await closeStoredSignalRun({
       mastra: this.mastra,
@@ -863,7 +863,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
    * reached it. While the run parks inside an iteration, the state is that
    * iteration's own run: the same run a resume continues.
    */
-  async parkedRunState(
+  async #parkedRunState(
     workflowsStore: WorkflowsStorage,
     snapshot: WorkflowRunState,
   ): Promise<{ state: unknown } | undefined> {
@@ -887,12 +887,12 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
    * transcript it committed, in its loop's state and in the state of the iteration it ran last: every id in either
    * was committed, so both count. `undefined` when neither state was saved.
    */
-  committedConsumedSignalIds = async (
+  async #committedConsumedSignalIds(
     workflowsStore: WorkflowsStorage,
     snapshot: WorkflowRunState,
-  ): Promise<string[] | undefined> => {
+  ): Promise<string[] | undefined> {
     if (snapshot.status === 'suspended' || snapshot.status === 'canceled') {
-      const committed = await this.parkedRunState(workflowsStore, snapshot);
+      const committed = await this.#parkedRunState(workflowsStore, snapshot);
       return committed ? readConsumedSignalIds(committed.state) : undefined;
     }
     const iterationRunId = lastIterationRunId(snapshot, snapshot.runId);
@@ -905,7 +905,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     const states = [snapshot, iteration].map(savedWorkflowState).filter(state => state !== undefined && state !== null);
     if (!states.length) return undefined;
     return [...new Set(states.flatMap(readConsumedSignalIds))];
-  };
+  }
 
   /**
    * Admits the agent's runs only when it has a memory of its own, Mastra's workflows store claims runs with
@@ -919,7 +919,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     memory: MastraMemory | undefined,
     resolveMemory: () => Promise<MastraMemory | undefined>,
     buses: () => (PubSub | undefined)[],
-  ): SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined> {
+  ): AdmissionAnswer {
     const mastraStorage = this.mastra?.getStorage();
     if (!memory || !mastraStorage) return undefined;
     // A memory without storage of its own reads Mastra's, which `resolveMemory` gives it.
@@ -995,30 +995,6 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     return buses().every(bus => !bus || !reachesOtherProcesses(bus)) ? answer.store : undefined;
   }
 
-  /** Runs on Mastra's shared log, and runs admitted to their threads, keep their signals in storage. */
-  mayStoreSignals(
-    logger: IMastraLogger,
-    admission: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>,
-  ): boolean | Promise<boolean> {
-    if (this.usesSharedRunLog(logger)) return true;
-    const store = admission();
-    return store instanceof Promise ? store.then(admitting => admitting !== undefined) : store !== undefined;
-  }
-
-  /** A lookup that fails reads as for a run that takes the lease. */
-  admittedOrLeased<T>(
-    admission: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>,
-    admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
-    leased: () => T | Promise<T>,
-  ): T | Promise<T> {
-    const store = admission();
-    if (!(store instanceof Promise)) return store ? admitted(store) : leased();
-    return store.then(
-      found => (found ? admitted(found) : leased()),
-      () => leased(),
-    );
-  }
-
   /**
    * The run a thread abort stops when no run here answered: the thread's signal run where `admission` admits this
    * agent's runs, else the thread lease owner. Like the lease key, the thread counts only under its own resource: a
@@ -1052,14 +1028,6 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   }
 
   /**
-   * The admission a writable start makes before input processors read the thread's history, or `undefined` when the
-   * run takes the thread lease. Asked before preparation adds the run's input: a run that may wait adds it after it.
-   */
-  beforeHistoryRead(run: ThreadAdmissionRun): Promise<ThreadAdmitter | undefined> {
-    return this.threadAdmission(run, 'start');
-  }
-
-  /**
    * Runs before a recovered run continues, after its memory fence is raised. A writable recovered run of a thread
    * must still be (or become) its thread's signal run, in one attempt: a thread another run took is refused, never
    * retired, from here. A saved end is replayed without running a step, so no step closes the run's signals: they
@@ -1080,13 +1048,14 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     entry.threadAdmitted = true;
     const fence = run.executionFence.runFence;
     if (fence && (snapshot.status === 'success' || snapshot.status === 'failed' || snapshot.status === 'tripwire')) {
-      await this.closeEndedRunSignals(fence.runId, snapshot, fence);
+      await this.#closeEndedRunSignals(fence.runId, snapshot, fence);
     }
   }
 
   /**
    * The admission that makes `run` its thread's signal run, or `undefined` when the run takes the thread lease: its
-   * claim has no generation, or `threadAdmissionStore` names no store.
+   * claim has no generation, or `threadAdmissionStore` names no store. A writable start makes it before input
+   * processors read the thread's history, and adds its input after it, since it may wait.
    */
   async threadAdmission(
     run: ThreadAdmissionRun,
@@ -1252,7 +1221,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       const input = (recheck.snapshot?.context as Record<string, any> | undefined)?.input;
       const consumed =
         recheck.snapshot && input?.signalsStored
-          ? await this.committedConsumedSignalIds(workflowsStore, recheck.snapshot)
+          ? await this.#committedConsumedSignalIds(workflowsStore, recheck.snapshot)
           : [];
       logger?.info?.('Retiring the signal run of a thread', { threadId, holder, reason: recheck.reason });
       // When the committed consumed set can't be told, every signal the holder took goes to the next run again.
