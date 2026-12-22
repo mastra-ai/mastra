@@ -24,6 +24,8 @@ export const SUBMIT_VAULT_REQUEST_ROUTE = createRoute({
     'Stores the values in Vault as a grant for the agent that asked. The ticket comes from the suspended tool call, works only for the user it was made for, and can be used once.',
   tags: ['Vault'],
   requiresAuth: true,
+  // Whoever can run the agent must be able to answer it; the ticket limits this to the user it asked.
+  requiresPermission: 'agents:execute',
   handler: async ({ mastra, requestContext, ticket, values, hosts }) => {
     // Only the user set by server auth counts; request bodies can't supply this key.
     const user = requestContext.get(MASTRA_NORMALIZED_USER_KEY) as { id?: unknown } | undefined;

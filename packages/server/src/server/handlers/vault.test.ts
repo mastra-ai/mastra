@@ -1,3 +1,4 @@
+import { hasPermission, resolvePermissions } from '@mastra/core/auth/ee';
 import { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
@@ -71,7 +72,10 @@ describe('Vault credential submit route', () => {
     await expect(submit(as('u'), { mastra: new Mastra({ logger: false }) })).rejects.toMatchObject({ status: 404 });
   });
 
-  it('needs the vault:write permission', () => {
-    expect(getEffectivePermission(SUBMIT_VAULT_REQUEST_ROUTE)).toBe('vault:write');
+  it('can be answered by any role that can run the agent', () => {
+    const permission = getEffectivePermission(SUBMIT_VAULT_REQUEST_ROUTE) as string;
+    expect(permission).toBe('agents:execute');
+    expect(hasPermission(resolvePermissions(['member']), permission)).toBe(true);
+    expect(hasPermission(resolvePermissions(['viewer']), permission)).toBe(false);
   });
 });
