@@ -425,6 +425,24 @@ describe('a run that wants its thread', () => {
     expect(await w.claimed(run)).toEqual(holder.sent);
   });
 
+  // A crash between the admission and the first checkpoint leaves nothing to recover, whatever the recovery setting.
+  it.each(['off', 'auto'] as const)(
+    "with recovery '%s', takes the thread over from a run that crashed before its first checkpoint",
+    async recovery => {
+      const w = await world(recovery);
+      const holder = await w.holder({ agentId: 'billing', signals: 1 });
+      await w.stop(holder.fence);
+
+      const run = await w.claim();
+      await w.admit(w.contender(run));
+
+      expect(w.recoveries).toEqual([]);
+      expect(w.waits).toEqual([]);
+      expect(await w.signalRun()).toBe(run.runId);
+      expect(await w.claimed(run)).toEqual(holder.sent);
+    },
+  );
+
   // With 'auto' the crashed run is continued by its own agent, as the next boot would; the new run waits for it.
   it("with recovery 'auto', recovers a crashed run through its own agent, then waits for it", async () => {
     const w = await world('auto');
