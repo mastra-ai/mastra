@@ -72,7 +72,7 @@ function isMCPPackageInstalled(): Promise<boolean> {
 async function getServedToolsets(mastra: Mastra, configured: ReadonlySet<MastraMCPToolset>) {
   const [{ SERVER_ROUTES }, capabilities] = await Promise.all([
     import('../server-adapter/routes'),
-    getBuiltinMCPCapabilities(mastra),
+    getBuiltinMCPCapabilities(mastra, configured),
   ]);
   return [...configured].filter(
     toolset =>
