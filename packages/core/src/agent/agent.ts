@@ -15486,6 +15486,8 @@ export class Agent<
     let rehydratedScopes: unknown;
     let coldSnapshot: WorkflowRunState | undefined;
     // The run's latest `autoResumeSuspendedTools`, read back from storage when this process holds no record of it.
+    // Keys filled from the run's start values only to rebuild the agent, not supplied by the caller.
+    let rebuildOnlyKeys: string[] = [];
     let coldRunAutoResume: boolean | undefined;
     if (!entry) {
       // A persisted durable run can outlive this process (or the registry TTL).
@@ -15591,7 +15593,9 @@ export class Agent<
       if (options?.requestContext && snapshotRequestContext) {
         for (const [key, value] of snapshotRequestContext.entries()) {
           if (key === MASTRA_SCOPES_KEY) continue;
-          if (!options.requestContext.has(key)) options.requestContext.set(key, value);
+          if (options.requestContext.has(key)) continue;
+          options.requestContext.set(key, value);
+          rebuildOnlyKeys.push(key);
         }
       }
       const checkpointScopeGrant = await this.executionEngine.loadCheckpointScopeGrant(workflowsStore, snapshot);
@@ -15694,6 +15698,12 @@ export class Agent<
     const resumeTracingOptions = { ...resolvedOptions.tracingOptions, hideInput, hideOutput, requestContextKeys };
     // Scoped runs execute on a run-scoped copy of the request context.
     resumeRequestContext = (resolvedOptions.requestContext as typeof resumeRequestContext) ?? resumeRequestContext;
+    // The start values must not count as the caller's: the resumed workflow fills the keys the
+    // caller left unset with the values saved at suspension, which an earlier tool may have changed (#33699).
+    for (const key of rebuildOnlyKeys) {
+      options?.requestContext?.delete(key);
+      resumeRequestContext.delete(key);
+    }
     // The segment's `autoResumeSuspendedTools`: the resume's own value, else the run's latest, never the agent default
     // merged into `resolvedOptions`. Its next suspension persists it, and the thread runtime keeps it for the run.
     // Left unset, the run keeps the value in its workflow input. (#30190)
