@@ -158,6 +158,39 @@ it.each(['delete', 'create', 'note'])(
   10000,
 );
 
+it('restores a page in a store-declared scope as the first call on a new instance', async () => {
+  const coldSchema = `${schemaName}_cold`;
+  await pool.query(`CREATE SCHEMA ${coldSchema}`);
+  try {
+    const cold = new PostgresStore({ id: 'restore-cold', pool, schemaName: coldSchema, disableInit: true });
+    const store = (await cold.getStore('knowledge'))!;
+    await store.init();
+    vi.spyOn(store, 'getScopeDeclarations').mockResolvedValue({ 'partner:$name': {} });
+    const { scope: partner } = await store.materializeScope({
+      address: 'partner:acme',
+      declaration: 'partner:$name',
+      name: 'Acme',
+      provenance,
+    });
+    const page = await store.createPage({
+      parentId: partner.id,
+      key: 'plan',
+      name: 'Plan',
+      body: 'original',
+      provenance,
+    });
+    const deleted = await new Knowledge({ storage: cold, scopes }).removePage({
+      id: page.id,
+      expectedVersion: page.version,
+    });
+    const restored = await new Knowledge({ storage: cold, scopes }).restoreDeletedPage(input(deleted!));
+    expect(restored).toMatchObject({ id: page.id, version: deleted!.version + 1, body: 'original' });
+    expect(await store.getPage({ id: page.id, read: 'all' })).toEqual(restored);
+  } finally {
+    await pool.query(`DROP SCHEMA ${coldSchema} CASCADE`);
+  }
+});
+
 it('rolls back with an outer journal transaction and reports only committed restores', async () => {
   const deleted = await remove(await create('journal'));
   const store = await host.getStorage();
