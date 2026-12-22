@@ -48,7 +48,9 @@ import {
 import { hasPageFacts, pageRecord, PageRecordInvalidError } from '../page-record';
 import type { KnowledgeSchemaRuntime } from '../schema-runtime';
 import {
+  DELETE_AFTER_WRITE,
   ImportOverlay,
+  LINKING_NODES_OVERFLOW,
   importChainPaths,
   importPathKey,
   KnowledgeImportBatchUnsupportedError,
@@ -753,6 +755,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     if (anchorChanged) throw new RefusedFlush({ ...result, applied: false, embeds: [] });
     return result;
   }
+  const anchorPage = anchor?.page ?? null;
   const anchorPath = anchor?.keys ?? [];
   // A path counts from where the anchor is now: a person may have moved it nearer the scope or
   // further down.
@@ -1451,7 +1454,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     return { page, change, moved, relinked };
   };
 
-  const runOps = async () => {
+  const orderedOps = async (ops: KnowledgeImporterPageOp[]) => {
     // Removes child-first: deepest current page first, so a parent removed with its children is deleted, not stubbed.
     const depth = new Map<string, number>();
     for (const op of ops) {
@@ -1466,7 +1469,11 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       .filter((op): op is Extract<KnowledgeImporterPageOp, { op: 'remove' }> => op.op === 'remove')
       .sort((a, b) => depth.get(b.sourceId)! - depth.get(a.sourceId)!);
 
-    for (const op of [...writes, ...removes]) {
+    return [...writes, ...removes];
+  };
+
+  const runOps = async (group: KnowledgeImporterPageOp[], ordered = false) => {
+    for (const op of ordered ? group : await orderedOps(group)) {
       const sourceId = op.op === 'remove' ? op.sourceId : op.item.sourceId;
       const embeds: KnowledgeImportEmbedJob[] = [];
       madeFolders = [];
@@ -1610,13 +1617,23 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     ops.some(op => op.op !== 'remove' && hasPageFacts(op.item)) ||
     !canBatchImportFlush(input.storage, input.importers)
   )
-    await runOps();
-  else if (ops.length) {
-    const fallback = await applyBatched(anchor?.page ?? null);
-    if (fallback) {
-      result.fallback = fallback;
-      await runOps();
+    await runOps(ops);
+  else if (ops.length) await saveGroup(ops);
+
+  // A gather that overflowed has rolled back its savepoint. Split in execution order inside
+  // the same flush transaction. Resolve removal depths once, before any group moves a page.
+  async function saveGroup(group: KnowledgeImporterPageOp[], ordered = false): Promise<void> {
+    const fallback = await applyBatched(anchorPage, group, ordered);
+    if (!fallback) return;
+    if ((fallback === LINKING_NODES_OVERFLOW || fallback === DELETE_AFTER_WRITE) && group.length > 1) {
+      const sorted = ordered ? group : await orderedOps(group);
+      const mid = Math.floor(sorted.length / 2);
+      await saveGroup(sorted.slice(0, mid), true);
+      await saveGroup(sorted.slice(mid), true);
+      return;
     }
+    result.fallback = fallback;
+    await runOps(group, ordered);
   }
   if (anchorChanged) {
     // A removal never needs a new target. Keep the anchor only for an accepted write.
@@ -1735,7 +1752,11 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
    * set-based statements, all in one savepoint (batched-flush plan v3.1). Returns why it fell back,
    * with the savepoint rolled back and the result as before, or null once the ops landed.
    */
-  async function applyBatched(folder: KnowledgePage | null): Promise<string | null> {
+  async function applyBatched(
+    folder: KnowledgePage | null,
+    ops: KnowledgeImporterPageOp[],
+    ordered: boolean,
+  ): Promise<string | null> {
     const writeOps = new Map(ops.flatMap(op => (op.op === 'remove' ? [] : [[op.item.sourceId, op] as const])));
     const removed = ops.flatMap(op => (op.op === 'remove' ? [op.sourceId] : []));
     const sourceIds = new Set<string>(removed);
@@ -1876,7 +1897,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       return out;
     };
 
-    return batchedOver(folder, sourceIds, plan, runOps);
+    return batchedOver(folder, sourceIds, plan, () => runOps(ops, ordered));
   }
 
   /**

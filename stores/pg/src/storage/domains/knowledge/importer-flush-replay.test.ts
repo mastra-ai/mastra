@@ -230,7 +230,7 @@ async function dump(schemaName: string) {
     );
   const sorted = (rows: string[]) => [...rows].sort();
   return {
-    pages: sorted(norm(pages)),
+    pages: sorted(norm(pages.map(page => ({ ...page, deletedAt: !!page.deletedAt })))),
     notes: sorted(norm(notes)),
     mentions: sorted(norm(await table('mentions', '1'))),
     noteStamps: sorted(norm(await table('note_stamps', '1'))),
@@ -418,4 +418,25 @@ it('keeps a save with more than 500 linking pages batched and equivalent to seri
   const serial = await itemByItem(() => replay('serial_moves', shape));
   expect(batched.results.map(row => row.receipt)).toEqual(serial.results.map(row => row.receipt));
   expect(await dump('grouped_moves')).toEqual(await dump('serial_moves'));
+});
+
+it('rolls back every move group if recording the flush fails', async () => {
+  const schema = 'rollback_moves';
+  const proto = PgKnowledgeImporters.prototype;
+  const record = proto.recordFlush;
+  let before: Awaited<ReturnType<typeof dump>> | undefined;
+  const spy = vi.spyOn(proto, 'recordFlush').mockImplementation(async function (this: PgKnowledgeImporters, input) {
+    if (input.seq !== 4) return record.call(this, input);
+    // The separate connection sees only the first three committed flushes.
+    before = await dump(schema);
+    throw new Error('receipt write failed');
+  });
+  try {
+    await expect(replay(schema, linkedMoves())).rejects.toThrow();
+    expect(before).toBeDefined();
+    expect(spy.mock.calls[3]?.[0].receipt).not.toHaveProperty('fallback');
+    expect(await dump(schema)).toEqual(before);
+  } finally {
+    spy.mockRestore();
+  }
 });
