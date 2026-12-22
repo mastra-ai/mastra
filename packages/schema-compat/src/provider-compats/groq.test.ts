@@ -1,6 +1,7 @@
 import { compile } from '@mastra/schema-compat/validation-runtime';
 import type { JSONSchema7 } from 'json-schema';
 import { describe, it, expect } from 'vitest';
+import { z } from 'zod/v4';
 import type { ModelInformation } from '../types';
 import { OpenAISchemaCompatLayer } from './openai';
 import { createSuite, createOpenAISuite } from './test-suite';
@@ -150,12 +151,45 @@ describe('non-strict Groq arguments', () => {
         for (const value of [{}, { [key]: 'x' }, { [key]: 'x', count: i }, { count: i }, { [key]: '', count: i }]) {
           if (!original.validate({ value })) expect(sent.validate({ value })).toBe(false);
         }
-        if (mode === 'open')
-          expect(wire.properties?.value).toMatchObject({ type: 'object', additionalProperties: false });
-        else expect(wire.properties?.value).toHaveProperty('allOf');
+        if (mode === 'open') {
+          expect(wire.properties?.value).not.toHaveProperty('allOf');
+          expect(wire.properties?.value).not.toHaveProperty('additionalProperties');
+        } else expect(wire.properties?.value).toHaveProperty('allOf');
       }
     },
   );
+  it.each(['oneOf', 'anyOf'])('accepts enclosing and branch fields together in %s', keyword => {
+    const wire = layer.processToJSONSchema({
+      type: 'object',
+      properties: {
+        value: {
+          type: 'object',
+          properties: { name: { type: 'string' } },
+          required: ['name'],
+          [keyword]: [{ type: 'object', properties: { count: { type: 'integer' } }, required: ['count'] }],
+        },
+      },
+    });
+    expect(compile(wire).validate({ value: { name: 'x', count: 2 } })).toBe(true);
+  });
+  it('keeps an undeclared required key possible on a plain object', () => {
+    const wire = layer.processToJSONSchema({
+      type: 'object',
+      properties: { name: { type: 'string' } },
+      required: ['count'],
+    });
+    expect(compile(wire).validate({ name: 'x', count: 2 })).toBe(true);
+  });
+  it('keeps legacy Zod inputs open unless explicitly strict', () => {
+    const original = z.object({ name: z.string(), child: z.strictObject({ label: z.string() }) });
+    // Zod 4.1 exposes validation but not the Standard JSON Schema converter.
+    const legacy = Object.create(original, {
+      '~standard': { value: { version: 1, vendor: 'zod', validate: original['~standard'].validate } },
+    });
+    const wire = layer.processToJSONSchema(legacy);
+    expect(wire).not.toHaveProperty('additionalProperties');
+    expect(wire.properties?.child).toMatchObject({ additionalProperties: false });
+  });
   it.each([1, 2, 3])('visits each shared settings object once across %i levels', async depth => {
     let visits = 0;
     const date = '2026-01-02T00:00:00Z';
