@@ -346,7 +346,8 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
       fixtures: toolThenAnswer,
     });
 
-    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onError'));
+    // On Inngest the run's own workflow reports it, after the iteration's workflow ended the stream.
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onError'), { timeout: 5_000 });
     // A second report would come after the stream ended.
     await new Promise(resolve => setTimeout(resolve, 1_000));
     expect(sequence(log)).toEqual(['agent:onError']);
