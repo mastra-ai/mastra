@@ -1,5 +1,23 @@
 # @mastra/core
 
+## 1.92.0-alpha.9
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`0476b34`](https://github.com/mastra-ai/mastra/commit/0476b34f2a02e878ca9bffefc0a2e587c3da07cb))
+
+- Keep page text in pinned Knowledge context when several pages share a token budget. Long pages now share space for excerpts instead of leaving only a list of titles. ([#34127](https://github.com/mastra-ai/mastra/pull/34127))
+
+- Fixed knowledge links losing their label when a link was rewritten to a page whose key ends in `\`. The rewritten link used to read the label's `|` as escaped, so it pointed at the wrong ref. ([#34116](https://github.com/mastra-ai/mastra/pull/34116))
+
+- In mixed AI SDK v5 OpenAI requests, one strict tool no longer forces other tools to require optional arguments. Strict tools keep their prepared schemas and local validation. ([#33964](https://github.com/mastra-ai/mastra/pull/33964))
+
+  Mastra infers strict mode from tools only when every function tool sets `strict: true`. Native OpenAI structured output also enables strict mode for the whole request, even with mixed tools, when you use a fixed object schema without JSON prompt injection. An explicit `providerOptions.openai.strictJsonSchema` setting takes precedence.
+
+- Log elapsed time by transaction stage when a Knowledge importer flush times out. The warning includes no page or item content. ([#34113](https://github.com/mastra-ai/mastra/pull/34113))
+- Updated dependencies [[`f1524d3`](https://github.com/mastra-ai/mastra/commit/f1524d392b261e0ab31a8445ec2991bd9f376870)]:
+  - @mastra/schema-compat@1.5.0-alpha.1
+
 ## 1.92.0-alpha.8
 
 ### Minor Changes
