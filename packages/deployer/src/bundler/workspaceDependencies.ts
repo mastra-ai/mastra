@@ -1,7 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import type { IMastraLogger } from '@internal/core/logger';
-import { findWorkspaces, findWorkspacesRoot, createWorkspacesCache } from '@internal/find-workspaces';
+import { findWorkspaces, findWorkspacesRoot, createWorkspacesCache, isRootWorkspace } from '@internal/find-workspaces';
 import * as pkg from 'empathic/package';
 import { ensureDir } from 'fs-extra';
 import { slash } from '../build/utils';
@@ -48,15 +48,30 @@ type TransitiveDependencyResult = {
  */
 const workspacesCache = createWorkspacesCache();
 
+function readDependencies(pkgJsonPath: string): Record<string, string> {
+  const pkgJson = JSON.parse(readFileSync(pkgJsonPath, 'utf-8'));
+  return { ...pkgJson.optionalDependencies, ...pkgJson.devDependencies, ...pkgJson.dependencies };
+}
+
 function dependsOnWorkspacePackage(pkgJsonPath: string | undefined, workspaceMap: Map<string, unknown>): boolean {
   if (!pkgJsonPath) return false;
-  const pkgJson = JSON.parse(readFileSync(pkgJsonPath, 'utf-8'));
-  const names = [
-    ...Object.keys(pkgJson.dependencies ?? {}),
-    ...Object.keys(pkgJson.devDependencies ?? {}),
-    ...Object.keys(pkgJson.optionalDependencies ?? {}),
-  ];
-  return names.some(name => workspaceMap.has(name));
+  return Object.keys(readDependencies(pkgJsonPath)).some(name => workspaceMap.has(name));
+}
+
+/**
+ * Whether every dependency is installed from outside the project. Package managers link a
+ * workspace package to its source, so a copy that really lives in `node_modules` is not one.
+ * A dependency that is not installed could be either, so it counts as local.
+ */
+function onlyUsesInstalledPackages(pkgJsonPath: string): boolean {
+  return Object.entries(readDependencies(pkgJsonPath)).every(([name, version]) => {
+    if (/^(workspace|file|link|portal):/.test(version)) return false;
+    try {
+      return slash(realpathSync(join(dirname(pkgJsonPath), 'node_modules', name))).includes('/node_modules/');
+    } catch {
+      return false;
+    }
+  });
 }
 
 /**
@@ -81,6 +96,24 @@ export async function getWorkspaceInformation({
   const closestPkgJson = pkg.up({ cwd: dirname(mastraEntryFile) });
   const location = closestPkgJson ? dirname(slash(closestPkgJson)) : slash(process.cwd());
 
+  // Finding workspace packages searches the whole project when the glob is recursive, which is
+  // the default for a pnpm-workspace.yaml without `packages`. Skip it for a root app that is
+  // not a member (#32301).
+  const root = findWorkspacesRoot(dir, { cache: workspacesCache });
+  if (
+    closestPkgJson &&
+    root &&
+    slash(root.location) === location &&
+    !isRootWorkspace(root.globs) &&
+    onlyUsesInstalledPackages(closestPkgJson)
+  ) {
+    return {
+      workspaceMap: new Map<string, WorkspacePackageInfo>(),
+      workspaceRoot: undefined,
+      isWorkspacePackage: false,
+    };
+  }
+
   // 2) Get all workspaces
   const workspaces = await findWorkspaces(dir, { cache: workspacesCache });
   const _workspaceMap = new Map(
@@ -97,7 +130,7 @@ export async function getWorkspaceInformation({
 
   // 3) Check if the current package is part of the workspace. A root app that no glob
   // declares still counts when it depends on a workspace package (#33451).
-  const rootLocation = findWorkspacesRoot(dir, { cache: workspacesCache })?.location;
+  const rootLocation = root?.location;
   const isWorkspacePackage =
     (workspaces ?? []).some(ws => ws.location === location) ||
     (rootLocation !== undefined &&

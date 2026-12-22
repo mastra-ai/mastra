@@ -2,7 +2,7 @@ import { execa } from 'execa';
 import { cp, mkdir, mkdtemp, readdir, readFile, readlink, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { installWithRetry } from '../_local-registry-setup/install.js';
 
@@ -183,6 +183,90 @@ export const mastra = new Mastra({
       } finally {
         await rm(isolatedOutputDir, { recursive: true, force: true });
       }
+    },
+    15 * 60 * 1000,
+  );
+});
+
+/** Preloaded into `mastra build` to log every directory it lists. */
+const readdirTracer = `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+
+if (/[\\\\/]mastra[\\\\/]dist[\\\\/]/.test(fs.realpathSync(process.argv[1] ?? '.'))) {
+  const log = dir => fs.appendFileSync(process.env.READDIR_LOG, String(dir) + '\\n');
+  for (const target of [fs, fs.promises]) {
+    for (const name of ['readdir', 'readdirSync', 'opendir', 'opendirSync']) {
+      const original = target[name];
+      if (!original) continue;
+      target[name] = function (dir, ...args) {
+        log(dir);
+        return original.call(this, dir, ...args);
+      };
+    }
+  }
+  syncBuiltinESMExports();
+}
+`;
+
+describe('standalone app with a settings-only pnpm-workspace.yaml (#32301)', () => {
+  let fixturePath: string | undefined;
+
+  afterAll(async () => {
+    if (fixturePath) {
+      await rm(fixturePath, { recursive: true, force: true });
+    }
+  });
+
+  it(
+    'builds without searching unrelated project directories',
+    async () => {
+      process.env.pnpm_config_registry = inject('registry');
+      fixturePath = await mkdtemp(join(tmpdir(), 'mastra-standalone-test-'));
+
+      await writeFile(
+        join(fixturePath, 'package.json'),
+        JSON.stringify({
+          name: 'standalone-app',
+          version: '1.0.0',
+          private: true,
+          type: 'module',
+          scripts: { build: 'mastra build' },
+          dependencies: { '@mastra/core': inject('tag'), '@mastra/deployer': inject('tag') },
+          devDependencies: { mastra: inject('tag'), typescript: '7.0.2' },
+        }),
+      );
+      await writeFile(join(fixturePath, '.npmrc'), 'minimum-release-age=0\n');
+      // No `packages`, which workspace discovery reads as every directory in the project.
+      await writeFile(
+        join(fixturePath, 'pnpm-workspace.yaml'),
+        workspacePackages(false).replace("packages:\n  - 'packages/*'\n", ''),
+      );
+      await mkdir(join(fixturePath, 'src', 'mastra'), { recursive: true });
+      await writeFile(
+        join(fixturePath, 'src', 'mastra', 'index.ts'),
+        "import { Mastra } from '@mastra/core/mastra';\n\nexport const mastra = new Mastra({});\n",
+      );
+
+      installWithRetry('pnpm', ['install', '--config.minimum-release-age=0'], {
+        cwd: fixturePath,
+        env: process.env,
+      });
+
+      await mkdir(join(fixturePath, 'data', 'nested'), { recursive: true });
+      const tracerPath = join(fixturePath, 'trace-readdir.mjs');
+      const logPath = join(fixturePath, 'readdir.log');
+      await writeFile(tracerPath, readdirTracer);
+
+      const buildResult = await execa('pnpm', ['build'], {
+        cwd: fixturePath,
+        reject: false,
+        env: { ...process.env, NODE_OPTIONS: `--import=${pathToFileURL(tracerPath)}`, READDIR_LOG: logPath },
+      });
+      expect(buildResult.exitCode, `${buildResult.stdout}\n${buildResult.stderr}`).toBe(0);
+
+      const listed = (await readFile(logPath, 'utf-8')).trim().split('\n');
+      expect(listed.length).toBeGreaterThan(0);
+      expect(listed.filter(dir => /[\\/]data([\\/]|$)/.test(dir.replace(fixturePath!, '')))).toEqual([]);
     },
     15 * 60 * 1000,
   );
