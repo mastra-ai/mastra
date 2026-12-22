@@ -60,8 +60,27 @@ function inspectDatabase(url: string) {
   };
 }
 
-// Two stores on one file in this process: each has its own connections and write queue, so every
-// answer that depends on the other's writes must come from the database.
+/** A peer whose calls run in a child process with its own client of the database at `url`. */
+function childProcessPeer(storage: LibSQLStore, url: string) {
+  let child: Awaited<ReturnType<typeof createChildProcessMemoryStorage>> | undefined;
+
+  const peerStorage = {
+    init: async () => {
+      // This process creates the tables first, so the child's init does not race it.
+      await storage.init();
+      child ??= await createChildProcessMemoryStorage({
+        modulePath: fileURLToPath(new URL('./index.ts', import.meta.url)),
+        exportName: 'MemoryLibSQL',
+        options: { url },
+      });
+    },
+    getStore: async () => child!.storage,
+  } as unknown as MastraStorage;
+
+  return { peerStorage, close: async () => child?.close() };
+}
+
+// Each store has its own connections and write queue, so what one knows of the other comes from the database.
 describe('LibSQL signal run admission, two stores on one file', () => {
   const url = tempDbUrl();
   const storage = new LibSQLStore({ id: 'signal-admission', url });
@@ -73,29 +92,16 @@ describe('LibSQL signal run admission, two stores on one file', () => {
   createSignalAdmissionTest({ storage, peerStorage, inspect: inspectDatabase(url) });
 });
 
-// The peer's calls are served by a child process on the same file, so its transactions run at the same
-// time as this process's and the races depend on SQLite's write lock.
+// Transactions of two processes run at the same time, so the races depend on SQLite's write lock.
 describe('LibSQL signal run admission, with a second process on the same file', () => {
   const url = tempDbUrl();
   const storage = new LibSQLStore({ id: 'signal-admission-cross-process', url });
-  let child: Awaited<ReturnType<typeof createChildProcessMemoryStorage>> | undefined;
-  const peerStorage = {
-    init: async () => {
-      // The parent creates the tables first, so the child's init does not race it.
-      await storage.init();
-      child ??= await createChildProcessMemoryStorage({
-        modulePath: fileURLToPath(new URL('./index.ts', import.meta.url)),
-        exportName: 'MemoryLibSQL',
-        options: { url },
-      });
-    },
-    getStore: async () => child!.storage,
-  } as unknown as MastraStorage;
+  const peer = childProcessPeer(storage, url);
   afterAll(async () => {
-    await child?.close();
+    await peer.close();
     await storage.close();
   });
-  createSignalAdmissionTest({ storage, peerStorage, inspect: inspectDatabase(url) });
+  createSignalAdmissionTest({ storage, peerStorage: peer.peerStorage, inspect: inspectDatabase(url) });
 });
 
 // A libsql server (sqld) at LIBSQL_REMOTE_TEST_URL: `pnpm test` starts the one in docker-compose.yaml and sets it.
@@ -118,75 +124,63 @@ describe.skipIf(!remoteUrl).each(remoteUrls)('LibSQL signal run admission, two c
   createSignalAdmissionTest({ storage, peerStorage, inspect: inspectDatabase(url) });
 });
 
-// The peer's calls are served by a child process with its own client of the server.
 describe.skipIf(!remoteUrl).each(remoteUrls.slice(0, 1))(
   'LibSQL signal run admission, with a second process on sqld over %s',
   (_, url) => {
     const storage = new LibSQLStore({ id: 'signal-admission-remote-cross-process', url });
-    let child: Awaited<ReturnType<typeof createChildProcessMemoryStorage>> | undefined;
-    const peerStorage = {
-      init: async () => {
-        await storage.init();
-        child ??= await createChildProcessMemoryStorage({
-          modulePath: fileURLToPath(new URL('./index.ts', import.meta.url)),
-          exportName: 'MemoryLibSQL',
-          options: { url },
-        });
-      },
-      getStore: async () => child!.storage,
-    } as unknown as MastraStorage;
+    const peer = childProcessPeer(storage, url);
     afterAll(async () => {
-      await child?.close();
+      await peer.close();
       await storage.close();
     });
-    createSignalAdmissionTest({ storage, peerStorage, inspect: inspectDatabase(url) });
+    createSignalAdmissionTest({ storage, peerStorage: peer.peerStorage, inspect: inspectDatabase(url) });
   },
 );
 
 /**
- * A client of `url` whose next write transaction, once armed, stops after its first statement until resumed. The
- * transaction opened with `BEGIN IMMEDIATE`, so while it stops it holds the server's write lock, as a client whose
- * process froze or whose network stalled mid-request would.
+ * A client that can stop a write transaction after its first statement, while it holds the server's write lock.
+ * It stands in for a client whose process froze or whose network stalled.
  */
 function stallingClient(url: string) {
   const client = createClient({ url });
   clients.push(client);
-  const open = client.transaction.bind(client);
-  let armed: { holding: () => void; resumed: Promise<void> } | undefined;
+
+  const openTransaction = client.transaction.bind(client);
+  let nextStall: { holdsLock: PromiseWithResolvers<void>; resumed: PromiseWithResolvers<void> } | undefined;
+
   client.transaction = (async (...args: Parameters<Client['transaction']>) => {
-    const tx = await open(...args);
-    const stall = armed;
-    armed = undefined;
+    const tx = await openTransaction(...args);
+    const stall = nextStall;
+    nextStall = undefined;
     if (!stall) return tx;
+
     const execute = tx.execute.bind(tx);
-    let first = true;
+    let isFirstStatement = true;
     tx.execute = async (...statement: Parameters<typeof tx.execute>) => {
       const result = await execute(...statement);
-      if (first) {
-        first = false;
-        stall.holding();
-        await stall.resumed;
+      if (isFirstStatement) {
+        isFirstStatement = false;
+        stall.holdsLock.resolve();
+        await stall.resumed.promise;
       }
       return result;
     };
+
     return tx;
   }) as Client['transaction'];
-  return {
-    client,
-    /** Stalls the next write transaction. `holding` resolves once it holds the write lock. */
-    stallNext() {
-      let holding!: () => void;
-      let resume!: () => void;
-      const held = new Promise<void>(resolve => (holding = resolve));
-      armed = { holding, resumed: new Promise<void>(resolve => (resume = resolve)) };
-      return { holding: held, resume };
-    },
-  };
+
+  /** Stalls the next write transaction. `holdsLock` resolves once it has the write lock. */
+  function stallNext() {
+    const holdsLock = Promise.withResolvers<void>();
+    const resumed = Promise.withResolvers<void>();
+    nextStall = { holdsLock, resumed };
+    return { holdsLock: holdsLock.promise, resume: resumed.resolve };
+  }
+
+  return { client, stallNext };
 }
 
-// The admission runs as one write transaction over several requests (a fenced claim or close is one batch). sqld
-// rolls back a write transaction that has held the lock for 5 s once another connection waits for it, so a stalled
-// client delays other writers by at most that long, and its own call then fails having written nothing.
+// sqld rolls back a write transaction that has held the lock for 5 s once another connection waits for it.
 describe.skipIf(!remoteUrl).each(remoteUrls)('LibSQL signal run admission over %s, when a client stalls', (_, url) => {
   const stalling = stallingClient(url);
   const storage = new LibSQLStore({ id: 'signal-admission-stalled', client: stalling.client });
@@ -209,50 +203,51 @@ describe.skipIf(!remoteUrl).each(remoteUrls)('LibSQL signal run admission over %
       thread: { id: `thread-${randomUUID()}`, resourceId: 'customer', title: '', createdAt: date, updatedAt: date },
     });
   };
-  async function claimed(): Promise<RunFence> {
+
+  async function raiseFence(): Promise<RunFence> {
     const fence = { runId: `run-${randomUUID()}`, generation: 1, ownerId: `owner-${randomUUID()}` };
     expect(await peer.raiseRunFence(fence)).toBe(true);
     return fence;
   }
+
   const admit = (store: MemoryStorage, thread: StorageThreadType, fence: RunFence) =>
     store.tryAdmitSignalRun!({ threadId: thread.id, resourceId: thread.resourceId, fence });
-  const settled = <T>(promise: Promise<T>) =>
-    promise.then(
-      value => ({ value }),
-      (error: unknown) => ({ error }),
-    );
 
-  /** Another client saves a thread and admits a run to it while the stalled call holds the lock; returns how long it took. */
-  async function otherWriterProgresses(): Promise<number> {
+  /** How long another client takes to save a thread and admit a run to it. */
+  async function timeOtherClient(): Promise<number> {
     const started = Date.now();
-    const [thread, fence] = await Promise.all([newThread(), claimed()]);
+    const [thread, fence] = await Promise.all([newThread(), raiseFence()]);
     expect(await admit(peer, thread, fence)).toEqual({ acquired: true });
     return Date.now() - started;
   }
 
   it('a stalled admission delays other clients by at most 5 s, then fails and admits nothing', async () => {
     const thread = await newThread();
-    const [stalled, other] = await Promise.all([claimed(), claimed()]);
-    const { holding, resume } = stalling.stallNext();
-    const late = settled(admit(memory, thread, stalled));
-    await holding;
+    const [stalled, other] = await Promise.all([raiseFence(), raiseFence()]);
+    const { holdsLock, resume } = stalling.stallNext();
+    const stalledAdmission = Promise.allSettled([admit(memory, thread, stalled)]);
+    await holdsLock;
 
-    expect(await otherWriterProgresses()).toBeLessThan(6_000);
+    expect(await timeOtherClient()).toBeLessThan(6_000);
     expect(await admit(peer, thread, other)).toEqual({ acquired: true });
+
     resume();
-    expect(await late).toHaveProperty('error');
+    const [outcome] = await stalledAdmission;
+    expect(outcome.status).toBe('rejected');
     expect(await peer.getSignalRun({ threadId: thread.id })).toBe(other.runId);
     expect(await admit(memory, thread, stalled)).toEqual({ acquired: false, holder: other.runId });
   }, 30_000);
 
   it('a short stall keeps its admission, and the other client waits for it', async () => {
     const thread = await newThread();
-    const [stalled, other] = await Promise.all([claimed(), claimed()]);
-    const { holding, resume } = stalling.stallNext();
+    const [stalled, other] = await Promise.all([raiseFence(), raiseFence()]);
+    const { holdsLock, resume } = stalling.stallNext();
     const first = admit(memory, thread, stalled);
-    await holding;
+    await holdsLock;
+
     const second = admit(peer, thread, other);
     setTimeout(resume, 500);
+
     expect(await first).toEqual({ acquired: true });
     expect(await second).toEqual({ acquired: false, holder: stalled.runId });
   }, 30_000);
