@@ -6,6 +6,7 @@ import {
   CROWD_START,
   GRAPH_CHILD_CAP,
   HIGHER_LEVEL_CAP,
+  KNOWLEDGE_DOT_SIZE,
   PLACEHOLDER_CAP,
   READABLE_MIN_ZOOM,
   ROOT_CIRCLE_CAP,
@@ -20,6 +21,8 @@ import {
   restRevealKey,
   radialLayout,
 } from './graphShape';
+import { runLayout } from './layout';
+import { KNOWLEDGE_PAGE_SIZE, KNOWLEDGE_SCOPE_SIZE } from './pageGraph';
 
 const nobody = { author: 'agent' };
 function page(id: string, parentId: string | null, fields: Partial<KnowledgePagePayload> = {}): KnowledgePagePayload {
@@ -628,6 +631,37 @@ describe('readable framing', () => {
   });
 });
 
+/** Where the graph draws each page: the radial layout, then the pass that pushes overlapping circles apart. */
+function laidOut(pages: KnowledgePagePayload[], center: string | null, links: ReadonlySet<string> = new Set()) {
+  const shape = graphShape(pages, center, links);
+  const full = (id: string) => shape.form.get(id) === 'full';
+  const crowd = crowdScale(pages.filter(p => shape.depth.get(p.id) === 1 && full(p.id)).length);
+  const sizeOf = (p: Pick<KnowledgePagePayload, 'id'>) => {
+    if (!full(p.id)) return KNOWLEDGE_DOT_SIZE;
+    if (p.id === shape.center) return Math.round(KNOWLEDGE_SCOPE_SIZE * 1.2);
+    const size = Math.round(KNOWLEDGE_PAGE_SIZE * (shape.linked.has(p.id) ? 0.8 : 1));
+    return shape.depth.get(p.id) === 1 ? Math.round(size * crowd) : size;
+  };
+  const seeds = radialLayout(pages, shape, sizeOf, links);
+  const positions = runLayout(
+    pages.map(p => ({ id: p.id, size: sizeOf(p), padding: full(p.id) ? 24 : 4, initial: seeds.get(p.id) })),
+    [],
+    { ticks: 0 },
+  );
+  /** The least space between the edges of any two of these pages, where the radial layout puts them. */
+  const clearance = (ids: string[]) =>
+    Math.min(
+      ...ids.flatMap((a, index) =>
+        ids.slice(index + 1).map(b => {
+          const [from, to] = [seeds.get(a), seeds.get(b)];
+          if (!from || !to) throw new Error(`${a} or ${b} is not placed`);
+          return Math.hypot(from.x - to.x, from.y - to.y) - (sizeOf({ id: a }) + sizeOf({ id: b })) / 2;
+        }),
+      ),
+    );
+  return { shape, positions, clearance };
+}
+
 describe('loading a level keeps the graph still', () => {
   const base = { rootKey: '', openGroups: new Set<string>() };
   // org ─ resource (the level that loads) ─ ...its children
@@ -661,9 +695,7 @@ describe('loading a level keeps the graph still', () => {
       loadedParents: new Set(['', 'org', 'guides', 'notes', ...(loaded ? ['resource'] : [])]),
       focusId: null,
     });
-    const shape = graphShape(graph.pages, graph.hub);
-    const positions = radialLayout(graph.pages, shape, p => (shape.form.get(p.id) === 'full' ? 76 : 12));
-    return { graph, positions };
+    return { graph, ...laidOut(graph.pages, graph.hub) };
   }
 
   const cases: [string, KnowledgePagePayload[], KnowledgePagePayload[]?][] = [
@@ -716,13 +748,119 @@ describe('loading a level keeps the graph still', () => {
         loadedParents: new Set(['', 'org', 'guides', 'notes', ...(loaded ? ['resource'] : [])]),
         focusId: null,
       });
-      const shape = graphShape(graph.pages, graph.hub);
-      return { graph, positions: radialLayout(graph.pages, shape, p => (shape.form.get(p.id) === 'full' ? 76 : 12)) };
+      return { graph, ...laidOut(graph.pages, graph.hub) };
     };
     const before = withRoots(threads(404), false);
     const after = withRoots(threads(404), true);
     const rest = before.graph.pages.find(isRestCircle);
     expect(rest).toBeDefined();
     expect(after.positions.get(rest?.id ?? '')).toEqual(before.positions.get(rest?.id ?? ''));
+  });
+
+  describe.each([3, 11, 20])('beside %i other pages', siblings => {
+    const open = (children: KnowledgePagePayload[], loaded: boolean) => {
+      const pages = [
+        page('org', null, { address: 'org:acme', position: 'a', childCount: siblings + 1 }),
+        page('resource', 'org', {
+          isScope: true,
+          address: 'resource:docs',
+          position: 'b',
+          childCount: children.length,
+        }),
+        ...Array.from({ length: siblings }, (_, index) =>
+          page(`s${String(index).padStart(2, '0')}`, 'org', { position: `c${String(index).padStart(2, '0')}` }),
+        ),
+        ...(loaded ? children : []),
+      ];
+      const loadedParents = new Set(['', 'org', ...(loaded ? ['resource'] : [])]);
+      const graph = lazyGraph({ ...base, pages, loadedParents, focusId: null });
+      return { graph, ...laidOut(graph.pages, graph.hub) };
+    };
+
+    it.each([
+      ['48 pages', plain(48)],
+      ['404 thread scopes', threads(404)],
+      ['two scopes of different types', mixedScopes(2)],
+      ['five scopes of different types', mixedScopes(5)],
+      ['twelve scopes of different types', mixedScopes(12)],
+      ['pages and scopes of different types', [...plain(6), ...mixedScopes(4)]],
+    ])('draws every page where it was once %s load', (_, children) => {
+      const before = open(children, false);
+      const after = open(children, true);
+      for (const { id } of before.graph.pages.filter(p => !isChildPlaceholder(p))) {
+        expect(after.positions.get(id), id).toEqual(before.positions.get(id));
+      }
+    });
+
+    it.each([2, 5, 8])('places %i scopes of different types clear of each other', count => {
+      const { shape, clearance } = open(mixedScopes(count), true);
+      const ids = mixedScopes(count).map(scope => scope.id);
+      expect(ids.every(id => shape.form.get(id) === 'full')).toBe(true);
+      expect(clearance(ids)).toBeGreaterThanOrEqual(20);
+    });
+  });
+
+  describe.each([3, 6, 12, 20])('with a page focused that has %i children', childCount => {
+    // great ─ grand ─ parent ─┬ focus ─ k00 (a level that loads), k01, ...
+    //                         └ eight siblings
+    const path = [
+      page('great', null, { isScope: true, address: 'org:acme', childCount: 1 }),
+      page('grand', 'great', { childCount: 1 }),
+      page('parent', 'grand', { childCount: 9 }),
+      page('focus', 'parent', { childCount, position: 'm' }),
+    ];
+    const siblings = Array.from({ length: 8 }, (_, index) => page(`sibling${index}`, 'parent'));
+    const kids = Array.from({ length: childCount }, (_, index) => page(`k${String(index).padStart(2, '0')}`, 'focus'));
+    const under = (pages: KnowledgePagePayload[], parentId: string) => pages.map(p => ({ ...p, parentId }));
+
+    const focused = (pages: KnowledgePagePayload[], loaded: string[]) => {
+      const loadedParents = new Set(['', 'great', 'grand', 'focus', ...loaded]);
+      const graph = lazyGraph({ ...base, pages, loadedParents, focusId: 'focus' });
+      return { graph, ...laidOut(graph.pages, 'focus') };
+    };
+
+    it.each([
+      ['six pages', plain(6)],
+      ['twenty pages', plain(20)],
+      ['two scopes of different types', mixedScopes(2)],
+      ['five scopes of different types', mixedScopes(5)],
+    ])('draws every page where it was once a child loads %s', (_, level) => {
+      const children = under(level, 'k00');
+      const pages = [...path, ...siblings, ...kids.map(k => (k.id === 'k00' ? { ...k, childCount: level.length } : k))];
+      const before = focused(pages, ['parent']);
+      const after = focused([...pages, ...children], ['parent', 'k00']);
+      expect(before.positions.has('grand')).toBe(true);
+      for (const { id } of before.graph.pages.filter(p => !isChildPlaceholder(p))) {
+        expect(after.positions.get(id), id).toEqual(before.positions.get(id));
+      }
+    });
+
+    it.each([
+      ['48 pages', plain(48)],
+      ['five scopes of different types', mixedScopes(5)],
+      ['eight scopes of different types', mixedScopes(8)],
+    ])('keeps the pages the focus links to where they were once a child loads %s', (_, level) => {
+      const links = Array.from({ length: 5 }, (_, index) => page(`link${index}`, 'elsewhere'));
+      const pages = [...path, ...siblings, ...kids.map(k => (k.id === 'k00' ? { ...k, childCount: level.length } : k))];
+      const draw = (children: KnowledgePagePayload[], loaded: string[]) => {
+        const loadedParents = new Set(['', 'great', 'grand', 'parent', 'focus', ...loaded]);
+        const graph = lazyGraph({ ...base, pages: [...pages, ...children], loadedParents, focusId: 'focus' });
+        const shown = [...graph.pages, ...links];
+        return { shown, ...laidOut(shown, 'focus', new Set(links.map(link => link.id))) };
+      };
+      const before = draw([], []);
+      const after = draw(under(level, 'k00'), ['k00']);
+      for (const { id } of before.shown.filter(p => !isChildPlaceholder(p))) {
+        expect(after.positions.get(id), id).toEqual(before.positions.get(id));
+      }
+    });
+
+    it('draws the path up where it was once the siblings load', () => {
+      const before = focused([...path, ...kids], []);
+      const after = focused([...path, ...kids, ...siblings], ['parent']);
+      for (const id of ['great', 'grand', 'parent', 'focus', ...kids.map(k => k.id)]) {
+        expect(after.positions.get(id), id).toEqual(before.positions.get(id));
+      }
+    });
   });
 });
