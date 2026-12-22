@@ -1528,8 +1528,10 @@ function KnowledgePageGraphInner({
   // a blur never wipes a pointer hover and a pointer leaving never wipes a focused node's information.
   const [pointerId, setPointerId] = useState<string | null>(null);
   const [keyboardId, setKeyboardId] = useState<string | null>(null);
-  // A focused node that is no longer drawn never sends its blur.
-  if (keyboardId && !laidOut.nodes.some(node => node.id === keyboardId)) setKeyboardId(null);
+  // A node that is no longer drawn never sends its mouse leave or blur.
+  const isDrawn = (id: string) => laidOut.nodes.some(node => node.id === id);
+  if (pointerId && !isDrawn(pointerId)) setPointerId(null);
+  if (keyboardId && !isDrawn(keyboardId)) setKeyboardId(null);
   const hoveredId = pointerId ?? keyboardId;
   useEffect(() => onHover?.(hoveredId), [hoveredId, onHover]);
   // The open card's item whose lines stand out: the row or line under the mouse, else the row last tapped.
