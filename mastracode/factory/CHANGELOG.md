@@ -1,5 +1,21 @@
 # @mastra/factory
 
+## 0.36.0-alpha.9
+
+### Patch Changes
+
+- Fixed Factory card runs and side sessions starting on a built-in model nobody chose. When no default model is set and no usable provider is connected, the run now stops before it starts and says what to change in **Settings → Models**. Before, it tried the built-in model, retried, and failed with a missing credential error for a provider you may never have set up. ([#34101](https://github.com/mastra-ai/mastra/pull/34101))
+
+  This also covers cards the Factory started before model routing was switched to personal models: they now say to switch the routing instead of naming an unfamiliar model.
+
+- Updated dependencies [[`0476b34`](https://github.com/mastra-ai/mastra/commit/0476b34f2a02e878ca9bffefc0a2e587c3da07cb), [`89c1c35`](https://github.com/mastra-ai/mastra/commit/89c1c35f175a77e782af0bb13e9117bc188637d5), [`1191a39`](https://github.com/mastra-ai/mastra/commit/1191a39690676e4fd0df9c2179a7f13a02a822ed), [`73b5127`](https://github.com/mastra-ai/mastra/commit/73b5127192192bbd847324955e8a755f911eaedd), [`cdbed79`](https://github.com/mastra-ai/mastra/commit/cdbed79a244648988a10184dec4b88b34883a284), [`2429bb9`](https://github.com/mastra-ai/mastra/commit/2429bb9935ba6c097065aee8ef4e6ba3d37d4388)]:
+  - @mastra/core@1.92.0-alpha.9
+  - @mastra/platform-workspace@2.2.1-alpha.1
+  - @mastra/code-sdk@1.25.0-alpha.9
+  - @mastra/mcp@2.13.3-alpha.3
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/server@1.92.0-alpha.9
+
 ## 0.36.0-alpha.8
 
 ### Patch Changes
