@@ -806,6 +806,9 @@ type DrainingSignal = StoredStartInput & {
 };
 
 type SignalToSave = { signal: CreatedAgentSignal; resourceId: string; threadId: string; memory: CallMemory };
+/** A run as a subscriber reads it. It has no `hold`: the run can be another server's, which holds the thread there. */
+type SubscribedRun = Omit<AgentThreadRunRecord<any>, 'hold'>;
+
 type IdleSignal = SignalToSave & { agent: Agent<any, any, any, any>; pickHold: () => PickedThreadHold };
 
 type PendingThreadAdmission = {
@@ -999,7 +1002,7 @@ type AgentThreadRuntimeState = {
    * aborted. A subscriber that queued one before reading it skips it instead of
    * waiting on its open stream, and ends an aborted one with an abort.
    */
-  displacedRecords: WeakMap<AgentThreadRunRecord<any>, 'moved-on' | 'aborted'>;
+  displacedRecords: WeakMap<SubscribedRun, 'moved-on' | 'aborted'>;
 };
 
 export type AgentThreadState = 'active' | 'idle';
@@ -9656,7 +9659,7 @@ export class AgentThreadStreamRuntime {
     // Picked again for each question: it may call a memory function, and storage can answer after a failure.
     const pickHold = () => this.#holdOrLease(agent, key, memory, pubsub);
     const seenStreamIds = new Set<string>();
-    const pendingRuns: AgentThreadRunRecord<any>[] = [];
+    const pendingRuns: SubscribedRun[] = [];
     /** Outcomes to yield, a failed one after the error part its run ended with when the run itself won't replay. */
     const statuses: Array<{ chunk: ThreadRunStatusChunk; streamId: string; failure?: unknown }> = [];
     /** The error part a failed run ended with, kept to say why with its outcome unless the run replayed it. */
@@ -9736,7 +9739,7 @@ export class AgentThreadStreamRuntime {
       wake();
     };
 
-    const enqueueRun = (record: AgentThreadRunRecord<any>) => {
+    const enqueueRun = (record: SubscribedRun) => {
       if (done || seenStreamIds.has(record.streamId)) return;
       seenStreamIds.add(record.streamId);
       pendingRuns.push(record);
@@ -9756,7 +9759,7 @@ export class AgentThreadStreamRuntime {
       earlyStreams.delete(streamId);
       void stream?.cancel().catch(() => {});
     };
-    const showReadOnlyRun = async (record: AgentThreadRunRecord<any>): Promise<boolean> => {
+    const showReadOnlyRun = async (record: SubscribedRun): Promise<boolean> => {
       const { runId, streamId } = record;
       // One run is read at a time, so beside another run it stays buffered.
       if (state.activeThreadRunIds.has(key) || !threadOfKey(key)) return false;
@@ -9775,7 +9778,7 @@ export class AgentThreadStreamRuntime {
       return true;
     };
 
-    const createRemoteRun = (runId: string, streamId: string, streamSeq: number): AgentThreadRunRecord<any> => {
+    const createRemoteRun = (runId: string, streamId: string, streamSeq: number): SubscribedRun => {
       const remoteRun = {
         parts: [] as unknown[],
         waiters: [] as Array<() => void>,
@@ -9825,8 +9828,6 @@ export class AgentThreadStreamRuntime {
         runId,
         streamId,
         streamSeq,
-        // It is only read here. The server that runs it has the hold that counts.
-        hold: this.#leaseHold(agent, key, pubsub),
         lifecycle: 'running',
         threadId: options.threadId,
         resourceId: options.resourceId,
@@ -9851,7 +9852,7 @@ export class AgentThreadStreamRuntime {
     // history can never reconcile. The run is only released to the subscriber
     // once its terminal control event proves it finished cleanly; failed,
     // aborted, or never-terminated (process crash) runs are dropped.
-    const deferredRunsByStreamId = new Map<string, AgentThreadRunRecord<any>>();
+    const deferredRunsByStreamId = new Map<string, SubscribedRun>();
     // Earlier segments of a run retired by a newer live segment or a later
     // recovery generation (the original process died or lost the run and
     // recovery took over). Redeliveries for them are ignored.
@@ -10431,7 +10432,7 @@ export class AgentThreadStreamRuntime {
           wake();
           return;
         }
-        let errorRun: AgentThreadRunRecord<any> | undefined;
+        let errorRun: SubscribedRun | undefined;
         let remoteRun = remoteRuns.get(eventStreamId);
         if (!remoteRun) {
           errorRun = createRemoteRun(data.runId, eventStreamId, state.streamSeqByRunId.get(data.runId) ?? 1);
