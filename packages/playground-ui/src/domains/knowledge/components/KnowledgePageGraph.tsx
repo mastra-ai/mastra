@@ -881,7 +881,6 @@ const LEGEND_SWATCH = cn(
   raisedSurfaceStyle,
 );
 
-/** The line styles the graph draws, which its legend names. */
 type Point = { x: number; y: number };
 
 function isMove(from: Point | undefined, to: Point): boolean {
@@ -927,6 +926,7 @@ function LegendMark({ children }: { children: ReactNode }) {
   );
 }
 
+/** The line styles the graph draws, which its legend names. */
 type EdgeStyleKey = 'out' | 'in' | 'mention' | 'link' | 'grant' | 'denial' | 'hierarchy';
 
 /** One legend entry: its mark in the shared column, then its label. */
@@ -1170,7 +1170,6 @@ function useStableEdges<E extends Edge>(edges: E[]): E[] {
 const FOCUSED_SCALE = 1.2;
 /** Pages in other branches that the focus links to draw a little smaller than its own neighbours. */
 const LINK_END_SCALE = 0.8;
-/** Most branch colours the legend names; the rest are counted. */
 /** Most links a hovered page draws that aren't drawn already. */
 const HOVER_LINK_CAP = 40;
 /** Rows an open timeline card makes room for in the layout; the host pages five items at a time. */
@@ -1431,11 +1430,6 @@ function KnowledgePageGraphInner({
     const parentId = laidOut.shape.center ? pageById.get(laidOut.shape.center)?.parentId : undefined;
     return parentId && laidOut.positions.has(parentId) ? parentId : null;
   }, [laidOut, pageById]);
-  const drawnLevels = useMemo(() => {
-    const kinds = new Set<GraphLevel>();
-    for (const [id, level] of laidOut.shape.level) if (laidOut.shape.form.get(id) === 'full') kinds.add(level);
-    return [...kinds];
-  }, [laidOut]);
   // The colours the drawn dots take from their branches, for the legend's "farther out" mark.
   const dotColors = branchColorsOfDots(laidOut);
 
