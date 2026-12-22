@@ -332,7 +332,7 @@ describe('KnowledgePageGraph', () => {
     it("describes what Enter does, not React Flow's delete and move keys", async () => {
       renderGraph();
       await screen.findAllByTestId('knowledge-page-node');
-      expect(screen.getByText(/Enter to focus this page in the graph, then Enter again to open it/)).toBeTruthy();
+      expect(screen.getByText('Press Enter or Space to activate it.')).toBeTruthy();
       expect(screen.queryByText(/Press delete/i)).toBeNull();
     });
   });
@@ -618,6 +618,8 @@ describe('KnowledgePageGraph', () => {
         expect(within(dot('ticket')).getByRole('tooltip').textContent).toContain(
           '1 link in, 7 links out (6 not shown)',
         );
+        // The node's own name says the same, so a screen reader hears it too.
+        expect(dot('ticket').closest('.react-flow__node')?.getAttribute('aria-label')).toContain('(6 not shown)');
         expect(onHover).toHaveBeenLastCalledWith('ticket');
         fireEvent.mouseLeave(dot('ticket'));
         expect(onHover).toHaveBeenLastCalledWith(null);
