@@ -194,7 +194,7 @@ export function getResponseResultItemId(
  * metadata slot; it must never reach a provider or a public UI surface that
  * already has a dedicated slot for the result's metadata.
  */
-export function omitResponseResultItemIds<T extends Record<string, unknown> | undefined>(providerMetadata: T): T {
+export function omitResultSideMetadata<T extends Record<string, unknown> | undefined>(providerMetadata: T): T {
   if (!providerMetadata) return providerMetadata;
   let result: NonNullable<T> = splitResultThoughtSignature(providerMetadata, 'tool-call');
   for (const provider of RESPONSE_ITEM_ID_PROVIDERS) {

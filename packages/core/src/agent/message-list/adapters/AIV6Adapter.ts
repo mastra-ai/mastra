@@ -13,7 +13,7 @@ import type {
 import type { AIV5Type, AIV6Type, MessageSource } from '../types';
 import {
   getResponseResultProviderMetadata,
-  omitResponseResultItemIds,
+  omitResultSideMetadata,
   mergeToolResultProviderMetadata,
 } from '../utils/response-item-metadata';
 import { sanitizeToolName } from '../utils/tool-name';
@@ -629,7 +629,7 @@ export class AIV6Adapter {
           // below), so the internal key must not ride along on the public call
           // metadata — v6's own convertToModelMessages would forward it to the
           // provider as `providerOptions.openai.resultItemId`.
-          callProviderMetadata: omitResponseResultItemIds(
+          callProviderMetadata: omitResultSideMetadata(
             part.providerMetadata as Record<string, unknown> | undefined,
           ) as typeof part.providerMetadata,
           title: part.title,
