@@ -1,5 +1,120 @@
 # @mastra/fastify
 
+## 1.5.36-alpha.9
+
+### Patch Changes
+
+- Updated dependencies [[`0476b34`](https://github.com/mastra-ai/mastra/commit/0476b34f2a02e878ca9bffefc0a2e587c3da07cb), [`89c1c35`](https://github.com/mastra-ai/mastra/commit/89c1c35f175a77e782af0bb13e9117bc188637d5), [`1191a39`](https://github.com/mastra-ai/mastra/commit/1191a39690676e4fd0df9c2179a7f13a02a822ed), [`73b5127`](https://github.com/mastra-ai/mastra/commit/73b5127192192bbd847324955e8a755f911eaedd), [`cdbed79`](https://github.com/mastra-ai/mastra/commit/cdbed79a244648988a10184dec4b88b34883a284)]:
+  - @mastra/core@1.92.0-alpha.9
+  - @mastra/server@1.92.0-alpha.9
+
+## 1.5.36-alpha.8
+
+### Patch Changes
+
+- Updated dependencies [[`93186c7`](https://github.com/mastra-ai/mastra/commit/93186c79ed2bd08121ae3b597158da1455cb5f16), [`62686bf`](https://github.com/mastra-ai/mastra/commit/62686bfe5d039137f5e3f9306a2d19b16e446730), [`01d1ba5`](https://github.com/mastra-ai/mastra/commit/01d1ba5215eff3bfb6e46f8be9c67c04871ea99d), [`9e629f3`](https://github.com/mastra-ai/mastra/commit/9e629f3bb48fffad98bcdfa81c9267ccda866adb)]:
+  - @mastra/core@1.92.0-alpha.8
+  - @mastra/server@1.92.0-alpha.8
+
+## 1.5.36-alpha.7
+
+### Patch Changes
+
+- Updated dependencies [[`7c6156e`](https://github.com/mastra-ai/mastra/commit/7c6156e34b097c1bcfc70e801663b1f5feba9a8f), [`ce654f1`](https://github.com/mastra-ai/mastra/commit/ce654f18ebd5668d0e288d72629905898d3ffb86), [`35d3300`](https://github.com/mastra-ai/mastra/commit/35d3300934aa922020472d971d916aa99cd863f8), [`7e8f030`](https://github.com/mastra-ai/mastra/commit/7e8f03099fb2df723f43233fe7e44009d188115c)]:
+  - @mastra/core@1.92.0-alpha.7
+  - @mastra/server@1.92.0-alpha.7
+
+## 1.5.36-alpha.6
+
+### Patch Changes
+
+- Updated dependencies [[`ce324e9`](https://github.com/mastra-ai/mastra/commit/ce324e933194467bb703b6dc26c7de09962cccaf), [`be820d4`](https://github.com/mastra-ai/mastra/commit/be820d4b0979aa3ec1da78f06148b702f16fdf51), [`ce2e3bc`](https://github.com/mastra-ai/mastra/commit/ce2e3bc1b45ebcf4b001e3c389df1fd6d7519cfe), [`d6c64de`](https://github.com/mastra-ai/mastra/commit/d6c64de6ca1d540daa03ff5272733c93cd600e23), [`e88824d`](https://github.com/mastra-ai/mastra/commit/e88824d2abe86cb6d28138ad90b1c5d862331d0b), [`f3cc1e5`](https://github.com/mastra-ai/mastra/commit/f3cc1e582848a1251a5f6a4f3ccbc447e17df839), [`22c0056`](https://github.com/mastra-ai/mastra/commit/22c00563ae5289e788f27e323b8ad622e5e292c0)]:
+  - @mastra/core@1.92.0-alpha.6
+  - @mastra/server@1.92.0-alpha.6
+
+## 1.5.36-alpha.5
+
+### Patch Changes
+
+- Updated dependencies [[`2471ff7`](https://github.com/mastra-ai/mastra/commit/2471ff73f040f53c0fc7ebcfaf8f8a3d34f7647d), [`32a8dd9`](https://github.com/mastra-ai/mastra/commit/32a8dd91cca18d23599df3ca19c4faab128301b0), [`54b4cd4`](https://github.com/mastra-ai/mastra/commit/54b4cd4a74fab55d495ab9aab039b486197c170d), [`8e2b4e7`](https://github.com/mastra-ai/mastra/commit/8e2b4e7e13b242c457314d31706d159d95a4beff), [`6b459e8`](https://github.com/mastra-ai/mastra/commit/6b459e8b5f8cf6c85a99a66f4ee972847dc33279), [`bb6140c`](https://github.com/mastra-ai/mastra/commit/bb6140c7d8314b2ceb1895860465c1089333ea31), [`4c3aabe`](https://github.com/mastra-ai/mastra/commit/4c3aabecd8d80f6402909619c186f808a6d5e55f), [`229f47c`](https://github.com/mastra-ai/mastra/commit/229f47c308b4567edf6fa053c97ccc9eee8ea1c1)]:
+  - @mastra/core@1.92.0-alpha.5
+  - @mastra/server@1.92.0-alpha.5
+
+## 1.5.36-alpha.4
+
+### Patch Changes
+
+- Fixed the A2A endpoint answering a body that isn't valid JSON with a generic `400 Invalid request body`. It now returns a JSON-RPC parse error (`-32700`), as the JSON-RPC 2.0 spec requires. This applies on Hono and Elysia, where Mastra parses the body itself; on Express, Fastify and Koa, malformed JSON is rejected by the framework's own body parser before it reaches Mastra. ([#33999](https://github.com/mastra-ai/mastra/pull/33999))
+
+- Added an optional third argument to `onValidationError` hooks containing the original request body for body validation errors, so a hook can build its response from the original request. Query and path validation errors receive `undefined`. ([#33996](https://github.com/mastra-ai/mastra/pull/33996))
+
+  ```ts
+  onValidationError: (error, context, input) => ({
+    status: 400,
+    body: { error: 'Invalid request', id: (input as { id?: string } | undefined)?.id },
+  }),
+  ```
+
+- Updated dependencies [[`e3642b1`](https://github.com/mastra-ai/mastra/commit/e3642b1784d48bac1fd2aae46c77fd3a534e0ed8), [`7bd94e0`](https://github.com/mastra-ai/mastra/commit/7bd94e0e5733ec8fbc8043832043c8a280afc30e), [`f7871aa`](https://github.com/mastra-ai/mastra/commit/f7871aa6a0088cc19e241176b8f6c2a778e92de8), [`eaee8e6`](https://github.com/mastra-ai/mastra/commit/eaee8e608c29dd334dd828ed70097d77b31d8b6c), [`a1ead48`](https://github.com/mastra-ai/mastra/commit/a1ead487f053cd59b82f494082b21b2e25179d6c), [`13b529c`](https://github.com/mastra-ai/mastra/commit/13b529c8e3d53546a483927831f6a20f71c1d161), [`bff3caf`](https://github.com/mastra-ai/mastra/commit/bff3cafb9fd454c9492e4b79e480bda84afb6036), [`3406d56`](https://github.com/mastra-ai/mastra/commit/3406d5652f8cbfbdd0cceeca6c5edcecc7ce442a), [`1920a8c`](https://github.com/mastra-ai/mastra/commit/1920a8cd5c38d1d293c3f84d452901dad43b86fb), [`6745d20`](https://github.com/mastra-ai/mastra/commit/6745d20b23b363cba6a690d94abe25523cb1057b), [`440c5be`](https://github.com/mastra-ai/mastra/commit/440c5be411bd813cc24918cda448a1df51d39132), [`b28c443`](https://github.com/mastra-ai/mastra/commit/b28c443d3ee9b34e2e3a6e18ce2a40b261e6bdd9), [`7bd94e0`](https://github.com/mastra-ai/mastra/commit/7bd94e0e5733ec8fbc8043832043c8a280afc30e)]:
+  - @mastra/server@1.92.0-alpha.4
+  - @mastra/core@1.92.0-alpha.4
+
+## 1.5.36-alpha.3
+
+### Patch Changes
+
+- Updated dependencies [[`a903b9d`](https://github.com/mastra-ai/mastra/commit/a903b9d94623587c5d0c89a49ba930f1d441e032), [`e6a46fa`](https://github.com/mastra-ai/mastra/commit/e6a46fabee375fe45e24d8db276f2a6463fe41a5), [`54666df`](https://github.com/mastra-ai/mastra/commit/54666df01889252ba76a47c6e2581a10161df290), [`631294a`](https://github.com/mastra-ai/mastra/commit/631294afe782fd8a04022cd6ad7fc61507bee676), [`58b26b1`](https://github.com/mastra-ai/mastra/commit/58b26b1e4272943233759c4fd8d7be6b0df94505), [`e5f9341`](https://github.com/mastra-ai/mastra/commit/e5f93418a0e437b6e59b88ae496730bd1db197d3), [`2dae48d`](https://github.com/mastra-ai/mastra/commit/2dae48d477cebed4ceffa26ba0032b957b4035b4), [`7e29d72`](https://github.com/mastra-ai/mastra/commit/7e29d72cbe009cbda52de55fc366327cf90f2963), [`0d28026`](https://github.com/mastra-ai/mastra/commit/0d28026c0795defac952c983a47733c5b06e8580), [`85d90a9`](https://github.com/mastra-ai/mastra/commit/85d90a9151a447ff6d382fbf5f707adb41be65af), [`7ba23ac`](https://github.com/mastra-ai/mastra/commit/7ba23acfa729dd8b50be832cff50a3ad807b5de5), [`4615e9b`](https://github.com/mastra-ai/mastra/commit/4615e9b0847f74c75996ae7300608d6d2eb96f21), [`65f2498`](https://github.com/mastra-ai/mastra/commit/65f249844594b40d7ca7935fbe63430935bd83a3), [`0acaef9`](https://github.com/mastra-ai/mastra/commit/0acaef95b6bc87404a68100831a3e2e8dd55b8b1), [`4a200f6`](https://github.com/mastra-ai/mastra/commit/4a200f6341c1f88ffd110cc164d94b29ea60c0db), [`0370bdb`](https://github.com/mastra-ai/mastra/commit/0370bdbeaee9109e37c0aa41d3609caf669430de)]:
+  - @mastra/core@1.92.0-alpha.3
+  - @mastra/server@1.92.0-alpha.3
+
+## 1.5.36-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [[`d388b35`](https://github.com/mastra-ai/mastra/commit/d388b359e9960fc0b1db41be0d65cba3b6fb0fce), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`89148aa`](https://github.com/mastra-ai/mastra/commit/89148aae999bcfa2d479ba62ae53e5ec0737690e), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`a7e6614`](https://github.com/mastra-ai/mastra/commit/a7e6614cbc58bd2a8167dab2bd3caff41fd7c249), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8)]:
+  - @mastra/core@1.92.0-alpha.2
+  - @mastra/server@1.92.0-alpha.2
+
+## 1.5.36-alpha.1
+
+### Patch Changes
+
+- Updated dependencies [[`c47905c`](https://github.com/mastra-ai/mastra/commit/c47905c0007e14307e316c16bf1df127b862f688), [`174f0b8`](https://github.com/mastra-ai/mastra/commit/174f0b83fd6fe02931ee2749ea656f73d8aa430d), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`b3e96d3`](https://github.com/mastra-ai/mastra/commit/b3e96d3c718da282c91923592943b3946e7b1a15), [`e792451`](https://github.com/mastra-ai/mastra/commit/e7924517826b0a45a60505e86e7f4051e505728e), [`1cd63bc`](https://github.com/mastra-ai/mastra/commit/1cd63bccbbc5c51e55ac733629b3003ce9fbd4e4), [`1977d8b`](https://github.com/mastra-ai/mastra/commit/1977d8bf8c02dc21bcc8934f3d080c6ff2343e0f), [`9e7b5bd`](https://github.com/mastra-ai/mastra/commit/9e7b5bdb6844228889313871bbe9e5a59b145bc9), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`4dd5b80`](https://github.com/mastra-ai/mastra/commit/4dd5b80059adee97912cb1bf8f85a0e9cdf7d537), [`6f696ff`](https://github.com/mastra-ai/mastra/commit/6f696ff6211b67611066f6a6d4bf6514ccb43430), [`1977d8b`](https://github.com/mastra-ai/mastra/commit/1977d8bf8c02dc21bcc8934f3d080c6ff2343e0f)]:
+  - @mastra/core@1.92.0-alpha.1
+  - @mastra/server@1.92.0-alpha.1
+
+## 1.5.36-alpha.0
+
+### Patch Changes
+
+- Updated dependencies [[`dc5aa11`](https://github.com/mastra-ai/mastra/commit/dc5aa115ffb7ae2e3e8fe32ce600bf0da4db627a), [`626caaa`](https://github.com/mastra-ai/mastra/commit/626caaaa16e4b50d731a8f3b3b00e15306292e33), [`626caaa`](https://github.com/mastra-ai/mastra/commit/626caaaa16e4b50d731a8f3b3b00e15306292e33), [`2e1c7ac`](https://github.com/mastra-ai/mastra/commit/2e1c7accf47f9559aadec46bf11fbe4a24c1ca15), [`2e1c7ac`](https://github.com/mastra-ai/mastra/commit/2e1c7accf47f9559aadec46bf11fbe4a24c1ca15), [`fde1399`](https://github.com/mastra-ai/mastra/commit/fde13992e3124342e90e2658b05f8508999d6cd4), [`e032722`](https://github.com/mastra-ai/mastra/commit/e032722c8ef0838d27ffe8d7486bd2ac03cf4753), [`76d964a`](https://github.com/mastra-ai/mastra/commit/76d964a2f81a272a91fd511d619847f166428d39), [`cc96d62`](https://github.com/mastra-ai/mastra/commit/cc96d623e91996af4b8cdb756d3a7ebccfd097c1), [`01428fd`](https://github.com/mastra-ai/mastra/commit/01428fd0e1ebc075f1f66dd4442fd12d64cd9f0c)]:
+  - @mastra/core@1.92.0-alpha.0
+  - @mastra/server@1.92.0-alpha.0
+
+## 1.5.35
+
+### Patch Changes
+
+- Updated dependencies [[`3f4944c`](https://github.com/mastra-ai/mastra/commit/3f4944c1d1bca7e0ab2d423a314cadc55727132e), [`f63bad7`](https://github.com/mastra-ai/mastra/commit/f63bad79a5772d96604619c6aa208d42b098f9da), [`b29f5e4`](https://github.com/mastra-ai/mastra/commit/b29f5e4236f5cb6d31bb0206513df42d6dba1507), [`01eddb4`](https://github.com/mastra-ai/mastra/commit/01eddb4fe5018acd059f685fe05e1c1f679b3569), [`da701af`](https://github.com/mastra-ai/mastra/commit/da701afe4150ecbbc440aea4f20712ab70a183d8), [`7bbf6be`](https://github.com/mastra-ai/mastra/commit/7bbf6befed8747e160814fed1706a318177c9955), [`f92de77`](https://github.com/mastra-ai/mastra/commit/f92de778d9ca44a50136af4242ec7ae671677a2f), [`9023e55`](https://github.com/mastra-ai/mastra/commit/9023e55e7426d959b0e77d26159e2a6b7bcf127e), [`785e369`](https://github.com/mastra-ai/mastra/commit/785e3696b48ebb3d42bb92aff20941ba4061ce94), [`77f2b31`](https://github.com/mastra-ai/mastra/commit/77f2b31f09d62ad6444a097681c9285dba8502fc), [`1b4025c`](https://github.com/mastra-ai/mastra/commit/1b4025c99b9c199eb36a437c0eec0f7296c29687), [`758cf61`](https://github.com/mastra-ai/mastra/commit/758cf61beb2bdaa7f4b67d7f0fe770562e15f3f0), [`7434df9`](https://github.com/mastra-ai/mastra/commit/7434df9bc09f84002c88f5ff05e23275d3c3815b)]:
+  - @mastra/core@1.91.0
+  - @mastra/server@1.91.0
+
+## 1.5.35-alpha.1
+
+### Patch Changes
+
+- Updated dependencies [[`f92de77`](https://github.com/mastra-ai/mastra/commit/f92de778d9ca44a50136af4242ec7ae671677a2f), [`785e369`](https://github.com/mastra-ai/mastra/commit/785e3696b48ebb3d42bb92aff20941ba4061ce94), [`1b4025c`](https://github.com/mastra-ai/mastra/commit/1b4025c99b9c199eb36a437c0eec0f7296c29687), [`758cf61`](https://github.com/mastra-ai/mastra/commit/758cf61beb2bdaa7f4b67d7f0fe770562e15f3f0), [`7434df9`](https://github.com/mastra-ai/mastra/commit/7434df9bc09f84002c88f5ff05e23275d3c3815b)]:
+  - @mastra/core@1.91.0-alpha.1
+  - @mastra/server@1.91.0-alpha.1
+
+## 1.5.35-alpha.0
+
+### Patch Changes
+
+- Updated dependencies [[`3f4944c`](https://github.com/mastra-ai/mastra/commit/3f4944c1d1bca7e0ab2d423a314cadc55727132e), [`f63bad7`](https://github.com/mastra-ai/mastra/commit/f63bad79a5772d96604619c6aa208d42b098f9da), [`b29f5e4`](https://github.com/mastra-ai/mastra/commit/b29f5e4236f5cb6d31bb0206513df42d6dba1507), [`01eddb4`](https://github.com/mastra-ai/mastra/commit/01eddb4fe5018acd059f685fe05e1c1f679b3569), [`da701af`](https://github.com/mastra-ai/mastra/commit/da701afe4150ecbbc440aea4f20712ab70a183d8), [`7bbf6be`](https://github.com/mastra-ai/mastra/commit/7bbf6befed8747e160814fed1706a318177c9955), [`6671dad`](https://github.com/mastra-ai/mastra/commit/6671dad3b3aafaf397278aafa19192c5f0907778), [`9023e55`](https://github.com/mastra-ai/mastra/commit/9023e55e7426d959b0e77d26159e2a6b7bcf127e), [`77f2b31`](https://github.com/mastra-ai/mastra/commit/77f2b31f09d62ad6444a097681c9285dba8502fc)]:
+  - @mastra/core@1.91.0-alpha.0
+  - @mastra/server@1.91.0-alpha.0
+
 ## 1.5.34
 
 ### Patch Changes

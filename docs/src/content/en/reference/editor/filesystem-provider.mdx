@@ -28,36 +28,36 @@ new MastraEditor({
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description:
-      'Unique provider identifier (for example, `"local"`, `"s3"`). Must match `StorageFilesystemConfig.provider` on every stored workspace that uses this provider.',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Human-readable name for UI display.',
-  },
-  {
-    name: 'description',
-    type: 'string',
-    description: 'Short description shown in the workspace filesystem picker.',
-    isOptional: true,
-  },
-  {
-    name: 'configSchema',
-    type: 'Record<string, unknown>',
-    description: 'JSON Schema describing provider-specific configuration. Used by the UI to render config forms.',
-    isOptional: true,
-  },
-  {
-    name: 'createFilesystem',
-    type: '(config: TConfig) => WorkspaceFilesystem | Promise<WorkspaceFilesystem>',
-    description:
-      'Create a runtime `WorkspaceFilesystem` instance from the stored config. Called at workspace hydration time.',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description:
+        'Unique provider identifier (for example, `"local"`, `"s3"`). Must match `StorageFilesystemConfig.provider` on every stored workspace that uses this provider.',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Human-readable name for UI display.',
+    },
+    {
+      name: 'description',
+      type: 'string',
+      description: 'Short description shown in the workspace filesystem picker.',
+      isOptional: true,
+    },
+    {
+      name: 'configSchema',
+      type: 'Record<string, unknown>',
+      description: 'JSON Schema describing provider-specific configuration. Used by the UI to render config forms.',
+      isOptional: true,
+    },
+    {
+      name: 'createFilesystem',
+      type: '(config: TConfig) => WorkspaceFilesystem | Promise<WorkspaceFilesystem>',
+      description:
+        'Create a runtime `WorkspaceFilesystem` instance from the stored config. Called at workspace hydration time.',
+    },
+  ]}
 />
 
 ## Implementing a provider

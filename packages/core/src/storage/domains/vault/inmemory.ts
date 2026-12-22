@@ -69,6 +69,16 @@ export class InMemoryVaultStorage extends VaultStorage {
     );
   }
 
+  async listActiveLinkedGrants({ orgId, parentGrantId }: { orgId: string; parentGrantId: string }) {
+    return [...this.db.vaultGrants.values()]
+      .filter(
+        g =>
+          !g.revokedAt && g.orgId === orgId && g.credential.type === 'parent' && g.credential.grantId === parentGrantId,
+      )
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+      .map(g => structuredClone(g));
+  }
+
   async revokeGrant({
     id,
     revokedAt,

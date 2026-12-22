@@ -279,7 +279,7 @@ export interface KnowledgePagesCore {
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT: number;
   MAX_KNOWLEDGE_PAGE_LINKS: number;
   KnowledgeMoveTooLargeError: new (pageId: string, pages: number) => Error;
-  KnowledgePageDepthError: new (pageId: string) => Error;
+  KnowledgePageDepthError: new (pageId: string, limit?: number) => Error;
   KnowledgePageHasChildrenError: new (pageId: string) => Error;
   KnowledgePageKeyConflictError: new (key: string, parentId: string) => Error;
 }
@@ -733,5 +733,57 @@ export function compareKnowledgeItemLinkEnds(
   return (
     byCodePoint(a.pageId, b.pageId) ||
     (a.itemId === null ? (b.itemId === null ? 0 : -1) : b.itemId === null ? 1 : byCodePoint(a.itemId, b.itemId))
+  );
+}
+
+// Keep the adapter-side guard structural so older cores can still read ordinary pages.
+interface StoredPageFacts {
+  schema?: string;
+  type?: string;
+  properties?: Record<string, unknown>;
+  requireStrictPages?: boolean;
+  schemaBinding?: { fingerprint: string; strict: boolean; revision?: string };
+}
+export function checkPageRecordPlacement(
+  record: StoredPageFacts | undefined,
+  parent?: StoredPageFacts,
+  current?: StoredPageFacts,
+) {
+  if (
+    current &&
+    ((current.schemaBinding && !record) ||
+      (record &&
+        (record.requireStrictPages !== current.requireStrictPages ||
+          record.schema !== current.schema ||
+          record.type !== current.type ||
+          record.schemaBinding?.fingerprint !== current.schemaBinding?.fingerprint)))
+  )
+    throw new Error('Page record must preserve the validated binding and collection policy.');
+  if (parent?.requireStrictPages && !(record?.schemaBinding?.strict && record.schemaBinding.revision && record.type))
+    throw new Error('This collection requires a strict page schema with a reviewed revision.');
+}
+export function checkPageRecordMerge(...pages: StoredPageFacts[]) {
+  if (
+    pages.some(
+      page =>
+        page.schema !== undefined ||
+        page.type !== undefined ||
+        page.properties !== undefined ||
+        page.requireStrictPages !== undefined,
+    )
+  )
+    throw new Error('Cannot merge structured pages or strict collections.');
+}
+
+/** Match literal keys, without treating absent properties as JSON null. */
+export function matchesKnowledgeProperties(
+  properties: Record<string, unknown> | null | undefined,
+  filter: Record<string, string | number | boolean | null> | undefined,
+) {
+  return (
+    !filter ||
+    Object.keys(filter).every(
+      key => properties != null && Object.hasOwn(properties, key) && properties[key] === filter[key],
+    )
   );
 }

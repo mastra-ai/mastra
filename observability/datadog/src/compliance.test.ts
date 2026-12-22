@@ -510,15 +510,16 @@ describe('Datadog compliance — feedback reaches the trace of the run it rates'
     const bridge = new DatadogBridge({ mlApp: 'compliance', apiKey: 'fake-key', agentless: true });
     const spans: { name: string; meta: Record<string, string> }[] = [];
     const sdk = (tracer as any)._tracer;
-    const styles = sdk._config.tracePropagationStyle;
-    const original = styles.extract;
+    const propagation = sdk._config.propagation;
+    const original = propagation.DD_TRACE_PROPAGATION_STYLE_EXTRACT;
+    expect(original).toEqual(expect.any(Array));
     // Capture dd-trace's formatted APM spans before the agent transport sends them.
     const transport: { export(chunk: typeof spans): void } = sdk._exporter;
     const apm = vi.spyOn(transport, 'export').mockImplementation(chunk => {
       spans.push(...chunk);
     });
     try {
-      styles.extract = [style];
+      propagation.DD_TRACE_PROPAGATION_STYLE_EXTRACT = [style];
       await tracer.trace('web.request', async () => {
         const agent = bridge.createSpan({ type: SpanType.AGENT_RUN, name: 'agent run' })!;
         await bridge.exportTracingEvent(
@@ -537,7 +538,7 @@ describe('Datadog compliance — feedback reaches the trace of the run it rates'
         expect(JSON.parse(links ?? '[]')).toMatchObject([{ trace_id: targetTraceId, span_id: targetSpanId }]);
       });
     } finally {
-      styles.extract = original;
+      propagation.DD_TRACE_PROPAGATION_STYLE_EXTRACT = original;
       apm.mockRestore();
     }
   });
@@ -554,7 +555,14 @@ describe('Datadog compliance — feedback reaches the trace of the run it rates'
       tracer.inject(tracer.scope().active()!, 'text_map', carrier);
       return carrier;
     });
-    expect(headers['x-datadog-tags']).toContain(`_dd.p.llmobs_trace_id=${ids.traceId}`);
+    // The service that receives the headers puts its LLM spans in the run's trace, under the agent run.
+    tracer.trace('downstream.request', { childOf: tracer.extract('text_map', headers)! }, () =>
+      tracer.llmobs.trace({ kind: 'task', name: 'downstream task' }, () => {}),
+    );
+    expect(captured.find(e => e.name === 'downstream task')).toMatchObject({
+      trace_id: ids.traceId,
+      parent_id: BigInt(`0x${ids.spanId}`).toString(),
+    });
 
     await bridge.exportTracingEvent(
       ended(makeSpan({ id: ids.spanId, traceId: ids.traceId, type: SpanType.AGENT_RUN, name: 'agent run' })),
@@ -565,5 +573,56 @@ describe('Datadog compliance — feedback reaches the trace of the run it rates'
 
     expect(capturedFeedback).toHaveLength(1);
     expect(capturedFeedback[0]).toMatchObject({ event_kind: 'feedback', trace_id: ids.traceId, label: 'thumbs' });
+  });
+
+  // Technical: dd-trace reads the parent of a new LLM Observability span from its
+  // own store, which is separate from the APM scope the bridge activates. (#33186)
+  it('nests LLM spans that dd-trace creates inside a Mastra span under that span', async () => {
+    const { DatadogBridge } = await import('./bridge');
+    const bridge: DatadogBridge = new DatadogBridge({ mlApp: 'compliance', apiKey: 'fake-key', agentless: true });
+    const ids = bridge.createSpan({ name: 'weather tool', type: SpanType.TOOL_CALL } as any)!;
+    const tracer = (await import('dd-trace')).default;
+
+    // What an auto-instrumented model call, or the app's own `llmobs.trace()`, does in a tool.
+    const callModel = (name: string) => tracer.llmobs.trace({ kind: 'llm', name }, () => {});
+    await bridge.executeInContext(ids.spanId, async () => {
+      await new Promise(resolve => setTimeout(resolve, 1));
+      callModel('async model call');
+    });
+    bridge.executeInContextSync(ids.spanId, () => callModel('sync model call'));
+    callModel('model call outside the tool');
+
+    const parentOf = (name: string) => captured.find(e => e.name === name)?.parent_id;
+    const toolSpanId = BigInt(`0x${ids.spanId}`).toString();
+    expect(parentOf('async model call')).toBe(toolSpanId);
+    expect(parentOf('sync model call')).toBe(toolSpanId);
+    expect(parentOf('model call outside the tool')).toBe('undefined');
+    expect(captured.find(e => e.name === 'async model call').trace_id).toBe(ids.traceId);
+  });
+});
+
+describe('Datadog compliance — spans under a parent that another process holds', () => {
+  const hexId = (bytes: number) => randomBytes(bytes).toString('hex');
+
+  it('emits them with the rebuilt span as their parent, in the trace of the run', async () => {
+    if (!exporter) throw new Error('Exporter was never constructed — beforeAll failed.');
+    const traceId = hexId(16);
+    const runSpanId = hexId(8);
+    const stepSpanId = hexId(8);
+    const agentSpanId = hexId(8);
+    // The other process started the run span and emits it. This process only rebuilt it.
+    exporter.onSpanRebuilt(makeSpan({ id: runSpanId, traceId, type: SpanType.WORKFLOW_RUN }));
+    const child = { traceId, isRootSpan: false };
+    const step = makeSpan({ ...child, id: stepSpanId, parentSpanId: runSpanId, type: SpanType.WORKFLOW_STEP });
+    const agent = makeSpan({ ...child, id: agentSpanId, parentSpanId: stepSpanId, type: SpanType.AGENT_RUN });
+
+    await exporter.exportTracingEvent(ended(agent));
+    expect(captured).toHaveLength(0);
+    await exporter.exportTracingEvent(ended(step));
+
+    const datadogId = (spanId: string) => BigInt(`0x${spanId}`).toString(10);
+    const sent = (spanId: string) => captured.find(event => event.span_id === datadogId(spanId));
+    expect(sent(stepSpanId)).toMatchObject({ trace_id: traceId, parent_id: datadogId(runSpanId) });
+    expect(sent(agentSpanId)).toMatchObject({ trace_id: traceId, parent_id: datadogId(stepSpanId) });
   });
 });

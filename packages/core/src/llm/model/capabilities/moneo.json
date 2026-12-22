@@ -15,15 +15,10 @@
     "z-ai-glm-5-3-flash"
   ],
   "reasoning": {
-    "gpt-5-4-mini": [
+    "z-ai-glm-5-3-flash": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh"]
-      }
-    ],
-    "qwen3-235b:web": [
-      {
-        "type": "toggle"
+        "values": ["low", "high", "max"]
       }
     ],
     "deepseek-v4-flash:web": [
@@ -41,10 +36,15 @@
         "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "z-ai-glm-5-3-flash": [
+    "gpt-5-4-mini": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "medium", "high", "xhigh"]
+      }
+    ],
+    "qwen3-235b:web": [
+      {
+        "type": "toggle"
       }
     ]
   }

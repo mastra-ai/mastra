@@ -329,6 +329,7 @@ import {
   applyReservedMemoryContextKeys,
 } from './helpers';
 import { getMcpServerGuidance } from './mcp-guidance';
+import { withMemoryReadOnlyDefault } from './memory-read-only';
 import type { MessageInput, MessageListInput, UIMessageWithMetadata, MastraDBMessage } from './message-list';
 import { MessageList } from './message-list';
 import { createStoredMessageLoader } from './message-list/memory-message-refs';
@@ -839,6 +840,8 @@ export interface AgentRunToolCall {
   requiresApproval: boolean;
   /** The tool-defined suspend payload when the tool itself called `suspend()`. */
   suspendPayload?: unknown;
+  /** The JSON Schema the suspension asked the resume data to match, when `suspend()` supplied one. */
+  resumeSchema?: Record<string, unknown>;
 }
 
 /**
@@ -1159,7 +1162,7 @@ function countParentAssistantSteps(messages: ModelMessage[]): number {
  * memory, and voice capabilities.
  *
  * Configure resumable streams with `durable`. For checkpoint-backed durable
- * execution, explicitly wrap the agent with `createDurableAgent`.
+ * execution, set `durable.executionEngine` to `'default'` or `'evented'`.
  *
  * @example
  * `yourModel` is your configured model.
@@ -1300,6 +1303,8 @@ export class Agent<
    * close if they're still the active one.
    */
   protected activeStreamUntilIdle = new Map<string, () => void>();
+  /** Releases of the durable run streams this process holds, keyed by runId, until each stream's state is released. */
+  #durableRunReleases = new Map<string, Set<() => void>>();
   /**
    * Per-call output processors of suspended runs, by runId. They are functions, so the
    * suspend snapshot cannot hold them; a resume in this process that passes none reuses them,
@@ -1519,7 +1524,7 @@ export class Agent<
       if (legacyKeys.length) {
         this.logger.warn(
           `Agent "${this.id}" ignores durable execution options: ${legacyKeys.join(', ')}. ` +
-            'Use createDurableAgent({ agent, ...executionOptions }) to configure wrapper-specific options. ' +
+            'Set id and name on the Agent config. ' +
             'On native Agent, durable configures resumable streams and the execution engine.',
         );
       }
@@ -5000,6 +5005,7 @@ export class Agent<
     // A version fork runs inside this agent's `untilIdle` wrapper, so it must see that wrapper
     // to know a finished background task is already being reported.
     fork.activeStreamUntilIdle = this.activeStreamUntilIdle;
+    fork.#durableRunReleases = this.#durableRunReleases;
 
     return fork;
   }
@@ -9072,10 +9078,6 @@ export class Agent<
     runId: string;
     method: string;
   }): Promise<void> {
-    // A run pinned to a stored version resolves that version's tools later; the current
-    // agent's schema may differ, so leave validation to the tool-call step.
-    if (getSnapshotAgentVersionId(snapshot)) return;
-
     // Without a toolCallId the target is only certain when exactly one call is suspended.
     const suspended = getSuspendedToolCalls(snapshot);
     const target =
@@ -9086,8 +9088,14 @@ export class Agent<
           : undefined;
     if (!target?.toolName || target.requiresApproval) return;
 
-    let tool: any = executableTools?.[target.toolName];
-    if (!executableTools) {
+    // A run pinned to a stored version resolves that version's tools later; the current
+    // agent's tool schema may differ, so only a schema persisted with the suspension (e.g. a
+    // hook's, #33166) is checked here and native tool validation is left to the tool-call step.
+    const pinned = !!getSnapshotAgentVersionId(snapshot);
+    if (pinned && !target.resumeSchema) return;
+
+    let tool: any = pinned ? undefined : executableTools?.[target.toolName];
+    if (!pinned && !executableTools) {
       const assigned = (await this.listTools({ requestContext, resolveWebSearch: false })) as Record<string, any>;
       const tools: Record<string, any> = {
         ...assigned,
@@ -9096,16 +9104,27 @@ export class Agent<
       };
       tool = tools[target.toolName] ?? Object.values(tools).find(t => t?.id === target.toolName);
     }
-    // Tools resolved elsewhere (workspace, processors) keep the tool-call step's validation.
-    if (!tool?.resumeSchema) return;
-    const validation = validateToolInput(tool.resumeSchema, resumeData, target.toolName);
-    if (!validation.error) return;
+    // A suspension that advertised its own schema (e.g. from a tool hook) is answered against it,
+    // exactly as sent: the LLM-input repairs in validateToolInput (key aliasing, coercion) don't apply
+    // to a reply to that schema. (#33166)
+    let errorMessage: string;
+    if (target.resumeSchema) {
+      const result = await toStandardSchema(target.resumeSchema as any)['~standard'].validate(resumeData);
+      if (!result.issues) return;
+      errorMessage = result.issues.map(issue => issue.message).join('; ');
+    } else {
+      // Tools resolved elsewhere (workspace, processors) keep the tool-call step's validation.
+      if (!tool?.resumeSchema) return;
+      const validation = validateToolInput(tool.resumeSchema, resumeData, target.toolName);
+      if (!validation.error) return;
+      errorMessage = validation.error.message;
+    }
 
     throw new MastraError({
       id: 'AGENT_RESUME_INVALID_DATA',
       domain: ErrorDomain.AGENT,
       category: ErrorCategory.USER,
-      text: `Agent "${this.name}" ${method}() received resume data that does not match the resumeSchema of tool "${target.toolName}". The run is still suspended. ${validation.error.message}`,
+      text: `Agent "${this.name}" ${method}() received resume data that does not match the resumeSchema of tool "${target.toolName}". The run is still suspended. ${errorMessage}`,
       details: { agentName: this.name, method, runId, toolName: target.toolName, toolCallId: target.toolCallId ?? '' },
     });
   }
@@ -9488,7 +9507,7 @@ export class Agent<
     if (resumeContext && options.outputProcessors === undefined && keptOutputProcessors) {
       options = { ...options, outputProcessors: keptOutputProcessors };
     }
-    const instructions = options.instructions || (await this.getInstructions({ requestContext }));
+    const instructions = options.instructions ?? (await this.getInstructions({ requestContext }));
     const mcpServerGuidance = getMcpServerGuidance({
       agentTools: await this.listTools({ requestContext, resolveWebSearch: false }),
       toolsets: options.toolsets,
@@ -9557,6 +9576,7 @@ export class Agent<
       getModel: this.getModel.bind(this),
       generateMessageId: this.#mastra?.generateId?.bind(this.#mastra) || (() => globalThis.crypto.randomUUID()),
       mastra: this.#mastra,
+      getSnapshotMastra: this.#mastra ? undefined : () => this.#plainEngine().getOrCreateEphemeralMastra(),
       _agentNetworkAppend:
         '_agentNetworkAppend' in this
           ? Boolean((this as unknown as { _agentNetworkAppend: unknown })._agentNetworkAppend)
@@ -9648,7 +9668,7 @@ export class Agent<
       methodType,
       instructions,
       mcpServerGuidance,
-      memoryConfig,
+      memoryConfig: withMemoryReadOnlyDefault(memoryConfig, memory),
       memory,
       saveQueueManager,
       returnScorerData: options.returnScorerData,
@@ -10547,7 +10567,10 @@ export class Agent<
   }
 
   subscribeToThread<OUTPUT = TOutput>(
-    options: AgentSubscribeToThreadOptions & { withRunStatus: true; withInitialHistory: true | { perPage?: number } },
+    options: AgentSubscribeToThreadOptions & {
+      withRunStatus: true;
+      withInitialHistory: true | { perPage?: number | false };
+    },
   ): Promise<AgentThreadSubscription<OUTPUT, true, true>>;
   subscribeToThread<OUTPUT = TOutput>(
     options: AgentSubscribeToThreadOptions & { withRunStatus: true; withInitialHistory?: false },
@@ -10556,7 +10579,10 @@ export class Agent<
     options: AgentSubscribeToThreadOptions & { withRunStatus: true },
   ): Promise<AgentThreadSubscription<OUTPUT, boolean, true>>;
   subscribeToThread<OUTPUT = TOutput>(
-    options: AgentSubscribeToThreadOptions & { withRunStatus?: false; withInitialHistory: true | { perPage?: number } },
+    options: AgentSubscribeToThreadOptions & {
+      withRunStatus?: false;
+      withInitialHistory: true | { perPage?: number | false };
+    },
   ): Promise<AgentThreadSubscription<OUTPUT, true>>;
   subscribeToThread<OUTPUT = TOutput>(
     options: AgentSubscribeToThreadOptions & { withRunStatus?: false; withInitialHistory?: false },
@@ -11011,6 +11037,34 @@ export class Agent<
     } catch {
       return false;
     }
+  }
+
+  #rememberDurableRunRelease(runId: string, release: () => void): void {
+    const releases = this.#durableRunReleases.get(runId);
+    if (releases) releases.add(release);
+    else this.#durableRunReleases.set(runId, new Set([release]));
+  }
+
+  #forgetDurableRunRelease(runId: string, release: () => void): void {
+    const releases = this.#durableRunReleases.get(runId);
+    if (releases?.delete(release) && releases.size === 0) this.#durableRunReleases.delete(runId);
+  }
+
+  /**
+   * @internal Release the state this process holds for a durable run that was ended without its stream finishing,
+   * such as a parked run whose suspension was denied and whose snapshot was deleted.
+   */
+  async __releaseEndedDurableRun(runId: string): Promise<void> {
+    // The thread still holds the parked run as its blocking run, and the run's options with it.
+    let closing: Promise<boolean> | undefined;
+    if (agentThreadStreamRuntime.isRunParked(runId, this.getPubSub())) {
+      agentThreadStreamRuntime.abortRun(runId, this.getPubSub(), {
+        closeStoredRun: parkedRunId => (closing = this.#closeParkedRunSignals(parkedRunId)),
+      });
+    }
+    for (const release of [...(this.#durableRunReleases.get(runId) ?? [])]) release();
+    // The close reads the run's snapshot, so the caller deletes the snapshot only after this settles.
+    if (closing) await closing;
   }
 
   /** @internal Abort the thread's run even when another process executes it, reporting whether one was asked to stop. */
@@ -13209,7 +13263,7 @@ export class Agent<
     const config = typeof durable === 'object' ? durable : undefined;
     return this.executionEngine.getWorkflow({
       maxSteps: config?.maxSteps,
-      storesRunsInJournal: config?.storageVersion === 2,
+      storageVersion: config?.storageVersion,
       shouldPersistSnapshot: config?.shouldPersistSnapshot,
       logger: this.logger,
       guardrailLogger: this.guardrailLogger,
@@ -14120,6 +14174,7 @@ export class Agent<
       const runCleanup = createRunCleanup({
         scheduleTimer: cleanup => this.#durableRuntime.scheduleReaderCleanup(executionFence, cleanup),
         release: () => {
+          this.#forgetDurableRunRelease(runId, runCleanup.run);
           if (cleanupOutput) {
             agentThreadStreamRuntime.closeRunContinuation(cleanupOutput, this.getPubSub());
           }
@@ -14162,6 +14217,8 @@ export class Agent<
       });
       const { output, cleanup: createdStreamCleanup, ready } = stream;
       streamCleanup = createdStreamCleanup;
+      // A terminal event during setup can release the segment before it is registered here.
+      if (!runCleanup.done) this.#rememberDurableRunRelease(runId, performCleanup);
       // Now that the recovered output exists, let the cleanup closure above
       // revoke its continuation.
       cleanupOutput = output;
@@ -14950,6 +15007,7 @@ export class Agent<
       // Stream segments and generate registry entries have distinct release guards.
       // Neither may tear down state registered by a newer execution.
       const releaseRunState = () => {
+        this.#forgetDurableRunRelease(runId, runCleanup.run);
         if (segment !== undefined) {
           if (!this.#durableRuntime.releaseSegment(runId, segment, registryEntry)) return;
         } else if (this.#durableRuntime.registry.get(runId) === registryEntry) {
@@ -15043,6 +15101,8 @@ export class Agent<
         messageListFollowsStream: () => !this.executionEngine.executesStepsLocally,
       });
       streamCleanup = createdStreamCleanup;
+      // A terminal event during setup can release the segment before it is registered here.
+      if (!runCleanup.done) this.#rememberDurableRunRelease(runId, performCleanup);
 
       const producedThreadStream = this.#producesThreadStream(workflowInput.options?.callOutputProcessors === true);
       // Install thread controls and lease renewal before shared dispatch can hand renewal to a worker.
@@ -15225,12 +15285,12 @@ export class Agent<
       id: 'AGENT_DURABLE_METHOD_NOT_AVAILABLE',
       domain: ErrorDomain.AGENT,
       category: ErrorCategory.USER,
-      text: `Agent.${method}() requires durable execution. Set durable.executionEngine to 'default' or 'evented', or use createDurableAgent({ agent }).`,
+      text: `Agent.${method}() requires durable execution. Set durable.executionEngine to 'default' or 'evented'.`,
       details: { agentId: this.id, method },
     });
   }
 
-  /** Resume a suspended durable run. Requires createDurableAgent() or DurableAgent. */
+  /** Resume a suspended durable run. Requires a durable execution engine. */
   /**
    * Resume a suspended workflow execution.
    */
@@ -15835,6 +15895,7 @@ export class Agent<
     const runCleanup = createRunCleanup({
       scheduleTimer: cleanup => this.#durableRuntime.scheduleReaderCleanup(executionFence, cleanup),
       release: () => {
+        this.#forgetDurableRunRelease(runId, runCleanup.run);
         agentThreadStreamRuntime.closeRunContinuation(output, this.getPubSub());
         streamCleanup?.();
         if (this.#durableRuntime.releaseSegment(runId, segment, entry)) {
@@ -15991,6 +16052,8 @@ export class Agent<
       messageListFollowsStream: () => !this.executionEngine.executesStepsLocally,
     });
     streamCleanup = createdStreamCleanup;
+    // A terminal event during setup can release the segment before it is registered here.
+    if (!runCleanup.done) this.#rememberDurableRunRelease(runId, performCleanup);
 
     // Wait for subscription to be ready, then resume workflow
     const requestContext = resolvedOptions.requestContext;
@@ -17033,7 +17096,7 @@ export class Agent<
     };
   }
 
-  /** Prepare a durable execution without starting it. Requires createDurableAgent() or DurableAgent. */
+  /** Prepare a durable execution without starting it. Requires a durable execution engine. */
   async prepare(
     messages: MessageListInput,
     options?: AgentExecutionOptions<TOutput>,

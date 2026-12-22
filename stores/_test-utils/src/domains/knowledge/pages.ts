@@ -1719,7 +1719,8 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         await expect(page(globex.id, 'two', { key: 'k' })).resolves.toMatchObject({ key: 'k' });
 
         let parent = acme.id;
-        for (let depth = 1; depth <= MAX_KNOWLEDGE_PAGE_DEPTH; depth++) parent = (await page(parent, `d${depth}`)).id;
+        for (let depth = 1; depth <= (store.knowledgeLimits?.pageDepth ?? MAX_KNOWLEDGE_PAGE_DEPTH); depth++)
+          parent = (await page(parent, `d${depth}`)).id;
         await rejectsNamed(page(parent, 'too deep'), 'KnowledgePageDepthError');
         await rejectsNamed(page(acme.id, 'long', { description: 'word '.repeat(200) }), /token limit/);
       });
@@ -1774,7 +1775,8 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         );
 
         let deep = globex.id;
-        for (let depth = 1; depth < MAX_KNOWLEDGE_PAGE_DEPTH; depth++) deep = (await page(deep, `d${depth}`)).id;
+        for (let depth = 1; depth < (store.knowledgeLimits?.pageDepth ?? MAX_KNOWLEDGE_PAGE_DEPTH); depth++)
+          deep = (await page(deep, `d${depth}`)).id;
         // parent+child is two levels; under a page at depth 9 it would reach 11.
         await rejectsNamed(
           store.movePage({ id: parent.id, expectedVersion: 1, parentId: deep, provenance: host }),
@@ -1842,7 +1844,8 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         await store.deletePage({ id: grandchild.id, expectedVersion: 1, deletedBy: 'agent:alex' });
 
         let deep = globex.id;
-        for (let depth = 1; depth <= MAX_KNOWLEDGE_PAGE_DEPTH - 2; depth++) deep = (await page(deep, `d${depth}`)).id;
+        for (let depth = 1; depth <= (store.knowledgeLimits?.pageDepth ?? MAX_KNOWLEDGE_PAGE_DEPTH) - 2; depth++)
+          deep = (await page(deep, `d${depth}`)).id;
         // Live parent+child land at depths 9 and 10; the deleted grandchild would be 11 and doesn't count.
         await store.movePage({ id: parent.id, expectedVersion: 1, parentId: deep, provenance: host });
         expect(await store.getPage({ id: child.id, read: 'all' })).toMatchObject({ scopeId: globex.id });
@@ -1947,7 +1950,8 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         const c1 = await page(source.id, 'c1');
         await page(c1.id, 'c2');
         let deep = globex.id;
-        for (let depth = 1; depth < MAX_KNOWLEDGE_PAGE_DEPTH; depth++) deep = (await page(deep, `d${depth}`)).id;
+        for (let depth = 1; depth < (store.knowledgeLimits?.pageDepth ?? MAX_KNOWLEDGE_PAGE_DEPTH); depth++)
+          deep = (await page(deep, `d${depth}`)).id;
         // The target sits at depth 9: c1 would land at 10, c2 at 11.
         await rejectsNamed(
           store.mergePages({ sourceId: source.id, sourceVersion: 1, targetId: deep, provenance: host }),
@@ -2078,6 +2082,14 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect((await store.getNote({ id: note.id, read: 'all', includeDeleted: true }))?.version).toBe(2);
 
         const restored = await store.restoreNote({ id: note.id, provenance: host });
+        if (store.getCapabilities().supportsIndexRecords) {
+          const signals = await store.listIndexRecords({
+            namespace: 'knowledgerestores',
+            prefix: 'restore:',
+            limit: 100,
+          });
+          expect(signals.map(row => JSON.parse(row.value))).toContainEqual({ id: note.id, version: restored.version });
+        }
         expect(restored.version).toBe(3);
         expect(restored.deletedAt).toBeUndefined();
         const restamped = await store.restampNote({
@@ -2198,6 +2210,26 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         // The note hit carries its parent page.
         expect(first.page.id).toBe(runbook.id);
         expect(hits.slice(1).every(hit => hit.type === 'page')).toBe(true);
+      });
+
+      it('weighs rarity only among matching pages and their notes', async () => {
+        const acme = await scope('org:acme', ORG);
+        const create = (name: string, body: string, open: boolean) =>
+          store.createPage({ parentId: acme.id, name, body, provenance: alex, record: { properties: { open } } });
+        const alpha = await create('First', 'alpha', true);
+        const beta = await create('Second', 'beta', true);
+        const note = (pageId: string, text: string) =>
+          store.addNote({ pageId, text, stampScopeIds: [acme.id], mentions: [], provenance: alex });
+        await note(beta.id, 'beta');
+        // Either the excluded pages or their notes alone would make beta rarer than alpha.
+        for (const name of ['Third', 'Fourth']) {
+          const closed = await create(name, 'alpha', false);
+          await note(closed.id, 'alpha');
+        }
+        const input = { query: 'alpha beta', read: read(['org:acme']) };
+        expect((await store.searchPages(input))[0]?.page.id).toBe(beta.id);
+        const hits = await store.searchPages({ ...input, properties: { open: true } });
+        expect(hits.map(hit => hit.page.id)).toEqual([alpha.id, beta.id, beta.id]);
       });
 
       it('ignores notes on deleted pages when weighing query words (r506)', async () => {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ToolApproval } from './tool-approval';
+import { ToolApproval, ToolApprovalActions, ToolApprovalStatus } from './tool-approval';
 import { ToolApprovalCard } from './tool-approval-card';
 
 const noop = () => {};
@@ -19,14 +19,6 @@ describe('ToolApproval', () => {
 
     expect(onApprove).toHaveBeenCalledOnce();
     expect(onDecline).toHaveBeenCalledOnce();
-  });
-
-  it.each(['approved', 'declined'] as const)('announces %s and removes decision controls', status => {
-    render(<ToolApproval toolName="write_file" status={status} onApprove={noop} onDecline={noop} />);
-
-    expect(screen.getByRole('status').textContent?.toLowerCase()).toBe(status);
-    expect(screen.queryByRole('button', { name: 'Approve write_file' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Decline write_file' })).toBeNull();
   });
 
   it('blocks decisions while busy and allows a retry once the consumer is idle', () => {
@@ -47,30 +39,6 @@ describe('ToolApproval', () => {
     expect(onApprove).toHaveBeenCalledOnce();
   });
 
-  it('restores decisions when the consumer rolls back a status', () => {
-    const props = { toolName: 'write_file', onApprove: vi.fn(), onDecline: vi.fn() };
-    const { rerender } = render(<ToolApproval {...props} status="approved" />);
-
-    rerender(<ToolApproval {...props} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Decline write_file' }));
-    expect(props.onDecline).toHaveBeenCalledOnce();
-    expect(screen.getByRole('status').textContent).toBe('Approval required');
-  });
-
-  it('names decisions and outcomes with the consumer labels', () => {
-    const labels = { approve: 'Allow', decline: 'Deny', approved: 'Allowed' };
-    const { rerender } = render(
-      <ToolApproval toolName="write_file" labels={labels} onApprove={noop} onDecline={noop} />,
-    );
-    expect(screen.getByRole('button', { name: 'Allow write_file' })).not.toBeNull();
-    expect(screen.getByRole('button', { name: 'Deny write_file' })).not.toBeNull();
-
-    rerender(
-      <ToolApproval toolName="write_file" labels={labels} status="approved" onApprove={noop} onDecline={noop} />,
-    );
-    expect(screen.getByRole('status').textContent).toBe('Allowed');
-  });
-
   it('keeps the full arguments available for review', () => {
     const content = `${'A long file body. '.repeat(180)}End of requested change.`;
     render(
@@ -79,16 +47,39 @@ describe('ToolApproval', () => {
 
     expect(screen.getByText(/End of requested change/).textContent).toContain(content);
   });
+});
 
-  it('allows custom details to replace the argument preview', () => {
+describe('ToolApprovalStatus and ToolApprovalActions', () => {
+  it.each(['approved', 'declined'] as const)('announces %s', status => {
+    render(<ToolApprovalStatus status={status} />);
+
+    expect(screen.getByRole('status').textContent?.toLowerCase()).toBe(status);
+  });
+
+  it('names decisions and outcomes with the consumer labels', () => {
+    const labels = { approve: 'Allow', decline: 'Deny', approved: 'Allowed' };
     render(
-      <ToolApproval toolName="write_file" args={{ path: 'hidden.ts' }} onApprove={noop} onDecline={noop}>
-        <p>Custom review details</p>
-      </ToolApproval>,
+      <>
+        <ToolApprovalStatus status="approved" labels={labels} />
+        <ToolApprovalActions toolName="write_file" labels={labels} onApprove={noop} onDecline={noop} />
+      </>,
     );
 
-    expect(screen.getByText('Custom review details')).not.toBeNull();
-    expect(screen.queryByText(/hidden.ts/)).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('Allowed');
+    expect(screen.getByRole('button', { name: 'Allow write_file' })).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Deny write_file' })).not.toBeNull();
+  });
+
+  it('offers Always allow only when the consumer handles it', () => {
+    const onAlwaysAllow = vi.fn();
+    const { rerender } = render(<ToolApprovalActions toolName="write_file" onApprove={noop} onDecline={noop} />);
+    expect(screen.queryByRole('button', { name: 'Always allow write_file' })).toBeNull();
+
+    rerender(
+      <ToolApprovalActions toolName="write_file" onApprove={noop} onDecline={noop} onAlwaysAllow={onAlwaysAllow} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Always allow write_file' }));
+    expect(onAlwaysAllow).toHaveBeenCalledOnce();
   });
 });
 

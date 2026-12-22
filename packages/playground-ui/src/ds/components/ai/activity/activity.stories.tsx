@@ -40,7 +40,6 @@ const meta = {
   },
   argTypes: {
     status: { control: 'inline-radio', options: ['idle', 'running', 'error'] },
-    collapsible: { control: 'boolean' },
     icon: { control: false },
     children: { control: false },
   },

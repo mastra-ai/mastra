@@ -64,14 +64,18 @@ import {
   removeTrailingAssistantGuardContinuations,
 } from '../../../../processors/trailing-assistant-guard';
 import { getToolDefinitionsForTracing } from '../../../../stream/aisdk/v5/compat/prepare-tools';
-import { execute, sendsNativeResponseFormat } from '../../../../stream/aisdk/v5/execute';
+import { execute, isRetryableModelError, sendsNativeResponseFormat } from '../../../../stream/aisdk/v5/execute';
 import { isTruncatedToolCall, MastraModelOutput, persistProcessorDataChunk } from '../../../../stream/base/output';
 import { StructuredOutputAccumulator } from '../../../../stream/base/output-format-handlers';
 import type { StructuredOutputFinalization } from '../../../../stream/base/output-format-handlers';
 import type { ChunkType, MastraFinishReason, TextDeltaPayload, ToolCallPayload } from '../../../../stream/types';
 import { ChunkFrom } from '../../../../stream/types';
 import { withToolPayloadTransformProviderMetadata } from '../../../../tools/payload-transform';
-import { findProviderToolByName, inferProviderExecuted } from '../../../../tools/provider-tool-utils';
+import {
+  findProviderToolByName,
+  inferProviderExecuted,
+  withInferredProviderExecuted,
+} from '../../../../tools/provider-tool-utils';
 import type { ToolToConvert } from '../../../../tools/tool-builder/builder';
 import { isMastraTool } from '../../../../tools/toolchecks';
 import type { CoreTool } from '../../../../tools/types';
@@ -80,6 +84,7 @@ import { PUBSUB_SYMBOL } from '../../../../workflows/constants';
 import type { ExecuteFunctionParams } from '../../../../workflows/step';
 import type { DefaultEngineType } from '../../../../workflows/types';
 import { createStep } from '../../../../workflows/workflow';
+import { getInitialSignalEchoes } from '../../../helpers';
 import { isDownloadAssetsError } from '../../../message-list/prompt/download-assets';
 import { startRunStep } from '../../../run-lease-fence';
 import { narrowDurableRunScopeGrant, restoreRunAgentScopes } from '../../../scopes';
@@ -932,6 +937,16 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       const lastStep = previousSteps.at(-1);
       const processorRetryFeedback = lastStep?.finishReason === 'retry' ? lastStep.tripwire?.reason : undefined;
 
+      // Preparation leaves the input signals to echo on its own process's registry entry. A process that claimed
+      // the run's first step without preparing it rebuilds them from the serialized list, before this step adds
+      // signals of its own, so subscribers still see the signal that started the run. Only the first request echoes
+      // them: a later one, or one replacing a preempted first request, may run where the first request did not, and
+      // drops the prepared echoes it finds there.
+      const isFirstRequest = (inputData.stepIndex ?? 0) === 0 && !inputData.signalPreempted;
+      const preparedEchoes = signalRegistry?.initialSignalEchoes?.splice(0);
+      const initialEchoes = isFirstRequest ? (preparedEchoes ?? getInitialSignalEchoes(messageList)) : [];
+      if (signalRegistry) signalRegistry.initialSignalEchoes = [];
+
       // The abort reason from a processor-requested retry goes at the end of the conversation
       // as a reminder signal (mirrors the main loop). The response message id is rotated first
       // so the retry streams into a new message after the signal.
@@ -949,11 +964,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
           await emitChunkEvent(pubsub, runId, feedbackSignal.toDataPart(), finalMark);
         }
       }
-      const initialEchoes = signalRegistry?.initialSignalEchoes?.splice(0) ?? [];
       // Pre-run signals join the first request. Later requests also take signals
       // queued since the loop's last drain: they arrived before this step subscribed, so they
       // could not interrupt it, and this is the request they would restart.
-      const isFirstRequest = (inputData.stepIndex ?? 0) === 0 && !inputData.signalPreempted;
       // A run that keeps its signals in storage takes every signal waiting for it, whatever the request.
       const storedRead = executionAbortSignalEarly?.aborted
         ? undefined
@@ -1192,15 +1205,38 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             });
             const recordProcessedChunk = (chunk: ChunkType) => {
               try {
-                modelSpanTracker?.recordChunk?.(chunk);
+                // A provider tool's stream can leave the flag off its call or its result, and a
+                // deferred result arrives in a later step invocation than its call.
+                modelSpanTracker?.recordChunk?.(withInferredProviderExecuted(chunk, resolveToolDef));
               } catch {
                 // Optional tracing must not prevent accepted output from reaching the caller.
               }
             };
-            failInference = error => modelSpanTracker?.failInference?.(error);
+            // A processor can still reject the response, so its step-finish is recorded after
+            // that decision. A response that a processor rejects or fails on records no content.
+            let heldStepFinish: Extract<ChunkType, { type: 'step-finish' }> | undefined;
+            const recordStepFinish = (reason?: 'tripwire' | 'retry') => {
+              const chunk = heldStepFinish;
+              heldStepFinish = undefined;
+              if (!chunk) return;
+              recordProcessedChunk(
+                reason
+                  ? {
+                      ...chunk,
+                      payload: { ...chunk.payload, stepResult: { ...chunk.payload.stepResult, reason: reason as any } },
+                    }
+                  : chunk,
+              );
+            };
+            failInference = error => {
+              heldStepFinish = undefined;
+              modelSpanTracker?.failInference?.(error);
+            };
             // Older observability releases expose only the step snapshot API.
             // Preserve their cleanup path without requiring a package upgrade.
             const endAttempt = (termination: SpanTermination) => {
+              // Cancellation can end the attempt before a processor approves the response.
+              heldStepFinish = undefined;
               if (modelSpanTracker?.endAttempt) {
                 modelSpanTracker.endAttempt(termination);
               } else {
@@ -2776,7 +2812,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 // A pending client tool call makes this step's text narration, not the answer.
                 if (rawChunk.type === 'tool-call') objectAccumulator?.observe(rawChunk);
                 if (rawChunk.type === 'step-finish') {
-                  recordProcessedChunk(rawChunk);
+                  heldStepFinish = rawChunk;
+                  if (effectiveOutputProcessors.length === 0 && !requestStepRunner) recordStepFinish();
                   registryEntry?.runScope?.set(LOCAL_MODEL_REQUEST_KEY, request);
                 }
                 if (pubsub && rawChunk.type !== 'error' && rawChunk.type !== 'response-metadata') {
@@ -3388,7 +3425,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 }
               }
 
-              if (attempt < maxRetries) continue; // retry same model
+              if (attempt < maxRetries && isRetryableModelError(lastError)) continue; // retry same model
               break; // exhausted retries, try next model
             } finally {
               releaseStreamActivity();
@@ -3449,7 +3486,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
               lastError = streamErrorObj;
               modelRejectedBeforeStream = modelRequestRejected;
-              if (attempt < maxRetries) continue; // retry same model
+              if (attempt < maxRetries && isRetryableModelError(lastError)) continue; // retry same model
               break; // exhausted retries, try next model
             }
 
@@ -3762,8 +3799,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // relying on messageList, which may contain response messages from
             // previous iterations after deserialization. The stream reader reads a
             // rejected step's tripwire from the chunk payload, like the main loop's.
+            const rejectionReason = processOutputStepTripwire ? (shouldRetry ? 'retry' : 'tripwire') : undefined;
+            recordStepFinish(rejectionReason);
             prepareDeferredStepFinishChunk({
-              reason: processOutputStepTripwire ? (shouldRetry ? 'retry' : 'tripwire') : undefined,
+              reason: rejectionReason,
               isContinued: shouldRetry || (!processOutputStepTripwire && isContinued),
               tripwire: stepTripwire,
             });

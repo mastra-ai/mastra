@@ -1,5 +1,114 @@
 # @mastra/mysql
 
+## 0.20.0-alpha.4
+
+### Minor Changes
+
+- Filter Knowledge pages by exact top-level `properties` in `listPages` and `searchPages`. Use an empty query to match properties alone. This search requires both values: ([#34086](https://github.com/mastra-ai/mastra/pull/34086))
+
+  ```ts
+  await knowledge.searchPages({ query: '', read: 'all', properties: { status: 'open', threadId: 't1' } });
+  ```
+
+  The `knowledge_search` tool accepts `pageProperties` separately from its sequence item `properties` filter.
+
+### Patch Changes
+
+- Updated dependencies [[`93186c7`](https://github.com/mastra-ai/mastra/commit/93186c79ed2bd08121ae3b597158da1455cb5f16), [`62686bf`](https://github.com/mastra-ai/mastra/commit/62686bfe5d039137f5e3f9306a2d19b16e446730), [`01d1ba5`](https://github.com/mastra-ai/mastra/commit/01d1ba5215eff3bfb6e46f8be9c67c04871ea99d), [`9e629f3`](https://github.com/mastra-ai/mastra/commit/9e629f3bb48fffad98bcdfa81c9267ccda866adb)]:
+  - @mastra/core@1.92.0-alpha.8
+
+## 0.20.0-alpha.3
+
+### Patch Changes
+
+- MySQL now supports the `workflowSnapshot` retention policy, so old workflow runs can be pruned like on PostgreSQL and LibSQL. The first prune with the policy creates an `updatedAt` index so batched deletes don't scan the table. ([#34026](https://github.com/mastra-ai/mastra/pull/34026))
+- Updated dependencies [[`ce324e9`](https://github.com/mastra-ai/mastra/commit/ce324e933194467bb703b6dc26c7de09962cccaf), [`be820d4`](https://github.com/mastra-ai/mastra/commit/be820d4b0979aa3ec1da78f06148b702f16fdf51), [`d6c64de`](https://github.com/mastra-ai/mastra/commit/d6c64de6ca1d540daa03ff5272733c93cd600e23), [`e88824d`](https://github.com/mastra-ai/mastra/commit/e88824d2abe86cb6d28138ad90b1c5d862331d0b), [`f3cc1e5`](https://github.com/mastra-ai/mastra/commit/f3cc1e582848a1251a5f6a4f3ccbc447e17df839), [`22c0056`](https://github.com/mastra-ai/mastra/commit/22c00563ae5289e788f27e323b8ad622e5e292c0)]:
+  - @mastra/core@1.92.0-alpha.6
+
+## 0.20.0-alpha.2
+
+### Patch Changes
+
+- `storage.prune()` on `MySQLStore` now applies `retention.memory.threads`, `messages` and `resources` policies. Previously only `runFences` was pruned and the other memory policies were silently ignored, unlike `@mastra/pg` and `@mastra/libsql`. ([#33986](https://github.com/mastra-ai/mastra/pull/33986))
+- Updated dependencies [[`a1ead48`](https://github.com/mastra-ai/mastra/commit/a1ead487f053cd59b82f494082b21b2e25179d6c), [`13b529c`](https://github.com/mastra-ai/mastra/commit/13b529c8e3d53546a483927831f6a20f71c1d161), [`bff3caf`](https://github.com/mastra-ai/mastra/commit/bff3cafb9fd454c9492e4b79e480bda84afb6036), [`3406d56`](https://github.com/mastra-ai/mastra/commit/3406d5652f8cbfbdd0cceeca6c5edcecc7ce442a), [`1920a8c`](https://github.com/mastra-ai/mastra/commit/1920a8cd5c38d1d293c3f84d452901dad43b86fb), [`6745d20`](https://github.com/mastra-ai/mastra/commit/6745d20b23b363cba6a690d94abe25523cb1057b), [`440c5be`](https://github.com/mastra-ai/mastra/commit/440c5be411bd813cc24918cda448a1df51d39132), [`b28c443`](https://github.com/mastra-ai/mastra/commit/b28c443d3ee9b34e2e3a6e18ce2a40b261e6bdd9), [`7bd94e0`](https://github.com/mastra-ai/mastra/commit/7bd94e0e5733ec8fbc8043832043c8a280afc30e)]:
+  - @mastra/core@1.92.0-alpha.4
+
+## 0.20.0-alpha.1
+
+### Minor Changes
+
+- Added storage for structured Knowledge pages. Existing pages retain their content and version when the store initializes. ([#33201](https://github.com/mastra-ai/mastra/pull/33201))
+
+### Patch Changes
+
+- Added a nullable text column for Knowledge note records. Existing notes keep their data and start with null records. ([#33934](https://github.com/mastra-ai/mastra/pull/33934))
+
+- Fixed a race that let concurrent Knowledge page updates, moves or deletes overwrite a newer version. MySQL now locks the page before checking its version. ([#33937](https://github.com/mastra-ai/mastra/pull/33937))
+- Updated dependencies [[`d388b35`](https://github.com/mastra-ai/mastra/commit/d388b359e9960fc0b1db41be0d65cba3b6fb0fce), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`89148aa`](https://github.com/mastra-ai/mastra/commit/89148aae999bcfa2d479ba62ae53e5ec0737690e), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8), [`a7e6614`](https://github.com/mastra-ai/mastra/commit/a7e6614cbc58bd2a8167dab2bd3caff41fd7c249), [`55a9d8f`](https://github.com/mastra-ai/mastra/commit/55a9d8f212c7986d98ac788e3544e4eb197c0ac8)]:
+  - @mastra/core@1.92.0-alpha.2
+
+## 0.19.1-alpha.0
+
+### Patch Changes
+
+- Retry interrupted Knowledge vector deletions with `knowledge.cleanupEmbeddings()` without calling an embedding model. PostgreSQL and LibSQL check the exact vector IDs before clearing cleanup records. The result reports unverified deletions separately when a vector adapter cannot check IDs. MySQL and MongoDB record note restores and report unverified retirement when the store cannot lock the source during cleanup. ([#33841](https://github.com/mastra-ai/mastra/pull/33841))
+- Updated dependencies [[`c47905c`](https://github.com/mastra-ai/mastra/commit/c47905c0007e14307e316c16bf1df127b862f688), [`174f0b8`](https://github.com/mastra-ai/mastra/commit/174f0b83fd6fe02931ee2749ea656f73d8aa430d), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`b3e96d3`](https://github.com/mastra-ai/mastra/commit/b3e96d3c718da282c91923592943b3946e7b1a15), [`e792451`](https://github.com/mastra-ai/mastra/commit/e7924517826b0a45a60505e86e7f4051e505728e), [`1cd63bc`](https://github.com/mastra-ai/mastra/commit/1cd63bccbbc5c51e55ac733629b3003ce9fbd4e4), [`1977d8b`](https://github.com/mastra-ai/mastra/commit/1977d8bf8c02dc21bcc8934f3d080c6ff2343e0f), [`9e7b5bd`](https://github.com/mastra-ai/mastra/commit/9e7b5bdb6844228889313871bbe9e5a59b145bc9), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`4dd5b80`](https://github.com/mastra-ai/mastra/commit/4dd5b80059adee97912cb1bf8f85a0e9cdf7d537), [`6f696ff`](https://github.com/mastra-ai/mastra/commit/6f696ff6211b67611066f6a6d4bf6514ccb43430), [`1977d8b`](https://github.com/mastra-ai/mastra/commit/1977d8bf8c02dc21bcc8934f3d080c6ff2343e0f)]:
+  - @mastra/core@1.92.0-alpha.1
+
+## 0.19.0
+
+### Minor Changes
+
+- Added `allowPublicKeyRetrieval` and `serverPublicKey` to `MySQLStore`, and upgraded mysql2 to 3.27. ([#33771](https://github.com/mastra-ai/mastra/pull/33771))
+
+  mysql2 3.27 no longer fetches the server's RSA public key over a connection without SSL. On MySQL 8 and later, whose default `caching_sha2_password` authentication needs that key, connecting without SSL can now fail with `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`. Until now `ssl` was the only way around it from `MySQLStore`. You can now pass the server's trusted key, or allow fetching it on a network you trust:
+
+  ```ts
+  // Before: connecting without SSL could fail with PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED
+  new MySQLStore({ id: 'mysql', host, user, password, database });
+
+  // After
+  new MySQLStore({ id: 'mysql', host, user, password, database, serverPublicKey: process.env.MYSQL_PUBLIC_KEY });
+  new MySQLStore({ id: 'mysql', host, user, password, database, allowPublicKeyRetrieval: true });
+  new MySQLStore({ id: 'mysql', connectionString: 'mysql://user:pass@host:3306/mastra?allowPublicKeyRetrieval=true' });
+  ```
+
+  Also fixed `ssl: true` being ignored when `MySQLStore` is created with a `connectionString`, which left those connections without TLS.
+
+### Patch Changes
+
+- Fixed Knowledge scope creation occasionally failing with `Deadlock found when trying to get lock` when several writers created scopes at the same time. Retries now wait a short random delay, so the colliding writers don't deadlock again. ([#33776](https://github.com/mastra-ai/mastra/pull/33776))
+
+- Updated dependencies [[`3f4944c`](https://github.com/mastra-ai/mastra/commit/3f4944c1d1bca7e0ab2d423a314cadc55727132e), [`f63bad7`](https://github.com/mastra-ai/mastra/commit/f63bad79a5772d96604619c6aa208d42b098f9da), [`b29f5e4`](https://github.com/mastra-ai/mastra/commit/b29f5e4236f5cb6d31bb0206513df42d6dba1507), [`01eddb4`](https://github.com/mastra-ai/mastra/commit/01eddb4fe5018acd059f685fe05e1c1f679b3569), [`da701af`](https://github.com/mastra-ai/mastra/commit/da701afe4150ecbbc440aea4f20712ab70a183d8), [`7bbf6be`](https://github.com/mastra-ai/mastra/commit/7bbf6befed8747e160814fed1706a318177c9955), [`f92de77`](https://github.com/mastra-ai/mastra/commit/f92de778d9ca44a50136af4242ec7ae671677a2f), [`9023e55`](https://github.com/mastra-ai/mastra/commit/9023e55e7426d959b0e77d26159e2a6b7bcf127e), [`785e369`](https://github.com/mastra-ai/mastra/commit/785e3696b48ebb3d42bb92aff20941ba4061ce94), [`77f2b31`](https://github.com/mastra-ai/mastra/commit/77f2b31f09d62ad6444a097681c9285dba8502fc), [`1b4025c`](https://github.com/mastra-ai/mastra/commit/1b4025c99b9c199eb36a437c0eec0f7296c29687), [`758cf61`](https://github.com/mastra-ai/mastra/commit/758cf61beb2bdaa7f4b67d7f0fe770562e15f3f0), [`7434df9`](https://github.com/mastra-ai/mastra/commit/7434df9bc09f84002c88f5ff05e23275d3c3815b)]:
+  - @mastra/core@1.91.0
+
+## 0.19.0-alpha.0
+
+### Minor Changes
+
+- Added `allowPublicKeyRetrieval` and `serverPublicKey` to `MySQLStore`, and upgraded mysql2 to 3.27. ([#33771](https://github.com/mastra-ai/mastra/pull/33771))
+
+  mysql2 3.27 no longer fetches the server's RSA public key over a connection without SSL. On MySQL 8 and later, whose default `caching_sha2_password` authentication needs that key, connecting without SSL can now fail with `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`. Until now `ssl` was the only way around it from `MySQLStore`. You can now pass the server's trusted key, or allow fetching it on a network you trust:
+
+  ```ts
+  // Before: connecting without SSL could fail with PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED
+  new MySQLStore({ id: 'mysql', host, user, password, database });
+
+  // After
+  new MySQLStore({ id: 'mysql', host, user, password, database, serverPublicKey: process.env.MYSQL_PUBLIC_KEY });
+  new MySQLStore({ id: 'mysql', host, user, password, database, allowPublicKeyRetrieval: true });
+  new MySQLStore({ id: 'mysql', connectionString: 'mysql://user:pass@host:3306/mastra?allowPublicKeyRetrieval=true' });
+  ```
+
+  Also fixed `ssl: true` being ignored when `MySQLStore` is created with a `connectionString`, which left those connections without TLS.
+
+### Patch Changes
+
+- Fixed Knowledge scope creation occasionally failing with `Deadlock found when trying to get lock` when several writers created scopes at the same time. Retries now wait a short random delay, so the colliding writers don't deadlock again. ([#33776](https://github.com/mastra-ai/mastra/pull/33776))
+
+- Updated dependencies [[`3f4944c`](https://github.com/mastra-ai/mastra/commit/3f4944c1d1bca7e0ab2d423a314cadc55727132e), [`f63bad7`](https://github.com/mastra-ai/mastra/commit/f63bad79a5772d96604619c6aa208d42b098f9da), [`b29f5e4`](https://github.com/mastra-ai/mastra/commit/b29f5e4236f5cb6d31bb0206513df42d6dba1507), [`01eddb4`](https://github.com/mastra-ai/mastra/commit/01eddb4fe5018acd059f685fe05e1c1f679b3569), [`da701af`](https://github.com/mastra-ai/mastra/commit/da701afe4150ecbbc440aea4f20712ab70a183d8), [`7bbf6be`](https://github.com/mastra-ai/mastra/commit/7bbf6befed8747e160814fed1706a318177c9955), [`6671dad`](https://github.com/mastra-ai/mastra/commit/6671dad3b3aafaf397278aafa19192c5f0907778), [`9023e55`](https://github.com/mastra-ai/mastra/commit/9023e55e7426d959b0e77d26159e2a6b7bcf127e), [`77f2b31`](https://github.com/mastra-ai/mastra/commit/77f2b31f09d62ad6444a097681c9285dba8502fc)]:
+  - @mastra/core@1.91.0-alpha.0
+
 ## 0.18.0
 
 ### Minor Changes

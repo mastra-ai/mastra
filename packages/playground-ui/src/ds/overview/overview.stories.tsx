@@ -135,9 +135,6 @@ import { Tab, TabContent, TabList, Tabs } from '../components/Tabs';
 import { TextAndIcon } from '../components/Text';
 import { Textarea } from '../components/Textarea';
 import { ThemeToggle } from '../components/ThemeToggle';
-import { ThinkingLevelPicker } from '../components/ThinkingLevel';
-import { ALL_LEVELS } from '../components/ThinkingLevel/thinking-level-story-data';
-import type { Level } from '../components/ThinkingLevel/thinking-level-story-data';
 import { Toaster, toast } from '../components/Toaster';
 import { TokenBudget } from '../components/TokenBudget';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../components/Tooltip';
@@ -1021,14 +1018,10 @@ const agentFacts = [
 ];
 
 function AgentSettingsFormCard() {
-  const [thinking, setThinking] = useState<Level>('medium');
   return (
     <Card>
       <CardHeader>
         <CardTitle>Agent settings</CardTitle>
-        <CardAction>
-          <ThinkingLevelPicker options={ALL_LEVELS} value={thinking} label="Thinking" onChange={setThinking} />
-        </CardAction>
       </CardHeader>
       <CardContent>
         <KeyValueList data={agentFacts} />

@@ -12,6 +12,7 @@ import { MAX_KNOWLEDGE_PIN_LIST_DEPTH, parseKnowledgePageRef } from '../storage/
 import { KNOWLEDGE_SEQUENCE_ITEM_TYPE, MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPES } from '../storage/domains/knowledge/schemas';
 import { knowledgePageKeySeparatorProblem } from './page-path';
 import { decodeKnowledgeScopeValue, encodeKnowledgeScopeValue } from './scope-address';
+import { KnowledgeToolInputError } from './tool-input-error';
 
 /** @experimental */
 export type KnowledgeRole = 'viewer' | 'contributor' | 'editor' | 'owner';
@@ -173,9 +174,12 @@ export interface KnowledgePageTemplate {
 export type KnowledgeScopeDeclarations = Record<string, KnowledgeScopeDeclaration>;
 
 /** @experimental */
-export class KnowledgeDeclarationError extends Error {
-  constructor(message: string) {
-    super(message);
+export class KnowledgeDeclarationError extends KnowledgeToolInputError {
+  constructor(
+    message: string,
+    id: 'KNOWLEDGE_UNDECLARED_SCOPE' | 'KNOWLEDGE_INVALID_DECLARATION' = 'KNOWLEDGE_INVALID_DECLARATION',
+  ) {
+    super(id, message);
     this.name = 'KnowledgeDeclarationError';
   }
 }

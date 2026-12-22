@@ -692,6 +692,29 @@ describe('Combobox', () => {
 
       expect(onValueChange).toHaveBeenLastCalledWith('anthropic');
     });
+
+    it.each([{ value: 'openai' }, { multiple: true as const, value: ['openai'] }])(
+      'shows its own icon instead of the chevron (%o)',
+      props => {
+        const { rerender } = render(
+          <Combobox options={providers} size="icon-sm" aria-label="Switch provider" {...props} />,
+        );
+        const trigger = screen.getByRole('combobox', { name: 'Switch provider' });
+        expect(trigger.querySelectorAll('svg')).toHaveLength(1);
+
+        rerender(
+          <Combobox
+            options={providers}
+            size="icon-sm"
+            aria-label="Switch provider"
+            icon={<span data-testid="own-icon" />}
+            {...props}
+          />,
+        );
+        expect(within(trigger).getByTestId('own-icon')).toBeTruthy();
+        expect(trigger.querySelector('svg')).toBeNull();
+      },
+    );
   });
 
   describe('when the trigger shows only the value', () => {

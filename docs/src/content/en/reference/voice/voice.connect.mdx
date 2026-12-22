@@ -39,13 +39,13 @@ voice.on('speaker', stream => {
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: 'Record<string, unknown>',
-    description: 'Provider-specific connection options',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'options',
+      type: 'Record<string, unknown>',
+      description: 'Provider-specific connection options',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Return value
@@ -62,13 +62,13 @@ Connection configuration depends on the real-time voice provider.
 
 <PropertiesTable
   content={[
-  {
-    name: 'options.requestContext',
-    type: 'RequestContext',
-    description: 'Runtime context passed to tools called during the session.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'options.requestContext',
+      type: 'RequestContext',
+      description: 'Runtime context passed to tools called during the session.',
+      isOptional: true,
+    },
+  ]}
 />
 
 See [Request context](/docs/server/request-context) for how to populate runtime values.
@@ -77,15 +77,15 @@ Set `connectTimeoutMs` in the `OpenAIRealtimeVoice` constructor, not in the `con
 
 <PropertiesTable
   content={[
-  {
-    name: 'connectTimeoutMs',
-    type: 'number',
-    description:
-      'Connection handshake deadline in milliseconds. Must be a positive, finite number no greater than 2,147,483,647. Applies only to connection setup, not to an established session.',
-    isOptional: true,
-    defaultValue: '15000',
-  },
-]}
+    {
+      name: 'connectTimeoutMs',
+      type: 'number',
+      description:
+        'Connection handshake deadline in milliseconds. Must be a positive, finite number no greater than 2,147,483,647. Applies only to connection setup, not to an established session.',
+      isOptional: true,
+      defaultValue: '15000',
+    },
+  ]}
 />
 
 ## Connection failures
