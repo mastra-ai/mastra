@@ -95,13 +95,7 @@ export abstract class AgentExecutionEngine {
   /** The value of `key` in the request context a suspended run saved, or undefined. */
   abstract getSuspendedRequestContextValue(lookup: SuspendedRequestContextLookup): Promise<unknown>;
 
-  /**
-   * The memory store that admits this agent's runs to their threads, or `undefined` when they take the thread lease.
-   * `memory` is the agent's memory instance; `resolveMemory` resolves it with Mastra's storage. `buses` reads
-   * the buses the agent's runs use besides Mastra's (its pubsub and its run stream bus) at the time of the call.
-   * A settled answer is returned without a promise; until then every caller gets the pending one. Read-only calls
-   * are never admitted, whatever this answers.
-   */
+  /** The store that gives this agent's runs their threads. `buses` are the agent's own, besides Mastra's. */
   abstract threadAdmissionStore(
     memory: MastraMemory | undefined,
     resolveMemory: () => Promise<MastraMemory | undefined>,

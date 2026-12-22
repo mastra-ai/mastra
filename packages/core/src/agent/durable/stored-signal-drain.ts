@@ -19,7 +19,7 @@ import { resolveRunMemory } from './utils/resolve-runtime';
  */
 export const CONSUMED_SIGNAL_IDS_KEY = 'consumedSignalIds';
 
-/** The workflow state a run's snapshot saved. */
+/** Storage version 1 keeps the state in `context.__state`, version 2 in `value`. */
 export function savedWorkflowState(snapshot: WorkflowRunState | null | undefined): unknown {
   return (snapshot?.context as Record<string, unknown> | undefined)?.__state ?? snapshot?.value;
 }
@@ -147,7 +147,7 @@ export function closeStoredSignalRun({
   state: unknown | (() => unknown);
   /** Set by the close of the run's total deadline. */
   deadline?: boolean;
-  /** The closing execution's claim, for an admitted run. Defaults to the fence of the current run scope. */
+  /** Defaults to the fence of the run this is called in. */
   fence?: RunFence;
 }): Promise<boolean> | undefined {
   const resolving = durableRunSignalsStore({ mastra, runId, input, requestContext });
@@ -171,14 +171,12 @@ export function closeStoredSignalRun({
         return false;
       }
       const saved = typeof state === 'function' ? await state() : state;
-      // An admitted run has no thread lease to stop a close that races a successor: the memory fence a successor
-      // raised refuses it.
-      const closeFence = input?.threadAdmitted ? resolveRunFence(queue.store, fence, runId) : undefined;
       await queue.store.closeSignalRun({
         threadId: queue.threadId,
         runId,
         consumedIds: readConsumedSignalIds(saved),
-        ...(closeFence ? { fence: closeFence } : {}),
+        // Without a thread lease, only this stops a run from closing a thread that another run took over.
+        fence: input?.threadAdmitted ? resolveRunFence(queue.store, fence, runId) : undefined,
       });
       return true;
     } catch (error) {
@@ -212,14 +210,13 @@ export async function claimStoredSignals({
   runId: string;
   consumed: readonly string[];
   logger?: IMastraLogger;
-  /** The claiming execution's fence, for an admitted run: a claim a successor's memory fence covers is refused. */
   fence?: RunFence;
 }): Promise<StoredSignalDrain> {
   const rows = await store.claimPendingSignals({
     threadId,
     runId,
     consumedIds: [...consumed],
-    ...(fence ? { fence } : {}),
+    fence,
   });
   const signals = storedRowsToSignals(rows, (id, error) =>
     logger?.warn?.('Skipped a stored agent signal this version cannot read', { runId, signalId: id, error }),
@@ -265,7 +262,7 @@ export function storedSignalDrain({
         runId,
         consumed: readConsumedSignalIds(await getState([CONSUMED_SIGNAL_IDS_KEY])),
         logger,
-        ...(input?.threadAdmitted ? { fence: resolveRunFence(queue.store, undefined, runId) } : {}),
+        fence: input?.threadAdmitted ? resolveRunFence(queue.store, undefined, runId) : undefined,
       });
     } catch (error) {
       logger?.warn?.('Could not read the stored signals of a run', { runId, error });

@@ -374,7 +374,7 @@ export interface DurableAgenticWorkflowInput {
    * @internal
    */
   signalsStored?: boolean;
-  /** Whether the run's memory store admitted it to its thread, decided once when it was prepared. @internal */
+  /** The run took its thread through the memory store, not the thread lease. Decided once, at its start. @internal */
   threadAdmitted?: boolean;
   /**
    * Exact stored version id the run resolved to at start time. A run that
@@ -1097,11 +1097,7 @@ export interface RunRegistryEntry {
    * @internal
    */
   pendingSignalsStore?: ThreadSignalsStore;
-  /**
-   * The run's memory store admitted it to its thread (see `threadAdmissionStore`), or would and the run is read-only
-   * and runs beside the thread's run. Either way it holds no thread lease. Set by preparation, a resume or a recovery in the process that admitted it.
-   * @internal
-   */
+  /** The run has no thread lease. Also set for a read-only run, which runs beside the thread's holder. @internal */
   threadAdmitted?: boolean;
   /**
    * Thread title generation closure — mirrors the non-durable `#executeOnFinish`
