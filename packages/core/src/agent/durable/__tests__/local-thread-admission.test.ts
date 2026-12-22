@@ -16,7 +16,7 @@ import { InMemoryStore } from '../../../storage/mock';
 import { MastraLanguageModelV2Mock, simulateReadableStream } from '../../../test-utils/llm-mock';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
-import { agentThreadStreamKey } from '../../thread-stream-topic';
+import { agentThreadStreamKey, agentThreadStreamTopicForKey } from '../../thread-stream-topic';
 import { DurableStepIds } from '../constants';
 import { globalRunRegistry } from '../run-registry';
 import type { SignalRunAdmissionStore } from '../thread-admission';
@@ -34,6 +34,25 @@ const recoveryOf = (engine: Engine) =>
 class BrokerBus extends EventEmitterPubSub {
   override get deliversAcrossProcesses() {
     return true;
+  }
+}
+
+/** Counts who listens to a topic. */
+class CountingBus extends EventEmitterPubSub {
+  readonly #listeners = new Map<string, number>();
+
+  listeners(topic: string) {
+    return this.#listeners.get(topic) ?? 0;
+  }
+
+  override async subscribe(...args: Parameters<EventEmitterPubSub['subscribe']>) {
+    this.#listeners.set(args[0], this.listeners(args[0]) + 1);
+    return super.subscribe(...args);
+  }
+
+  override async unsubscribe(...args: Parameters<EventEmitterPubSub['unsubscribe']>) {
+    this.#listeners.set(args[0], this.listeners(args[0]) - 1);
+    return super.unsubscribe(...args);
   }
 }
 
@@ -323,6 +342,33 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     },
     30_000,
   );
+
+  // A closed tab must not leave a subscription and a timer behind for as long as the running turn takes.
+  it('a waiting turn whose caller aborts stops listening while the other turn still runs', async () => {
+    const storage = new InMemoryStore();
+    const prompts: Prompt[] = [];
+    let release!: () => void;
+    const holds = new Map([['first question', new Promise<void>(resolve => (release = resolve))]]);
+    const bus = new CountingBus();
+    const first = startMastra(engine, storage, prompts, holds);
+    const second = startMastra(engine, storage, prompts, holds, bus);
+    const { admit } = await watchAdmissions(storage);
+    const topic = agentThreadStreamTopicForKey(agentThreadStreamKey(memory.resource, memory.thread));
+
+    const firstText = textOf(await first.stream('first question', { memory }));
+    await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(1);
+    const caller = new AbortController();
+    const waiting = second.stream('second question', { memory, abortSignal: caller.signal });
+    void waiting.catch(() => {});
+    await expect.poll(async () => (await admit.mock.results[1]?.value)?.acquired, { timeout: 10_000 }).toBe(false);
+    await expect.poll(() => bus.listeners(topic), { timeout: 10_000 }).toBeGreaterThan(1);
+    caller.abort(new Error('the caller left'));
+    await expect(waiting).rejects.toThrow('the caller left');
+
+    await expect.poll(() => bus.listeners(topic), { timeout: 5_000 }).toBe(0);
+    release();
+    await firstText;
+  }, 30_000);
 
   // The thread's run is read from the store after its history: a client gone by then must not wait for a slow store.
   it('a client that disconnects while the thread run is read ends its subscription at once', async () => {

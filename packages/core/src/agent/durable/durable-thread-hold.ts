@@ -242,7 +242,9 @@ export class DurableThreadHold implements ThreadHold {
       agentId: agent.id,
       recoversCrashedHolders: recoversCrashedHolders(),
       waitForHolder: (holderRunId, holderIsLive) => {
-        const wait = new RemoteRunWait(this.options, { runId: holderRunId, store, refused: { holderIsLive } });
+        const { abortSignal } = run;
+        const target = { runId: holderRunId, store, refused: { holderIsLive }, abortSignal };
+        const wait = new RemoteRunWait(this.options, target);
         return runtime.whileAwaiting(thread, runId, holderRunId, wait.finish());
       },
     });
@@ -281,6 +283,8 @@ interface RemoteRunWaitTarget {
   untilSuspended?: boolean;
   /** Set when storage just refused a run because `runId` holds the thread. */
   refused?: { holderIsLive: boolean };
+  /** Ends the wait when the caller gives up. */
+  abortSignal?: AbortSignal;
 }
 
 /** One wait for a run that holds its thread through storage. The run can end, park, or lose the thread to another. */
@@ -300,9 +304,13 @@ class RemoteRunWait {
 
   async finish(): Promise<'ended' | 'suspended'> {
     const { runtime, thread } = this.options;
-    const { runId, untilSuspended, refused } = this.target;
+    const { runId, untilSuspended, refused, abortSignal } = this.target;
     const topic = agentThreadStreamTopicForKey(thread.key);
     const finished = new Promise<void>(resolve => (this.#settle = resolve));
+    const giveUp = () => this.#end('ended');
+
+    abortSignal?.addEventListener('abort', giveUp, { once: true });
+    if (abortSignal?.aborted) giveUp();
 
     try {
       // After a refusal the store knows more than old events, and an old end of this run would end the wait early.
@@ -320,6 +328,7 @@ class RemoteRunWait {
       await finished;
     } finally {
       clearTimeout(this.#timer);
+      abortSignal?.removeEventListener('abort', giveUp);
       await thread.pubsub.unsubscribe(topic, this.#onEvent).catch(() => {});
     }
 
