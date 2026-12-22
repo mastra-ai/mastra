@@ -17,7 +17,6 @@ import type { DurableRunScopeGrant } from '../scopes';
 import { intersectDurableRunScopeGrants } from '../scopes';
 import type { AgentRunRecord } from '../streams/run-records';
 import { durableReplayOwnerKey, readAgentRunRecord, readDurableReplayOwner } from '../streams/run-records';
-import { LeaseThreadHold } from '../thread-hold';
 import type { ThreadHold, ThreadHoldOptions } from '../thread-hold';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import {
@@ -765,9 +764,9 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     });
   }
 
-  threadHold(options: ThreadHoldOptions, findStore: () => AdmissionAnswer): ThreadHold {
+  override threadHold(options: ThreadHoldOptions, findStore: () => AdmissionAnswer): ThreadHold {
     const store = options.thread.resourceId ? findStore() : undefined;
-    if (!store) return new LeaseThreadHold(options);
+    if (!store) return super.threadHold(options, findStore);
 
     const recoversCrashedHolders = () => this.recoversCrashedHolders();
     return new DurableThreadHold({ ...options, findStore, recoversCrashedHolders }, store);
