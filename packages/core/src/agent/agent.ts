@@ -306,6 +306,7 @@ import type {
   RunRegistryEntry,
   SerializableModelListEntry,
 } from './durable/types';
+import { loadCheckpointScopeGrant } from './durable/utils/checkpoint-scope-grant';
 import { fireDurableAbortHooks, fireDurableErrorHooks } from './durable/utils/fire-run-hooks';
 import { DurableProcessorRebuildError, rebuildProcessorPipeline } from './durable/utils/resolve-runtime';
 import { restoreCompletionPolicy } from './durable/utils/restore-completion';
@@ -11329,11 +11330,6 @@ export class Agent<
     return true;
   }
 
-  /** @internal Report the abort of a parked run on the regular loop that a thread subscription released. */
-  __reportParkedRunAborted(runId: string, target: { resourceId?: string; threadId: string }): Promise<void> {
-    return this.#reportParkedRunAborted(runId, { target });
-  }
-
   /** Parked runs whose abort this process reported, so its several cleanup paths report it once. */
   #reportedParkedAborts = new Set<string>();
 
@@ -11356,9 +11352,12 @@ export class Agent<
     const durableInput = input?.__workflowKind === 'durable-agent' ? input : undefined;
     const memoryInfo = this.executionRunRegistry.getMemoryInfo(runId);
     const entries = durableInput?.requestContextEntries ?? loaded?.requestContext;
-    // A run on the regular loop has no durable input; its suspension saved the scopes it ran with.
+    // A durable run holds the scopes its checkpoints narrowed it to, as a resume restores them. A run on the regular
+    // loop has no durable input; its suspension saved the scopes it ran with.
     const snapshotScopes = durableInput ? undefined : getSnapshotScopes(loaded, this.name);
-    const scopeGrant = durableInput?.state?.scopeGrant ?? (snapshotScopes && { version: 1, scopes: snapshotScopes });
+    const scopeGrant = durableInput
+      ? await this.#loadParkedRunScopeGrant(loaded!)
+      : snapshotScopes && { version: 1, scopes: snapshotScopes };
     await fireDurableAbortHooks(
       {
         mastra: this.#mastra,
@@ -11375,6 +11374,28 @@ export class Agent<
         options: durableInput?.options,
       },
     );
+  }
+
+  /**
+   * The scopes a parked durable run holds, as a resume restores them. Another engine, such as Inngest, prefixes its
+   * iteration workflow as it does its loop, and records the iteration's run on the iteration's suspension.
+   */
+  async #loadParkedRunScopeGrant(snapshot: WorkflowRunState): Promise<DurableRunScopeGrant> {
+    const store = await (this.#mastra ?? this.#plainExecutionEngine?.ephemeralMastra)
+      ?.getStorage()
+      ?.getStore('workflows');
+    const loopWorkflowName = (
+      this.#threadRuntimeAgent as Partial<Pick<DurableAgentLike, 'durableLoopWorkflowName'>> | undefined
+    )?.durableLoopWorkflowName;
+    const prefix = loopWorkflowName?.endsWith(DurableStepIds.AGENTIC_LOOP)
+      ? loopWorkflowName.slice(0, -DurableStepIds.AGENTIC_LOOP.length)
+      : '';
+    const iterationWorkflowName = `${prefix}${DurableStepIds.AGENTIC_EXECUTION}`;
+    if (!prefix || !snapshot.context?.[iterationWorkflowName]) return loadCheckpointScopeGrant(store, snapshot);
+    return loadCheckpointScopeGrant(store, snapshot, {
+      iterationWorkflowName,
+      nestedRunId: snapshot.context[iterationWorkflowName]?.suspendPayload?.__workflow_meta?.runId,
+    });
   }
 
   /**

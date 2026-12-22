@@ -38,6 +38,7 @@ import {
   executeDurableAgentScorers,
   getLiveRunRequestContext,
   getRunRegistryEntry,
+  loadCheckpointScopeGrant,
   loadRunStoredMessages,
   takeRunScorerInstances,
   pruneAgentLoopSnapshot,
@@ -266,6 +267,12 @@ function createResumeClaimReleaseFunction(inngest: Inngest, workflow: InngestWor
       });
       const input = snapshot?.context?.input as DurableAgenticWorkflowInput | undefined;
       if (input?.agentId) {
+        // The resumed segment holds the scopes the run's checkpoints narrowed it to, not the ones it started with.
+        const scopeGrant = await loadCheckpointScopeGrant(store, snapshot ?? undefined, {
+          iterationWorkflowName: InngestDurableStepIds.AGENTIC_EXECUTION,
+          nestedRunId:
+            snapshot?.context?.[InngestDurableStepIds.AGENTIC_EXECUTION]?.suspendPayload?.__workflow_meta?.runId,
+        });
         const hookEvent = {
           mastra,
           agentId: input.agentId,
@@ -277,7 +284,7 @@ function createResumeClaimReleaseFunction(inngest: Inngest, workflow: InngestWor
             input.requestContextEntries,
             new RequestContext(Object.entries(original.requestContext ?? {})),
             undefined,
-            input.state?.scopeGrant,
+            scopeGrant,
           ),
         };
         const agentLookup = {
