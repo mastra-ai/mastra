@@ -30,8 +30,8 @@
 }
 
 .knowledge-graph .react-flow__node {
+  /* No transform here: KnowledgePageGraph moves circles along an arc, and a transition would override it. */
   transition:
-    transform var(--knowledge-graph-transition),
     width var(--knowledge-graph-transition),
     height var(--knowledge-graph-transition),
     opacity var(--knowledge-graph-transition);

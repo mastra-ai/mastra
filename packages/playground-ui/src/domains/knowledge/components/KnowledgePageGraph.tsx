@@ -12,6 +12,7 @@ import {
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode, SVGProps } from 'react';
 
+import { arcPoints } from '../lib/arcPath';
 import { fitWords } from '../lib/circleText';
 import {
   fitAllViewport,
@@ -1914,6 +1915,27 @@ function KnowledgePageGraphInner({
     for (const node of leavingNodes) if (!seen.has(node.id)) seen.set(node.id, seen.size);
     return [...leavingNodes].sort((a, b) => (seen.get(a.id) ?? 0) - (seen.get(b.id) ?? 0));
   }, [leavingNodes]);
+  // A refocus moves each circle along a gentle arc instead of a straight line, so a parent and child that swap
+  // places swing past each other rather than through each other. knowledge.css leaves transform out of its
+  // transition for this; the animation overrides React Flow's inline position until the circle lands.
+  const lastPositions = useRef(new Map<string, { x: number; y: number }>());
+  useLayoutEffect(() => {
+    const previous = lastPositions.current;
+    const next = new Map(drawnNodes.map(node => [node.id, node.position]));
+    lastPositions.current = next;
+    const root = containerRef.current;
+    if (!root || !prefersMotion()) return;
+    for (const [id, to] of next) {
+      const from = previous.get(id);
+      if (!from || (from.x === to.x && from.y === to.y)) continue;
+      const element = root.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`);
+      if (typeof element?.animate !== 'function') continue;
+      element.animate(
+        arcPoints(from, to).map(point => ({ transform: `translate(${point.x}px, ${point.y}px)` })),
+        { duration: KNOWLEDGE_GRAPH_TRANSITION_MS, easing: 'cubic-bezier(0.65, 0, 0.35, 1)' },
+      );
+    }
+  }, [drawnNodes]);
   const linkedIds = laidOut.shape.linked;
   const paneStyle: PaneStyle = { '--knowledge-pane-left': `${insets.left}px` };
   const fitState = useRef({ nodes: cardNodes, selectedPageId, centerId, reactFlow, linkedIds, insets, itemView });
@@ -2034,6 +2056,24 @@ function KnowledgePageGraphInner({
         void flow.setViewport({ zoom: fitZoom, x, y }, duration ? { duration } : undefined);
         return;
       }
+    }
+    // A page brings its parent and children along when they fit at the current zoom, so a deep refocus doesn't
+    // leave the levels around it cut off at the pane's edge. Too big to fit, the page alone is kept in view.
+    if (anchor.type !== 'timeline') {
+      const family = current.filter(
+        node => node.id === anchor.data.page.parentId || node.data.page?.parentId === anchor.id,
+      );
+      const all = [box, ...family.map(boxOf)];
+      const union = {
+        left: Math.min(...all.map(b => b.left)),
+        top: Math.min(...all.map(b => b.top)),
+        right: Math.max(...all.map(b => b.right)),
+        bottom: Math.max(...all.map(b => b.bottom)),
+      };
+      const fits =
+        (union.right - union.left) * view.zoom + NUDGE_PADDING * 2 <= width - covered.left - covered.right &&
+        (union.bottom - union.top) * view.zoom + NUDGE_PADDING * 2 <= height - top - bottom;
+      if (fits) box = union;
     }
     const dx = nudgeAxis(
       box.left * view.zoom + view.x - covered.left,

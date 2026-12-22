@@ -62,8 +62,8 @@ describe('useLeavingNodes', () => {
     });
   });
 
-  it('glides, resizes and fades every node over the transition a leaving page waits out', () => {
-    for (const property of ['transform', 'width', 'height', 'opacity']) {
+  it('resizes and fades every node over the transition a leaving page waits out; the glide is an arc in script', () => {
+    for (const property of ['width', 'height', 'opacity']) {
       expect(css).toContain(`${property} var(--knowledge-graph-transition)`);
     }
     expect(css).toContain(`--knowledge-graph-transition: ${KNOWLEDGE_GRAPH_TRANSITION_MS}ms `);
