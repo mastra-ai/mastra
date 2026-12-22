@@ -3,7 +3,7 @@ import { expect, within } from 'storybook/test';
 import { CommandComposer } from '../../../../../.storybook/fixtures/command-composer';
 
 const meta = {
-  title: 'AI/Composer Commands',
+  title: 'AI/Composer/Commands',
   component: CommandComposer,
   parameters: {
     docs: {
@@ -19,9 +19,13 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const Commands: Story = {};
+/** A command that takes options lists them next. */
 export const CommandOptions: Story = { args: { initialValue: '/review ' } };
+/** Nothing matches, so no list opens. */
 export const NoMatch: Story = { args: { initialValue: '/unknown' } };
+/** With commands off, a slash is plain text. */
 export const Disabled: Story = { args: { enabled: false } };
+/** A long list scrolls inside the composer. */
 export const LongList: Story = {
   play: async ({ canvasElement }) => {
     const list = within(canvasElement).getByRole('listbox');

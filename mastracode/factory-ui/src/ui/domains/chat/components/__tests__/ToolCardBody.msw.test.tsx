@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '../../../../../../e2e/ui/render';
-import { ToolCard } from '../tool/ToolCard';
+import { ToolCard } from '@mastra/playground-ui/domains/chat/transcript/components/tool/ToolCard';
 import { commandTool, editTool, longResultTool } from './fixtures/tool-bodies';
 
 describe('Factory tool body', () => {

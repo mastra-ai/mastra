@@ -85,6 +85,7 @@ import {
   BACKGROUND_TASK_MANAGER_KEY,
   DRAIN_PENDING_SIGNALS_KEY,
   EAGER_TOOL_EXECUTION_KEY,
+  FAILED_STEP_USAGE_KEY,
   GENERATE_ID_KEY,
   INITIAL_SIGNAL_ECHOES_KEY,
   MEMORY_CONFIG_KEY,
@@ -113,6 +114,7 @@ import { buildMemoryHeaders, mergeLlmCallHeaders } from '../../shared/merge-llm-
 import { describeNonSuccessFinishReason } from '../../shared/non-success-finish-reason';
 import { persistUnavailableAttachments } from '../../shared/persist-unavailable-attachments';
 import { recordTerminalErrorMessage } from '../../shared/record-terminal-error-message';
+import { remapReusedToolCallIds } from '../../shared/remap-reused-tool-call-ids';
 import { snapshotSignalOutcome } from '../../shared/signal-outcome';
 import { STEP_CONTENT_CHUNK_TYPES } from '../../shared/step-content-chunk-types';
 import { processAndEmitChunk } from '../../shared/steps/process-chunk-core';
@@ -2518,9 +2520,12 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         // Capture the provider boundary before processors can hold its finish chunk
         // or replace the logical result with a guardrail. A rejected buffered reply
         // does not retroactively reject the completed physical request.
-        const providerStream =
-          modelSpanTracker?.wrapInferenceStream?.(modelResult as ReadableStream<ChunkType<OUTPUT>>) ??
-          (modelResult as ReadableStream<ChunkType<OUTPUT>>);
+        const modelStream = remapReusedToolCallIds(
+          modelResult as ReadableStream<ChunkType<OUTPUT>>,
+          messageList,
+          toolName => currentStep.tools?.[toolName] || findProviderToolByName(currentStep.tools, toolName),
+        );
+        const providerStream = modelSpanTracker?.wrapInferenceStream?.(modelStream) ?? modelStream;
         const outputStream = new MastraModelOutput<OUTPUT>({
           model: {
             modelId: currentStep.model.modelId,
@@ -3503,6 +3508,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         });
 
         safeEnqueue(controller, errorChunk);
+        tracingScope?.set(FAILED_STEP_USAGE_KEY, outputStream._getImmediateUsage());
         await options?.onError?.({ error: deferredError });
         runState.setState({ deferredErrorChunk: undefined });
       }
@@ -3635,6 +3641,8 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
             // For now, we just capture the tripwire
           } else {
             logger?.error('Error in processOutputStep processors:', error);
+            // The model call finished, so the run's onError counts the tokens it reported.
+            tracingScope?.set(FAILED_STEP_USAGE_KEY, outputStream._getImmediateUsage());
             throw error;
           }
         }

@@ -209,7 +209,7 @@ describe('durable tool-call background task dispatch', () => {
 
     const result = await executeStep(pubsub, initData);
 
-    expect(waitForCompletion).toHaveBeenCalledWith({ abortSignal: expect.any(AbortSignal) });
+    expect(waitForCompletion).toHaveBeenCalledWith({ abortSignal: expect.any(AbortSignal), settleOnSuspend: true });
     expect(result.result).toEqual(authoritativeResult);
     expect(result.providerMetadata).toMatchObject({
       mastra: { backgroundTask: { taskId: 'task-awaited', status: 'completed' } },
@@ -247,7 +247,9 @@ describe('durable tool-call background task dispatch', () => {
     } as any);
 
     const execution = executeStep(pubsub, initData);
-    await vi.waitFor(() => expect(waitForCompletion).toHaveBeenCalledWith({ abortSignal: abortController.signal }));
+    await vi.waitFor(() =>
+      expect(waitForCompletion).toHaveBeenCalledWith({ abortSignal: abortController.signal, settleOnSuspend: true }),
+    );
     abortController.abort(
       stop === 'deadline'
         ? new MastraTimeoutError({ timeoutType: 'total', timeoutMs: 100 })
@@ -341,12 +343,180 @@ describe('durable tool-call background task dispatch', () => {
 
     expect(dispatch).not.toHaveBeenCalled();
     expect(checkIfRunning).not.toHaveBeenCalled();
-    expect(waitForCompletion).toHaveBeenCalledWith({ abortSignal: expect.any(AbortSignal) });
+    expect(waitForCompletion).toHaveBeenCalledWith({ abortSignal: expect.any(AbortSignal), settleOnSuspend: true });
     expect(result.result).toEqual(authoritativeResult);
     expect(result.providerMetadata).toMatchObject({
       mastra: { backgroundTask: { taskId: terminalTask.id, status: 'completed' } },
     });
     expect(messageList.updateToolInvocation).toHaveBeenCalledTimes(1);
+  });
+
+  describe('replaying an awaited task that was already suspended', () => {
+    // The step replays after the task was stored as suspended but before the run's pause was saved.
+    // It never runs the tool, so it re-raises the suspension from what the original pause stored.
+    async function replaySuspendedTask(storedMetadata?: Record<string, any>) {
+      const pubsub = mockPubsub();
+      const { messageList } = setupRegistry();
+      const initData = makeInitData();
+      const assistantMessage: any = {
+        role: 'assistant',
+        content: {
+          parts: [{ type: 'tool-invocation', toolInvocation: { toolCallId: TOOL_CALL_ID, toolName: TOOL_NAME } }],
+          ...(storedMetadata ? { metadata: storedMetadata } : {}),
+        },
+      };
+      (messageList.get as any).response = { db: vi.fn().mockReturnValue([assistantMessage]) };
+      messageList.get.all.db.mockReturnValue([assistantMessage]);
+      const suspendedTask = {
+        id: 'task-suspended',
+        status: 'suspended',
+        toolName: TOOL_NAME,
+        toolCallId: TOOL_CALL_ID,
+        args: { topic: 'quantum' },
+        agentId: AGENT_ID,
+        runId: RUN_ID,
+        suspendPayload: { awaiting: 'analyst-approval' },
+        createdAt: new Date('2026-09-21T12:00:00.000Z'),
+        suspendedAt: new Date('2026-09-21T12:00:01.000Z'),
+        retryCount: 0,
+        maxRetries: 0,
+        timeoutMs: 30_000,
+      } as any;
+
+      vi.mocked(resolveBackgroundConfig).mockReturnValue({
+        runInBackground: true,
+        disposition: 'awaited',
+        timeoutMs: 30_000,
+        maxRetries: 0,
+      } as any);
+
+      const dispatch = vi.fn();
+      const resume = vi.fn();
+      vi.mocked(createBackgroundTask).mockImplementation(
+        () =>
+          ({
+            dispatch,
+            resume,
+            checkIfExisting: vi.fn().mockResolvedValue(suspendedTask),
+            checkIfRunning: vi.fn(),
+            restart: vi.fn(),
+            task: suspendedTask,
+            cancel: vi.fn(),
+            waitForCompletion: vi.fn().mockResolvedValue(suspendedTask),
+          }) as any,
+      );
+
+      const suspend = vi.fn();
+      const step = createDurableToolCallStep();
+      await (step as any).execute({
+        inputData: baseInput(),
+        mastra: { getLogger: () => undefined },
+        suspend,
+        requestContext: new Map(),
+        getInitData: () => initData,
+        getState: async () => ({}),
+        [PUBSUB_SYMBOL]: pubsub,
+      });
+
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
+      return { pubsub, suspend, assistantMessage, suspendedTask };
+    }
+
+    const customSchema = { type: 'object', properties: { approved: { type: 'boolean' } }, required: ['approved'] };
+
+    it('pauses the run again with the stored payload', async () => {
+      const { pubsub, suspend, assistantMessage, suspendedTask } = await replaySuspendedTask();
+
+      expect(suspend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'suspension',
+          toolCallId: TOOL_CALL_ID,
+          toolCallSuspended: suspendedTask.suspendPayload,
+        }),
+        expect.anything(),
+      );
+      expect(assistantMessage.content.metadata.suspendedTools[TOOL_CALL_ID]).toMatchObject({
+        toolCallId: TOOL_CALL_ID,
+        suspendPayload: suspendedTask.suspendPayload,
+      });
+      expect(emitChunkEvent).toHaveBeenCalledWith(
+        pubsub,
+        RUN_ID,
+        expect.objectContaining({
+          type: 'tool-call-suspended',
+          payload: expect.objectContaining({
+            toolCallId: TOOL_CALL_ID,
+            suspendPayload: suspendedTask.suspendPayload,
+          }),
+        }),
+        expect.anything(),
+      );
+    });
+
+    it('keeps the resumeSchema the tool passed to suspend()', async () => {
+      const { suspend } = await replaySuspendedTask({
+        suspendedTools: {
+          [TOOL_CALL_ID]: {
+            toolCallId: TOOL_CALL_ID,
+            toolName: TOOL_NAME,
+            type: 'suspension',
+            suspendPayload: { awaiting: 'analyst-approval' },
+            resumeSchema: JSON.stringify(customSchema),
+          },
+        },
+      });
+
+      expect(suspend).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'suspension', __resumeSchema: customSchema }),
+        expect.anything(),
+      );
+    });
+
+    it("doesn't promote the tool's own resumeSchema to a suspension schema", async () => {
+      const { suspend, assistantMessage } = await replaySuspendedTask({
+        suspendedTools: {
+          [TOOL_CALL_ID]: {
+            toolCallId: TOOL_CALL_ID,
+            toolName: TOOL_NAME,
+            type: 'suspension',
+            suspendPayload: { awaiting: 'analyst-approval' },
+            resumeSchema: JSON.stringify(customSchema),
+            __toolResumeSchema: true,
+          },
+        },
+      });
+
+      expect(suspend).toHaveBeenCalledWith(expect.objectContaining({ type: 'suspension' }), expect.anything());
+      expect(suspend.mock.calls[0]![0]).not.toHaveProperty('__resumeSchema');
+      expect(assistantMessage.content.metadata.suspendedTools[TOOL_CALL_ID]).toMatchObject({
+        __toolResumeSchema: true,
+      });
+    });
+
+    it('re-raises a stored approval request as an approval', async () => {
+      const { suspend } = await replaySuspendedTask({
+        pendingToolApprovals: {
+          [TOOL_CALL_ID]: {
+            toolCallId: TOOL_CALL_ID,
+            toolName: 'deleteFile',
+            args: { path: '/tmp/x' },
+            parentToolName: TOOL_NAME,
+            type: 'approval',
+            delegatedRunId: 'sub-agent-run',
+          },
+        },
+      });
+
+      expect(suspend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'approval',
+          requireToolApproval: { toolCallId: TOOL_CALL_ID, toolName: 'deleteFile', args: { path: '/tmp/x' } },
+          suspendedToolRunId: 'sub-agent-run',
+        }),
+        { resumeLabel: TOOL_CALL_ID },
+      );
+    });
   });
 
   it('adopts an awaited task that was still pending when the workflow replayed', async () => {
@@ -841,7 +1011,7 @@ describe('durable tool-call background task dispatch', () => {
 
     const result = await executeStep(pubsub, initData, undefined, testCase.resumeData);
 
-    expect(waitForCompletion).toHaveBeenCalledWith({ abortSignal: expect.any(AbortSignal) });
+    expect(waitForCompletion).toHaveBeenCalledWith({ abortSignal: expect.any(AbortSignal), settleOnSuspend: true });
     expect(result.result).toEqual(authoritativeResult);
     expect(result.providerMetadata).toMatchObject({
       mastra: { backgroundTask: { taskId, status: 'completed' } },

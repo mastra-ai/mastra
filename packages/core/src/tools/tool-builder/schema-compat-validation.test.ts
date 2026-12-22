@@ -889,14 +889,94 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
       expect(strict).toBe(true);
     });
 
-    it('promotes optional properties to required on Groq, which validates tool calls strictly', () => {
-      const { required, strict } = buildFor(undefined, {
-        ...openaiModelConfig,
-        provider: 'groq',
-        modelId: 'openai/gpt-oss-120b',
+    const groq = { ...openaiModelConfig, provider: 'groq', modelId: 'openai/gpt-oss-120b' };
+    it('reads Groq dates and optional nulls in nested oneOf branches', async () => {
+      const schema = z.object({
+        event: z.discriminatedUnion('kind', [
+          z.object({ kind: z.literal('text'), text: z.string() }),
+          z.object({ kind: z.literal('date'), when: z.date(), note: z.string().optional() }),
+        ]),
       });
-      expect(required).toEqual(expect.arrayContaining(['name', 'city']));
-      expect(strict).toBeUndefined();
+      const tool = createTool({
+        id: 'event',
+        description: 'event',
+        inputSchema: schema,
+        execute: async input => input,
+      });
+      const built = buildCoreTool(tool, 'event', groq);
+      const when = '2026-01-01T00:00:00Z';
+      expect(await (built.parameters as any).validate({ event: { kind: 'date', when, note: null } })).toMatchObject({
+        success: true,
+        value: { event: { kind: 'date', when: new Date(when) } },
+      });
+    });
+    it('reads Groq dates in tuple positions', async () => {
+      const tool = createTool({
+        id: 'event',
+        description: 'event',
+        inputSchema: z.object({ dates: z.tuple([z.date()]) }),
+        execute: async input => input,
+      });
+      const built = buildCoreTool(tool, 'event', groq);
+      const when = '2026-01-01T00:00:00Z';
+      expect(await (built.parameters as any).validate({ dates: [when] })).toMatchObject({
+        success: true,
+        value: { dates: [new Date(when)] },
+      });
+    });
+    it('reads Groq overlapping intersections when strict is false', async () => {
+      const inputSchema = {
+        type: 'object',
+        allOf: [
+          { type: 'object', properties: { label: { type: 'string' } } },
+          { type: 'object', properties: { label: { type: 'string', minLength: 1 } } },
+        ],
+      } as const;
+      const built = buildCoreTool(
+        { id: 'label', description: 'label', strict: false, inputSchema, execute: async input => input },
+        'label',
+        groq,
+      );
+      const options = { toolCallId: 'label', messages: [], abortSignal: new AbortController().signal };
+      expect(await built.execute?.({ label: 'ok' }, options)).toEqual({ label: 'ok' });
+      expect(await built.execute?.({ label: '' }, options)).toHaveProperty('error', true);
+    });
+
+    it('keeps Groq lookup options optional unless the tool requests strict generation', async () => {
+      expect(buildFor(true, groq)).toEqual({ required: ['name', 'city'], strict: true });
+      const execute = vi.fn(async (input: unknown) => input);
+      const tool = createTool({
+        id: 'lookup',
+        description: 'Look up a page',
+        inputSchema: z.object({ page: z.string(), limit: z.number().optional() }),
+        execute,
+      });
+      const built = buildCoreTool(tool, 'lookup', groq);
+      expect((built.parameters as any).jsonSchema.required).toEqual(['page']);
+      expect(built.strict).toBe(false);
+      await built.execute?.({ page: 'Refund Policy' }, { toolCallId: 'lookup', messages: [] });
+      expect(execute.mock.calls[0]?.[0]).toEqual({ page: 'Refund Policy' });
+    });
+
+    it('keeps Groq root union alternatives optional and decodes dates and maps as written', async () => {
+      const execute = vi.fn(async (input: unknown) => input);
+      const tool = createTool({
+        id: 'event',
+        description: 'Identify an event',
+        inputSchema: z.union([
+          z.object({ when: z.date(), tags: z.record(z.string(), z.string()) }),
+          z.object({ name: z.string() }),
+        ]),
+        execute,
+      });
+      const built = buildCoreTool(tool, 'event', groq);
+      const schema = (built.parameters as any).jsonSchema;
+      expect(schema.type).toBe('object');
+      expect(schema.required ?? []).toEqual([]);
+      expect(schema.properties.tags.type).toBe('object');
+      const when = '2026-01-01T00:00:00Z';
+      await built.execute?.({ when, tags: { color: 'red' } }, { toolCallId: 'event', messages: [] });
+      expect(execute.mock.calls[0]?.[0]).toEqual({ when: new Date(when), tags: { color: 'red' } });
     });
 
     it('promotes optional properties to required on AI SDK v4 OpenAI models that send every tool strict', () => {

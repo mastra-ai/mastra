@@ -1053,13 +1053,82 @@ describe('AgentChannels', () => {
         const dispatchDecline = vi.fn().mockResolvedValue(undefined);
         (channels as any).dispatchApproval = dispatchApproval;
         (channels as any).dispatchDecline = dispatchDecline;
+        const postEphemeral = vi.fn().mockResolvedValue({ id: 'e1', threadId: 'channel-1:thread-1', raw: {} });
+        (adapter as any).postEphemeral = postEphemeral;
         const click = (actionId: string) =>
           (channels.sdk as any).processAction({
             ...makeActionEvent(adapter, actionId),
             thread: { id: 'channel-1:thread-1', channelId: 'channel-1', isDM: false },
           });
-        return { adapter, click, dispatchApproval, dispatchDecline };
+        return { adapter, channels, click, dispatchApproval, dispatchDecline, postEphemeral };
       }
+
+      it.each([
+        ['tool_approve:tool-call-1', 'Approved'],
+        ['tool_deny:tool-call-1', 'Denied'],
+      ])('never edits a requester-only %s message onto a card everyone sees', async (action, defaultText) => {
+        const toolDisplay = (event: any) =>
+          event.kind === 'approved' || event.kind === 'denied'
+            ? { kind: 'post', message: 'PRIVATE', visibility: 'requester' }
+            : undefined;
+        const { adapter, click, postEphemeral } = await setup(toolDisplay);
+
+        await click(action);
+
+        const edited = adapter.editMessage.mock.calls[0]![2];
+        expect(JSON.stringify(edited)).toContain(defaultText);
+        expect(JSON.stringify(edited)).not.toContain('PRIVATE');
+        expect(postEphemeral).toHaveBeenCalledWith('channel-1:thread-1', 'clicker-1', 'PRIVATE', {
+          fallbackToDM: false,
+        });
+      });
+
+      it('sends a requester-only message to the person who asked, not another clicker', async () => {
+        const toolDisplay = (event: any) =>
+          event.kind === 'approved' ? { kind: 'post', message: 'PRIVATE', visibility: 'requester' } : undefined;
+        const { channels, click, postEphemeral } = await setup(toolDisplay);
+        (channels as any).pendingApprovalCards.get('tool-call-1').requesterId = 'alice';
+
+        await click('tool_approve:tool-call-1');
+
+        expect(postEphemeral).toHaveBeenCalledWith('channel-1:thread-1', 'alice', 'PRIVATE', { fallbackToDM: false });
+      });
+
+      it('shows a requester-only message on the card where the platform has no ephemeral messages', async () => {
+        const toolDisplay = (event: any) =>
+          event.kind === 'approved' ? { kind: 'post', message: 'PRIVATE', visibility: 'requester' } : undefined;
+        const { adapter, click } = await setup(toolDisplay);
+        delete (adapter as any).postEphemeral;
+
+        await click('tool_approve:tool-call-1');
+
+        expect(adapter.editMessage).toHaveBeenCalledWith('channel-1:thread-1', 'card-1', 'PRIVATE');
+      });
+
+      it('settles the card with the default text when the private send fails', async () => {
+        const toolDisplay = (event: any) =>
+          event.kind === 'approved' ? { kind: 'post', message: 'PRIVATE', visibility: 'requester' } : undefined;
+        const { adapter, click, postEphemeral } = await setup(toolDisplay);
+        postEphemeral.mockRejectedValueOnce(new Error('slack down'));
+
+        await click('tool_approve:tool-call-1');
+
+        const edited = JSON.stringify(adapter.editMessage.mock.calls[0]![2]);
+        expect(edited).toContain('Approved');
+        expect(edited).not.toContain('PRIVATE');
+      });
+
+      it('edits a requester-only message onto a card that was already private', async () => {
+        const toolDisplay = (event: any) =>
+          event.kind === 'approved' ? { kind: 'post', message: 'PRIVATE', visibility: 'requester' } : undefined;
+        const { adapter, channels, click, postEphemeral } = await setup(toolDisplay);
+        (channels as any).pendingApprovalCards.get('tool-call-1').private = true;
+
+        await click('tool_approve:tool-call-1');
+
+        expect(adapter.editMessage).toHaveBeenCalledWith('channel-1:thread-1', 'card-1', 'PRIVATE');
+        expect(postEphemeral).not.toHaveBeenCalled();
+      });
 
       it('edits the card with the renderer output on approve', async () => {
         const toolDisplay = vi.fn((event: any) =>
@@ -1205,6 +1274,9 @@ describe('AgentChannels', () => {
         const dispatchDecline = vi.fn().mockResolvedValue(undefined);
         (channels as any).dispatchApproval = dispatchApproval;
         (channels as any).dispatchDecline = dispatchDecline;
+        (adapter as any).postEphemeral = vi
+          .fn()
+          .mockResolvedValue({ id: 'e1', threadId: 'channel-1:thread-1', raw: {} });
         const click = (actionId: string, userId: string, value?: string) =>
           (channels.sdk as any).processAction({
             ...makeActionEvent(adapter, actionId),
@@ -1271,6 +1343,50 @@ describe('AgentChannels', () => {
         const edited = JSON.stringify(adapter.editMessage.mock.calls[0]![2]);
         expect(edited).toContain('refund');
         expect(edited).toContain('order 42');
+      });
+
+      it.each([
+        ['tool_approve:tool-call-1', 'dispatchApproval'],
+        ['tool_deny:tool-call-1', 'dispatchDecline'],
+      ] as const)(
+        'resumes the run for the clicker when another instance posted the card (%s)',
+        async (action, dispatch) => {
+          const ctx = await setup({}, makeMastra(), 'anyone');
+
+          await ctx.click(action, 'bob');
+
+          const { requestContext } = ctx[dispatch].mock.calls[0]![0];
+          expect(requestContext.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY).requesterId).toBe('bob');
+        },
+      );
+
+      it('resumes the run for the requester, not another clicker', async () => {
+        const { dispatchApproval, click } = await setup({ requesterId: 'alice' }, makeMastra(), 'anyone');
+
+        await click('tool_approve:tool-call-1', 'bob');
+
+        const { requestContext } = dispatchApproval.mock.calls[0]![0];
+        expect(requestContext.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY).requesterId).toBe('alice');
+      });
+
+      it.each([
+        ['tool_approve:tool-call-1', 'dispatchApproval'],
+        ['tool_deny:tool-call-1', 'dispatchDecline'],
+      ] as const)('lets only the requester %s a requester-only card everyone can see', async (action, dispatch) => {
+        const ctx = await setup({ requesterId: 'alice', requesterOnly: true, private: false }, makeMastra(), 'default');
+
+        await ctx.click(action, 'bob');
+        expect(ctx[dispatch]).not.toHaveBeenCalled();
+        // Bob is told, privately, whose answer the card waits on.
+        expect(ctx.adapter.postEphemeral).toHaveBeenCalledWith(
+          'channel-1:thread-1',
+          'bob',
+          { markdown: expect.stringContaining('Waiting on') },
+          { fallbackToDM: true },
+        );
+
+        await ctx.click(action, 'alice');
+        expect(ctx[dispatch]).toHaveBeenCalledTimes(1);
       });
 
       it('lets anyone answer by default', async () => {
@@ -3287,6 +3403,35 @@ describe('AgentChannels', () => {
       spy.mockRestore();
     });
 
+    it.each([
+      [{ ms: 60_000 }, ['hold', 'dispatch']],
+      [undefined, ['dispatch']],
+    ])('applies approvalHold %j before dispatching the message', async (approvalHold, expected) => {
+      const chatMod = await getChatModule();
+      let registeredDMWrapper: ((...args: any[]) => unknown) | undefined;
+      const spy = vi.spyOn(chatMod.Chat.prototype as any, 'onDirectMessage').mockImplementation((handler: any) => {
+        registeredDMWrapper = handler;
+      });
+      const channels = new AgentChannels({
+        adapters: { discord: { adapter: createMockAdapter('discord'), approvalHold } },
+      });
+      channels.__setAgent(mockAgent);
+      await channels.initialize(makeMastra());
+      const order: string[] = [];
+      vi.spyOn(channels as any, 'answerHeldApproval').mockImplementation(async (args: any) => {
+        order.push('hold');
+        expect(args).toMatchObject({ holdMs: 60_000, sender: message.author.userId });
+      });
+      vi.spyOn(channels as any, 'dispatchInboundMessage').mockImplementation(async () => {
+        order.push('dispatch');
+      });
+
+      await registeredDMWrapper!(makeChatThread({ adapter: channels.adapters.discord }), message, {});
+
+      expect(order).toEqual(expected);
+      spy.mockRestore();
+    });
+
     it('merges batched messages into one agent turn, oldest first', async () => {
       const chatMod = await getChatModule();
       let registeredDMWrapper: ((...args: any[]) => unknown) | undefined;
@@ -5187,18 +5332,45 @@ describe('per-sender handler runs end to end', () => {
       }
     });
 
-    it('does not save into a root mount', async () => {
+    it('saves into a root mount when no other mount is writable', async () => {
       const dir = await mkdtemp(join(tmpdir(), 'channel-attachments-root-'));
-      tempDirs.push(dir);
+      const codeDir = await mkdtemp(join(tmpdir(), 'channel-attachments-code-'));
+      tempDirs.push(dir, codeDir);
       const h = await createHarness({
         hold: false,
-        workspace: new Workspace({ mounts: { '/': new LocalFilesystem({ basePath: dir }) } }),
+        workspace: new Workspace({
+          mounts: {
+            '/': new LocalFilesystem({ basePath: dir }),
+            '/code': new LocalFilesystem({ basePath: codeDir, readOnly: true }),
+          },
+        }),
       });
       const zip = binary('report.zip', 'application/zip', async () => ZIP_BYTES);
       const userTurn = await deliverFiles(h, [zip]);
 
-      expect(userTurn).toContain(`[Attached file: report.zip (application/zip) — ${privateUrl('report.zip')}]`);
-      expect(zip.fetchData).not.toHaveBeenCalled();
+      const zipPath = userTurn.match(/report\.zip \(application\/zip\) — saved in the workspace at ([^\]\\]+)\]/)?.[1];
+      expect(zipPath).toMatch(/^\/channel-attachments\/[0-9a-f]+\/report\.zip$/);
+      expect(await readFile(join(dir, zipPath!))).toEqual(ZIP_BYTES);
+      expect(await readdir(codeDir)).toEqual([]);
+    });
+
+    it('prefers another writable mount over a root mount', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'channel-attachments-root-'));
+      const dataDir = await mkdtemp(join(tmpdir(), 'channel-attachments-data-'));
+      tempDirs.push(dir, dataDir);
+      const h = await createHarness({
+        hold: false,
+        workspace: new Workspace({
+          mounts: {
+            '/': new LocalFilesystem({ basePath: dir }),
+            '/data': new LocalFilesystem({ basePath: dataDir }),
+          },
+        }),
+      });
+      const zip = binary('report.zip', 'application/zip', async () => ZIP_BYTES);
+      const userTurn = await deliverFiles(h, [zip]);
+
+      expect(userTurn).toMatch(/saved in the workspace at \/data\/channel-attachments\/[0-9a-f]+\/report\.zip\]/);
       expect(await readdir(dir)).toEqual([]);
     });
 

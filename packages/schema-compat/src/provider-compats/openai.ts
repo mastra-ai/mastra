@@ -7,17 +7,37 @@ import type { Schema } from '../json-schema';
 import { jsonSchema } from '../json-schema';
 import { SchemaCompatLayer } from '../schema-compatibility';
 import type { PublicSchema, ZodType } from '../schema.types';
-import { standardSchemaToJSONSchema, toStandardSchema } from '../standard-schema/standard-schema';
+import { toStandardSchema as wrapLegacyZod } from '../standard-schema/adapters/zod-v4';
+import {
+  JSON_SCHEMA_LIBRARY_OPTIONS,
+  isStandardSchema,
+  isStandardSchemaWithJSON,
+  standardSchemaToJSONSchema,
+  toStandardSchema,
+} from '../standard-schema/standard-schema';
 import type { StandardSchemaWithJSON } from '../standard-schema/standard-schema.types';
 import type { ModelInformation } from '../types';
 import {
   entriesValueSchema,
   localRefTarget,
   mapValueSchema,
+  prepareGroqObjects,
   rootMapEntriesSchema,
   toOpenAIJSONSchema,
   withoutMastraMarkers,
 } from './openai-schema';
+
+const groqOverride: typeof JSON_SCHEMA_LIBRARY_OPTIONS.override = ctx => {
+  const open = ctx.jsonSchema.additionalProperties === undefined;
+  JSON_SCHEMA_LIBRARY_OPTIONS.override(ctx);
+  if (open && ctx.jsonSchema.additionalProperties === false) delete ctx.jsonSchema.additionalProperties;
+  return undefined;
+};
+
+type GroqRead = {
+  visited: WeakMap<object, { decoded: object; schemas: Set<object> }>;
+  resolved: Map<object, Record<string, unknown>>;
+};
 
 type MapIssue = { type: 'invalidMapEntry' } | { type: 'ambiguousMap' } | { type: 'repeatedMapKey'; key: string };
 class MapInputError extends Error {
@@ -122,12 +142,22 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
 
   /** The schema sent to OpenAI, with `x-optional` markers for the properties for which strict mode added null. */
   #markedJSONSchema(schema: PublicSchema<any>, io: 'input' | 'output'): JSONSchema7 {
-    const jsonSchema = standardSchemaToJSONSchema(toStandardSchema(schema), { target: 'draft-07', io });
     const model = this.getModel();
+    const groq = !this.strictMode && model.provider.includes('groq');
+    // Zod 4.1 captures its override when the adapter is created, not at conversion time.
+    const standard =
+      groq && isStandardSchema(schema) && '_zod' in schema && !isStandardSchemaWithJSON(schema)
+        ? wrapLegacyZod(schema, { ...JSON_SCHEMA_LIBRARY_OPTIONS, override: groqOverride })
+        : toStandardSchema(schema);
+    const jsonSchema = standardSchemaToJSONSchema(standard, {
+      target: 'draft-07',
+      io,
+      override: groq ? groqOverride : undefined,
+    });
+    if (groq) prepareGroqObjects(jsonSchema);
     return toOpenAIJSONSchema(jsonSchema, {
       strict: this.strictMode,
       fineTuned: model.modelId?.startsWith('ft:') ?? false,
-      // Groq gets the strict rewrite for its own tool-call checks, but has no OpenAI size limits.
       enforceLimits: !model.provider.includes('groq'),
       responsesApi: model.provider.endsWith('.responses'),
     });
@@ -197,9 +227,25 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     schema: Record<string, unknown>,
     root: Record<string, unknown>,
     path: PropertyKey[] = [],
+    read: GroqRead | null = !this.strictMode && this.getModel().provider.includes('groq')
+      ? { visited: new WeakMap(), resolved: new Map() }
+      : null,
   ): unknown {
-    // If schema uses anyOf, find the variant matching the value for traversal
-    const resolved = this.#resolveAnyOf(derefLocal(schema, root), value, root);
+    // Use the reference target, not the temporary object created by branch selection.
+    const enclosing = derefLocal(schema, root, 0, read?.resolved);
+    if (read && value && typeof value === 'object') {
+      let state = read.visited.get(value);
+      if (!state) {
+        // Reuse a single decoded array across branches without writing into the input array.
+        state = { decoded: Array.isArray(value) ? value.slice() : value, schemas: new Set() };
+        read.visited.set(value, state);
+        read.visited.set(state.decoded, state);
+      }
+      if (state.schemas.has(enclosing)) return state.decoded;
+      state.schemas.add(enclosing);
+      value = state.decoded;
+    }
+    const resolved = this.#resolveAnyOf(enclosing, value, root);
 
     if (resolved['x-date'] === true && typeof value === 'string') {
       return new Date(value);
@@ -214,6 +260,7 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
         rootEntries as Record<string, unknown>,
         root,
         path,
+        read,
       );
     }
 
@@ -235,7 +282,7 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
         map.set(
           entry.key,
           typeof entryValue === 'object'
-            ? this.#traverse(entry.value, entryValue as Record<string, unknown>, root, [...path, entry.key])
+            ? this.#traverse(entry.value, entryValue as Record<string, unknown>, root, [...path, entry.key], read)
             : entry.value,
         );
       }
@@ -248,12 +295,17 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       if (!Array.isArray(value)) {
         return value;
       }
-      const items = resolved.items;
-      // Without an item schema (or with a boolean one) there is nothing to read the entries against.
-      if (!items || typeof items !== 'object' || Array.isArray(items)) {
-        return value;
-      }
-      return value.map((item, index) => this.#traverse(item, items as Record<string, unknown>, root, [...path, index]));
+      const tuple = resolved.prefixItems ?? (Array.isArray(resolved.items) ? resolved.items : undefined);
+      const rest = Array.isArray(resolved.items) ? resolved.additionalItems : resolved.items;
+      const decode = (item: unknown, index: number) => {
+        const schema = Array.isArray(tuple) ? (tuple[index] ?? rest) : rest;
+        return schema && typeof schema === 'object' ? this.#traverse(item, schema, root, [...path, index], read) : item;
+      };
+      if (!read) return value.map(decode);
+      value.forEach((item, index) => {
+        value[index] = decode(item, index);
+      });
+      return value;
     }
 
     const isObjectType =
@@ -274,7 +326,7 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       // A map's values may hold maps sent as entries, or dates, of their own.
       const obj = value as Record<string, unknown>;
       for (const key of Object.keys(obj)) {
-        obj[key] = this.#traverse(obj[key], mapValue as Record<string, unknown>, root, [...path, key]);
+        obj[key] = this.#traverse(obj[key], mapValue as Record<string, unknown>, root, [...path, key], read);
       }
       return obj;
     }
@@ -283,12 +335,20 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     }
 
     const obj = value as Record<string, unknown>;
+    const enclosingFields =
+      read && enclosing.oneOf
+        ? (enclosing.properties as Record<string, Record<string, unknown>> | undefined)
+        : undefined;
     const optionalProperties = (resolved['x-optional'] ?? []) as string[];
     for (const key in obj) {
       if (optionalProperties.includes(key) && obj[key] === null) {
         obj[key] = undefined;
       } else if (properties[key]) {
-        obj[key] = this.#traverse(obj[key], properties[key], root, [...path, key]);
+        const outer = enclosingFields?.[key];
+        if (outer && outer !== properties[key]) {
+          obj[key] = this.#traverse(obj[key], outer, root, [...path, key], read);
+        }
+        obj[key] = this.#traverse(obj[key], properties[key], root, [...path, key], read);
       }
     }
 
@@ -305,8 +365,9 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     value: unknown,
     root: Record<string, unknown>,
   ): Record<string, unknown> {
-    if (Array.isArray(schema.anyOf)) {
-      const nonNullVariants = (schema.anyOf as Record<string, unknown>[])
+    const variants = schema.anyOf ?? schema.oneOf;
+    if (Array.isArray(variants)) {
+      const nonNullVariants = (variants as Record<string, unknown>[])
         .map(s => derefLocal(s, root))
         .filter(s => s && s.type !== 'null');
 
@@ -325,6 +386,13 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
         const hasType = (variant: Record<string, unknown>, type: string) =>
           (Array.isArray(variant.type) ? (variant.type as string[]) : [variant.type]).includes(type);
         const matches = nonNullVariants.filter(variant => hasType(variant, valueType));
+        // Include enclosing keys before discriminator matching, or they look like unknown branch keys.
+        if (valueType === 'object' && schema.oneOf === variants && schema.properties) {
+          const candidates = matches.map(branch => mergeObjectFields(schema, branch));
+          const selected =
+            candidates.find(branch => fitsObject(branch, value as Record<string, unknown>, root)) ?? candidates[0];
+          if (selected) return selected;
+        }
         if (valueType === 'array' && matches.length > 1 && matches.some(m => entriesValueSchema(m) !== undefined)) {
           const candidates = matches.filter(branch => {
             const schema = { definitions: root.definitions, $defs: root.$defs, ...branch } as JSONSchema7;
@@ -363,6 +431,23 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
   }
 }
 
+/** Read the enclosing fields and the selected branch together, including omission markers. */
+function mergeObjectFields(inner: Record<string, unknown>, own: Record<string, unknown>) {
+  const merged: Record<string, unknown> = { ...inner, ...own };
+  if (inner.properties || own.properties) {
+    merged.properties = {
+      ...(inner.properties as Record<string, unknown>),
+      ...(own.properties as Record<string, unknown>),
+    };
+  }
+  if (inner.required || own.required) {
+    merged.required = [...new Set([...((inner.required as string[]) ?? []), ...((own.required as string[]) ?? [])])];
+  }
+  const optional = [...((inner['x-optional'] as string[]) ?? []), ...((own['x-optional'] as string[]) ?? [])];
+  merged['x-optional'] = optional.filter(key => !(merged.required as string[] | undefined)?.includes(key));
+  return merged;
+}
+
 /**
  * Whether object arguments fit an object branch: every key is one of its properties, every required key is present
  * (null counts for a field left out), and each `const` or `enum` property holds an allowed value.
@@ -386,28 +471,26 @@ function fitsObject(variant: Record<string, unknown>, value: Record<string, unkn
  * `allOf`, which zod emits around a `$ref` it marks optional, is merged with the node's own keywords, so its own
  * properties are still read.
  */
-function derefLocal(schema: Record<string, unknown>, root: Record<string, unknown>, hops = 0): Record<string, unknown> {
+function derefLocal(
+  schema: Record<string, unknown>,
+  root: Record<string, unknown>,
+  hops = 0,
+  cache?: GroqRead['resolved'],
+): Record<string, unknown> {
   if (!schema || hops >= 32) return schema;
   const { allOf } = schema;
   if (Array.isArray(allOf) && allOf.length === 1 && allOf[0] && typeof allOf[0] === 'object') {
+    const cached = cache?.get(schema);
+    if (cached) return cached;
     const { allOf: _, ...own } = schema;
-    const inner = derefLocal(allOf[0] as Record<string, unknown>, root, hops + 1);
-    const merged: Record<string, unknown> = { ...inner, ...own };
-    if (inner.properties || own.properties) {
-      merged.properties = {
-        ...(inner.properties as Record<string, unknown>),
-        ...(own.properties as Record<string, unknown>),
-      };
-    }
-    if (inner.required || own.required) {
-      merged.required = [...new Set([...((inner.required as string[]) ?? []), ...((own.required as string[]) ?? [])])];
-    }
-    const optional = [...((inner['x-optional'] as string[]) ?? []), ...((own['x-optional'] as string[]) ?? [])];
-    merged['x-optional'] = optional.filter(key => !(merged.required as string[] | undefined)?.includes(key));
-    return derefLocal(merged, root, hops + 1);
+    const inner = derefLocal(allOf[0] as Record<string, unknown>, root, hops + 1, cache);
+    const merged = mergeObjectFields(inner, own);
+    const result = derefLocal(merged, root, hops + 1, cache);
+    cache?.set(schema, result);
+    return result;
   }
   if (typeof schema.$ref !== 'string' || !schema.$ref.startsWith('#')) return schema;
   const target = localRefTarget(schema.$ref, root);
   if (!target || typeof target !== 'object') return schema;
-  return derefLocal(target as Record<string, unknown>, root, hops + 1);
+  return derefLocal(target as Record<string, unknown>, root, hops + 1, cache);
 }

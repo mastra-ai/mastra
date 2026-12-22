@@ -9,7 +9,7 @@ import {
   overviewOrder,
   splitPath,
   tileOpacity,
-} from './changes-overview';
+} from '@mastra/playground-ui/domains/factory';
 
 const change = (path: string, rest: Partial<WorkspaceChange> = {}): WorkspaceChange => ({
   path,

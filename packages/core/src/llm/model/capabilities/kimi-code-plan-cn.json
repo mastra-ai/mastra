@@ -10,18 +10,6 @@
   ],
   "structuredOutput": ["k3", "k3-256k", "k3.1-pro", "k3.1-pro-highspeed", "k3.2-flash", "kimi-for-coding-highspeed"],
   "reasoning": {
-    "k3.1-pro-highspeed": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "k3": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
     "kimi-for-coding": [
       {
         "type": "effort",
@@ -34,13 +22,25 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "k3.2-flash": [
+    "k3": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "k3.1-pro-highspeed": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
     "k3.1-pro": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "k3.2-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

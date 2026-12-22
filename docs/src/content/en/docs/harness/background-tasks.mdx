@@ -26,6 +26,8 @@ For tool calls that return fast, foreground execution using `agent.stream()` and
 
 Background tasks require a configured [storage](/docs/storage) backend on the Mastra instance. Tasks are persisted so they survive process restarts.
 
+Task storage and agent memory serve different purposes. Storage preserves task status, results, and suspension data. Configure [memory](/docs/memory/overview) on an agent when a later turn must recall a completed background result. Without agent memory, the task still completes, but a follow-up turn on a recreated or idle run can't reload the earlier result from the thread.
+
 :::
 
 ## Quickstart
@@ -36,8 +38,10 @@ Background tasks are off by default. Enable them by setting `backgroundTasks.ena
 import { Mastra } from '@mastra/core'
 import { LibSQLStore } from '@mastra/libsql'
 
+export const storage = new LibSQLStore({ id: 'storage', url: 'file:mastra.db' })
+
 export const mastra = new Mastra({
-  storage: new LibSQLStore({ id: 'storage', url: 'file:mastra.db' }),
+  storage,
   backgroundTasks: {
     enabled: true,
     globalConcurrency: 10,
@@ -293,10 +297,16 @@ The signal needs memory with a thread and resource. A task dispatched without th
 
 ## Subagents in the background
 
-Subagent invocations are dispatched as tool calls under the hood, so the same background configuration applies. The recommended pattern is to opt each subagent in on the supervisor, it's clearer and lets you tune `timeoutMs` per subagent in one place:
+Subagent invocations are dispatched as tool calls under the hood, so the same background configuration applies. The recommended pattern is to opt each subagent in on the supervisor. This is clearer and lets you tune `timeoutMs` per subagent in one place:
 
-```typescript title="src/mastra/agents/supervisor.ts"
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
 import { Agent } from '@mastra/core/agent'
+import { LibSQLStore } from '@mastra/libsql'
+import { Memory } from '@mastra/memory'
+import { researchAgent, writingAgent } from './agents/children'
+
+const storage = new LibSQLStore({ id: 'storage', url: 'file:mastra.db' })
 
 const supervisor = new Agent({
   id: 'supervisor',
@@ -305,6 +315,7 @@ const supervisor = new Agent({
   model: '__ROUTER_OPENAI_MODEL__',
   agents: { researchAgent, writingAgent },
   // highlight-start
+  memory: new Memory({ storage }),
   backgroundTasks: {
     tools: {
       researchAgent: { enabled: true, timeoutMs: 900_000 },
@@ -314,11 +325,20 @@ const supervisor = new Agent({
   // highlight-end
 })
 
-const stream = await supervisor.stream('Research AI in education and write an article', {
+export const mastra = new Mastra({
+  agents: { supervisor },
+  storage,
+  backgroundTasks: { enabled: true },
+})
+
+const agent = mastra.getAgent('supervisor')
+const stream = await agent.stream('Research AI in education and write an article', {
   memory: { thread: 't1', resource: 'u1' },
   untilIdle: true,
 })
 ```
+
+Use the same durable `storage` for the supervisor's `Memory` and the Mastra instance when possible. Background-task storage preserves each child's execution state. Supervisor memory preserves the parent transcript, including reconciled child results, so a continuation can recall results from multiple children and produce one final response. Separate durable stores can work, but both must survive restarts and use the same stable thread and resource identifiers.
 
 ### Inheriting from the subagent
 

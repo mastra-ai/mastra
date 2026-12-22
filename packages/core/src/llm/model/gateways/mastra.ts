@@ -9,11 +9,22 @@ import { MastraModelGateway } from './base.js';
 import type { ProviderConfig, GatewayLanguageModel } from './base.js';
 import { GATEWAY_AUTH_HEADER, MASTRA_USER_AGENT } from './constants.js';
 import { CATALOG_REFRESH_MS, CATALOG_RETRY_MS, RefreshingCache } from './refreshing-cache.js';
+import { registryFacts } from './registry-facts.js';
 
 export interface MastraGatewayConfig {
   apiKey?: string;
   baseUrl?: string;
   customFetch?: typeof globalThis.fetch;
+}
+
+/**
+ * The registry entry behind a gateway id. Most are OpenRouter's ids; the others are the maker's own, as
+ * `alibaba/<model>` is Alibaba's `<model>`.
+ */
+function describedBy(id: string) {
+  if (PROVIDER_REGISTRY['openrouter']?.models.includes(id)) return { provider: 'openrouter', modelId: id };
+  const slash = id.indexOf('/');
+  return { provider: id.slice(0, slash), modelId: id.slice(slash + 1) };
 }
 
 /**
@@ -142,8 +153,7 @@ export class MastraGateway extends MastraModelGateway {
 
   async fetchProviders(): Promise<Record<string, ProviderConfig>> {
     const isV2 = this.isV2();
-    const openrouterConfig = PROVIDER_REGISTRY['openrouter'];
-    let models = openrouterConfig?.models ?? [];
+    let models = PROVIDER_REGISTRY['openrouter']?.models ?? [];
     if (isV2) {
       const apiKey = await this.getApiKey();
       const baseUrl = this.getBaseUrl();
@@ -162,8 +172,7 @@ export class MastraGateway extends MastraModelGateway {
         name: 'Gateway',
         gateway: 'mastra',
         models: [...models],
-        // Static release dates describe the bundled registry, not the live v2 catalog.
-        modelReleaseDates: isV2 ? undefined : openrouterConfig?.modelReleaseDates,
+        ...registryFacts(models, describedBy),
         docUrl: 'https://mastra.ai/docs/gateway',
       },
     };

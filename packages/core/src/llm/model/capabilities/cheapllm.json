@@ -3,6 +3,12 @@
   "temperature": ["deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-1214"],
   "structuredOutput": ["deepseek-v4.1-flash-1214"],
   "reasoning": {
+    "deepseek-v4.1-flash-1017": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
     "deepseek-v4.1-flash-1214": [
       {
         "type": "effort",
@@ -10,12 +16,6 @@
       },
       {
         "type": "budget_tokens"
-      }
-    ],
-    "deepseek-v4.1-flash-1017": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
       }
     ]
   }

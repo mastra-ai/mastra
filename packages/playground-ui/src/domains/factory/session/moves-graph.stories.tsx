@@ -29,7 +29,7 @@ function history(stays: [string, number][], { live = false, endsAgo = 0 } = {}):
 }
 
 const meta: Meta<typeof MovesGraph> = {
-  title: 'Factory/MovesGraph',
+  title: 'Factory/Session/Moves Graph',
   component: MovesGraph,
   parameters: { layout: 'centered' },
   decorators: [

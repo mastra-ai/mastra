@@ -30,6 +30,7 @@ import type { Agent } from '../../agent';
 import { convertMessages, coreContentToString, MessageList } from '../../message-list';
 import type { SerializedMessageListState } from '../../message-list/state';
 import { isTerminalToolInvocationState } from '../../message-list/utils/tool-invocation-state';
+import { runHookEventId } from '../../run-hooks';
 import { undoSavedResponseMessages } from '../../save-queue/undo-saved-response-messages';
 import { restoreRunAgentScopes } from '../../scopes';
 import { TripWire } from '../../trip-wire';
@@ -38,9 +39,10 @@ import { isDurableAgentLike } from '../../types';
 import { assertExecutionOwned, isExecutionFenceError } from '../execution-fence';
 import { authorizeDurableMemory, getDurableMemoryAuthorizationChecks } from '../memory-fga';
 import { getLiveRunRequestContext, getRunRegistryEntry } from '../run-registry';
-import { toLiveStructuredOutputSchema } from '../structured-output-null-transform';
+import { restoreStructuredOutputSchema, toLiveStructuredOutputSchema } from '../structured-output-null-transform';
 import type { AgentFinishEventData, DurableAgenticWorkflowInput, RunRegistryEntry } from '../types';
 import { leavesOutputProcessorsToCaller } from '../utils/call-output-processors';
+import { fireDurableRunHooks } from '../utils/fire-run-hooks';
 import { installOutputProcessors } from '../utils/output-pipeline';
 import { resolveRuntimeDependencies } from '../utils/resolve-runtime';
 import { foldBackgroundResults } from './shared/background-results';
@@ -286,7 +288,7 @@ export async function runDurableFinishSideEffects({
   // it, a 'strict' failure already failed the step. Prefer the live config (keeps Zod refinements/transforms
   // and non-JSON fallback values). Remote and recovered runs only have the persisted config,
   // which is what cross-process observers use too.
-  const structuredOutput = initData.options?.structuredOutput;
+  const structuredOutput = restoreStructuredOutputSchema(initData.options?.structuredOutput);
   const structuredOutputText = resolveOutputText(messageList);
   const liveStructuredOutput = registryEntry?.structuredOutput;
   const structuredOutputSchema =
@@ -604,11 +606,27 @@ export async function runDurableFinishSideEffects({
 
     if (registryEntry?.streamThreadTitle) titleForStream = savedTitle;
 
-    // The user callback runs after the title is saved but never holds FINISH.
+    // Run hooks and the user callback run after the title is saved but never hold FINISH.
+    const { threadId, resourceId } = durableState;
     const onTitleGenerated = registryEntry?.onTitleGenerated;
     titleGeneration = savedTitle
       .then(async title => {
-        if (title && onTitleGenerated) await onTitleGenerated(title);
+        if (!title) return;
+        await fireDurableRunHooks(
+          'onTitleGenerated',
+          {
+            eventId: runHookEventId(runId, 'title'),
+            mastra: mastra as Mastra | undefined,
+            agentId: initData.agentId,
+            runId,
+            threadId,
+            resourceId,
+            requestContext: effectiveRequestContext,
+            title,
+          },
+          { agentVersionId: initData.agentVersionId, logger: effectiveLogger },
+        );
+        if (onTitleGenerated) await onTitleGenerated(title);
       })
       .catch(error => {
         effectiveLogger.error('[DurableAgent] Error in onTitleGenerated callback', { runId, error });

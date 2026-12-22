@@ -19,6 +19,7 @@
   "observability/mastra/src/execution-outcomes.compat.test.ts": "loads the built CJS output",
   "observability/mastra/src/exporters/span-previews.compat.test.ts": "loads the built CJS output",
   "packages/cli/src/commands/agents/agents.test.ts": "spawns the CLI, which imports built workspace packages",
+  "packages/cli/src/commands/agents/team.test.ts": "spawns the CLI, which imports built workspace packages",
   "packages/cli/src/commands/browsers/browsers.test.ts": "spawns the CLI, which imports built workspace packages",
   "packages/cli/src/commands/datasets/datasets.test.ts": "spawns the CLI, which imports built workspace packages",
   "packages/cli/src/commands/gateway/gateway.test.ts": "spawns the CLI, which imports built workspace packages",

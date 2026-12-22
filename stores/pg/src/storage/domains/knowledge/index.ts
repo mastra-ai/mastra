@@ -388,6 +388,10 @@ export class KnowledgePG extends KnowledgeStorage {
     await this.#checkLimits(this.#autoMigrate !== false);
   }
 
+  getTransactionStatementCount(): number | undefined {
+    return transactionClients.get(this)?.statementCount;
+  }
+
   override async transaction<T>(
     operation: (tx: KnowledgeStorage) => Promise<T>,
     options?: KnowledgeTransactionOptions,
