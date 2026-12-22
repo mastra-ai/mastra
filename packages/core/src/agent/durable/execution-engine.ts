@@ -3,7 +3,6 @@ import type { PubSub } from '../../events/pubsub';
 import { reachesOtherProcesses } from '../../events/reach';
 import type { IMastraLogger } from '../../logger';
 import type { Mastra } from '../../mastra';
-import type { MastraMemory } from '../../memory/memory';
 import type { ObservabilityContext } from '../../observability';
 import type { RequestContext } from '../../request-context';
 import type { MemoryStorage, WorkflowsStorage } from '../../storage';
@@ -16,7 +15,6 @@ import { AgentExecutionEngine } from '../execution-engine';
 import type { AgentRunLog, AgentRunOwner, SuspendedRequestContextLookup } from '../execution-engine';
 import type { DurableRunScopeGrant } from '../scopes';
 import { intersectDurableRunScopeGrants } from '../scopes';
-import { memoryStorageOf } from '../stored-signals';
 import type { AgentRunRecord } from '../streams/run-records';
 import { durableReplayOwnerKey, readAgentRunRecord, readDurableReplayOwner } from '../streams/run-records';
 import { LeaseThreadHold } from '../thread-hold';
@@ -55,8 +53,7 @@ import { getRunRegistryEntry } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun, savedWorkflowState } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
-import { ThreadStoreLookup } from './thread-admission';
-import type { AdmissionAnswer, FoundStore, SignalRunAdmissionStore } from './thread-admission';
+import type { AdmissionAnswer } from './thread-admission';
 import {
   isActiveSnapshot,
   lastIterationRunId,
@@ -155,7 +152,6 @@ const WORKFLOW_INPUT_ERROR_IDS = {
 export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   #workflow: DurableWorkflow | null = null;
   #warnedPersistencePolicy = false;
-  readonly #threadStores = new ThreadStoreLookup();
 
   /**
    * Warnings for default options this engine cannot honor when the agent inherits it from
@@ -747,39 +743,6 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       state: { [CONSUMED_SIGNAL_IDS_KEY]: consumedIds },
       fence,
     });
-  }
-
-  threadAdmissionStore(
-    memory: MastraMemory | undefined,
-    resolveMemory: () => Promise<MastraMemory | undefined>,
-    buses: () => (PubSub | undefined)[],
-  ): AdmissionAnswer {
-    const mastraStorage = this.mastra?.getStorage();
-    if (!memory || !mastraStorage) return undefined;
-
-    const memoryStorage = memory.hasOwnStorage ? memoryStorageOf(memory) : mastraStorage;
-    if (!memoryStorage) return undefined;
-
-    const found = this.#threadStores.find(mastraStorage, memoryStorage, resolveMemory);
-    if (!(found instanceof Promise)) return this.#usableStore(found, buses);
-
-    const pending = found.then(store => this.#usableStore(store, buses));
-    // Some callers never await it.
-    pending.catch(() => {});
-    return pending;
-  }
-
-  /** An in-memory store can't see a run that a bus carries to another process, so every bus must stay in this one. */
-  #usableStore(found: FoundStore, buses: () => (PubSub | undefined)[]): SignalRunAdmissionStore | undefined {
-    if (found === 'none') return undefined;
-    if (!found.inProcess) return found.store;
-
-    const mastraBus = this.mastra?.pubsub;
-    if (!mastraBus || reachesOtherProcesses(mastraBus)) return undefined;
-
-    // Read at every call: an agent's pubsub can be set after it was registered.
-    const leavesProcess = buses().some(bus => bus && reachesOtherProcesses(bus));
-    return leavesProcess ? undefined : found.store;
   }
 
   threadHold(options: ThreadHoldOptions, findStore: () => AdmissionAnswer): ThreadHold {

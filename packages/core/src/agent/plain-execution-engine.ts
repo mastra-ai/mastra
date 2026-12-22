@@ -97,11 +97,6 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
     return false;
   }
 
-  /** Plain runs take the thread lease. */
-  threadAdmissionStore(): undefined {
-    return undefined;
-  }
-
   threadHold(options: ThreadHoldOptions): ThreadHold {
     return new LeaseThreadHold(options);
   }
