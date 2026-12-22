@@ -103,6 +103,20 @@ export function mergeStepResult(
       ...(hasPendingMarker ? {} : (result as any)),
       output: mergedOutput,
     };
+    // The evented foreach marks an iteration that finished with null/undefined output, since a
+    // plain null slot means "still running". Once the foreach succeeds the marker is unwrapped.
+    if (merged.status === 'success') {
+      merged = {
+        ...merged,
+        output: mergedOutput.map(val =>
+          val && typeof val === 'object' && '__mastra_foreach_completed_null__' in val
+            ? (val as Record<string, unknown>).__mastra_foreach_completed_null__ === 'undefined'
+              ? undefined
+              : null
+            : val,
+        ),
+      };
+    }
     // A failed foreach stays failed with its first failure. Siblings settling from a read taken
     // before the failure landed would otherwise flip it back to running, and a later failure
     // would replace the error (and the failed index) the run fails with.

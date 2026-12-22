@@ -20,6 +20,20 @@ import type { ProcessorArgs } from './index';
 
 const FOREACH_QUEUED = '__mastra_foreach_queued__';
 
+// A finished iteration whose output is null/undefined. Plain null slots mean "still running",
+// so a completed null needs its own marker until the foreach completes and it is unwrapped.
+// Keep in sync with mergeStepResult in storage/workflow-snapshot.ts.
+const FOREACH_COMPLETED_NULL = '__mastra_foreach_completed_null__';
+
+export function wrapForeachIterationOutput(output: unknown): unknown {
+  return output == null ? { [FOREACH_COMPLETED_NULL]: output === null ? 'null' : 'undefined' } : output;
+}
+
+function unwrapForeachIterationOutput(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || !(FOREACH_COMPLETED_NULL in value)) return value;
+  return (value as Record<string, unknown>)[FOREACH_COMPLETED_NULL] === 'undefined' ? undefined : null;
+}
+
 export function isQueuedForeachIteration(value: unknown): value is { [FOREACH_QUEUED]: true; nestedRunId?: string } {
   return Boolean(value && typeof value === 'object' && FOREACH_QUEUED in value);
 }
@@ -589,7 +603,7 @@ async function advanceForEach(
   ) {
     currentResult.output = preservedForeachOutput.map((iterationResult: any) =>
       iterationResult?.status === 'success'
-        ? iterationResult.output
+        ? wrapForeachIterationOutput(iterationResult.output)
         : ({ [FOREACH_QUEUED]: true } as { [FOREACH_QUEUED]: true }),
     );
     // Drop failure records from the previous attempt so a replayed iteration that fails
@@ -750,10 +764,14 @@ async function advanceForEach(
         requestContext: withoutAuthToken(requestContext),
       });
       stepResults[getEntryId(step.step)] = result as StepResult<any, any, any, any>;
-    } else if (currentResult?.status !== 'success') {
+    } else if (
+      currentResult?.status !== 'success' ||
+      currentResult.output.some((r: unknown) => unwrapForeachIterationOutput(r) !== r)
+    ) {
       // Iteration step-ends keep the record 'running'; only here has every iteration settled.
       result = {
         ...currentResult,
+        output: currentResult.output.map(unwrapForeachIterationOutput),
         status: 'success',
         suspendedAt: undefined,
         startedAt: currentResult.startedAt ?? Date.now(),

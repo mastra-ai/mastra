@@ -86,6 +86,7 @@ import {
   evaluateLoopCondition,
   failedLoopStep,
   isQueuedForeachIteration,
+  wrapForeachIterationOutput,
   processWorkflowForEach,
   processWorkflowLoop,
 } from './loop';
@@ -5330,7 +5331,7 @@ export class WorkflowEventProcessor extends EventProcessor {
             ? prevResult
             : prevResult.status === 'failed'
               ? null
-              : (prevResult as any).output;
+              : wrapForeachIterationOutput((prevResult as any).output);
         const existingSuspendPayload = existingStepResult?.suspendPayload as any;
         const iterationSuspendPayload = prevResult.suspendPayload as any;
         const foreachOutput = [...(existingSuspendPayload?.__workflow_meta?.foreachOutput ?? [])];
