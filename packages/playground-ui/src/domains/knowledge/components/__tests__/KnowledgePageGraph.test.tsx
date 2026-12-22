@@ -704,6 +704,22 @@ describe('KnowledgePageGraph', () => {
         expect(onHover).toHaveBeenLastCalledWith(null);
       });
 
+      it('forgets the page under the pointer once it is no longer drawn, so keyboard focus shows again', () => {
+        const onHover = vi.fn();
+        const graph = (pages: KnowledgePagePayload[]) => (
+          <div style={{ width: 800, height: 600 }}>
+            <KnowledgePageGraph pages={pages} edges={[]} knownLinks={known} onHover={onHover} onSelect={() => {}} />
+          </div>
+        );
+        const { rerender } = renderWithProviders(graph(linked));
+        fireEvent.mouseEnter(dot('ticket'));
+        rerender(graph(linked.filter(({ id }) => id !== 'ticket')));
+        const wrapper = dot('faq').closest<HTMLElement>('.react-flow__node');
+        if (!wrapper) throw new Error('faq node not drawn');
+        fireEvent.focus(wrapper);
+        expect(onHover).toHaveBeenLastCalledWith('faq');
+      });
+
       it('draws links fetched for a hover without counting them, so the dots are not laid out again', () => {
         const withFar = [...linked, page('far', 'support', { name: 'Far', key: 'far' })];
         const fetched = [{ kind: 'link' as const, source: 'far', target: 'faq', count: 1 }];
