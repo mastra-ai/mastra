@@ -430,6 +430,9 @@ function DotNode({ data }: { data: PageNodeData }) {
 const COMPACT_CIRCLE_SIZE = 96;
 /** The share of a circle's width its text may use; a circle is narrower toward the top and bottom. */
 const CIRCLE_TEXT_SHARE = 0.74;
+/** The size of a circle's name: the `body-sm` text size, and `caption` in a compact circle. */
+const NAME_PX = 13;
+const COMPACT_NAME_PX = 12;
 
 /** A scope or page: its kind on top, its name below, both inside the circle; far pages draw as dots. */
 function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeData }>) {
@@ -443,7 +446,7 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
   const itemCount = sequence && !data.far ? sequenceItemCountLabel(page) : null;
   // A smaller circle gets smaller type and fewer lines, and the text keeps to the width of the circle's middle.
   const compact = size < COMPACT_CIRCLE_SIZE;
-  const fit = Math.max(4, Math.floor((size * CIRCLE_TEXT_SHARE) / (compact ? 7 : 7.5)));
+  const fit = (size * CIRCLE_TEXT_SHARE) / (compact ? COMPACT_NAME_PX : NAME_PX);
   const tip = circleTooltip(data, kind);
   const caption = circleCaption(data, kind);
   const showCaption = !data.far && (caption || data.level);
@@ -479,7 +482,7 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
             />
           ))
         : null}
-      <CircleTooltip label={circleHoverLabel(data, kind, fit, compact)}>
+      <CircleTooltip label={circleHoverLabel(data, kind, fit, compact)} name={scopeTitle(page)}>
         <div
           className={cn(
             'knowledge-circle flex size-full flex-col items-center justify-center gap-0.5 overflow-hidden rounded-full text-center [overflow-wrap:normal]',
@@ -639,9 +642,10 @@ function circleHoverLabel(data: PageNodeData, kind: string, fit: number, compact
   return cut ? name : undefined;
 }
 
-function CircleTooltip({ label, children }: { label: string | undefined; children: ReactElement }) {
-  if (!label) return children;
-  return <KnowledgeTooltip label={label}>{children}</KnowledgeTooltip>;
+/** Zoomed too far out to read, a circle hovers with its name even when nothing is cut. */
+function CircleTooltip({ label, name, children }: { label?: string; name: string; children: ReactElement }) {
+  const unreadable = useStore(state => state.transform[2] < READABLE_MIN_ZOOM);
+  return <KnowledgeTooltip label={label ?? (unreadable ? name : undefined)}>{children}</KnowledgeTooltip>;
 }
 
 /** What a page node is called for keyboard and screen readers: what its hover card says. */
@@ -913,7 +917,6 @@ const LEGEND_SWATCH = cn(
   raisedSurfaceStyle,
 );
 
-/** The line styles the graph draws, which its legend names. */
 type Point = { x: number; y: number };
 
 /**
@@ -979,6 +982,7 @@ function LegendMark({ children }: { children: ReactNode }) {
   );
 }
 
+/** The line styles the graph draws, which its legend names. */
 type EdgeStyleKey = 'out' | 'in' | 'mention' | 'link' | 'grant' | 'denial' | 'hierarchy';
 
 /** One legend entry: its mark in the shared column, then its label. */
