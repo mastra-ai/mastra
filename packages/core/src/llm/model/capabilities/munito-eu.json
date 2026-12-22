@@ -40,22 +40,10 @@
         "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "aleph-alpha/kolibri-1": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
     "zai-org/glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "qwen/qwen4-35b-a3b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "xhigh"]
       }
     ],
     "qwen/qwen3.8-27b": [
@@ -64,10 +52,21 @@
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "deepseek-ai/deepseek-v4-flash": [
+    "qwen/qwen4-35b-a3b": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["none", "low", "high", "xhigh"]
+      }
+    ],
+    "google/gemma-4-12b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "aleph-alpha/kolibri-1": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
       }
     ],
     "deepseek-ai/deepseek-v4.1-flash-1214": [
@@ -82,9 +81,10 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "google/gemma-4-12b": [
+    "deepseek-ai/deepseek-v4-flash": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ]
   }
