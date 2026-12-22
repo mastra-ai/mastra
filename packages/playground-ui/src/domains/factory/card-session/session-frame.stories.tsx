@@ -106,9 +106,15 @@ const renderViewer: WorkspaceViewerRenderer = ({ panel }) =>
     </PanelFrame>
   ) : null;
 
+const SIDEBAR_STORAGE_KEY = 'story-session-frame';
+
 const meta = {
   title: 'Factory/Session/Page Frame',
   component: SessionFrame,
+  // Toggling the sidebar saves its state, which would win over the story's own on the next visit.
+  beforeEach: () => {
+    localStorage.removeItem(`${SIDEBAR_STORAGE_KEY}:sidebar:state`);
+  },
   args: {
     slots: { title: 'Ledger CSV export', panel: sessionPanel },
     renderViewer,
@@ -116,7 +122,7 @@ const meta = {
   },
   decorators: [
     (Story, { parameters }) => (
-      <SidebarProvider defaultState={parameters.sidebar ?? 'default'} storageKey={`story-page-${parameters.sidebar}`}>
+      <SidebarProvider defaultState={parameters.sidebar ?? 'default'} storageKey={SIDEBAR_STORAGE_KEY}>
         <OverlaysProvider globalSearch>
           <FactorySession spies={spies} host={{ workspacePath: '/workspaces/ledger-export' }}>
             <div className="mx-auto h-screen" style={{ width: parameters.pageWidth ?? 'max(100%, 75rem)' }}>
@@ -183,7 +189,7 @@ export const PanelHidden: Story = {
 
 /** The page is too narrow for both, so the panel opens over the thread. */
 export const NarrowPage: Story = {
-  parameters: { pageWidth: 760 },
+  parameters: { pageWidth: 'min(100%, 47.5rem)' },
   play: async ({ canvasElement }) => {
     await userEvent.click(within(canvasElement).getByRole('button', { name: 'Session panel' }));
     const body = within(canvasElement.ownerDocument.body);

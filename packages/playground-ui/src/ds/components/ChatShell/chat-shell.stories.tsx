@@ -264,7 +264,11 @@ export const RunEndsReleasesRoom: Story = {
     );
     // Still releasing a moment later: the drift outlasts the scroller's trip. With reduced motion it closes at once.
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      await new Promise(resolve => setTimeout(resolve, 150));
+      const drift = live
+        .getAnimations()
+        .find(animation => animation instanceof CSSTransition && animation.transitionProperty === 'min-height');
+      if (!drift) throw new Error('Expected the room to close through a transition');
+      drift.currentTime = 150;
       await expect(live.getBoundingClientRect().height).toBeGreaterThan(window.innerHeight * 0.35);
     }
     await waitFor(() => expect(live.getBoundingClientRect().height).toBeLessThan(window.innerHeight * 0.35), {
@@ -395,7 +399,7 @@ function FloatingHeaderPage({ secondaryBar }: { secondaryBar?: ReactNode }) {
           <ChatShell.Viewport>
             <ChatShell.Content role="region" aria-label="Conversation" flush headroom>
               <ChatShell.Transcript className="flex-1">
-                {conversation.slice(0, 2).map(turn => (
+                {conversation.slice(0, 1).map(turn => (
                   <ChatShell.Turn key={turn.id} data-turn={turn.id} opensTurn>
                     <div className="py-3">
                       <TurnMessages turn={turn} />
@@ -417,10 +421,12 @@ function FloatingHeaderPage({ secondaryBar }: { secondaryBar?: ReactNode }) {
   );
 }
 
+/** Where the first turn sits with the thread at its start: on a short screen it opens scrolled to its end. */
 const firstTurnTop = (canvasElement: HTMLElement) => {
+  const viewport = canvasElement.querySelector<HTMLElement>('[data-slot="message-scroller-viewport"]');
   const turn = canvasElement.querySelector<HTMLElement>('[data-slot="chat-shell-turn"]');
-  if (!turn) throw new Error('Expected a turn');
-  return turn.getBoundingClientRect().top;
+  if (!viewport || !turn) throw new Error('Expected a turn in the chat scroll viewport');
+  return turn.getBoundingClientRect().top + viewport.scrollTop;
 };
 
 /** `headroom` clears the floating header, then leaves 24px of air above the first message. */

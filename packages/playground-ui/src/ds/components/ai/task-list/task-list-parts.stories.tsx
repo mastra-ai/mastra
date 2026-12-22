@@ -94,8 +94,12 @@ export const Progress: Story = {
     const progress = within(canvasElement).getByRole('progressbar', { name: 'Task completion' });
     await expect(progress).toHaveAttribute('aria-valuenow', '1');
     await expect(progress).toHaveAttribute('aria-valuemax', '3');
-    await userEvent.hover(progress);
-    await expect(await within(canvasElement.ownerDocument.body).findByText('1/3 completed')).toBeInTheDocument();
+    // On a fresh page the tooltip starts listening just after the first paint, so hover until it opens.
+    await waitFor(async () => {
+      await userEvent.unhover(progress);
+      await userEvent.hover(progress);
+      await expect(within(canvasElement.ownerDocument.body).getByRole('tooltip')).toHaveTextContent('1/3 completed');
+    });
   },
 };
 
