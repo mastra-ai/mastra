@@ -375,6 +375,59 @@ describe('MySQL workflow status index', () => {
     }
   });
 
+  it.each(['column', 'index'])('gives up on the %s when an open transaction holds the table', async missing => {
+    const setup = new MySQLStore({ ...TEST_CONFIG, id: `mysql-status-index-busy-${missing}` });
+    const pool = createPool({ ...TEST_CONFIG, connectionLimit: 1 });
+    const reader = createPool({ ...TEST_CONFIG, connectionLimit: 1 });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let release: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await setup.init();
+      const workflows = (await setup.getStore('workflows')) as WorkflowsMySQL;
+      await pool.query(DROP_INDEX);
+      if (missing === 'column') await pool.query(DROP_COLUMN);
+
+      const transaction = await reader.getConnection();
+      await transaction.beginTransaction();
+      await transaction.query('SELECT 1 FROM mastra_workflow_snapshot LIMIT 1');
+      let open = true;
+      const commit = async () => {
+        if (!open) return;
+        open = false;
+        await transaction.commit();
+        transaction.release();
+      };
+      // Lets the test fail instead of hanging when the build waits for the transaction.
+      release = setTimeout(() => void commit(), 8000);
+
+      const build = workflows.createDefaultIndexes();
+      await new Promise(resolve => setTimeout(resolve, 200));
+      await workflows.persistWorkflowSnapshot({
+        workflowName: 'wf',
+        runId: 'live',
+        snapshot: { status: 'running', context: {} } as any,
+      });
+      await build;
+      expect(open).toBe(true);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining(INDEX),
+        expect.objectContaining({ code: 'ER_LOCK_WAIT_TIMEOUT' }),
+      );
+
+      // The next startup finishes the job.
+      await commit();
+      await workflows.createDefaultIndexes();
+      await expect(pool.query(DROP_INDEX)).resolves.toBeDefined();
+      await workflows.createDefaultIndexes();
+    } finally {
+      clearTimeout(release);
+      warn.mockRestore();
+      await setup.close();
+      await pool.end();
+      await reader.end();
+    }
+  });
+
   it('lets runs be saved while the index builds', async () => {
     const setup = new MySQLStore({ ...TEST_CONFIG, id: 'mysql-status-index-online' });
     const pool = createPool({ ...TEST_CONFIG, connectionLimit: 1 });

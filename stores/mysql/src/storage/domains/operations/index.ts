@@ -384,13 +384,22 @@ export class StoreOperationsMySQL extends StoreOperations {
   }): Promise<void> {
     try {
       if (await this.hasIndex(table, name)) return;
+      const connection = await this.pool.getConnection();
       try {
-        await this.pool.query(columnSql);
-      } catch (error) {
-        // Left by an index build that did not finish, or just added by another process.
-        if ((error as { code?: string }).code !== 'ER_DUP_FIELDNAME') throw error;
+        // Reads and writes queue behind a statement that waits for the table, and by
+        // default it waits for a year. Give up instead: the next startup tries again.
+        await connection.query('SET SESSION lock_wait_timeout = 1');
+        try {
+          await connection.query(columnSql);
+        } catch (error) {
+          // Left by an index build that did not finish, or just added by another process.
+          if ((error as { code?: string }).code !== 'ER_DUP_FIELDNAME') throw error;
+        }
+        await connection.query(indexSql);
+      } finally {
+        // Closed rather than released, so the short timeout does not stay in the pool.
+        connection.destroy();
       }
-      await this.pool.query(indexSql);
       this.schemaSnapshot?.indexes.add(indexKey(table, name));
     } catch (error) {
       // Log but don't throw - indexes are performance optimizations
