@@ -22,7 +22,6 @@
  *   {"cmd":"recover","runId":...}          -> recovered {reply, types, error?}
  *   {"cmd":"subscribe"}                    -> sub {part, runId, ...} per part a thread subscriber reads
  *   {"cmd":"history"}                      -> history {activeRunId}     (what a client opening the thread is shown)
- *   {"cmd":"shutdown"}                     -> shut                      (the server stops as in a deploy, and stays up)
  * and reports model-open/model-close {who, ...}, pay-executed, thread-lease {method} (any PubSub lease call on the
  * thread's key), and admission-refused (each time the store answers this process that another run holds the thread;
  * the test uses it only to know a turn reached the gate). It exits when stdin closes.
@@ -647,10 +646,6 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
   async park(cmd) {
     const out = await agent.stream(cmd.text, { ...options, ...caller() });
     emit('parked', { runId: out.runId, ...(await drain(out, true)) });
-  },
-  async shutdown() {
-    await mastra.shutdown();
-    emit('shut');
   },
   async transient(cmd) {
     const sent = agent.sendSignal({ type: 'user', contents: cmd.text, transient: true }, target);
