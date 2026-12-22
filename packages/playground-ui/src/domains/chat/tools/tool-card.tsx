@@ -1,4 +1,5 @@
 import { useMcpAppTools } from '@mastra/react/hooks/mcps';
+import { useAnswerVaultRequest, useVaultRequest } from '@mastra/react/hooks/vault';
 import { useCallback, useContext, useMemo } from 'react';
 import { AgentBadgeWrapper } from './badges/agent-badge-wrapper';
 import { FileTreeBadge } from './badges/file-tree-badge';
@@ -10,6 +11,8 @@ import { ToolBadge } from './badges/tool-badge';
 import { ToolResumeAnswer } from './badges/tool-resume-answer';
 import { useDeferredInputRequest } from './badges/use-deferred-input-request';
 import { useWorkflowStream, WorkflowBadge } from './badges/workflow-badge';
+import { credentialRequestId } from './credential-request';
+import { CredentialRequestTool, CredentialRequestToolError } from './credential-request-tool';
 import { suspendedMcpInputRequest } from './mcp-input-request';
 import { SubmitPlanTool } from './submit-plan-tool';
 import { ToolResultMedia } from './tool-result-media';
@@ -199,6 +202,11 @@ export const ToolCardInner = ({
             readOnly={readOnly}
           />
         );
+      case 'credential_request': {
+        const requestId = credentialRequestId(suspension?.suspendPayload);
+        if (readOnly || isNetwork || !requestId) break;
+        return <CredentialRequestCard key={requestId} toolCallId={toolCallId} requestId={requestId} />;
+      }
       case 'submit_plan':
         return (
           <SubmitPlanTool
@@ -411,4 +419,23 @@ export const ToolCardInner = ({
       </>
     );
   }
+};
+
+/** Hosts the credential form: it reads the request and sends the answer, the form only draws them. */
+const CredentialRequestCard = ({ toolCallId, requestId }: { toolCallId: string; requestId: string }) => {
+  const { data: request, error } = useVaultRequest({ requestId, queryOptions: { retry: false } });
+  const { mutateAsync, reset } = useAnswerVaultRequest({ requestId });
+
+  if (request) {
+    return (
+      <CredentialRequestTool
+        toolCallId={toolCallId}
+        request={request}
+        // A settled mutation keeps its variables, here the secret: drop them whether or not it saved.
+        onSubmit={answer => mutateAsync(answer).finally(reset)}
+        onDecline={() => mutateAsync('decline')}
+      />
+    );
+  }
+  return error ? <CredentialRequestToolError toolCallId={toolCallId} requestId={requestId} error={error} /> : null;
 };

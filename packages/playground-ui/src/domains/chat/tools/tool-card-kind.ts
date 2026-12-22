@@ -6,6 +6,7 @@ import { KNOWLEDGE_TOOLS } from './badges/knowledge-card-data';
 import { sandboxExit } from './badges/workspace-data-parts';
 import { getCodeModeCall } from './code-mode';
 import { CONNECT_PROMPT_TOOL_NAME } from './connect-prompt-tool-id';
+import { credentialRequestId, REQUEST_CREDENTIAL_TOOL_NAME } from './credential-request';
 import { suspendedMcpInputRequest } from './mcp-input-request';
 import { SUBMIT_PLAN_TOOL_ID } from './submit-plan-tool-id';
 import type { DataMessagePart } from './tool-card';
@@ -20,6 +21,7 @@ export type ToolCardKind =
   | 'observation'
   | 'ask_user'
   | 'connect_prompt'
+  | 'credential_request'
   | 'submit_plan'
   | 'mcp_input_request'
   | 'background'
@@ -147,6 +149,14 @@ export function toolCardKind(
     (isConnectPromptPayload(output) || isConnectPromptPayload(suspended?.suspendPayload))
   ) {
     return 'connect_prompt';
+  }
+  // Paused only: a settled call holds just a reference, which the plain badge shows.
+  if (
+    toolName === REQUEST_CREDENTIAL_TOOL_NAME &&
+    !isSettledState(state) &&
+    credentialRequestId(ownSuspendPayload(suspended, toolCallId))
+  ) {
+    return 'credential_request';
   }
   if (
     toolName === SUBMIT_PLAN_TOOL_ID ||
