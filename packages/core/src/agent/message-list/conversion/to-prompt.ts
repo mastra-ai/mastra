@@ -440,7 +440,8 @@ function isRemoteUrl(data: string): boolean {
 export function aiV5PromptToAIV6Prompt(prompt: LanguageModelV2Prompt): LanguageModelV2Prompt {
   return convertToolResultContent(prompt, (contentPart, partType, mediaType) => {
     if (partType !== `media`) return contentPart;
-    const isImage = mediaType.startsWith(`image/`);
+    // MIME types are case-insensitive (RFC 2045), e.g. a forwarded `Content-Type: IMAGE/PNG`.
+    const isImage = mediaType.toLowerCase().startsWith(`image/`);
     const data = contentPart.data as string;
     const remoteUrl = isRemoteUrl(data) ? parseUrl(data) : undefined;
     if (remoteUrl) {

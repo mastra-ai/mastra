@@ -41,6 +41,23 @@ describe('aiV5PromptToAIV6Prompt tool-result content', () => {
     ]);
   });
 
+  // #34251 — MIME types are case-insensitive (RFC 2045); IMAGE/PNG must still be an image.
+  it('classifies media parts with uppercase or mixed-case image MIME types as images', () => {
+    const result = aiV5PromptToAIV6Prompt(
+      toolResultPrompt([
+        { type: 'media', data: 'aGVsbG8=', mediaType: 'IMAGE/PNG' },
+        { type: 'media', data: 'aGVsbG8=', mediaType: 'Image/Png' },
+        { type: 'media', data: 'https://example.com/radar.png', mediaType: 'Image/Png' },
+      ]),
+    );
+
+    expect(firstOutputValue(result)).toEqual([
+      { type: 'image-data', data: 'aGVsbG8=', mediaType: 'IMAGE/PNG' },
+      { type: 'image-data', data: 'aGVsbG8=', mediaType: 'Image/Png' },
+      { type: 'image-url', url: 'https://example.com/radar.png', mediaType: 'Image/Png' },
+    ]);
+  });
+
   it('passes image-url and file-url parts through untouched', () => {
     const imagePart = {
       type: 'image-url',
