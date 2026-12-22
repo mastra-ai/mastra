@@ -3145,6 +3145,17 @@ export class MessageList {
         }
       } else if (!exists) {
         this.appendMessage(messageV2);
+      } else {
+        // The list keeps its own copy of an unchanged message, so only that copy may be tracked as unsaved:
+        // clear.input.db() returns the tracked messages, and a second object with this id would be saved
+        // alongside the first. A separate copy adds nothing when the listed one is already saved or waiting
+        // to be. Re-adding the listed object itself still marks it unsaved: callers change it in place and
+        // add it again to save the change. Context is never saved, so it moves to the incoming source.
+        const listed = this.getMessageById(messageV2.id) ?? messageV2;
+        const isTracked =
+          this.memoryMessages.has(listed) || this.newUserMessages.has(listed) || this.newResponseMessages.has(listed);
+        if (listed === messageV2 || !isTracked) this.pushMessageToSource(listed, messageSource);
+        return this;
       }
 
       this.pushMessageToSource(messageV2, messageSource);
