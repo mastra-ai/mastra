@@ -189,14 +189,13 @@ export class OrchestrationWorker extends MastraWorker {
 
     this.#releaseConsumer?.();
     this.#releaseConsumer = undefined;
-    try {
-      if (this.#transport) {
-        await this.#transport.stop(options);
-        this.#transport = undefined;
-      }
-    } finally {
-      this.#running = false;
+    // Only clear running state once the transport has actually unsubscribed;
+    // a failed stop leaves the worker running so a retry can finish teardown.
+    if (this.#transport) {
+      await this.#transport.stop(options);
+      this.#transport = undefined;
     }
+    this.#running = false;
   }
 
   /** True once started, and while a start is in flight, so callers that gate stop() on it don't skip a starting worker. */
