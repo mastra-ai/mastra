@@ -21,6 +21,7 @@ function admittingStorage() {
   // Hides that it is in memory: an in-memory store never admits as a shared one, whatever it says.
   const memory = new InMemoryMemory({ db: new InMemoryDB() });
   Object.defineProperty(memory, '__inMemoryDb', { value: undefined });
+  Object.defineProperty(storage.stores.workflows, '__inMemoryDb', { value: undefined });
   Object.defineProperty(memory, 'pendingSignalsSharedAcrossProcesses', { value: true });
   memory.tryAdmitSignalRun = async () => {
     throw new Error('admission itself is not exercised here');
@@ -79,7 +80,7 @@ describe('what an agent does with the store of its threads', () => {
   it('a stop while the lookup fails reaches the run on the lease, and fails when the lease names none', async () => {
     const admitting = admittingStorage();
     const pubsub = new EventEmitterPubSub();
-    const { agent } = nativeAgent(new MockMemory({ storage: admitting.storage }), new InMemoryStore(), pubsub);
+    const { agent } = nativeAgent(new MockMemory({ storage: admitting.storage }), admittingStorage().storage, pubsub);
     vi.spyOn(admitting.storage, 'getStore').mockRejectedValue(new Error('storage unavailable'));
     const target = { threadId: 'thread', resourceId: 'resource' };
     await expect(agent.__abortThreadStreamAcrossProcesses(target)).rejects.toThrow('storage unavailable');
@@ -91,7 +92,7 @@ describe('what an agent does with the store of its threads', () => {
   // `maySignalsBeStored` reads only a settled answer, so it starts a lookup it never awaits.
   it('a failed lookup that only a non-waiting reader started is no unhandled rejection, and a waiting caller still gets it', async () => {
     const admitting = admittingStorage();
-    const { agent } = nativeAgent(new MockMemory({ storage: admitting.storage }), new InMemoryStore());
+    const { agent } = nativeAgent(new MockMemory({ storage: admitting.storage }), admittingStorage().storage);
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);
     process.on('unhandledRejection', onUnhandled);
@@ -129,7 +130,7 @@ describe('memory given as a function of the request context', () => {
   it('is admitted by the store of the memory it returns, and never called without a request context', async () => {
     const admitting = admittingStorage();
     const { calls, resolve } = perTenant(new MockMemory({ storage: admitting.storage }));
-    const { agent } = nativeAgent(resolve, new InMemoryStore());
+    const { agent } = nativeAgent(resolve, admittingStorage().storage);
 
     const memory = new CallMemory(agent, tenant());
     expect(await agent.__findThreadStore(memory)).toBe(admitting.memory);
@@ -281,7 +282,7 @@ describe('closing the stored signals of a parked run being aborted', () => {
 
   it('reads the run of an admitted agent in a process that has not resolved its admission yet', async () => {
     const admitting = admittingStorage();
-    const mastraStorage = new InMemoryStore();
+    const { storage: mastraStorage } = admittingStorage();
     const { agent } = nativeAgent(new MockMemory({ storage: admitting.storage }), mastraStorage);
     const { reads } = workflowsCalls(mastraStorage);
 
