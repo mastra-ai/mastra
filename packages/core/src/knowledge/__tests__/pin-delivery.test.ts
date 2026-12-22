@@ -242,7 +242,7 @@ describe('Knowledge pin text under pressure', () => {
         parentId: scope.id,
         key: 'guide',
         name: 'Guide',
-        body: 'Important guidance. '.repeat(700),
+        body: 'Important guidance.',
         provenance: host,
       });
     for (const [i, size] of sizes.entries()) {
@@ -326,9 +326,98 @@ describe('configured pin reservations', () => {
     const pins = await context(120, true);
     expect(pins[0]?.text).toContain('knowledge_list from: "org:acme"');
   });
-  it('counts omitted pins even when full excerpt reservations do not fit', async () => {
+  it('excludes stored text when the configured guide alone exceeds the budget', async () => {
     const pins = await context(100);
     expect(pins.at(-1)?.id).toBe(PIN_OVERFLOW_ID);
-    expect(pins[1]?.text).toContain('Stored text.');
+    expect(pins).toHaveLength(2);
+    expect(pins[1]?.text).toMatch(/2 more|first.*second|second.*first/);
+  });
+});
+
+describe('configured and stored pin budgets', () => {
+  async function fixture(words: number[], list: boolean, stored: number[]) {
+    const storage = new InMemoryStore();
+    const pages = (await storage.getStore('knowledge'))!;
+    const { scope } = await pages.materializeScope({
+      address: 'org:acme',
+      declaration: 'org:$orgId',
+      name: 'Org',
+      provenance: host,
+    });
+    const ids: string[] = [];
+    for (const [i, size] of [...words, ...stored].entries()) {
+      const page = await pages.createPage({
+        parentId: scope.id,
+        key: `p${i}`,
+        name: `Pin${i}` + (size > 100 ? ' label'.repeat(35) : ''),
+        body: `Text${i} ` + 'word '.repeat(size),
+        provenance: host,
+      });
+      if (i >= words.length) ids.push(page.id);
+    }
+    const config = [...words.map((_, i) => `org:$orgId#p${i}`), ...(list ? [{ list: 'org:$orgId' }] : [])];
+    const read = (maxTokens: number) =>
+      new Knowledge({
+        storage,
+        scopes: { ...scopes, 'org:$orgId': { ...knowledgeMemoryScopes()['org:$orgId'], pinnedContext: config } },
+        pinnedContext: { maxTokens },
+      }).getPinnedContext({ principals: ['org:acme'], read: true });
+    const whole = await read(20000);
+    for (const pageId of ids) await pages.addPinAudience({ pageId, audience: ['org:acme'], createdBy: 'host' });
+    return { whole, read };
+  }
+  const cost = (pins: { text: string }[]) => pins.reduce((sum, p) => sum + estimateTokenCount(p.text), 0);
+  it.each([{ words: [] }, { words: [340, 80] }])(
+    'keeps fitting configured entries intact even when only the count can overflow: %j',
+    async ({ words }) => {
+      const { whole, read } = await fixture(words, !words.length, [700, 700]);
+      const pins = await read(cost(whole) + 1);
+      expect(pins.slice(0, -1).map(p => p.text)).toEqual(whole.map(p => p.text));
+      expect(pins.at(-1)?.text).toBe('2 more pinned');
+    },
+  );
+  it('shares only between configured entries when they exceed the budget', async () => {
+    const { read } = await fixture([800, 700], false, Array<number>(8).fill(600));
+    const pins = await read(500);
+    expect(pins).toHaveLength(3);
+    for (const pin of pins.slice(0, 2)) expect(estimateTokenCount(pin.text)).toBeGreaterThan(240);
+    expect(pins[2]?.text).toBe('8 more pinned');
+  });
+  it('preserves rank, refs and omitted counts across seeded mixed budgets', async () => {
+    let seed = 71423;
+    const roll = (n: number) => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % n;
+    for (let trial = 0; trial < 32; trial++) {
+      const sizes = (n: number) => Array.from({ length: n }, () => [1, 15, 210, 810][roll(4)]!);
+      const words = sizes(roll(3));
+      const stored = sizes(2 + roll(7));
+      const { whole, read } = await fixture(words, trial % 2 === 0, stored);
+      const all = await read(20000);
+      const budget = 160 + roll(600);
+      const pins = await read(budget);
+      const summary = pins.find(p => p.id === PIN_OVERFLOW_ID)?.text;
+      const entries = pins.filter(p => p.id !== PIN_OVERFLOW_ID);
+      expect(entries.map(p => p.id)).toEqual(all.slice(0, entries.length).map(p => p.id));
+      if (cost(whole) <= budget)
+        expect(entries.slice(0, whole.length).map(p => p.text)).toEqual(whole.map(p => p.text));
+      else {
+        expect(entries).toHaveLength(whole.length);
+        for (const pin of entries) expect(cost([pin])).toBeLessThanOrEqual(Math.floor(budget / whole.length));
+      }
+      expect(cost(entries)).toBeLessThanOrEqual(budget);
+      if (cost(pins) > budget) {
+        expect(entries).toHaveLength(whole.length);
+        expect(summary).toBe(`${stored.length} more pinned`);
+      }
+      const omitted = all.slice(entries.length);
+      const named = omitted.filter(p => summary?.includes(p.name!));
+      expect(named.length + Number(summary?.match(/(\d+) more/)?.[1] ?? 0)).toBe(omitted.length);
+      for (const [i, pin] of entries.entries()) {
+        if (pin.text === all[i]!.text || pin.text.includes('knowledge_list')) continue;
+        expect(pin.text).toContain(all[i]!.text.match(/org:acme#p\d+/)![0]);
+        if (i >= whole.length) {
+          for (const later of entries.slice(i + 1)) expect(cost([later])).toBeLessThanOrEqual(52);
+        }
+      }
+    }
   });
 });
