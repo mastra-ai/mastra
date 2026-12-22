@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { renderWithProviders } from '../../../../test/render';
@@ -40,26 +41,41 @@ const billing = page('billing', 'org', {
   position: 'a1',
   body: Array.from({ length: 40 }, (_, line) => `Refund rule ${line + 1}.`).join('\n\n'),
 });
-const pages = [org, onboarding, billing];
+// A timeline whose host-rendered item list opens a popup through a portal, outside the explorer's DOM.
+const releases = page('releases', 'org', { name: 'Releases', position: 'a2', sequence: { orderBy: 'timeline' } });
+const pages = [org, onboarding, billing, releases];
 
 const ok = <T,>(data: T): KnowledgeExplorerQueryState<T> => ({ data, isPending: false, isError: false, error: null });
 const idle: KnowledgeExplorerQueryState<never> = { isPending: false, isError: false, error: null };
 
 function detail(pageId: string): KnowledgeExplorerPageDetail {
   const target = pages.find(candidate => candidate.id === pageId) ?? onboarding;
-  return { page: target, notes: [], ancestors: target.parentId ? [org] : [], related: [] };
+  return {
+    page: target,
+    notes: [],
+    ancestors: target.parentId ? [org] : [],
+    related: [],
+    sequence: target.sequence,
+  };
 }
 
 const source: KnowledgeExplorerSource = {
   usePage: pageId => (pageId ? ok(detail(pageId)) : idle),
   useSearch: () => ({ data: { results: [] } }),
+  renderSequence: () => createPortal(<button type="button">Popup action</button>, document.body),
 };
 
 const graph = { pages, edges: [], pinnedIds: [], truncated: false };
 
 // Every case starts on Onboarding; the explorer's own contract uses null for "nothing selected".
-function Host({ initialView = 'graph' }: { initialView?: KnowledgeExplorerView }) {
-  const [selected, setSelected] = useState<string | null>('onboarding');
+function Host({
+  initial = 'onboarding',
+  initialView = 'graph',
+}: {
+  initial?: string;
+  initialView?: KnowledgeExplorerView;
+}) {
+  const [selected, setSelected] = useState<string | null>(initial);
   const [view, setView] = useState<KnowledgeExplorerView>(initialView);
   return (
     <>
@@ -140,10 +156,22 @@ describe('KnowledgePageExplorer Escape from the page view', () => {
     expect(view()).toBe('page');
   });
 
-  it('ignores an Escape from a portaled popup outside the page', () => {
+  it('leaves an Escape from a popup portaled out of the page to that popup', () => {
+    renderWithProviders(<Host initial="releases" />);
+    fireEvent.click(node('releases'));
+    expect(view()).toBe('page');
+    const popup = screen.getByRole('button', { name: 'Popup action' });
+    popup.focus();
+    fireEvent.keyDown(popup, { key: 'Escape' });
+    expect(view()).toBe('page');
+  });
+
+  it('stays on a page opened from the tree after an earlier one was opened from the graph', () => {
     renderWithProviders(<Host />);
     fireEvent.click(node('onboarding'));
-    fireEvent.keyDown(document.body, { key: 'Escape' });
+    fireEvent.click(within(screen.getByRole('tree', { name: 'Knowledge pages' })).getByText('Billing and refunds'));
+    expect(screen.getByTestId('selected').textContent).toBe('billing');
+    fireEvent.keyDown(pageRegion(), { key: 'Escape' });
     expect(view()).toBe('page');
   });
 });

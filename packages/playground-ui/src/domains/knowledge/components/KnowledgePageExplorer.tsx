@@ -1505,18 +1505,20 @@ export function KnowledgePageExplorer({
     setHistory(current => current.slice(0, -1));
     onSelect(backTo);
   };
+  // A page opened from a graph node (or its drawer) closes back to the graph on Escape, focused on its node.
+  // Every other way in clears it, so a page opened from the tree or a link never jumps to the graph.
+  const [openedFromGraph, setOpenedFromGraph] = useState(false);
   const openPage = (pageId: string, itemId?: string) => {
+    setOpenedFromGraph(false);
     if (itemId === undefined) onSelect(pageId);
     else onSelect(pageId, itemId);
     onViewChange('page');
   };
-  // A page opened from a graph node (or its drawer) closes back to the graph on Escape, focused on its node.
-  const [openedFromGraph, setOpenedFromGraph] = useState(false);
   const openFromGraph = (pageId: string) => {
     // The node unmounts with the graph, so focus would fall to the body; it goes to the view tab instead.
     focusTabOnPageOpen.current = true;
-    setOpenedFromGraph(true);
     openPage(pageId);
+    setOpenedFromGraph(true);
   };
   const returnToGraph = () => {
     const pageId = selectedPageId;
