@@ -367,3 +367,55 @@ it('batches incoming links when a late parent moves sixty children', async () =>
   expect(save.receipt).not.toHaveProperty('fallback');
   expect(save.statements).toBeLessThan(250);
 });
+
+function linkedMoves(): CapturedFlush[] {
+  const children = Array.from({ length: 12 }, (_, i) => ({
+    sourceId: `child-${i}`,
+    title: `Child ${i}`,
+    body: 'Child',
+  }));
+  let seed = 47;
+  const references: KnowledgeImporterOp[] = Array.from({ length: 504 }, (_, i) => {
+    seed = (seed * 48271) % 2147483647;
+    return {
+      op: 'upsert',
+      item: {
+        sourceId: `ref-${i}`,
+        title: `Ref ${i}`,
+        body: 'Reference',
+        links: [{ sourceId: `child-${seed % children.length}` }],
+      },
+    };
+  });
+  return [
+    {
+      ops: [...children, { sourceId: 'parent', title: 'Parent', body: 'Parent' }].map(item => ({ op: 'upsert', item })),
+    },
+    { ops: references.slice(0, 250) },
+    { ops: references.slice(250) },
+    {
+      ops: [
+        ...children.map(item => ({ op: 'upsert' as const, item: { ...item, parent: 'parent' } })),
+        {
+          op: 'upsert',
+          item: { sourceId: 'ref-0', title: 'Ref 0', body: 'Changed', links: [{ sourceId: 'child-0' }] },
+        },
+        { op: 'remove', sourceId: 'ref-1' },
+        { op: 'upsert', item: { sourceId: 'invalid', title: 'Invalid', body: 'Invalid', path: [] } },
+      ],
+    },
+  ];
+}
+
+it('keeps a save with more than 500 linking pages batched and equivalent to serial writes', async () => {
+  const shape = linkedMoves();
+  const batched = await replay('grouped_moves', shape);
+  const save = batched.results.find(row => row.ops === 15)!;
+  expect(save.receipt.moved).toBe(12);
+  expect(save.receipt.refused).toHaveLength(1);
+  expect(save.receipt).not.toHaveProperty('fallback');
+  expect(save.statements).toBeLessThan(800);
+  const serial = await itemByItem(() => replay('serial_moves', shape));
+  expect(batched.results.map(row => row.receipt)).toEqual(serial.results.map(row => row.receipt));
+  expect(await dump('grouped_moves')).toEqual(await dump('serial_moves'));
+});
