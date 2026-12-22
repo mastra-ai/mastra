@@ -13,6 +13,12 @@ export type SignalRunAdmissionStore = MemoryStorage & Required<Pick<MemoryStorag
 
 type AdmissionAnswer = SignalRunAdmissionStore | undefined;
 
+/**
+ * The stored message a follow-up starts with. Its admission takes the message's row; when the row no longer waits
+ * (another run took it, or it was cancelled), the admission sets `gone` and refuses the run.
+ */
+export type StoredStartInput = { signal: { id: string }; gone?: boolean };
+
 /** `store`, when it admits signal runs for every process of a deployment and fences run writes. */
 export async function admissionStoreOf(store: MemoryStorage | undefined): Promise<SignalRunAdmissionStore | undefined> {
   if (!store || typeof store.tryAdmitSignalRun !== 'function' || !store.pendingSignalsSharedAcrossProcesses) {

@@ -57,7 +57,7 @@ import { openStepsOfCrashedSegment } from './segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun, readConsumedSignalIds } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
 import { admissionStoreOf, endedRunStatus } from './thread-admission';
-import type { SignalRunAdmissionStore } from './thread-admission';
+import type { SignalRunAdmissionStore, StoredStartInput } from './thread-admission';
 import type {
   DurableAgentActiveRun,
   DurableAgentListActiveRunsOptions,
@@ -147,6 +147,7 @@ interface ThreadAdmission {
   logger?: IMastraLogger;
   /** `recovery`: one attempt, no wait and no retirement (a recovery of a run that already held the thread). */
   mode?: 'start' | 'resume' | 'recovery';
+  storedInput?: StoredStartInput;
 }
 
 /** What a start, resume or recovery passes to its engine's thread admission; see `threadAdmission`. */
@@ -160,6 +161,7 @@ export interface ThreadAdmissionRun {
   recoverHolder: (runId: string, agentId: string) => Promise<boolean>;
   abortSignal?: AbortSignal;
   logger?: IMastraLogger;
+  storedInput?: StoredStartInput;
 }
 
 /** Admits a run to `thread`; see `DefaultAgentExecutionEngine.#admitThreadRun`. */
@@ -179,7 +181,23 @@ type HolderVerdict =
 // crashed run, not to the contender that found it.
 const runOutsideCallerContext = AsyncLocalStorage.snapshot();
 
-const admitArgs = (admission: ThreadAdmission) => (admission.mode === 'resume' ? { resume: true } : {});
+/** One admission attempt. Refuses the run for good when the stored message it starts with no longer waits. */
+async function tryAdmit(admission: ThreadAdmission, predecessor?: { fence: RunFence; consumedIds: string[] }) {
+  const { store, threadId, resourceId, fence, mode, storedInput } = admission;
+  const result = await store.tryAdmitSignalRun({
+    threadId,
+    resourceId,
+    fence,
+    ...(predecessor ? { predecessor } : {}),
+    ...(mode === 'resume' ? { resume: true } : {}),
+    ...(storedInput ? { inputIds: [storedInput.signal.id] } : {}),
+  });
+  if (storedInput && !result.acquired && result.inputGone) {
+    storedInput.gone = true;
+    throw admissionRefusal(admission, result.holder ?? 'no run', 'input-gone');
+  }
+  return result;
+}
 
 function admissionRefusal(admission: ThreadAdmission, holder: string, reason: string): Error {
   admission.logger?.debug?.('Thread admission refused', { threadId: admission.threadId, holder, reason });
@@ -1118,18 +1136,19 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
    * consumed signal ids. A crashed holder this engine recovers is recovered by its own agent, then waited for.
    *
    * An aborted caller is still admitted to a free thread; refused, it throws the signal's reason without taking over
-   * or waiting for the holder. Throws `AgentThreadLeaseConflictError` only for a holder the caller runs inside, and a
-   * not-active recovery error for a recovery whose thread another run holds.
+   * or waiting for the holder. Throws `AgentThreadLeaseConflictError` only for a holder the caller runs inside or a
+   * follow-up whose stored message no longer waits, which changes nothing on the thread, and a not-active recovery
+   * error for a recovery whose thread another run holds.
    */
   async #admitThreadRun(admission: ThreadAdmission): Promise<void> {
-    const { store, threadId, resourceId, fence, abortSignal } = admission;
+    const { threadId, fence, abortSignal } = admission;
     const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
     // `threadAdmissionStore` named a store only where Mastra's workflows store claims runs with generations.
     if (!workflowsStore) throw new AgentThreadLeaseConflictError(fence.runId, 'an unknown run');
     // Crashed holders this process can't recover: each is retired instead on the next pass.
     const unrecoverable = new Set<string>();
     for (;;) {
-      const result = await store.tryAdmitSignalRun({ threadId, resourceId, fence, ...admitArgs(admission) });
+      const result = await tryAdmit(admission);
       if (result.acquired) return;
       abortSignal?.throwIfAborted();
       const holder = result.holder;
@@ -1210,7 +1229,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     observed: Extract<HolderVerdict, { kind: 'retire' }>,
     admission: ThreadAdmission,
   ): Promise<boolean> {
-    const { store, threadId, resourceId, fence, logger } = admission;
+    const { store, threadId, fence, logger } = admission;
     // An aborted caller never displaces a holder, such as a parked approval.
     admission.abortSignal?.throwIfAborted();
     const claim = await workflowsStore.claimRunOwnership({
@@ -1235,15 +1254,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
           ? await this.committedConsumedSignalIds(workflowsStore, recheck.snapshot)
           : [];
       logger?.info?.('Retiring the signal run of a thread', { threadId, holder, reason: recheck.reason });
-      const result = await store.tryAdmitSignalRun({
-        threadId,
-        resourceId,
-        fence,
-        // When the committed consumed set can't be told, every signal the holder took goes to the next run again.
-        predecessor: { fence: predecessorFence, consumedIds: consumed ?? [] },
-        ...admitArgs(admission),
-      });
-      return result.acquired;
+      // When the committed consumed set can't be told, every signal the holder took goes to the next run again.
+      return (await tryAdmit(admission, { fence: predecessorFence, consumedIds: consumed ?? [] })).acquired;
     } finally {
       await workflowsStore.releaseRunOwnership(predecessorFence).catch(() => false);
     }
