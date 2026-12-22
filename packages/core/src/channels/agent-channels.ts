@@ -2467,6 +2467,15 @@ export class AgentChannels {
   }
 
   /**
+   * Logs a channel render that was dropped instead of posted.
+   *
+   * @internal
+   */
+  logDroppedRender(message: string, fields: ChannelLogContext): void {
+    this.log('warn', message, fields);
+  }
+
+  /**
    * Reconstruct a {@link ChatChannelRenderContext} for a Mastra thread that is
    * backed by a channel, without an inbound platform event.
    *
@@ -2531,13 +2540,22 @@ export class AgentChannels {
     const externalThreadId = thread.metadata?.channel_externalThreadId;
     if (typeof platform !== 'string' || platform.length === 0) return null;
     if (typeof externalThreadId !== 'string' || externalThreadId.length === 0) return null;
-    if (!this.adapters[platform]) return null;
+    if (!this.adapters[platform]) {
+      this.log('warn', 'Cannot render to channel thread: platform adapter is not configured here', {
+        platform,
+        threadId,
+      });
+      return null;
+    }
 
     // `Mastra` starts initialization without awaiting it, so a run that starts right after the
     // agent is registered (a signal or schedule wake) can get here first.
     if (platform === 'slack' && !this.chat && this.initPromise) await this.initPromise.catch(() => {});
     const chat = this.chat;
-    if (!chat) return null;
+    if (!chat) {
+      this.log('warn', 'Cannot render to channel thread: chat is not initialized', { platform, threadId });
+      return null;
+    }
 
     const chatThread = chat.thread(externalThreadId);
     const sender = parseLastSender(thread.metadata?.[LAST_SENDER_KEY]);
