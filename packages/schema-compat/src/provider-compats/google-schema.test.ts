@@ -609,3 +609,62 @@ it('checks nullability across recursive Gemini unions without revisiting the sam
   const result = await layer.processToCompatSchema(schema)['~standard'].validate({ maybe: null, label: null });
   expect(result).toEqual({ value: { maybe: null } });
 });
+
+it('round-trips seeded recursive schemas with unions, intersections, optional fields and dates', async () => {
+  const legacy = new GoogleSchemaCompatLayer({ ...layer.getModel(), specificationVersion: 'v1' });
+  let seed = 74107;
+  const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
+  for (let i = 0; i < 24; i++) {
+    const key = `count${next() % 97}`;
+    const when = new Date(1700000000000 + next());
+    const leaf = z.object({ [key]: z.number() }).meta({ id: `Leaf${i}` });
+    const node = z
+      .object({
+        leaf,
+        get next() {
+          return node.optional();
+        },
+      })
+      .meta({ id: `Node${i}` });
+    const dates = z.intersection(z.object({ when: z.date() }), z.object({ tag: z.string().nullable() }));
+    const variant = z.object({ kind: z.literal('node'), node });
+    const alt = z.object({ kind: z.literal('leaf'), leaf });
+    const schema = z.object({
+      dates,
+      choice: z.discriminatedUnion('kind', i % 2 ? [alt, variant] : [variant, alt]),
+      note: z.string().optional(),
+    });
+    let data: z.infer<typeof node> = { leaf: { [key]: next() % 100 } };
+    for (let n = next() % 4; n > 0; n--) data = { leaf: { [key]: n }, next: data };
+    const expected = {
+      dates: { when, tag: i % 3 ? null : 'ok' },
+      choice: { kind: 'node', node: data },
+      ...(i % 2 ? { note: 'here' } : {}),
+    };
+    for (const provider of [legacy, layer]) {
+      const wire = provider.processToJSONSchema(schema);
+      if (provider === legacy) expect(wire).toMatchObject({ properties: { choice: { anyOf: expect.any(Array) } } });
+      if (provider === legacy)
+        expect(wire).toHaveProperty(
+          [
+            'properties',
+            'choice',
+            'anyOf',
+            String(i % 2),
+            'properties',
+            'node',
+            'properties',
+            'leaf',
+            'properties',
+            key,
+            'type',
+          ],
+          'number',
+        );
+      const result = await provider
+        .processToCompatSchema(schema)
+        ['~standard'].validate(JSON.parse(JSON.stringify(expected)));
+      expect(result).toEqual({ value: schema.parse(expected) });
+    }
+  }
+});
