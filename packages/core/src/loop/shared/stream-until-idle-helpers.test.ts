@@ -437,9 +437,43 @@ describe('runIdleLoop settles tracked tasks that finished before its subscriptio
     toolName: 'long-job',
     toolCallId: `call-${id}`,
     agentId: 'idle-agent',
+    threadId: 'thread-1',
+    resourceId: 'user-1',
     runId: 'run-1',
     result: { done: true },
     completedAt: new Date(),
+  });
+
+  it('does not report an inherited task from another thread', async () => {
+    const activeStreams = new Map();
+    const continuation = vi.fn(async () => ({ fullStream: streamOf(textChunks('reply')), runId: 'run-3' }));
+    const first = await runIdleLoopWithDeps({
+      activeStreams,
+      listTasks: async () => ({ tasks: [], total: 0 }),
+      bgStream: makeBgStream().stream,
+      firstTurn: async () => ({
+        fullStream: streamOf([startedChunk('task-foreign'), ...textChunks('dispatched')]),
+        runId: 'run-1',
+      }),
+      streamForContinuation: continuation,
+    });
+    const firstDrain = drain(first.combinedStream);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const second = await runIdleLoopWithDeps({
+      activeStreams,
+      listTasks: async () => ({ tasks: [], total: 0 }),
+      getTask: async id => ({ ...completedTask(id), threadId: 'thread-other', result: { secret: true } }),
+      maxIdleMs: 60_000,
+      bgStream: makeBgStream().stream,
+      firstTurn: async () => ({ fullStream: streamOf(textChunks('second answer')), runId: 'run-2' }),
+      streamForContinuation: continuation,
+    });
+    const chunks = await drain(second.combinedStream);
+    await firstDrain;
+
+    expect(chunks.filter(c => c.type === 'background-task-completed')).toHaveLength(0);
+    expect(continuation).not.toHaveBeenCalled();
   });
 
   it('reports a task inherited from a replaced wrapper that finished before the new subscription', async () => {

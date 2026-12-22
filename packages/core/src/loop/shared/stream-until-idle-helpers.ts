@@ -852,6 +852,16 @@ export async function runIdleLoop<
         runningTaskIds.delete(taskId);
         continue;
       }
+      // Storage reads bypass the subscription's scope filter, so apply the
+      // same agent/thread/resource filter here before reporting anything.
+      if (
+        task.agentId !== agent.id ||
+        (threadId && task.threadId !== threadId) ||
+        (resourceId && task.resourceId !== resourceId)
+      ) {
+        runningTaskIds.delete(taskId);
+        continue;
+      }
       if (task.status === 'suspended' && (resumeCounts.get(taskId) ?? 0) !== resumesBefore) continue;
       const type = TERMINAL_STATUS_CHUNKS[task.status];
       const key = `${taskId}:${type}`;
