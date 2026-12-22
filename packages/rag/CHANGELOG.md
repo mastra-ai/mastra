@@ -1,5 +1,13 @@
 # @mastra/rag
 
+## 2.8.5-alpha.3
+
+### Patch Changes
+
+- Fixed `SemanticMarkdownTransformer` slowing to seconds on a line with a long run of whitespace followed by text. Trimming the line no longer takes quadratic time. ([#34116](https://github.com/mastra-ai/mastra/pull/34116))
+- Updated dependencies [[`0476b34`](https://github.com/mastra-ai/mastra/commit/0476b34f2a02e878ca9bffefc0a2e587c3da07cb), [`89c1c35`](https://github.com/mastra-ai/mastra/commit/89c1c35f175a77e782af0bb13e9117bc188637d5), [`1191a39`](https://github.com/mastra-ai/mastra/commit/1191a39690676e4fd0df9c2179a7f13a02a822ed), [`73b5127`](https://github.com/mastra-ai/mastra/commit/73b5127192192bbd847324955e8a755f911eaedd), [`cdbed79`](https://github.com/mastra-ai/mastra/commit/cdbed79a244648988a10184dec4b88b34883a284)]:
+  - @mastra/core@1.92.0-alpha.9
+
 ## 2.8.5-alpha.2
 
 ### Patch Changes

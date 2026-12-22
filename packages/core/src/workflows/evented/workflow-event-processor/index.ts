@@ -3764,9 +3764,10 @@ export class WorkflowEventProcessor extends EventProcessor {
                         loopCondition: undefined,
                       }
                     : {}),
-                  // Carry only authorization occurrences, not stale routing metadata.
+                  // Carry only authorization occurrences and a loop body's own count, not stale routing metadata.
                   ...(authorizedEventId
                     ? {
+                        iterationCount: stepResults[leafId]?.metadata?.iterationCount,
                         authorizedEventIds: [
                           ...new Set([
                             ...(snapshot?.context[leafId]?.metadata?.authorizedEventIds ?? []),
@@ -5721,6 +5722,8 @@ export class WorkflowEventProcessor extends EventProcessor {
             metadata: {
               ...(prevResult as any).metadata,
               startedBy: stepResults[stepId]?.metadata?.startedBy,
+              // A loop over this nested workflow keeps its own count; never the child's inner-loop count.
+              iterationCount: stepResults[stepId]?.metadata?.iterationCount,
               nestedRunId,
             },
           }),
@@ -6853,6 +6856,20 @@ export class WorkflowEventProcessor extends EventProcessor {
     ) {
       await this.#runScheduledDefaultWorkflow(workflow, workflowData, scheduleTrigger, currentState);
       return;
+    }
+
+    // A schedule can omit input fields that have defaults, and no `run.start` parses its input
+    // on this engine, so apply the input schema here before the first step reads it.
+    if (
+      type === 'workflow.start' &&
+      workflow?.inputSchema &&
+      workflow.options.validateInputs !== false &&
+      !workflowData.parentWorkflow &&
+      scheduleTrigger &&
+      workflowData.prevResult?.status === 'success'
+    ) {
+      const parsed = await workflow.inputSchema['~standard'].validate(workflowData.prevResult.output);
+      if (!parsed.issues) workflowData.prevResult = { ...workflowData.prevResult, output: parsed.value };
     }
 
     // Before anything of the start is seen: a start the caller already settled as failed is dropped whole.

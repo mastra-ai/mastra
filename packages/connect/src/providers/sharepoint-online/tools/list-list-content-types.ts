@@ -63,18 +63,37 @@ export const listListContentTypesOutputSchema = z.object({
   next_cursor: z.string().optional(),
 });
 
+/** Values the tool follows as a raw endpoint are pinned to the endpoint it lists. */
+export const listListContentTypesInputSchemaChecked = listListContentTypesInputSchema.extend({
+  cursor: listListContentTypesInputSchema.shape['cursor']
+    .unwrap()
+    .regex(
+      /^https:\/\/graph\.microsoft\.com\/v1\.0\/sites(?:\/\.*(?:[^/?#\\\s%.]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-DFa-df]))(?:[^/?#\\\s%]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-DFa-df]))*|\((?:[^/?#\\\s%]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-DFa-df]))+\))\/lists(?:\/\.*(?:[^/?#\\\s%.]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-DFa-df]))(?:[^/?#\\\s%]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-DFa-df]))*|\((?:[^/?#\\\s%]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-DFa-df]))+\))\/contentTypes\?/,
+      'cursor must be the next_cursor returned by a previous list_list_content_types call',
+    )
+    .optional()
+    .describe(listListContentTypesInputSchema.shape['cursor'].description ?? ''),
+});
+
 export function listListContentTypesTool(proxy: PlatformProxy) {
   return createTool({
     id: 'sharepoint_online_list_list_content_types',
     description: 'List the content types associated with a SharePoint list.',
-    inputSchema: listListContentTypesInputSchema,
+    inputSchema: listListContentTypesInputSchemaChecked,
     outputSchema: listListContentTypesOutputSchema,
     execute: async (input, { requestContext }): Promise<z.infer<typeof listListContentTypesOutputSchema>> => {
       const platformProxy = proxy.withRequestContext(requestContext);
       const graphBaseUrl = 'https://graph.microsoft.com';
       let endpoint: string;
       if (input.cursor) {
-        endpoint = input.cursor.startsWith(graphBaseUrl) ? input.cursor.slice(graphBaseUrl.length) : input.cursor;
+        const next = URL.canParse(input.cursor, graphBaseUrl) ? new URL(input.cursor, graphBaseUrl) : undefined;
+        if (next?.origin !== graphBaseUrl) {
+          throw new platformProxy.ActionError({
+            type: 'invalid_input',
+            message: 'cursor must be a Microsoft Graph URL',
+          });
+        }
+        endpoint = `${next.pathname}${next.search}`;
       } else {
         endpoint = `/v1.0/sites/${encodeURIComponent(input.siteId)}/lists/${encodeURIComponent(input.listId)}/contentTypes`;
       }

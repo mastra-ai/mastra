@@ -1,5 +1,74 @@
 # @mastra/core
 
+## 1.92.0-alpha.9
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`0476b34`](https://github.com/mastra-ai/mastra/commit/0476b34f2a02e878ca9bffefc0a2e587c3da07cb))
+
+- Keep page text in pinned Knowledge context when several pages share a token budget. Long pages now share space for excerpts instead of leaving only a list of titles. ([#34127](https://github.com/mastra-ai/mastra/pull/34127))
+
+- Fixed knowledge links losing their label when a link was rewritten to a page whose key ends in `\`. The rewritten link used to read the label's `|` as escaped, so it pointed at the wrong ref. ([#34116](https://github.com/mastra-ai/mastra/pull/34116))
+
+- In mixed AI SDK v5 OpenAI requests, one strict tool no longer forces other tools to require optional arguments. Strict tools keep their prepared schemas and local validation. ([#33964](https://github.com/mastra-ai/mastra/pull/33964))
+
+  Mastra infers strict mode from tools only when every function tool sets `strict: true`. Native OpenAI structured output also enables strict mode for the whole request, even with mixed tools, when you use a fixed object schema without JSON prompt injection. An explicit `providerOptions.openai.strictJsonSchema` setting takes precedence.
+
+- Log elapsed time by transaction stage when a Knowledge importer flush times out. The warning includes no page or item content. ([#34113](https://github.com/mastra-ai/mastra/pull/34113))
+- Updated dependencies [[`f1524d3`](https://github.com/mastra-ai/mastra/commit/f1524d392b261e0ab31a8445ec2991bd9f376870)]:
+  - @mastra/schema-compat@1.5.0-alpha.1
+
+## 1.92.0-alpha.8
+
+### Minor Changes
+
+- Filter Knowledge pages by exact top-level `properties` in `listPages` and `searchPages`. Use an empty query to match properties alone. This search requires both values: ([#34086](https://github.com/mastra-ai/mastra/pull/34086))
+
+  ```ts
+  await knowledge.searchPages({ query: '', read: 'all', properties: { status: 'open', threadId: 't1' } });
+  ```
+
+  The `knowledge_search` tool accepts `pageProperties` separately from its sequence item `properties` filter.
+
+### Patch Changes
+
+- Fixed `run.start({ inputData })` types so callers can omit fields that have a `.default()`. `getInitData()` and steps still see the parsed input, with defaults applied. ([#34037](https://github.com/mastra-ai/mastra/pull/34037))
+
+- Fixed `sendMessage`/`sendSignal` with a `runId` delivering into whichever run is active on the thread. When a different run of the same agent is active, or wins the thread while the signal is waking it, a signal pinned to another run now resolves `{ action: 'discard' }` instead of joining that run. On an idle thread a pinned signal still follows `ifIdle` (default `wake`). ([#34045](https://github.com/mastra-ai/mastra/pull/34045))
+
+  If you passed a `runId` only to reach the thread, drop it to target whatever run is active:
+
+  ```ts
+  // Before: runId pointed at an earlier run but landed in the active one
+  agent.sendMessage('follow-up', { resourceId, threadId, runId: earlierRunId });
+
+  // After: target the thread
+  agent.sendMessage('follow-up', { resourceId, threadId });
+  ```
+
+- `result.object` from `structuredOutput` is now typed with the schema's parsed output, so `.default()` fields are no longer optional. ([#34038](https://github.com/mastra-ai/mastra/pull/34038))
+
+## 1.92.0-alpha.7
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`7c6156e`](https://github.com/mastra-ai/mastra/commit/7c6156e34b097c1bcfc70e801663b1f5feba9a8f))
+
+- Fixed `MessageHistory.persistMessages` never notifying the thread when the save went through a `persistMessagesHook`. Hook-backed saves (used by Observational Memory, which saves each step of a run) now report the save like the plain storage path does, so the parts a step save already holds are trimmed from the run's live buffer instead of being replayed to subscribers that join during a later step. ([#34043](https://github.com/mastra-ai/mastra/pull/34043))
+
+- Knowledge page tools now identify these input failures with `MastraError`. Use `error.id` (`code` in JSON) instead of matching message text. The thrown message retains recovery hints. Serialized messages use the ID. ([#34089](https://github.com/mastra-ai/mastra/pull/34089))
+
+  - Missing or unreadable pages, missing notes and section lookup failures: `KNOWLEDGE_PAGE_NOT_FOUND`, `KNOWLEDGE_NOTE_NOT_FOUND`, `KNOWLEDGE_SECTION_NOT_FOUND`, `KNOWLEDGE_SECTION_START_OUT_OF_RANGE`.
+  - Undeclared write targets and pin audiences: `KNOWLEDGE_UNDECLARED_SCOPE`. Other declaration errors default to `KNOWLEDGE_INVALID_DECLARATION`.
+  - Non-sequence targets for search, read and sequence writes: `KNOWLEDGE_SEARCH_NOT_SEQUENCE`, `KNOWLEDGE_READ_NOT_SEQUENCE`, `KNOWLEDGE_WRITE_NOT_SEQUENCE`.
+  - Incompatible page read options, including time filters on position-ordered sequences: `KNOWLEDGE_INCOMPATIBLE_READ_OPTIONS`.
+  - Missing or malformed activity bounds and reversed or empty time ranges: `KNOWLEDGE_ACTIVITY_BOUND_REQUIRED`, `KNOWLEDGE_ACTIVITY_BOUND_INVALID`, `KNOWLEDGE_ACTIVITY_RANGE_INVALID`.
+  - Invalid list, activity and read link cursors: `KNOWLEDGE_CURSOR_INVALID`.
+
+- Fixed evented workflow traces that split when a run starts in one process and workers in other processes execute it. The step and agent spans now nest under the workflow run span of the run, so the run shows as one trace. This also applies to a run that is resumed, restarted or time traveled from another process. ([#33849](https://github.com/mastra-ai/mastra/pull/33849))
+
+  Update `@mastra/observability` and your exporter packages together with `@mastra/core`. Older versions of some exporters, such as LangSmith, Braintrust and PostHog, drop the step spans of these runs.
+
 ## 1.92.0-alpha.6
 
 ### Minor Changes

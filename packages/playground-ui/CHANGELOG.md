@@ -1,5 +1,108 @@
 # @mastra/playground-ui
 
+## 75.2.0-alpha.9
+
+### Patch Changes
+
+- Knowledge search can show a short host note under its results, such as how they were ranked. When a search returns nothing, the dropdown now says "No pages match" instead of staying closed. ([#34129](https://github.com/mastra-ai/mastra/pull/34129))
+
+  ```tsx
+  // Spread your existing explorer source and add a note to its search answers.
+  const withSearchNote = (source: KnowledgeExplorerSource, note: string): KnowledgeExplorerSource => ({
+    ...source,
+    useSearch: query => {
+      const search = source.useSearch(query);
+      return { ...search, data: search.data && { ...search.data, note } };
+    },
+  });
+  ```
+
+- Updated dependencies [[`0476b34`](https://github.com/mastra-ai/mastra/commit/0476b34f2a02e878ca9bffefc0a2e587c3da07cb), [`89c1c35`](https://github.com/mastra-ai/mastra/commit/89c1c35f175a77e782af0bb13e9117bc188637d5), [`1191a39`](https://github.com/mastra-ai/mastra/commit/1191a39690676e4fd0df9c2179a7f13a02a822ed), [`73b5127`](https://github.com/mastra-ai/mastra/commit/73b5127192192bbd847324955e8a755f911eaedd), [`cdbed79`](https://github.com/mastra-ai/mastra/commit/cdbed79a244648988a10184dec4b88b34883a284)]:
+  - @mastra/core@1.92.0-alpha.9
+  - @mastra/client-js@1.67.0-alpha.9
+  - @mastra/memory@1.45.1-alpha.2
+  - @mastra/react@1.19.2-alpha.9
+  - @mastra/ai-sdk@1.12.5-alpha.2
+
+## 75.2.0-alpha.8
+
+### Patch Changes
+
+- Updated dependencies [[`93186c7`](https://github.com/mastra-ai/mastra/commit/93186c79ed2bd08121ae3b597158da1455cb5f16), [`62686bf`](https://github.com/mastra-ai/mastra/commit/62686bfe5d039137f5e3f9306a2d19b16e446730), [`01d1ba5`](https://github.com/mastra-ai/mastra/commit/01d1ba5215eff3bfb6e46f8be9c67c04871ea99d), [`9e629f3`](https://github.com/mastra-ai/mastra/commit/9e629f3bb48fffad98bcdfa81c9267ccda866adb)]:
+  - @mastra/core@1.92.0-alpha.8
+  - @mastra/client-js@1.67.0-alpha.8
+  - @mastra/ai-sdk@1.12.5-alpha.2
+  - @mastra/react@1.19.2-alpha.8
+
+## 75.2.0-alpha.7
+
+### Minor Changes
+
+- Removed chat UI props and variants that no Mastra app passed. Each part now draws the way its callers already used it, so nothing changes on screen. ([#34078](https://github.com/mastra-ai/mastra/pull/34078))
+
+  **Removed from `@mastra/playground-ui`**
+
+  - `ComposerHeader`: `placement`. The header always overlays the top edge of the composer, as `placement="overlay"` did
+  - `ComposerHeaderRow`: the `success` tone
+  - `ComposerInput`: `variant`. It always grows with the draft up to `maxHeight` (default `13rem`). Drop `variant: 'inline'` from a `SessionComposer` input
+  - `ThreadRail`: `currentAnchorId`, `visibleMessageIds`, `onSelect`, `label`, `maxHeight` and `scrollAreaClassName`. The rail reads the current turn from the `MessageScrollerProvider` around it
+  - `MessageScrollerProvider`: `reachStartThreshold`, `scrollEdgeThreshold` and `scrollMargin`. The `scrollMargin` scroll option is removed too
+  - `TaskList`: `hideWhenComplete`, `scrollActiveIntoView` and `defaultOpen`. The list starts open, follows the active task and hides once every task is done
+  - `ToolApproval`: `status`, `labels`, `children` and `onAlwaysAllow`. It draws a pending call with its arguments; compose `ToolApprovalStatus` and `ToolApprovalActions` for anything else
+  - `ToolApprovalCard`: `autoFocus`
+  - `Plan`: `collapsedHeight`
+  - `ToolCallGroup`: `leading`
+  - `AskUser`: `footer`. `AskUserOptionItem`: `disabled`. `AskUserCustomAnswer`: `label` and `inputLabel`
+  - `ActivityLabel`: `wrap`. `ActivityHeadline`: `leading`, and the `ActivityLeading` part. `ActivityItem`: `collapsible`; an item folds when it has children
+  - `TokenBudgetDetail`: `projected`, and the hatched fill it drew
+
+  **Removed from `@mastra/playground-ui/domains`**
+
+  - `ActivityFold`: `glyph`, `rollChangedPart`, `betweenCalls` and `disclosure`. `calm` sets all of them
+  - `ComposerAttachment`: `onEdit`
+  - `MessageRow`: `readOnly` and `renderToolCard`. To draw a message read back, use `MessageRowView` with `readOnly` and your own `renderToolCard`, as the trace view does
+  - `CodeModeCalls`: `renderRow`, and the `CodeModeCalls.Row` part
+  - `ChannelThreadStart`: `channelName`, `channelUrl` and `authorName`. It names the platform the thread started on
+  - `SessionSurface`: `composerColumnClassName`
+  - `CardDescription`: `ownLabel`
+  - `useSidebarHeaderSlots`: `triggerClassName`
+
+- Removed chat UI components and hooks that no Mastra app used. Nothing changes on screen. ([#34076](https://github.com/mastra-ai/mastra/pull/34076))
+
+  **Removed from `@mastra/playground-ui`**
+
+  - `ComposerToneLabel`, with its `ComposerTone` and `ComposerToneLabelProps` types and the `.composer-tone-label` styles
+  - `ComposerHeaderActions` and `ComposerHeaderActionsProps`. Put the row's buttons straight in `ComposerHeaderRow`
+  - `ThinkingLevelPicker` and `ThinkingLevelUnavailable`, with their props types. Use `ThinkingLevelRamp`, which takes `unavailableReason`
+  - `PlanFile` and `PlanFileProps`
+  - `ToolCallTime`
+  - `useMessageScroller`, `useMessageScrollerScrollable`, `useOptionalMessageScrollerScrollable` and `useMessageScrollerVisibility`. Use `useOptionalMessageScroller` and `useOptionalMessageScrollerVisibility`, which return `undefined` outside a `MessageScrollerProvider`
+
+  **Removed from `@mastra/playground-ui/domains`**
+
+  - `useChatThinking`. Use `useOptionalChatThinking`
+  - The `WorkspaceToolName` type from `domains/chat/tools/workspace-tool-constants`
+  - `resultBlock`, `truncate` and `stringify` from `domains/chat/transcript/components/transcript-shared`
+
+- The Factory session header now names the agent working the card, in a tab hanging under the phase pill, in place of the time spent in that phase. The tab joins the pill with inverted corners, like the notches on mastra.ai. A card waiting in a phase or done shows no tab. The time in each phase stays in the session panel's phase timeline. ([#34071](https://github.com/mastra-ai/mastra/pull/34071))
+
+  `CardStageBar` takes the agent's name in `agent`; its `enteredAt` and `elapsed` props are removed:
+
+  ```tsx
+  // Before
+  <CardStageBar current={planning} track={track} enteredAt={enteredAt} elapsed={elapsedLabel} onMove={move} />
+
+  // After
+  <CardStageBar current={planning} track={track} agent="Code agent" onMove={move} />
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`7c6156e`](https://github.com/mastra-ai/mastra/commit/7c6156e34b097c1bcfc70e801663b1f5feba9a8f), [`05852f6`](https://github.com/mastra-ai/mastra/commit/05852f67f17e4f14a3544d65af4f7feb52600aa9), [`ce654f1`](https://github.com/mastra-ai/mastra/commit/ce654f18ebd5668d0e288d72629905898d3ffb86), [`35d3300`](https://github.com/mastra-ai/mastra/commit/35d3300934aa922020472d971d916aa99cd863f8), [`7e8f030`](https://github.com/mastra-ai/mastra/commit/7e8f03099fb2df723f43233fe7e44009d188115c), [`d3dcf3e`](https://github.com/mastra-ai/mastra/commit/d3dcf3e3443f2704b0e642b0f83bdd139b87251a)]:
+  - @mastra/core@1.92.0-alpha.7
+  - @mastra/client-js@1.67.0-alpha.7
+  - @mastra/react@1.19.2-alpha.7
+
 ## 75.2.0-alpha.6
 
 ### Patch Changes

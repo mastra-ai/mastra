@@ -89,6 +89,7 @@ import type {
   StepMetadata,
   CreateWorkflowParams,
   InferSchemaOutput,
+  InferWorkflowInput,
   NestedWorkflowParent,
   InferWorkflowRequestContext,
 } from '../../workflows/types';
@@ -136,11 +137,34 @@ export function cloneWorkflow<
     EventedEngineType
   >[],
   TPrevSchema = TInput,
+  TStartInput = TInput,
 >(
-  workflow: Workflow<EventedEngineType, TSteps, string, TState, TInput, TOutput, TPrevSchema>,
+  workflow: Workflow<
+    EventedEngineType,
+    TSteps,
+    string,
+    TState,
+    TInput,
+    TOutput,
+    TPrevSchema,
+    unknown,
+    any,
+    TStartInput
+  >,
   opts: { id: TWorkflowId },
-): Workflow<EventedEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TPrevSchema> {
-  const wf: Workflow<EventedEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TPrevSchema> = new Workflow({
+): Workflow<EventedEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TPrevSchema, unknown, any, TStartInput> {
+  const wf: Workflow<
+    EventedEngineType,
+    TSteps,
+    TWorkflowId,
+    TState,
+    TInput,
+    TOutput,
+    TPrevSchema,
+    unknown,
+    any,
+    TStartInput
+  > = new Workflow({
     id: opts.id,
     inputSchema: workflow.inputSchema,
     outputSchema: workflow.outputSchema,
@@ -1789,7 +1813,8 @@ export function createWorkflow<
     InferPublicSchema<TInputSchema>,
     InferPublicSchema<TOutputSchema>,
     InferPublicSchema<TInputSchema>,
-    TStorageVersion
+    TStorageVersion,
+    InferWorkflowInput<TInputSchema>
   >({
     ...(params as any),
     executionEngine,
@@ -1805,7 +1830,19 @@ export class EventedWorkflow<
   TOutput = unknown,
   TPrevSchema = TInput,
   TStorageVersion extends 1 | 2 = any,
-> extends Workflow<TEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TPrevSchema, unknown, TStorageVersion> {
+  TStartInput = TInput,
+> extends Workflow<
+  TEngineType,
+  TSteps,
+  TWorkflowId,
+  TState,
+  TInput,
+  TOutput,
+  TPrevSchema,
+  unknown,
+  TStorageVersion,
+  TStartInput
+> {
   constructor(params: WorkflowConfig<TWorkflowId, TState, TInput, TOutput, TSteps, unknown, TStorageVersion>) {
     super(params);
     this.engineType = 'evented';
@@ -1820,7 +1857,7 @@ export class EventedWorkflow<
     runId?: string;
     resourceId?: string;
     disableScorers?: boolean;
-  }): Promise<Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion>> {
+  }): Promise<Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion, TStartInput>> {
     // Taken before the first await: concurrent parent runs share this workflow instance, so a
     // later execute() would otherwise swap in its own input and state.
     const nestedRun = this.takeNestedRun();
@@ -1895,9 +1932,14 @@ export class EventedWorkflow<
 
       // Read again after the storage await: a held instance may have been evicted meanwhile.
       const hooks = this.runCacheHooks(runIdToUse, () => run);
-      const run: Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion> =
-        this.liveRun(runIdToUse) ??
-        new EventedRun({
+      const reused = this.liveRun(runIdToUse);
+      // A cached run takes the resourceId passed here, as a rebuilt one does.
+      if (reused && options?.resourceId !== undefined) {
+        (reused as { resourceId?: string }).resourceId = options.resourceId;
+      }
+      const run: Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion, TStartInput> =
+        reused ??
+        (new EventedRun({
           workflowId: this.id,
           runId: runIdToUse,
           parentWorkflow: stored?.parentWorkflow,
@@ -1917,17 +1959,7 @@ export class EventedWorkflow<
           workflowEngineType: this.engineType,
           tracingPolicy: this.options?.tracingPolicy,
           storageVersion,
-        });
-
-      const wasCached = this.runs.get(runIdToUse) === run;
-      this.cacheRun(run);
-
-      // Sync status from storage to in-memory run (fixes status tracking across workflow instances)
-      if (stored) {
-        run.workflowRunStatus = stored.status;
-      }
-      // A reopen does not execute, so no later settle would evict a run stored as suspended.
-      if (stored?.status === 'suspended' && !wasCached) hooks.registration.evict();
+        }) as unknown as Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion, TStartInput>);
 
       if (!existsInStorage && shouldPersistSnapshot) {
         const initialSnapshot: WorkflowRunState = {
@@ -1952,6 +1984,21 @@ export class EventedWorkflow<
           options?.resourceId,
         );
       }
+
+      // A cancel during the write above already released this handle, so do not cache it again.
+      if (reused && this.liveRun(runIdToUse) !== reused) return reused;
+
+      // Publish the handle only once its initial write succeeds. A failed open must not
+      // leave a pending run or a persistence override behind for the next caller.
+      const wasCached = this.runs.get(runIdToUse) === run;
+      this.cacheRun(run);
+
+      // Sync status from storage to in-memory run (fixes status tracking across workflow instances)
+      if (stored) {
+        run.workflowRunStatus = stored.status;
+      }
+      // A reopen does not execute, so no later settle would evict a run stored as suspended.
+      if (stored?.status === 'suspended' && !wasCached) hooks.registration.evict();
 
       return run;
     };

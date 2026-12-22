@@ -328,6 +328,39 @@ function reviewPhases<Phase extends StoredPhaseInput>(board: { phases: readonly 
 }
 
 /**
+ * `phase` without outcomes into the `removed` phase: they go to `fallback` when the phase moves
+ * there and no other outcome does, else they are dropped, along with the exit tool's use of them.
+ */
+function withoutOutcomesInto(phase: StoredPhaseInput, removed: string, fallback: string | undefined): StoredPhaseInput {
+  const next = { ...phase };
+  // The exit tool names outcomes when the phase has them, and next phases when it does not.
+  let gone = new Set([removed]);
+  if (phase.outcomes?.length) {
+    const canFallBack = fallback !== undefined && (phase.nextPhases?.includes(fallback) ?? true);
+    const outcomes: typeof phase.outcomes = [];
+    let covered = !canFallBack || phase.outcomes.some(({ to }) => to === fallback);
+    gone = new Set();
+    for (const outcome of phase.outcomes) {
+      if (outcome.to !== removed) outcomes.push(outcome);
+      else if (!covered) {
+        outcomes.push({ ...outcome, to: fallback! });
+        covered = true;
+      } else gone.add(outcome.key);
+    }
+    next.outcomes = outcomes.length > 0 ? outcomes : null;
+  }
+  if (phase.exitTool) {
+    const { approved, refused, ...exitTool } = phase.exitTool;
+    next.exitTool = {
+      ...exitTool,
+      ...(approved !== undefined && !gone.has(approved) ? { approved } : {}),
+      ...(refused !== undefined && !gone.has(refused) ? { refused } : {}),
+    };
+  }
+  return next;
+}
+
+/**
  * Carries a project's retired self-review switch into its boards: with the switch off, a card went
  * past any board's self-review phase, so the phase goes, with every move into it. A board is left
  * as it is, with a warning, when its code board declares the phase (without it the board would run
@@ -366,7 +399,7 @@ export function migrateSelfReviewSwitch(
     .map(record => {
       const next = toInput(record);
       if (next.nextPhases) next.nextPhases = next.nextPhases.filter(key => key !== phase);
-      return next;
+      return withoutOutcomesInto(next, phase, pullRequestReview?.key);
     });
   // Without self-review no phase grants opening change requests, so every phase may, as before.
   const phases = remaining;

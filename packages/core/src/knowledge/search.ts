@@ -1,4 +1,6 @@
+import { matchesKnowledgeProperties } from '@internal/core/knowledge-compat';
 import type {
+  SearchKnowledgePagesInput,
   KnowledgePage,
   KnowledgePageSearchHit,
   KnowledgePageStore,
@@ -42,9 +44,11 @@ export async function readSemanticPageHit(
   candidate: KnowledgeSemanticCandidate,
   read: KnowledgeReadScope,
   scopeIds?: string[],
+  properties?: SearchKnowledgePagesInput['properties'],
 ): Promise<KnowledgePageSearchHit | null> {
   if (candidate.kind === 'item') return null;
-  const inScope = (page: KnowledgePage) => !scopeIds || scopeIds.includes(page.scopeId);
+  const inScope = (page: KnowledgePage) =>
+    (!scopeIds || scopeIds.includes(page.scopeId)) && matchesKnowledgeProperties(page.properties, properties);
   if (candidate.kind === 'page') {
     const page = await store.getPage({ id: candidate.id, read });
     return page && !page.deletedAt && !page.isScope && inScope(page) && pageDigest(page) === candidate.digest

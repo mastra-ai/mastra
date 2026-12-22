@@ -467,6 +467,11 @@ export interface AgentSubscribeToThreadOptions extends AgentThreadIdentityOption
   withRunStatus?: boolean;
   /** Request context used to resolve the agent's memory when loading initial history. */
   requestContext?: RequestContext;
+  /**
+   * Ends this subscription when aborted, including while it is still loading history, in which case
+   * `subscribeToThread` rejects with the abort reason. Runs on the thread are not affected.
+   */
+  abortSignal?: AbortSignal;
 }
 
 export interface AgentThreadSubscription<
@@ -556,7 +561,8 @@ export type StructuredOutputOptions<OUTPUT = {}> = StructuredOutputOptionsBase<O
 };
 
 export type PublicStructuredOutputOptions<OUTPUT = {}> = StructuredOutputOptionsBase<OUTPUT> & {
-  schema: PublicSchema<OUTPUT>;
+  // `any` input: OUTPUT is inferred from the schema's parsed output only, so `.default()` fields are present (#32981).
+  schema: PublicSchema<OUTPUT, any>;
 };
 
 export type SerializableStructuredOutputOptions<OUTPUT = {}> = Omit<StructuredOutputOptionsBase<OUTPUT>, 'model'> & {

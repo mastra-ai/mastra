@@ -9,16 +9,9 @@
         "values": ["high", "xhigh"]
       }
     ],
-    "fugu-max": [
+    "sakana-namazu": [
       {
-        "type": "effort",
-        "values": ["high", "xhigh"]
-      }
-    ],
-    "fugu": [
-      {
-        "type": "effort",
-        "values": ["high", "xhigh"]
+        "type": "toggle"
       }
     ],
     "fugu-max-v2.0": [
@@ -33,9 +26,16 @@
         "values": ["high", "xhigh"]
       }
     ],
-    "sakana-namazu": [
+    "fugu-max": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["high", "xhigh"]
+      }
+    ],
+    "fugu": [
+      {
+        "type": "effort",
+        "values": ["high", "xhigh"]
       }
     ]
   }
