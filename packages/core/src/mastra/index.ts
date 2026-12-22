@@ -2906,7 +2906,7 @@ export class Mastra<
    * reported once, under the controller's key.
    */
   public getChannels(): Record<string, AgentChannels> {
-    const result: Record<string, AgentChannels> = {};
+    const result: Record<string, AgentChannels> = Object.create(null);
     // Collect controller channels first so mode agents carrying a
     // controller's channels instance aren't double-reported under agent
     // keys. (Identity match rather than `instanceof AgentControllerChannels`:
@@ -3123,10 +3123,11 @@ export class Mastra<
 
   /**
    * List all AgentControllers hosted on this Mastra instance, keyed by their
-   * registration key.
+   * registration key. Returns the live registry: assigning a key into it
+   * registers that controller.
    */
   public listAgentControllers(): Record<string, AgentController<any>> {
-    return { ...this.#harnesses };
+    return this.#harnesses;
   }
 
   /** Make the standalone controller discoverable for worker restoration without owning its lifecycle. @internal */
@@ -6762,12 +6763,12 @@ export class Mastra<
    * input default lives in schema-flow itself.
    */
   #buildWorkflowRegistryIndex(): WorkflowRegistryIndex {
-    const agents: Record<string, WorkflowRegistrySchemas> = {};
+    const agents: Record<string, WorkflowRegistrySchemas> = Object.create(null);
     for (const [key, agent] of Object.entries(this.listAgents() ?? {})) {
       agents[key] = {};
       agents[agent.id] = {};
     }
-    const tools: Record<string, WorkflowRegistrySchemas> = {};
+    const tools: Record<string, WorkflowRegistrySchemas> = Object.create(null);
     for (const [key, tool] of Object.entries(this.listTools() ?? {})) {
       const schemas: WorkflowRegistrySchemas = {
         inputSchema: toJsonSchemaOrUndefined(tool.inputSchema),
@@ -6776,7 +6777,7 @@ export class Mastra<
       tools[key] = schemas;
       tools[tool.id] = schemas;
     }
-    const classifiers: NonNullable<WorkflowRegistryIndex['classifiers']> = {};
+    const classifiers: NonNullable<WorkflowRegistryIndex['classifiers']> = Object.create(null);
     const refusedAnswerDescription =
       "When the model refuses the question, the answer is { type: 'refusal' } with no choice, score, probability, or probabilities.";
     for (const [key, classifier] of Object.entries(this.listClassifiers() ?? {})) {
@@ -6860,7 +6861,7 @@ export class Mastra<
       classifiers[key] = schemas;
       classifiers[classifier.id] = schemas;
     }
-    const workflows: Record<string, WorkflowRegistrySchemas> = {};
+    const workflows: Record<string, WorkflowRegistrySchemas> = Object.create(null);
     for (const [key, workflow] of Object.entries(this.#workflows as Record<string, AnyWorkflow>)) {
       const schemas: WorkflowRegistrySchemas = {
         inputSchema: toJsonSchemaOrUndefined(workflow.inputSchema),
