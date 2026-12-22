@@ -1325,6 +1325,48 @@ describe('BackgroundTaskManager', () => {
       expect(chunks.map(c => c.type)).not.toContain('background-task-suspended');
     });
 
+    it('still sends the snapshot row for a task that only emitted output during the read', async () => {
+      const finishGate = Promise.withResolvers<void>();
+      const { task } = await manager.enqueue(
+        { toolName: 't', toolCallId: 'cout-race', args: { q: 1 }, agentId: 'a1', runId: 'r-out' },
+        ctx(
+          vi.fn(async () => {
+            await finishGate.promise;
+            return 'done';
+          }),
+        ),
+      );
+      await tick(200);
+      const running = await manager.getTask(task.id);
+      expect(running?.status).toBe('running');
+
+      const storage = await manager.getStorage();
+      const original = storage.listTasks.bind(storage);
+      const listSpy = vi.spyOn(storage, 'listTasks').mockImplementationOnce(async filter => {
+        const rows = await original(filter);
+        await manager.publishLifecycleEvent('task.output', { ...running!, chunk: { type: 'text-delta' } } as any);
+        await tick(100);
+        return rows;
+      });
+
+      const chunks: any[] = [];
+      const abortController = new AbortController();
+      const stream = manager.stream({ runId: 'r-out', abortSignal: abortController.signal });
+      const consumer = (async () => {
+        for await (const chunk of stream as any) chunks.push(chunk);
+      })();
+      await tick(300);
+      abortController.abort();
+      await consumer;
+      finishGate.resolve();
+      listSpy.mockRestore();
+
+      const types = chunks.map(c => c.type);
+      expect(types).toContain('background-task-output');
+      const snapshot = chunks.find(c => c.type === 'background-task-running');
+      expect(snapshot?.payload).toMatchObject({ taskId: task.id, args: { q: 1 } });
+    });
+
     describe('waitForCompletion({ settleOnSuspend }) after resume', () => {
       // The handle resumes a suspended task while a blocker holds the only slot, so the resume is
       // queued and the row keeps its answered suspension until the blocker finishes.

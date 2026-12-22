@@ -1054,9 +1054,11 @@ export class BackgroundTaskManager {
 
     return new ReadableStream({
       async start(controller) {
-        // Tasks that already had a live event on this stream; a snapshot row
-        // read concurrently may be older, so it must not overwrite them.
+        // Tasks whose state a live event replaced while the snapshot read was
+        // pending; their snapshot row may be older, so it must not follow.
+        // Progress output does not replace state, so it is not recorded.
         const liveTaskIds = new Set<string>();
+        let snapshotPending = includeExisting;
         // 1. Subscribe to live events first (so we don't miss anything between snapshot and subscribe)
         const handler = async (event: Event) => {
           const status = EVENT_STATUS_MAP[event.type];
@@ -1068,7 +1070,7 @@ export class BackgroundTaskManager {
           if (threadId && data.threadId !== threadId) return;
           if (!matchesResource(data.resourceId)) return;
           if (taskId && data.taskId !== taskId) return;
-          liveTaskIds.add(data.taskId);
+          if (snapshotPending && event.type !== 'task.output') liveTaskIds.add(data.taskId);
 
           const payload: Record<string, unknown> = {
             taskId: data.taskId,
@@ -1192,6 +1194,9 @@ export class BackgroundTaskManager {
           }
         } catch {
           // Storage not available — continue with live events only
+        } finally {
+          snapshotPending = false;
+          liveTaskIds.clear();
         }
       },
     });
