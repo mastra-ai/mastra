@@ -110,6 +110,7 @@ async function runUntilParked({ handOff, liveRender }: { handOff: boolean; liveR
   const platform = chatPlatform();
   const g = gate();
   let modelCalls = 0;
+  const deployedOn: string[] = [];
   const model = new MockLanguageModelV2({
     doStream: async () => {
       modelCalls++;
@@ -145,7 +146,10 @@ async function runUntilParked({ handOff, liveRender }: { handOff: boolean; liveR
           description: 'Deploys.',
           inputSchema: z.object({}),
           requireApproval: true,
-          execute: async () => ({ deployed: host }),
+          execute: async () => {
+            deployedOn.push(host);
+            return { deployed: host };
+          },
         }),
       },
       channels: { adapters: { [PLATFORM]: { adapter: platform.adapterFor(host), streaming: false } } },
@@ -223,7 +227,7 @@ async function runUntilParked({ handOff, liveRender }: { handOff: boolean; liveR
       raw: {},
     });
   };
-  return { platform, click };
+  return { platform, click, deployedOn };
 }
 
 describe('an evented run that asks for approval posts one approval card', () => {
@@ -243,7 +247,7 @@ describe('an evented run that asks for approval posts one approval card', () => 
 
   for (const action of ['tool_approve', 'tool_deny'] as const) {
     it(`answering the card another process posted with ${action} resumes the run and replies in the thread`, async () => {
-      const { platform, click } = await runUntilParked({ handOff: true, liveRender: true });
+      const { platform, click, deployedOn } = await runUntilParked({ handOff: true, liveRender: true });
       await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
       await click(action);
       await vi.waitFor(
@@ -251,6 +255,7 @@ describe('an evented run that asks for approval posts one approval card', () => 
         { timeout: 15_000 },
       );
       expect(platform.cards()).toHaveLength(1);
+      expect(deployedOn).toHaveLength(action === 'tool_approve' ? 1 : 0);
     }, 30_000);
   }
 });
