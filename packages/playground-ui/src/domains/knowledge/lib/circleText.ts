@@ -1,13 +1,15 @@
 const ELLIPSIS = '\u2026';
 
-/** How wide a letter of the UI font is, in ems, rounded up so a name that counts as fitting does fit. */
+/** About how wide a letter of the UI font is, in ems, so a name that counts as fitting does fit. */
 function letterWidth(letter: string): number {
-  if (/[ijltfrI1.,:;'"|!()[\]\s-]/.test(letter)) return 0.35;
-  if (/[mMW@%]/.test(letter)) return 0.95;
-  if (/[A-Zw&\u2026]/.test(letter)) return 0.76;
-  // Beyond Latin and Greek a letter can be as wide as the type is tall.
-  if (/[^\u0000-\u03ff]/.test(letter)) return 1;
-  return 0.58;
+  if (/[ijlI.,:;'|!]/.test(letter)) return 0.22;
+  if (/[frt1"()[\]\s-]/.test(letter)) return 0.36;
+  if (/[mM]/.test(letter)) return 0.92;
+  if (/[W@%]/.test(letter)) return 1;
+  if (/[A-Zw&\u2026]/.test(letter)) return 0.74;
+  // Past Greek, a letter can be as wide as the type is tall.
+  if (letter.charCodeAt(0) > 0x3ff) return 1;
+  return 0.57;
 }
 
 function textWidth(text: string): number {
