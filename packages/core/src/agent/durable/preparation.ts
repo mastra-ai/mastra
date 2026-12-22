@@ -769,6 +769,8 @@ async function prepareInScope<OUTPUT>(
     );
   } catch (error) {
     logger?.warn?.(`[DurableAgent] Error converting tools: ${error}`);
+    // A resume rebuilt from storage must not continue a parked run with no tools.
+    if (resumedSpanData) throw error;
   }
   if (messageList.getSystemMessages('mcp-guidance').length === 0) messageList.clearSystemMessages('mcp-guidance');
   const toolNames = Object.keys(tools);
