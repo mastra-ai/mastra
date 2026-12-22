@@ -8,7 +8,7 @@
  *   {"cmd":"stream","text":...,"agent"?}  -> started {runId}, done {reply, types, error?}
  *   {"cmd":"park","text":"pay: ..."}       -> parked {runId}            (the run waits on the `pay` approval)
  *   {"cmd":"approve","runId":...}          -> approved {reply, error?}
- *   {"cmd":"signal","text":...}            -> signal {accepted, error?}
+ *   {"cmd":"signal","text":...}            -> signal {text, accepted, error?}  (once any message it saves is saved)
  *   {"cmd":"transient","text":...}         -> transient {accepted, error?}  (a signal that is never stored)
  *   {"cmd":"queue","text":...}             -> queued {id, accepted, error?}
  *   {"cmd":"cancel","ids":[...]}           -> cancelled {ids, error?}
@@ -24,8 +24,9 @@
  * The model is scripted by the turn's own user message; a model call for `who` is held open while `hold-<who>` exists
  * in DIR, until `release-<who>` exists or the call is aborted. Files are used because on evented any server's
  * workers may run a step. With PORT, the server also serves the Mastra HTTP API. With HOLDER_READ_DELAY_MS, its reads
- * of the thread's signal run answer that much later, as from a slow store. With FAIL_REPLY_SAVE, saving a `noted` reply fails, which fails its turn; with FAIL_LOOKUP_RESULT,
- * processing a `lookup` result fails, which fails the iteration that called it; with FAIL_ROOT_FINISH, the broker
+ * of the thread's signal run answer that much later, as from a slow store; with FAIL_HOLDER_READ they fail. With
+ * HOLD_SIGNAL_INSERT, storing a signal for a run is reported as signal-insert-held and waits for `release-insert`. With
+ * FAIL_REPLY_SAVE, saving a `noted` reply fails, which fails its turn; with FAIL_LOOKUP_RESULT, processing a `lookup` result fails, which fails the iteration that called it; with FAIL_ROOT_FINISH, the broker
  * refuses every root run outcome on `workflows-finish` (reported as finish-refused). With NOT_ADMITTED, the memory
  * store does not admit runs, so the agent takes the thread lease. With EXIT_BEFORE_ADMIT_PAST, the server exits as a
  * turn admits itself past a retired run (reported as exiting-before-admit-past). A turn admitted past a retired run is
@@ -385,6 +386,19 @@ if (holderReadDelay > 0 && getSignalRun) {
     return getSignalRun(...args);
   };
 }
+if (env.FAIL_HOLDER_READ) {
+  memoryStore.getSignalRun = async () => {
+    throw new Error('could not read the signal run');
+  };
+}
+if (env.HOLD_SIGNAL_INSERT) {
+  const enqueue = memoryStore.enqueuePendingSignal!.bind(memoryStore);
+  memoryStore.enqueuePendingSignal = async (...args: any[]) => {
+    emit('signal-insert-held');
+    while (!existsSync(file('release-insert'))) await sleep(20);
+    return enqueue(...args);
+  };
+}
 // With FAIL_REPLY_SAVE, saving a turn's `noted` reply fails, so that turn fails at its end without saving it.
 const saveMessages = memoryStore.saveMessages!.bind(memoryStore);
 if (env.FAIL_REPLY_SAVE) {
@@ -472,11 +486,21 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
     const out = await agent.approveToolCall({ runId: cmd.runId, toolCallId: 'call-pay', memory });
     emit('approved', await drain(out));
   },
-  // With `wake`, a signal to an idle thread starts a run, reported as `done` like a streamed one.
+  // `active` and `idle` name the `ifActive` and `ifIdle` behaviors, and `pin` the run the signal is meant for; `billing`
+  // sends it to the other agent. A signal that starts a run is reported as `done` like a streamed one.
   async signal(cmd) {
-    const ifIdle = cmd.wake ? { ifIdle: { behavior: 'wake' as const } } : {};
-    const accepted = await agent.sendSignal({ type: 'user', contents: cmd.text }, { ...target, ...ifIdle }).accepted;
-    emit('signal', { accepted: decision(accepted) });
+    const sent = (cmd.billing ? billing : agent).sendSignal(
+      { type: 'user', contents: cmd.text, ...(cmd.transient ? { transient: true } : {}) },
+      {
+        ...target,
+        ...(cmd.pin ? { runId: cmd.pin } : {}),
+        ...(cmd.active ? { ifActive: { behavior: cmd.active } } : {}),
+        ...(cmd.idle ? { ifIdle: { behavior: cmd.idle } } : {}),
+      },
+    );
+    const accepted = await sent.accepted;
+    await sent.persisted;
+    emit('signal', { text: cmd.text, accepted: decision(accepted) });
     if (accepted.action === 'wake') emit('done', { runId: accepted.runId, ...(await drain(accepted.output)) });
   },
   async queue(cmd) {

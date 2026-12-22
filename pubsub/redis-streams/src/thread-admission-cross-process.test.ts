@@ -381,7 +381,7 @@ describe('a thread runs one turn at a time across servers', () => {
       const { runId } = await owner.next('parked');
       // Started after the run parked, so it never saw the run.
       const other = await d.server('other');
-      other.send({ cmd: 'signal', wake: true, text: 'direct: SIGNAL_T hello' });
+      other.send({ cmd: 'signal', idle: 'wake', text: 'direct: SIGNAL_T hello' });
       expect(await other.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
       const approvedAt = Date.now();
       owner.send({ cmd: 'approve', runId });
@@ -645,6 +645,170 @@ describe('a thread runs one turn at a time across servers', () => {
       expect((await d.storedTexts()).filter(text => text.includes('SIGNAL_T'))).toHaveLength(1);
       expect(await d.pendingSignals()).toEqual([]);
     }, 180_000);
+  });
+
+  describe.each(ENGINES)('%s', engine => {
+    /** A turn whose model call is held open on `owner`, and `cold`, started after it, which runs no steps itself. */
+    const turnRunningElsewhere = async (coldEnv: Record<string, string> = {}) => {
+      const d = await start(engine);
+      const owner = await d.server('owner');
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      const { runId } = await owner.next('started');
+      await d.opened('first');
+      const cold = await d.server('cold', { NO_WORKERS: '1', ...coldEnv });
+      return { d, owner, cold, runId: runId as string };
+    };
+    const storedWith = async (d: Awaited<ReturnType<typeof deployment>>, text: string) =>
+      (await d.storedTexts()).filter(stored => stored.includes(text)).length;
+
+    // #31495: what to do with a message on an idle thread was decided from what the sending server had seen.
+    it.each([
+      ['persist', 'SIGNAL_T', false],
+      ['discard', 'SIGNAL_T', false],
+      ['persist', 'TRANSIENT_S', true],
+    ])(
+      'a message sent with ifIdle %s (%s) from a server that never saw the running turn reaches that turn once',
+      async (idle, text, transient) => {
+        const { d, owner, cold, runId } = await turnRunningElsewhere();
+        cold.send({ cmd: 'signal', active: 'deliver', idle, text: `${text}: also add a note`, transient });
+        expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
+        const done = owner.next('done');
+        d.release('first');
+
+        expect(await done).toMatchObject({ runId });
+        expect(d.events('model-open').filter(call => (transient ? call.transient : call.signal))).toHaveLength(1);
+        expect(await storedWith(d, text)).toBe(transient ? 0 : 1);
+        expect(await d.pendingSignals()).toEqual([]);
+      },
+      180_000,
+    );
+
+    it('a message sent with ifIdle persist from a server that never saw a parked approval is taken once by the approval', async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner');
+      owner.send({ cmd: 'park', text: 'pay: the invoice' });
+      const { runId } = await owner.next('parked');
+      const cold = await d.server('cold');
+      cold.send({ cmd: 'signal', idle: 'persist', text: 'SIGNAL_T: also add a note' });
+      expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
+      owner.send({ cmd: 'approve', runId });
+
+      expect(await owner.next('approved')).toMatchObject({ reply: 'A paid' });
+      expect(d.events('model-open').filter(call => call.signal)).toHaveLength(1);
+      expect(await storedWith(d, 'SIGNAL_T')).toBe(1);
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
+
+    it('a message for a turn running on another server follows its ifActive behavior when that is not deliver', async () => {
+      const { d, owner, cold } = await turnRunningElsewhere();
+      cold.send({ cmd: 'signal', active: 'persist', idle: 'discard', text: 'SIGNAL_T kept' });
+      expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'persist' } });
+      cold.send({ cmd: 'signal', active: 'discard', idle: 'persist', text: 'SIGNAL_T dropped' });
+      expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'discard' } });
+      const done = owner.next('done');
+      d.release('first');
+
+      expect(await done).toMatchObject({ reply: 'noted' });
+      expect(d.events('model-open').filter(call => call.signal)).toEqual([]);
+      expect(await storedWith(d, 'SIGNAL_T kept')).toBe(1);
+      expect(await storedWith(d, 'SIGNAL_T dropped')).toBe(0);
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
+
+    // The rule of #34045, on a server that never saw the thread.
+    it.each(['wake', 'persist', 'discard'])(
+      'a message meant for one run, sent with ifIdle %s from a server that never saw the thread, never lands in another run',
+      async idle => {
+        const { d, owner, cold, runId } = await turnRunningElsewhere();
+        cold.send({ cmd: 'signal', idle, pin: 'an-earlier-run', text: 'SIGNAL_T for the earlier run' });
+        expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'discard' } });
+        cold.send({ cmd: 'signal', idle, pin: runId, text: 'SIGNAL_T for this run' });
+        expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
+        const done = owner.next('done');
+        d.release('first');
+
+        expect(await done).toMatchObject({ runId });
+        expect(d.events('model-open').filter(call => call.signal)).toHaveLength(1);
+        expect(await storedWith(d, 'for the earlier run')).toBe(0);
+        expect(await storedWith(d, 'for this run')).toBe(1);
+        expect(await d.pendingSignals()).toEqual([]);
+      },
+      180_000,
+    );
+
+    // The second message joins the first one's wake, which is still reading the thread's run.
+    it.each([
+      ['second', undefined, 'an-earlier-run'],
+      ['first', 'an-earlier-run', undefined],
+    ])(
+      'of two messages sent together from a server that never saw the thread, the %s one, meant for another run, is dropped and the other delivered',
+      async (_, firstPin, secondPin) => {
+        const { d, owner, cold, runId } = await turnRunningElsewhere({ HOLDER_READ_DELAY_MS: '1500' });
+        const textOf = (pin?: string) => (pin ? 'SIGNAL_T for the earlier run' : 'SIGNAL_T for the thread');
+        cold.send({ cmd: 'signal', pin: firstPin, text: textOf(firstPin) });
+        cold.send({ cmd: 'signal', pin: secondPin, text: textOf(secondPin) });
+        await until(() => cold.all('signal').length === 2, 'both messages to be answered');
+        const answerTo = (pin?: string) => cold.all('signal').find(event => event.text === textOf(pin));
+        expect(answerTo('an-earlier-run')).toMatchObject({ accepted: { action: 'discard' } });
+        expect(answerTo()).toMatchObject({ accepted: { action: 'deliver', runId } });
+        const done = owner.next('done');
+        d.release('first');
+
+        expect(await done).toMatchObject({ runId });
+        expect(d.events('model-open').filter(call => call.signal)).toHaveLength(1);
+        expect(await storedWith(d, 'for the earlier run')).toBe(0);
+        expect(await storedWith(d, 'for the thread')).toBe(1);
+        expect(await d.pendingSignals()).toEqual([]);
+      },
+      180_000,
+    );
+
+    it("a message for another agent sent with ifIdle persist during this agent's turn is saved and not shown to that turn", async () => {
+      const { d, owner } = await turnRunningElsewhere();
+      owner.send({ cmd: 'signal', billing: true, idle: 'persist', text: 'SIGNAL_T: for billing' });
+      expect(await owner.next('signal')).toMatchObject({ accepted: { action: 'persist' } });
+      const done = owner.next('done');
+      d.release('first');
+
+      expect(await done).toMatchObject({ reply: 'noted' });
+      expect(d.events('model-open').filter(call => call.signal)).toEqual([]);
+      expect(await storedWith(d, 'SIGNAL_T')).toBe(1);
+      expect(await d.pendingSignals()).toEqual([]);
+    }, 180_000);
+
+    // Nothing takes the message as part of a turn, so it must be in the thread for the next one.
+    it.each([
+      ['the turn ends while the message is stored for it', { HOLD_SIGNAL_INSERT: '1' }],
+      ["the thread's run can't be read", { FAIL_HOLDER_READ: '1' }],
+    ])(
+      'a message sent with ifIdle persist is saved once when %s',
+      async (_, coldEnv: Record<string, string>) => {
+        const { d, owner, cold } = await turnRunningElsewhere(coldEnv);
+        const memory = (await d.store.getStore('memory'))!;
+        const sent = cold.next('signal');
+        cold.send({ cmd: 'signal', idle: 'persist', text: 'SIGNAL_T: also add a note' });
+        if (coldEnv.HOLD_SIGNAL_INSERT) await until(() => cold.all('signal-insert-held')[0], 'the insert to be held');
+        else await sent;
+        const done = owner.next('done');
+        d.release('first');
+        await done;
+        await until(
+          async () => (await memory.getSignalRun({ threadId: d.thread.threadId })) === null,
+          'the turn to give up the thread',
+        );
+        d.release('insert');
+
+        expect(await sent).toMatchObject({ accepted: { action: 'persist' } });
+        expect(await d.pendingSignals()).toEqual([]);
+        expect(d.events('model-open').filter(call => call.signal)).toEqual([]);
+        owner.send({ cmd: 'stream', text: 'ask: what is my name?' });
+        expect(await owner.next('done')).toMatchObject({ reply: 'name-known:true' });
+        expect(d.events('model-open', 'second').map(call => call.signal)).toEqual([true]);
+        expect(await storedWith(d, 'SIGNAL_T')).toBe(1);
+      },
+      180_000,
+    );
   });
 
   describe.each(ENGINES)('%s', engine => {

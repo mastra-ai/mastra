@@ -85,6 +85,7 @@ import type {
   QueueAgentMessageResult,
   QueueAgentSignalOptions,
   QueueAgentSignalResult,
+  AgentSignalActiveBehavior,
   SendAgentMessageOptions,
   SendAgentMessageResult,
   SendAgentSignalOptions,
@@ -788,6 +789,12 @@ type AcceptedIdleMessage = {
 type ThreadAdmissionOutcome = {
   action: 'local' | 'remote' | 'blocked';
   runId: string;
+};
+
+/** What became of a signal sent while `holderRunId`, the thread's signal run, held the thread. */
+type SignalRunAnswer = {
+  holderRunId: string;
+  accepted: Exclude<SendAgentSignalAccepted<any>, { action: 'wake' }>;
 };
 
 type PendingThreadAdmission = {
@@ -6427,24 +6434,60 @@ export class AgentThreadStreamRuntime {
     signal: CreatedAgentSignal,
     queued: boolean,
     messageScopes: readonly string[] | undefined,
-  ): Promise<SendAgentSignalAccepted<any> | 'start' | undefined> {
+    pinnedRunId: string | undefined,
+  ): Promise<SignalRunAnswer | 'start' | undefined> {
     if (!this.#mayBeAdmitted(key, streamOptions)) return undefined;
-    const holderRunId = await this.#threadSignalRun(store, agent, key);
-    if (!holderRunId) return 'start';
-    const scoped = messageScopes !== undefined;
-    if (!scoped && !(await this.#storeForSignalRun(state, pubsub, key, agent, holderRunId, signal, queued))) {
-      return 'start';
-    }
+    const sent = await this.#sendToSignalRun(
+      state,
+      pubsub,
+      store,
+      agent,
+      key,
+      signal,
+      queued,
+      messageScopes,
+      pinnedRunId,
+    );
+    if (!sent) return 'start';
     if (state.activeThreadRunIds.get(key) === reservedRunId) {
       state.activeThreadRunIds.delete(key);
       state.signalQueues.discardPreRunQueue(key);
     }
     state.threadKeysByRunId.delete(reservedRunId);
     state.storedSignals.settlePreRunWaiters(reservedRunId);
+    return sent;
+  }
+
+  /**
+   * Hands `signal` to the thread's signal run, executing or parked, as `activeBehavior` says: `deliver` stores it for
+   * that run. `undefined` when the thread is idle, or that run closed before the row landed.
+   */
+  async #sendToSignalRun(
+    state: AgentThreadRuntimeState,
+    pubsub: PubSub | undefined,
+    store: SignalRunAdmissionStore,
+    agent: Agent<any, any, any, any>,
+    key: string,
+    signal: CreatedAgentSignal,
+    queued: boolean,
+    messageScopes: readonly string[] | undefined,
+    pinnedRunId: string | undefined,
+    activeBehavior: AgentSignalActiveBehavior = 'deliver',
+  ): Promise<SignalRunAnswer | undefined> {
+    const holderRunId = await this.#threadSignalRun(store, agent, key);
+    if (!holderRunId) return undefined;
+    // A signal pinned to a run is never delivered into a different run.
+    if (pinnedRunId && pinnedRunId !== holderRunId) return { holderRunId, accepted: { action: 'discard' } };
+    if (activeBehavior !== 'deliver') {
+      const action = activeBehavior === 'persist' && !signal.transient ? 'persist' : 'discard';
+      return { holderRunId, accepted: { action } };
+    }
     // The holder's scopes are unknown here, so a signal naming scopes waits for it.
-    return scoped
-      ? { action: 'blocked' as const, reason: 'scope-mismatch' as const, runId: holderRunId }
-      : { action: 'deliver' as const, runId: holderRunId };
+    if (messageScopes !== undefined) {
+      return { holderRunId, accepted: { action: 'blocked', reason: 'scope-mismatch', runId: holderRunId } };
+    }
+    const stored = await this.#storeForSignalRun(state, pubsub, key, agent, holderRunId, signal, queued);
+    return stored ? { holderRunId, accepted: { action: 'deliver', runId: holderRunId } } : undefined;
   }
 
   /** Whether `run` keeps its signals in storage, resolved or not. */
@@ -6748,11 +6791,14 @@ export class AgentThreadStreamRuntime {
     resourceId: string,
     threadId: string,
     requestContext?: RequestContext,
+    /** Resolves to an answer when the thread's signal run decided the signal instead. */
+    sent?: Promise<SignalRunAnswer | undefined>,
   ) {
     if (signal.transient) return;
 
     state.persistingIdleRunIds.add(runId);
     try {
+      if (sent && (await sent)) return;
       await this.#persistSignal(agent, signal, resourceId, threadId, requestContext);
       // On a thread its agent's runs are admitted to, the broadcast's end releases no lease.
       const ends = admittedOrLeased<() => void>(
@@ -11587,6 +11633,69 @@ export class AgentThreadStreamRuntime {
     }
     runId = idleStart.runId;
     key ??= this.#threadKey(resourceId, threadId);
+    // A run this process never saw can hold the thread of an admitted agent, so the thread is idle only once the
+    // store says so. Both behaviors doing the same to any run needs no read, and a run known here is another
+    // agent's.
+    const idleKey = key;
+    const sent =
+      idleBehavior !== 'wake' && (idleBehavior !== activeBehavior || target.runId) && !state.activeThreadRunIds.has(key)
+        ? admittedOrLeased(
+            agent,
+            async store => {
+              const answer = await this.#sendToSignalRun(
+                state,
+                pubsub,
+                store,
+                agent,
+                idleKey,
+                joinSignal ?? signal,
+                false,
+                messageScopes,
+                target.runId,
+                activeBehavior,
+              );
+              // No control subscription is open to forget the row's id when the thread moves on.
+              if (!state.threadControlSubscriptions.has(idleKey)) {
+                this.#forgetLocallyQueuedSignal(state, idleKey, signal.id);
+              }
+              return answer;
+            },
+            () => undefined,
+          )
+        : undefined;
+    if (sent instanceof Promise) {
+      const requestContext = target.ifIdle?.streamOptions?.requestContext;
+      const idleAction = idleBehavior === 'persist' && !signal.transient ? 'persist' : 'discard';
+      const accepted = sent.then(
+        (answer): SendAgentSignalAccepted<OUTPUT> => answer?.accepted ?? { action: idleAction },
+      );
+      const persisted =
+        idleBehavior === 'persist'
+          ? this.#persistAndBroadcastIdleSignal(
+              state,
+              pubsub,
+              key,
+              runId,
+              agent,
+              signal,
+              resourceId,
+              threadId,
+              requestContext,
+              sent,
+            )
+          : accepted.then(({ action }) =>
+              action === 'persist'
+                ? this.#persistSignal(agent, joinSignal ?? signal, resourceId, threadId, requestContext)
+                : undefined,
+            );
+      void accepted.catch(() => {});
+      void persisted.catch(() => {});
+      return {
+        signal,
+        accepted,
+        ...(!signal.transient && (idleBehavior === 'persist' || activeBehavior === 'persist') ? { persisted } : {}),
+      };
+    }
     if (idleBehavior === 'persist') {
       // Transient signals are never saved as messages, so an idle `persist` behavior drops
       // them entirely (no store, no broadcast) — report that as `discard`, not `persist`.
@@ -11797,11 +11906,15 @@ export class AgentThreadStreamRuntime {
             signal,
             waitForIdle,
             messageScopes,
+            target.runId,
           ),
         () => undefined,
       );
       const wake = admitted instanceof Promise ? await admitted : admitted;
-      if (wake && wake !== 'start') return wake;
+      if (wake && wake !== 'start') {
+        if (wake.accepted.action === 'discard') pinnedDiscardWinner = wake.holderRunId;
+        return wake.accepted;
+      }
 
       // Fail-open on pubsub errors: if the lease backend is unreachable we treat the
       // call as "acquired" so the caller still gets a response. The tradeoff is that
