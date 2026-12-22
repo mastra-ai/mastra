@@ -9,6 +9,8 @@ packages:
 
 The `mountAgentControllerOnMastra()` function builds the Mastra Code agent controller (the coding agent behind [Mastra Code](https://code.mastra.ai), with its modes, tools, memory, and thread management) and registers it on a server-owned [Mastra](/reference/core/mastra-class) instance. Use it to serve the Mastra Code agent to your own UI (web app, editor, bot): each client creates or resumes its own isolated session through the returned [`AgentController`](/reference/agent-controller/agent-controller-class).
 
+This function keeps Mastra Code's local and terminal defaults, including host configuration discovery. Use [`mountRestrictedAgentControllerOnMastra()`](/reference/code-sdk/mount-restricted-agent-controller) when a credentialed server needs an explicit, fail-closed capability boundary. Injecting a remote workspace into this function doesn't disable its other local discovery paths.
+
 To construct the `Mastra` instance yourself (for example in a deployable entry file), use `prepareAgentControllerMount()` from the same package, which returns the constructor args plus a `finalize()` callback.
 
 ## Usage example
@@ -57,174 +59,182 @@ const { controller } = await mountAgentControllerOnMastra({ mastra })
 
 <PropertiesTable
   content={[
-  {
-    name: 'cwd',
-    type: 'string',
-    description: 'Working directory for project detection.',
-    isOptional: true,
-    defaultValue: 'process.cwd()',
-  },
-  {
-    name: 'coAuthor',
-    type: '{ name?: string; email?: string }',
-    description:
-      'Commit co-author identity included in coding-agent commit guidance. Omitted fields use the SDK defaults.',
-    isOptional: true,
-  },
-  {
-    name: 'mastra',
-    type: 'Mastra',
-    description:
-      'Existing Mastra instance to mount onto. When omitted, a Mastra is created that owns the controller storage.',
-    isOptional: true,
-  },
-  {
-    name: 'controllerId',
-    type: 'string',
-    description:
-      'Key the controller is registered under on the Mastra instance. Clients pass this key to `client.getAgentController()`.',
-    isOptional: true,
-    defaultValue: 'controller.id',
-  },
-  {
-    name: 'modes',
-    type: 'AgentControllerMode[]',
-    description: 'Override agent modes (model ids, colors, which modes exist).',
-    isOptional: true,
-    defaultValue: 'build/plan/fast',
-  },
-  {
-    name: 'subagents',
-    type: 'AgentControllerSubagent[]',
-    description:
-      'Subagent definitions to register. None are registered by default. Pass `[...builtinSubagents]` (exported from `@mastra/code-sdk`) to enable the explore, plan, and execute subagents.',
-    isOptional: true,
-    defaultValue: '[]',
-  },
-  {
-    name: 'extraTools',
-    type: 'Record<string, ToolAction> | (ctx) => Record<string, ToolAction>',
-    description: 'Extra tools merged into the dynamic tool set.',
-    isOptional: true,
-  },
-  {
-    name: 'postToolObserver',
-    type: '(context: ToolAfterHookContext) => void | Promise<void>',
-    description:
-      'Observes completed tool calls without replacing the tool or changing hook-manager behavior. Observer errors are logged and do not fail successful tool calls.',
-    isOptional: true,
-  },
-  {
-    name: 'inputProcessors',
-    type: 'InputProcessor[]',
-    description:
-      "Stateless input processors prepended before Mastra Code's mandatory safety and compatibility processors. Custom processors extend the pipeline but can't replace the built-in processors.",
-    isOptional: true,
-  },
-  {
-    name: 'disabledTools',
-    type: 'string[]',
-    description: 'Tools removed from the dynamic tool set before exposure to the model.',
-    isOptional: true,
-  },
-  {
-    name: 'disableBuiltinTools',
-    type: 'BuiltinToolId[]',
-    description:
-      "Agent controller built-in tools (for example, 'submit_plan') removed from every session. Tool guidance skips disabled tools, and plan mode writes the plan file instead of calling 'submit_plan' when it's disabled.",
-    isOptional: true,
-  },
-  {
-    name: 'storage',
-    type: 'StorageConfig | MastraCompositeStore',
-    description:
-      'Custom storage config instead of the auto-detected default, or a pre-built store instance. An injected instance has no connection test or LibSQL fallback. In both cases the SDK wraps the store: scorer results are discarded unless `disableScoreStorage` is `false`, and local observability goes to a separate DuckDB store only when local tracing is enabled and that store opens; otherwise local observability is disabled. Cloud export runs independently when cloud credentials are configured.',
-    isOptional: true,
-  },
-  {
-    name: 'scorers',
-    type: 'AgentConfig["scorers"]',
-    description: 'Scorers to run for the code agent. No scorers are registered by default.',
-    isOptional: true,
-  },
-  {
-    name: 'disableScoreStorage',
-    type: 'boolean',
-    description: 'Discard rich scorer results instead of saving them to configured storage.',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'storageBackend',
-    type: "'libsql' | 'pg'",
-    description:
-      'Backend of an injected `storage` instance. Inferred for `LibSQLStore` and `PostgresStore`; required for any other injected store, otherwise mounting throws.',
-    isOptional: true,
-  },
-  {
-    name: 'vector',
-    type: 'MastraVector',
-    description:
-      "Pre-built vector store for recall search. Skips creating the default vector store. When `storage` is a pre-built instance, no default vector store is created, so pass `vector` to keep semantic recall search; without it, recall still browses history but can't search semantically.",
-    isOptional: true,
-  },
-  {
-    name: 'workspace',
-    type: 'AgentControllerConfig["workspace"]',
-    description: 'Override the workspace.',
-    isOptional: true,
-    defaultValue: 'local filesystem + local sandbox based on the detected project',
-  },
-  {
-    name: 'configDir',
-    type: 'string',
-    description:
-      'Override the config directory name used for all project-level and global config paths (MCP, hooks, commands, database, skills, agent instructions).',
-    isOptional: true,
-    defaultValue: "'.mastracode'",
-  },
-  {
-    name: 'mcpServers',
-    type: 'Record<string, McpServerConfig>',
-    description: 'Programmatic MCP server configurations, merged with (and overriding) file-based configs.',
-    isOptional: true,
-  },
-  {
-    name: 'buildApiRoutes',
-    type: '(deps: { controller, authStorage }) => ApiRoute[]',
-    description: 'Additional API routes registered on the constructed Mastra. Ignored when `mastra` is provided.',
-    isOptional: true,
-  },
-  {
-    name: 'buildServerConfig',
-    type: '(deps: { controller, authStorage }) => ServerConfig',
-    description:
-      'Additional server config (middleware, CORS) folded onto the constructed Mastra. Ignored when `mastra` is provided.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'cwd',
+      type: 'string',
+      description: 'Working directory for project detection.',
+      isOptional: true,
+      defaultValue: 'process.cwd()',
+    },
+    {
+      name: 'coAuthor',
+      type: '{ name?: string; email?: string }',
+      description:
+        'Commit co-author identity included in coding-agent commit guidance. Omitted fields use the SDK defaults.',
+      isOptional: true,
+    },
+    {
+      name: 'mastra',
+      type: 'Mastra',
+      description:
+        'Existing Mastra instance to mount onto. When omitted, a Mastra is created that owns the controller storage.',
+      isOptional: true,
+    },
+    {
+      name: 'controllerId',
+      type: 'string',
+      description:
+        'Key the controller is registered under on the Mastra instance. Clients pass this key to `client.getAgentController()`.',
+      isOptional: true,
+      defaultValue: 'controller.id',
+    },
+    {
+      name: 'modes',
+      type: 'AgentControllerMode[]',
+      description: 'Override agent modes (model ids, colors, which modes exist).',
+      isOptional: true,
+      defaultValue: 'build/plan/fast',
+    },
+    {
+      name: 'subagents',
+      type: 'AgentControllerSubagent[]',
+      description:
+        'Subagent definitions to register. None are registered by default. Pass `[...builtinSubagents]` (exported from `@mastra/code-sdk`) to enable the explore, plan, and execute subagents.',
+      isOptional: true,
+      defaultValue: '[]',
+    },
+    {
+      name: 'extraTools',
+      type: 'Record<string, ToolAction> | (ctx) => Record<string, ToolAction>',
+      description: 'Extra tools merged into the dynamic tool set.',
+      isOptional: true,
+    },
+    {
+      name: 'postToolObserver',
+      type: '(context: ToolAfterHookContext) => void | Promise<void>',
+      description:
+        'Observes completed tool calls without replacing the tool or changing hook-manager behavior. Observer errors are logged and do not fail successful tool calls.',
+      isOptional: true,
+    },
+    {
+      name: 'inputProcessors',
+      type: 'InputProcessor[]',
+      description:
+        "Stateless input processors prepended before Mastra Code's mandatory safety and compatibility processors. Custom processors extend the pipeline but can't replace the built-in processors.",
+      isOptional: true,
+    },
+    {
+      name: 'experimentalCodeMode',
+      type: 'boolean',
+      description:
+        "Experimental. Gives the coding agent an `execute` tool that runs a JavaScript program calling its other tools. Each tool call in the program follows the session's approval rules under its own name. Defaults to the `experimentalCodeMode` Mastra Code setting.",
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'disabledTools',
+      type: 'string[]',
+      description: 'Tools removed from the dynamic tool set before exposure to the model.',
+      isOptional: true,
+    },
+    {
+      name: 'disableBuiltinTools',
+      type: 'BuiltinToolId[]',
+      description:
+        "Agent controller built-in tools (for example, 'submit_plan') removed from every session. Tool guidance skips disabled tools, and plan mode writes the plan file instead of calling 'submit_plan' when it's disabled.",
+      isOptional: true,
+    },
+    {
+      name: 'storage',
+      type: 'StorageConfig | MastraCompositeStore',
+      description:
+        'Custom storage config instead of the auto-detected default, or a pre-built store instance. An injected instance has no connection test or LibSQL fallback. In both cases the SDK wraps the store: scorer results are discarded unless `disableScoreStorage` is `false`, and local observability goes to a separate DuckDB store only when local tracing is enabled and that store opens; otherwise local observability is disabled. Cloud export runs independently when cloud credentials are configured.',
+      isOptional: true,
+    },
+    {
+      name: 'scorers',
+      type: 'AgentConfig["scorers"]',
+      description: 'Scorers to run for the code agent. No scorers are registered by default.',
+      isOptional: true,
+    },
+    {
+      name: 'disableScoreStorage',
+      type: 'boolean',
+      description: 'Discard rich scorer results instead of saving them to configured storage.',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'storageBackend',
+      type: "'libsql' | 'pg'",
+      description:
+        'Backend of an injected `storage` instance. Inferred for `LibSQLStore` and `PostgresStore`; required for any other injected store, otherwise mounting throws.',
+      isOptional: true,
+    },
+    {
+      name: 'vector',
+      type: 'MastraVector',
+      description:
+        "Pre-built vector store for recall search. Skips creating the default vector store. When `storage` is a pre-built instance, no default vector store is created, so pass `vector` to keep semantic recall search; without it, recall still browses history but can't search semantically.",
+      isOptional: true,
+    },
+    {
+      name: 'workspace',
+      type: 'AgentControllerConfig["workspace"]',
+      description: 'Override the workspace.',
+      isOptional: true,
+      defaultValue: 'local filesystem + local sandbox based on the detected project',
+    },
+    {
+      name: 'configDir',
+      type: 'string',
+      description:
+        'Override the config directory name used for all project-level and global config paths (MCP, hooks, commands, database, skills, agent instructions).',
+      isOptional: true,
+      defaultValue: "'.mastracode'",
+    },
+    {
+      name: 'mcpServers',
+      type: 'Record<string, McpServerConfig>',
+      description: 'Programmatic MCP server configurations, merged with (and overriding) file-based configs.',
+      isOptional: true,
+    },
+    {
+      name: 'buildApiRoutes',
+      type: '(deps: { controller, authStorage }) => ApiRoute[]',
+      description: 'Additional API routes registered on the constructed Mastra. Ignored when `mastra` is provided.',
+      isOptional: true,
+    },
+    {
+      name: 'buildServerConfig',
+      type: '(deps: { controller, authStorage }) => ServerConfig',
+      description:
+        'Additional server config (middleware, CORS) folded onto the constructed Mastra. Ignored when `mastra` is provided.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'mastra',
-    type: 'Mastra',
-    description: 'The Mastra instance the controller is mounted on (created or passed in).',
-  },
-  {
-    name: 'controller',
-    type: 'AgentController',
-    description: 'The initialized Mastra Code agent controller. Create sessions with `controller.createSession()`.',
-  },
-  {
-    name: 'authStorage',
-    type: 'AuthStorage',
-    description: 'Credential storage used by the built-in model gateway.',
-  },
-]}
+    {
+      name: 'mastra',
+      type: 'Mastra',
+      description: 'The Mastra instance the controller is mounted on (created or passed in).',
+    },
+    {
+      name: 'controller',
+      type: 'AgentController',
+      description: 'The initialized Mastra Code agent controller. Create sessions with `controller.createSession()`.',
+    },
+    {
+      name: 'authStorage',
+      type: 'AuthStorage',
+      description: 'Credential storage used by the built-in model gateway.',
+    },
+  ]}
 />
 
 ## Nested controllers in plugins
@@ -252,5 +262,6 @@ The host owns these instances. Stop the nested controller's workers and destroy 
 
 ## Related
 
+- [`mountRestrictedAgentControllerOnMastra()`](/reference/code-sdk/mount-restricted-agent-controller)
 - [AgentController class](/reference/agent-controller/agent-controller-class)
 - [Session class](/reference/agent-controller/session)

@@ -140,6 +140,17 @@ describe('ModelSpanTracker', () => {
     expect(testExporter.getSpansByType(SpanType.MODEL_STEP)).toHaveLength(1);
   });
 
+  it('keeps the response id when the first provider chunk opens the inference', async () => {
+    const model = tracing.startSpan({ type: SpanType.MODEL_GENERATION, name: 'generation' });
+    const tracker = new ModelSpanTracker(model);
+    tracker.startStep();
+    await consumeStream(
+      tracker.wrapInferenceStream(createMockStream([{ type: 'response-metadata', payload: { id: 'resp-1' } }])),
+    );
+    tracker.interruptInference();
+    expect(testExporter.getSpansByType(SpanType.MODEL_INFERENCE)[0]?.attributes?.responseId).toBe('resp-1');
+  });
+
   it('forwards every chunk when tracing bookkeeping throws', async () => {
     const model = tracing.startSpan({ type: SpanType.MODEL_GENERATION, name: 'generation' });
     const tracker = new ModelSpanTracker(model);
@@ -2005,6 +2016,37 @@ describe('ModelSpanTracker', () => {
       expect(inferenceSpan!.attributes.usage).toBeDefined();
     });
 
+    it('puts the cost the provider reported for each call on its MODEL_INFERENCE span', async () => {
+      const modelSpan = tracing.startSpan({
+        type: SpanType.MODEL_GENERATION,
+        name: 'test-generation',
+        attributes: { model: 'gpt-test', provider: 'gateway', streaming: true },
+      });
+
+      const tracker = new ModelSpanTracker(modelSpan);
+      const step = (cost: string) => [
+        { type: 'step-start', payload: { messageId: 'msg-1' } },
+        {
+          type: 'step-finish',
+          payload: {
+            output: { usage: { promptTokens: 4, completionTokens: 6, totalTokens: 10 } },
+            stepResult: { reason: 'stop', warnings: [], isContinued: false },
+            metadata: { providerMetadata: { gateway: { cost } } },
+          },
+        },
+      ];
+
+      await consumeStream(tracker.wrapStream(createMockStream([...step('0.0012'), ...step('0.0008')])));
+      modelSpan.end();
+
+      const costs = testExporter.getSpansByType(SpanType.MODEL_INFERENCE).map(span => span.attributes.costContext);
+
+      expect(costs).toMatchObject([
+        { estimatedCost: 0.0012, costUnit: 'USD', costMetadata: { source: 'provider_reported' } },
+        { estimatedCost: 0.0008, costUnit: 'USD', costMetadata: { source: 'provider_reported' } },
+      ]);
+    });
+
     it('strips step-finish step history from MODEL_STEP and MODEL_INFERENCE outputs', async () => {
       const modelSpan = tracing.startSpan({
         type: SpanType.MODEL_GENERATION,
@@ -2411,6 +2453,60 @@ describe('ModelSpanTracker', () => {
       expect(stepSpansBefore).toHaveLength(0);
 
       modelSpan.end();
+    });
+
+    describe('Service tier costs', () => {
+      function outputCost(
+        provider: string,
+        model: string,
+        stepProviderMetadata: NonNullable<Parameters<ModelSpanTracker['endGeneration']>[0]>['stepProviderMetadata'],
+      ) {
+        onTestFinished(() => vi.restoreAllMocks());
+        vi.spyOn(PricingRegistry, 'getGlobal').mockReturnValue(
+          PricingRegistry.fromModelsDev({
+            anthropic: {
+              models: {
+                'claude-opus-5-5': {
+                  cost: { input: 4, output: 20 },
+                  experimental: { modes: { fast: { cost: { input: 8, output: 40 } } } },
+                },
+              },
+            },
+            openai: {
+              models: {
+                'gpt-5-mini': {
+                  cost: { input: 0.25, output: 2 },
+                  experimental: { modes: { flex: { cost: { input: 0.125, output: 1 } } } },
+                },
+              },
+            },
+          }),
+        );
+        const modelSpan = tracing.startSpan({ type: SpanType.MODEL_GENERATION, name: 'test-generation' });
+        new ModelSpanTracker(modelSpan).endGeneration({
+          attributes: { model, provider },
+          usage: { inputTokens: 1_000, outputTokens: 100 },
+          stepProviderMetadata,
+        });
+        return testExporter.getMetricsByName('mastra_model_total_output_tokens').at(-1)?.costContext?.estimatedCost;
+      }
+
+      it('prices the generation at the fast price when every call ran in Anthropic fast mode', () => {
+        const fast = { anthropic: { usage: { speed: 'fast' } } };
+        expect(outputCost('anthropic', 'claude-opus-5-5', [fast, fast])).toBeCloseTo(100 * 40e-6, 12);
+      });
+
+      it('prices the generation at the flex price when every call ran in the OpenAI flex tier', () => {
+        const flex = { openai: { serviceTier: 'flex' } };
+        expect(outputCost('openai', 'gpt-5-mini', [flex, flex])).toBeCloseTo(100 * 1e-6, 12);
+      });
+
+      it('keeps the standard price when the calls ran in different tiers', () => {
+        const speeds = [{ anthropic: { usage: { speed: 'fast' } } }, { anthropic: { usage: { speed: 'standard' } } }];
+        expect(outputCost('anthropic', 'claude-opus-5-5', speeds)).toBeCloseTo(100 * 20e-6, 12);
+        const tiers = [{ openai: { serviceTier: 'flex' } }, { openai: { serviceTier: 'default' } }];
+        expect(outputCost('openai', 'gpt-5-mini', tiers)).toBeCloseTo(100 * 2e-6, 12);
+      });
     });
 
     describe('Gateway provider costs', () => {

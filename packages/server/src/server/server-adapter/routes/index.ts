@@ -1,8 +1,9 @@
 import type { Mastra } from '@mastra/core';
 import type { ToolsInput } from '@mastra/core/agent';
 import type { FGARouteConfig, MastraFGAPermissionInput } from '@mastra/core/auth/ee';
+import type { WaitUntilFn } from '@mastra/core/channels';
 import type { RequestContext } from '@mastra/core/request-context';
-import type { ApiRoute, MastraMCPToolset, ValidationErrorHook } from '@mastra/core/server';
+import type { ApiRoute, MastraMCPToolset, ValidationErrorHook, ValidationErrorResponse } from '@mastra/core/server';
 import type * as z from 'zod/v4';
 import type { InMemoryTaskStore } from '../../a2a/store';
 import type { BuiltinMCPCapabilities } from '../../mcp/capabilities';
@@ -41,6 +42,7 @@ import type { MastraStreamReturn } from './stream-types';
 import { SYSTEM_ROUTES } from './system';
 import { TOOL_PROVIDER_ROUTES } from './tool-providers';
 import { TOOLS_ROUTES } from './tools';
+import { VAULT_ROUTES } from './vault';
 import { VECTORS_ROUTES } from './vectors';
 import { WORKFLOWS_ROUTES } from './workflows';
 import { WORKSPACE_ROUTES } from './workspace';
@@ -60,6 +62,11 @@ export type ServerContext = {
   routePrefix?: string;
   /** The web-standard Request object for accessing headers, cookies, etc. */
   request?: Request;
+  /**
+   * The platform's `waitUntil` for this request (Cloudflare and Netlify execution context, Vercel
+   * `@vercel/functions`). Keeps background work such as thread title generation alive after the response.
+   */
+  waitUntil?: WaitUntilFn;
 };
 
 /**
@@ -178,6 +185,8 @@ export type ServerRoute<
    */
   fga?: FGARouteConfig;
   onValidationError?: ValidationErrorHook;
+  /** Builds the response when the request body cannot be parsed (e.g. malformed JSON). */
+  onBodyParseError?: (error: { message: string }) => ValidationErrorResponse;
   /** Exposes this route as a tool on the built-in Mastra MCP server. */
   mcp?: RouteMCPConfig;
   /**
@@ -248,6 +257,7 @@ export const ALL_SERVER_ROUTES: readonly ServerRoute[] = [
   ...SCHEDULES_ROUTES,
   ...CHANNELS_ROUTES,
   ...AGENT_CONTROLLER_ROUTES,
+  ...VAULT_ROUTES,
 ];
 
 /**
@@ -291,6 +301,7 @@ export type ServerRoutes = readonly [
   ...typeof DATASETS_ROUTES,
   ...typeof EDITOR_BUILDER_ROUTES,
   ...typeof CHANNELS_ROUTES,
+  ...typeof VAULT_ROUTES,
 ];
 
 // Export route builder and OpenAPI utilities

@@ -37,10 +37,26 @@ export interface KnowledgeImporterNodeRecord {
    */
   links: KnowledgeImporterNodeLink[];
   /**
-   * The links section the sink appended to the page body, exactly as written, or null when it wrote
-   * none. Everything in the body before it is the source's own text, kept byte for byte.
+   * What the sink wrote at the end of the page body and checks before it rewrites it, exactly as
+   * written, or null when it wrote none: the links section, so everything in the body before it is
+   * the source's own text, kept byte for byte; or, for a body with link markers (`template`), the
+   * whole body.
    */
   linkSection: string | null;
+  /**
+   * The body as the item sent it, link markers in place, when it had any, else null; the sink
+   * renders it again when targets move. A store must keep it: without it, a body with link markers
+   * is never written again.
+   */
+  template: string | null;
+  /** The item's last `fingerprint`, read back by `ctx.items.fingerprints`. */
+  fingerprint?: string | null;
+  /**
+   * SHA-256 (hex) of the whole page body as the sink last wrote it for this item, or null when the
+   * store has none (a node saved before body hashes). A page body that no longer hashes to it was
+   * edited after the sink wrote it.
+   */
+  bodyHash?: string | null;
   /** The page was kept as a stub after the source removed it, because pages are nested under it. */
   stub: boolean;
   /**
@@ -103,6 +119,33 @@ export interface KnowledgeImporterRunChangeRecord {
   path: string;
 }
 
+/**
+ * A record an importer sent that Knowledge refused and no later flush of the binding has landed.
+ * Holds identifiers only, never the item's content: `sourceId` and `externalId` are the source's
+ * own IDs, `field` a fixed item field name or `properties.<schema key>`.
+ */
+export interface KnowledgeImporterRefusalRecord {
+  bindingId: string;
+  importer: string;
+  /** The run that refused it last. */
+  runId: string;
+  /** The page item's `sourceId`; for a sequence item, its sequence's. */
+  sourceId: string;
+  /** Set for a sequence item; null for a page item or a sequence declaration. */
+  externalId: string | null;
+  reason: 'occupied' | 'conflict' | 'invalid' | 'schema-missing';
+  /** The item field Knowledge refused, when it knows which; null otherwise. */
+  field: string | null;
+  firstRefusedAt: Date;
+  refusedAt: Date;
+}
+
+/** One record by its key, as a flush refuses or lands it. */
+export interface KnowledgeImporterRefusalKey {
+  sourceId: string;
+  externalId: string | null;
+}
+
 export interface KnowledgeImporterWriterGuard {
   /** OSS hosts only ever write as `'new'`. */
   activePath: string;
@@ -161,7 +204,11 @@ export abstract class KnowledgeImportersStorage {
     importer: string;
     target: string;
   }): Promise<{ status: 'created' | 'unchanged'; binding: KnowledgeImporterBindingRecord }>;
-  abstract getBinding(id: string): Promise<KnowledgeImporterBindingRecord | null>;
+  /** During a locked flush, stores can report an empty refusal list to avoid a redundant delete. */
+  abstract getBinding(
+    id: string,
+    options?: { checkRefusals?: boolean },
+  ): Promise<(KnowledgeImporterBindingRecord & { hasRefusals?: boolean }) | null>;
   /**
    * Sets the binding's anchor to `pageId` only if it is currently `expected`; returns whether it did.
    * False for a missing binding.
@@ -174,7 +221,7 @@ export abstract class KnowledgeImportersStorage {
   abstract listBindings(): Promise<KnowledgeImporterBindingRecord[]>;
   /**
    * Forgets a binding: deletes its row with its nodes, their links, its state, and its runs with their
-   * flushes and changes. Pages are not touched; they stay as ordinary pages. No-op for an unknown id.
+   * flushes and changes, and its refusals. Pages are not touched; they stay as ordinary pages. No-op for an unknown id.
    */
   abstract retireBinding(id: string): Promise<void>;
 
@@ -243,10 +290,38 @@ export abstract class KnowledgeImportersStorage {
   }): Promise<KnowledgeImporterRunRecord>;
 
   abstract getNode(bindingId: string, sourceId: string): Promise<KnowledgeImporterNodeRecord | null>;
+  /**
+   * The binding's nodes for `sourceIds`, in no particular order; missing ids are left out and
+   * duplicates count once. Other bindings' nodes never appear. Optional, so adapters written before
+   * it still satisfy this class; the importer reads one {@link getNode} each where it is missing.
+   *
+   * @experimental
+   */
+  getNodes?(bindingId: string, sourceIds: string[]): Promise<KnowledgeImporterNodeRecord[]>;
   abstract getNodeByPage(pageId: string): Promise<KnowledgeImporterNodeRecord | null>;
+  /**
+   * The nodes of `pageIds`, of any binding, each as {@link getNodeByPage} returns it, in no
+   * particular order; pages without one are left out and duplicates count once. Optional: an
+   * importer flush reads in batches only when the store implements it.
+   *
+   * @experimental
+   */
+  getNodesByPages?(pageIds: string[]): Promise<KnowledgeImporterNodeRecord[]>;
   /** Insert or replace by `(bindingId, sourceId)`. A page already mapped to another node throws. */
   abstract saveNode(node: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>): Promise<void>;
   abstract deleteNode(bindingId: string, sourceId: string): Promise<void>;
+  /**
+   * Deletes `deletes`, then saves `saves` as {@link saveNode} would one by one, in one transaction.
+   * A key in `saves` more than once keeps its last record. A page mapped to a node that is neither
+   * deleted nor saved here throws, as does a page two records in `saves` map to. Optional: an
+   * importer flush writes in batches only when the store implements it.
+   *
+   * @experimental
+   */
+  writeNodes?(input: {
+    deletes: { bindingId: string; sourceId: string }[];
+    saves: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>[];
+  }): Promise<void>;
   /** Ordered by sourceId (byte order). `unsettled: true` lists only nodes with `unsettled` set. */
   abstract listNodes(
     bindingId: string,
@@ -271,11 +346,48 @@ export abstract class KnowledgeImportersStorage {
 
   /** Insert or replace by `(runId, sourceId)`. */
   abstract recordRunChange(change: KnowledgeImporterRunChangeRecord): Promise<void>;
+  /**
+   * Records `changes` as {@link recordRunChange} would one by one, in one transaction: a key recorded
+   * again keeps its place and takes the last record. Optional: an importer flush records its changes
+   * in one batch only when the store implements it.
+   *
+   * @experimental
+   */
+  recordRunChanges?(changes: KnowledgeImporterRunChangeRecord[]): Promise<void>;
   /** In the order they were recorded. */
   abstract listRunChanges(
     runId: string,
     options?: { after?: string; limit?: number },
   ): Promise<KnowledgeImporterPage<KnowledgeImporterRunChangeRecord>>;
+
+  /**
+   * Inside the flush transaction: saves each of `refused` (a record refused again keeps its
+   * `firstRefusedAt` and takes this run, reason and field), then deletes the binding's rows for
+   * `accepted`. A key in both stays refused. Optional: a store without it keeps no refusal list.
+   *
+   * @experimental
+   */
+  recordRefusals?(input: {
+    bindingId: string;
+    importer: string;
+    runId: string;
+    refused: (KnowledgeImporterRefusalKey & {
+      reason: KnowledgeImporterRefusalRecord['reason'];
+      field: string | null;
+    })[];
+    /** Omitting a declaration does not withdraw it. Only successful declaration or removal clears it. */
+    accepted: (KnowledgeImporterRefusalKey & { declared?: boolean; removed?: boolean })[];
+  }): Promise<void>;
+  /**
+   * The binding's open refusals in UTF-8 byte order of `(sourceId, externalId)`, a page item before
+   * its sequence's items. `limit` defaults to 100.
+   *
+   * @experimental
+   */
+  listRefusals?(
+    bindingId: string,
+    options?: { after?: string; limit?: number; runId?: string; reason?: KnowledgeImporterRefusalRecord['reason'] },
+  ): Promise<KnowledgeImporterPage<KnowledgeImporterRefusalRecord>>;
 
   /** The guard row, created at generation 1, path `'new'` on first read. */
   abstract readWriterGuard(): Promise<KnowledgeImporterWriterGuard>;

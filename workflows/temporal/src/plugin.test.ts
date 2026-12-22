@@ -2,6 +2,10 @@ import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/pr
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { Mastra } from '@mastra/core/mastra';
+import { resolveCurrentSpan } from '@mastra/core/observability';
+import { Observability, TestExporter } from '@mastra/observability';
+import { CancelledFailure } from '@temporalio/activity';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BuildBundler } from './mastra-deployer';
 import { MastraPlugin } from './plugin';
@@ -52,6 +56,7 @@ async function writeTemporalWorkflowShim(projectRoot: string): Promise<void> {
     path.join(temporalWorkflowDir, 'index.js'),
     `
       export { ApplicationFailure, TemporalFailure, isCancellation } from ${JSON.stringify(import.meta.resolve('@temporalio/workflow'))};
+      export const CancellationScope = { nonCancellable: fn => fn() };
       const getMock = () => globalThis.__temporalWorkflowMock;
       export const condition = (...args) => getMock().condition(...args);
       export const defineQuery = (...args) => getMock().defineQuery(...args);
@@ -60,23 +65,27 @@ async function writeTemporalWorkflowShim(projectRoot: string): Promise<void> {
       export const proxyActivities = (...args) => getMock().proxyActivities(...args);
       export const setHandler = (...args) => getMock().setHandler(...args);
       export const sleep = (...args) => getMock().sleep(...args);
+      export const patched = (...args) => getMock().patched(...args);
       export const log = { info: (...args) => getMock().log.info(...args) };
     `,
   );
 }
 
-function mockCompiledBundle(compiledEntrySource: string) {
+function mockCompiledBundle(compiledEntrySource: string, modules: Record<string, string> = {}) {
   return vi.spyOn(BuildBundler.prototype, 'bundle').mockImplementation(async (_entryFile, outputDirectory) => {
     const outputDir = path.join(outputDirectory, 'output');
     await mkdir(outputDir, { recursive: true });
     await writeFile(path.join(outputDir, 'index.mjs'), compiledEntrySource, 'utf8');
-    await writeFile(path.join(outputDir, 'mastra.mjs'), 'export const unused = true;', 'utf8');
+    for (const [fileName, source] of Object.entries({ 'mastra.mjs': 'export const unused = true;', ...modules })) {
+      await writeFile(path.join(outputDir, fileName), source, 'utf8');
+    }
   });
 }
 
 afterEach(async () => {
   vi.restoreAllMocks();
   delete (globalThis as typeof globalThis & { __temporalWorkflowMock?: unknown }).__temporalWorkflowMock;
+  delete (globalThis as typeof globalThis & { __temporalTestObservability?: unknown }).__temporalTestObservability;
   await Promise.all(tempDirs.map(tempDir => rm(tempDir, { recursive: true, force: true })));
   tempDirs.length = 0;
 });
@@ -253,6 +262,7 @@ describe('Temporal prebuild integration', () => {
       defineQuery: vi.fn((name: string) => name),
       defineSignal: vi.fn((name: string) => name),
       executeChild,
+      patched: vi.fn(() => true),
       proxyActivities,
       setHandler: vi.fn(),
       sleep,
@@ -279,6 +289,11 @@ describe('Temporal prebuild integration', () => {
         'inner-workflow': expect.objectContaining({ status: 'success', output: { value: 'test-step1-inner' } }),
         step2: expect.objectContaining({ status: 'success', output: { step2: 'test-step1-inner-step2' } }),
         step3: expect.objectContaining({ status: 'success', output: { step3: 'test-step1-inner-step3' } }),
+        // The `.sleep(1000)` between the parallel and step4 passes the parallel output through.
+        sleep_0: expect.objectContaining({
+          status: 'success',
+          output: { step2: { step2: 'test-step1-inner-step2' }, step3: { step3: 'test-step1-inner-step3' } },
+        }),
         step4: expect.objectContaining({
           status: 'success',
           output: { result: 'test-step1-inner-step2|test-step1-inner-step3|final' },
@@ -370,6 +385,7 @@ describe('Temporal prebuild integration', () => {
         defineQuery: (name: string) => name,
         defineSignal: (name: string) => name,
         proxyActivities: () => activities,
+        patched: () => true,
         executeChild: (workflowType: string, { args }: { args: [never] }) => workflows[workflowType]!(...args),
         setHandler: () => {},
         sleep: async () => {},
@@ -409,6 +425,429 @@ describe('Temporal prebuild integration', () => {
       });
       // Activities scheduled before the Worker upgrade carry no flag and run unchecked.
       await expect(activities.increment!({ inputData: { value: '5' } })).resolves.toMatchObject({ value: '51' });
+    });
+  });
+
+  describe('tracing', () => {
+    type RunWorkflow = (
+      args: Record<string, unknown>,
+    ) => Promise<{ status: string; result?: unknown; traceId?: string; spanId?: string }>;
+
+    // Runs the generated Workflow code against the plugin's Activities. The Worker's Mastra
+    // instance has real observability, so the spans are the ones a Worker exports.
+    async function buildWorker({ reExportMastra = false } = {}) {
+      const tempDir = await mkdtemp(path.join(os.tmpdir(), 'mastra-temporal-tracing-'));
+      tempDirs.push(tempDir);
+      await writeMastraCoreShim(tempDir);
+      await writeTemporalWorkflowShim(tempDir);
+
+      const exporter = new TestExporter();
+      const observability = new Observability({
+        configs: { default: { serviceName: 'test', exporters: [exporter] } },
+      });
+      (globalThis as typeof globalThis & { __temporalTestObservability: unknown }).__temporalTestObservability =
+        observability;
+
+      const mastraSource =
+        'const mastra = (globalThis.__temporalTestMastra = { observability: globalThis.__temporalTestObservability, getAgent() {}, getAgentById() {}, getWorkflow() {}, getWorkflowById() {} });';
+      mockCompiledBundle(
+        `
+        import { init } from '@mastra/temporal';
+        import { externalStep } from './external-step.mjs';
+        export { externalStep };
+
+        const { createWorkflow, createStep } = init({ client: undefined, taskQueue: 'mastra' });
+        ${reExportMastra ? "export { mastra } from './mastra.mjs';" : mastraSource}
+
+        const pack = createStep({
+          id: 'pack',
+          execute: async ({ inputData, tracingContext }) => {
+            tracingContext?.currentSpan?.createChildSpan({ type: 'generic', name: 'inside pack' }).end();
+            return inputData;
+          },
+        });
+        const approve = createStep({
+          id: 'approve',
+          execute: async ({ inputData, resumeData, suspend }) => (resumeData ? inputData : suspend({ question: 'ok?' })),
+        });
+        const fail = createStep({
+          id: 'fail',
+          execute: async () => {
+            throw new Error('boom');
+          },
+        });
+        const approveB = createStep({
+          id: 'approve-b',
+          execute: async ({ inputData, resumeData, suspend }) => (resumeData ? inputData : suspend({ question: 'ok?' })),
+        });
+        const cancelled = createStep({
+          id: 'cancelled',
+          execute: async () => {
+            throw globalThis.__temporalTestCancellation;
+          },
+        });
+
+        export const packingWorkflow = createWorkflow({ id: 'packing-workflow' }).then(pack).commit();
+        export const tripWorkflow = createWorkflow({ id: 'trip-workflow' }).then(packingWorkflow).then(approve).commit();
+        export const failingWorkflow = createWorkflow({ id: 'failing-workflow' }).then(fail).commit();
+        export const pairWorkflow = createWorkflow({ id: 'pair-workflow' }).parallel([approve, approveB]).commit();
+        export const cancelledWorkflow = createWorkflow({ id: 'cancelled-workflow' }).then(cancelled).commit();
+        const localMastraStep = createStep({
+          id: 'local-mastra-step',
+          execute: async ({ mastra: stepMastra }) => ({
+            hasMastra: stepMastra !== undefined,
+            isWrapped: stepMastra !== undefined && stepMastra !== globalThis.__temporalTestMastra,
+          }),
+        });
+
+        export const suspendAndFailWorkflow = createWorkflow({ id: 'suspend-and-fail' }).parallel([approve, fail]).commit();
+        export const twoApprovalsWorkflow = createWorkflow({ id: 'two-approvals' }).then(approve).then(approveB).commit();
+        export const externalStepWorkflow = createWorkflow({ id: 'external-step-workflow' }).then(externalStep).commit();
+        export const localMastraWorkflow = createWorkflow({ id: 'local-mastra-workflow' }).then(localMastraStep).commit();
+        const currentSpanStep = createStep({
+          id: 'current-span-step',
+          execute: async ({ tracingContext }) => ({
+            inStepSpan: globalThis.__temporalTestCurrentSpan() === tracingContext.currentSpan,
+          }),
+        });
+        export const currentSpanWorkflow = createWorkflow({ id: 'current-span-workflow' }).then(currentSpanStep).commit();
+      `,
+        {
+          'mastra.mjs': "export { mastra } from './app.mjs';",
+          'app.mjs': `export ${mastraSource}`,
+          'external-step.mjs': `
+            import { createStep } from '@mastra/core/workflows';
+            export const externalStep = createStep({
+              id: 'externalStep',
+              execute: async ({ mastra: stepMastra, tracingContext }) => ({
+                hasMastra: stepMastra !== undefined,
+                hasTracingContext: tracingContext?.currentSpan !== undefined,
+              }),
+            });
+          `,
+        },
+      );
+
+      const plugin = new MastraPlugin(path.join(tempDir, 'src', 'index.ts'), tempDir);
+      const workerOptions = await plugin.configureWorker({ taskQueue: 'mastra' } as any);
+      const activities = workerOptions.activities as Record<string, (params: unknown) => Promise<unknown>>;
+
+      let workflows: Record<string, RunWorkflow> = {};
+      // Each run registers its handlers, so the first of each name is the top-level run's.
+      const handlers: Record<string, ((payload?: unknown) => unknown)[]> = {};
+      (globalThis as typeof globalThis & { __temporalWorkflowMock: unknown }).__temporalWorkflowMock = {
+        condition: async (predicate: () => boolean) => vi.waitFor(() => expect(predicate()).toBe(true)),
+        defineQuery: (name: string) => name,
+        defineSignal: (name: string) => name,
+        // Temporal sends payloads as JSON, so a span crosses each Activity as plain data.
+        proxyActivities: () =>
+          new Proxy(activities, {
+            get: (target, name: string) => async (params: unknown) => {
+              const result = await target[name]!(structuredClone(params));
+              return result === undefined ? undefined : JSON.parse(JSON.stringify(result));
+            },
+          }),
+        patched: () => true,
+        executeChild: (workflowType: string, { args }: { args: [never] }) => workflows[workflowType]!(...args),
+        setHandler: (name: string, handler: (payload?: unknown) => unknown) => (handlers[name] ??= []).push(handler),
+        sleep: async () => {},
+        log: { info: () => {} },
+      };
+      workflows = await import(moduleUrl(path.join(tempDir, 'node_modules', '.mastra', 'workflow.mjs')));
+
+      return { workflows, activities, exporter, observability, handlers };
+    }
+
+    it('records a run, its steps, a nested workflow and a resume as one trace', async () => {
+      const { workflows, exporter, handlers } = await buildWorker();
+      const traceId = 'a'.repeat(32);
+
+      const run = workflows.tripWorkflow!({
+        inputData: { city: 'Delhi' },
+        runId: 'run-1',
+        tracing: {},
+        tracingOptions: { traceId },
+      });
+      await vi.waitFor(() => expect(handlers['mastra.status']![0]!()).toMatchObject({ status: 'suspended', traceId }));
+      handlers['mastra.resume']![0]!({ step: 'approve', resumeData: { ok: true } });
+
+      await expect(run).resolves.toMatchObject({ status: 'success', traceId });
+      expect((await run).spanId).toBe(exporter.getAllSpans().find(span => span.name.endsWith('(resumed)'))!.id);
+      expect(exporter.getTraceIds()).toEqual([traceId]);
+      expect(exporter.getIncompleteSpans()).toEqual([]);
+      expect(exporter.generateStructureGraph()).toEqual([
+        `workflow_run: "workflow run: 'trip-workflow'"`,
+        `├── workflow_step: "workflow step: 'packing-workflow'"`,
+        `│   └── workflow_run: "workflow run: 'packing-workflow'"`,
+        `│       └── workflow_step: "workflow step: 'pack'"`,
+        `│           └── generic: "inside pack"`,
+        `├── workflow_step: "workflow step: 'approve'"`,
+        `└── workflow_run: "workflow run: 'trip-workflow' (resumed)"`,
+        `    └── workflow_step: "workflow step: 'approve'"`,
+      ]);
+      // Exporters such as Langfuse name the trace after its root spans. A resumed run span is one in core too.
+      expect(
+        exporter
+          .getAllSpans()
+          .filter(span => span.isRootSpan)
+          .map(span => span.name),
+      ).toEqual(["workflow run: 'trip-workflow'", "workflow run: 'trip-workflow' (resumed)"]);
+      expect(exporter.getAllSpans().filter(span => span.name.includes('approve'))).toMatchObject([
+        { output: { question: 'ok?' }, attributes: { status: 'suspended' } },
+        { output: { city: 'Delhi' }, attributes: { status: 'success' } },
+      ]);
+    });
+
+    it('records a run when the entry re-exports its Mastra instance through other modules', async () => {
+      const { workflows, exporter } = await buildWorker({ reExportMastra: true });
+
+      await expect(workflows.packingWorkflow!({ inputData: {}, runId: 'run-1', tracing: {} })).resolves.toMatchObject({
+        status: 'success',
+      });
+      expect(exporter.generateStructureGraph()).toEqual([
+        `workflow_run: "workflow run: 'packing-workflow'"`,
+        `└── workflow_step: "workflow step: 'pack'"`,
+        `    └── generic: "inside pack"`,
+      ]);
+    });
+
+    it('runs a step inside its span', async () => {
+      const { workflows } = await buildWorker();
+      // A Mastra instance turns on the storage that core reads the current span from.
+      new Mastra({ logger: false });
+      (globalThis as typeof globalThis & { __temporalTestCurrentSpan: unknown }).__temporalTestCurrentSpan =
+        resolveCurrentSpan;
+
+      await expect(workflows.currentSpanWorkflow!({ inputData: {}, tracing: {} })).resolves.toMatchObject({
+        result: { inStepSpan: true },
+      });
+    });
+
+    it('ends the step and run spans with the error of a failed step', async () => {
+      const { workflows, exporter } = await buildWorker();
+
+      const failure = await workflows.failingWorkflow!({ inputData: {}, tracing: {} }).catch(error => error);
+
+      const [runSpan, stepSpan] = exporter.getAllSpans();
+      expect(failure.details[0].traceId).toBe(runSpan!.traceId);
+      expect(runSpan).toMatchObject({ errorInfo: { message: 'boom' }, attributes: { status: 'failed' } });
+      expect(stepSpan).toMatchObject({ errorInfo: { message: 'boom' }, attributes: { status: 'failed' } });
+      expect(exporter.getIncompleteSpans()).toEqual([]);
+    });
+
+    it('ends the span of a cancelled or shut-down step as canceled and of a timed-out one as failed', async () => {
+      const { workflows, exporter } = await buildWorker();
+      const testGlobal = globalThis as typeof globalThis & { __temporalTestCancellation: unknown };
+
+      for (const reason of ['CANCELLED', 'WORKER_SHUTDOWN', 'TIMED_OUT']) {
+        const cancellation = new CancelledFailure(reason);
+        testGlobal.__temporalTestCancellation = cancellation;
+        await expect(workflows.cancelledWorkflow!({ inputData: {}, tracing: {} })).rejects.toBe(cancellation);
+      }
+
+      expect(
+        exporter
+          .getAllSpans()
+          .filter(span => span.name === "workflow step: 'cancelled'")
+          .map(span => span.attributes?.status),
+      ).toEqual(['canceled', 'canceled', 'failed']);
+    });
+
+    it('reports a suspension and takes its resume while the run span is still exporting', async () => {
+      const { workflows, activities, handlers } = await buildWorker();
+      const endSpan = activities['mastra.span.end']!;
+      let finishExport!: () => void;
+      const exporting = new Promise<void>(resolve => (finishExport = resolve));
+      activities['mastra.span.end'] = async params => {
+        if ((params as { status: string }).status === 'suspended') {
+          await exporting;
+        }
+        return endSpan(params);
+      };
+
+      const run = workflows.tripWorkflow!({ inputData: { city: 'Delhi' }, tracing: {} });
+      await vi.waitFor(() => expect(handlers['mastra.status']![0]!()).toMatchObject({ status: 'suspended' }));
+      handlers['mastra.resume']![0]!({ step: 'approve', resumeData: { ok: true } });
+      finishExport();
+
+      await expect(run).resolves.toMatchObject({ status: 'success' });
+    });
+
+    it('records parallel steps that resume together under the resumed run span', async () => {
+      const { workflows, activities, handlers, exporter } = await buildWorker();
+      const startSpan = activities['mastra.span.start']!;
+      // The resumed run span starts slowly, so both steps resume while it starts.
+      activities['mastra.span.start'] = async params => {
+        if ((params as { resumeFrom?: unknown }).resumeFrom) {
+          await new Promise(resolve => setTimeout(resolve, 200));
+        }
+        return startSpan(params);
+      };
+
+      const run = workflows.pairWorkflow!({ inputData: { city: 'Delhi' }, tracing: {} });
+      await vi.waitFor(() =>
+        expect(handlers['mastra.status']![0]!()).toMatchObject({
+          steps: { approve: { status: 'suspended' }, 'approve-b': { status: 'suspended' } },
+        }),
+      );
+      handlers['mastra.resume']![0]!({ step: 'approve', resumeData: { ok: true } });
+      handlers['mastra.resume']![0]!({ step: 'approve-b', resumeData: { ok: true } });
+
+      await expect(run).resolves.toMatchObject({ status: 'success' });
+      const resumed = exporter.getAllSpans().find(span => span.name.endsWith('(resumed)'))!;
+      expect(
+        exporter
+          .getAllSpans()
+          .filter(span => span.parentSpanId === resumed.id)
+          .map(span => span.name)
+          .sort(),
+      ).toEqual(["workflow step: 'approve'", "workflow step: 'approve-b'"]);
+    });
+
+    it('ends the resumed run span as suspended while a parallel step still waits for its resume', async () => {
+      const { workflows, handlers, exporter } = await buildWorker();
+      const status = () => handlers['mastra.status']![0]!() as { steps: Record<string, { status?: string }> };
+
+      const run = workflows.pairWorkflow!({ inputData: { city: 'Delhi' }, tracing: {} });
+      await vi.waitFor(() => expect(status().steps['approve-b']?.status).toBe('suspended'));
+      handlers['mastra.resume']![0]!({ step: 'approve', resumeData: { ok: true } });
+      await vi.waitFor(() => expect(status().steps.approve?.status).toBe('success'));
+      handlers['mastra.resume']![0]!({ step: 'approve-b', resumeData: { ok: true } });
+
+      await expect(run).resolves.toMatchObject({ status: 'success' });
+      expect(
+        exporter
+          .getAllSpans()
+          .filter(span => span.type === 'workflow_run')
+          .map(span => [span.name, span.attributes?.status]),
+      ).toEqual([
+        ["workflow run: 'pair-workflow'", 'suspended'],
+        ["workflow run: 'pair-workflow' (resumed)", 'suspended'],
+        ["workflow run: 'pair-workflow' (resumed)", 'success'],
+      ]);
+    });
+
+    it('starts the resumed run span on the next resume when one fails to start', async () => {
+      const { workflows, activities, handlers, exporter } = await buildWorker();
+      const startSpan = activities['mastra.span.start']!;
+      let resumedStarts = 0;
+      activities['mastra.span.start'] = async params => {
+        if ((params as { resumeFrom?: unknown }).resumeFrom && resumedStarts++ === 0) {
+          throw new Error('span start failed');
+        }
+        return startSpan(params);
+      };
+      const status = () => handlers['mastra.status']![0]!() as { suspended?: string[][]; spanId?: string };
+
+      const run = workflows.twoApprovalsWorkflow!({ inputData: {}, tracing: {} });
+      await vi.waitFor(() => expect(status().suspended).toEqual([['approve']]));
+      handlers['mastra.resume']![0]!({ step: 'approve', resumeData: { ok: true } });
+      await vi.waitFor(() => expect(status().suspended).toEqual([['approve-b']]));
+      // The ended span of the first suspension is no span of this part of the run.
+      expect(status().spanId).toBeUndefined();
+      handlers['mastra.resume']![0]!({ step: 'approve-b', resumeData: { ok: true } });
+
+      const result = await run;
+      const resumed = exporter.getAllSpans().find(span => span.name.endsWith('(resumed)'))!;
+      expect(result.spanId).toBe(resumed.id);
+      expect(
+        exporter
+          .getAllSpans()
+          .filter(span => span.parentSpanId === resumed.id)
+          .map(span => span.name),
+      ).toEqual(["workflow step: 'approve-b'"]);
+    });
+
+    it('fails the run span when a parallel branch fails while another is suspended', async () => {
+      const { workflows, exporter } = await buildWorker();
+
+      await expect(workflows.suspendAndFailWorkflow!({ inputData: {}, tracing: {} })).rejects.toThrow('boom');
+      expect(
+        exporter
+          .getAllSpans()
+          .filter(span => span.type === 'workflow_run')
+          .map(span => span.attributes?.status),
+      ).toEqual(['failed']);
+    });
+
+    it('runs a step when observability throws in its Activity', async () => {
+      const { workflows, activities, observability } = await buildWorker();
+      const startSpan = activities['mastra.span.start']!;
+      // The run span starts, then the selector throws for the step.
+      activities['mastra.span.start'] = async params => {
+        const span = await startSpan(params);
+        vi.spyOn(observability, 'getSelectedInstance').mockImplementation(() => {
+          throw new Error('selector failed');
+        });
+        return span;
+      };
+
+      await expect(workflows.packingWorkflow!({ inputData: { city: 'Delhi' }, tracing: {} })).resolves.toMatchObject({
+        status: 'success',
+        result: { city: 'Delhi' },
+      });
+    });
+
+    it('runs and traces a step when observability throws for its tracing context', async () => {
+      const { workflows, exporter, observability } = await buildWorker();
+      vi.spyOn(observability.getDefaultInstance()!, 'getLoggerContext').mockImplementation(() => {
+        throw new Error('logger context failed');
+      });
+
+      await expect(workflows.packingWorkflow!({ inputData: { city: 'Delhi' }, tracing: {} })).resolves.toMatchObject({
+        status: 'success',
+        result: { city: 'Delhi' },
+      });
+      expect(exporter.getIncompleteSpans()).toEqual([]);
+    });
+
+    it('finishes the run when a span Activity fails', async () => {
+      const { workflows, activities } = await buildWorker();
+      activities['mastra.span.start'] = async () => {
+        throw new Error('Activity function mastra.span.start is not registered on this Worker');
+      };
+
+      await expect(workflows.packingWorkflow!({ inputData: { city: 'Delhi' }, tracing: {} })).resolves.toMatchObject({
+        status: 'success',
+        result: { city: 'Delhi' },
+      });
+    });
+
+    it('only passes mastra to steps in modules with a mastra binding, regardless of tracing', async () => {
+      const { workflows, activities } = await buildWorker();
+
+      // Module without a mastra binding never receives mastra (tracing on or off)
+      await expect(workflows.externalStepWorkflow!({ inputData: {}, tracing: {} })).resolves.toMatchObject({
+        status: 'success',
+        result: { hasMastra: false, hasTracingContext: true },
+      });
+      await expect(workflows.externalStepWorkflow!({ inputData: {} })).resolves.toMatchObject({
+        status: 'success',
+        result: { hasMastra: false, hasTracingContext: false },
+      });
+
+      // Module with a mastra binding receives wrapped mastra when tracing is on, unwrapped when off
+      await expect(workflows.localMastraWorkflow!({ inputData: {}, tracing: {} })).resolves.toMatchObject({
+        status: 'success',
+        result: { hasMastra: true, isWrapped: true },
+      });
+      await expect(workflows.localMastraWorkflow!({ inputData: {} })).resolves.toMatchObject({
+        status: 'success',
+        result: { hasMastra: true, isWrapped: false },
+      });
+
+      // Same behavior when span start fails
+      activities['mastra.span.start'] = async () => {
+        throw new Error('span start failed');
+      };
+      await expect(workflows.externalStepWorkflow!({ inputData: {}, tracing: {} })).resolves.toMatchObject({
+        status: 'success',
+        result: { hasMastra: false, hasTracingContext: false },
+      });
+      await expect(workflows.localMastraWorkflow!({ inputData: {}, tracing: {} })).resolves.toMatchObject({
+        status: 'success',
+        result: { hasMastra: true, isWrapped: false },
+      });
     });
   });
 

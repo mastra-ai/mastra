@@ -18,6 +18,7 @@ import { PROVIDER_REGISTRY, parseModelString, defaultGateways, ModelRouterLangua
 import type { MastraModelGatewayInterface, ProviderConfig, SystemMessage } from '@mastra/core/llm';
 import type { Mastra } from '@mastra/core/mastra';
 import { stripClientAuthoredTurnMarks } from '@mastra/core/memory';
+import type { MastraMemory } from '@mastra/core/memory';
 import type {
   InputProcessor,
   OutputProcessor,
@@ -25,7 +26,13 @@ import type {
   OutputProcessorOrWorkflow,
 } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
-import type { StorageCreateAgentInput, StorageModelListEntry } from '@mastra/core/storage';
+import { VersionedStorageDomain } from '@mastra/core/storage';
+import type {
+  StorageCreateAgentInput,
+  StorageListAgentsResolvedOutput,
+  StorageModelListEntry,
+} from '@mastra/core/storage';
+import { resolveEffectiveGoalSettings } from '@mastra/core/tools';
 import { zodToJsonSchema } from '@mastra/core/utils/zod-to-json';
 import { toStandardSchema, standardSchemaToJSONSchema } from '@mastra/schema-compat/schema';
 import type { PublicSchema } from '@mastra/schema-compat/schema';
@@ -49,6 +56,7 @@ import {
   agentRunPathParams,
   agentSkillPathParams,
   agentVersionQuerySchema,
+  listAgentsLightResponseSchema,
   listAgentsResponseSchema,
   serializedAgentSchema,
   agentExecutionBodySchema,
@@ -80,6 +88,11 @@ import {
   queueAgentSignalBodySchema,
   subscribeAgentThreadBodySchema,
   abortAgentThreadBodySchema,
+  agentObjectiveResponseSchema,
+  agentThreadPathParams,
+  agentThreadQuerySchema,
+  setAgentObjectiveBodySchema,
+  updateAgentObjectiveBodySchema,
   abortAgentThreadResponseSchema,
   cancelPendingAgentSignalsBodySchema,
   cancelPendingAgentSignalsResponseSchema,
@@ -103,6 +116,7 @@ import { assertWriteAccess, getCallerAuthorId, matchesAuthorFilter, resolveAutho
 import type { OwnedRecord } from './authorship';
 import { handleError } from './error';
 import { isGatewayV2 } from './gateway-memory-client';
+import { authorizeMemoryThreadAccess, authorizeThreadBranchTree, inspectVisibleMemoryThread } from './thread-branching';
 import { stripInjectedToolOverrideFields } from './tool-schema-overrides';
 import {
   sanitizeBody,
@@ -118,6 +132,7 @@ import {
   mergeBodyRequestContext,
   validateThreadOwnership,
   validateRunOwnership,
+  getServerlessOptions,
 } from './utils';
 
 /**
@@ -165,8 +180,7 @@ function toStoredModelList(
 ): StorageModelListEntry[] {
   return modelList.map(model => ({
     id: model.id,
-    provider: model.model.provider,
-    modelId: model.model.modelId,
+    ...getModelListEntryRef(model.model),
     enabled: model.enabled,
     maxRetries: model.maxRetries,
   }));
@@ -249,6 +263,42 @@ function normalizePublicExecutionOptions(
   stripClientAuthoredTurnMarks(normalized.context);
   mergeBodyRequestContext(serverRequestContext, requestContext);
   return { ...normalized, requestContext: serverRequestContext };
+}
+
+async function authorizeAgentMemoryWrite({
+  mastra,
+  requestContext,
+  memory,
+  threadId,
+  resourceId,
+}: {
+  mastra: any;
+  requestContext: RequestContext;
+  memory: MastraMemory;
+  threadId: string;
+  resourceId?: string;
+}): Promise<void> {
+  const branchState = await inspectVisibleMemoryThread(memory, threadId, { allowCreate: true });
+  const thread = branchState.state === 'absent' ? null : await memory.getThreadById({ threadId });
+  if (thread) {
+    await authorizeThreadBranchTree({
+      mastra,
+      requestContext,
+      memory,
+      thread,
+      effectiveResourceId: resourceId,
+      permission: MastraFGAPermissions.MEMORY_WRITE,
+    });
+    return;
+  }
+
+  await enforceThreadAccess({
+    mastra,
+    requestContext,
+    threadId,
+    effectiveResourceId: resourceId,
+    permission: MastraFGAPermissions.MEMORY_WRITE,
+  });
 }
 
 function hasSuspendedToolCall(snapshot: Record<string, any>, toolCallId: string): boolean {
@@ -390,8 +440,10 @@ async function validateDurableToolCallAccess({
     const aborted = !!workflowRun && snapshot?.status === 'canceled';
 
     if (ready || aborted || Date.now() >= deadline || abortSignal?.aborted) {
+      // A finished run's row is deleted, so a repeat approval cannot tell it apart from a
+      // run that never existed. Neither is an ownership problem.
       if (!workflowRun) {
-        throw new HTTPException(403, { message: 'Access denied: durable run belongs to a different resource' });
+        throw new HTTPException(404, { message: 'Durable run not found or no longer suspended' });
       }
 
       const persistedThreadId = input?.state?.threadId ?? input?.messageListState?.memoryInfo?.threadId;
@@ -481,6 +533,53 @@ async function authorizeRunOwner({
     effectiveResourceId: getContextResourceId(requestContext),
     permission,
   });
+}
+
+/**
+ * Best-effort read of a run's shared record, but only once it finished. Never
+ * throws: a record cache that cannot be read, an unknown run, or a run that is
+ * still running or suspended all return undefined, so callers keep their
+ * pre-change response instead of guessing `finished` or surfacing a new error.
+ */
+async function finishedRunRecord(agent: Agent, runId: string): Promise<PlainRunRecord | undefined> {
+  let record: PlainRunRecord | undefined;
+  try {
+    record = await getPlainRunRecord(agent, runId);
+  } catch {
+    return undefined;
+  }
+  return record?.status === 'finished' ? record : undefined;
+}
+
+/**
+ * The response for a run abort that stopped nothing, once the shared record
+ * confirms the run has already finished and the caller owns it: an explicit
+ * terminal marker so clients stop retrying an abort that cannot succeed.
+ * Returns undefined when that evidence is unavailable, leaving the caller its
+ * pre-change response. A caller that does not own the finished run is refused,
+ * matching the active-run path.
+ */
+async function finishedAbortResponse({
+  mastra,
+  agent,
+  runId,
+  requestContext,
+}: {
+  mastra: Mastra;
+  agent: Agent;
+  runId: string;
+  requestContext: RequestContext;
+}): Promise<{ aborted: false; reason: 'finished' } | undefined> {
+  const record = await finishedRunRecord(agent, runId);
+  if (!record) return undefined;
+  await authorizeRunOwner({
+    mastra,
+    agent,
+    owner: record,
+    requestContext,
+    permission: MastraFGAPermissions.MEMORY_WRITE,
+  });
+  return { aborted: false, reason: 'finished' };
 }
 
 /** Whether the agent publishes its runs, so a closed HTTP reader can detach instead of aborting. */
@@ -683,12 +782,12 @@ export interface SerializedAgentWithId extends SerializedAgent {
   id: string;
 }
 
-function getAgentModelRef(agentModel: Agent['model'], llm: Awaited<ReturnType<Agent['getLLM']>> | undefined) {
-  if (typeof agentModel === 'string') {
-    const { provider, modelId } = parseModelString(agentModel);
-    return { provider: provider ?? llm?.getProvider(), modelId };
-  }
-  const model = llm?.getModel();
+/**
+ * Custom gateways that route to several providers must stay in the reference, or
+ * `provider/modelId` re-resolves through the default gateway. Such models are reported as
+ * `provider: <gatewayId>` and `modelId: <provider>/<model>`.
+ */
+function getGatewayQualifiedModelRef(model: unknown): { provider: string; modelId: string } | undefined {
   if (
     model instanceof ModelRouterLanguageModel &&
     model.gatewayId !== 'models.dev' &&
@@ -696,7 +795,22 @@ function getAgentModelRef(agentModel: Agent['model'], llm: Awaited<ReturnType<Ag
   ) {
     return { provider: model.gatewayId, modelId: `${model.provider}/${model.modelId}` };
   }
-  return { provider: llm?.getProvider(), modelId: llm?.getModelId() };
+  return undefined;
+}
+
+function getModelListEntryRef(model: NonNullable<Awaited<ReturnType<Agent['getModelList']>>>[number]['model']): {
+  provider: string;
+  modelId: string;
+} {
+  return getGatewayQualifiedModelRef(model) ?? { provider: model.provider, modelId: model.modelId };
+}
+
+function getAgentModelRef(agentModel: Agent['model'], llm: Awaited<ReturnType<Agent['getLLM']>> | undefined) {
+  if (typeof agentModel === 'string') {
+    const { provider, modelId } = parseModelString(agentModel);
+    return { provider: provider ?? llm?.getProvider(), modelId };
+  }
+  return getGatewayQualifiedModelRef(llm?.getModel()) ?? { provider: llm?.getProvider(), modelId: llm?.getModelId() };
 }
 
 export async function getSerializedAgentTools(
@@ -1093,8 +1207,7 @@ async function formatAgentList({
   const modelList = models?.map(md => ({
     ...md,
     model: {
-      modelId: md.model.modelId,
-      provider: md.model.provider,
+      ...getModelListEntryRef(md.model),
       modelVersion: md.model.specificationVersion,
     },
   }));
@@ -1464,8 +1577,7 @@ async function formatAgent({
   const modelList = models?.map(md => ({
     ...md,
     model: {
-      modelId: md.model.modelId,
-      provider: md.model.provider,
+      ...getModelListEntryRef(md.model),
       modelVersion: md.model.specificationVersion,
     },
   }));
@@ -1543,6 +1655,169 @@ async function formatAgent({
       ? { status: agent.toRawConfig()!.status as 'draft' | 'published' | 'archived' }
       : {}),
   };
+}
+
+/**
+ * One agent as `GET /agents/list/light` reports it: the fields a list, a picker or a sidebar reads, and
+ * nothing else.
+ */
+export interface AgentLightEntry {
+  id: string;
+  name: string;
+  description?: string;
+  metadata?: Record<string, unknown>;
+}
+
+/**
+ * Whether the installed `@mastra/core` resolves `listResolved({ resolveLatest: true })` with each
+ * entity's latest version. `resolveLatest` and `getLatestVersions` ship together in core's versioned
+ * storage base, so the base class carrying `getLatestVersions` is the signal. An adapter that adds
+ * its own `getLatestVersions` on an older core does not count: that core's `listResolved` still
+ * ignores `resolveLatest`.
+ */
+function coreResolvesLatestInList(): boolean {
+  return typeof (VersionedStorageDomain.prototype as { getLatestVersions?: unknown }).getLatestVersions === 'function';
+}
+
+/**
+ * Lists every stored agent resolved with its latest version, the version `GET /agents` shows.
+ *
+ * On a core that supports it, this is one list and one batched read of the latest versions. An older
+ * core would ignore `resolveLatest` and resolve each row with its active version, reporting a
+ * published name beside the row's newer metadata; there, each listed row is resolved with its latest
+ * version one at a time instead — the same reads the full list makes, and the same answer.
+ */
+async function listStoredAgentsAtLatestVersion(
+  mastra: Context['mastra'],
+  editor: NonNullable<ReturnType<Context['mastra']['getEditor']>> | undefined,
+): Promise<StorageListAgentsResolvedOutput | undefined> {
+  if (!editor) return undefined;
+
+  if (coreResolvesLatestInList()) {
+    return editor.agent.listResolved({ perPage: false, resolveLatest: true });
+  }
+
+  const agentsStore = await mastra.getStorage?.()?.getStore('agents');
+  const result = await editor.agent.list({ perPage: false });
+  if (!agentsStore) return { ...result, agents: [] };
+  // As in the full list, a row that cannot be resolved is logged and skipped; the others are kept.
+  const logger = mastra.getLogger();
+  const resolved = await Promise.all(
+    result.agents.map(async agent => {
+      try {
+        return await agentsStore.getByIdResolved(agent.id, { status: 'draft' });
+      } catch (error) {
+        logger.warn('Failed to read stored agent', { agentId: agent.id, error });
+        return null;
+      }
+    }),
+  );
+  return { ...result, agents: resolved.filter(agent => agent !== null) };
+}
+
+/**
+ * Answers `GET /agents/list/light`: the same agents the full list reports — code agents plus the stored
+ * agents the caller may see — reduced to the fields a list reads, without building an agent.
+ *
+ * The stored agents are read in one pass through `listResolved`, which lists the rows and resolves
+ * every one of them with its latest version — the one `GET /agents` shows for a stored agent — in one
+ * batched read of those versions. Nothing else is read: no prompt block, no skill, no tool, no workflow and
+ * no model list.
+ *
+ * A read of the stored agents that fails is logged and the list answers with the agents it could
+ * report, exactly as the full list does.
+ */
+async function listAgentsLight({
+  mastra,
+  requestContext,
+}: {
+  mastra: Context['mastra'];
+  requestContext: RequestContext;
+}): Promise<Record<string, AgentLightEntry>> {
+  const logger = mastra.getLogger();
+  const editor = mastra.getEditor?.();
+  const entries: Record<string, AgentLightEntry> = {};
+
+  // Code agents, with the same stored overrides the full list applies, reduced to the list fields.
+  const codeAgents = Object.fromEntries(
+    Object.entries(mastra.listAgents()).filter(([, agent]) => agent.source !== 'stored'),
+  );
+  const codeAgentIds = new Set<string>();
+  for (const [key, agent] of Object.entries(codeAgents)) {
+    codeAgentIds.add(key);
+    if (agent?.id) codeAgentIds.add(agent.id);
+
+    let mergedAgent = agent;
+    if (editor) {
+      try {
+        mergedAgent = await editor.agent.applyStoredOverrides(agent, undefined, requestContext);
+      } catch {
+        // If overrides fail, use the original code agent
+      }
+    }
+
+    const id = mergedAgent.id || key;
+    const description = mergedAgent.getDescription();
+    let metadata: Record<string, unknown> | undefined;
+    try {
+      metadata = await mergedAgent.getMetadata({ requestContext });
+    } catch (error) {
+      logger.warn(`Failed to get metadata for agent ${mergedAgent.name}`, { error });
+    }
+
+    entries[id] = {
+      id,
+      name: mergedAgent.name,
+      ...(description !== undefined ? { description } : {}),
+      ...(metadata !== undefined ? { metadata } : {}),
+    };
+  }
+
+  let storedAgentsResult: StorageListAgentsResolvedOutput | undefined;
+  try {
+    storedAgentsResult = await listStoredAgentsAtLatestVersion(mastra, editor);
+  } catch (error) {
+    console.error('Error listing stored agents:', error);
+  }
+
+  if (storedAgentsResult?.agents) {
+    // Same owner/visibility view as GET /stored/agents and the full list: own, public and legacy
+    // unowned agents.
+    const authorFilter = resolveAuthorFilter({ requestContext, resource: 'stored-agents' });
+    for (const storedAgent of storedAgentsResult.agents) {
+      if (!matchesAuthorFilter(storedAgent, authorFilter)) continue;
+      // Stored rows that overlay a code agent are overrides, not standalone agents: the code agent
+      // above already reports them.
+      if (codeAgentIds.has(storedAgent.id)) continue;
+      if (entries[storedAgent.id]) continue;
+      // A row with no version has no name to report, the same reason the full list skips a stored
+      // agent it cannot resolve.
+      if (!storedAgent.name) continue;
+
+      entries[storedAgent.id] = {
+        id: storedAgent.id,
+        name: storedAgent.name,
+        ...(storedAgent.description !== undefined ? { description: storedAgent.description } : {}),
+        ...(storedAgent.metadata !== undefined ? { metadata: storedAgent.metadata } : {}),
+      };
+    }
+  }
+
+  // Filter agents by FGA if configured, as the full list does.
+  const fgaProvider = getHandlerFGAProvider(mastra, requestContext);
+  const user = requestContext?.get('user');
+  if (fgaProvider && user) {
+    const agentList = Object.values(entries);
+    const accessible = await fgaProvider.filterAccessible(user, agentList, 'agent', MastraFGAPermissions.AGENTS_READ);
+    const accessibleSet = new Set(accessible.map(a => a.id));
+    for (const id of Object.keys(entries)) {
+      if (!accessibleSet.has(id)) {
+        delete entries[id];
+      }
+    }
+  }
+
+  return entries;
 }
 
 // ============================================================================
@@ -1695,6 +1970,26 @@ export const LIST_AGENTS_ROUTE = createRoute({
   },
 });
 
+export const LIST_AGENTS_LIGHT_ROUTE = createRoute({
+  method: 'GET',
+  path: '/agents/list/light',
+  responseType: 'json',
+  responseSchema: listAgentsLightResponseSchema,
+  summary: 'List agents without building them',
+  description:
+    'Returns the agents `GET /agents` returns — code-defined and stored — each with only the fields a list, a picker or a sidebar reads: its id, name, description and metadata. A stored agent is reported from its latest version, the one `GET /agents` shows for it, read without building the agent.',
+  tags: ['Agents'],
+  requiresAuth: true,
+  requiresPermission: MastraFGAPermissions.AGENTS_READ,
+  handler: async ({ mastra, requestContext }) => {
+    try {
+      return await listAgentsLight({ mastra, requestContext });
+    } catch (error) {
+      return handleError(error, 'Error getting agents');
+    }
+  },
+});
+
 export const GET_AGENT_BY_ID_ROUTE = createRoute({
   method: 'GET',
   path: '/agents/:agentId',
@@ -1811,7 +2106,7 @@ export const GENERATE_AGENT_ROUTE = createRoute({
   },
   requiresAuth: true,
   requiresPermission: MastraFGAPermissions.AGENTS_EXECUTE,
-  handler: async ({ agentId, mastra, abortSignal, requestContext: serverRequestContext, ...params }) => {
+  handler: async ({ agentId, mastra, abortSignal, waitUntil, requestContext: serverRequestContext, ...params }) => {
     try {
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
@@ -1856,21 +2151,16 @@ export const GENERATE_AGENT_ROUTE = createRoute({
         requireEffectiveResourceId(effectiveResourceId);
         const effectiveThreadId = getEffectiveThreadId(serverRequestContext, clientThreadId);
 
-        // Validate thread ownership if accessing an existing thread
         if (effectiveThreadId) {
           const memoryInstance = await agent.getMemory({ requestContext: serverRequestContext });
           if (memoryInstance) {
-            const thread = await memoryInstance.getThreadById({ threadId: effectiveThreadId });
-            if (thread) {
-              await enforceThreadAccess({
-                mastra,
-                requestContext: serverRequestContext,
-                threadId: effectiveThreadId,
-                thread,
-                effectiveResourceId,
-                permission: MastraFGAPermissions.MEMORY_WRITE,
-              });
-            }
+            await authorizeAgentMemoryWrite({
+              mastra,
+              requestContext: serverRequestContext,
+              memory: memoryInstance,
+              threadId: effectiveThreadId,
+              resourceId: effectiveResourceId,
+            });
           }
         }
 
@@ -1891,6 +2181,7 @@ export const GENERATE_AGENT_ROUTE = createRoute({
         requestContext: serverRequestContext,
         memory: authorizedMemoryOption,
         abortSignal,
+        serverless: getServerlessOptions(waitUntil),
       };
 
       const result = structuredOutput
@@ -1947,21 +2238,16 @@ export const GENERATE_LEGACY_ROUTE = createRoute({
         throw new HTTPException(400, { message: 'Both threadId or resourceId must be provided' });
       }
 
-      // Validate thread ownership if accessing an existing thread
       if (effectiveThreadId) {
         const memory = await agent.getMemory({ requestContext });
         if (memory) {
-          const thread = await memory.getThreadById({ threadId: effectiveThreadId });
-          if (thread) {
-            await enforceThreadAccess({
-              mastra,
-              requestContext,
-              threadId: effectiveThreadId,
-              thread,
-              effectiveResourceId,
-              permission: MastraFGAPermissions.MEMORY_WRITE,
-            });
-          }
+          await authorizeAgentMemoryWrite({
+            mastra,
+            requestContext,
+            memory,
+            threadId: effectiveThreadId,
+            resourceId: effectiveResourceId,
+          });
         }
       }
 
@@ -2021,21 +2307,16 @@ export const STREAM_GENERATE_LEGACY_ROUTE = createRoute({
         throw new HTTPException(400, { message: 'Both threadId or resourceId must be provided' });
       }
 
-      // Validate thread ownership if accessing an existing thread
       if (effectiveThreadId) {
         const memory = await agent.getMemory({ requestContext });
         if (memory) {
-          const thread = await memory.getThreadById({ threadId: effectiveThreadId });
-          if (thread) {
-            await enforceThreadAccess({
-              mastra,
-              requestContext,
-              threadId: effectiveThreadId,
-              thread,
-              effectiveResourceId,
-              permission: MastraFGAPermissions.MEMORY_WRITE,
-            });
-          }
+          await authorizeAgentMemoryWrite({
+            mastra,
+            requestContext,
+            memory,
+            threadId: effectiveThreadId,
+            resourceId: effectiveResourceId,
+          });
         }
       }
 
@@ -2181,6 +2462,35 @@ function readStringField<Field extends string>(
   return typeof value === 'string' ? value : undefined;
 }
 
+/**
+ * The Mastra Gateway's credits for this server's key, read from the gateway, which decides when they block requests
+ * (its own provider keys, BYOK, keep a $0 balance from blocking). Undefined when the gateway can't say.
+ */
+async function readGatewayCredits(mastra: Context['mastra']): Promise<ProviderListItem['credits']> {
+  // Duck-typed: an older `@mastra/core` gateway has no `fetchCredits`.
+  const gateway = Object.values(mastra?.listGateways() ?? {}).find(candidate => candidate.id === 'mastra') as
+    | { fetchCredits?: () => Promise<{ outOfCredits: boolean; topUpUrl?: string } | undefined> }
+    | undefined;
+  // Only whether credits block requests, and where to add them: the balance stays between the server and the gateway.
+  const credits = gateway
+    ?.fetchCredits?.()
+    .then(answer => answer && { outOfCredits: answer.outOfCredits, topUpUrl: answer.topUpUrl });
+  if (!credits) return undefined;
+  // Best effort: the provider list never waits on the gateway longer than this.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<undefined>(resolve => {
+    timer = setTimeout(() => resolve(undefined), GATEWAY_CREDITS_DEADLINE_MS);
+  });
+  try {
+    return await Promise.race([credits, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** How long the provider list waits for the gateway's credits before it answers without them. */
+const GATEWAY_CREDITS_DEADLINE_MS = 1_500;
+
 export const GET_PROVIDERS_ROUTE = createRoute({
   method: 'GET',
   path: '/agents/providers',
@@ -2193,8 +2503,9 @@ export const GET_PROVIDERS_ROUTE = createRoute({
   requiresPermission: ['agents:read'],
   handler: async ({ mastra }) => {
     try {
-      const providers = await buildProvidersList(mastra);
-      return { providers };
+      const [providers, credits] = await Promise.all([buildProvidersList(mastra), readGatewayCredits(mastra)]);
+      if (!credits) return { providers };
+      return { providers: providers.map(provider => (provider.id === 'mastra' ? { ...provider, credits } : provider)) };
     } catch (error) {
       return handleError(error, 'Error fetching providers');
     }
@@ -2228,7 +2539,7 @@ export const STREAM_GENERATE_ROUTE = createRoute({
   tags: ['Agents'],
   requiresAuth: true,
   requiresPermission: MastraFGAPermissions.AGENTS_EXECUTE,
-  handler: async ({ mastra, agentId, abortSignal, requestContext: serverRequestContext, ...params }) => {
+  handler: async ({ mastra, agentId, abortSignal, waitUntil, requestContext: serverRequestContext, ...params }) => {
     try {
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
@@ -2272,21 +2583,16 @@ export const STREAM_GENERATE_ROUTE = createRoute({
         requireEffectiveResourceId(effectiveResourceId);
         const effectiveThreadId = getEffectiveThreadId(serverRequestContext, clientThreadId);
 
-        // Validate thread ownership if accessing an existing thread
         if (effectiveThreadId) {
           const memoryInstance = await agent.getMemory({ requestContext: serverRequestContext });
           if (memoryInstance) {
-            const thread = await memoryInstance.getThreadById({ threadId: effectiveThreadId });
-            if (thread) {
-              await enforceThreadAccess({
-                mastra,
-                requestContext: serverRequestContext,
-                threadId: effectiveThreadId,
-                thread,
-                effectiveResourceId,
-                permission: MastraFGAPermissions.MEMORY_WRITE,
-              });
-            }
+            await authorizeAgentMemoryWrite({
+              mastra,
+              requestContext: serverRequestContext,
+              memory: memoryInstance,
+              threadId: effectiveThreadId,
+              resourceId: effectiveResourceId,
+            });
           }
         }
 
@@ -2306,6 +2612,7 @@ export const STREAM_GENERATE_ROUTE = createRoute({
         memory: authorizedMemoryOption,
         // A disconnected HTTP observer must not cancel durable execution.
         abortSignal: hasResumableStreams(agent) ? undefined : abortSignal,
+        serverless: getServerlessOptions(waitUntil),
         _detachObserverOnCancel: hasResumableStreams(agent),
       };
 
@@ -2372,7 +2679,28 @@ async function validateSignalRunOwnership(
  * status). Run/generation errors never reject `accepted`; they surface on the
  * `wake` output stream instead.
  */
+/**
+ * A `blocked` decision means the runtime did not take the signal, so it must not be
+ * reported as accepted (#32665). 409 carries the reason and the blocking run.
+ */
+function rejectBlockedSignal(settled: unknown): void {
+  const decision = settled as { action?: unknown; reason?: unknown; runId?: unknown } | undefined;
+  if (decision?.action !== 'blocked') return;
+  const message = `Signal not accepted${decision.reason ? `: ${String(decision.reason)}` : ''} (blocking run ${String(decision.runId)})`;
+  throw new HTTPException(409, {
+    message,
+    res: new Response(
+      JSON.stringify({ error: message, accepted: false, reason: decision.reason, runId: decision.runId }),
+      {
+        status: 409,
+        headers: { 'Content-Type': 'application/json' },
+      },
+    ),
+  });
+}
+
 function handleSignalRoutingError(error: unknown, defaultMessage: string): never {
+  if (error instanceof HTTPException) throw error;
   if (
     error instanceof MastraError &&
     error.category === ErrorCategory.USER &&
@@ -2385,6 +2713,18 @@ function handleSignalRoutingError(error: unknown, defaultMessage: string): never
 }
 
 const sendAgentMessageResponseSchema = sendAgentSignalResponseSchema;
+
+const blockedSignalResponses = {
+  409: {
+    description: 'The runtime blocked the signal; nothing was delivered',
+    schema: z.object({
+      error: z.string(),
+      accepted: z.literal(false),
+      reason: z.string().optional(),
+      runId: z.string(),
+    }),
+  },
+};
 
 export const SEND_AGENT_SIGNAL_ROUTE: ServerRoute<
   InferParams<typeof agentIdPathParams, undefined, typeof sendAgentSignalBodySchema>,
@@ -2405,6 +2745,7 @@ export const SEND_AGENT_SIGNAL_ROUTE: ServerRoute<
   pathParamSchema: agentIdPathParams,
   bodySchema: sendAgentSignalBodySchema,
   responseSchema: sendAgentSignalResponseSchema,
+  errorResponses: blockedSignalResponses,
   summary: 'Send agent signal',
   description: 'Sends a signal to an active agent run or starts a memory thread run when the thread is idle',
   tags: ['Agents', 'Streaming'],
@@ -2452,8 +2793,13 @@ export const SEND_AGENT_SIGNAL_ROUTE: ServerRoute<
       if (effectiveThreadId && effectiveResourceId) {
         const memory = await agent.getMemory({ requestContext: serverRequestContext });
         if (memory) {
-          const thread = await memory.getThreadById({ threadId: effectiveThreadId });
-          await validateThreadOwnership(thread, effectiveResourceId);
+          await authorizeAgentMemoryWrite({
+            mastra,
+            requestContext: serverRequestContext,
+            memory,
+            threadId: effectiveThreadId,
+            resourceId: effectiveResourceId,
+          });
         }
       }
 
@@ -2477,6 +2823,7 @@ export const SEND_AGENT_SIGNAL_ROUTE: ServerRoute<
         // never start a run, so we fall back to the caller's `runId` to keep the wire
         // contract (`runId: string`) stable.
         const settled = await result.accepted;
+        rejectBlockedSignal(settled);
         const settledRunId = 'runId' in settled ? settled.runId : runId;
         return result.signal === undefined
           ? { accepted: true as const, runId: settledRunId }
@@ -2497,6 +2844,7 @@ export const SEND_AGENT_SIGNAL_ROUTE: ServerRoute<
       // `persist`/`discard` never start a run; the stored-message id (`result.signal.id`)
       // is the correlatable id for those, keeping the wire contract (`runId: string`) stable.
       const settled = await result.accepted;
+      rejectBlockedSignal(settled);
       const settledRunId = 'runId' in settled ? settled.runId : result.signal?.id;
       return result.signal === undefined
         ? { accepted: true as const, runId: settledRunId }
@@ -2557,8 +2905,13 @@ async function handleAgentMessageRoute({
   if (effectiveThreadId && effectiveResourceId) {
     const memory = await agent.getMemory({ requestContext: serverRequestContext });
     if (memory) {
-      const thread = await memory.getThreadById({ threadId: effectiveThreadId });
-      await validateThreadOwnership(thread, effectiveResourceId);
+      await authorizeAgentMemoryWrite({
+        mastra,
+        requestContext: serverRequestContext,
+        memory,
+        threadId: effectiveThreadId,
+        resourceId: effectiveResourceId,
+      });
     }
   }
 
@@ -2575,6 +2928,7 @@ async function handleAgentMessageRoute({
       ...(ifActive ? { ifActive } : {}),
     } as SendAgentSignalOptions);
     const settled = await result.accepted;
+    rejectBlockedSignal(settled);
     const settledRunId: string = settled && 'runId' in settled ? settled.runId : runId;
     return result.signal === undefined
       ? { accepted: true as const, runId: settledRunId }
@@ -2592,6 +2946,7 @@ async function handleAgentMessageRoute({
     ...ifIdleWithContext,
   } as SendAgentSignalOptions);
   const settled = await result.accepted;
+  rejectBlockedSignal(settled);
   const settledRunId: string = settled && 'runId' in settled ? settled.runId : result.signal?.id;
   return result.signal === undefined
     ? { accepted: true as const, runId: settledRunId }
@@ -2605,6 +2960,7 @@ export const SEND_AGENT_MESSAGE_ROUTE = createRoute({
   pathParamSchema: agentIdPathParams,
   bodySchema: sendAgentMessageBodySchema,
   responseSchema: sendAgentMessageResponseSchema,
+  errorResponses: blockedSignalResponses,
   summary: 'Send agent message',
   description: 'Sends a user message to an active agent run or starts a memory thread run when the thread is idle',
   tags: ['Agents', 'Streaming'],
@@ -2634,6 +2990,7 @@ export const QUEUE_AGENT_MESSAGE_ROUTE = createRoute({
   pathParamSchema: agentIdPathParams,
   bodySchema: queueAgentMessageBodySchema,
   responseSchema: sendAgentMessageResponseSchema,
+  errorResponses: blockedSignalResponses,
   summary: 'Queue agent message',
   description:
     'Queues a user message to run after the active thread run completes, or starts a memory thread run when idle',
@@ -2664,6 +3021,7 @@ export const QUEUE_AGENT_SIGNAL_ROUTE = createRoute({
   pathParamSchema: agentIdPathParams,
   bodySchema: queueAgentSignalBodySchema,
   responseSchema: sendAgentSignalResponseSchema,
+  errorResponses: blockedSignalResponses,
   summary: 'Queue agent signal',
   description:
     'Queues a typed signal to run after the active thread run completes, or starts a memory thread run when idle',
@@ -2847,22 +3205,31 @@ export const ABORT_AGENT_RUN_ROUTE = createRoute({
       });
       if (!durable) {
         if (!run) throw new HTTPException(404, { message: 'Run not found' });
-        if (run.status === 'finished') return { aborted: false };
+        if (run.status === 'finished') return { aborted: false, reason: 'finished' as const };
         // The run may execute on another server: only report it aborted once
         // the executing process confirms.
         const resumable = agent as unknown as ResumableStreamsAgent;
-        if (typeof resumable.__abortRunAcknowledged === 'function') {
-          return { aborted: await resumable.__abortRunAcknowledged.call(agent, runId) };
-        }
-        return { aborted: agent.abortRunStream(runId) };
+        const acknowledged =
+          typeof resumable.__abortRunAcknowledged === 'function'
+            ? await resumable.__abortRunAcknowledged.call(agent, runId)
+            : agent.abortRunStream(runId);
+        if (acknowledged) return { aborted: true };
+        // The executing server did not confirm an abort that reached nothing,
+        // because the run already finished.
+        return (await finishedAbortResponse({ mastra, agent, runId, requestContext })) ?? { aborted: false };
       }
-      // A durable run that cannot be found or verified is not stopped.
-      if (!run) return { aborted: false };
+      // A durable run that cannot be found or verified is not stopped; if its
+      // record proves it already finished, report the terminal marker.
+      if (!run) {
+        return (await finishedAbortResponse({ mastra, agent, runId, requestContext })) ?? { aborted: false };
+      }
       // Another server may be executing the run: only report it aborted once that server confirms.
-      if (typeof agent.__abortRunAcknowledged === 'function') {
-        return { aborted: await agent.__abortRunAcknowledged(runId) };
-      }
-      return { aborted: await agent.abortRunStream(runId) };
+      const acknowledged =
+        typeof agent.__abortRunAcknowledged === 'function'
+          ? await agent.__abortRunAcknowledged(runId)
+          : await agent.abortRunStream(runId);
+      if (acknowledged) return { aborted: true };
+      return (await finishedAbortResponse({ mastra, agent, runId, requestContext })) ?? { aborted: false };
     } catch (error) {
       return handleError(error, 'error aborting agent run');
     }
@@ -2933,7 +3300,22 @@ export const ABORT_AGENT_THREAD_ROUTE = createRoute({
         typeof agent.__abortThreadStreamAcrossProcesses === 'function'
           ? await agent.__abortThreadStreamAcrossProcesses(abortOptions)
           : await agent.abortThreadStream(abortOptions);
-      return { aborted };
+      if (aborted) return { aborted: true };
+      // Nothing was stopped: when the caller named the run and its record proves
+      // that exact run already finished on this thread, report the terminal
+      // marker so clients stop retrying. Any missing or mismatched ownership
+      // metadata stays a bare false.
+      if (expectedRunId) {
+        const record = await finishedRunRecord(agent, expectedRunId);
+        if (
+          record &&
+          record.threadId === effectiveThreadId &&
+          (record.resourceId === undefined || record.resourceId === effectiveResourceId)
+        ) {
+          return { aborted: false, reason: 'finished' as const };
+        }
+      }
+      return { aborted: false };
     } catch (error) {
       return handleError(error, 'error aborting agent thread');
     }
@@ -2977,9 +3359,191 @@ export const CANCEL_AGENT_PENDING_SIGNALS_ROUTE = createRoute({
         effectiveResourceId,
         permission: MastraFGAPermissions.MEMORY_WRITE,
       });
-      return agent.cancelQueuedMessages({ resourceId: effectiveResourceId, threadId: effectiveThreadId, signalIds });
+      // Awaited so a failed cancellation in memory storage is reported here.
+      return await agent.cancelQueuedMessages({
+        resourceId: effectiveResourceId,
+        threadId: effectiveThreadId,
+        signalIds,
+      });
     } catch (error) {
       return handleError(error, 'error cancelling pending thread signals');
+    }
+  },
+});
+
+async function getObjectiveAgent({
+  mastra,
+  agentId,
+  threadId,
+  resourceId,
+  requestContext,
+  permission,
+}: {
+  mastra: Parameters<typeof getAgentFromSystem>[0]['mastra'];
+  agentId: string;
+  threadId: string;
+  resourceId?: string;
+  requestContext: Parameters<typeof getAgentFromSystem>[0]['requestContext'];
+  permission: (typeof MastraFGAPermissions)[keyof typeof MastraFGAPermissions];
+}) {
+  const agent = await getAgentFromSystem({ mastra, agentId, requestContext });
+  const effectiveResourceId = getEffectiveResourceId(requestContext, resourceId);
+  const effectiveThreadId = getEffectiveThreadId(requestContext, threadId);
+  if (!effectiveThreadId) throw new HTTPException(400, { message: 'threadId is required' });
+  const memory = await agent.getMemory({ requestContext });
+  if (!memory) throw new HTTPException(400, { message: 'Memory is not initialized' });
+  // Without a thread record there is no owner to check access against.
+  const thread = await memory.getThreadById({ threadId: effectiveThreadId });
+  if (!thread) throw new HTTPException(404, { message: 'Thread not found' });
+  await enforceThreadAccess({
+    mastra,
+    requestContext,
+    threadId: effectiveThreadId,
+    thread,
+    effectiveResourceId,
+    permission,
+  });
+  return { agent, threadId: effectiveThreadId, resourceId: effectiveResourceId };
+}
+
+/** A record only stores fields the caller set; report the run budget the judge will enforce. */
+function withEffectiveRunBudget<TGoal extends NonNullable<Parameters<typeof resolveEffectiveGoalSettings>[0]>>(
+  agent: Awaited<ReturnType<typeof getObjectiveAgent>>['agent'],
+  goal: TGoal | null | undefined,
+): TGoal | undefined {
+  if (!goal) return undefined;
+  const { maxRuns } = resolveEffectiveGoalSettings(goal, { maxRuns: agent.__getGoalConfig()?.maxRuns });
+  return { ...goal, maxRuns };
+}
+
+export const GET_AGENT_THREAD_OBJECTIVE_ROUTE = createRoute({
+  method: 'GET',
+  path: '/agents/:agentId/threads/:threadId/objective',
+  responseType: 'json' as const,
+  pathParamSchema: agentThreadPathParams,
+  queryParamSchema: agentThreadQuerySchema,
+  responseSchema: agentObjectiveResponseSchema,
+  summary: 'Get the thread goal',
+  description: 'Returns the active, paused or done goal objective for a memory thread, if any.',
+  tags: ['Agents', 'Goals'],
+  requiresAuth: true,
+  requiresPermission: 'agents:read',
+  handler: async ({ mastra, agentId, threadId, resourceId, requestContext }) => {
+    try {
+      const target = await getObjectiveAgent({
+        mastra,
+        agentId,
+        threadId,
+        resourceId,
+        requestContext,
+        permission: MastraFGAPermissions.MEMORY_READ,
+      });
+      const goal = await target.agent.getObjective({ threadId: target.threadId });
+      return { goal: withEffectiveRunBudget(target.agent, goal) };
+    } catch (error) {
+      return handleError(error, 'error reading thread goal');
+    }
+  },
+});
+
+export const SET_AGENT_THREAD_OBJECTIVE_ROUTE = createRoute({
+  method: 'PUT',
+  path: '/agents/:agentId/threads/:threadId/objective',
+  responseType: 'json' as const,
+  pathParamSchema: agentThreadPathParams,
+  queryParamSchema: agentThreadQuerySchema,
+  bodySchema: setAgentObjectiveBodySchema,
+  responseSchema: agentObjectiveResponseSchema,
+  summary: 'Set the thread goal',
+  description: 'Sets a new objective for a memory thread. The agent goal judge evaluates progress after each turn.',
+  tags: ['Agents', 'Goals'],
+  requiresAuth: true,
+  requiresPermission: 'agents:execute',
+  handler: async ({ mastra, agentId, threadId, resourceId, objective, judgeModelId, maxRuns, requestContext }) => {
+    try {
+      const target = await getObjectiveAgent({
+        mastra,
+        agentId,
+        threadId,
+        resourceId,
+        requestContext,
+        permission: MastraFGAPermissions.MEMORY_WRITE,
+      });
+      const record = await target.agent.setObjective(objective, {
+        threadId: target.threadId,
+        ...(target.resourceId ? { resourceId: target.resourceId } : {}),
+        ...(judgeModelId ? { judgeModelId } : {}),
+        ...(maxRuns != null ? { maxRuns } : {}),
+      });
+      return { goal: withEffectiveRunBudget(target.agent, record) };
+    } catch (error) {
+      return handleError(error, 'error setting thread goal');
+    }
+  },
+});
+
+export const UPDATE_AGENT_THREAD_OBJECTIVE_ROUTE = createRoute({
+  method: 'PATCH',
+  path: '/agents/:agentId/threads/:threadId/objective',
+  responseType: 'json' as const,
+  pathParamSchema: agentThreadPathParams,
+  queryParamSchema: agentThreadQuerySchema,
+  bodySchema: updateAgentObjectiveBodySchema,
+  responseSchema: agentObjectiveResponseSchema,
+  summary: 'Update the thread goal',
+  description: 'Updates the judge model, max runs or status of the active goal. No-op when no goal is set.',
+  tags: ['Agents', 'Goals'],
+  requiresAuth: true,
+  requiresPermission: 'agents:execute',
+  handler: async ({ mastra, agentId, threadId, resourceId, judgeModelId, maxRuns, status, requestContext }) => {
+    try {
+      const target = await getObjectiveAgent({
+        mastra,
+        agentId,
+        threadId,
+        resourceId,
+        requestContext,
+        permission: MastraFGAPermissions.MEMORY_WRITE,
+      });
+      const record = await target.agent.updateObjectiveOptions({
+        threadId: target.threadId,
+        ...(judgeModelId !== undefined ? { judgeModelId } : {}),
+        ...(maxRuns !== undefined ? { maxRuns } : {}),
+        ...(status !== undefined ? { status } : {}),
+      });
+      return { goal: withEffectiveRunBudget(target.agent, record) };
+    } catch (error) {
+      return handleError(error, 'error updating thread goal');
+    }
+  },
+});
+
+export const CLEAR_AGENT_THREAD_OBJECTIVE_ROUTE = createRoute({
+  method: 'DELETE',
+  path: '/agents/:agentId/threads/:threadId/objective',
+  responseType: 'json' as const,
+  pathParamSchema: agentThreadPathParams,
+  queryParamSchema: agentThreadQuerySchema,
+  responseSchema: agentObjectiveResponseSchema,
+  summary: 'Clear the thread goal',
+  description: 'Removes the goal from a memory thread.',
+  tags: ['Agents', 'Goals'],
+  requiresAuth: true,
+  requiresPermission: 'agents:execute',
+  handler: async ({ mastra, agentId, threadId, resourceId, requestContext }) => {
+    try {
+      const target = await getObjectiveAgent({
+        mastra,
+        agentId,
+        threadId,
+        resourceId,
+        requestContext,
+        permission: MastraFGAPermissions.MEMORY_WRITE,
+      });
+      await target.agent.clearObjective({ threadId: target.threadId });
+      return { goal: undefined };
+    } catch (error) {
+      return handleError(error, 'error clearing thread goal');
     }
   },
 });
@@ -3049,6 +3613,7 @@ export const SUBSCRIBE_AGENT_THREAD_ROUTE = createRoute({
         threadId: effectiveThreadId,
         ...(withInitialHistory ? { withInitialHistory, requestContext: serverRequestContext } : {}),
         ...(withRunStatus ? { withRunStatus } : {}),
+        abortSignal,
       });
 
       let cleanedUp = false;
@@ -3088,6 +3653,11 @@ export const SUBSCRIBE_AGENT_THREAD_ROUTE = createRoute({
               scheduleHeartbeat();
             }, 25_000);
           };
+          // The client may have disconnected while subscribeToThread was loading history.
+          if (abortSignal?.aborted) {
+            cleanup(controller);
+            return;
+          }
           const abortCleanup = () => cleanup(controller);
           abortSignal?.addEventListener('abort', abortCleanup, { once: true });
           scheduleHeartbeat();
@@ -3111,6 +3681,8 @@ export const SUBSCRIBE_AGENT_THREAD_ROUTE = createRoute({
         },
       });
     } catch (error) {
+      // The client disconnected during setup, so there is nobody to report an error to.
+      if (abortSignal?.aborted) return new ReadableStream({ start: controller => controller.close() });
       return handleError(error, 'error subscribing to agent thread');
     }
   },
@@ -3130,7 +3702,7 @@ export const STREAM_UNTIL_IDLE_GENERATE_ROUTE = createRoute({
   tags: ['Agents'],
   requiresAuth: true,
   requiresPermission: MastraFGAPermissions.AGENTS_EXECUTE,
-  handler: async ({ mastra, agentId, abortSignal, requestContext: serverRequestContext, ...params }) => {
+  handler: async ({ mastra, agentId, abortSignal, waitUntil, requestContext: serverRequestContext, ...params }) => {
     try {
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
@@ -3166,12 +3738,16 @@ export const STREAM_UNTIL_IDLE_GENERATE_ROUTE = createRoute({
         requireEffectiveResourceId(effectiveResourceId);
         const effectiveThreadId = getEffectiveThreadId(serverRequestContext, clientThreadId);
 
-        // Validate thread ownership if accessing an existing thread
-        if (effectiveThreadId && effectiveResourceId) {
+        if (effectiveThreadId) {
           const memoryInstance = await agent.getMemory({ requestContext: serverRequestContext });
           if (memoryInstance) {
-            const thread = await memoryInstance.getThreadById({ threadId: effectiveThreadId });
-            await validateThreadOwnership(thread, effectiveResourceId);
+            await authorizeAgentMemoryWrite({
+              mastra,
+              requestContext: serverRequestContext,
+              memory: memoryInstance,
+              threadId: effectiveThreadId,
+              resourceId: effectiveResourceId,
+            });
           }
         }
 
@@ -3193,6 +3769,7 @@ export const STREAM_UNTIL_IDLE_GENERATE_ROUTE = createRoute({
         memory: authorizedMemoryOption,
         // A disconnected HTTP observer must not cancel durable execution.
         abortSignal: hasResumableStreams(agent) ? undefined : abortSignal,
+        serverless: getServerlessOptions(waitUntil),
         _detachObserverOnCancel: hasResumableStreams(agent),
       };
 
@@ -3425,7 +4002,7 @@ export const APPROVE_TOOL_CALL_ROUTE = createRoute({
   description: 'Approves a pending tool call and continues agent execution',
   tags: ['Agents', 'Tools'],
   requiresAuth: true,
-  handler: async ({ mastra, agentId, abortSignal, requestContext, ...params }) => {
+  handler: async ({ mastra, agentId, abortSignal, waitUntil, requestContext, ...params }) => {
     try {
       const agent = await getAgentFromSystem({
         mastra,
@@ -3461,6 +4038,7 @@ export const APPROVE_TOOL_CALL_ROUTE = createRoute({
         ...params,
         requestContext,
         abortSignal: hasResumableStreams(agent) ? undefined : abortSignal,
+        serverless: getServerlessOptions(waitUntil),
         _detachObserverOnCancel: hasResumableStreams(agent),
       });
 
@@ -3472,11 +4050,13 @@ export const APPROVE_TOOL_CALL_ROUTE = createRoute({
 });
 
 async function validateSubscriptionToolCallThreadAccess({
+  mastra,
   agent,
   requestContext,
   resourceId,
   threadId,
 }: {
+  mastra: any;
   agent: Agent;
   requestContext: RequestContext;
   resourceId?: string;
@@ -3489,12 +4069,15 @@ async function validateSubscriptionToolCallThreadAccess({
     throw new HTTPException(400, { message: 'threadId is required' });
   }
 
-  if (effectiveResourceId) {
-    const memory = await agent.getMemory({ requestContext });
-    if (memory) {
-      const thread = await memory.getThreadById({ threadId: effectiveThreadId });
-      await validateThreadOwnership(thread, effectiveResourceId);
-    }
+  const memory = await agent.getMemory({ requestContext });
+  if (memory) {
+    await authorizeAgentMemoryWrite({
+      mastra,
+      requestContext,
+      memory,
+      threadId: effectiveThreadId,
+      resourceId: effectiveResourceId,
+    });
   }
 
   return { effectiveResourceId: effectiveResourceId ?? '', effectiveThreadId };
@@ -3512,7 +4095,7 @@ export const SEND_TOOL_APPROVAL_ROUTE = createRoute({
   tags: ['Agents', 'Tools'],
   requiresAuth: true,
   requiresPermission: 'agents:execute',
-  handler: async ({ mastra, agentId, abortSignal, requestContext: serverRequestContext, ...params }) => {
+  handler: async ({ mastra, agentId, abortSignal, waitUntil, requestContext: serverRequestContext, ...params }) => {
     try {
       const bodyRequestContext = (params as { requestContext?: Record<string, unknown> }).requestContext;
       const versionOptions = extractVersionOptions(serverRequestContext, bodyRequestContext);
@@ -3537,6 +4120,7 @@ export const SEND_TOOL_APPROVAL_ROUTE = createRoute({
         serverRequestContext,
       );
       const { effectiveResourceId, effectiveThreadId } = await validateSubscriptionToolCallThreadAccess({
+        mastra,
         agent,
         requestContext: serverRequestContext,
         resourceId: params.resourceId,
@@ -3550,6 +4134,7 @@ export const SEND_TOOL_APPROVAL_ROUTE = createRoute({
         threadId: effectiveThreadId,
         requestContext: serverRequestContext,
         abortSignal,
+        serverless: getServerlessOptions(waitUntil),
       });
     } catch (error) {
       return handleError(error, 'error sending tool approval');
@@ -3600,10 +4185,10 @@ export const LIST_SUSPENDED_RUNS_ROUTE = createRoute({
         if (!thread) {
           throw new HTTPException(403, { message: 'Access denied: thread not found' });
         }
-        await enforceThreadAccess({
+        await authorizeMemoryThreadAccess({
           mastra,
           requestContext,
-          threadId: effectiveThreadId,
+          memory,
           thread,
           effectiveResourceId,
         });
@@ -3635,7 +4220,7 @@ export const DECLINE_TOOL_CALL_ROUTE = createRoute({
   description: 'Declines a pending tool call and continues agent execution without executing the tool',
   tags: ['Agents', 'Tools'],
   requiresAuth: true,
-  handler: async ({ mastra, agentId, abortSignal, requestContext, ...params }) => {
+  handler: async ({ mastra, agentId, abortSignal, waitUntil, requestContext, ...params }) => {
     try {
       const agent = await getAgentFromSystem({
         mastra,
@@ -3671,6 +4256,7 @@ export const DECLINE_TOOL_CALL_ROUTE = createRoute({
         ...params,
         requestContext,
         abortSignal: hasResumableStreams(agent) ? undefined : abortSignal,
+        serverless: getServerlessOptions(waitUntil),
         _detachObserverOnCancel: hasResumableStreams(agent),
       });
 
@@ -3694,7 +4280,7 @@ export const RESUME_STREAM_ROUTE = createRoute({
   tags: ['Agents'],
   requiresAuth: true,
   requiresPermission: MastraFGAPermissions.AGENTS_EXECUTE,
-  handler: async ({ mastra, agentId, abortSignal, requestContext: serverRequestContext, ...params }) => {
+  handler: async ({ mastra, agentId, abortSignal, waitUntil, requestContext: serverRequestContext, ...params }) => {
     try {
       if (!params.runId) {
         throw new HTTPException(400, { message: 'Run id is required' });
@@ -3743,17 +4329,13 @@ export const RESUME_STREAM_ROUTE = createRoute({
       if (effectiveThreadId) {
         const memoryInstance = await agent.getMemory({ requestContext: serverRequestContext });
         if (memoryInstance) {
-          const thread = await memoryInstance.getThreadById({ threadId: effectiveThreadId });
-          if (thread) {
-            await enforceThreadAccess({
-              mastra,
-              requestContext: serverRequestContext,
-              threadId: effectiveThreadId,
-              thread,
-              effectiveResourceId,
-              permission: MastraFGAPermissions.MEMORY_WRITE,
-            });
-          }
+          await authorizeAgentMemoryWrite({
+            mastra,
+            requestContext: serverRequestContext,
+            memory: memoryInstance,
+            threadId: effectiveThreadId,
+            resourceId: effectiveResourceId,
+          });
         }
       }
 
@@ -3794,6 +4376,7 @@ export const RESUME_STREAM_ROUTE = createRoute({
         memory: authorizedMemoryOption,
         // A disconnected HTTP observer must not cancel durable execution.
         abortSignal: hasResumableStreams(agent) ? undefined : abortSignal,
+        serverless: getServerlessOptions(waitUntil),
         _detachObserverOnCancel: hasResumableStreams(agent),
       };
 
@@ -3825,7 +4408,7 @@ export const RECOVER_ROUTE = createRoute({
   responseSchema: streamResponseSchema,
   summary: 'Recover an orphaned durable agent run',
   description:
-    'Re-drives an orphaned RUNNING durable-agent run after a process restart. Only supported on durable agents (createDurableAgent). Returns a stream that replays past chunks and continues the loop to completion.',
+    'Re-drives an orphaned RUNNING durable-agent run after a process restart. Only supported on agents with a durable execution engine (`durable.executionEngine`). Returns a stream that replays past chunks and continues the loop to completion.',
   tags: ['Agents'],
   requiresAuth: true,
   requiresPermission: MastraFGAPermissions.AGENTS_EXECUTE,
@@ -3905,7 +4488,7 @@ export const RESUME_STREAM_UNTIL_IDLE_ROUTE = createRoute({
   tags: ['Agents'],
   requiresAuth: true,
   requiresPermission: 'agents:execute',
-  handler: async ({ mastra, agentId, abortSignal, requestContext: serverRequestContext, ...params }) => {
+  handler: async ({ mastra, agentId, abortSignal, waitUntil, requestContext: serverRequestContext, ...params }) => {
     try {
       if (!params.runId) {
         throw new HTTPException(400, { message: 'Run id is required' });
@@ -3960,17 +4543,13 @@ export const RESUME_STREAM_UNTIL_IDLE_ROUTE = createRoute({
       if (effectiveThreadId) {
         const memoryInstance = await agent.getMemory({ requestContext: serverRequestContext });
         if (memoryInstance) {
-          const thread = await memoryInstance.getThreadById({ threadId: effectiveThreadId });
-          if (thread) {
-            await enforceThreadAccess({
-              mastra,
-              requestContext: serverRequestContext,
-              threadId: effectiveThreadId,
-              thread,
-              effectiveResourceId,
-              permission: MastraFGAPermissions.MEMORY_WRITE,
-            });
-          }
+          await authorizeAgentMemoryWrite({
+            mastra,
+            requestContext: serverRequestContext,
+            memory: memoryInstance,
+            threadId: effectiveThreadId,
+            resourceId: effectiveResourceId,
+          });
         }
       }
 
@@ -4013,6 +4592,7 @@ export const RESUME_STREAM_UNTIL_IDLE_ROUTE = createRoute({
         memory: authorizedMemoryOption,
         // A disconnected HTTP observer must not cancel durable execution.
         abortSignal: hasResumableStreams(agent) ? undefined : abortSignal,
+        serverless: getServerlessOptions(waitUntil),
         _detachObserverOnCancel: hasResumableStreams(agent),
       };
 
@@ -4039,7 +4619,7 @@ export const APPROVE_TOOL_CALL_GENERATE_ROUTE = createRoute({
   description: 'Approves a pending tool call and returns the complete response',
   tags: ['Agents', 'Tools'],
   requiresAuth: true,
-  handler: async ({ mastra, agentId, abortSignal, requestContext, ...params }) => {
+  handler: async ({ mastra, agentId, abortSignal, waitUntil, requestContext, ...params }) => {
     try {
       const agent = await getAgentFromSystem({
         mastra,
@@ -4075,6 +4655,7 @@ export const APPROVE_TOOL_CALL_GENERATE_ROUTE = createRoute({
         ...params,
         requestContext,
         abortSignal,
+        serverless: getServerlessOptions(waitUntil),
       });
 
       return result;
@@ -4095,7 +4676,7 @@ export const DECLINE_TOOL_CALL_GENERATE_ROUTE = createRoute({
   description: 'Declines a pending tool call and returns the complete response',
   tags: ['Agents', 'Tools'],
   requiresAuth: true,
-  handler: async ({ mastra, agentId, abortSignal, requestContext, ...params }) => {
+  handler: async ({ mastra, agentId, abortSignal, waitUntil, requestContext, ...params }) => {
     try {
       const agent = await getAgentFromSystem({
         mastra,
@@ -4131,6 +4712,7 @@ export const DECLINE_TOOL_CALL_GENERATE_ROUTE = createRoute({
         ...params,
         requestContext,
         abortSignal,
+        serverless: getServerlessOptions(waitUntil),
       });
 
       return result;
@@ -4492,14 +5074,21 @@ Remember: A good system prompt should be specific enough to guide behavior but f
 
 // Helper to find the first model with a connected provider
 async function findConnectedModel(agent: Agent): Promise<Awaited<ReturnType<Agent['getModel']>> | null> {
+  // Only gateway/router models depend on a provider API key env var. An explicit AI SDK
+  // model instance (e.g. `openai('gpt-4o')`) or any other non-router model carries its
+  // credentials on the instance itself, so it is usable without that env var and must not
+  // be gated behind isProviderConnected. (#31608)
+  const isUsable = (model: unknown): boolean =>
+    !(model instanceof ModelRouterLanguageModel) || isProviderConnected((model as { provider: string }).provider);
+
   const modelList = await agent.getModelList();
 
   if (modelList && modelList.length > 0) {
-    // Find the first enabled model with a connected provider
+    // Find the first enabled model that can be used
     for (const modelConfig of modelList) {
       if (modelConfig.enabled !== false) {
         const model = modelConfig.model;
-        if (isProviderConnected(model.provider)) {
+        if (isUsable(model)) {
           return model;
         }
       }
@@ -4509,7 +5098,7 @@ async function findConnectedModel(agent: Agent): Promise<Awaited<ReturnType<Agen
 
   // No model list, check the default model
   const defaultModel = await agent.getModel();
-  if (isProviderConnected(defaultModel.provider)) {
+  if (isUsable(defaultModel)) {
     return defaultModel;
   }
   return null;

@@ -16,7 +16,8 @@
         "POSTHOG_API_KEY",
         "POSTHOG_HOST",
         "VERCEL_ENV"
-      ]
+      ],
+      "passThroughEnv": ["DOCUSAURUS_SSG_WORKER_THREAD_COUNT"]
     }
   }
 }

@@ -15,28 +15,28 @@ The `WorkspaceSandbox` interface defines how workspaces execute commands and man
 
 <PropertiesTable
   content={[
-  {
-    name: 'processes',
-    type: 'SandboxProcessManager',
-    description:
-      "Background process manager. If not implemented, process management tools won't be available. See SandboxProcessManager reference.",
-    isOptional: true,
-  },
-  {
-    name: 'computer',
-    type: 'SandboxComputer',
-    description:
-      "Computer-use (desktop) capability. If not implemented, computer tools won't be available. See [Computer capability](#computer-capability).",
-    isOptional: true,
-  },
-  {
-    name: 'filesystem',
-    type: 'WorkspaceFilesystem',
-    description:
-      "Direct access to the sandbox's disk through the provider's file API, one request per operation instead of a shell command. See [Native filesystem](#native-filesystem).",
-    isOptional: true,
-  },
-]}
+    {
+      name: 'processes',
+      type: 'SandboxProcessManager',
+      description:
+        "Background process manager. If not implemented, process management tools won't be available. See SandboxProcessManager reference.",
+      isOptional: true,
+    },
+    {
+      name: 'computer',
+      type: 'SandboxComputer',
+      description:
+        "Computer-use (desktop) capability. If not implemented, computer tools won't be available. See [Computer capability](#computer-capability).",
+      isOptional: true,
+    },
+    {
+      name: 'filesystem',
+      type: 'WorkspaceFilesystem',
+      description:
+        "Direct access to the sandbox's disk through the provider's file API, one request per operation instead of a shell command. See [Native filesystem](#native-filesystem).",
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Methods
@@ -58,13 +58,13 @@ A sandbox constructed with a known `id` resolves that id on `start()`: reconnect
 
 <PropertiesTable
   content={[
-  {
-    name: 'outcome',
-    type: "'created' | 'connected'",
-    description:
-      "`'created'` when a brand-new sandbox VM (or working directory) was provisioned; `'connected'` when the call reconnected to or resumed an existing one.",
-  },
-]}
+    {
+      name: 'outcome',
+      type: "'created' | 'connected'",
+      description:
+        "`'created'` when a brand-new sandbox VM (or working directory) was provisioned; `'connected'` when the call reconnected to or resumed an existing one.",
+    },
+  ]}
 />
 
 Providers that predate the contract return `void`, which the base class treats as unknown.
@@ -161,6 +161,32 @@ Clean up sandbox resources. Called by `workspace.destroy()`.
 await sandbox.destroy()
 ```
 
+### `restart()`
+
+Reboot the sandbox's environment, keeping its files. Use it to recover from an environment too busy to answer commands. Running processes and memory are dropped. Optional: sandboxes that can't reboot don't have it.
+
+```typescript
+await sandbox.restart?.()
+```
+
+`restart()` rejects with a 404 or 410 error when the environment is gone.
+
+**Returns:** `Promise<void>`
+
+### `_reset(options?)`
+
+Replace the sandbox's environment while keeping the instance usable. Use it to recover from an environment that stopped responding. Sandboxes built on `MastraSandbox` have it.
+
+`_reset()` calls the provider's `destroy()`, then leaves the instance `stopped`. The next command starts a fresh environment, and `onStart` runs again. Unlike `_destroy()`, it releases the environment before waiting on an in-flight start. A start hung on the dead environment then fails fast instead of blocking the reset. It also doesn't mark the instance destroyed. An environment that's already gone (a 410, or a 404 with no code or `not_found`) counts as released. Everything in the old environment that isn't saved elsewhere is lost.
+
+```typescript
+await sandbox._reset({ timeoutMs: 30_000 })
+```
+
+`_reset()` rejects if the destroy or a start in flight doesn't settle within `timeoutMs` (default 30 seconds), or if the sandbox is already destroyed. It also rejects if, after those waits, the sandbox is `destroying` or `destroyed`, for example because `_destroy()` ran during the reset.
+
+**Returns:** `Promise<void>`
+
 ### `snapshot()`
 
 Persists the sandbox's current state when the provider supports snapshots. Other providers resolve without doing work.
@@ -184,63 +210,63 @@ const result = await sandbox.executeCommand('npm', ['install', 'lodash'])
 
 <PropertiesTable
   content={[
-  {
-    name: 'command',
-    type: 'string',
-    description: 'Command to execute',
-  },
-  {
-    name: 'args',
-    type: 'string[]',
-    description: 'Command arguments',
-    isOptional: true,
-  },
-  {
-    name: 'options',
-    type: 'Options',
-    description: 'Configuration options.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'Options',
-        parameters: [
-          {
-            name: 'timeout',
-            type: 'number',
-            description: 'Execution timeout in milliseconds',
-            isOptional: true,
-          },
-          {
-            name: 'cwd',
-            type: 'string',
-            description:
-              "Working directory for this command. Defaults to the sandbox's configured `workingDirectory`, then the provider default.",
-            isOptional: true,
-          },
-          {
-            name: 'env',
-            type: 'Record<string, string>',
-            description:
-              'Additional environment variables for this command. These take precedence over the sandbox environment for this command execution only.',
-            isOptional: true,
-          },
-          {
-            name: 'onStdout',
-            type: '(data: string) => void',
-            description: 'Callback for stdout streaming',
-            isOptional: true,
-          },
-          {
-            name: 'onStderr',
-            type: '(data: string) => void',
-            description: 'Callback for stderr streaming',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'command',
+      type: 'string',
+      description: 'Command to execute',
+    },
+    {
+      name: 'args',
+      type: 'string[]',
+      description: 'Command arguments',
+      isOptional: true,
+    },
+    {
+      name: 'options',
+      type: 'Options',
+      description: 'Configuration options.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'Options',
+          parameters: [
+            {
+              name: 'timeout',
+              type: 'number',
+              description: 'Execution timeout in milliseconds',
+              isOptional: true,
+            },
+            {
+              name: 'cwd',
+              type: 'string',
+              description:
+                "Working directory for this command. Defaults to the sandbox's configured `workingDirectory`, then the provider default.",
+              isOptional: true,
+            },
+            {
+              name: 'env',
+              type: 'Record<string, string>',
+              description:
+                'Additional environment variables for this command. These take precedence over the sandbox environment for this command execution only.',
+              isOptional: true,
+            },
+            {
+              name: 'onStdout',
+              type: '(data: string) => void',
+              description: 'Callback for stdout streaming',
+              isOptional: true,
+            },
+            {
+              name: 'onStderr',
+              type: '(data: string) => void',
+              description: 'Callback for stderr streaming',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ### `setEnv(update)`
@@ -259,12 +285,12 @@ The runtime environment applies to commands executed through the sandbox rather 
 
 <PropertiesTable
   content={[
-  {
-    name: 'update',
-    type: '(env: Record<string, string | undefined>) => Record<string, string | undefined>',
-    description: "Receives a copy of the sandbox's current runtime environment and returns the replacement.",
-  },
-]}
+    {
+      name: 'update',
+      type: '(env: Record<string, string | undefined>) => Record<string, string | undefined>',
+      description: "Receives a copy of the sandbox's current runtime environment and returns the replacement.",
+    },
+  ]}
 />
 
 **Returns:** `void`
@@ -301,13 +327,13 @@ const instructions = sandbox.getInstructions?.()
 
 <PropertiesTable
   content={[
-  {
-    name: 'opts.requestContext',
-    type: 'RequestContext',
-    description: 'Forwarded to the `instructions` function if one was provided in the constructor.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'opts.requestContext',
+      type: 'RequestContext',
+      description: 'Forwarded to the `instructions` function if one was provided in the constructor.',
+      isOptional: true,
+    },
+  ]}
 />
 
 **Returns:** `string`
@@ -334,70 +360,77 @@ Coordinates are pixels from the top-left corner of the display. Providers normal
 
 <PropertiesTable
   content={[
-  {
-    name: 'screenshot()',
-    type: '() => Promise<{ data: Uint8Array; mediaType: "image/png" }>',
-    description: 'Capture the current display as a PNG image.',
-  },
-  {
-    name: 'leftClick(x, y)',
-    type: '(x: number, y: number) => Promise<void>',
-    description: 'Left-click at the given coordinates.',
-  },
-  {
-    name: 'rightClick(x, y)',
-    type: '(x: number, y: number) => Promise<void>',
-    description: 'Right-click at the given coordinates.',
-  },
-  {
-    name: 'doubleClick(x, y)',
-    type: '(x: number, y: number) => Promise<void>',
-    description: 'Double-click (left button) at the given coordinates.',
-  },
-  {
-    name: 'moveMouse(x, y)',
-    type: '(x: number, y: number) => Promise<void>',
-    description: 'Move the cursor without clicking.',
-  },
-  {
-    name: 'drag(from, to)',
-    type: '(from: ComputerPosition, to: ComputerPosition) => Promise<void>',
-    description: 'Press the left button at `from`, drag to `to`, and release.',
-  },
-  {
-    name: 'scroll(direction, amount)',
-    type: "(direction: 'up' | 'down', amount: number) => Promise<void>",
-    description: 'Scroll the display by the given amount of ticks.',
-  },
-  {
-    name: 'type(text)',
-    type: '(text: string) => Promise<void>',
-    description: 'Type text into the focused element.',
-  },
-  {
-    name: 'press(key)',
-    type: '(key: string | string[]) => Promise<void>',
-    description:
-      "Press a key or key combination. A string presses one key (for example 'Enter'); an array presses a chord (for example ['ctrl', 's']).",
-  },
-  {
-    name: 'getScreenSize()',
-    type: '() => Promise<{ width: number; height: number }>',
-    description: 'Get the display dimensions.',
-  },
-  {
-    name: 'getCursorPosition()',
-    type: '() => Promise<{ x: number; y: number }>',
-    description: 'Get the current cursor position.',
-  },
-  {
-    name: 'streamUrl()',
-    type: '() => Promise<string | null>',
-    description:
-      'Get a URL for a live view of the desktop, such as noVNC, or null when unavailable. Optional, not all providers expose a viewer.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'screenshot()',
+      type: '() => Promise<{ data: Uint8Array; mediaType: "image/png" }>',
+      description: 'Capture the current display as a PNG image.',
+    },
+    {
+      name: 'leftClick(x, y)',
+      type: '(x: number, y: number) => Promise<void>',
+      description: 'Left-click at the given coordinates.',
+    },
+    {
+      name: 'rightClick(x, y)',
+      type: '(x: number, y: number) => Promise<void>',
+      description: 'Right-click at the given coordinates.',
+    },
+    {
+      name: 'doubleClick(x, y)',
+      type: '(x: number, y: number) => Promise<void>',
+      description: 'Double-click (left button) at the given coordinates.',
+    },
+    {
+      name: 'moveMouse(x, y)',
+      type: '(x: number, y: number) => Promise<void>',
+      description: 'Move the cursor without clicking.',
+    },
+    {
+      name: 'drag(from, to)',
+      type: '(from: ComputerPosition, to: ComputerPosition) => Promise<void>',
+      description: 'Press the left button at `from`, drag to `to`, and release.',
+    },
+    {
+      name: 'scroll(direction, amount)',
+      type: "(direction: 'up' | 'down', amount: number) => Promise<void>",
+      description: 'Scroll the display by the given amount of ticks.',
+    },
+    {
+      name: 'type(text)',
+      type: '(text: string) => Promise<void>',
+      description: 'Type text into the focused element.',
+    },
+    {
+      name: 'press(key)',
+      type: '(key: string | string[]) => Promise<void>',
+      description:
+        "Press a key or key combination. A string presses one key (for example 'Enter'); an array presses a chord (for example ['ctrl', 's']).",
+    },
+    {
+      name: 'getScreenSize()',
+      type: '() => Promise<{ width: number; height: number }>',
+      description: 'Get the display dimensions.',
+    },
+    {
+      name: 'getCursorPosition()',
+      type: '() => Promise<{ x: number; y: number }>',
+      description: 'Get the current cursor position.',
+    },
+    {
+      name: 'streamUrl()',
+      type: '() => Promise<string | null>',
+      description:
+        'Get a URL for a live view of the desktop, such as noVNC, or null when unavailable. Optional, not all providers expose a viewer.',
+      isOptional: true,
+    },
+    {
+      name: 'accessibility',
+      type: 'ComputerAccessibility',
+      description:
+        "Read the desktop's accessibility tree and operate controls by ref instead of by pixels: `getTree(options?)`, `act(ref, action)` and `setText(ref, text)`. When present, the workspace also registers `mastra_workspace_computer_accessibility_tree`, `mastra_workspace_computer_accessibility_act` and `mastra_workspace_computer_accessibility_set_text`. A stale or unknown ref throws `AccessibilityRefError`. Optional; check it with `supportsComputerAccessibility()`.",
+      isOptional: true,
+    },
+  ]}
 />
 
 Use the `supportsComputer()` type guard to check for the capability:

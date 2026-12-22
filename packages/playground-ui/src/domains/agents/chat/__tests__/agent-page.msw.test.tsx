@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -12,8 +11,7 @@ import { crumbSwitcherTriggerProps } from '@/ds/components/Breadcrumb';
 import { TooltipProvider } from '@/ds/components/Tooltip';
 import { LinkComponentProvider } from '@/lib/framework';
 import { StubLink, stubLinkPaths } from '@/test/link-provider';
-import { server } from '@/test/msw-server';
-import { renderWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '@/test/render';
+import { renderWithProviders, waitForMutationsIdle } from '@/test/render';
 
 function ExteriorMount({ children }: { children: ReactNode }) {
   return <aside aria-label="Exterior config">{children}</aside>;
@@ -37,7 +35,6 @@ function PageWithDock() {
 const navigate = vi.fn();
 const copy = vi.fn();
 function renderPage(props?: Partial<AgentPageProps>, withDock = false) {
-  server.use(http.get(`${TEST_BASE_URL}/api/agents`, () => HttpResponse.json(agentCatalog)));
   return renderWithProviders(
     <LinkComponentProvider Link={StubLink} navigate={navigate} paths={stubLinkPaths}>
       <TooltipProvider>
@@ -48,7 +45,12 @@ function renderPage(props?: Partial<AgentPageProps>, withDock = false) {
             agent={supportAgent}
             overviewHref="/overview"
             switcher={
-              <AgentCombobox value={supportAgent.id} {...crumbSwitcherTriggerProps} aria-label="Switch agent" />
+              <AgentCombobox
+                agents={agentCatalog}
+                value={supportAgent.id}
+                {...crumbSwitcherTriggerProps}
+                aria-label="Switch agent"
+              />
             }
             {...props}
           />

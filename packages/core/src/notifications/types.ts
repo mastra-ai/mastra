@@ -70,11 +70,26 @@ export type SendNotificationSignalInput = {
   sourceId?: string;
   dedupeKey?: string;
   coalesceKey?: string;
+  /**
+   * Stores one record per thread for this key. While that record is in any status other than
+   * `failed`, a later send with the same key is not stored or delivered again and returns the
+   * stored record with `duplicate: true`. A send whose record ended `failed` replaces its content
+   * and handles it again, on a store that implements `createNotificationOnce`; an adapter
+   * published before that method returns the `failed` record as a duplicate. Unique per thread,
+   * so namespace it (for example `billing:invoice-paid:<invoice id>`). Cannot be combined with
+   * `dedupeKey` or `coalesceKey`. Only the send that stores the record handles it. When a send
+   * throws, the keyed records it had stored but not yet handled are marked `failed`, and a retry
+   * with the same key handles them; if the store can't record that either, the record stays
+   * `pending` and a retry is a duplicate. If that sender
+   * stops before handling it, the record stays `pending` and later sends are duplicates.
+   */
+  idempotencyKey?: string;
   attributes?: NotificationSignalAttributes;
   metadata?: Record<string, unknown>;
 };
 
-export type CreateNotificationInput = SendNotificationSignalInput & {
+// The store never receives `idempotencyKey`: core turns it into the record id.
+export type CreateNotificationInput = Omit<SendNotificationSignalInput, 'idempotencyKey'> & {
   id?: string;
   threadId: string;
   resourceId?: string;
@@ -94,6 +109,10 @@ export type ListNotificationsInput = {
   agentId?: string;
   search?: string;
   limit?: number;
+  /** Defaults to newest: updatedAt/ID descending. Oldest uses createdAt/ID ascending. IDs use binary ordering. */
+  order?: 'oldest' | 'newest';
+  /** Continue strictly after this boundary. Its order must match the requested order (default newest), or the read throws. */
+  cursor?: { order: 'oldest'; createdAt: Date; id: string } | { order: 'newest'; updatedAt: Date; id: string };
 };
 
 export type ListDueNotificationsInput = {

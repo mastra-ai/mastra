@@ -23,18 +23,18 @@ import { typeSafeAi } from '@ai-sdk/typesafe-ai'
 export const agent = new Agent({
   name: 'support-agent',
   instructions: 'Answer the user concisely.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   inputProcessors: [
     new ModelSelectionProcessor({
       model: typeSafeAi.decisionModel('__AI_SDK_TYPESAFE_DECISION_MODEL__'),
       choices: [
         {
-          model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+          model: '__ROUTER_OPENAI_MODEL_LUNA__',
           criteria:
             'Answerable in one or two sentences from general knowledge, with no reasoning steps',
         },
         {
-          model: '__GATEWAY_OPENAI_MODEL__',
+          model: '__ROUTER_OPENAI_MODEL__',
           criteria:
             'Requires multi-step reasoning, planning, weighing trade-offs, or careful judgment',
         },
@@ -54,98 +54,98 @@ By default the decision applies to every step of the run. Set `scope: 'first-ste
 
 <PropertiesTable
   content={[
-  {
-    name: 'choices',
-    type: 'ModelChoice[]',
-    required: false,
-    description:
-      'Two or more choices. The processor builds a classifier from them, using each criteria string to describe when that model should be chosen. Mutually exclusive with classifier.',
-    properties: [
-      {
-        type: 'ModelChoice',
-        parameters: [
-          { name: 'model', type: 'SelectableModel', description: 'The model to use when this choice is selected.' },
-          {
-            name: 'criteria',
-            type: 'string',
-            description:
-              'The kind of request this model should handle. The classifier judges the request against this text.',
-          },
-          {
-            name: 'name',
-            type: 'string',
-            isOptional: true,
-            description:
-              'Name reported in onDecision. Defaults to the model ID. Set it when the same model appears in two choices.',
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'model',
-    type: 'DecisionModelV4 | EvaluationModelV4 | MastraDecisionModel',
-    required: false,
-    description:
-      'The decision model used to make the routing decision, the same type as the Classifier model option. A provider/model string is not supported. Required with choices, and unrelated to the models being routed to.',
-  },
-  {
-    name: 'instructions',
-    type: 'string',
-    required: false,
-    description:
-      'The objective the processor optimizes for, used with choices. Defaults to choosing the least capable model that can handle the request correctly. Set it to state a different objective, such as favoring accuracy over cost.',
-  },
-  {
-    name: 'onDecision',
-    type: '(decision: ModelSelectionDecision) => void | Promise<void>',
-    required: false,
-    description:
-      'Called once per request with the routing decision, including abstentions. See Decision callback. Errors thrown here are logged and do not fail the request.',
-  },
-  {
-    name: 'classifier',
-    type: 'Classifier | string',
-    required: false,
-    description:
-      'A configured Classifier instance, or the ID of a classifier registered with Mastra. String IDs resolve at request time through mastra.getClassifierById(). Used with select, and mutually exclusive with choices.',
-  },
-  {
-    name: 'select',
-    type: '(answers, { result }) => SelectableModel | undefined | Promise<SelectableModel | undefined>',
-    required: false,
-    description:
-      'Maps the classifier answers to a model. Receives the typed answers and the full classifier result, and returns a model, or undefined to abstain. Required with classifier.',
-  },
-  {
-    name: 'minProbability',
-    type: 'number',
-    required: false,
-    description:
-      'Used with choices. Require a probability at least this high before applying the chosen model. Omit it to route on the selected choice alone. See the note below, because this option fails closed.',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    required: false,
-    defaultValue: "'model-selection'",
-    description: 'Identifier used in errors and logs.',
-  },
-  {
-    name: 'scope',
-    type: "'run' | 'first-step'",
-    required: false,
-    defaultValue: "'run'",
-    description:
-      "Which model calls the decision applies to. 'run' routes every step. 'first-step' routes only the opening call, which captures far less saving because context accumulates across a run.",
-  },
-  {
-    name: 'providerOptions',
-    type: 'SharedV4ProviderOptions',
-    required: false,
-    description: 'Provider-specific options forwarded to Classifier.decide().',
-  },
-]}
+    {
+      name: 'choices',
+      type: 'ModelChoice[]',
+      required: false,
+      description:
+        'Two or more choices. The processor builds a classifier from them, using each criteria string to describe when that model should be chosen. Mutually exclusive with classifier.',
+      properties: [
+        {
+          type: 'ModelChoice',
+          parameters: [
+            { name: 'model', type: 'SelectableModel', description: 'The model to use when this choice is selected.' },
+            {
+              name: 'criteria',
+              type: 'string',
+              description:
+                'The kind of request this model should handle. The classifier judges the request against this text.',
+            },
+            {
+              name: 'name',
+              type: 'string',
+              isOptional: true,
+              description:
+                'Name reported in onDecision. Defaults to the model ID. Set it when the same model appears in two choices.',
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'model',
+      type: 'DecisionModelV4 | EvaluationModelV4 | MastraDecisionModel',
+      required: false,
+      description:
+        'The decision model used to make the routing decision, the same type as the Classifier model option. A provider/model string is not supported. Required with choices, and unrelated to the models being routed to.',
+    },
+    {
+      name: 'instructions',
+      type: 'string',
+      required: false,
+      description:
+        'The objective the processor optimizes for, used with choices. Defaults to choosing the least capable model that can handle the request correctly. Set it to state a different objective, such as favoring accuracy over cost.',
+    },
+    {
+      name: 'onDecision',
+      type: '(decision: ModelSelectionDecision) => void | Promise<void>',
+      required: false,
+      description:
+        'Called once per request with the routing decision, including abstentions. See Decision callback. Errors thrown here are logged and do not fail the request.',
+    },
+    {
+      name: 'classifier',
+      type: 'Classifier | string',
+      required: false,
+      description:
+        'A configured Classifier instance, or the ID of a classifier registered with Mastra. String IDs resolve at request time through mastra.getClassifierById(). Used with select, and mutually exclusive with choices.',
+    },
+    {
+      name: 'select',
+      type: '(answers, { result }) => SelectableModel | undefined | Promise<SelectableModel | undefined>',
+      required: false,
+      description:
+        'Maps the classifier answers to a model. Receives the typed answers and the full classifier result, and returns a model, or undefined to abstain. Required with classifier.',
+    },
+    {
+      name: 'minProbability',
+      type: 'number',
+      required: false,
+      description:
+        'Used with choices. Require a probability at least this high before applying the chosen model. Omit it to route on the selected choice alone. See the note below, because this option fails closed.',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      required: false,
+      defaultValue: "'model-selection'",
+      description: 'Identifier used in errors and logs.',
+    },
+    {
+      name: 'scope',
+      type: "'run' | 'first-step'",
+      required: false,
+      defaultValue: "'run'",
+      description:
+        "Which model calls the decision applies to. 'run' routes every step. 'first-step' routes only the opening call, which captures far less saving because context accumulates across a run.",
+    },
+    {
+      name: 'providerOptions',
+      type: 'SharedV4ProviderOptions',
+      required: false,
+      description: 'Provider-specific options forwarded to Classifier.decide().',
+    },
+  ]}
 />
 
 ## Decision callback
@@ -162,8 +162,8 @@ const logger = new PinoLogger({ name: 'model-selection' })
 new ModelSelectionProcessor({
   model: typeSafeAi.decisionModel('__AI_SDK_TYPESAFE_DECISION_MODEL__'),
   choices: [
-    { model: '__GATEWAY_OPENAI_MODEL_LUNA__', criteria: 'Simple lookups' },
-    { model: '__GATEWAY_OPENAI_MODEL__', criteria: 'Multi-step reasoning' },
+    { model: '__ROUTER_OPENAI_MODEL_LUNA__', criteria: 'Simple lookups' },
+    { model: '__ROUTER_OPENAI_MODEL__', criteria: 'Multi-step reasoning' },
   ],
   onDecision: decision => {
     logger.info('model routing', decision)
@@ -175,32 +175,32 @@ The decision carries the model that was applied, the criterion that was chosen, 
 
 <PropertiesTable
   content={[
-  {
-    name: 'model',
-    type: 'SelectableModel',
-    required: false,
-    description: 'The model the run was routed to. Absent when the processor abstained.',
-  },
-  {
-    name: 'choice',
-    type: 'string',
-    required: false,
-    description: 'The choice the classifier selected. Absent when the processor abstained and with select.',
-  },
-  {
-    name: 'probability',
-    type: 'number',
-    required: false,
-    description:
-      'Confidence in the selected choice, taken from the answer distribution. Absent when the decision model returns no distribution.',
-  },
-  {
-    name: 'abstained',
-    type: "'below-threshold' | 'no-model-for-choice' | 'no-text' | 'error' | 'refused'",
-    required: false,
-    description: 'Why no model was applied. Absent on a successful routing decision and when select returns undefined.',
-  },
-]}
+    {
+      name: 'model',
+      type: 'SelectableModel',
+      required: false,
+      description: 'The model the run was routed to. Absent when the processor abstained.',
+    },
+    {
+      name: 'choice',
+      type: 'string',
+      required: false,
+      description: 'The choice the classifier selected. Absent when the processor abstained and with select.',
+    },
+    {
+      name: 'probability',
+      type: 'number',
+      required: false,
+      description:
+        'Confidence in the selected choice, taken from the answer distribution. Absent when the decision model returns no distribution.',
+    },
+    {
+      name: 'abstained',
+      type: "'below-threshold' | 'no-model-for-choice' | 'no-text' | 'error' | 'refused'",
+      required: false,
+      description: 'Why no model was applied. Absent on a successful routing decision and when select returns undefined.',
+    },
+  ]}
 />
 
 ## Existing classifiers
@@ -228,7 +228,7 @@ const triage = new Classifier({
 new ModelSelectionProcessor({
   classifier: triage,
   select: ({ complexity }) =>
-    complexity.choice === 'trivial' ? '__GATEWAY_OPENAI_MODEL_LUNA__' : undefined,
+    complexity.choice === 'trivial' ? '__ROUTER_OPENAI_MODEL_LUNA__' : undefined,
 })
 ```
 
@@ -279,7 +279,7 @@ new ModelSelectionProcessor({
   select: ({ complexity, sensitive }) => {
     // Never downgrade a sensitive request, however simple it looks.
     if (sensitive.probability >= 0.3) return undefined
-    return complexity.choice === 'trivial' ? '__GATEWAY_OPENAI_MODEL_LUNA__' : undefined
+    return complexity.choice === 'trivial' ? '__ROUTER_OPENAI_MODEL_LUNA__' : undefined
   },
 })
 ```

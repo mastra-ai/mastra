@@ -1,10 +1,10 @@
-import { SLACK_SESSION_BRANCH_PREFIX } from '@mastra/factory/work-item-branch';
+import { SLACK_SESSION_BRANCH_PREFIX } from '@internal/factory-contract';
 import { toast } from '@mastra/playground-ui/components/Toaster';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { useLocation } from 'react-router';
 
-import { changeRequestStatus } from '../../factory/changeRequestState';
+import { changeRequestStatus } from '@mastra/playground-ui/domains/factory';
 import type { PullRequestSubscription } from '../../factory/services/githubSubscriptions';
 import { useAnswerParkedApproval } from '../hooks/useAnswerParkedApproval';
 import { updatePinnedSessions } from '../hooks/usePinnedSessions';
@@ -74,6 +74,7 @@ export function SessionListItem({
         externalLinks={row.externalLinks}
         from={row.origin === 'factory' ? location : undefined}
         source={row.source}
+        owner={row.owner}
         active={row.active}
         disabled={disabled}
         status={STATUS_MARKER_BY_ACTIVITY[row.status]}

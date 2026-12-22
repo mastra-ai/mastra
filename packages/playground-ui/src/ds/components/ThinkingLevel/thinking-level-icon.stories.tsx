@@ -5,7 +5,7 @@ import { ThinkingLevelIcon } from './thinking-level-icon';
 import { ALL_LEVELS, LOW_HIGH_LEVELS } from './thinking-level-story-data';
 
 const meta: Meta<typeof ThinkingLevelIcon> = {
-  title: 'Elements/ThinkingLevel/Icon',
+  title: 'Design System/Elements/ThinkingLevel/Icon',
   component: ThinkingLevelIcon,
   parameters: {
     layout: 'centered',
@@ -15,6 +15,7 @@ const meta: Meta<typeof ThinkingLevelIcon> = {
 export default meta;
 type Story = StoryObj<typeof ThinkingLevelIcon>;
 
+/** The brain fills as the level goes up, and the costly levels take the warning color. */
 export const EveryLevel: Story = {
   render: () => (
     <div className="grid grid-cols-[auto_auto] items-center gap-x-4 gap-y-2">
@@ -30,10 +31,11 @@ export const EveryLevel: Story = {
   ),
 };
 
+/** With fewer levels, the first is still empty and the last still full. */
 export const FewerLevels: Story = {
-  render: () => <ThinkingLevelIcon options={LOW_HIGH_LEVELS} value="low" />,
+  args: { options: LOW_HIGH_LEVELS, value: 'low' },
 };
 
 export const Loading: Story = {
-  render: () => <ThinkingLevelIcon options={ALL_LEVELS} value={undefined} loading />,
+  args: { options: ALL_LEVELS, value: undefined, loading: true },
 };

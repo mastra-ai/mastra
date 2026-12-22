@@ -1,35 +1,37 @@
 'use client';
 
-import { useDatasetMutations } from '@mastra/react/hooks/datasets';
 import { AlertDialog } from '@/ds/components/AlertDialog';
+import { Button } from '@/ds/components/Button';
+import { TrashIcon } from '@/ds/icons/TrashIcon';
+import { usePendingAction } from '@/hooks/use-pending-action';
 import { toast } from '@/utils/toast';
 
 export interface DeleteDatasetDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  datasetId: string;
   datasetName: string;
+  /** Deletes the dataset. The dialog shows its progress; a rejection keeps it open and says why. */
+  onDelete: () => Promise<void>;
   onSuccess?: () => void;
 }
 
 export function DeleteDatasetDialog({
   open,
   onOpenChange,
-  datasetId,
   datasetName,
+  onDelete,
   onSuccess,
 }: DeleteDatasetDialogProps) {
-  const { deleteDataset } = useDatasetMutations();
+  const deletion = usePendingAction(onDelete, {
+    onError: error =>
+      toast.error(`Failed to delete dataset: ${error instanceof Error ? error.message : 'Unknown error'}`),
+  });
 
   const handleDelete = async () => {
-    try {
-      await deleteDataset.mutateAsync(datasetId);
-      toast.success('Dataset deleted successfully');
-      onOpenChange(false);
-      onSuccess?.();
-    } catch (error) {
-      toast.error(`Failed to delete dataset: ${error instanceof Error ? error.message : 'Unknown error'}`);
-    }
+    if (!(await deletion.run())) return;
+    toast.success('Dataset deleted successfully');
+    onOpenChange(false);
+    onSuccess?.();
   };
 
   return (
@@ -43,10 +45,15 @@ export function DeleteDatasetDialog({
           </AlertDialog.Description>
         </AlertDialog.Header>
         <AlertDialog.Footer>
-          <AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
-          <AlertDialog.Action onClick={handleDelete} loading={deleteDataset.isPending}>
+          <AlertDialog.Cancel disabled={deletion.isRunning}>Cancel</AlertDialog.Cancel>
+          <Button
+            icon={<TrashIcon />}
+            variant="primary"
+            loading={deletion.isRunning}
+            onClick={() => void handleDelete()}
+          >
             Delete
-          </AlertDialog.Action>
+          </Button>
         </AlertDialog.Footer>
       </AlertDialog.Content>
     </AlertDialog>

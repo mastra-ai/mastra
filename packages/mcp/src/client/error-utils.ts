@@ -12,6 +12,14 @@ export function isReconnectableMCPError(error: unknown): boolean {
     return false;
   }
 
+  // Structured transport metadata wins over the message. Current MCP SDKs put
+  // the response status on `SdkHttpError.status` (`data.status`, `statusCode`)
+  // and a JSON-RPC error carries a numeric `code`, while the message text is
+  // written by the server and can omit the status or quote a misleading one.
+  const { httpStatus, code } = getMCPDiscoveryErrorDetails(error);
+  if (typeof code === 'number') return false;
+  if (httpStatus !== undefined) return REJECTED_BEFORE_DISPATCH_STATUSES.has(httpStatus);
+
   const errorMessage = error.message.toLowerCase();
 
   return (
@@ -59,6 +67,22 @@ export function isUnsentRequestError(error: unknown): boolean {
   }
 
   return typeof code === 'string' && CONNECTION_NOT_ESTABLISHED_CODES.has(code);
+}
+
+/**
+ * Whether the endpoint answered a request with HTTP 400/401/403/404.
+ *
+ * Such a response leaves the transport open. It can mean the session expired
+ * (every request on it will now fail) or that a gateway or auth layer refused
+ * only this request, so callers must confirm the connection is unusable before
+ * replacing a transport other requests may still be using.
+ */
+export function isHttpRequestRefusal(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const { httpStatus, code } = getMCPDiscoveryErrorDetails(error);
+  if (typeof code === 'number') return false;
+  if (httpStatus !== undefined) return REJECTED_BEFORE_DISPATCH_STATUSES.has(httpStatus);
+  return /\bhttp 40[0134]\b/i.test(error.message);
 }
 
 const GATEWAY_UNAVAILABLE_STATUSES = new Set([502, 503, 504]);
@@ -165,11 +189,14 @@ export function getMCPDiscoveryErrorDetails(error: unknown): MCPDiscoveryErrorDe
     }
 
     for (const candidate of [getErrorProperty(record, 'code'), getErrorProperty(data, 'code')]) {
-      if (typeof candidate === 'string' || typeof candidate === 'number') {
-        // Prefer the deepest code: outer Mastra errors describe the aggregate
-        // operation, while the innermost SDK/network code classifies the cause.
-        code = candidate;
-      }
+      if (typeof candidate !== 'string' && typeof candidate !== 'number') continue;
+      // A numeric code is a JSON-RPC protocol code: it proves the server's handler ran and is
+      // exactly what isReconnectableMCPError and isUnsentRequestError test for, so it must not
+      // be replaced by a string SDK/application code — including one carried in `data`.
+      if (typeof code === 'number' && typeof candidate !== 'number') continue;
+      // Otherwise prefer the deepest code: outer Mastra errors describe the aggregate
+      // operation, while the innermost SDK/network code classifies the cause.
+      code = candidate;
     }
 
     current = getErrorProperty(record, 'cause');

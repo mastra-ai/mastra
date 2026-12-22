@@ -1,0 +1,18 @@
+{
+  "attachment": ["subq-savant-1.4", "subq-savant-1.5"],
+  "structuredOutput": ["subq-savant-1.4", "subq-savant-1.5"],
+  "reasoning": {
+    "subq-savant-1.4": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "subq-savant-1.5": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ]
+  }
+}

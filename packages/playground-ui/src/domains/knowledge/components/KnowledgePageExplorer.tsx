@@ -16,21 +16,38 @@ import { bodyLinkEdges, bodyLinkRefs, knowledgePageRefIndex } from '../lib/pageR
 import { KnowledgePagesByRef } from '../lib/pagesByRefContext';
 import { childCountLabel } from '../lib/pageTree';
 import { mentionPopupPlacement } from '../lib/popupPlacement';
+import { SEQUENCE_PREVIEW_LIMIT } from '../lib/sequencePreview';
+import type { SequencePreview } from '../lib/sequencePreview';
 import { useStableWhile } from '../lib/useStableWhile';
 
 import type {
+  KnowledgeExplorerSequenceInfo,
   KnowledgePageActivityPayload,
   KnowledgeNotePayload,
   KnowledgePageEdge,
   KnowledgePagePayload,
   KnowledgePinPayload,
+  KnowledgeScopeDenialPayload,
   KnowledgeScopeGrantPayload,
+} from '../pageTypes';
+
+export type {
+  KnowledgeExplorerSequenceInfo,
+  KnowledgeExplorerSequenceProperty,
+  KnowledgeExplorerSequencePropertiesSchema,
 } from '../pageTypes';
 import { KnowledgeDetailSection, KnowledgeNoteItem, KnowledgePageDetail } from './KnowledgePageDetail';
 import type { PageLinkLists } from './KnowledgePageDetail';
 import { KnowledgePageGraph } from './KnowledgePageGraph';
+import { KnowledgeNotesSkeleton, KnowledgePageSkeleton } from './KnowledgePageSkeleton';
 import { KNOWLEDGE_TREE_ROOT, KnowledgePageTree } from './KnowledgePageTree';
+import { KnowledgeSequencePreviewCard, KnowledgeSequencePreviewList } from './KnowledgeSequencePreview';
 import { KnowledgeSourceIcon } from './KnowledgeSourceIcon';
+import type {
+  KnowledgeTimelineCardData,
+  KnowledgeTimelineCardItem,
+  KnowledgeTimelineCardLink,
+} from './KnowledgeTimelineCard';
 import { KnowledgeTooltip } from './KnowledgeTooltip';
 
 import { ActionRow } from '@/ds/components/ActionRow';
@@ -42,7 +59,8 @@ import { ScrollArea } from '@/ds/components/ScrollArea';
 import { SearchInput } from '@/ds/components/SearchInput';
 import { Skeleton, SkeletonText } from '@/ds/components/Skeleton';
 import { Tab, TabList, Tabs } from '@/ds/components/Tabs';
-import { Tree } from '@/ds/components/Tree';
+import { Tree, treeInsetStyles } from '@/ds/components/Tree';
+import { useTreeFileIndent } from '@/ds/components/Tree/tree-context';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowLeft } from '@/ds/icons/central/IconArrowLeft';
 import { IconArrowRight } from '@/ds/icons/central/IconArrowRight';
@@ -72,6 +90,8 @@ export interface KnowledgeExplorerGraph {
   pinnedIds: string[];
   /** Access grants between scopes; hosts whose server doesn't send them leave this out. */
   grants?: KnowledgeScopeGrantPayload[];
+  /** `none` rules hiding scopes from principals; hosts whose server doesn't send them leave this out. */
+  denials?: KnowledgeScopeDenialPayload[];
   truncated: boolean;
 }
 
@@ -86,6 +106,52 @@ export interface KnowledgeExplorerPageDetail {
   related: KnowledgePagePayload[];
   /** Notes on other pages that mention this one. */
   mentionedBy?: KnowledgeNotePayload[];
+  /** Set when the page is a sequence: its order and declared schemas. The explorer then renders its host-owned item list. */
+  sequence?: KnowledgeExplorerSequenceInfo;
+}
+
+/** One item of a sequence page, as the server sends it (times are ISO strings). */
+export interface KnowledgeExplorerSequenceItem {
+  id: string;
+  sequenceId: string;
+  externalId: string;
+  /** Null on an undated item of a position sequence. */
+  occurredAt: string | null;
+  /** Its order key on a position sequence; null on a timeline. */
+  position: string | null;
+  writtenAt: string;
+  editedAt: string | null;
+  deletedAt: string | null;
+  type: string | null;
+  title: string | null;
+  body: string | null;
+  links: Array<{ url: string; title?: string }>;
+  properties: Record<string, unknown> | null;
+  /** Set on a child page's item: the page it places in the sequence. */
+  pageId: string | null;
+  version: number;
+  writtenBy: string;
+}
+
+export interface KnowledgeExplorerSequence {
+  items: KnowledgeExplorerSequenceItem[];
+  nextCursor: string | null;
+}
+
+/**
+ * One read of a sequence's items. Without `order` the host reads in the sequence's own order. With
+ * `q` the host returns keyword matches, best first, unpaged.
+ */
+export interface KnowledgeExplorerSequenceRequest {
+  order?: 'desc' | 'asc';
+  since?: string;
+  until?: string;
+  types?: string[];
+  untyped?: boolean;
+  q?: string;
+  cursor?: string;
+  /** Items per read; the host's default without it. */
+  limit?: number;
 }
 
 /** One level of the tree: a parent's child scopes then its child pages, paged. */
@@ -96,6 +162,25 @@ export interface KnowledgeExplorerTreeLevel {
 
 export interface KnowledgeExplorerActivity {
   events: KnowledgePageActivityPayload[];
+}
+
+/** One page of a timeline's items for its card in the graph, newest first, with the links of those items. */
+export interface KnowledgeExplorerTimelinePage {
+  pageId: string;
+  items: KnowledgeTimelineCardItem[];
+  /** Reads the next, older page; null on the oldest. */
+  nextCursor: string | null;
+  links: KnowledgeTimelineCardLink[];
+  /** Items whose links one way the read cut short. */
+  moreLinks?: KnowledgeTimelineCardData['moreLinks'];
+  /** The links of these items failed to load. */
+  linksFailed?: boolean;
+}
+
+/** Which page of which timeline the graph's card shows: `cursor` null is the newest. */
+export interface KnowledgeExplorerTimelineRequest {
+  pageId: string;
+  cursor: string | null;
 }
 
 export interface KnowledgeExplorerQueryState<T> {
@@ -127,10 +212,27 @@ const isJustCreated = (page: KnowledgePagePayload) => Date.now() - Date.parse(pa
  * project-scoped routes), so the explorer never knows a URL or an id outside the page ids it shows.
  * Pass the same functions every render: they are called as hooks.
  */
+export interface KnowledgeExplorerSequenceViewProps {
+  pageId: string;
+  info: KnowledgeExplorerSequenceInfo;
+  onOpenPage?: (pageId: string) => void;
+  onPageClick?: (page: KnowledgePagePayload, itemId?: string) => void;
+  knownPages?: ReadonlyMap<string, KnowledgePagePayload>;
+  /** The item to mark and scroll to, when it is in the list. */
+  focusItemId?: string;
+}
+
 export interface KnowledgeExplorerSource {
   /** One page; `noteCursor` fetches a later page of its notes. Disabled when `pageId` is null. */
   usePage: (pageId: string | null, noteCursor?: string) => KnowledgeExplorerQueryState<KnowledgeExplorerPageDetail>;
-  useSearch: (query: string) => { data?: { results: Array<{ page: KnowledgePagePayload }> } };
+  /**
+   * Search hits for `query`; `note` is a short host line shown under them, such as how they were ranked.
+   * `isPlaceholderData` marks an earlier query's answer kept while this one loads (e.g. `keepPreviousData`).
+   */
+  useSearch: (query: string) => {
+    data?: { results: Array<{ page: KnowledgePagePayload }>; note?: ReactNode };
+    isPlaceholderData?: boolean;
+  };
   /** Tree levels, one result per request in order (e.g. `useQueries`). Enables the lazily loaded tree and child pages. */
   useTreeLevels?: (
     requests: KnowledgeExplorerTreeRequest[],
@@ -151,20 +253,48 @@ export interface KnowledgeExplorerSource {
   usePageLinks?: (pageId: string | null) => KnowledgeExplorerQueryState<KnowledgeExplorerPageLinks>;
   /** A page's recent activity, newest first. */
   useActivity?: (pageId: string) => KnowledgeExplorerQueryState<KnowledgeExplorerActivity>;
+  /** The host owns sequence queries and composes the item-list parts. */
+  renderSequence?: (props: KnowledgeExplorerSequenceViewProps) => React.ReactNode;
 }
 
 export interface KnowledgePageExplorerProps {
   graph: KnowledgeExplorerGraph;
   source: KnowledgeExplorerSource;
   selectedPageId: string | null;
-  /** `null` clears the selection: a click on empty graph canvas. */
-  onSelect: (pageId: string | null) => void;
+  /** The item of the selected timeline page to show, from a `[[page@itemId]]` link. */
+  selectedItemId?: string | null;
+  /**
+   * `null` clears the selection: a click on empty graph canvas. `itemId` names one item of the page, from a
+   * `[[page@itemId]]` link; it is left out for every other selection, which shows no item.
+   */
+  onSelect: (pageId: string | null, itemId?: string) => void;
   view: KnowledgeExplorerView;
   onViewChange: (view: KnowledgeExplorerView) => void;
   toolbarEnd?: ReactNode;
   flush?: boolean;
   /** Let the graph fill the explorer behind the toolbar. */
   fullBleedGraph?: boolean;
+  /**
+   * Sequence previews the host reads. The explorer reports, through `onIdsChange`, the sequence pages whose
+   * first {@link SEQUENCE_PREVIEW_LIMIT} items it shows (open in the tree, focused in the graph); the host
+   * reads those items in each sequence's own order and passes their states back by page id. They need not
+   * poll. Pass the same `onIdsChange` every render (e.g. a state setter). Without it sequences open like
+   * plain pages.
+   */
+  sequencePreviews?: {
+    states: ReadonlyMap<string, KnowledgeExplorerQueryState<KnowledgeExplorerSequence>>;
+    onIdsChange: (pageIds: string[]) => void;
+  };
+  /**
+   * The selected timeline opens in the graph as a card of its items with a line from each row to what it
+   * links. The explorer asks for one page at a time through `onRequestChange` (null when no timeline is
+   * selected in the graph) and Newer/Older move between pages; the host reads that page and passes its
+   * state back. Without it a selected timeline stays a circle with its items docked below the graph.
+   */
+  timelineCard?: {
+    state?: KnowledgeExplorerQueryState<KnowledgeExplorerTimelinePage>;
+    onRequestChange: (request: KnowledgeExplorerTimelineRequest | null) => void;
+  };
 }
 
 const MIN_SEARCH_LENGTH = 2;
@@ -267,6 +397,8 @@ type InsetStyle = CSSProperties & {
 };
 const noTreeLevels = () => [];
 const noKeys: string[] = [];
+/** Width of the graph's control column on its right edge, plus a margin. */
+const GRAPH_CONTROLS_INSET = 56;
 const noLinkedPages = (): Array<KnowledgeExplorerQueryState<KnowledgeExplorerPageDetail>> => [];
 const noLinkQuery = <T,>(): KnowledgeExplorerQueryState<T> => ({ isPending: false, isError: false, error: null });
 /** Longest a pointer rests on a page before its links are fetched, so sweeping across the graph fetches none. */
@@ -334,17 +466,19 @@ function withinScope(pages: KnowledgePagePayload[], scopeId: string | null): Kno
 }
 
 const SKELETON_ROW_WIDTHS = ['w-32', 'w-24', 'w-40', 'w-28', 'w-36', 'w-20'];
+const CHILD_PAGES_CARD = cn('rounded-xl p-1', raisedSurfaceStyle);
 
-function TreeRowsSkeleton({ label, rows }: { label: string; rows: number }) {
+function PageTreeSkeleton({ rows }: { rows: number }) {
   return (
-    <div role="status" aria-label={label} className="flex flex-col">
+    <div role="status" aria-label="Loading pages" className="flex flex-col py-1">
       {SKELETON_ROW_WIDTHS.slice(0, rows).map((width, index) => (
         <div
           key={width}
-          className="flex h-8 items-center gap-2 px-1"
+          className="flex h-8 items-center gap-2 pr-2"
           style={{ paddingLeft: `${(index % 3) * 12 + 4}px` }}
         >
-          <Skeleton className="size-3.5 shrink-0" />
+          <span className="size-3 shrink-0" />
+          <Skeleton className="size-icon-sm shrink-0" />
           <SkeletonText className={width} />
         </div>
       ))}
@@ -352,36 +486,16 @@ function TreeRowsSkeleton({ label, rows }: { label: string; rows: number }) {
   );
 }
 
-function NotesSkeleton() {
+function ChildPageRowsSkeleton({ rows, className }: { rows: number; className?: string }) {
+  const indent = useTreeFileIndent();
   return (
-    <div role="status" aria-label="Loading notes" className="flex flex-col gap-2">
-      {[0, 1].map(index => (
-        <div key={index} className="flex flex-col gap-2 rounded-lg border border-border p-3">
-          <SkeletonText className="w-24" />
-          <SkeletonText className="w-full" />
-          <SkeletonText className="w-2/3" />
+    <div role="status" aria-label="Loading pages" className={cn('flex flex-col', className)}>
+      {SKELETON_ROW_WIDTHS.slice(0, rows).map(width => (
+        <div key={width} className="flex h-7 items-center gap-1.5 pr-1" style={{ paddingLeft: indent }}>
+          <Skeleton className="size-icon-sm shrink-0" />
+          <SkeletonText line="caption" className={width} />
         </div>
       ))}
-    </div>
-  );
-}
-
-function PageSkeleton({ compact }: { compact?: boolean }) {
-  return (
-    <div role="status" aria-label="Loading page" className="flex flex-col">
-      <div
-        className={`flex flex-col gap-2 border-b border-border ${compact ? 'px-4 pt-3 pb-4' : 'bg-fill-subtle px-6 pt-5 pb-4'}`}
-      >
-        <SkeletonText line="text-caption" className="w-28" />
-        {compact ? null : <SkeletonText line="text-title" className="h-5 w-56" />}
-        <SkeletonText className="w-72 max-w-full" />
-        <SkeletonText line="text-caption" className="w-40" />
-      </div>
-      <div className={`flex flex-col gap-3 ${compact ? 'p-4' : 'p-6'}`}>
-        <SkeletonText className="w-full max-w-3xl" />
-        <SkeletonText className="w-5/6 max-w-2xl" />
-        <SkeletonText className="w-2/3 max-w-xl" />
-      </div>
     </div>
   );
 }
@@ -415,7 +529,7 @@ function MoreNotes({
   const chunk = source.usePage(pageId, cursor);
   const [showNext, setShowNext] = useState(false);
   const known = useMemo(() => withPages(pagesById, chunk.data?.related ?? []), [chunk.data, pagesById]);
-  if (chunk.isPending) return <NotesSkeleton />;
+  if (chunk.isPending) return <KnowledgeNotesSkeleton className="gap-3" />;
   if (!chunk.data) return null;
   const next = chunk.data.notesNextCursor;
   return (
@@ -454,7 +568,9 @@ function ChildPages({
   if (levels[0]?.isPending) {
     return (
       <KnowledgeDetailSection label="Pages">
-        <TreeRowsSkeleton label="Loading pages" rows={3} />
+        <div className={CHILD_PAGES_CARD}>
+          <ChildPageRowsSkeleton rows={3} className={treeInsetStyles} />
+        </div>
       </KnowledgeDetailSection>
     );
   }
@@ -462,8 +578,8 @@ function ChildPages({
   if (pages.length === 0 && !next) return null;
   return (
     <KnowledgeDetailSection label="Pages">
-      <div className={`rounded-xl p-1 ${raisedSurfaceStyle}`}>
-        <Tree className="rounded-lg bg-nested p-1" onSelect={onOpen}>
+      <div className={CHILD_PAGES_CARD}>
+        <Tree variant="inset" onSelect={onOpen}>
           <ChildPageItems pages={pages} useTreeLevels={useTreeLevels} onOpen={onOpen} />
         </Tree>
       </div>
@@ -486,7 +602,7 @@ function ChildPageItems({
       <ChildPageFolder key={child.id} page={child} useTreeLevels={useTreeLevels} onOpen={onOpen} />
     ) : (
       <Tree.File key={child.id} id={child.id}>
-        <Tree.Icon className="text-muted-foreground">
+        <Tree.Icon tone="muted">
           <IconFileText />
         </Tree.Icon>
         <ChildPageLabel page={child} />
@@ -529,12 +645,12 @@ function ChildPageFolder({
           </Button>
         }
       >
-        <Tree.Icon className="text-muted-foreground">
+        <Tree.Icon tone="muted">
           <IconFolder1 />
         </Tree.Icon>
         <ChildPageLabel page={page} />
         {page.childCount ? (
-          <Txt as="span" variant="caption" tone="muted" className="ml-auto pl-2 tabular-nums">
+          <Txt as="span" variant="caption" tone="muted" numeric className="ml-auto">
             {page.childCount}
           </Txt>
         ) : null}
@@ -556,13 +672,14 @@ function ChildPageLevel({
   onOpen: (pageId: string) => void;
 }) {
   const [cursors, setCursors] = useState<string[]>([]);
+  const indent = useTreeFileIndent();
   const levels = useTreeLevels([{ parentId }, ...cursors.map(cursor => ({ parentId, cursor }))]);
   const pages = levels.flatMap(level => level.data?.pages ?? []);
   const next = levels[levels.length - 1]?.data?.nextCursor;
   if (levels[0]?.isPending) {
     return (
-      <li role="none" className="pl-6">
-        <TreeRowsSkeleton label="Loading pages" rows={2} />
+      <li role="none">
+        <ChildPageRowsSkeleton rows={2} />
       </li>
     );
   }
@@ -572,7 +689,7 @@ function ChildPageLevel({
     <>
       <ChildPageItems pages={pages} useTreeLevels={useTreeLevels} onOpen={onOpen} />
       {next ? (
-        <li role="none" className="pl-9">
+        <li role="none" style={{ paddingLeft: indent }}>
           <MoreButton onClick={() => setCursors(current => [...current, next])} />
         </li>
       ) : null}
@@ -580,9 +697,15 @@ function ChildPageLevel({
   );
 }
 
+/** A note in place of a page's children, in line with the rows at that depth. */
 function ChildPageLevelNote({ children }: { children: ReactNode }) {
+  const indent = useTreeFileIndent();
   return (
-    <li role="none" className="flex h-8 items-center pl-9 text-caption text-muted-foreground">
+    <li
+      role="none"
+      className="flex h-8 items-center text-caption text-muted-foreground"
+      style={{ paddingLeft: indent }}
+    >
       {children}
     </li>
   );
@@ -650,7 +773,7 @@ function MentionPopup({
       </div>
       <div className="min-h-0 overflow-y-auto">
         {detail.isPending ? (
-          <NotesSkeleton />
+          <KnowledgeNotesSkeleton compact />
         ) : notes.length === 0 ? (
           <Txt variant="caption" tone="muted">
             The notes that make this mention aren't in the first page of notes. Open {mention.source.name} to read them
@@ -685,14 +808,18 @@ function SelectedPage({
   highlightMentionOf,
   compact,
   onOpenPage,
+  sequencePreview,
+  focusItemId,
 }: {
   source: KnowledgeExplorerSource;
   pageId: string;
   pagesById: ReadonlyMap<string, KnowledgePagePayload>;
-  onSelect: (pageId: string) => void;
+  onSelect: (pageId: string, itemId?: string) => void;
   highlightMentionOf?: string;
   compact?: boolean;
   onOpenPage?: () => void;
+  sequencePreview?: ReactNode;
+  focusItemId?: string;
 }) {
   const detail = source.usePage(pageId);
   const activity = (source.useActivity ?? noActivity)(pageId);
@@ -704,7 +831,7 @@ function SelectedPage({
     [detail.data, pagesById],
   );
 
-  if (detail.isPending) return <PageSkeleton compact={compact} />;
+  if (detail.isPending) return <KnowledgePageSkeleton compact={compact} />;
   if (detail.isError || !detail.data) {
     const notFound = isNotFound(detail.error);
     return (
@@ -716,13 +843,14 @@ function SelectedPage({
       />
     );
   }
-  const onPageClick = (page: KnowledgePagePayload) => onSelect(page.id);
+  const onPageClick = (page: KnowledgePagePayload, itemId?: string) => onSelect(page.id, itemId);
   const next = detail.data.notesNextCursor;
   return (
     <KnowledgePageDetail
       compact={compact}
       onOpenPage={onOpenPage}
-      page={detail.data.page}
+      // The page read returns a sequence beside its page, not on it.
+      page={detail.data.sequence ? { ...detail.data.page, sequence: detail.data.sequence } : detail.data.page}
       notes={detail.data.notes}
       pin={detail.data.pin ?? undefined}
       pagesById={known}
@@ -732,6 +860,19 @@ function SelectedPage({
       mentionedBy={detail.data.mentionedBy}
       links={links}
       activity={activity.data?.events}
+      sequencePreview={detail.data.sequence ? sequencePreview : undefined}
+      sequence={
+        detail.data.sequence
+          ? source.renderSequence?.({
+              pageId,
+              info: detail.data.sequence,
+              onOpenPage: onSelect,
+              onPageClick,
+              knownPages: known,
+              focusItemId,
+            })
+          : undefined
+      }
       childPages={
         source.useTreeLevels ? (
           <ChildPages key={pageId} useTreeLevels={source.useTreeLevels} parentId={pageId} onOpen={onSelect} />
@@ -792,7 +933,11 @@ function linkLists(pageId: string, { edges, pages }: KnowledgeExplorerPageLinks)
 function SearchBox({ source, onSelect }: { source: KnowledgeExplorerSource; onSelect: (pageId: string) => void }) {
   const [query, setQuery] = useState('');
   const search = source.useSearch(query);
-  const results = query.trim().length >= MIN_SEARCH_LENGTH ? (search.data?.results ?? []) : [];
+  const searching = query.trim().length >= MIN_SEARCH_LENGTH;
+  const results = searching ? (search.data?.results ?? []) : [];
+  // A kept earlier answer isn't this query's: no empty message or note until it answers.
+  const answered = searching && search.data !== undefined && !search.isPlaceholderData;
+  const note = answered ? search.data?.note : undefined;
   const seen = new Set<string>();
   const pages = results
     .map(hit => hit.page)
@@ -807,35 +952,50 @@ function SearchBox({ source, onSelect }: { source: KnowledgeExplorerSource; onSe
         value={query}
         onValueChange={setQuery}
       />
-      {pages.length > 0 ? (
+      {pages.length > 0 || answered ? (
         <div className={`absolute z-20 mt-1 w-full overflow-hidden rounded-xl ${overlaySurfaceStyle}`}>
-          <ScrollArea maxHeight="18rem">
-            <ul role="listbox" aria-label="Search results" className="p-1">
-              {pages.map(page => (
-                <li key={page.id} role="option" aria-selected={false}>
-                  <button
-                    type="button"
-                    className={cn(menuItemButtonClass, 'whitespace-normal')}
-                    onClick={() => {
-                      onSelect(page.id);
-                      setQuery('');
-                    }}
-                  >
-                    <span className="flex min-w-0 flex-col gap-0.5">
-                      <span className="line-clamp-2 wrap-anywhere">
-                        <Highlighted text={page.name} query={query} />
+          {pages.length === 0 ? (
+            <div className="px-3 py-2">
+              <Txt as="p" variant="body-sm" tone="muted">
+                No pages match
+              </Txt>
+            </div>
+          ) : (
+            <ScrollArea maxHeight="18rem">
+              <ul role="listbox" aria-label="Search results" className="p-1">
+                {pages.map(page => (
+                  <li key={page.id} role="option" aria-selected={false}>
+                    <button
+                      type="button"
+                      className={cn(menuItemButtonClass, 'whitespace-normal')}
+                      onClick={() => {
+                        onSelect(page.id);
+                        setQuery('');
+                      }}
+                    >
+                      <span className="flex min-w-0 flex-col gap-0.5">
+                        <span className="line-clamp-2 wrap-anywhere">
+                          <Highlighted text={page.name} query={query} />
+                        </span>
+                        {page.description ? (
+                          <Txt as="span" variant="caption" tone="muted" lines={1} wrap="anywhere">
+                            <Highlighted text={aroundMatch(page.description, query)} query={query} />
+                          </Txt>
+                        ) : null}
                       </span>
-                      {page.description ? (
-                        <Txt as="span" variant="caption" tone="muted" className="line-clamp-1 wrap-anywhere">
-                          <Highlighted text={aroundMatch(page.description, query)} query={query} />
-                        </Txt>
-                      ) : null}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </ScrollArea>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </ScrollArea>
+          )}
+          {note ? (
+            <div className="border-border1 border-t px-3 py-1.5">
+              <Txt as="p" variant="caption" tone="muted">
+                {note}
+              </Txt>
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -970,6 +1130,9 @@ export function KnowledgePageExplorer({
   toolbarEnd,
   flush = false,
   fullBleedGraph = false,
+  sequencePreviews: hostPreviews,
+  selectedItemId,
+  timelineCard,
 }: KnowledgePageExplorerProps) {
   const narrow = useIsMobile(1024);
   const view = !narrow && requestedView === 'tree' ? 'graph' : requestedView;
@@ -985,6 +1148,10 @@ export function KnowledgePageExplorer({
   const [allLinks, setAllLinks] = useState(false);
   const [dotCounts, setDotCounts] = useState(true);
   const lazy = useLazyTree(source, graph, selected.data, graphOpened);
+  // Pages open in the tree: an opened sequence lists its first items under it.
+  const [treeExpanded, setTreeExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const lazyExpandedChange = lazy.onExpandedChange;
+  const onTreeExpandedChange = setTreeExpanded;
   const moreRoots = lazy.loadMore.has(KNOWLEDGE_TREE_ROOT);
   // With tree levels the graph loads like the tree: the focus (or the root scopes) and what sits around
   // it, never the whole instance. Without them it draws the host's bounded graph as it is.
@@ -1032,6 +1199,8 @@ export function KnowledgePageExplorer({
     const mentions = detail.notes.flatMap(note => note.mentions).filter(key => key && key !== own);
     const refs = bodyLinkRefs(detail.page.body ?? '')
       .map(ref => ref.trim())
+      // A `[[page@itemId]]` ref also asks for its page, since no page answers to the whole ref.
+      .flatMap(ref => (ref.lastIndexOf('@') > 0 ? [ref, ref.slice(0, ref.lastIndexOf('@'))] : [ref]))
       .filter(key => key && key !== own);
     const out = [...mentions, ...refs];
     // The page route resolves ids and `scope#path` refs, never a bare name: a `[[Name]]` the explorer does not hold
@@ -1125,6 +1294,94 @@ export function KnowledgePageExplorer({
     return { ...drawnGraph, pages: extra.length ? [...drawnGraph.pages, ...extra] : drawnGraph.pages };
   }, [drawnGraph, focusLinks.pages]);
   const pagesById = useMemo(() => new Map(drawn.pages.map(page => [page.id, page])), [drawn.pages]);
+  const pageLookup = useMemo(() => {
+    const lookup = new Map([...lazy.pages, ...graph.pages, ...drawn.pages].map(page => [page.id, page]));
+    // A page read carries its sequence beside the page; use it when no loaded chunk listed the page as one.
+    const detail = selected.data;
+    if (detail?.sequence && !lookup.get(detail.page.id)?.sequence) {
+      lookup.set(detail.page.id, { ...(lookup.get(detail.page.id) ?? detail.page), sequence: detail.sequence });
+    }
+    return lookup;
+  }, [lazy.pages, graph.pages, drawn.pages, selected.data]);
+  // Re-evaluate opened sequences when their child counts change, not only when the user opens them.
+  const lazyExpandedSignature = JSON.stringify(
+    [...treeExpanded].filter(id => {
+      const page = pageLookup.get(id);
+      return !(page?.sequence && !page.isScope && page.childCount === 0 && !page.childCountCapped);
+    }),
+  );
+  useEffect(() => {
+    lazyExpandedChange(new Set<string>(JSON.parse(lazyExpandedSignature)));
+  }, [lazyExpandedSignature, lazyExpandedChange]);
+  // Sequences whose first items show: those open in the tree, and the one focused in the graph.
+  const focusedSequence = view === 'graph' && selectedPageId ? pageLookup.get(selectedPageId) : undefined;
+  const focusedSequenceId = focusedSequence?.sequence && !focusedSequence.isScope ? focusedSequence.id : undefined;
+  // The open timeline card's pages, newest first: the cursors read so far, the last one shown. Selecting
+  // another timeline starts it again from its newest items.
+  const graphTimeline = focusedSequenceId ? pagesById.get(focusedSequenceId) : undefined;
+  const timelineCardId =
+    timelineCard && graphTimeline && !graphTimeline.isScope && graphTimeline.sequence?.orderBy === 'timeline'
+      ? graphTimeline.id
+      : null;
+  const [timelineCursors, setTimelineCursors] = useState<{ pageId: string | null; cursors: Array<string | null> }>({
+    pageId: null,
+    cursors: [null],
+  });
+  // Another timeline (or none) drops the paged history, so coming back starts at the newest items.
+  if (timelineCursors.pageId !== timelineCardId) setTimelineCursors({ pageId: timelineCardId, cursors: [null] });
+  const cardCursors = timelineCursors.pageId === timelineCardId ? timelineCursors.cursors : [null];
+  const cardCursor = cardCursors[cardCursors.length - 1] ?? null;
+  const onTimelineRequest = timelineCard?.onRequestChange;
+  useEffect(() => {
+    onTimelineRequest?.(timelineCardId ? { pageId: timelineCardId, cursor: cardCursor } : null);
+  }, [onTimelineRequest, timelineCardId, cardCursor]);
+  const cardPage = timelineCard?.state?.data;
+  const timelineCardData: KnowledgeTimelineCardData | undefined =
+    timelineCardId && focusedSequence
+      ? {
+          pageId: timelineCardId,
+          items: cardPage?.pageId === timelineCardId ? cardPage.items : [],
+          links: cardPage?.pageId === timelineCardId ? cardPage.links : [],
+          moreLinks: cardPage?.pageId === timelineCardId ? cardPage.moreLinks : undefined,
+          total: focusedSequence.sequence?.itemCount ?? null,
+          hasNewer: cardCursors.length > 1,
+          hasOlder: cardPage?.pageId === timelineCardId && !!cardPage.nextCursor,
+          pending: timelineCard?.state?.isPending ?? true,
+          failed: !!timelineCard?.state?.isError,
+          linksFailed: cardPage?.pageId === timelineCardId && !!cardPage.linksFailed,
+        }
+      : undefined;
+  const timelineOlder = () => {
+    const next = cardPage?.pageId === timelineCardId ? cardPage.nextCursor : null;
+    if (next) setTimelineCursors({ pageId: timelineCardId, cursors: [...cardCursors, next] });
+  };
+  const timelineNewer = () => {
+    if (cardCursors.length > 1) setTimelineCursors({ pageId: timelineCardId, cursors: cardCursors.slice(0, -1) });
+  };
+  const previewIds = useMemo(() => {
+    const ids = [...treeExpanded].filter(id => {
+      const page = pageLookup.get(id);
+      return !!page?.sequence && !page.isScope;
+    });
+    if (focusedSequenceId && !ids.includes(focusedSequenceId)) ids.push(focusedSequenceId);
+    return ids;
+  }, [treeExpanded, pageLookup, focusedSequenceId]);
+  const previewIdsSignature = JSON.stringify(previewIds);
+  const onPreviewIdsChange = hostPreviews?.onIdsChange;
+  useEffect(() => {
+    onPreviewIdsChange?.(JSON.parse(previewIdsSignature));
+  }, [previewIdsSignature, onPreviewIdsChange]);
+  const sequencePreviews = new Map<string, SequencePreview>();
+  previewIds.forEach(id => {
+    const data = hostPreviews?.states.get(id)?.data;
+    const info = pageLookup.get(id)?.sequence;
+    if (!data || !info) return;
+    // A store that can't count items yet: count what was read when that is all of it, else only offer the list.
+    const itemCount =
+      info.itemCount ?? (data.nextCursor ? Math.min(data.items.length, SEQUENCE_PREVIEW_LIMIT) : data.items.length);
+    sequencePreviews.set(id, { orderBy: info.orderBy, items: data.items, itemCount });
+  });
+  const previewPending = (id: string) => !!hostPreviews?.states.get(id)?.isPending;
   const previewParent = (parentId: string) =>
     // The last few only, so hovering around the graph never keeps an unbounded set of levels loading.
     setPreviewed(current => (current.includes(parentId) ? current : [...current, parentId].slice(-8)));
@@ -1227,8 +1484,9 @@ export function KnowledgePageExplorer({
     setHistory(current => current.slice(0, -1));
     onSelect(backTo);
   };
-  const openPage = (pageId: string) => {
-    onSelect(pageId);
+  const openPage = (pageId: string, itemId?: string) => {
+    if (itemId === undefined) onSelect(pageId);
+    else onSelect(pageId, itemId);
     onViewChange('page');
   };
   const frameInGraph = (pageId: string) => {
@@ -1249,17 +1507,30 @@ export function KnowledgePageExplorer({
       setFocusScopeId(null);
     }
   };
-  const openAnywhere = (pageId: string) => {
+  const openAnywhere = (pageId: string, itemId?: string) => {
     leaveScopeFocusFor(pageId);
-    openPage(pageId);
+    openPage(pageId, itemId);
   };
+  // An item opens its child page when it places one, else its sequence's full list on the Page tab.
+  const openSequenceItem = (sequence: KnowledgePagePayload, item: KnowledgeExplorerSequenceItem) =>
+    openAnywhere(item.pageId ?? sequence.id);
+  const openSequenceList = (sequence: KnowledgePagePayload) => openAnywhere(sequence.id);
+  const sequencePreviewList = (sequence: KnowledgePagePayload) => (
+    <KnowledgeSequencePreviewList
+      preview={sequencePreviews.get(sequence.id)}
+      pending={previewPending(sequence.id)}
+      onOpenItem={item => openSequenceItem(sequence, item)}
+      onOpenList={() => openSequenceList(sequence)}
+    />
+  );
   // From search: in the graph, a first pick frames the page there and a second pick of the focused page opens
   // it, like the tree. A fixed graph that lacks the page has nothing to frame, so it opens as a page.
-  const selectFromSearch = (pageId: string) => {
-    if (view === 'graph' && (lazyMode || pagesById.has(pageId)) && pageId !== selectedPageId) {
+  // A link to one item always opens its timeline as a page, where the item shows.
+  const selectFromSearch = (pageId: string, itemId?: string) => {
+    if (itemId === undefined && view === 'graph' && (lazyMode || pagesById.has(pageId)) && pageId !== selectedPageId) {
       leaveScopeFocusFor(pageId);
       frameInGraph(pageId);
-    } else openAnywhere(pageId);
+    } else openAnywhere(pageId, itemId);
   };
   const focusScope = focusScopeId
     ? (lazy.pages.find(page => page.id === focusScopeId) ?? pagesById.get(focusScopeId))
@@ -1282,6 +1553,10 @@ export function KnowledgePageExplorer({
   const pageOverGraph = overlay && showPage;
   const floatingToolbar = fullBleedGraph && graphShown && !showPage;
   const toolbar = useMeasuredAutoHeight();
+  // A narrow graph has no page panel: a focused sequence's items dock along its bottom instead.
+  const sequenceDock = useMeasuredAutoHeight<HTMLElement>();
+  const sequenceDocked =
+    !overlay && graphShown && !!focusedSequence && !!focusedSequenceId && !!hostPreviews && !timelineCardData;
   const noticeSurface = floatingToolbar ? cn('w-fit rounded-lg px-2 py-1', overlaySurfaceStyle) : undefined;
   const drawerOpen = overlay && !showPage && !!selectedPageId && !isNotFound(selected.error);
   const drawerPageId = drawerOpen && selectedPageId ? selectedPageId : undefined;
@@ -1289,14 +1564,17 @@ export function KnowledgePageExplorer({
   const drawerShownId = drawerPageId ?? drawerLastId;
   const graphInsets = {
     left: treeInset(overlay, treeOpen),
-    right: drawerPageId ? PAGE_DRAWER_INSET : 0,
+    // The graph's own controls run down the right edge: keep nodes clear of them.
+    right: drawerPageId ? PAGE_DRAWER_INSET : GRAPH_CONTROLS_INSET,
     top: floatingToolbar ? (toolbar.height ?? 0) : 0,
+    // The card sits 0.5rem above the pane's edge.
+    bottom: sequenceDocked && sequenceDock.height ? sequenceDock.height + 8 : 0,
   };
   const insetStyle: InsetStyle = {
     '--knowledge-toolbar-inset': `${graphInsets.top}px`,
     '--knowledge-tree-inset': `${graphInsets.left}px`,
     '--knowledge-tree-drawer-inset': `${overlay && treeOpen ? TREE_DRAWER_INSET : 0}px`,
-    '--knowledge-drawer-inset': `${graphInsets.right}px`,
+    '--knowledge-drawer-inset': `${drawerPageId ? PAGE_DRAWER_INSET : 0}px`,
   };
   const focusViewTab = () =>
     viewTabs.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
@@ -1336,13 +1614,13 @@ export function KnowledgePageExplorer({
           data-testid="knowledge-scope-focus"
         >
           <div className="flex min-w-0 flex-1 flex-col">
-            <Txt as="span" variant="eyebrow" tone="muted" className="uppercase">
+            <Txt as="span" variant="eyebrow" tone="muted">
               {focusScope.displayLabel ?? 'Scope'}
             </Txt>
             <span className="flex min-w-0 items-center gap-1.5">
               <KnowledgeSourceIcon page={focusScope} className="size-3.5" />
               <KnowledgeTooltip label={focusScope.address ?? focusScope.name}>
-                <Txt as="span" variant="label" tone="ink" className="truncate">
+                <Txt as="span" variant="label" tone="ink" truncate>
                   {scopeTitle(focusScope)}
                 </Txt>
               </KnowledgeTooltip>
@@ -1355,9 +1633,7 @@ export function KnowledgePageExplorer({
       ) : null}
       <div className="min-h-0 flex-1 overflow-auto">
         {source.useTreeLevels && lazy.rootsPending ? (
-          <div className="p-2">
-            <TreeRowsSkeleton label="Loading pages" rows={6} />
-          </div>
+          <PageTreeSkeleton rows={6} />
         ) : (
           <KnowledgePageTree
             key={focusScope ? focusScope.id : 'all'}
@@ -1366,11 +1642,13 @@ export function KnowledgePageExplorer({
             selectedPageId={selectedPageId}
             onSelect={selectFromTree}
             initiallyExpanded={focusScope ? [focusScope.id] : undefined}
-            {...(source.useTreeLevels
+            onExpandedChange={onTreeExpandedChange}
+            {...(source.useTreeLevels ? { mayHaveChildren: lazy.mayHaveChildren, loadMore: lazy.loadMore } : {})}
+            {...(hostPreviews
               ? {
-                  mayHaveChildren: lazy.mayHaveChildren,
-                  onExpandedChange: lazy.onExpandedChange,
-                  loadMore: lazy.loadMore,
+                  sequencePreviews,
+                  onOpenSequenceItem: openSequenceItem,
+                  onOpenSequenceList: openSequenceList,
                 }
               : {})}
           />
@@ -1378,9 +1656,7 @@ export function KnowledgePageExplorer({
       </div>
     </>
   );
-  const drawerPage = drawerShownId
-    ? (pagesById.get(drawerShownId) ?? lazy.pages.find(page => page.id === drawerShownId))
-    : undefined;
+  const drawerPage = drawerShownId ? pageLookup.get(drawerShownId) : undefined;
 
   return (
     <KnowledgePagesByRef.Provider value={fetchedPages}>
@@ -1398,24 +1674,26 @@ export function KnowledgePageExplorer({
           className={cn(
             'flex shrink-0 flex-col',
             (!flush || floatingToolbar) && 'gap-2',
-            floatingToolbar && 'pointer-events-none absolute inset-x-0 top-0 z-30 p-2',
+            // Above the canvas overlays (drawers, the page over the graph) so the search results are not covered.
+            floatingToolbar ? 'pointer-events-none absolute inset-x-0 top-0 z-30 p-2' : 'relative z-30',
           )}
         >
           <ActionRow
-            className={flush && !floatingToolbar ? 'shrink-0 border-b border-surface-rim px-3 py-2' : undefined}
+            docked={flush && !floatingToolbar}
+            floating={floatingToolbar}
+            className={flush && !floatingToolbar ? 'shrink-0' : undefined}
           >
-            <ActionRow.Start className={floatingToolbar ? 'min-w-0 *:pointer-events-auto' : undefined}>
+            <ActionRow.Start className={floatingToolbar ? 'min-w-0' : undefined}>
               <Tabs<KnowledgeExplorerView>
                 ref={viewTabs}
                 value={tabValue}
                 defaultTab={tabValue}
                 onValueChange={next => onViewChange(next)}
                 aria-label="View"
-                className={
-                  floatingToolbar ? 'max-w-full min-w-0 overflow-visible rounded-full bg-background' : undefined
-                }
+                layout={floatingToolbar ? 'flow' : undefined}
+                className={floatingToolbar ? 'max-w-full min-w-0' : undefined}
               >
-                <TabList variant={floatingToolbar ? 'pill' : 'pill-ghost'} size="sm">
+                <TabList variant={floatingToolbar ? 'pill' : 'pill-ghost'} size="sm" floating={floatingToolbar}>
                   {views.map(option => (
                     <Tab
                       key={option.value}
@@ -1424,34 +1702,28 @@ export function KnowledgePageExplorer({
                       className={option.narrowOnly ? 'lg:hidden' : undefined}
                     >
                       <Icon size="xs">{option.icon}</Icon>
-                      <Txt variant="caption" className="text-inherit">
-                        {option.label}
-                      </Txt>
+                      <Txt variant="caption">{option.label}</Txt>
                     </Tab>
                   ))}
                 </TabList>
               </Tabs>
               <SearchBox source={source} onSelect={selectFromSearch} />
             </ActionRow.Start>
-            {toolbarEnd ? (
-              <ActionRow.End className={floatingToolbar ? '*:pointer-events-auto' : undefined}>
-                {toolbarEnd}
-              </ActionRow.End>
-            ) : null}
+            {toolbarEnd ? <ActionRow.End>{toolbarEnd}</ActionRow.End> : null}
           </ActionRow>
           {!lazyMode && graph.truncated && !showPage ? (
-            <Txt variant="caption" tone="muted" className={cn(flush && 'px-3 pt-2', noticeSurface)}>
-              The graph shows the first {graph.pages.length} pages. Open the tree or search to reach the rest.
-            </Txt>
+            <div className={cn(flush && 'px-3 pt-2', noticeSurface)}>
+              <Txt variant="caption" tone="muted">
+                The graph shows the first {graph.pages.length} pages. Open the tree or search to reach the rest.
+              </Txt>
+            </div>
           ) : null}
           {selectedPageId && !showPage && isNotFound(selected.error) ? (
-            <Txt
-              role="alert"
-              variant="caption"
-              className={cn('text-destructive-foreground', flush && 'px-3 pt-2', noticeSurface)}
-            >
-              Page not found. The linked page may have been deleted or merged.
-            </Txt>
+            <div className={cn(flush && 'px-3 pt-2', noticeSurface)}>
+              <Txt role="alert" variant="caption" tone="destructive">
+                Page not found. The linked page may have been deleted or merged.
+              </Txt>
+            </div>
           ) : null}
         </div>
         <div style={insetStyle} className="relative flex min-h-0 flex-1 flex-col gap-3 lg:flex-row">
@@ -1476,18 +1748,25 @@ export function KnowledgePageExplorer({
             </aside>
           )}
           {overlay ? (
-            <Button
-              tooltip="Show pages"
-              aria-label="Show pages"
-              size="icon-sm"
-              inert={!treeClosed}
-              aria-hidden={!treeClosed || undefined}
-              className={`absolute top-[calc(var(--knowledge-toolbar-inset)+0.75rem)] left-3 z-10 transition-opacity duration-slow ease-out-custom motion-reduce:transition-none ${treeClosed ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
-              ref={showPagesButton}
-              onClick={() => toggleTree(true)}
+            // The wrapper places the button and fades it in once the pages close.
+            <div
+              className={cn(
+                'absolute top-[calc(var(--knowledge-toolbar-inset)+0.75rem)] left-3 z-10 flex transition-opacity duration-slow ease-out-custom motion-reduce:transition-none',
+                treeClosed ? 'opacity-100' : 'pointer-events-none opacity-0',
+              )}
             >
-              <IconSidebarLeftArrow />
-            </Button>
+              <Button
+                tooltip="Show pages"
+                aria-label="Show pages"
+                size="icon-sm"
+                inert={!treeClosed}
+                aria-hidden={!treeClosed || undefined}
+                ref={showPagesButton}
+                onClick={() => toggleTree(true)}
+              >
+                <IconSidebarLeftArrow />
+              </Button>
+            </div>
           ) : null}
           {showPage && !overlay ? (
             <section
@@ -1500,6 +1779,7 @@ export function KnowledgePageExplorer({
                 pageId={selectedPageId}
                 pagesById={pagesById}
                 onSelect={openAnywhere}
+                focusItemId={selectedItemId ?? undefined}
                 highlightMentionOf={highlightMentionOf}
               />
             </section>
@@ -1514,12 +1794,7 @@ export function KnowledgePageExplorer({
             >
               {graphShown && !pageOverGraph ? (
                 <div className="absolute top-[calc(var(--knowledge-toolbar-inset)+0.75rem)] right-3 z-10 -translate-x-(--knowledge-drawer-inset) transition-transform duration-slow ease-out-custom motion-reduce:transition-none">
-                  <ButtonsGroup
-                    orientation="vertical"
-                    size="sm"
-                    aria-label="Graph options"
-                    className="*:aria-pressed:[--control-icon-rest:var(--foreground)] *:aria-pressed:[--surface-tint:var(--fill-hover)]"
-                  >
+                  <ButtonsGroup orientation="vertical" size="sm" aria-label="Graph options">
                     <Button
                       data-testid="knowledge-graph-back"
                       aria-label="Back"
@@ -1562,6 +1837,7 @@ export function KnowledgePageExplorer({
                   edges={linkEdges}
                   pinnedIds={graph.pinnedIds}
                   grants={graph.grants}
+                  denials={graph.denials}
                   selectedPageId={selectedPageId}
                   centerId={drawn.hub}
                   hiddenLinks={hiddenLinks}
@@ -1572,7 +1848,7 @@ export function KnowledgePageExplorer({
                   nearIds={focusLinkIds}
                   settled={graphSettled}
                   insets={graphInsets}
-                  collapsibleLegend={overlay}
+                  collapsibleLegend
                   showCounts={dotCounts}
                   onPreview={page => {
                     if (isChildPlaceholder(page) && page.parentId) previewParent(page.parentId);
@@ -1597,6 +1873,21 @@ export function KnowledgePageExplorer({
                     if (selectedPageId) onSelect(null);
                   }}
                   onMentionSelect={setMention}
+                  timeline={timelineCardData}
+                  onTimelineNewer={timelineNewer}
+                  onTimelineOlder={timelineOlder}
+                  onOpenItem={(pageId, itemId) => openAnywhere(pageId, itemId)}
+                />
+              ) : null}
+              {sequenceDocked && focusedSequence && focusedSequenceId ? (
+                <KnowledgeSequencePreviewCard
+                  ref={sequenceDock.ref}
+                  className="absolute inset-x-2 bottom-2 z-10"
+                  sequence={focusedSequence}
+                  preview={sequencePreviews.get(focusedSequenceId)}
+                  pending={previewPending(focusedSequenceId)}
+                  onOpenItem={item => openSequenceItem(focusedSequence, item)}
+                  onOpenList={() => openSequenceList(focusedSequence)}
                 />
               ) : null}
               {overlay ? (
@@ -1651,6 +1942,9 @@ export function KnowledgePageExplorer({
                             focusTabOnPageOpen.current = true;
                             openPage(drawerShownId);
                           }}
+                          sequencePreview={
+                            hostPreviews && drawerPage?.sequence ? sequencePreviewList(drawerPage) : undefined
+                          }
                         />
                       </div>
                     </DataPanel>
@@ -1685,6 +1979,7 @@ export function KnowledgePageExplorer({
                         pageId={selectedPageId}
                         pagesById={pagesById}
                         onSelect={openAnywhere}
+                        focusItemId={selectedItemId ?? undefined}
                         highlightMentionOf={highlightMentionOf}
                       />
                     </div>

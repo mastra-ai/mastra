@@ -8,7 +8,6 @@ export interface PlatformClientOptions {
   accessToken?: PlatformAccessToken;
   projectId?: string;
   actingUserId?: string;
-  sandboxProvider?: SandboxProvider;
   /**
    * Advisory correlation id for the factory session driving this client.
    * Sent as `x-mastra-session-id` on every proxy request so proxy-side logs
@@ -29,7 +28,8 @@ export interface PlatformRequestOptions extends RequestInit {
   query?: Record<string, string | number | boolean | undefined>;
 }
 
-export type SandboxProvider = 'railway' | 'e2b';
+/** Every Platform sandbox runs on E2B; sandbox, template, and bucket routes live under this prefix. */
+const PROVIDER_PATH = '/e2b';
 
 const DEFAULT_PROXY_URL = 'https://workspaces.mastra.ai';
 const REGIONAL_PROXY_URLS: Record<'us' | 'eu', string> = {
@@ -56,25 +56,14 @@ function resolveProxyUrl(): string {
  * when the caller doesn't already pass an `AbortSignal`. Long-running routes
  * (e.g. `POST /sandbox/:id/exec`) pass their own longer signal.
  */
-const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 
 export function requireOption<T>(value: T | undefined, name: string): T {
   if (!value) throw new Error(`${name} is required`);
   return value;
 }
 
-export function resolveSandboxProvider(value: string | undefined): SandboxProvider {
-  const provider = value?.trim() || 'e2b';
-  if (provider !== 'railway' && provider !== 'e2b') {
-    throw new Error('SANDBOX_PROVIDER must be either "railway" or "e2b"');
-  }
-  return provider;
-}
-
 export function resolvePlatformOptions(options: PlatformClientOptions) {
-  const environmentSandboxProvider = process.env.SANDBOX_PROVIDER?.trim();
-  const configuredSandboxProvider = options.sandboxProvider ?? environmentSandboxProvider;
-
   return {
     accessToken: requireOption(
       options.accessToken ??
@@ -84,7 +73,6 @@ export function resolvePlatformOptions(options: PlatformClientOptions) {
     projectId: requireOption(options.projectId ?? process.env.MASTRA_PROJECT_ID, 'projectId'),
     actingUserId: options.actingUserId?.trim() || undefined,
     proxyUrl: resolveProxyUrl().replace(/\/$/, ''),
-    sandboxProvider: resolveSandboxProvider(configuredSandboxProvider),
     sessionId: options.sessionId,
     threadId: options.threadId,
     fetch: options.fetch ?? fetch,
@@ -126,8 +114,10 @@ export class PlatformApiError extends Error {
   readonly code: string | undefined;
   /** Human-readable proxy error message, when the response body matches `{ error: { message, type } }`. */
   readonly proxyMessage: string | undefined;
+  /** Delay the proxy asked for via `Retry-After` (delta-seconds form), in milliseconds. */
+  readonly retryAfterMs: number | undefined;
 
-  constructor(status: number, body: string) {
+  constructor(status: number, body: string, headers?: Headers) {
     const parsed = parseProxyError(body);
     const summary = parsed ? `${parsed.type}: ${parsed.message}` : body;
     super(`Platform proxy request failed with ${status}${summary ? `: ${summary}` : ''}`);
@@ -136,6 +126,10 @@ export class PlatformApiError extends Error {
     this.body = body;
     this.code = parsed?.type;
     this.proxyMessage = parsed?.message;
+    // Only delta-seconds (RFC 9110); HTTP-dates and malformed values fall back to the caller's default.
+    const retryAfter = headers?.get('retry-after')?.trim();
+    const retryAfterMs = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : NaN;
+    this.retryAfterMs = Number.isSafeInteger(retryAfterMs) ? retryAfterMs : undefined;
   }
 }
 
@@ -144,7 +138,6 @@ export class PlatformClient {
   readonly projectId: string;
   readonly actingUserId: string | undefined;
   readonly proxyUrl: string;
-  readonly sandboxProvider: SandboxProvider;
   /** Advisory session correlation id — see {@link PlatformClientOptions.sessionId}. */
   readonly sessionId: string | undefined;
   /** Advisory thread correlation id — see {@link PlatformClientOptions.threadId}. */
@@ -157,18 +150,18 @@ export class PlatformClient {
     this.projectId = resolved.projectId;
     this.actingUserId = resolved.actingUserId;
     this.proxyUrl = resolved.proxyUrl;
-    this.sandboxProvider = resolved.sandboxProvider;
     this.sessionId = resolved.sessionId;
     this.threadId = resolved.threadId;
     this.fetch = resolved.fetch;
   }
 
   async request(path: string, options: PlatformRequestOptions = {}): Promise<Response> {
-    return this.requestAtPath(`/${this.sandboxProvider}`, path, options);
+    return this.requestAtPath(PROVIDER_PATH, path, options);
   }
 
-  async requestProvider(path: string, options: PlatformRequestOptions = {}): Promise<Response> {
-    return this.requestAtPath(`/${this.sandboxProvider}`, path, options);
+  /** Calls a project route outside the sandbox provider prefix, e.g. `/browsers`. */
+  async requestProject(path: string, options: PlatformRequestOptions = {}): Promise<Response> {
+    return this.requestAtPath('', path, options);
   }
 
   private async requestAtPath(providerPath: string, path: string, options: PlatformRequestOptions): Promise<Response> {
@@ -209,7 +202,7 @@ export class PlatformClient {
     const { query: _query, ...fetchOptions } = options;
     const response = await this.fetch(url, { ...fetchOptions, headers, signal });
     if (!response.ok) {
-      throw new PlatformApiError(response.status, await response.text());
+      throw new PlatformApiError(response.status, await response.text(), response.headers);
     }
     return response;
   }

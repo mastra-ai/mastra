@@ -1,5 +1,75 @@
 # @mastra/voice-openai-realtime
 
+## 0.14.14-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [[`157425a`](https://github.com/mastra-ai/mastra/commit/157425a4cb4fd3247bcf4ae52441fd591b762879)]:
+  - @mastra/schema-compat@1.5.0-alpha.2
+
+## 0.14.14-alpha.1
+
+### Patch Changes
+
+- Updated dependencies [[`f1524d3`](https://github.com/mastra-ai/mastra/commit/f1524d392b261e0ab31a8445ec2991bd9f376870)]:
+  - @mastra/schema-compat@1.5.0-alpha.1
+
+## 0.14.14-alpha.0
+
+### Patch Changes
+
+- Updated dependencies [[`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c), [`5a07b01`](https://github.com/mastra-ai/mastra/commit/5a07b017c9bd1b33bd39671aceafc0f062e9523c)]:
+  - @mastra/schema-compat@1.5.0-alpha.0
+
+## 0.14.13
+
+### Patch Changes
+
+- Updated dependencies [[`03ce4e0`](https://github.com/mastra-ai/mastra/commit/03ce4e0d9799dbac6780067312cefdb615556bea), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`155e55d`](https://github.com/mastra-ai/mastra/commit/155e55d1a2bef582030d44ba093354608583dc54)]:
+  - @mastra/schema-compat@1.4.4
+
+## 0.14.13-alpha.1
+
+### Patch Changes
+
+- Updated dependencies [[`03ce4e0`](https://github.com/mastra-ai/mastra/commit/03ce4e0d9799dbac6780067312cefdb615556bea), [`155e55d`](https://github.com/mastra-ai/mastra/commit/155e55d1a2bef582030d44ba093354608583dc54)]:
+  - @mastra/schema-compat@1.4.4-alpha.1
+
+## 0.14.13-alpha.0
+
+### Patch Changes
+
+- Updated dependencies [[`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354)]:
+  - @mastra/schema-compat@1.4.4-alpha.0
+
+## 0.14.12
+
+### Patch Changes
+
+- Updated dependencies [[`0295dbf`](https://github.com/mastra-ai/mastra/commit/0295dbf00411623317a20eebdac3299d00238846)]:
+  - @mastra/schema-compat@1.4.3
+
+## 0.14.12-alpha.0
+
+### Patch Changes
+
+- Updated dependencies [[`0295dbf`](https://github.com/mastra-ai/mastra/commit/0295dbf00411623317a20eebdac3299d00238846)]:
+  - @mastra/schema-compat@1.4.3-alpha.0
+
+## 0.14.11
+
+### Patch Changes
+
+- Updated dependencies [[`fa2b2c0`](https://github.com/mastra-ai/mastra/commit/fa2b2c0b894da7f9cb44a34ee19108362fa8c3c8)]:
+  - @mastra/schema-compat@1.4.2
+
+## 0.14.11-alpha.0
+
+### Patch Changes
+
+- Updated dependencies [[`fa2b2c0`](https://github.com/mastra-ai/mastra/commit/fa2b2c0b894da7f9cb44a34ee19108362fa8c3c8)]:
+  - @mastra/schema-compat@1.4.2-alpha.0
+
 ## 0.14.10
 
 ### Patch Changes

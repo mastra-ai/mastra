@@ -1,10 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
-import { fn } from 'storybook/test';
 import {
   verifyAttachmentSpacing,
   verifyContextMenu,
-  verifyEditing,
   verifyKeyboardRemoval,
   verifyMixedAttachments,
   verifyPreviewAndRemoval,
@@ -19,13 +17,15 @@ import { IconArrowUp } from '@/ds/icons/central/IconArrowUp';
 import { IconPaperclip1 } from '@/ds/icons/central/IconPaperclip1';
 
 const meta = {
-  title: 'AI/Composer Attachments',
+  title: 'AI/Attachments/In the Composer',
   component: ComposerAttachmentList,
   parameters: {
+    // The stories lay out their own examples, so there are no props to change here.
+    controls: { disable: true },
     docs: {
       description: {
         component:
-          'All composer attachments reveal removal on hover or keyboard focus. Supplying onEdit adds editing below removal; applications own the editor. On touch devices, the actions button or long press opens the shared context menu. These examples use the production composer and attachment components.',
+          'All composer attachments reveal removal on hover or keyboard focus. On touch devices, the actions button or long press opens the shared context menu. These examples use the production composer and attachment components.',
       },
     },
   },
@@ -36,16 +36,12 @@ type Story = StoryObj<typeof meta>;
 
 const imageSrc = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180"><rect width="320" height="180" fill="#182c25"/><rect x="40" y="40" width="240" height="100" rx="12" fill="#a3e8c0"/><path d="m120 90 25 25 55-55" fill="none" stroke="#182c25" stroke-width="10"/></svg>')}`;
 
-const onEdit = fn();
-
 function AttachmentComposer({
   files = ['diagram.png', 'review-notes-with-a-long-filename-é日本語.csv', 'brief.pdf', 'clip.mp4'],
   withActions = false,
-  onEdit,
 }: {
   files?: string[];
   withActions?: boolean;
-  onEdit?: () => void;
 }) {
   const [removed, setRemoved] = useState<string[]>([]);
   const [previewName, setPreviewName] = useState<string>();
@@ -68,7 +64,6 @@ function AttachmentComposer({
               <ComposerAttachment
                 key={name}
                 name={name}
-                onEdit={onEdit}
                 onPreview={/\.(png|csv|txt|pdf)$/.test(name) ? () => previewFile(name) : undefined}
                 variant={name.endsWith('.csv') || name.endsWith('.txt') ? 'inline' : 'thumbnail'}
                 onRemove={() => setRemoved(current => [...current, name])}
@@ -117,11 +112,13 @@ export const Images: Story = {
   play: verifyAttachmentSpacing,
 };
 
+/** A file that can't be previewed still shows its name. */
 export const File: Story = {
   render: () => <AttachmentComposer files={['archive.zip']} />,
   play: verifyAttachmentSpacing,
 };
 
+/** A draft with a file, ready to send. */
 export const WithAttachmentsAndActions: Story = {
   render: () => <AttachmentComposer files={['project-notes.txt']} withActions />,
 };
@@ -153,25 +150,20 @@ export const LongFilename: Story = {
   play: verifyAttachmentSpacing,
 };
 
-export const WithEditing: Story = {
-  render: () => <AttachmentComposer files={['diagram.png']} onEdit={onEdit} withActions />,
-  beforeEach: () => {
-    onEdit.mockClear();
-  },
-  play: context => verifyEditing(context, onEdit),
-};
-
+/** Opens a preview, then removes the file. */
 export const PreviewAndRemove: Story = {
   render: () => <AttachmentComposer />,
   play: context => verifyPreviewAndRemoval(context, imageSrc),
 };
 
+/** Removes files without the mouse. */
 export const KeyboardRemove: Story = {
   render: () => <AttachmentComposer />,
   play: verifyKeyboardRemoval,
 };
 
+/** The same actions from the context menu, for touch screens. */
 export const AttachmentContextMenu: Story = {
-  render: () => <AttachmentComposer files={['project-notes.txt', 'archive.zip']} onEdit={onEdit} withActions />,
+  render: () => <AttachmentComposer files={['project-notes.txt', 'archive.zip']} withActions />,
   play: verifyContextMenu,
 };

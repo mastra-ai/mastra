@@ -4,7 +4,7 @@ import { Spinner } from '../Spinner';
 import { RotatingText } from './rotating-text';
 
 const meta: Meta<typeof RotatingText> = {
-  title: 'Elements/RotatingText',
+  title: 'Design System/Elements/RotatingText',
   component: RotatingText,
   parameters: {
     layout: 'centered',

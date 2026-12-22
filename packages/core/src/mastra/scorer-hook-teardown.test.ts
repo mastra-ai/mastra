@@ -1,8 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 
+import { AgentController } from '../agent-controller';
 import { createScorer } from '../evals';
 import { runScorer } from '../evals/hooks';
-import { AvailableHooks, executeHook } from '../hooks';
+import { __hookHandlerCount, AvailableHooks, executeHook } from '../hooks';
 import { InMemoryStore } from '../storage/mock';
 
 import { Mastra } from './index';
@@ -24,6 +25,24 @@ async function flushHook() {
 }
 
 describe('scorer hook teardown', () => {
+  it.each(['standalone', 'mounted'] as const)('releases only controller-owned hooks on %s destroy', async kind => {
+    const baseline = __hookHandlerCount(AvailableHooks.ON_SCORER_RUN);
+    const storage = new InMemoryStore();
+    const controller = new AgentController({ id: 'test-controller', storage, modes: [{ id: 'build' }] });
+    const host =
+      kind === 'mounted' ? new Mastra({ storage, logger: false, agentControllers: { controller } }) : undefined;
+
+    try {
+      await controller.initStorage();
+      expect(__hookHandlerCount(AvailableHooks.ON_SCORER_RUN)).toBe(baseline + 1);
+
+      await controller.destroy();
+      expect(__hookHandlerCount(AvailableHooks.ON_SCORER_RUN)).toBe(baseline + (host ? 1 : 0));
+    } finally {
+      controller.getMastra()?.__unregisterHooks();
+    }
+  });
+
   it('only runs a scorer on the Mastra instance that emitted the hook', async () => {
     const sharedScorer = createScorer({
       id: 'shared-instance-scorer',

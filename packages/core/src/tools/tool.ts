@@ -1,3 +1,5 @@
+/** Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types. */
+
 import type { ToolBackgroundConfig } from '../background-tasks';
 import type { Mastra } from '../mastra';
 import { resolveCurrentSpan } from '../observability/utils';
@@ -540,6 +542,7 @@ export class Tool<
             const {
               agentId,
               toolCallId,
+              runId,
               messages,
               suspend,
               resumeData,
@@ -557,6 +560,7 @@ export class Tool<
               agent: {
                 agentId: agentId || '',
                 toolCallId,
+                ...(runId ? { runId } : {}),
                 messages,
                 suspend,
                 resumeData,
@@ -649,8 +653,30 @@ export class Tool<
           }
         }
 
+        const vault =
+          organizedContext.vault === undefined
+            ? (organizedContext.mastra?.getVault?.() ?? this.mastra?.getVault?.())?.client({
+                requestContext: organizedContext.requestContext,
+                agentId: organizedContext.agent?.agentId || undefined,
+                toolName: this.id,
+                runId: organizedContext.agent?.runId ?? organizedContext.workflow?.runId,
+              })
+            : undefined;
+        if (vault) organizedContext = { ...organizedContext, vault: vault.client };
+
         // Call the original execute with validated input and organized context
-        const output = await originalExecute(data as any, organizedContext);
+        let output;
+        try {
+          output = await originalExecute(data as any, organizedContext);
+        } finally {
+          // Ending the session must never replace the tool's own result or error.
+          await vault?.close().catch((error: unknown) => {
+            (organizedContext.mastra?.getLogger?.() ?? this.mastra?.getLogger?.())?.warn(
+              'Failed to end Vault session for tool call',
+              { toolId: this.id, error },
+            );
+          });
+        }
 
         if (suspendData) {
           const suspendValidation = validateToolSuspendData(this.suspendSchema, suspendData, this.id);
@@ -805,10 +831,7 @@ type CreateToolOpts<
  * });
  * ```
  *
- * @see For documentation bundled with your installed package, locate
- * `@mastra/core/package.json` with your project's resolver or package-manager
- * tooling, then read `dist/docs/SKILL.md` from that package root and follow its
- * reference links. Use package-manager tools for virtual or archived packages.
+ * @see Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types.
  *
  * @see [Tool documentation](https://mastra.ai/reference/tools/create-tool)
  * if packaged docs are unavailable.

@@ -1,10 +1,11 @@
+import { MODEL_ID_PATTERN } from '@internal/factory-contract';
+import { newestFirst } from '@mastra/core/llm/model-order';
 import { Combobox } from '@mastra/playground-ui/components/Combobox';
 import type { ComboboxOption, ComboboxSingleProps } from '@mastra/playground-ui/components/Combobox';
-import { compareModelReleaseDates, formatModelName } from '@mastra/playground-ui/utils/model';
-import { useMemo } from 'react';
+import { formatModelName } from '@mastra/playground-ui/utils/model';
+import { useMemo, useState } from 'react';
 
 import type { AvailableModelOption } from '../../../../hooks/useAvailableModels';
-import { DEFAULT_SOURCE_LABELS } from '../../chat/services/thinkingLevels';
 import { ProviderBrandIcon } from '../../workspaces/components/ProviderBrandIcon';
 import { providerDisplayName } from '@mastra/factory/provider-display-name';
 import { IconBox } from '@mastra/playground-ui/icons/central/IconBox';
@@ -65,7 +66,6 @@ export function ModelCombobox({
   value,
   onValueChange,
   auto,
-  fallbackModelId,
   placeholder,
   disabled,
   className,
@@ -77,7 +77,6 @@ export function ModelCombobox({
   value: string;
   onValueChange: (value: string) => void;
   auto?: { effectiveModelId?: string | null };
-  fallbackModelId?: string;
   placeholder?: string;
   disabled?: boolean;
   className?: string;
@@ -85,15 +84,12 @@ export function ModelCombobox({
   size?: ComboboxSingleProps['size'];
   'aria-label'?: string;
 }) {
+  const [query, setQuery] = useState('');
+  const customId = query.trim();
   const autoEffectiveModelId = auto ? (auto.effectiveModelId ?? null) : undefined;
   const options = useMemo(() => {
-    const catalog = models
-      .toSorted(
-        (a, b) =>
-          a.provider.localeCompare(b.provider) ||
-          compareModelReleaseDates(a.releaseDate, b.releaseDate) ||
-          a.id.localeCompare(b.id),
-      )
+    const catalog = newestFirst(models.filter(m => !m.deprecated || m.id === value))
+      .sort((a, b) => a.provider.localeCompare(b.provider))
       .map(m => modelOption(m.id, m.provider));
     const known = new Set(catalog.map(o => o.value));
     const autoChoice = autoEffectiveModelId === undefined ? [] : [autoOption(autoEffectiveModelId)];
@@ -107,14 +103,11 @@ export function ModelCombobox({
       options={options}
       value={value}
       onValueChange={onValueChange}
-      placeholder={
-        fallbackModelId
-          ? `${formatModelName(fallbackModelId)} (${DEFAULT_SOURCE_LABELS['built-in']})`
-          : (placeholder ?? 'Select model')
-      }
+      placeholder={placeholder ?? 'Select model'}
       searchPlaceholder="Search models"
       emptyText="No matching model."
-      allowCustomValue
+      allowCustomValue={MODEL_ID_PATTERN.test(customId)}
+      onInputValueChange={setQuery}
       disabled={disabled}
       className={className}
       variant={variant}

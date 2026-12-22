@@ -37,7 +37,7 @@ The built-in Planning phase writes a plan in the session and submits it with `su
 
 ## Choose how much Factory runs on its own
 
-How much Factory runs on its own is a setting on each phase. A working phase starts its run without asking when it has **Start on its own**, optionally limited by **Start only when**. Every other phase waits for a person to start the run.
+How much Factory runs on its own is a setting on each phase. A working phase starts its run without asking when it has **Start automatically** turned on, optionally limited by **Start only when**. Every other phase waits for a person to start the run.
 
 The Work board that Factory installs never starts a run on its own. A run begins when you start it or accept a task. Plans always wait for a person, and a waiting plan is listed in **Needs attention**. Rule effects that wait for a person appear under **Awaiting approval** on the Factory's [**Rules** page](/configure/boards-and-rules#rule-decisions). A custom board can approve a phase's plan automatically with the exit tool's **Approve on its own** setting.
 
@@ -46,6 +46,12 @@ Projects created before these controls moved to phases keep their earlier settin
 With every phase waiting for a person, Factory never starts agent work or spends model tokens on its own. The **Overview** page and each session's transcript show what happened. With a phase set to start on its own, a run starts only for cards the phase's condition matches.
 
 The default GitHub rules allow an automatic run only for issues created after the Factory by an author with write or admin access to the repository, and only in a phase that starts on its own. Start other issues manually.
+
+## When the board stops retrying
+
+When a phase's run fails, Factory tries the phase again, up to five attempts in all. It stops sooner when another attempt would fail the same way, for example when Git is unavailable in the workspace. A run that a person stopped isn't run again, and a run that ended without finishing its phase is run once more to ask the agent how the phase ended. The card then stays in its phase and shows why Factory stopped, or **Factory stopped retrying this run** when no reason was recorded.
+
+Fix the cause if there is one, then select **Retry** on the card. Retry starts a new run of the phase in the card's session. For a phase that runs a skill, the run continues the work already in the session instead of starting over. Factory retries the new run again if it fails, with all five attempts. Selecting **Retry** more than once still starts one run.
 
 ## Understand source events
 

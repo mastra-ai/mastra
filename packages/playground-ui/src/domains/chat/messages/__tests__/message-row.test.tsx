@@ -12,9 +12,12 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MessageRow } from '../message-row';
+import { MessageRowView } from '../message-row-view';
+import type { MessageRowViewProps } from '../message-row-view';
 import { ChatRunningContext } from '@/domains/chat/context/chat-context';
 import { ToolCallProvider } from '@/domains/chat/context/tool-call-context';
 import { buildGlobalOmPartsByCycleId, convertOmPartsInMastraMessage } from '@/domains/chat/om/om-parts-converter';
+import { ToolCard } from '@/domains/chat/tools/tool-card';
 import { ArrivalScope } from '@/ds/components/Arrival';
 import { ARRIVING_CLASS } from '@/ds/tokens';
 import { server } from '@/test/msw-server';
@@ -305,7 +308,7 @@ describe('MessageRow', () => {
         },
       }),
     );
-    expect(screen.getByText('cart')).toBeTruthy();
+    expect(screen.getByText('Cart')).toBeTruthy();
   });
 
   // Regression: a persisted reactive (non-user) `signal` row must render a
@@ -324,7 +327,7 @@ describe('MessageRow', () => {
         } as never,
       }),
     );
-    expect(container.textContent).toContain('system-reminder');
+    expect(container.textContent).toContain('System reminder');
     expect(container.textContent).toContain('reactive signal body');
   });
 
@@ -398,9 +401,9 @@ describe('MessageRow', () => {
         },
       });
     // No Mastra client, no React Query: the row takes its data and its cards from the host.
-    const renderReadBack = (props: Partial<Parameters<typeof MessageRow>[0]> = {}) =>
+    const renderReadBack = (props: Partial<MessageRowViewProps> = {}) =>
       render(
-        <MessageRow
+        <MessageRowView
           message={recordedCall()}
           readOnly
           renderToolCard={call => <p>{`${call.toolName} drawn by the host`}</p>}
@@ -740,8 +743,9 @@ describe('MessageRow', () => {
     // a question, so it breaks the run rather than folding away with the calls around it.
     it('keeps a question out of the fold even where nothing is left to answer', () => {
       const { container } = render(
-        <MessageRow
+        <MessageRowView
           readOnly
+          renderToolCard={props => <ToolCard {...props} />}
           message={withCalls([
             toolCall('call-1'),
             toolCall('ask-1', 'ask_user'),
@@ -1005,6 +1009,51 @@ describe('MessageRow', () => {
     });
   });
 
+  describe('when a stored signal row carries a task list update', () => {
+    it('draws no bubble and no copy action', () => {
+      const tasks = [{ id: 't1', content: 'Count', status: 'in_progress', activeForm: 'Counting' }];
+      const { container } = renderRow(
+        baseMessage({
+          role: 'signal',
+          content: {
+            format: 2,
+            parts: [{ type: 'text', text: '+ {id: t1} [in_progress] Count' }],
+            metadata: {
+              signal: {
+                type: 'state',
+                tagName: 'task-list-update',
+                metadata: { value: { tasks }, delta: { ops: [] } },
+              },
+            },
+          },
+        }),
+      );
+      expect(container.querySelector('[data-slot="message"]')).toBeNull();
+      expect(screen.queryByLabelText('Copy message')).toBeNull();
+    });
+  });
+
+  describe('when an assistant reply holds only task tool calls', () => {
+    it('draws no bubble', () => {
+      const { container } = renderRow(
+        baseMessage({
+          role: 'assistant',
+          content: {
+            format: 2,
+            parts: [
+              {
+                type: 'tool-invocation',
+                toolInvocation: { state: 'result', toolCallId: 'c1', toolName: 'task_complete', args: {}, result: {} },
+              },
+              { type: 'step-start' },
+            ],
+          },
+        }),
+      );
+      expect(container.querySelector('[data-slot="message"]')).toBeNull();
+    });
+  });
+
   describe('when a task signal carries an item with an invalid status', () => {
     it('rejects the task shape and falls back to the generic state badge', () => {
       renderRow(
@@ -1030,7 +1079,7 @@ describe('MessageRow', () => {
           },
         }),
       );
-      expect(screen.getByText('current-task-list')).toBeTruthy();
+      expect(screen.getByText('Current task list')).toBeTruthy();
     });
   });
 });

@@ -1,6 +1,6 @@
 {
   "name": "@mastra/editor",
-  "version": "0.17.3",
+  "version": "0.18.3-alpha.3",
   "description": "Mastra Editor for agent management and instantiation",
   "license": "Apache-2.0",
   "main": "dist/index.cjs",
@@ -98,16 +98,16 @@
     "@mastra/hono": "workspace:*",
     "@mastra/libsql": "workspace:*",
     "@mastra/mcp": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "hono": "^4.13.13",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.10",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "zod": "^4.6.7"
   },
   "peerDependencies": {
-    "@mastra/core": ">=1.85.1-0 <2.0.0-0",
+    "@mastra/core": ">=1.86.0-0 <2.0.0-0",
     "@mastra/mcp": ">=1.0.0-0 <3.0.0-0"
   },
   "peerDependenciesMeta": {

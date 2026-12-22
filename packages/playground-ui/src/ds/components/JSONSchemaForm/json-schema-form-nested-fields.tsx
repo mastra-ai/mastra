@@ -10,6 +10,10 @@ export interface JSONSchemaFormNestedFieldsProps {
   children?: React.ReactNode;
 }
 
+/**
+ * The fields of an object or array field, 8px below it and indented 16px behind a guide line, as a `Collapsible`'s
+ * `nested` content is. It owns that indent, so a recursive row renderer needs no depth-based padding.
+ */
 export function NestedFields({ className, children }: JSONSchemaFormNestedFieldsProps) {
   const { maxDepth, updateField } = useJSONSchemaForm();
   const { field, parentPath, depth } = useJSONSchemaFormField();

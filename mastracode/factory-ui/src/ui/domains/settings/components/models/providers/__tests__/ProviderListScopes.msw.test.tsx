@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../../../e2e/ui/render';
@@ -29,7 +29,6 @@ import {
 const ORG_SHARED_CAPTION = 'Shared with every Factory in your organization.';
 
 function enableAuth() {
-  window.__MASTRACODE_CONFIG__ = { authEnabled: true };
   server.use(
     http.get(`${TEST_BASE_URL}/auth/me`, () =>
       HttpResponse.json({ authenticated: true, user: { id: 'user-1', organizationId: 'org-1' } }),
@@ -53,10 +52,6 @@ function renderBothLists() {
     factory: () => screen.getByRole('region', { name: 'Factory' }),
   };
 }
-
-afterEach(() => {
-  delete window.__MASTRACODE_CONFIG__;
-});
 
 describe('ProviderList credential scopes', () => {
   describe('with auth enabled', () => {
@@ -262,6 +257,8 @@ describe('ProviderList credential scopes', () => {
         name,
         url: `https://${name.toLowerCase()}.example.com/v1`,
         hasApiKey: false,
+        authScheme: 'bearer',
+        headers: [],
         models: ['m'],
         scope,
       });
@@ -294,11 +291,19 @@ describe('ProviderList credential scopes', () => {
 
         const form = await openCustomEndpointForm(user, await openAddProvider(user, lists[list]()));
         expect(within(form).getByText(new RegExp(audience.replace('.', '\\.')))).toBeInTheDocument();
-        await fillCustomEndpoint(user, form, { name: 'Team', url: 'https://team.example.com/v1', models: 'm' });
-        await user.click(within(form).getByRole('button', { name: 'Add' }));
+        await fillCustomEndpoint(user, form, { name: 'Team', url: 'https://team.example.com/v1', models: ['m'] });
+        await user.click(within(form).getByRole('button', { name: 'Test & save' }));
 
         await waitFor(() =>
-          expect(postBody).toEqual({ name: 'Team', url: 'https://team.example.com/v1', models: ['m'], scope }),
+          expect(postBody).toEqual({
+            name: 'Team',
+            url: 'https://team.example.com/v1',
+            authScheme: 'bearer',
+            headers: [],
+            models: ['m'],
+            scope,
+            check: true,
+          }),
         );
       });
 

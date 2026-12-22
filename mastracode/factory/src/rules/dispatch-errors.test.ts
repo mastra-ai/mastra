@@ -8,6 +8,8 @@ describe('Factory dispatch failure policy', () => {
     expect(factoryDispatchFailureMetadata('repository_egress_blocked').canRetry).toBe(false);
     expect(factoryDispatchFailureMetadata('repository_cli_missing').canRetry).toBe(false);
     expect(factoryDispatchFailureMetadata('unsupported_provider_item').canRetry).toBe(false);
+    // Retrying cannot change which agent the phase names.
+    expect(factoryDispatchFailureMetadata('unsupported_agent').canRetry).toBe(false);
     expect(factoryDispatchFailureMetadata('run_terminal_event_missing').canRetry).toBe(false);
     expect(factoryDispatchFailureMetadata('skill_delivery_ambiguous').canRetry).toBe(false);
     // Rows written before a pause stopped counting as a failure: retrying one kicks a run nobody asked for.

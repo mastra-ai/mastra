@@ -1,4 +1,10 @@
-import { DURABLE_STOP_WHEN_ERROR_ID, emitErrorEvent } from '@mastra/core/agent/durable';
+import {
+  DURABLE_STOP_WHEN_ERROR_ID,
+  emitErrorEvent,
+  fireDurableErrorHooks,
+  getRunRegistryEntry,
+  restoreRequestContext,
+} from '@mastra/core/agent/durable';
 import { RequestContext } from '@mastra/core/di';
 import { getErrorFromUnknown } from '@mastra/core/error';
 import { PubSub } from '@mastra/core/events';
@@ -27,7 +33,13 @@ import {
   NESTED_WORKFLOW_OUTPUT_MODE,
   resolveNestedWorkflowOutputMode,
 } from './nested-workflow-output';
-import { workflowResumeTracingContext, workflowTermination } from './observability-compat';
+import {
+  endFailedSegmentSpans,
+  segmentEndedBySuspension,
+  segmentSpanData,
+  workflowResumeTracingContext,
+  workflowTermination,
+} from './observability-compat';
 import { InngestPubSub } from './pubsub';
 import { InngestRun } from './run';
 import type {
@@ -352,6 +364,10 @@ export class InngestWorkflow<
 
     // Return a new Run instance with object parameters
     const existingInMemoryRun = this.runs.get(runIdToUse);
+    // A cached run takes the resourceId passed here, as a new one does.
+    if (existingInMemoryRun && options?.resourceId !== undefined) {
+      (existingInMemoryRun as { resourceId?: string }).resourceId = options.resourceId;
+    }
     const newRun = new InngestRun<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext>(
       {
         workflowId: this.id,
@@ -574,7 +590,23 @@ export class InngestWorkflow<
 
           initialState ??= snapshot?.value;
           if (resume.stepResults === undefined && snapshot?.context !== undefined) {
-            resume = { ...resume, stepResults: snapshot.context };
+            const stepResults = { ...snapshot.context };
+            const resumedId = resume.steps?.[0];
+            const resumesForeach = this.executionGraph.steps.some(
+              entry =>
+                entry.type === 'foreach' &&
+                (entry.step.type === 'step' ? entry.step.step.id : entry.step.id) === resumedId,
+            );
+            if (resumesForeach) {
+              // Each item's start write replaces the foreach's stored record, so a later replay would
+              // lose the finished items. Only this record is memoized: the whole snapshot can exceed
+              // Inngest's step output limit.
+              stepResults[resumedId] = await step.run(
+                `workflow.${this.id}.resume-foreach.${resumedId}`,
+                async () => snapshot.context[resumedId],
+              );
+            }
+            resume = { ...resume, stepResults };
           }
         }
 
@@ -733,6 +765,29 @@ export class InngestWorkflow<
             );
             if (result.status === 'failed' && durableAgentInput) {
               const { error, delivery } = durableAgentWorkflowError(result.error);
+              // Before the ERROR event reports the failure to the caller, as on the regular loop.
+              // An iteration's nested workflow carries the agent input too; its failure fails the
+              // run's own workflow, which reports it.
+              if (!parentStream) {
+                await fireDurableErrorHooks(
+                  {
+                    mastra,
+                    agentId: durableAgentInput.agentId,
+                    runId: durableAgentInput.runId,
+                    threadId: durableAgentInput.state?.threadId,
+                    resourceId: durableAgentInput.state?.resourceId,
+                    requestContext: restoreRequestContext(
+                      durableAgentInput.requestContextEntries,
+                      requestContext,
+                      undefined,
+                      durableAgentInput.state?.scopeGrant,
+                    ),
+                  },
+                  { agentVersionId: durableAgentInput.agentVersionId, logger: this.logger },
+                  error,
+                  getRunRegistryEntry(durableAgentInput.runId, mastra)?.completedStepsUsage,
+                );
+              }
               try {
                 await emitErrorEvent(pubsub, durableAgentInput.runId, error, undefined, delivery);
               } catch (e) {
@@ -862,12 +917,36 @@ export class InngestWorkflow<
               this.logger.debug?.('Failed to publish workflow-finish event:', publishError);
             }
 
+            // Last, so an Inngest retry of this step cannot end the run's spans twice. Only the first iteration's
+            // state keeps the workflow kind.
+            const agentState =
+              durableAgentInput ??
+              [inputData, resume?.stepResults?.input].find(input => input?.iterationCount !== undefined && input.runId);
+            let segmentEnded = false;
+            if (result.status === 'failed' && agentState && !engine.segmentEnded) {
+              const steps = result.steps as Record<string, any>;
+              segmentEnded = segmentEndedBySuspension(
+                segmentSpanData(requestContext, agentState.runId, agentState),
+                steps,
+              );
+              endFailedSegmentSpans({
+                mastra,
+                requestContext,
+                runId: agentState.runId,
+                state: agentState,
+                steps,
+                error: durableAgentWorkflowError(result.error).error,
+                live: getRunRegistryEntry(agentState.runId, mastra),
+              });
+            }
+
             // Throw after span ended for failed workflows
             if (result.status === 'failed') {
               throw new NonRetriableError(`Workflow failed`, {
                 cause: {
                   ...(shouldCompactNestedWorkflowOutput ? { ...returnedResult, runId } : result),
                   __mastraSpanErrorOrigin: coreObservability.getSpanErrorOrigin?.(result.error),
+                  ...(segmentEnded ? { __mastraSegmentEnded: true } : {}),
                 },
               });
             }

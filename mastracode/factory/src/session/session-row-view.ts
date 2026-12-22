@@ -1,3 +1,11 @@
+import {
+  SESSION_ROW_ALL_OWNERS,
+  SLACK_SESSION_BRANCH_PREFIX,
+  SESSION_ROW_MY_SESSIONS,
+  SESSION_ROW_WINDOW,
+  sessionRowGroupKeys,
+  sessionRowOwnerKey,
+} from '@internal/factory-contract';
 import type {
   SessionActivityResponse,
   SessionRow,
@@ -5,14 +13,6 @@ import type {
   SessionRowsResponse,
 } from '../routes/contracts.js';
 import type { Card } from '../storage/domains/work-items/base.js';
-import { SLACK_SESSION_BRANCH_PREFIX } from '../work-item-branch.js';
-import {
-  SESSION_ROW_ALL_OWNERS,
-  SESSION_ROW_MY_SESSIONS,
-  SESSION_ROW_WINDOW,
-  sessionRowGroupKeys,
-  sessionRowOwnerKey,
-} from './session-row-query.js';
 import { isInFlight } from './session-rows.js';
 import type { CardSessionStatus, RowSession } from './session-rows.js';
 
@@ -159,6 +159,8 @@ export function sessionActivity(facts: {
   runningSessionIds: ReadonlySet<string>;
   parkedSessionIds: ReadonlySet<string>;
   cardStatuses: ReadonlyMap<string, CardSessionStatus>;
+  /** Each session's own status, for the sessions neither idle nor done. A caller written before it passes none. */
+  sessionStatuses?: ReadonlyMap<string, SessionActivityResponse['sessionStatuses'][string]>;
 }): SessionActivityResponse {
   const known = new Set([
     ...facts.sessions.map(session => session.sessionId),
@@ -174,6 +176,7 @@ export function sessionActivity(facts: {
       inFlight.toSorted(([a], [b]) => a.localeCompare(b)).map(([id, { status }]) => [id, status]),
     ),
     sessionHeldCardIds: sorted(cards.flatMap(([id, { held }]) => (held ? [id] : []))),
+    sessionStatuses: Object.fromEntries([...(facts.sessionStatuses ?? [])].toSorted(([a], [b]) => a.localeCompare(b))),
     cards: liveSessionCounts(inFlight.map(([, { status }]) => status)),
   };
 }

@@ -44,32 +44,32 @@ export function AgentRow({ agent, rowProps, capabilities }: AgentRowProps) {
         tabIndex={-1}
         onClick={stopPropagation}
       >
-        <DataList.Cell className="min-w-0 overflow-visible text-left text-muted-foreground">
+        <DataList.Cell>
           <span title={agent.name} className="block max-w-full min-w-0 overflow-clip text-ellipsis whitespace-nowrap">
             {agent.name}
           </span>
         </DataList.Cell>
-        <DataList.Cell className="min-w-0 overflow-visible">
+        <DataList.Cell>
           <span title={purpose} className="block max-w-full min-w-0 overflow-clip text-ellipsis whitespace-nowrap">
             {purpose}
           </span>
         </DataList.Cell>
       </DataList.RowLink>
-      <DataList.Cell className="justify-center overflow-visible" onClick={stopPropagation}>
+      <DataList.Cell align="center" interactive onClick={stopPropagation}>
         <AgentProviderDetails agentName={agent.name} provider={agent.provider} modelId={agent.modelId} />
       </DataList.Cell>
       {capabilities.includes('workflows') ? (
-        <DataList.Cell className="justify-center overflow-visible" onClick={stopPropagation}>
+        <DataList.Cell align="center" interactive onClick={stopPropagation}>
           <AgentWorkflowDetails agentName={agent.name} workflows={agent.workflows} />
         </DataList.Cell>
       ) : null}
       {capabilities.includes('agents') ? (
-        <DataList.Cell className="justify-center overflow-visible" onClick={stopPropagation}>
+        <DataList.Cell align="center" interactive onClick={stopPropagation}>
           <AgentSubagentDetails agentName={agent.name} agents={agent.agents} />
         </DataList.Cell>
       ) : null}
       {capabilities.includes('tools') ? (
-        <DataList.Cell className="justify-center overflow-visible" onClick={stopPropagation}>
+        <DataList.Cell align="center" interactive onClick={stopPropagation}>
           <AgentToolsDetails agentName={agent.name} tools={agent.tools} />
         </DataList.Cell>
       ) : null}

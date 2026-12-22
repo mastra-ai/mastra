@@ -14,6 +14,7 @@ import { answerBoardPhases, answerWorkItemFilterOptions } from '../../../e2e/ui/
 import { listedRepository } from '../../../e2e/ui/factory-projects';
 import { server } from '../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_API, TEST_BASE_URL, waitForMutationsIdle } from '../../../e2e/ui/render';
+import type { MastraGatewayCredits, VoiceSettingsResponse } from '../../api/types';
 import { createQueryClient } from '../../query-client';
 import { factory, signedIn, signedOut } from '../domains/auth/components/__tests__/fixtures/auth';
 import { createAppRouter } from '../router';
@@ -35,8 +36,8 @@ const STARTED_BY_THE_PAGE = [
   /^GET \/web\/config\/models\b/,
   // The board's issue and pull request lists: keyed by its repositories and intake settings.
   /^GET \/web\/github\/projects\/[^/]+\/(issues|prs)\b/,
-  // The board's recent activity: keyed by the people the filter options name.
-  /^GET \/web\/factory\/projects\/[^/]+\/audit\b/,
+  // A draft's run starts: read over the activity period its chart resolves.
+  /^GET \/web\/factory\/projects\/[^/]+\/audit\?actions=factory\.run\.started\b/,
 ];
 // Settings sections load their own data once they render; only their code starts early.
 const SETTINGS_SECTION_DATA = [/^GET \/api\/agent-controller\/code\/sessions\/factory-1$/];
@@ -66,7 +67,19 @@ function renderApp(
     listed = linkedFactory,
     projects = () => HttpResponse.json({ projects: [listed] }),
     models = [],
-  }: { listed?: typeof linkedFactory; projects?: Parameters<typeof http.get>[1]; models?: typeof USABLE_MODEL } = {},
+    credits = () =>
+      HttpResponse.json({
+        unlimited: false,
+        outOfCredits: false,
+        canAddCredits: false,
+        addCreditsUrl: 'https://projects.mastra.ai/add-credits/org-1',
+      } satisfies MastraGatewayCredits),
+  }: {
+    listed?: typeof linkedFactory;
+    projects?: Parameters<typeof http.get>[1];
+    models?: typeof USABLE_MODEL;
+    credits?: Parameters<typeof http.get>[1];
+  } = {},
 ) {
   server.use(
     http.get(`${TEST_BASE_URL}/web/config/models`, () =>
@@ -82,7 +95,8 @@ function renderApp(
       answerWorkItemFilterOptions([]),
     ),
     // No ambient handler: the sidebar's sessions, the chat's permissions, the
-    // composer's model defaults and the board's intake.
+    // gateway's credits, the composer's model defaults and voice, and the board's
+    // intake. A read left unanswered fails, and its page sends it again.
     http.get(`${TEST_BASE_URL}/web/factory/projects/:factoryId/session-rows`, () =>
       HttpResponse.json({ total: 0, matching: 0, groups: [], boards: [], owners: [] }),
     ),
@@ -92,13 +106,25 @@ function renderApp(
         parkedSessionIds: [],
         cardStatuses: {},
         sessionHeldCardIds: [],
+        sessionStatuses: {},
         cards: { working: 0, waiting: 0 },
       }),
     ),
     http.get(`${TEST_BASE_URL}/api/agent-controller/code/sessions/:sessionId/permissions`, () => HttpResponse.json({})),
+    http.get(`${TEST_BASE_URL}/web/config/providers/mastra/credits`, credits),
+    http.get(`${TEST_BASE_URL}/web/voice/settings`, () =>
+      HttpResponse.json({
+        scope: 'user',
+        selected: null,
+        canEdit: true,
+        effective: null,
+        models: [],
+        keys: [],
+      } satisfies VoiceSettingsResponse),
+    ),
     http.get(`${TEST_BASE_URL}/web/factory/projects/:factoryId`, () => HttpResponse.json({ project: listed })),
     http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
-      HttpResponse.json({ modelId: null, thinkingLevel: null }),
+      HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
     ),
     http.get(`${TEST_BASE_URL}/web/intake/config`, () =>
       HttpResponse.json({ github: { enabled: true, sourceIds: null }, linear: { enabled: false, sourceIds: [] } }),
@@ -199,6 +225,18 @@ describe('Opening Factory', () => {
     await screen.findByRole('navigation', { name: settings ? 'Settings sections' : 'Main' });
     await waitFor(() => expect(screen.queryByLabelText('Loading page')).not.toBeInTheDocument());
     await waitForMutationsIdle(client);
+    // A board without a repository shows how to link one instead of its phases. Its reads left
+    // with the Factory list, before anything could say so, rather than a round trip later on every board.
+    const boardHidden = listed === emptyFactory;
+    const unread = () =>
+      prefetched
+        .filter(query => query.getObserversCount() === 0)
+        .map(query => query.queryHash)
+        .filter(
+          hash => !(boardHidden && /"phases"|"filter-options"|"decisions"|"session-activity"|"audit"/.test(hash)),
+        );
+    await waitFor(() => expect(unread(), 'queries started for the page but never read by it').toEqual([]));
+    await waitForMutationsIdle(client);
 
     const startedEarly = new Set(requests.filter(({ afterSignIn }) => !afterSignIn).map(({ url }) => url));
     const late = requests
@@ -216,14 +254,24 @@ describe('Opening Factory', () => {
     ).toEqual([]);
     const aboutCards = (url: string) => url.startsWith(CARDS_URL) || /\/boards\/[^/]+\/phases\b/.test(url);
     expect([...new Set(sent.filter(aboutCards))], 'what the page asks about the cards').toEqual(cards);
-    const unread = prefetched.filter(query => query.getObserversCount() === 0).map(query => query.queryHash);
-    // A board without a repository shows how to link one instead of its phases. Its reads left
-    // with the Factory list, before anything could say so, rather than a round trip later on every board.
-    const boardHidden = listed === emptyFactory;
-    expect(
-      unread.filter(hash => !(boardHidden && /"phases"|"filter-options"|"decisions"/.test(hash))),
-      'queries started for the page but never read by it',
-    ).toEqual([]);
+  });
+
+  it('asks once for the credits of a server without a Mastra account, which refuses them', async () => {
+    const { requests } = recordRequests();
+    server.use(http.get(AUTH_ME_URL, () => HttpResponse.json(signedIn)));
+    const { client } = renderApp('/factories/factory-1/work', {
+      credits: () =>
+        HttpResponse.json(
+          { error: 'The Mastra Gateway needs a Factory signed in with a Mastra account.' },
+          { status: 400 },
+        ),
+    });
+
+    await screen.findByRole('navigation', { name: 'Main' });
+    await waitForMutationsIdle(client);
+    expect(requests.filter(({ url }) => url.startsWith('GET /web/config/providers/mastra/credits'))).toEqual([
+      { url: 'GET /web/config/providers/mastra/credits?factoryId=factory-1', afterSignIn: false },
+    ]);
   });
 
   it('loads the Factory list during the sign-in check from a link without a Factory', async () => {

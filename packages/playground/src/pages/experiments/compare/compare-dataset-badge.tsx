@@ -7,14 +7,10 @@ import { useDataset } from '@mastra/react/hooks/datasets';
 import { useComparedExperimentIds } from './use-compared-experiment-ids';
 
 /** The compared dataset, as a badge linking to it. Falls back to its id when it cannot be loaded. */
-export function CompareDatasetBadge() {
-  const { datasetId } = useComparedExperimentIds();
+function LoadedCompareDatasetBadge({ datasetId }: { datasetId: string }) {
   const { Link, paths } = useLinkComponent();
-  const { data: dataset, isLoading } = useDataset({
-    datasetId: datasetId ?? '',
-    queryOptions: { enabled: Boolean(datasetId) },
-  });
-  if (!datasetId || isLoading) return null;
+  const { data: dataset, isPending } = useDataset({ datasetId });
+  if (isPending) return null;
 
   const name = dataset?.name || datasetId;
 
@@ -29,4 +25,10 @@ export function CompareDatasetBadge() {
       </Badge>
     </Link>
   );
+}
+
+export function CompareDatasetBadge() {
+  const { datasetId } = useComparedExperimentIds();
+  if (!datasetId) return null;
+  return <LoadedCompareDatasetBadge datasetId={datasetId} />;
 }

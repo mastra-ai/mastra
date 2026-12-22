@@ -3,11 +3,13 @@
     "DeepSeek-V4-Flash-Vision-Exp",
     "DeepSeek-V4.1-Flash",
     "Gemma-4-31B-IT",
+    "Hy4-flash",
     "MiMo-V2.6-Flash",
     "MiniCPM-V-4.7-1B",
     "MiniCPM-V-4.7-35B-A3B",
     "Qwen3.8-27B",
-    "Qwen3.8-Flash-Next"
+    "Qwen3.8-Flash-Next",
+    "Qwen4-35B-A3B"
   ],
   "temperature": [
     "DeepSeek-V4-Flash",
@@ -15,12 +17,14 @@
     "DeepSeek-V4.1-Flash",
     "GLM-5.3-Flash",
     "Gemma-4-31B-IT",
+    "Hy4-flash",
     "MiMo-V2.6-Flash",
     "MiniCPM-V-4.7-1B",
     "MiniCPM-V-4.7-35B-A3B",
     "MiniCPM5-2B",
     "Qwen3.8-27B",
-    "Qwen3.8-Flash-Next"
+    "Qwen3.8-Flash-Next",
+    "Qwen4-35B-A3B"
   ],
   "structuredOutput": [
     "DeepSeek-V4-Flash",
@@ -28,17 +32,25 @@
     "DeepSeek-V4.1-Flash",
     "GLM-5.3-Flash",
     "Gemma-4-31B-IT",
+    "Hy4-flash",
     "MiMo-V2.6-Flash",
     "MiniCPM-V-4.7-1B",
     "MiniCPM-V-4.7-35B-A3B",
     "Qwen3.8-27B",
-    "Qwen3.8-Flash-Next"
+    "Qwen3.8-Flash-Next",
+    "Qwen4-35B-A3B"
   ],
   "reasoning": {
-    "DeepSeek-V4.1-Flash": [
+    "Hy4-flash": [
       {
         "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        "values": ["none", "high"]
+      }
+    ],
+    "GLM-5.3-Flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "Qwen3.8-Flash-Next": [
@@ -47,7 +59,19 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
+    "Qwen4-35B-A3B": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
     "DeepSeek-V4-Flash-Vision-Exp": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "DeepSeek-V4.1-Flash": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -57,12 +81,6 @@
       {
         "type": "effort",
         "values": ["low", "medium"]
-      }
-    ],
-    "GLM-5.3-Flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ],
     "DeepSeek-V4-Flash": [

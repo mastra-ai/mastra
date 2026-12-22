@@ -40,7 +40,7 @@ const agent = new Agent({
   id: 'assistant',
   name: 'Assistant',
   instructions: 'Help the user plan and complete tasks.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 const controller = new AgentController({
@@ -54,6 +54,7 @@ const controller = new AgentController({
     id: 'assistant-workspace',
     filesystem: new LocalFilesystem({ basePath: './workspace' }),
   }),
+  maxSteps: 100,
   modes: [
     {
       id: 'plan',
@@ -84,6 +85,8 @@ const unsubscribe = session.subscribe(event => {
 await session.sendMessage({ content: 'Plan a small TypeScript CLI.' })
 unsubscribe()
 ```
+
+Set `maxSteps` on the controller to change the execution budget for each initial run and every resumed continuation. The default is `1000`.
 
 Each message emits a `message_start` event with the initial message, zero or more `message_update` events with compact deltas, and a `message_end` event containing the message ID. Apply updates by ID when you need to reconstruct the complete message.
 
@@ -215,7 +218,7 @@ console.log(session.mode.resolve().instructions)
 Switch models independently with [`session.model.switch()`](/reference/agent-controller/session#sessionmodelswitchmodelid-options), then read the active selection with [`session.model.get()`](/reference/agent-controller/session#sessionmodelget). The selection is stored as the thread's current model and remains active when the Session changes modes:
 
 ```typescript
-await session.model.switch('__GATEWAY_ANTHROPIC_MODEL_SONNET__')
+await session.model.switch('__ROUTER_ANTHROPIC_MODEL_SONNET__')
 
 console.log(session.model.get())
 ```
@@ -232,8 +235,8 @@ const controller = new AgentController({
   omConfig: {
     observerModel: 'auto',
     reflectorModel: 'auto',
-    defaultObserverModelId: '__GATEWAY_OPENAI_MODEL_LUNA__',
-    defaultReflectorModelId: '__GATEWAY_OPENAI_MODEL_LUNA__',
+    defaultObserverModelId: '__ROUTER_OPENAI_MODEL_LUNA__',
+    defaultReflectorModelId: '__ROUTER_OPENAI_MODEL_LUNA__',
     resolveAutoModelId: ({ currentModelId }) => currentModelId,
   },
 })
@@ -260,6 +263,22 @@ const threads = await session.thread.list()
 await session.thread.switch({ threadId: thread.id })
 console.log(threads.length)
 ```
+
+Branch a conversation at any message to explore a different continuation while the original thread stays intact. [`session.thread.branch()`](/reference/agent-controller/session#sessionthreadbranch-sourcethreadid-branchpointmessageid-title-metadata-) creates a shared-history child that references the source conversation up to and including the fork message and stores only its divergent tail, then binds the session to the branch:
+
+```typescript
+const { thread, branch } = await session.thread.branch({
+  branchPointMessageId: 'msg-42',
+  title: 'Try a different approach',
+})
+
+const parent = await session.thread.getParent()
+const { branches } = await session.thread.listBranches({ perPage: false })
+```
+
+Use [`session.thread.getParent()`](/reference/agent-controller/session#sessionthreadgetparent-threadid-) and [`session.thread.getBranchInfo()`](/reference/agent-controller/session#sessionthreadgetbranchinfo-threadid-) to return from a branch to its source, and [`session.thread.listBranches()`](/reference/agent-controller/session#sessionthreadlistbranches-threadid-page-perpage-) to list the branches forked from a thread. Branching requires a memory implementation with `supportsThreadBranching`, such as the standard `Memory`. Other configurations throw `BRANCHING_UNSUPPORTED`.
+
+The Mastra Code TUI exposes the same flow as slash commands: `/branch` forks the active thread at its latest message, `/parent` jumps from a branch to its source thread, and `/branches` lists the active thread's branches for quick switching. Fork points are marked inline in both the source and branch message history.
 
 Use `session.state` for structured live state associated with the Session. Read it with [`session.state.get()`](/reference/agent-controller/session#sessionstateget) and write updates with [`session.state.set()`](/reference/agent-controller/session#sessionstatesetupdates). Define `stateSchema` and `initialState` on the controller when you need validation and defaults:
 
@@ -315,6 +334,18 @@ session.subscribe(event => {
 
 The `always_allow_category` decision grants the tool category for the gate's thread. Grants aren't durable process-level permissions.
 
+The approval gate lives in memory, but the suspended run is stored. To decide an approval after a restart, or on another server instance, open a session on the approval's thread and call [`session.respondToPersistedToolApproval()`](/reference/agent-controller/session#respondtopersistedtoolapproval-toolcallid-approved-alwaysallowcategory-requestcontext-):
+
+```typescript
+const session = await controller.createSession({ id: sessionId, resourceId, threadId })
+
+if (await session.hasPersistedToolApproval(toolCallId)) {
+  await session.respondToPersistedToolApproval({ toolCallId, approved: true })
+}
+```
+
+The controller's HTTP routes, and so `@mastra/client-js`, fall back to this path when no gate for that tool call is armed. When several instances decide the same approval, the tool runs once. See the reference for which storage enforces that across processes.
+
 Interactive tools such as [`ask_user`](/reference/tools/ask-user-tool) and [`submit_plan`](/reference/tools/submit-plan-tool) use resumable tool suspensions instead. Resume them with [`session.respondToToolSuspension()`](/reference/agent-controller/session#respondtotoolsuspension-resumedata-address-toolcallid-requestcontext-):
 
 ```typescript
@@ -334,7 +365,18 @@ The built-in `submit_plan` tool takes a plan file path, not the plan text. The a
 
 ## Delegate to subagents
 
-Configure available subagent types on the controller. The built-in `subagent` tool can then delegate focused tasks using those definitions:
+Choose the delegation mechanism based on how the child should run:
+
+| Requirement | Use |
+| - | - |
+| Constrained helper with its own instructions, tools, or model | `AgentController.subagents` |
+| Helper inherits the parent thread and tools | A controller subagent with `forked: true` |
+| Child can suspend for user input and resume | Child agents registered on the parent `Agent` |
+| Child needs durable status, leases, or recovery | Parent-registered child agents run as [background tasks](/docs/harness/background-tasks) |
+
+### Configure controller subagents
+
+Use controller subagents for focused work that completes without user input. The built-in `subagent` tool can call several configured types in one model turn to run them in parallel:
 
 ```typescript
 const controller = new AgentController({
@@ -346,10 +388,11 @@ const controller = new AgentController({
       id: 'code-reviewer',
       name: 'Code reviewer',
       description: 'Review a change for correctness and regressions.',
+      // forked: true,
       instructions: 'Inspect the change and report actionable findings.',
       allowedControllerTools: ['searchDocs'],
       allowedWorkspaceTools: ['view', 'find_files'],
-      defaultModelId: '__GATEWAY_OPENAI_MODEL_LUNA__',
+      defaultModelId: '__ROUTER_OPENAI_MODEL_LUNA__',
     },
   ],
 })
@@ -361,12 +404,12 @@ Use [`session.subagents.model.set()`](/reference/agent-controller/session#sessio
 
 ```typescript
 await session.subagents.model.set({
-  modelId: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  modelId: '__ROUTER_OPENAI_MODEL_LUNA__',
 })
 
 await session.subagents.model.set({
   agentType: 'code-reviewer',
-  modelId: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  modelId: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
 })
 
 const reviewerModel = session.subagents.model.get({
@@ -375,6 +418,86 @@ const reviewerModel = session.subagents.model.get({
 ```
 
 These selections are written to thread settings. An agent-type selection takes precedence over the Session's default subagent model.
+
+A tool suspension inside `AgentController.subagents` isn't exposed as a Session `tool_suspended` event. Use child agents registered on the parent when the application must answer and resume the same child.
+
+### Coordinate parallel child work with suspension
+
+Register child agents on the parent mode agent. This example runs address and inventory checks concurrently, lets inventory continue while address waits for input, and resumes the exact suspended child. Parent memory preserves both child results for the final response.
+
+```typescript title="src/mastra/order-controller.ts"
+import { Agent } from '@mastra/core/agent'
+import { AgentController } from '@mastra/core/agent-controller'
+import { askUserTool } from '@mastra/core/tools'
+import { LibSQLStore } from '@mastra/libsql'
+import { Memory } from '@mastra/memory'
+
+const storage = new LibSQLStore({ id: 'order-storage', url: 'file:mastra.db' })
+
+const addressAgent = new Agent({
+  id: 'address-agent',
+  name: 'Address agent',
+  instructions: 'Ask for the postcode, then validate the delivery address.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  tools: { ask_user: askUserTool },
+})
+
+const inventoryAgent = new Agent({
+  id: 'inventory-agent',
+  name: 'Inventory agent',
+  instructions: 'Check and reserve inventory for the order.',
+  model: '__ROUTER_OPENAI_MODEL__',
+})
+
+const parent = new Agent({
+  id: 'order-assistant',
+  name: 'Order assistant',
+  instructions: 'Run address and inventory checks in parallel. Reply after both finish.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  memory: new Memory({ storage }),
+  agents: { addressAgent, inventoryAgent },
+})
+
+export const orderController = new AgentController({
+  id: 'order-controller',
+  storage,
+  modes: [{ id: 'default', name: 'Default', default: true, agent: parent }],
+  initialState: { yolo: true },
+})
+
+await orderController.init()
+
+const session = await orderController.createSession({
+  id: 'order-session-123',
+  resourceId: 'user-123',
+  threadId: 'order-thread-123',
+})
+
+let suspendedToolCallId: string | undefined
+
+session.subscribe(event => {
+  if (event.type === 'tool_suspended' && event.toolName === 'agent-addressAgent') {
+    suspendedToolCallId = event.toolCallId
+  }
+})
+
+await session.sendMessage({ content: 'Process order 123.' })
+
+// Later, when the user supplies the postcode:
+if (!suspendedToolCallId) throw new Error('No postcode question is waiting for an answer')
+
+const address = session.suspensions.resolveAddress({ toolCallId: suspendedToolCallId })
+if (!address) throw new Error('The address check is no longer suspended')
+
+await session.respondToToolSuspension({
+  address,
+  resumeData: 'SW1A 1AA',
+})
+```
+
+The inventory child continues while the address child is suspended. After the address child resumes and both checks finish, the parent receives both results and produces one response.
+
+For independently persisted child task state and cross-worker recovery, run those child-agent tools as [background tasks](/docs/harness/background-tasks#subagents-in-the-background).
 
 ## Connect chat channels
 
@@ -451,7 +574,7 @@ Failures that aren't refusals (a storage outage, a bug in your resolver's depend
 
 ### Handle stale approvals
 
-An approval gate lives in memory, so every approval answered after a restart is stale. Mastra never runs the tool for a stale action. Use `onStaleToolApproval` to settle the attempt the user answered, instead of dropping it:
+A channel approval card answered after a restart finds no approval gate in memory. The channels integration treats that answer as stale and never runs the tool for it. Use `onStaleToolApproval` to settle the attempt the user answered, instead of dropping it:
 
 ```typescript oxfmt:false
 channels: {
@@ -464,7 +587,9 @@ channels: {
 
 `runId` is the run the approval card was rendered for, which is the attempt the user answered and the one you settle against after a restart. The session's own run is passed separately as `currentRunId`, and is usually `null` or a different run by then.
 
-Controller channel sessions and auto-approval state are held in memory, so use a long-lived server. Pending approvals and live Session state don't survive process restarts. Adapters that can't render approval controls automatically run tools without an approval prompt so the run doesn't remain suspended.
+To run the tool from a stored approval instead, decide it from your own route with [`session.respondToPersistedToolApproval()`](/reference/agent-controller/session#respondtopersistedtoolapproval-toolcallid-approved-alwaysallowcategory-requestcontext-) on a session opened on the card's thread.
+
+Controller channel sessions and auto-approval state are held in memory, so use a long-lived server. Approval gates and live Session state don't survive process restarts, though suspended runs stay in storage. Adapters that can't render approval controls automatically run tools without an approval prompt so the run doesn't remain suspended.
 
 See [Channels](/docs/channels) for adapter setup and platform-specific webhook configuration.
 

@@ -3,6 +3,7 @@ import type { IMastraLogger } from '../logger';
 import { isLeaseProvider, PubSub } from './pubsub';
 import type { LeaseProvider } from './pubsub';
 import { cachedLogTtlMs, toCachedLogFrame } from './topics';
+import type { CachedLogTtls } from './topics';
 import type { Event, EventCallback, SubscribeOptions } from './types';
 
 /**
@@ -39,8 +40,7 @@ export interface CachingPubSubOptions {
   shouldCache?: (topic: string) => boolean;
   /**
    * Only append to topics whose log this cache already holds. A publish to a
-   * topic with no log is delivered live and unnumbered, and `onUnlogged` is
-   * called with the topic.
+   * topic with no log is delivered live and unnumbered.
    *
    * A process-local cache can only number a topic's frames consistently in the
    * process that started its log. Another process numbering the same topic
@@ -51,17 +51,24 @@ export interface CachingPubSubOptions {
    */
   extendExistingLogsOnly?: boolean;
   /**
-   * Called when `extendExistingLogsOnly` leaves a publish unnumbered.
-   *
-   * @internal
-   */
-  onUnlogged?: (topic: string) => void;
-  /**
    * @deprecated No longer used. Evented steps now cache their frames when they
    * publish, so nothing needs to be copied in from another PubSub. Accepted and
    * ignored for compatibility.
    */
   source?: PubSub;
+  /**
+   * Retention stamped on `agent.stream.<runId>` logs with every append.
+   * Defaults to {@link DEFAULT_RUN_LOG_TTL_MS}. Size it to the longest quiet
+   * gap of a run that is still executing plus a reconnect window — storage is
+   * the system of record, and an expired log resyncs observers instead of
+   * breaking them.
+   */
+  runLogTtlMs?: number;
+  /**
+   * Retention stamped on `agent.thread-stream.<key>` logs with every append.
+   * Defaults to {@link DEFAULT_THREAD_STREAM_LOG_TTL_MS}.
+   */
+  threadStreamLogTtlMs?: number;
 }
 
 const EMPTY_INDICES: ReadonlySet<number> = new Set();
@@ -130,9 +137,12 @@ export class CachingPubSub extends PubSub {
   private readonly logger?: IMastraLogger;
   private readonly shouldCache?: (topic: string) => boolean;
   private readonly extendExistingLogsOnly: boolean;
-  private readonly onUnlogged?: (topic: string) => void;
-  /** Maps original callbacks to their wrapped versions for proper unsubscribe */
-  private callbackMap = new Map<EventCallback, EventCallback>();
+  private readonly logTtls: CachedLogTtls;
+  /**
+   * Live subscriptions per topic: the wrapped callback registered on the inner transport and a
+   * closer that stops setup, history replay and queued deliveries once the caller unsubscribes.
+   */
+  private subscriptions = new Map<string, Map<EventCallback, { wrapped?: EventCallback; close: () => void }>>();
 
   /**
    * Log indices per topic that were appended to the cache but whose live
@@ -153,7 +163,7 @@ export class CachingPubSub extends PubSub {
     this.logger = options.logger;
     this.shouldCache = options.shouldCache;
     this.extendExistingLogsOnly = options.extendExistingLogsOnly ?? false;
-    this.onUnlogged = options.onUnlogged;
+    this.logTtls = { runLogTtlMs: options.runLogTtlMs, threadStreamLogTtlMs: options.threadStreamLogTtlMs };
   }
 
   /**
@@ -183,11 +193,15 @@ export class CachingPubSub extends PubSub {
     return this.inner.redeliversUnacked;
   }
 
+  get maxDeliveryAttempts(): number | undefined {
+    return this.inner.maxDeliveryAttempts;
+  }
+
   /**
    * Topics `shouldCache` leaves out only reach the inner transport. With
    * `extendExistingLogsOnly`, a process that doesn't hold a run's log
-   * publishes it live only; that setup is already warned about (`onUnlogged`)
-   * and its replays miss those frames whatever they carry, so it still counts
+   * publishes it live only; Mastra warns about that setup at startup, and its
+   * replays miss those frames whatever they carry, so it still counts
    * as kept.
    */
   override __replaysTopic(topic: string): boolean {
@@ -241,6 +255,20 @@ export class CachingPubSub extends PubSub {
    *
    * Numbered entries are returned in index order, followed by unnumbered
    * ones, because a non-atomic append can store frames out of order.
+   *
+   * Sizing the slice from the last entry's index instead would be one read
+   * cheaper, but only if list order matched index order. It does not on the
+   * non-atomic composed fallback: for a list appended `[0, 1, 4, 2, 3]`, a
+   * tail sized from the last index (3) spans two entries and silently loses
+   * index 4, where walking back by the hole count reaches it.
+   *
+   * The hole count is not a complete defence either — it assumes an entry
+   * numbered `from` or later sits at position `from` or later, which an
+   * out-of-order append can also break for a high enough `from`. Reading from
+   * position 0 whenever the cache cannot promise index-ordered appends would
+   * close that, at the cost of a whole-log read per resume and per live gap;
+   * it needs a capability on `MastraServerCache` to avoid paying that on the
+   * atomic caches, which is tracked separately.
    */
   private async readLogFrom(topic: string, from: number): Promise<Event[]> {
     const cacheKey = this.getCacheKey(topic);
@@ -248,6 +276,9 @@ export class CachingPubSub extends PubSub {
     if (from > 0) {
       // Length before counter: an append landing between the two reads can
       // only overstate the holes, which starts the slice early, never late.
+      // A counter seeded past the indices in the log (an expired log that was
+      // recreated) overstates them to the point of reading everything, which
+      // is still correct.
       const length = await this.cache.listLength(cacheKey).catch(() => undefined);
       const counter =
         length === undefined ? undefined : await this.cache.get(this.getCounterKey(topic)).catch(() => undefined);
@@ -283,7 +314,6 @@ export class CachingPubSub extends PubSub {
     }
 
     if (this.extendExistingLogsOnly && !(await this.hasLog(topic))) {
-      this.onUnlogged?.(topic);
       await this.inner.publish(topic, fullEvent, options);
       return;
     }
@@ -297,7 +327,7 @@ export class CachingPubSub extends PubSub {
         this.getCacheKey(topic),
         this.getCounterKey(topic),
         toCachedLogFrame(topic, fullEvent),
-        cachedLogTtlMs(topic),
+        cachedLogTtlMs(topic, this.logTtls),
       );
     } catch (error) {
       this.logError(`[CachingPubSub] Failed to cache event for ${topic}`, error);
@@ -389,6 +419,21 @@ export class CachingPubSub extends PubSub {
    */
   async subscribeFromOffset(topic: string, offset: number, cb: EventCallback): Promise<void> {
     const cacheKey = this.getCacheKey(topic);
+    let closed = false;
+    const close = () => {
+      closed = true;
+    };
+    const entry: { wrapped?: EventCallback; close: () => void } = { close };
+    let topicSubs = this.subscriptions.get(topic);
+    if (!topicSubs) this.subscriptions.set(topic, (topicSubs = new Map()));
+    topicSubs.set(cb, entry);
+    // Removes only this subscription's entry; a newer subscribe with the same callback keeps its own.
+    const forget = () => {
+      const subs = this.subscriptions.get(topic);
+      if (subs?.get(cb) !== entry) return;
+      subs.delete(cb);
+      if (subs.size === 0) this.subscriptions.delete(topic);
+    };
 
     let next = offset;
     // The id the log stored for its frame 0 when this subscriber attached. With
@@ -408,7 +453,6 @@ export class CachingPubSub extends PubSub {
             return undefined;
           })
         : undefined;
-    let closed = false;
     let warnedUnnumbered = false;
     // Set only while a backfill (or the initial history read) is in flight.
     // Frames delivered meanwhile must wait, or the cursor could advance past a
@@ -465,12 +509,31 @@ export class CachingPubSub extends PubSub {
       // Already delivered (a retained transport copy of a frame the log
       // provided). Acknowledge it so it does not stay pending on the backend.
       if (seq < next) {
+        // Only index 0 is worth checking. A continuous log cannot re-deliver
+        // frame 0 from below the cursor, so seeing it means the log this
+        // subscriber was reading is gone: it expired (or was cleared) and the
+        // run resumed on a new one, restarting numbering at 0. Dropping it
+        // would swallow every frame of the new segment, since all of their
+        // indices sit below the stale cursor.
+        //
+        // Any other below-cursor index is ambiguous and is dropped. A log
+        // reseeded *below* this cursor — possible when the cache's clock moves
+        // backwards — therefore goes unnoticed, and the subscriber misses the
+        // new segment until it reattaches. Widening the check to every index
+        // is not a gate change: the counter comparison below only holds while
+        // the cursor is log-derived, and a cursor that adopted a transport
+        // index above the log's counter would read every legitimate duplicate
+        // as a restart. Detecting it needs frame 0's id captured for every
+        // subscriber, or cursor provenance tracked, both out of scope here.
         if (seq !== 0) return ack?.();
 
-        // Index 0 below the cursor can mean the log this subscriber was reading
-        // is gone: it expired (or was cleared) and the run resumed, restarting
-        // numbering at 0. Dropping it would swallow every frame of the new
-        // segment, since all of their indices sit below the stale cursor.
+        // A clock-seeded cache usually renumbers *above* the cursor — a
+        // recreated counter is seeded past the indices it issued before (see
+        // MastraServerCache.listPushIndexed) — so its restarts normally land
+        // on the `seq > next` gap path instead. This path covers logs written
+        // by older cores and caches that number densely (Convex), plus a log
+        // recreated inside the clock's resolution.
+        //
         // Confirm by frame 0's id when one was captured on attach; otherwise by
         // the counter, which restarts with the log and so cannot sit below the
         // cursor in a continuous log.
@@ -523,7 +586,8 @@ export class CachingPubSub extends PubSub {
         deferred = true;
         return (async () => {
           await backfill(seq);
-          if (closed) return;
+          // Nobody will process the frame that triggered the backfill; acknowledge so it is not stranded.
+          if (closed) return ack?.();
           if (seq < next) {
             // The log supplied this frame; the transport copy is a duplicate.
             await ack?.();
@@ -568,7 +632,8 @@ export class CachingPubSub extends PubSub {
 
       if (pending) {
         return track(
-          pending.then(() => reconcile(event, ack, nack)),
+          // The caller may have left while this frame waited; acknowledge it rather than deliver it.
+          pending.then(() => (closed ? ack?.() : reconcile(event, ack, nack))),
           nack,
         );
       }
@@ -583,12 +648,18 @@ export class CachingPubSub extends PubSub {
       return track(result as Promise<void>, nack);
     };
 
-    this.callbackMap.set(cb, wrappedCb);
+    if (closed) return;
+    entry.wrapped = wrappedCb;
     try {
       // Subscribe before reading history so no frame is missed. Live frames
       // arriving during the read queue behind it.
       await this.inner.subscribe(topic, wrappedCb);
       attaching = false;
+      if (closed) {
+        // The caller left while the transport was attaching; its unsubscribe may have run first.
+        await this.inner.unsubscribe(topic, wrappedCb).catch(() => {});
+        return;
+      }
 
       // A transport that replays retained frames without awaiting the callback
       // can start a delivery chain (a backfill) before `subscribe()` resolves.
@@ -618,7 +689,7 @@ export class CachingPubSub extends PubSub {
     } catch (error) {
       // Rollback so the callback isn't stranded on the inner transport.
       closed = true;
-      this.callbackMap.delete(cb);
+      forget();
       await this.inner.unsubscribe(topic, wrappedCb).catch(() => {});
       throw error;
     }
@@ -628,9 +699,14 @@ export class CachingPubSub extends PubSub {
    * Unsubscribe from a topic.
    */
   async unsubscribe(topic: string, cb: EventCallback): Promise<void> {
-    const wrappedCb = this.callbackMap.get(cb) ?? cb;
-    this.callbackMap.delete(cb);
-    await this.inner.unsubscribe(topic, wrappedCb);
+    const subs = this.subscriptions.get(topic);
+    const entry = subs?.get(cb);
+    if (entry) {
+      entry.close();
+      subs!.delete(cb);
+      if (subs!.size === 0) this.subscriptions.delete(topic);
+    }
+    await this.inner.unsubscribe(topic, entry?.wrapped ?? cb);
   }
 
   /**

@@ -6,8 +6,7 @@ import { AuthStorage } from '@mastra/code-sdk/auth/storage';
 import { readMutableSettingsFixture } from './settings-fixture.js';
 import type { McE2eScenario } from './types.js';
 
-const FAST_BASE_MODEL = 'openai/gpt-6.2-sol';
-const FAST_MODEL = `${FAST_BASE_MODEL}:fast`;
+const FAST_MODEL = 'openai/gpt-6.2-sol:fast';
 
 export const codexFastModelPickerScenario = {
   name: 'codex-fast-model-picker',
@@ -22,8 +21,8 @@ export const codexFastModelPickerScenario = {
       skippedAt: null,
       version: 1,
     };
-    // Start on a model that has Fast, so its Fast entry is the row checked below, whatever the app's default is.
-    settings.models = { ...settings.models, activeModelPackId: null, modeDefaults: { build: FAST_BASE_MODEL } };
+    // Pin a Fast-capable model so the scenario does not depend on the OpenAI Build default.
+    settings.models = { ...settings.models, activeModelPackId: null, modeDefaults: { build: 'openai/gpt-6.2-sol' } };
     settings.customModelPacks = [];
     writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
 
@@ -41,7 +40,7 @@ export const codexFastModelPickerScenario = {
     terminal.submit('/model');
     await runtime.waitForScreenText(/Select Model/i, terminal, 8_000);
     // Without typing, the current model's Fast entry sits right below it.
-    await runtime.waitForScreenText(/→ openai\/(\S+) ✓[^\n]*\n[^\n]*?openai\/\1:fast\s/, terminal, 8_000);
+    await runtime.waitForScreenText(/→ openai\/(\S+)\s+✓[^\n]*\n[^\n]*?openai\/\1:fast\s/, terminal, 8_000);
     terminal.write('gpt-6.2-sol');
     await runtime.waitForScreenText(/openai\/gpt-6\.2-sol:fast/i, terminal, 8_000);
     terminal.write(':fast');
@@ -55,7 +54,7 @@ export const codexFastModelPickerScenario = {
     terminal.submit('/model');
     await runtime.waitForScreenText(/Select Model/i, terminal, 8_000);
     await runtime.waitForScreenText(
-      /→ openai\/gpt-6\.2-sol:fast ✓[^\n]*\n[^\n]*?openai\/gpt-6\.2-sol\s/i,
+      /→ openai\/gpt-6\.2-sol:fast\s+✓[^\n]*\n[^\n]*?openai\/gpt-6\.2-sol\s/i,
       terminal,
       8_000,
     );

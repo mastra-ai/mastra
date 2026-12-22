@@ -22,7 +22,6 @@ import {
 } from '@mastra/code-sdk/onboarding/settings';
 import type { FactoryConnectionSettings } from '@mastra/code-sdk/onboarding/settings';
 import { getPlatformSession } from '@mastra/code-sdk/platform/index';
-import { formatScaffoldSuccess, scaffoldPlugin } from '@mastra/code-sdk/plugins/scaffold';
 import { stopProcessMemoryDiagnosticsWithTimeout } from '@mastra/code-sdk/process-memory-diagnostics';
 import type { ProcessMemoryDiagnostics } from '@mastra/code-sdk/process-memory-diagnostics';
 import { setupDebugLogging, truncateLogFile } from '@mastra/code-sdk/utils/debug-log';
@@ -34,7 +33,10 @@ import {
   discardBrowser,
   replaceActiveBrowser,
 } from './browser-lifecycle.js';
+import { ACP_OPTIONS, optionFlag } from './cli-options.js';
+import { findCommand, runCommand } from './commands.js';
 import { TUI_CO_AUTHOR } from './commit-attribution.js';
+import { formatCliUsage, isHelpRequest } from './help.js';
 import { initialMessageOptions, pipedInputConflict, takeInitialPrompt, takePackFlag } from './initial-prompt.js';
 import {
   createOneShotFatalErrorHandler,
@@ -46,26 +48,21 @@ import {
   parseResumeThreadId,
   shouldRejectResumeWithoutTTY,
   shouldRunHeadless,
+  takeNewThreadFlag,
 } from './resume-command.js';
 import { applyThemePreference, normalizeThemePreference } from './tui/commands/theme.js';
 import { MastraTUI } from './tui/index.js';
-import { getUpdateCommandArgs, runUpdateCommand } from './update-command.js';
 import { getCurrentVersion, isVersionCommand } from './version.js';
+import { askWorkspaceTrust } from './workspace-trust.js';
 
 let controller: Awaited<ReturnType<typeof createMastraCode>>['controller'];
 let mcpManager: Awaited<ReturnType<typeof createMastraCode>>['mcpManager'];
 let hookManager: Awaited<ReturnType<typeof createMastraCode>>['hookManager'];
 let authStorage: Awaited<ReturnType<typeof createMastraCode>>['authStorage'];
-let signalsPubSub: Awaited<ReturnType<typeof createMastraCode>>['signalsPubSub'];
-let storageMaintenance: Awaited<ReturnType<typeof createMastraCode>>['storageMaintenance'];
-let stopPluginSignalProviders: Awaited<ReturnType<typeof createMastraCode>>['stopPluginSignalProviders'] | undefined;
-let threadScheduler: Awaited<ReturnType<typeof createMastraCode>>['threadScheduler'] | undefined;
-let stopNotificationDispatch: Awaited<ReturnType<typeof createMastraCode>>['stopNotificationDispatch'] | undefined;
-let releaseThreadClaims: Awaited<ReturnType<typeof createMastraCode>>['releaseThreadClaims'] | undefined;
+let shutdownMastraCode: Awaited<ReturnType<typeof createMastraCode>>['shutdown'] | undefined;
 let analytics: ReturnType<typeof createMastraCodeAnalytics> | undefined;
 let tui: MastraTUI | undefined;
 let processMemoryDiagnostics: ProcessMemoryDiagnostics | undefined;
-let storageClosed = false;
 let cleanupPromise: Promise<void> | null = null;
 let getResumeThreadId: (() => string | null) | undefined;
 let remoteSession: RemoteSession | undefined;
@@ -100,7 +97,12 @@ process.on('unhandledRejection', reason => {
 
 type StartupMessage = ReturnType<typeof initialMessageOptions>;
 
-async function tuiMain(startupMessage: StartupMessage = {}, resumeThreadId?: string, startupPackId?: string) {
+async function tuiMain(
+  startupMessage: StartupMessage = {},
+  resumeThreadId?: string,
+  startupPackId?: string,
+  startNewThread = false,
+) {
   const settings = loadSettings();
   processMemoryDiagnostics = await startTuiProcessMemoryDiagnostics(process.env, warning => {
     console.info(`⚠ ${warning}`);
@@ -116,7 +118,11 @@ async function tuiMain(startupMessage: StartupMessage = {}, resumeThreadId?: str
 
   analytics = createMastraCodeAnalytics({ version: getCurrentVersion() });
   if (settings.factory && settings.factory.active !== false && !isTruthyEnv('MASTRACODE_LOCAL')) {
-    const ignored = [resumeThreadId && 'thread resume', startupPackId && 'model pack'].filter(Boolean);
+    const ignored = [
+      resumeThreadId && 'thread resume',
+      startupPackId && 'model pack',
+      startNewThread && 'new thread',
+    ].filter(Boolean);
     if (ignored.length > 0) console.info(`⚠ Factory mode ignores the requested ${ignored.join(' and ')}.`);
     try {
       return await bootFactory(settings.factory, themeMode, startupMessage);
@@ -128,7 +134,7 @@ async function tuiMain(startupMessage: StartupMessage = {}, resumeThreadId?: str
       );
     }
   }
-  return bootLocal(settings, themeMode, startupMessage, resumeThreadId, startupPackId);
+  return bootLocal(settings, themeMode, startupMessage, resumeThreadId, startupPackId, startNewThread);
 }
 
 /**
@@ -188,6 +194,7 @@ async function bootLocal(
   startupMessage: StartupMessage,
   resumeThreadId?: string,
   startupPackId?: string,
+  startNewThread = false,
 ) {
   let browserPromise: ReturnType<typeof createBrowserFromSettings> | undefined;
   const loadBrowser = (chatModelId: string | undefined) => {
@@ -197,6 +204,8 @@ async function bootLocal(
 
   const initialState = resolveInitialStateFromEnv({ ignoreModelEnv: startupPackId !== undefined });
   const result = await createMastraCode({
+    trustWorkspace: (root, sources) =>
+      askWorkspaceTrust(root, sources, { configDir: launcherConfig.configDir, homeDir: launcherConfig.homeDir }),
     createInitialThread: false,
     coAuthor: TUI_CO_AUTHOR,
     unixSocketPubSub: !isTruthyEnv('MASTRACODE_DISABLE_UNIX_SOCKET_PUBSUB'),
@@ -206,17 +215,13 @@ async function bootLocal(
     ...(isTruthyEnv('MASTRACODE_DISABLE_MEMORY') ? { memory: false as never } : {}),
     ...(initialState ? { initialState: initialState as never } : {}),
     ...launcherConfig,
+    ...(startNewThread ? { createInitialThread: false, resumeLatestThread: false } : {}),
   });
   controller = result.controller;
   mcpManager = result.mcpManager;
   hookManager = result.hookManager;
   authStorage = result.authStorage;
-  signalsPubSub = result.signalsPubSub;
-  storageMaintenance = result.storageMaintenance;
-  stopPluginSignalProviders = result.stopPluginSignalProviders;
-  threadScheduler = result.threadScheduler;
-  stopNotificationDispatch = result.stopNotificationDispatch;
-  releaseThreadClaims = result.releaseThreadClaims;
+  shutdownMastraCode = result.shutdown;
 
   if (result.storageWarning) {
     console.info(`⚠ ${result.storageWarning}`);
@@ -250,6 +255,7 @@ async function bootLocal(
     analytics,
     authStorage,
     mcpManager,
+    workspaceTrust: result.workspaceTrust,
     pluginManager: result.pluginManager,
     storageMaintenance: result.storageMaintenance,
     processMemoryDiagnostics,
@@ -262,6 +268,7 @@ async function bootLocal(
     initialModelOverride: Boolean(initialState?.currentModelId),
     ...(startupPackId ? { initialPackId: startupPackId } : {}),
     ...(resumeThreadId ? { resumeThreadId } : {}),
+    ...(startNewThread ? { startNewThread } : {}),
     githubSignals: result.githubSignals,
     backgroundToolsEnabled: result.backgroundToolsEnabled,
     backgroundCompletionEvents: result.backgroundCompletionEvents,
@@ -305,48 +312,12 @@ const asyncCleanup = (): Promise<void> => {
     // so it finishes inside the shutdown deadline whatever the steps below take.
     const browserClosed = closeActiveBrowser();
     releaseAllThreadLocks();
-    // Release thread claims before the slow teardown below, so a restarted
-    // session can claim its thread (and peers can reach it) right away.
-    try {
-      releaseThreadClaims?.();
-    } catch {
-      // Best-effort — the process is exiting.
-    }
-    // Stop plugin-contributed signal providers (and the plugin reload listener)
-    // before quiescing workers: a provider that keeps polling past this point
-    // could dispatch into a controller that is shutting down.
-    try {
-      stopPluginSignalProviders?.();
-    } catch {
-      // Best-effort — the process is exiting.
-    }
     const diagnosticsShutdown = processMemoryDiagnostics
       ? stopProcessMemoryDiagnosticsWithTimeout(processMemoryDiagnostics, message => console.warn(message))
       : undefined;
-    // Schedules live only in this process; stop their timers so none fires mid-shutdown.
-    threadScheduler?.stop();
-    // Release this process's notification dispatch leases before the pubsub that holds them closes.
-    await stopNotificationDispatch?.().catch(() => {});
     remoteSession?.disconnect();
-    await Promise.allSettled([mcpManager?.disconnect(), controller?.stopIntervals(), browserClosed]);
-    // Mastra owns the workspaces and must destroy them to stop retained language
-    // servers before storage is closed.
-    await Promise.allSettled([controller?.getMastra()?.shutdown(), analytics?.shutdown()]);
-    // The signals pubsub is Mastra's event bus: in-flight runs and background
-    // tasks drain through it during shutdown, so close it only afterwards. Call
-    // close() on the object; a detached method loses `this` and rejects silently.
-    const pubsubToClose = signalsPubSub as { close?: () => Promise<void> | void } | undefined;
-    await Promise.allSettled([pubsubToClose?.close?.()]);
-    // Checkpoint WAL and close the local storage connection after all producers
-    // and timers are quiesced. Idempotent — repeated signals (SIGINT then SIGHUP)
-    // close only once. LibSQLStore.close()/LibSQLVector.close() truncate the WAL
-    // and switch back to DELETE journal mode for a clean shutdown.
-    if (!storageClosed) {
-      storageClosed = true;
-      await storageMaintenance?.closeStorage?.().catch(() => {
-        // Swallow — best-effort cleanup during shutdown. The process is exiting.
-      });
-    }
+    // The process is exiting: a step that fails to release must not stop the rest.
+    await Promise.allSettled([shutdownMastraCode?.(), analytics?.shutdown(), browserClosed]);
     await diagnosticsShutdown;
   })();
   return cleanupPromise;
@@ -408,6 +379,7 @@ process.on('exit', () => {
     if (process.stdout.isTTY) {
       process.stdout.write(
         '\x1b[?2004l' + // disable bracketed paste
+          '\x1b[?1004l' + // disable focus reporting
           '\x1b[<u' + // pop kitty keyboard protocol
           '\x1b[>4;0m' + // disable modifyOtherKeys
           '\x1b[?25h', // show cursor
@@ -454,34 +426,6 @@ function hasEconnrefused(err: unknown, depth = 0): boolean {
   // AggregateError has .errors array
   if (Array.isArray(e.errors)) return e.errors.some((inner: unknown) => hasEconnrefused(inner, depth + 1));
   return false;
-}
-
-function pluginMain(args: string[]): void {
-  if (args[0] !== 'scaffold') {
-    process.stderr.write('Usage: mastracode plugin scaffold <dir> [--id acme.foo] [--name "Foo Tools"]\n');
-    process.exit(1);
-  }
-
-  const dir = args[1];
-  if (!dir) {
-    process.stderr.write('Usage: mastracode plugin scaffold <dir> [--id acme.foo] [--name "Foo Tools"]\n');
-    process.exit(1);
-  }
-
-  const id = readFlag(args, '--id');
-  const name = readFlag(args, '--name');
-  const targetDir = scaffoldPlugin(dir, { ...(id ? { id } : {}), ...(name ? { name } : {}) });
-  process.stdout.write(`${formatScaffoldSuccess(targetDir)}\n`);
-}
-
-function readFlag(args: string[], flag: string): string | undefined {
-  const index = args.indexOf(flag);
-  if (index === -1) return undefined;
-  const value = args[index + 1];
-  if (!value || value.startsWith('--')) {
-    throw new Error(`Missing value for ${flag}`);
-  }
-  return value;
 }
 
 const handleFatalError = createOneShotFatalErrorHandler((error: unknown): void => {
@@ -535,36 +479,12 @@ async function main() {
     return;
   }
 
-  if (process.argv[2] === 'plugin') {
-    return pluginMain(process.argv.slice(3));
-  }
-
-  // Storage maintenance without the TUI, so a database can still be pruned and
-  // compacted when the interactive session won't start. Checked before the
-  // headless branch below, which would otherwise claim `prune --help`.
-  if (process.argv[2] === 'prune') {
-    const { runPruneCommand } = await import('@mastra/code-sdk/utils/prune-cli');
-    return process.exit(await runPruneCommand(process.argv.slice(3)));
-  }
-
-  // Also checked before the headless branch, which would send the bare word as a prompt.
-  const updateArgs = getUpdateCommandArgs(process.argv);
-  if (updateArgs) {
-    const code = await runUpdateCommand({ args: updateArgs, currentVersion: getCurrentVersion() });
-    await Promise.all(
-      [process.stdout, process.stderr].map(stream => new Promise(resolve => stream.write('', resolve))),
-    );
-    return process.exit(code);
-  }
-
-  const loginIndex = process.argv.findIndex(
-    (arg, index) => index >= 2 && arg !== '--acp' && arg !== '--dangerous-auto-approve',
-  );
-  if (process.argv[loginIndex] === 'login') {
-    const { runLoginCommand } = await import('./login-command.js');
-    const code = await runLoginCommand({ args: process.argv.slice(loginIndex + 1) });
-    await new Promise(resolve => process.stdout.write('', resolve));
-    return process.exit(code);
+  // Commands such as `mastracode prune` run without the TUI. Add one to COMMANDS in
+  // commands.ts, which also lists it in `mastracode --help`. Checked before the headless
+  // branch, which would otherwise send the command's word to the model as a prompt.
+  const command = findCommand(process.argv);
+  if (command) {
+    return process.exit(await runCommand(command));
   }
 
   // --pack is shared with headless mode, which re-parses it from process.argv
@@ -583,7 +503,8 @@ async function main() {
     process.exit(1);
   }
   if (initialPrompt.flag) process.argv = initialPrompt.argv;
-  const tuiArgv = initialPrompt.flag ? initialPrompt.argv : packFlag.argv;
+  const newThreadFlag = takeNewThreadFlag(initialPrompt.flag ? initialPrompt.argv : packFlag.argv);
+  const tuiArgv = newThreadFlag.argv;
   // The flag only means something to the interactive TUI. Paths that can't run
   // it reject the flag instead of dropping the prompt; an env var prompt is
   // just ignored there.
@@ -593,6 +514,22 @@ async function main() {
     process.exit(1);
   };
 
+  // Headless, ACP and the no-TTY fallback read process.argv, so check the flag there.
+  const rejectNewThreadFlag = (reason: string): boolean => {
+    if (!takeNewThreadFlag(process.argv).startNewThread) return false;
+    process.stderr.write(`--new starts the interactive TUI; ${reason}\n`);
+    process.exitCode = 1;
+    return true;
+  };
+
+  // The top-level help covers every mode, so it is checked before the headless
+  // branch, whose own usage text lists only the headless options, and before
+  // `resume`, which would take `--help` for a thread id.
+  if (isHelpRequest(process.argv)) {
+    process.stdout.write(formatCliUsage());
+    return;
+  }
+
   let resumeThreadId: string | undefined;
   try {
     resumeThreadId = parseResumeThreadId(tuiArgv.slice(2));
@@ -601,18 +538,28 @@ async function main() {
     process.exitCode = 1;
     return;
   }
+  if (resumeThreadId && newThreadFlag.startNewThread) {
+    process.stderr.write('mastracode resume cannot be combined with --new.\n');
+    process.exitCode = 1;
+    return;
+  }
 
   const headless = hasHeadlessFlag(process.argv);
   if (shouldRunHeadless(process.argv, resumeThreadId, headless)) {
-    if (headless) rejectInitialPromptFlag('use --prompt for headless runs');
+    if (headless) {
+      rejectInitialPromptFlag('use --prompt for headless runs');
+      if (rejectNewThreadFlag('headless runs already start a new thread unless --continue or --thread is passed'))
+        return;
+    }
     return runMCCli(undefined, { coAuthor: TUI_CO_AUTHOR });
   }
 
-  if (process.argv.includes('--acp')) {
+  if (process.argv.includes(optionFlag(ACP_OPTIONS.acp))) {
     rejectInitialPromptFlag('it cannot be combined with --acp');
+    if (rejectNewThreadFlag('it cannot be combined with --acp')) return;
     const { acpMain } = await import('@mastra/code-sdk/acp/index');
     return acpMain({
-      dangerousAutoApprove: process.argv.includes('--dangerous-auto-approve'),
+      dangerousAutoApprove: process.argv.includes(optionFlag(ACP_OPTIONS.dangerousAutoApprove)),
       coAuthor: TUI_CO_AUTHOR,
     });
   }
@@ -656,6 +603,7 @@ async function main() {
     const reopenedStdin = reopenStdinFromTTY();
     if (!reopenedStdin) {
       rejectInitialPromptFlag('no TTY is available, so use --prompt for headless runs');
+      if (rejectNewThreadFlag('no TTY is available')) return;
       process.stderr.write('No TTY available — falling back to headless mode.\n');
       return runMCCli(pipedInput, { coAuthor: TUI_CO_AUTHOR });
     }
@@ -667,7 +615,12 @@ async function main() {
     process.exit(1);
   }
 
-  return tuiMain(initialMessageOptions(initialPrompt, pipedInput), resumeThreadId, startupPackId);
+  return tuiMain(
+    initialMessageOptions(initialPrompt, pipedInput),
+    resumeThreadId,
+    startupPackId,
+    newThreadFlag.startNewThread,
+  );
 }
 
 export interface RunTuiOptions {
@@ -675,7 +628,8 @@ export interface RunTuiOptions {
    * Extra options for the local session's `createMastraCode()` call, such as `knowledge` and
    * `scopes`. They are applied last, so a key given here replaces the value Mastra Code would
    * otherwise pass for it (including `initialState`, `subagents`, `memory` and the
-   * `MASTRACODE_DISABLE_*` toggles). Only the interactive local TUI uses them: Factory mode
+   * `MASTRACODE_DISABLE_*` toggles), except that `--new` always sets `createInitialThread` and
+   * `resumeLatestThread` to `false`. Only the interactive local TUI uses them: Factory mode
    * (settings connect the TUI to a Factory), headless runs and `--acp` create their sessions
    * without them.
    */

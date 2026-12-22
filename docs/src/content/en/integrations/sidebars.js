@@ -110,6 +110,15 @@ const sidebars = {
       items: [
         {
           type: 'doc',
+          id: 'documents/confluence',
+          label: 'Confluence',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/confluence?viewbox=auto&size=28',
+            iconDark: 'https://cdn.simpleicons.org/confluence/white?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
           id: 'documents/google-docs',
           label: 'Google Docs',
           customProps: {
@@ -296,6 +305,19 @@ const sidebars = {
     },
     {
       type: 'category',
+      label: 'Coding agents',
+      collapsed: true,
+      items: [
+        {
+          type: 'doc',
+          id: 'coding-agents/opencode',
+          label: 'OpenCode',
+          customProps: { icon: 'https://models.dev/logos/opencode.svg', customCSS: 'dark:invert' },
+        },
+      ],
+    },
+    {
+      type: 'category',
       label: 'Sandboxes',
       collapsed: true,
       items: [
@@ -386,6 +408,12 @@ const sidebars = {
             icon: 'https://cdn.simpleicons.org/vercel/black?viewbox=auto&size=28',
             iconDark: 'https://cdn.simpleicons.org/vercel/white?viewbox=auto&size=28',
           },
+        },
+        {
+          type: 'doc',
+          id: 'sandboxes/wbx',
+          label: 'WBX Sandbox',
+          customProps: { icon: '/img/integrations/wbx.svg', customCSS: 'dark:invert' },
         },
       ],
     },
@@ -714,6 +742,15 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'deploy/railway',
+          label: 'Railway',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/railway/black?viewbox=auto&size=28',
+            iconDark: 'https://cdn.simpleicons.org/railway/white?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
           id: 'deploy/render',
           label: 'Render',
           customProps: {
@@ -763,9 +800,21 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'tools/exa',
+          label: 'Exa',
+          customProps: { icon: 'https://app.nango.dev/images/template-logos/exa.svg' },
+        },
+        {
+          type: 'doc',
           id: 'tools/firecrawl',
           label: 'Firecrawl',
           customProps: { icon: '/img/integrations/firecrawl.svg' },
+        },
+        {
+          type: 'doc',
+          id: 'browsers/mastra-platform',
+          label: 'Mastra Platform',
+          customProps: { icon: '/img/integrations/mastra.svg', customCSS: 'dark:invert' },
         },
         {
           type: 'doc',
@@ -1296,6 +1345,15 @@ const sidebars = {
             icon: 'https://cdn.simpleicons.org/hubspot?viewbox=auto&size=28',
           },
         },
+        {
+          type: 'doc',
+          id: 'crm/zendesk',
+          label: 'Zendesk',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/zendesk?viewbox=auto&size=28',
+            iconDark: 'https://cdn.simpleicons.org/zendesk/white?viewbox=auto&size=28',
+          },
+        },
       ],
     },
     {
@@ -1325,6 +1383,14 @@ const sidebars = {
           label: 'Digits',
           customProps: {
             icon: 'https://app.nango.dev/images/template-logos/digits.svg',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'other/figma',
+          label: 'Figma',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/figma?viewbox=auto&size=28',
           },
         },
         {

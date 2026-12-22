@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import process from 'node:process';
 import devcert from '@expo/devcert';
 import {
@@ -474,7 +474,7 @@ export async function dev({
   factory?: boolean;
 }) {
   const rootDir = root || process.cwd();
-  const mastraDir = dir ? (dir.startsWith('/') ? dir : join(process.cwd(), dir)) : join(process.cwd(), 'src', 'mastra');
+  const mastraDir = dir ? (isAbsolute(dir) ? dir : join(process.cwd(), dir)) : join(process.cwd(), 'src', 'mastra');
   const dotMastraPath = join(rootDir, '.mastra');
 
   await mkdir(dotMastraPath, { recursive: true });
@@ -565,7 +565,7 @@ export async function dev({
   const mastraPackages = await getMastraPackages(rootDir);
 
   // Check for peer dependency version mismatches
-  const peerDepMismatches = await checkMastraPeerDeps(mastraPackages);
+  const peerDepMismatches = await checkMastraPeerDeps(mastraPackages, rootDir);
   logPeerDepWarnings(peerDepMismatches);
 
   // Write the generated fs-routed agents wrapper entry. Runs after `prepare()`

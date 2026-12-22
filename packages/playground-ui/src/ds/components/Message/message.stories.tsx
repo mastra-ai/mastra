@@ -3,9 +3,9 @@ import { useState } from 'react';
 import { expect, userEvent, within } from 'storybook/test';
 import { Avatar } from '../Avatar';
 import { Button } from '../Button';
+import { Card, CardContent } from '../Card';
 import { MarkdownRenderer } from '../MarkdownRenderer';
-import { Message, MessageActions, MessageMetadata } from './message';
-import { MessageCopyButton } from './message-copy-button';
+import { Message, MessageActions, MessageGroup, MessageMetadata } from './message';
 import { MessageTimestamp } from './message-timestamp';
 import { IconFocusSquare } from '@/ds/icons/central/IconFocusSquare';
 import { IconStopCircle } from '@/ds/icons/central/IconStopCircle';
@@ -21,10 +21,12 @@ const longText =
 const createdAt = '2026-09-16T10:00:00.000Z';
 
 const meta: Meta<typeof Message> = {
-  title: 'Elements/Message',
+  title: 'Design System/Elements/Message',
   component: Message,
   parameters: {
     layout: 'padded',
+    // The stories lay out their own examples, so there are no props to change here.
+    controls: { disable: true },
     docs: {
       description: {
         component:
@@ -51,7 +53,6 @@ export const Factory: Story = {
         from="user"
         footer={
           <MessageActions>
-            <MessageCopyButton text={question} />
             <MessageTimestamp value={createdAt} />
           </MessageActions>
         }
@@ -62,7 +63,6 @@ export const Factory: Story = {
         from="assistant"
         footer={
           <MessageActions>
-            <MessageCopyButton text={answer} />
             <MessageTimestamp value={createdAt} />
           </MessageActions>
         }
@@ -79,14 +79,7 @@ function StudioConversation() {
 
   return (
     <>
-      <Message
-        from="user"
-        footer={
-          <MessageActions>
-            <MessageCopyButton text={question} />
-          </MessageActions>
-        }
-      >
+      <Message from="user">
         <MarkdownRenderer>{question}</MarkdownRenderer>
       </Message>
       <Message
@@ -103,7 +96,6 @@ function StudioConversation() {
             >
               {speaking ? <IconStopCircle /> : <IconVoiceSimple />}
             </Button>
-            <MessageCopyButton text={answer} />
             <MessageActions>
               <Button
                 size="icon-sm"
@@ -137,6 +129,7 @@ export const Studio: Story = {
   },
 };
 
+/** Someone else wrote it, so it carries their avatar and where it came from. */
 export const OtherSender: Story = {
   render: () => (
     <Message
@@ -146,7 +139,6 @@ export const OtherSender: Story = {
         <>
           <MessageMetadata>via Slack · Alex</MessageMetadata>
           <MessageActions>
-            <MessageCopyButton text={question} />
             <MessageTimestamp value={createdAt} />
           </MessageActions>
         </>
@@ -157,6 +149,7 @@ export const OtherSender: Story = {
   ),
 };
 
+/** Sent while the agent is working, and not taken up yet: its border is dashed. */
 export const Pending: Story = {
   render: () => (
     <Message from="user" pending footer={<MessageMetadata>Steering…</MessageMetadata>}>
@@ -165,16 +158,59 @@ export const Pending: Story = {
   ),
 };
 
+/** Messages space themselves; the group drops that margin at its edges, so the frame's padding is the only room around them. */
+export const Group: Story = {
+  render: () => (
+    <Card>
+      <CardContent>
+        <MessageGroup>
+          <Message from="user">
+            <MarkdownRenderer>{question}</MarkdownRenderer>
+          </Message>
+          <Message from="assistant" footer={<MessageMetadata>Answered in 2s</MessageMetadata>}>
+            <MarkdownRenderer>{answer}</MarkdownRenderer>
+          </Message>
+          <Message from="user">
+            <MarkdownRenderer>Ship it.</MarkdownRenderer>
+          </Message>
+        </MessageGroup>
+      </CardContent>
+    </Card>
+  ),
+  play: async ({ canvasElement }) => {
+    const [first, second, third] = Array.from(canvasElement.querySelectorAll<HTMLElement>('[data-slot="message"]'));
+    if (!first || !second || !third) throw new Error('Expected three messages in the group');
+    await expect(getComputedStyle(first).marginTop).toBe('0px');
+    await expect(getComputedStyle(second).marginBottom).toBe('12px');
+    await expect(getComputedStyle(third).marginTop).toBe('12px');
+    await expect(getComputedStyle(third).marginBottom).toBe('0px');
+  },
+};
+
+/** `flush` drops the margins, for messages that a list spaces with its gap. */
+export const Flush: Story = {
+  render: () => (
+    <div className="flex flex-col gap-3">
+      <Message from="user" flush>
+        <MarkdownRenderer>{question}</MarkdownRenderer>
+      </Message>
+      <Message from="assistant" flush footer={<MessageMetadata>Answered in 2s</MessageMetadata>}>
+        <MarkdownRenderer>{answer}</MarkdownRenderer>
+      </Message>
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    for (const message of canvasElement.querySelectorAll<HTMLElement>('[data-slot="message"]')) {
+      await expect(getComputedStyle(message).marginTop).toBe('0px');
+      await expect(getComputedStyle(message).marginBottom).toBe('0px');
+    }
+  },
+};
+
+/** Long links wrap, and code scrolls inside its block. */
 export const LongContent: Story = {
   render: () => (
-    <Message
-      from="user"
-      footer={
-        <MessageActions>
-          <MessageCopyButton text={longText} />
-        </MessageActions>
-      }
-    >
+    <Message from="user">
       <MarkdownRenderer>{longText}</MarkdownRenderer>
     </Message>
   ),

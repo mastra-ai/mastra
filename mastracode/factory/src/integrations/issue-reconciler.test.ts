@@ -1,20 +1,20 @@
-import { describe, expect, it, vi } from 'vitest';
+import { AUTO_TRIAGED_LABEL } from '@internal/factory-contract';
 
+import { describe, expect, it, vi } from 'vitest';
 import { createBoardRegistry } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
 import { autoStartingBoards, createTestBoard, createTriageWorkRegistry } from '../boards/test-utils.js';
 import type { Intake, IntakeIssueDetail } from '../capabilities/intake.js';
 import { FactoryDecisionDispatcher } from '../rules/dispatcher.js';
 import { FactoryTransitionService } from '../rules/transition-service.js';
-import { AUTO_TRIAGED_LABEL } from '../rules/types.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
-import { defaultGithubRules, resolveGithubRules } from './github/default-rules.js';
-import type { GithubRuleOverrides } from './github/default-rules.js';
+import { defaultGithubRules } from './github/default-rules.js';
+import type { GithubEventRules } from './github/default-rules.js';
 import { createGithubIssueReconciler } from './github/issue-reconciler.js';
 import { reconciledIssueRelabeledEvent } from './github/rules.js';
 import type { GithubIssueFetcher, GithubOpenIssueLister, ReconcileIssueState } from './github/rules.js';
 import { createIssueReconciler, EXTERNAL_SOURCE_MISSING_KEY } from './issue-reconciler.js';
-import { resolveLinearRules } from './linear/default-rules.js';
+import { defaultLinearRules } from './linear/default-rules.js';
 import { attachLinearIssueReconciler } from './linear/issue-reconciler.js';
 
 function issue(overrides: Partial<IntakeIssueDetail> = {}): IntakeIssueDetail {
@@ -51,7 +51,7 @@ async function githubSetup(
     fetchIssue?: GithubIssueFetcher;
     listOpenIssues?: GithubOpenIssueLister;
     permission?: string;
-    rules?: GithubRuleOverrides;
+    rules?: Partial<GithubEventRules>;
     board?: string;
     boards?: BoardRegistry;
     githubSources?: string[];
@@ -112,7 +112,7 @@ async function githubSetup(
   const permissionLookup = vi.fn().mockResolvedValue(input.permission);
   const reconciler = createGithubIssueReconciler(
     {
-      github: { rules: resolveGithubRules(input.rules), getRepositoryCollaboratorPermission: permissionLookup },
+      github: { rules: { ...defaultGithubRules, ...input.rules }, getRepositoryCollaboratorPermission: permissionLookup },
       sourceControl,
       integrationStorage: seeded.integrations.forIntegration('github'),
       projects: seeded.projects,
@@ -463,7 +463,10 @@ describe('issue reconcilers', () => {
     expect(update).not.toHaveBeenCalled();
     const decisions = await setup.workItems.listDeferredDecisions('org-1', setup.project.id);
     expect(decisions).toHaveLength(1);
-    expect(decisions[0]?.decision).toMatchObject({ type: 'transition', stage: 'canceled' });
+    expect(decisions[0]?.decision).toMatchObject({
+      type: 'routeEvent',
+      event: { type: 'work_item.closed', reason: 'canceled' },
+    });
   });
 
   it('adopts a missing label snapshot without replaying policy', async () => {
@@ -722,29 +725,6 @@ describe('issue reconcilers', () => {
     ]);
   });
 
-  it('uses a replacement handler for reconciled closures without running the default', async () => {
-    const issueClosed = vi.fn(() => undefined);
-    const setup = await githubSetup({
-      rules: { issueClosed },
-      fetchIssue: vi.fn().mockResolvedValue(githubState({ state: 'closed' })),
-    });
-    await expect(setup.reconciler([repository])).resolves.toMatchObject({ checked: 1, closed: 1, failed: 0 });
-    expect(issueClosed).toHaveBeenCalledOnce();
-    expect(issueClosed).toHaveBeenCalledWith(expect.objectContaining({ event: 'issueClosed' }));
-    expect(await setup.workItems.listDeferredDecisions('org-1', setup.project.id)).toEqual([]);
-  });
-
-  it('disables reconciled closures without breaking bookkeeping or another instance', async () => {
-    const fetchIssue = vi.fn().mockResolvedValue(githubState({ state: 'closed' }));
-    const disabled = await githubSetup({ rules: { issueClosed: null }, fetchIssue });
-    const defaults = await githubSetup({ fetchIssue });
-    await expect(disabled.reconciler([repository])).resolves.toMatchObject({ checked: 1, closed: 1, failed: 0 });
-    await expect(disabled.reconciler([repository])).resolves.toMatchObject({ checked: 1, closed: 1, failed: 0 });
-    expect(await disabled.workItems.listDeferredDecisions('org-1', disabled.project.id)).toEqual([]);
-    await expect(defaults.reconciler([repository])).resolves.toMatchObject({ checked: 1, closed: 1, failed: 0 });
-    expect(await defaults.workItems.listDeferredDecisions('org-1', defaults.project.id)).toHaveLength(1);
-  });
-
   it('skips terminal GitHub cards and preserves undefined provider metadata', async () => {
     const terminalFetch = vi.fn();
     const terminal = await githubSetup({ stages: ['done'], fetchIssue: terminalFetch });
@@ -774,7 +754,7 @@ describe('issue reconcilers', () => {
     expect(doneFetch).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['default', 'replacement', 'disabled'] as const)(
+  it.each(['default', 'replacement'] as const)(
     'replays canceled Linear issues with %s instance rules',
     async mode => {
       const seeded = await createFactoryStorageForTests();
@@ -793,7 +773,7 @@ describe('issue reconcilers', () => {
           title: 'ENG-42: Issue',
           stages: ['planning'],
           sessions: {},
-          metadata: { linearIssueId: 'linear-uuid' },
+          metadata: { linearIssueId: 'linear-uuid', linearTitle: 'ENG-42: Issue' },
         },
       });
       const intake = {
@@ -810,9 +790,7 @@ describe('issue reconcilers', () => {
       const reconcile = attachLinearIssueReconciler(
         {
           intake,
-          rules: resolveLinearRules(
-            mode === 'default' ? undefined : { issueClosed: mode === 'disabled' ? null : replacement },
-          ),
+          rules: { ...defaultLinearRules, ...(mode === 'default' ? undefined : { issueClosed: replacement }) },
           loadConnection: async () => null,
           getFreshAccessToken: async () => 'token',
         },
@@ -824,12 +802,212 @@ describe('issue reconcilers', () => {
 
       await expect(reconcile?.()).resolves.toMatchObject({ checked: 1, closed: 1, updated: 0 });
       const decisions = await seeded.workItems.listDeferredDecisions('org-1', project.id);
-      expect(decisions).toHaveLength(mode === 'disabled' ? 0 : 1);
-      if (mode === 'default') expect(decisions[0]?.decision).toMatchObject({ type: 'transition', stage: 'canceled' });
+      expect(decisions).toHaveLength(1);
+      if (mode === 'default') {
+        expect(decisions[0]?.decision).toMatchObject({
+          type: 'routeEvent',
+          event: { type: 'work_item.closed', reason: 'canceled' },
+        });
+      }
       if (mode === 'replacement') {
         expect(replacement).toHaveBeenCalledOnce();
         expect(decisions[0]?.decision).toMatchObject({ type: 'notify', title: 'Closed issue' });
       }
     },
   );
+
+  it.each([
+    { name: 'a card synced before', title: 'ENG-42: Issue', linearTitle: 'ENG-42: Issue', expected: 'ENG-42: Renamed' },
+    { name: 'a card with no synced title yet', title: 'ENG-42: Issue', expected: 'ENG-42: Renamed' },
+    { name: 'a card a user retitled', title: 'My title', linearTitle: 'ENG-42: Issue', expected: 'My title' },
+    {
+      name: 'a card a user retitled keeping the identifier',
+      title: 'ENG-42: My title',
+      linearTitle: 'ENG-42: Issue',
+      expected: 'ENG-42: My title',
+    },
+  ])('gives $name the right title after a Linear rename (#32773)', async ({ title, linearTitle, expected }) => {
+    const seeded = await createFactoryStorageForTests();
+    const project = await seeded.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Factory' } });
+    const { item } = await seeded.workItems.upsert({
+      orgId: project.orgId,
+      userId: project.createdBy,
+      factoryProjectId: project.id,
+      input: {
+        externalSource: {
+          integrationId: 'linear',
+          type: 'issue',
+          externalId: 'linear:ENG-42',
+          url: 'https://linear.app/acme/issue/ENG-42',
+        },
+        title,
+        stages: ['planning'],
+        sessions: {},
+        metadata: { linearIssueId: 'linear-uuid', ...(linearTitle ? { linearTitle } : {}) },
+      },
+    });
+    const getIssue = vi.fn().mockResolvedValue(issue({ title: 'Renamed' }));
+    const reconcile = attachLinearIssueReconciler(
+      {
+        intake: {
+          resolveIntakeDispatch: vi
+            .fn()
+            .mockResolvedValue({ connection: { type: 'oauth', accessToken: 'token' }, issueId: 'linear-uuid' }),
+          getIssue,
+        } as unknown as Intake,
+        rules: defaultLinearRules,
+        loadConnection: async () => null,
+        getFreshAccessToken: async () => 'token',
+      },
+      {
+        storage: { projects: seeded.projects, intake: seeded.intake },
+        runtime: {
+          configVersion: 'factory-config-v1',
+          workItems: seeded.workItems,
+          boards: createTriageWorkRegistry(),
+        },
+      } as never,
+    );
+    const stored = () => seeded.workItems.get({ orgId: project.orgId, id: item.id });
+
+    await expect(reconcile?.()).resolves.toMatchObject({ updated: 1, failed: 0 });
+    expect(await stored()).toMatchObject({ title: expected, stages: ['planning'] });
+    await expect(reconcile?.()).resolves.toMatchObject({ updated: 0, failed: 0 });
+
+    // Only the title changes this time.
+    getIssue.mockResolvedValue(issue({ title: 'Renamed again' }));
+    await expect(reconcile?.()).resolves.toMatchObject({ updated: 1, failed: 0 });
+    expect((await stored())?.title).toBe(expected === 'ENG-42: Renamed' ? 'ENG-42: Renamed again' : expected);
+  });
+
+  it.each(['edited during the sweep', 'closed and renamed'])('keeps the title right for a card %s (#32773)', async mode => {
+    const seeded = await createFactoryStorageForTests();
+    const project = await seeded.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Factory' } });
+    const { item } = await seeded.workItems.upsert({
+      orgId: project.orgId,
+      userId: project.createdBy,
+      factoryProjectId: project.id,
+      input: {
+        externalSource: {
+          integrationId: 'linear',
+          type: 'issue',
+          externalId: 'linear:ENG-42',
+          url: 'https://linear.app/acme/issue/ENG-42',
+        },
+        title: 'ENG-42: Issue',
+        stages: ['planning'],
+        sessions: {},
+        metadata: { linearIssueId: 'linear-uuid', linearTitle: 'ENG-42: Issue' },
+      },
+    });
+    const closed = mode === 'closed and renamed';
+    const getIssue: ReturnType<typeof vi.fn> = vi.fn(async () => {
+      if (!closed && getIssue.mock.calls.length === 1) {
+        await seeded.workItems.update({
+          orgId: project.orgId,
+          id: item.id,
+          userId: 'user-1',
+          patch: { title: 'My title' },
+        });
+      }
+      return issue({ title: 'Renamed', ...(closed ? { state: 'Done', stateType: 'completed' } : {}) });
+    });
+    const reconcile = attachLinearIssueReconciler(
+      {
+        intake: {
+          resolveIntakeDispatch: vi
+            .fn()
+            .mockResolvedValue({ connection: { type: 'oauth', accessToken: 'token' }, issueId: 'linear-uuid' }),
+          getIssue,
+        } as unknown as Intake,
+        rules: defaultLinearRules,
+        loadConnection: async () => null,
+        getFreshAccessToken: async () => 'token',
+      },
+      {
+        storage: { projects: seeded.projects, intake: seeded.intake },
+        runtime: {
+          configVersion: 'factory-config-v1',
+          workItems: seeded.workItems,
+          boards: createTriageWorkRegistry(),
+        },
+      } as never,
+    );
+    const stored = () => seeded.workItems.get({ orgId: project.orgId, id: item.id });
+
+    for (let sweep = 0; sweep < 2; sweep++) {
+      await expect(reconcile?.()).resolves.toMatchObject({ failed: 0 });
+      expect((await stored())?.title).toBe(closed ? 'ENG-42: Renamed' : 'My title');
+    }
+  });
+
+  it.each(['open', 'closed'])('keeps a title edited just before the write while the issue is %s (#32773)', async state => {
+    const seeded = await createFactoryStorageForTests();
+    const project = await seeded.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Factory' } });
+    const { item } = await seeded.workItems.upsert({
+      orgId: project.orgId,
+      userId: project.createdBy,
+      factoryProjectId: project.id,
+      input: {
+        externalSource: {
+          integrationId: 'linear',
+          type: 'issue',
+          externalId: 'linear:ENG-42',
+          url: 'https://linear.app/acme/issue/ENG-42',
+        },
+        title: 'ENG-42: Issue',
+        stages: ['planning'],
+        sessions: {},
+        metadata: { linearIssueId: 'linear-uuid', linearTitle: 'ENG-42: Issue' },
+      },
+    });
+    const getIssue = vi
+      .fn()
+      .mockResolvedValue(
+        issue({ title: 'Renamed', ...(state === 'closed' ? { state: 'Done', stateType: 'completed' } : {}) }),
+      );
+    // The user retitles the card after the sweep chose a title and before it writes it.
+    const syncCard = seeded.workItems.syncCard.bind(seeded.workItems);
+    let edited = false;
+    vi.spyOn(seeded.workItems, 'syncCard').mockImplementation(async input => {
+      if (!edited && input.patch.title !== undefined) {
+        edited = true;
+        await seeded.workItems.update({
+          orgId: project.orgId,
+          id: item.id,
+          userId: 'user-1',
+          patch: { title: 'My title' },
+        });
+      }
+      return syncCard(input);
+    });
+    const reconcile = attachLinearIssueReconciler(
+      {
+        intake: {
+          resolveIntakeDispatch: vi
+            .fn()
+            .mockResolvedValue({ connection: { type: 'oauth', accessToken: 'token' }, issueId: 'linear-uuid' }),
+          getIssue,
+        } as unknown as Intake,
+        rules: defaultLinearRules,
+        loadConnection: async () => null,
+        getFreshAccessToken: async () => 'token',
+      },
+      {
+        storage: { projects: seeded.projects, intake: seeded.intake },
+        runtime: {
+          configVersion: 'factory-config-v1',
+          workItems: seeded.workItems,
+          boards: createTriageWorkRegistry(),
+        },
+      } as never,
+    );
+    const stored = () => seeded.workItems.get({ orgId: project.orgId, id: item.id });
+
+    await expect(reconcile?.()).resolves.toMatchObject({ updated: 1, failed: 0 });
+    expect(edited).toBe(true);
+    expect((await stored())?.title).toBe('My title');
+    await expect(reconcile?.()).resolves.toMatchObject({ updated: 0, failed: 0 });
+    expect((await stored())?.title).toBe('My title');
+  });
 });

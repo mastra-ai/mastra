@@ -13,6 +13,8 @@ import {
   CommandGroup,
   CommandInput,
   CommandItem,
+  CommandItemText,
+  CommandKeyHints,
   CommandList,
   CommandSeparator,
   CommandShortcut,
@@ -36,7 +38,7 @@ import { IconShield } from '@/ds/icons/central/IconShield';
 import { IconUser } from '@/ds/icons/central/IconUser';
 
 const meta: Meta<typeof Command> = {
-  title: 'Composite/Command',
+  title: 'Design System/Composite/Command',
   component: Command,
   parameters: {
     layout: 'centered',
@@ -46,7 +48,8 @@ const meta: Meta<typeof Command> = {
 export default meta;
 type Story = StoryObj<typeof Command>;
 
-const iconClassName = 'shrink-0 text-muted-foreground';
+// No ink: an item gives its icon the control's icon ink, muted at rest and full when highlighted.
+const iconClassName = 'shrink-0';
 
 const InlineResult = ({
   icon,
@@ -59,20 +62,17 @@ const InlineResult = ({
   subtitle: string;
   value: string;
 }) => (
-  <CommandItem value={value} className="group h-auto items-start gap-3 px-2.5 py-2">
-    <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md bg-card text-muted-foreground group-data-[selected=true]:text-foreground [&>svg]:size-4">
+  <CommandItem value={value} className="group">
+    <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-card text-muted-foreground group-data-[selected=true]:text-foreground [&>svg]:size-4">
       {icon}
     </span>
-    <span className="flex min-w-0 flex-col gap-0.5">
-      <span className="truncate text-column text-foreground">{title}</span>
-      <span className="truncate text-meta text-muted-foreground">{subtitle}</span>
-    </span>
+    <CommandItemText title={title} description={subtitle} />
   </CommandItem>
 );
 
 export const Default: Story = {
   render: () => (
-    <Command className="w-100 rounded-lg shadow-raised">
+    <Command className="w-100">
       <CommandInput placeholder="Type a command or search" />
       <CommandList>
         <CommandEmpty>No results found.</CommandEmpty>
@@ -116,17 +116,9 @@ export const Default: Story = {
 export const InlineVercelStyle: Story = {
   render: () => (
     <div className="w-sm overflow-hidden rounded-xl bg-card shadow-raised">
-      <Command className="rounded-none bg-background">
-        <CommandInput
-          placeholder="Find"
-          rightSlot={<Kbd className="min-w-0 rounded bg-muted px-1.5 py-0 text-meta text-muted-foreground">Esc</Kbd>}
-        />
-        <CommandList
-          scrollArea
-          scrollAreaClassName="max-h-[22rem]"
-          scrollAreaViewportClassName="rounded-[inherit]"
-          className="p-1.5"
-        >
+      <Command>
+        <CommandInput placeholder="Find" rightSlot={<Kbd size="sm">Esc</Kbd>} />
+        <CommandList inset scrollArea scrollAreaClassName="max-h-[22rem]">
           <CommandEmpty>No results found.</CommandEmpty>
           <CommandGroup heading="Projects">
             <InlineResult
@@ -241,7 +233,7 @@ export const WithDialog: Story = {
 
 export const Empty: Story = {
   render: () => (
-    <Command className="w-100 rounded-lg shadow-raised">
+    <Command className="w-100">
       <CommandInput placeholder="Search" />
       <CommandList>
         <CommandEmpty>No results found.</CommandEmpty>
@@ -252,7 +244,7 @@ export const Empty: Story = {
 
 export const WithShortcuts: Story = {
   render: () => (
-    <Command className="w-100 rounded-lg shadow-raised">
+    <Command className="w-100">
       <CommandInput placeholder="Type a command" />
       <CommandList>
         <CommandEmpty>No results found.</CommandEmpty>
@@ -311,7 +303,7 @@ export const SearchOnly: Story = {
     const filteredItems = items.filter(item => item.toLowerCase().includes(search.toLowerCase()));
 
     return (
-      <Command className="w-100 rounded-lg shadow-raised">
+      <Command className="w-100">
         <CommandInput placeholder="Search fruits" value={search} onValueChange={setSearch} />
         <CommandList>
           <CommandEmpty>No fruits found.</CommandEmpty>
@@ -340,7 +332,7 @@ export const InDialogWithDisabledRows: Story = {
           </DialogHeader>
           <Command loop label="Integrations">
             <CommandInput placeholder="Search integrations" />
-            <CommandList className="p-2">
+            <CommandList inset>
               <CommandGroup heading="Available">
                 {['Slack', 'GitHub', 'Linear'].map(name => (
                   <CommandItem key={name} onSelect={() => setPicked(name)}>
@@ -362,9 +354,11 @@ export const InDialogWithDisabledRows: Story = {
               </CommandGroup>
             </CommandList>
           </Command>
-          <Txt as="p" variant="caption" tone="muted" className="px-4 pb-4">
-            Picked: {picked}
-          </Txt>
+          <div className="px-4 pb-4">
+            <Txt as="p" variant="caption" tone="muted">
+              Picked: {picked}
+            </Txt>
+          </div>
         </DialogContent>
       </Dialog>
     );
@@ -469,4 +463,45 @@ export const InsetFiltered: Story = {
 
 export const InsetNoResults: Story = {
   render: () => <InsetStory initialSearch="how do I add memory" />,
+};
+
+/** Results rank by match: type `ship` and Shipyard leads, though Mothership comes first in the source. */
+export const RankedSearch: Story = {
+  render: function RankedSearchStory() {
+    const [open, setOpen] = React.useState(true);
+    const projects = [
+      { id: 'p1', name: 'Mothership', repository: 'acme/mothership' },
+      { id: 'p2', name: 'Shipyard', repository: 'acme/shipyard' },
+      { id: 'p3', name: 'Relationship CRM', repository: 'acme/crm' },
+    ];
+
+    return (
+      <>
+        <Button onClick={() => setOpen(true)}>Open search</Button>
+        <CommandDialog
+          open={open}
+          onOpenChange={setOpen}
+          variant="inset"
+          size="lg"
+          showOverlay
+          footer={<CommandKeyHints />}
+          commandLabel="Search projects"
+        >
+          <CommandInput placeholder="Try “ship”" />
+          <CommandList scrollArea scrollAreaViewportClassName="max-h-dropdown">
+            <CommandEmpty>No projects match.</CommandEmpty>
+            <CommandGroup heading="Projects">
+              {projects.map(project => (
+                <CommandItem key={project.id} value={`${project.name} ${project.id}`} keywords={['project']}>
+                  <IconFolder1 className={iconClassName} />
+                  <CommandItemText title={project.name} description={project.repository} />
+                  {project.id === 'p1' && <CommandShortcut>Current</CommandShortcut>}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </CommandList>
+        </CommandDialog>
+      </>
+    );
+  },
 };

@@ -42,7 +42,7 @@ import { loadClientConnectConfig } from '@temporalio/envconfig'
 
 const config = loadClientConnectConfig()
 const connection = await Connection.connect(config.connectionOptions)
-const client = new Client({ connection })
+const client = new Client({ connection, namespace: config.namespace })
 
 export const { createWorkflow, createStep } = init({
   client,
@@ -137,6 +137,8 @@ export const mastra = new Mastra({
 
 The worker is a long-lived Node.js process that polls a Temporal task queue. Install `MastraPlugin` and pass it the path to the Mastra entry file that registers your workflows.
 
+This worker connects to the local development server. For production, see [Running in production](#running-in-production).
+
 ```ts title="src/mastra/worker.ts"
 import { MastraPlugin } from '@mastra/temporal/worker'
 import { NativeConnection, Worker } from '@temporalio/worker'
@@ -161,7 +163,7 @@ await worker.run()
 
 ## Running workflows
 
-### Running locally
+### Run and verify locally
 
 1. [Install the Temporal CLI](https://docs.temporal.io/cli/setup-cli), then start the local server:
 
@@ -188,7 +190,15 @@ await worker.run()
    console.log(result)
    ```
 
-1. Monitor execution in the Temporal UI under **Workflows** to see step-by-step activity progress and retry history.
+   Run it in a third terminal:
+
+   ```bash
+   npx tsx scripts/run.ts
+   ```
+
+   The script prints a result whose `status` is `success` and whose `result` is `{ value: 6 }`.
+
+1. Monitor execution in the Temporal UI under **Workflows**. The `increment-workflow` run shows as completed, with one activity for the `increment` step.
 
 ### Running in production
 
@@ -201,6 +211,26 @@ TEMPORAL_API_KEY=your-api-key
 ```
 
 See the [Temporal Cloud connection docs](https://docs.temporal.io/cloud/get-started) for mTLS and API key options.
+
+The client in [Temporal initialization](#temporal-initialization) already reads these values. Load them in the worker too, instead of the local address and namespace:
+
+```ts title="src/mastra/worker.ts"
+import { MastraPlugin } from '@mastra/temporal/worker'
+import { loadClientConnectConfig } from '@temporalio/envconfig'
+import { NativeConnection, Worker } from '@temporalio/worker'
+
+const config = loadClientConnectConfig()
+const connection = await NativeConnection.connect(config.connectionOptions)
+
+const worker = await Worker.create({
+  connection,
+  namespace: config.namespace ?? 'default',
+  taskQueue: 'mastra',
+  plugins: [new MastraPlugin(import.meta.resolve('./index.ts'))],
+})
+
+await worker.run()
+```
 
 :::warning
 The Temporal worker must run as a long-lived process. Don't deploy it to serverless platforms with short execution limits, such as AWS Lambda or Vercel functions. Use a container, VM, or worker-friendly platform such as Fly.io, Railway, or Kubernetes.
@@ -233,7 +263,7 @@ export const { createWorkflow, createStep } = init({
 | Method | Temporal support |
 | - | - |
 | `start()`, `startAsync()` | Starts a Temporal workflow execution |
-| `resume()`, `resumeAsync()` | Signals the Temporal execution to resume a suspended step. Pass `step`, or omit it when only one step is suspended. Resuming by `label` isn't supported |
+| `resume()`, `resumeAsync()` | Signals the Temporal execution to resume a suspended step. Pass `step` or a resume `label`, or omit both when only one step is suspended |
 | `cancel()` | Cancels the Temporal execution |
 | `stream()`, `streamLegacy()`, `resumeStream()` | Throws. Use `start()` or `startAsync()` instead |
 | `restart()`, `timeTravel()`, `timeTravelStream()` | Throws. Time travel is tracked in [#24025](https://github.com/mastra-ai/mastra/issues/24025) |
@@ -279,8 +309,36 @@ Each step runs as a Temporal activity. Its `execute` function receives:
 - `getInitData()`
 - `suspend()`, except in `.foreach()` steps
 - `mastra`, when the step's module can import the Mastra instance
+- `tracingContext`, when the run records a trace
 
-Other `execute` parameters, such as `state`, `setState()`, `getStepResult()`, `bail()`, `abort()`, `writer`, and `tracingContext`, aren't available. Steps in a nested workflow receive the parent's `runId`, `resourceId`, and request context, and the nested workflow's own `workflowId`.
+Other `execute` parameters, such as `state`, `setState()`, `getStepResult()`, `bail()`, `abort()`, and `writer`, aren't available. Steps in a nested workflow receive the parent's `runId`, `resourceId`, and request context, and the nested workflow's own `workflowId`.
+
+### Tracing
+
+When the Mastra instance has [tracing](/docs/observability/tracing/overview) configured, a Temporal run records the trace the default workflow engine records. The trace has a workflow run span, a span for each step, and the spans a step creates, such as agent and tool calls. A nested workflow is recorded under its step, and a resumed run continues the trace of the suspended run, also when another process sends the resume. A run that starts inside another span, for example when an agent calls the workflow as a tool, is recorded under that span.
+
+`run.start()` accepts `tracingOptions`, and the result of `run.start()` and `run.resume()` includes the `traceId` and the `spanId` of the run span:
+
+```ts
+const run = await mastra.getWorkflow('incrementWorkflow').createRun()
+const result = await run.start({
+  inputData: { value: 5 },
+  tracingOptions: { metadata: { tenantId: 'tenant-1' } },
+})
+
+console.log(result.traceId)
+```
+
+The worker creates and exports the spans, so configure observability in the Mastra entry file that `MastraPlugin` bundles. The process that starts the run needs the same configuration, because a run asks for a trace only when its Mastra instance has observability. Runs started another way, such as from a Temporal Schedule, record no trace.
+
+- The run span and the step span of a nested workflow start and end in activities named `mastra.span.start` and `mastra.span.end`. They appear in the run's event history in the Temporal UI. A run that sampling drops runs one `mastra.span.start` activity and no other span activity.
+- A span activity has 30 seconds to finish. When it doesn't, for example because a worker from before the upgrade polls the task queue, the run continues without that span.
+- A worker from before the upgrade fails each workflow task of a run that records a trace as non-deterministic. The run waits until an upgraded worker takes the task, so upgrade every worker on the task queue.
+- A run that started before the worker was upgraded finishes without a trace.
+- A step that Temporal retries records one step span for each attempt.
+- `.parallel()`, `.branch()`, `.foreach()`, loops, and sleeps don't record spans of their own. Their steps are recorded under the run span.
+- The result of a canceled run has no `traceId`. The run span still ends as canceled, unless the run was suspended and the span had already ended.
+- A nested workflow uses the `tracingPolicy` of the workflow that started the run, not its own.
 
 ### Bundling and worker operation
 
@@ -291,6 +349,8 @@ On startup, `MastraPlugin` bundles your Mastra entry file and writes the generat
 - `activity-bindings.json`: the map from step ids to activity exports
 
 Keep I/O, clients, agents, tools, storage, and MCP connections inside step `execute` functions. The workflow bundle can't import Node.js builtins such as `node:fs`. When it does, the build fails with `Temporal workflow bundle cannot depend on Node.js builtin`, and you need to move that dependency into a step. Check the generated files in `node_modules/.mastra/` when a build or activity lookup fails.
+
+Declare the Mastra instance in a variable named `mastra`. An aliased export, such as `export { app as mastra }`, fails the worker build.
 
 A run started while no worker polls the task queue stays queued without an error. Before you send traffic, confirm that a worker is polling:
 

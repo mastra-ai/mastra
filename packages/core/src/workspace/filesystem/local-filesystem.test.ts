@@ -483,6 +483,63 @@ describe('LocalFilesystem', () => {
 
       await expect(localFs.moveFile('source.txt', 'dest.txt', { overwrite: false })).rejects.toThrow(FileExistsError);
     });
+
+    describe('directories with overwrite: false', () => {
+      const options = { recursive: true, overwrite: false };
+      const read = (file: string) => localFs.readFile(file, { encoding: 'utf-8' });
+
+      it('should move to a new location', async () => {
+        await localFs.writeFile('src/nested/a.txt', 'A');
+
+        await localFs.moveFile('src', 'dest', options);
+
+        expect(await localFs.exists('src')).toBe(false);
+        expect(await read('dest/nested/a.txt')).toBe('A');
+      });
+
+      it('should keep both directories when dest exists', async () => {
+        await localFs.writeFile('src/a.txt', 'NEW');
+        await localFs.writeFile('src/b.txt', 'B');
+        await localFs.writeFile('dest/a.txt', 'OLD');
+
+        await expect(localFs.moveFile('src', 'dest', options)).rejects.toThrow(FileExistsError);
+
+        expect(await read('src/a.txt')).toBe('NEW');
+        expect(await read('src/b.txt')).toBe('B');
+        expect(await read('dest/a.txt')).toBe('OLD');
+        expect(await localFs.exists('dest/b.txt')).toBe(false);
+      });
+
+      it('should keep a directory moved onto itself', async () => {
+        await localFs.writeFile('src/a.txt', 'A');
+
+        await expect(localFs.moveFile('src', 'src', options)).rejects.toThrow(FileExistsError);
+
+        expect(await read('src/a.txt')).toBe('A');
+      });
+
+      it('should keep a directory moved into its own parent', async () => {
+        await localFs.writeFile('box/src/src/a.txt', 'A');
+
+        await expect(localFs.moveFile('box/src', 'box', options)).rejects.toThrow(FileExistsError);
+
+        expect(await read('box/src/src/a.txt')).toBe('A');
+      });
+
+      it('should keep a directory moved inside itself', async () => {
+        await localFs.writeFile('src/a.txt', 'A');
+
+        await expect(localFs.moveFile('src', 'src/child', options)).rejects.toThrow();
+
+        expect(await read('src/a.txt')).toBe('A');
+      });
+
+      it('should still require recursive', async () => {
+        await localFs.writeFile('src/a.txt', 'A');
+
+        await expect(localFs.moveFile('src', 'dest', { overwrite: false })).rejects.toThrow(IsDirectoryError);
+      });
+    });
   });
 
   // ===========================================================================
@@ -964,6 +1021,55 @@ describe('LocalFilesystem', () => {
         expect(content).toBe('external content');
       });
 
+      it('should resolve only the roots that lexically hold a path when many allowedPaths are set (#30224)', async () => {
+        const roots = await Promise.all(
+          Array.from({ length: 50 }, async (_, i) => {
+            const root = path.join(outsideDir, `skill-${i}`);
+            await fs.mkdir(root);
+            await fs.writeFile(path.join(root, 'SKILL.md'), `skill ${i}`);
+            return root;
+          }),
+        );
+        const fsWithAllowed = new LocalFilesystem({ basePath: tempDir, contained: true, allowedPaths: roots });
+        const configuredRoots = new Set([tempDir, ...roots]);
+        const spy = vi.spyOn(realpathSync, 'native');
+
+        try {
+          await expect(fsWithAllowed.readFile(path.join(roots[49]!, 'SKILL.md'), { encoding: 'utf-8' })).resolves.toBe(
+            'skill 49',
+          );
+          const rootResolutions = spy.mock.calls.filter(([p]) => configuredRoots.has(String(p)));
+          expect(rootResolutions.length).toBeGreaterThan(0);
+          expect(rootResolutions.length).toBeLessThanOrEqual(3);
+        } finally {
+          spy.mockRestore();
+        }
+      });
+
+      it('should follow an allowed path symlink retargeted after a read', async () => {
+        const releaseA = path.join(outsideDir, 'release-a');
+        const releaseB = path.join(outsideDir, 'release-b');
+        await fs.mkdir(releaseA);
+        await fs.mkdir(releaseB);
+        await fs.writeFile(path.join(releaseA, 'notes.md'), 'A');
+        await fs.writeFile(path.join(releaseB, 'notes.md'), 'B');
+        const current = path.join(tempDir, 'current');
+        await fs.symlink(releaseA, current);
+        const fsWithAllowed = new LocalFilesystem({ basePath: tempDir, contained: true, allowedPaths: [current] });
+
+        await expect(fsWithAllowed.readFile(path.join(current, 'notes.md'), { encoding: 'utf-8' })).resolves.toBe('A');
+        await expect(fsWithAllowed.readFile(path.join(releaseA, 'notes.md'), { encoding: 'utf-8' })).resolves.toBe('A');
+
+        await fs.rm(current);
+        await fs.symlink(releaseB, current);
+
+        await expect(fsWithAllowed.readFile(path.join(current, 'notes.md'), { encoding: 'utf-8' })).resolves.toBe('B');
+        await expect(fsWithAllowed.readFile(path.join(releaseA, 'notes.md'), { encoding: 'utf-8' })).rejects.toThrow(
+          PermissionError,
+        );
+        await expect(fsWithAllowed.stat(path.join(releaseA, 'notes.md'))).rejects.toThrow(PermissionError);
+      });
+
       it('should block path traversal that escapes all roots', async () => {
         const restrictedFs = new LocalFilesystem({
           basePath: tempDir,
@@ -1239,20 +1345,15 @@ describe('LocalFilesystem', () => {
   // getInstructions with custom override
   // ===========================================================================
   describe('getInstructions with custom override', () => {
-    it('should return custom instructions when provided', () => {
+    it.each([
+      ['should return custom instructions when provided', 'Custom filesystem instructions here.'],
+      ['should return empty string when override is empty string', ''],
+    ] as const)('%s', (_title, instructions) => {
       const testFs = new LocalFilesystem({
         basePath: tempDir,
-        instructions: 'Custom filesystem instructions here.',
+        instructions,
       });
-      expect(testFs.getInstructions()).toBe('Custom filesystem instructions here.');
-    });
-
-    it('should return empty string when override is empty string', () => {
-      const testFs = new LocalFilesystem({
-        basePath: tempDir,
-        instructions: '',
-      });
-      expect(testFs.getInstructions()).toBe('');
+      expect(testFs.getInstructions()).toBe(instructions);
     });
 
     it('should return auto-generated instructions when no override', () => {

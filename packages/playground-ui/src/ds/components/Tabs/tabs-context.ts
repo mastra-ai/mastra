@@ -11,8 +11,12 @@ export type TabMeasurement = {
   onClose?: () => void;
 };
 
+/** How tabs of the default appearance take their height; see `Tabs`' `layout`. */
+export type TabsLayout = 'scroll' | 'fill' | 'flow';
+
 export const TabsContext = createContext<{
   appearance: 'default' | 'contained';
+  layout?: TabsLayout;
   value: string;
   select(value: string): void;
 } | null>(null);

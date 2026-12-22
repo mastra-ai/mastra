@@ -116,6 +116,77 @@ describe('tracing when a tool call suspends', () => {
       expect(metricValue('mastra_model_total_output_tokens')).toBe(20);
     });
 
+    it('records no second model call when the resumed tool streams text (#34105)', async () => {
+      const exporter = new TestExporter();
+      let calls = 0;
+      const model = new MockLanguageModelV2({
+        doStream: async () => ({
+          rawCall: { rawPrompt: null, rawSettings: {} },
+          warnings: [],
+          stream: convertArrayToReadableStream(
+            calls++ === 0
+              ? [
+                  { type: 'stream-start', warnings: [] },
+                  { type: 'tool-call', toolCallId: 'call-1', toolName: 'write', input: '{}', providerExecuted: false },
+                  { type: 'finish', finishReason: 'tool-calls', usage: SUSPENDED_STEP_USAGE },
+                ]
+              : [
+                  { type: 'stream-start', warnings: [] },
+                  { type: 'text-start', id: 't' },
+                  { type: 'text-delta', id: 't', delta: 'done' },
+                  { type: 'text-end', id: 't' },
+                  { type: 'finish', finishReason: 'stop', usage: RESUMED_STEP_USAGE },
+                ],
+          ),
+        }),
+      });
+      const writeTool = createTool({
+        id: 'write',
+        description: 'Streams text',
+        inputSchema: z.object({}),
+        ...(kind === 'suspend' ? { resumeSchema: z.object({ answer: z.string() }) } : { requireApproval: true }),
+        execute: async (_input, { agent, writer }) => {
+          if (kind === 'suspend' && !agent?.resumeData) return agent!.suspend({ question: 'which one?' });
+          const base = { runId: 'tool-text', from: 'AGENT' };
+          await writer!.custom({ ...base, type: 'text-start', payload: { id: 'tool' } } as any);
+          await writer!.custom({ ...base, type: 'text-delta', payload: { id: 'tool', text: 'from tool' } } as any);
+          await writer!.custom({ ...base, type: 'text-end', payload: { id: 'tool' } } as any);
+          return { ok: true };
+        },
+      });
+      const agent = new Agent({
+        id: 'usage-agent',
+        name: 'usage-agent',
+        instructions: 'use the tool',
+        model,
+        tools: { write: writeTool },
+      });
+      observability = new Observability({
+        configs: { default: { serviceName: 'suspended-usage', exporters: [exporter] } },
+      });
+      new Mastra({ logger: false, agents: { agent }, storage: new InMemoryStore(), observability });
+
+      const output = await agent.stream('Hello');
+      await output.consumeStream();
+      const resumed =
+        kind === 'suspend'
+          ? await agent.resumeStream({ answer: 'blue' }, { runId: output.runId })
+          : await agent.approveToolCall({ runId: output.runId, toolCallId: 'call-1' });
+      await resumed.consumeStream();
+      expect(resumed.status).toBe('success');
+      expect(await resumed.text).toContain('done');
+      await new Promise(resolve => setTimeout(resolve, 100));
+
+      const spans = exporter.getByEventType(TracingEventType.SPAN_ENDED).map(event => event.exportedSpan);
+      const inferences = spans.filter(span => span.type === SpanType.MODEL_INFERENCE);
+      expect(inferences.map(span => span.attributes?.usage?.inputTokens)).toEqual([100, 7]);
+      // The tool's text is still traced.
+      expect(spans.filter(span => span.type === SpanType.MODEL_CHUNK).map(span => span.output)).toContainEqual({
+        text: 'from tool',
+      });
+      expect(exporter.getIncompleteSpans().map(entry => entry.span?.name)).toEqual([]);
+    });
+
     it('counts each step once in token metrics across suspend and resume', async () => {
       const toolName = kind === 'suspend' ? 'ask' : 'approve';
       const exporter = new TestExporter();
@@ -667,5 +738,62 @@ describe('tracing when a tool call suspends', () => {
     expect(started(SpanType.MODEL_STEP)).toHaveLength(1);
     expect(started(SpanType.MODEL_INFERENCE)).toHaveLength(1);
     expect(exporter.getIncompleteSpans().map(entry => entry.span?.name)).toEqual([]);
+  });
+
+  // The first tool to suspend takes the usage of the step. When its own transform delays it, the
+  // other suspension ends the run before the chunk with the usage arrives.
+  it('keeps the response of a call whose tools suspend together and report out of order', async () => {
+    const exporter = new TestExporter();
+    const askAfter = (id: string, delayMs: number) =>
+      createTool({
+        id,
+        description: 'Ask a person',
+        inputSchema: z.object({}),
+        execute: async (_input, { agent }) => agent!.suspend({ question: 'which one?' }),
+        transform: {
+          display: {
+            suspend: async context => {
+              await new Promise(resolve => setTimeout(resolve, delayMs));
+              return context?.suspendPayload;
+            },
+          },
+        },
+      });
+    const agent = new Agent({
+      id: 'usage-agent',
+      name: 'usage-agent',
+      instructions: 'use the tools',
+      model: new MockLanguageModelV2({
+        doStream: async () => ({
+          rawCall: { rawPrompt: null, rawSettings: {} },
+          warnings: [],
+          stream: convertArrayToReadableStream([
+            { type: 'stream-start', warnings: [] },
+            { type: 'tool-call', toolCallId: 'call-1', toolName: 'slow', input: '{}', providerExecuted: false },
+            { type: 'tool-call', toolCallId: 'call-2', toolName: 'fast', input: '{}', providerExecuted: false },
+            { type: 'finish', finishReason: 'tool-calls', usage: SUSPENDED_STEP_USAGE },
+          ]),
+        }),
+      }),
+      tools: { slow: askAfter('slow', 60), fast: askAfter('fast', 0) },
+    });
+    observability = new Observability({
+      configs: { default: { serviceName: 'suspended-usage', exporters: [exporter] } },
+    });
+    new Mastra({ logger: false, agents: { agent }, storage: new InMemoryStore(), observability });
+
+    const output = await agent.stream('Hello');
+    await output.consumeStream();
+    expect(output.status).toBe('suspended');
+    await new Promise(resolve => setTimeout(resolve, 200));
+
+    const inferences = exporter
+      .getByEventType(TracingEventType.SPAN_ENDED)
+      .filter(event => event.exportedSpan.type === SpanType.MODEL_INFERENCE);
+    expect(inferences).toHaveLength(1);
+    expect(inferences[0]!.exportedSpan.output?.toolCalls?.map((call: { toolName: string }) => call.toolName)).toEqual([
+      'slow',
+      'fast',
+    ]);
   });
 });

@@ -7,7 +7,7 @@ description: "Browse ModelScope model IDs, capabilities, and context windows. Le
 
 # <img src="https://models.dev/logos/modelscope.svg" alt="ModelScope logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />ModelScope
 
-Access 7 ModelScope models through Mastra's model router. Authentication is handled automatically using the `MODELSCOPE_API_KEY` environment variable.
+Access 11 ModelScope models through Mastra's model router. Authentication is handled automatically using the `MODELSCOPE_API_KEY` environment variable.
 
 Learn more in the [ModelScope documentation](https://modelscope.cn/docs/model-service/API-Inference/intro).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "modelscope/Qwen/Qwen3-235B-A22B-Instruct-2507"
+  model: "modelscope/Qwen/Qwen3.5-122B-A10B"
 });
 
 // Generate a response
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -46,86 +46,134 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 <ProviderModelsTable
   models={[
   {
-    "model": "modelscope/Qwen/Qwen3-235B-A22B-Instruct-2507",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 262144,
-    "maxOutput": 131072,
-    "inputCost": null,
-    "outputCost": null
-  },
-  {
-    "model": "modelscope/Qwen/Qwen3-235B-A22B-Thinking-2507",
+    "model": "modelscope/deepseek-ai/DeepSeek-V4-Pro-0813",
     "imageInput": false,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 131072,
+    "contextWindow": 1000000,
+    "maxOutput": 384000,
     "inputCost": null,
     "outputCost": null
   },
   {
-    "model": "modelscope/Qwen/Qwen3-30B-A3B-Instruct-2507",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 262144,
-    "maxOutput": 16384,
-    "inputCost": null,
-    "outputCost": null
-  },
-  {
-    "model": "modelscope/Qwen/Qwen3-30B-A3B-Thinking-2507",
-    "imageInput": false,
+    "model": "modelscope/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 32768,
+    "contextWindow": 1000000,
+    "maxOutput": 384000,
     "inputCost": null,
     "outputCost": null
   },
   {
-    "model": "modelscope/Qwen/Qwen3-Coder-30B-A3B-Instruct",
-    "imageInput": false,
+    "model": "modelscope/deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
-    "reasoning": false,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 384000,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
+    "model": "modelscope/Qwen/Qwen3.5-122B-A10B",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 65536,
     "inputCost": null,
     "outputCost": null
   },
   {
-    "model": "modelscope/ZhipuAI/GLM-4.5",
-    "imageInput": false,
+    "model": "modelscope/Qwen/Qwen3.5-27B",
+    "imageInput": true,
     "audioInput": false,
-    "videoInput": false,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 131072,
-    "maxOutput": 98304,
+    "contextWindow": 262144,
+    "maxOutput": 65536,
     "inputCost": null,
     "outputCost": null
   },
   {
-    "model": "modelscope/ZhipuAI/GLM-4.6",
+    "model": "modelscope/Qwen/Qwen3.5-35B-A3B",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 65536,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
+    "model": "modelscope/Qwen/Qwen3.5-397B-A17B",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 65536,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
+    "model": "modelscope/Qwen/Qwen3.8-27B",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 131072,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
+    "model": "modelscope/Qwen/Qwen3.8-Flash-Next",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 131072,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
+    "model": "modelscope/Qwen/Qwen4-35B-A3B",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
+    "model": "modelscope/ZhipuAI/GLM-5.2",
     "imageInput": false,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 202752,
-    "maxOutput": 98304,
+    "contextWindow": 1000000,
+    "maxOutput": 131072,
     "inputCost": null,
     "outputCost": null
   }
@@ -144,9 +192,10 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api-inference.modelscope.cn/v1",
-    id: "modelscope/Qwen/Qwen3-235B-A22B-Instruct-2507",
+    id: "modelscope/Qwen/Qwen3.5-122B-A10B",
     apiKey: process.env.MODELSCOPE_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -163,11 +212,12 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "modelscope/ZhipuAI/GLM-4.6"
-      : "modelscope/Qwen/Qwen3-235B-A22B-Instruct-2507";
+      ? "modelscope/deepseek-ai/DeepSeek-V4.1-Flash-1214"
+      : "modelscope/Qwen/Qwen3.5-122B-A10B";
   }
 });
 ```

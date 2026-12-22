@@ -5,7 +5,7 @@ import { IconBrain } from '@/ds/icons/central/IconBrain';
 import { IconChatBubbles } from '@/ds/icons/central/IconChatBubbles';
 
 const meta: Meta<typeof TokenBudget> = {
-  title: 'DataDisplay/TokenBudget',
+  title: 'Design System/DataDisplay/TokenBudget',
   component: TokenBudget,
   parameters: { layout: 'centered' },
   args: {
@@ -25,9 +25,10 @@ type Story = StoryObj<typeof TokenBudget>;
 
 export const Default: Story = {};
 
+/** Budgets side by side: one filling, one nearly full, one being worked on. */
 export const Budgets: Story = {
   render: () => (
-    <div className="flex items-center gap-5 rounded-xl border border-border bg-background p-4">
+    <div className="flex items-center gap-4 rounded-xl border border-border bg-background p-4">
       <TokenBudget label="Messages" tokens={5_200} threshold={8_000} tone="messages" />
       <TokenBudget label="Observations" tokens={7_200} threshold={8_000} tone="warning" />
       <TokenBudget label="Memory" tokens={1_200} threshold={8_000} tone="memory" working />
@@ -35,16 +36,16 @@ export const Budgets: Story = {
   ),
 };
 
+/** What the popover behind a budget shows, laid out on its own. */
 export const Details: Story = {
   render: () => (
-    <div className="grid w-112 gap-5 rounded-xl border border-border bg-background p-5">
+    <div className="grid w-112 gap-4 rounded-xl border border-border bg-background p-4">
       <TokenBudgetDetail
         icon={<IconChatBubbles />}
         label="Messages"
         tokens={5_200}
         threshold={8_000}
-        projected={2_000}
-        description="Compaction starts when this window fills."
+        description="Read into memory once full"
       />
       <TokenBudgetDetail
         icon={<IconBrain />}
@@ -52,7 +53,7 @@ export const Details: Story = {
         tokens={1_900}
         threshold={8_000}
         tone="memory"
-        description="New observations replace older working context."
+        description="Consolidated into a reflection once full"
       />
     </div>
   ),

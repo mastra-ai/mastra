@@ -209,8 +209,8 @@ export class DurableAgent<
    */
   protected readonly userShouldPersistSnapshot: ShouldPersistSnapshotFn | undefined;
 
-  /** Storage version for new runs (see DurableAgentConfig.storageVersion) */
-  #storageVersion: 1 | 2;
+  /** Storage version for new runs (see DurableAgentConfig.storageVersion). Undefined takes the engine's default. */
+  #storageVersion: 1 | 2 | undefined;
 
   /**
    * Create a new DurableAgent that wraps an existing Agent
@@ -259,7 +259,7 @@ export class DurableAgent<
     this.#maxSteps = maxSteps;
     this.#streamConfig = { pubsub, cache, cleanupTimeoutMs, shouldCache };
     this.userShouldPersistSnapshot = shouldPersistSnapshot;
-    this.#storageVersion = storageVersion ?? 1;
+    this.#storageVersion = storageVersion;
 
     // Keep processor access on the wrapped agent, but dispatch through this wrapper.
     this.#wrappedAgent.getChannels()?.__setDispatchAgent(this);
@@ -534,6 +534,14 @@ export class DurableAgent<
     return this.#wrappedAgent.__listLLMRequestProcessors(requestContext, errorProcessorOverrides);
   }
 
+  override __openPreparationScope(requestContext: any) {
+    return this.#wrappedAgent.__openPreparationScope(requestContext);
+  }
+
+  override __pausePreparationScope(requestContext: any) {
+    return this.#wrappedAgent.__pausePreparationScope(requestContext);
+  }
+
   // --- Sub-agents ---
   override listAgents(options?: any) {
     return this.#wrappedAgent.listAgents(options);
@@ -584,8 +592,16 @@ export class DurableAgent<
     return this.#wrappedAgent.getToolPayloadTransform();
   }
 
+  override getToolSchemaCompat() {
+    return this.#wrappedAgent.getToolSchemaCompat();
+  }
+
   override __getGoalConfig() {
     return this.#wrappedAgent.__getGoalConfig();
+  }
+
+  override __getRunHooks() {
+    return this.#wrappedAgent.__getRunHooks();
   }
 
   // --- Browser ---
@@ -754,15 +770,6 @@ export class DurableAgent<
   }
 
   // ===========================================================================
-  // Protected methods for subclass overrides
-  // ===========================================================================
-
-  /** Whether new runs opt into journal storage. @internal */
-  protected get storesRunsInJournal(): boolean {
-    return this.#storageVersion === 2;
-  }
-
-  // ===========================================================================
   // Public API
   // ===========================================================================
 
@@ -776,8 +783,8 @@ export class DurableAgent<
       this.executionEngine.workflow ??
       this.executionEngine.getWorkflow({
         maxSteps: this.#maxSteps,
-        workflowEngine: this.workflowEngine,
-        storesRunsInJournal: this.storesRunsInJournal,
+        // Built on registration, once the host is known: a wrapper inherits its host's version as native agents do.
+        storageVersion: this.#storageVersion ?? this.#mastra?.__getDurableStorageVersion?.(),
         shouldPersistSnapshot: this.userShouldPersistSnapshot,
         logger: this.logger,
         guardrailLogger: this.guardrailLogger,

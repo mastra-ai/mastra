@@ -1,45 +1,42 @@
 {
   "attachment": [
     "greenpt/deepseek-v4.1-flash",
+    "greenpt/kimi-k3.1-pro",
     "regolo/apertus-70b",
+    "regolo/gemma4-31b",
+    "regolo/mistral-small-4-119b",
     "regolo/qwen3.5-122b",
-    "tinfoil/deepseek-v4-1-flash"
+    "tinfoil/deepseek-v4-1-flash",
+    "tinfoil/inkling-2-small"
   ],
   "temperature": [
     "greenpt/deepseek-v4.1-flash",
     "greenpt/glm-5.3",
     "greenpt/glm-5.3-flash",
     "regolo/apertus-70b",
+    "regolo/gemma4-31b",
+    "regolo/mistral-small-4-119b",
     "regolo/qwen3.5-122b",
     "tinfoil/deepseek-v4-1-flash",
     "tinfoil/glm-5.3",
-    "tinfoil/gpt-oss-120b"
+    "tinfoil/gpt-oss-120b",
+    "tinfoil/inkling-2-small"
   ],
   "structuredOutput": [
     "greenpt/deepseek-v4.1-flash",
     "greenpt/glm-5.3",
     "greenpt/glm-5.3-flash",
+    "greenpt/kimi-k3.1-pro",
+    "regolo/gemma4-31b",
     "tinfoil/deepseek-v4-1-flash",
     "tinfoil/glm-5.3",
-    "tinfoil/gpt-oss-120b"
+    "tinfoil/gpt-oss-120b",
+    "tinfoil/inkling-2-small"
   ],
   "reasoning": {
-    "greenpt/glm-5.3": [
+    "regolo/gemma4-31b": [
       {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high"]
-      }
-    ],
-    "greenpt/glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high"]
-      }
-    ],
-    "greenpt/deepseek-v4.1-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high"]
+        "type": "toggle"
       }
     ],
     "regolo/qwen3.5-122b": [
@@ -53,13 +50,43 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "tinfoil/deepseek-v4-1-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
     "tinfoil/gpt-oss-120b": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
       }
     ],
-    "tinfoil/deepseek-v4-1-flash": [
+    "tinfoil/inkling-2-small": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "greenpt/glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high"]
+      }
+    ],
+    "greenpt/kimi-k3.1-pro": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high"]
+      }
+    ],
+    "greenpt/glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high"]
+      }
+    ],
+    "greenpt/deepseek-v4.1-flash": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]

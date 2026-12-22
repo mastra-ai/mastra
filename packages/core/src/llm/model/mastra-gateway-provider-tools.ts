@@ -1,8 +1,26 @@
-import type { LanguageModelV2CallOptions } from '@ai-sdk/provider-v5';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
 import type { WebSearchProviderToolId } from '../../tools/builtin/web-search';
 
-const OPENROUTER_WEB_SEARCH_TOOL_ID = 'openrouter.web_search';
+export const OPENROUTER_WEB_SEARCH_TOOL_ID = 'openrouter.web_search';
+
+const MASTRA_GATEWAY_CHAT_MODEL = Symbol.for('mastra.gateway.chatModel');
+
+/**
+ * Marks a model whose requests go to the Mastra gateway's chat endpoint. Such a model reports
+ * `openrouter` as its provider, so the mark is how callers know its tools are gateway tools.
+ */
+export function markMastraGatewayChatModel<T extends object>(model: T): T {
+  Object.defineProperty(model, MASTRA_GATEWAY_CHAT_MODEL, { value: true });
+  return model;
+}
+
+export function isMastraGatewayChatModel(model: unknown): boolean {
+  return (
+    typeof model === 'object' &&
+    model !== null &&
+    (model as { [MASTRA_GATEWAY_CHAT_MODEL]?: unknown })[MASTRA_GATEWAY_CHAT_MODEL] === true
+  );
+}
 
 // Keyed by the union so a new webSearchTool provider fails to compile until it is listed here.
 const NATIVE_WEB_SEARCH_TOOL_IDS: Record<WebSearchProviderToolId, true> = {
@@ -12,12 +30,7 @@ const NATIVE_WEB_SEARCH_TOOL_IDS: Record<WebSearchProviderToolId, true> = {
   'xai.web_search': true,
 };
 
-/** True for the gateway's OpenRouter chat models, false for its native Anthropic OAuth models. */
-export function isOpenRouterModel(model: { provider?: unknown }): boolean {
-  return (
-    typeof model.provider === 'string' && (model.provider === 'openrouter' || model.provider.startsWith('openrouter.'))
-  );
-}
+type GatewayTool = { type: string; id?: string; args?: Record<string, unknown> };
 
 /**
  * The Mastra gateway's chat endpoint only runs `openrouter:*` server tools. Another provider's
@@ -27,12 +40,10 @@ export function isOpenRouterModel(model: { provider?: unknown }): boolean {
  * A native web search tool with no arguments is swapped for the gateway's web search, which works
  * for every tool-calling model. Any other native tool fails here with an actionable message.
  */
-export function prepareToolsForMastraGateway(
-  options: LanguageModelV2CallOptions,
-  routerId: string,
-): LanguageModelV2CallOptions {
+export function prepareToolsForMastraGateway<T extends { tools?: GatewayTool[] }>(options: T, routerId: string): T {
   // Tools normally arrive as `provider-defined`; `provider` is the AI SDK 6 spelling of the same tool.
-  const isProviderTool = (tool: { type: string }) => tool.type === 'provider-defined' || tool.type === 'provider';
+  const isProviderTool = (tool: GatewayTool): tool is GatewayTool & { id: string } =>
+    tool.type === 'provider-defined' || tool.type === 'provider';
 
   if (!options.tools?.some(isProviderTool)) {
     return options;
@@ -42,7 +53,7 @@ export function prepareToolsForMastraGateway(
     if (!isProviderTool(tool)) {
       return tool;
     }
-    const { id, args } = tool as { id: string; args?: Record<string, unknown> };
+    const { id, args } = tool;
     if (id.startsWith('openrouter.')) {
       return tool;
     }
@@ -65,5 +76,5 @@ export function prepareToolsForMastraGateway(
     });
   });
 
-  return { ...options, tools: tools as LanguageModelV2CallOptions['tools'] };
+  return { ...options, tools };
 }

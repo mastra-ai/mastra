@@ -1,13 +1,16 @@
 /**
- * Model selector component for switching between available models.
- * Uses pi-tui overlay pattern with search and fuzzy filtering.
+ * Model selector menu for switching between available models, filtered as you type (fuzzy).
  */
 
-import { Box, fuzzyFilter, getKeybindings, Input, Spacer, Text } from '@earendil-works/pi-tui';
-import type { Focusable, TUI } from '@earendil-works/pi-tui';
-import { parseCodexModelSelection } from '@mastra/code-sdk/providers/model-ids';
-import chalk from 'chalk';
+import { decodeKittyPrintable, fuzzyFilter, getKeybindings, matchesKey } from '@earendil-works/pi-tui';
+import type { Component, Focusable, TUI } from '@earendil-works/pi-tui';
+import { normalizeLegacyModelId, parseCodexModelSelection } from '@mastra/code-sdk/providers/model-ids';
+import { newestFirst } from '@mastra/core/llm/model-order';
+import type { MouseAware, MousePoint, MouseTarget } from '../mouse/hit-test.js';
 import { theme } from '../theme.js';
+import type { ListWindow } from './list-window.js';
+import type { Filterable, MenuChrome } from './menu-chrome.js';
+import { labelColumnWidth, menuRow } from './menu-list.js';
 import { PickerList } from './picker-list.js';
 
 // =============================================================================
@@ -27,6 +30,10 @@ export interface ModelItem {
   apiKeyEnvVar?: string;
   /** Number of times this model has been selected (for ranking) */
   useCount?: number;
+  /** ISO release date, when the catalog has one */
+  releaseDate?: string;
+  /** Due to be retired: listed only while it is the current model, or once its whole name is typed */
+  deprecated?: boolean;
   /** Optional label shown instead of the model ID */
   displayName?: string;
 }
@@ -38,9 +45,9 @@ export interface ModelSelectorOptions {
   models: ModelItem[];
   /** Currently selected model ID */
   currentModelId?: string;
-  /** Optional title for the selector */
+  /** Optional title for the selector (its search placeholder) */
   title?: string;
-  /** Optional hex color for the title background (e.g. mode color) */
+  /** @deprecated Ignored: menus show their title as the search placeholder. */
   titleColor?: string;
   /** Callback when a model is selected */
   onSelect: (model: ModelItem) => void;
@@ -75,6 +82,17 @@ export function makeCustomModelItem(id: string, models: ModelItem[]): ModelItem 
   };
 }
 
+/** The lab prefix of a router's model name: `anthropic/` in `anthropic/claude-opus-5`. */
+const labPrefix = (model: ModelItem) => model.modelName.slice(0, model.modelName.lastIndexOf('/') + 1);
+
+/** Whether `typed` is a model's whole name: `k3`, `kimi/k3`, or with a router's lab prefix. */
+function isNamed(model: ModelItem, typed: string): boolean {
+  const name = typed.trim().toLowerCase();
+  return [model.id, model.modelName, model.modelName.slice(labPrefix(model).length)].some(
+    candidate => candidate.toLowerCase() === name,
+  );
+}
+
 const MASTRACODE_GATEWAY_PREFIX = 'mastracode/';
 const FAST_SUFFIX = ':fast';
 
@@ -106,94 +124,104 @@ export function toCanonicalModelItems(models: ModelItem[]): ModelItem[] {
 // ModelSelectorComponent
 // =============================================================================
 
-export class ModelSelectorComponent extends Box implements Focusable {
-  private searchInput!: Input;
-  private list!: PickerList<ModelItem | null>;
-  private allModels: ModelItem[];
+const MAX_VISIBLE = 12;
+
+export class ModelSelectorComponent implements Component, Focusable, Filterable, MenuChrome, MouseAware {
+  focused = false;
+  /** Every model, deprecated ones included: typing a whole name finds any of them. */
+  private readonly catalog: ModelItem[];
+  /** The models on offer. */
+  private readonly allModels: ModelItem[];
   private filteredModels: ModelItem[];
   private selectedIndex = 0;
-  private currentModelId?: string;
-  private onSelectCallback: (model: ModelItem) => void;
-  private onCancelCallback: () => void;
-  private tui: TUI;
-  private title: string;
-  private titleColor?: string;
-
-  // Focusable implementation
-  private _focused = false;
-  get focused(): boolean {
-    return this._focused;
-  }
-  set focused(value: boolean) {
-    this._focused = value;
-    this.searchInput.focused = value;
-  }
+  private query = '';
+  /** Whether the custom "Use: ..." item is showing at the top */
+  private hasCustomItem = false;
+  private readonly list: PickerList<ModelItem | null>;
+  private readonly labelColumn: number;
+  private readonly currentModelId?: string;
+  private readonly onSelectCallback: (model: ModelItem) => void;
+  private readonly onCancelCallback: () => void;
+  private readonly tui: TUI;
+  private readonly title: string;
 
   constructor(options: ModelSelectorOptions) {
-    // Box with padding and background
-    super(4, 2, text => theme.bg('overlayBg', text));
-
     this.tui = options.tui;
-    this.title = options.title ?? 'Select Model';
-    this.titleColor = options.titleColor;
+    this.title = options.title ?? 'Select model';
     const models = toCanonicalModelItems(options.models);
     // A Fast selection marks its own row when the picker offers one, else its standard model's row.
+    // An id saved by an older version marks the row of the model it now resolves to.
+    const currentModelId = options.currentModelId && normalizeLegacyModelId(options.currentModelId);
     this.currentModelId =
-      options.currentModelId && !models.some(model => model.id === options.currentModelId)
-        ? parseCodexModelSelection(options.currentModelId).modelId
-        : options.currentModelId;
-    this.allModels = this.sortModels(models, this.currentModelId);
+      currentModelId && !models.some(model => model.id === currentModelId)
+        ? parseCodexModelSelection(currentModelId).modelId
+        : currentModelId;
+    this.catalog = this.sortModels(models, this.currentModelId);
+    this.allModels = this.catalog.filter(model => !model.deprecated || model.id === this.currentModelId);
     this.onSelectCallback = options.onSelect;
     this.onCancelCallback = options.onCancel;
     this.filteredModels = this.allModels;
-
-    // Build UI
-    this.buildUI();
-  }
-
-  private buildUI(): void {
-    // Title — optionally with a mode-colored background
-    const titleText = this.titleColor
-      ? chalk.bgHex(this.titleColor).white.bold(` ${this.title} `)
-      : theme.bold(theme.fg('accent', this.title));
-    this.addChild(new Text(titleText, 0, 0));
-    this.addChild(new Spacer(1));
-
-    // Hint
-    this.addChild(new Text(theme.fg('muted', 'Type to search • ↑↓ navigate • Enter select • Esc cancel'), 0, 0));
-    this.addChild(new Spacer(1));
-
-    // Search input (Input has built-in "> " prompt)
-    this.searchInput = new Input();
-    this.searchInput.onSubmit = () => {
-      if (this.hasCustomItem && this.selectedIndex === 0) {
-        const query = this.searchInput.getValue().trim();
-        if (query) this.handleSelect(this.makeCustomModelItem(query));
-      } else {
-        const modelIndex = this.hasCustomItem ? this.selectedIndex - 1 : this.selectedIndex;
-        const selected = this.filteredModels[modelIndex];
-        if (selected) this.handleSelect(selected);
-      }
-    };
-    this.addChild(this.searchInput);
-    this.addChild(new Spacer(1));
-
+    this.labelColumn = labelColumnWidth(this.allModels.map(item => item.displayName ?? item.id));
     this.list = new PickerList<ModelItem | null>({
-      maxVisible: 12,
+      maxVisible: MAX_VISIBLE,
+      truncate: true,
       renderItem: (item, selected) => [this.renderRow(item, selected)],
-      onActivate: index => this.confirmIndex(index),
-      emptyText: () => 'No matching models',
+      onActivate: index => {
+        this.selectedIndex = index;
+        this.updateList();
+        this.handleInput('\r');
+      },
+      emptyText: () => '  no matching models',
     });
-    this.addChild(this.list);
-
-    // Initial render
     this.updateList();
   }
 
-  private sortModels(models: ModelItem[], currentModelId?: string): ModelItem[] {
-    const sorted = [...models];
+  menuWindow(): ListWindow {
+    return this.list.menuWindow();
+  }
 
-    // Sort: current first, then API key available, then by use count (desc), then alphabetical
+  mouseTarget(point: MousePoint): MouseTarget | undefined {
+    return this.list.mouseTarget(point);
+  }
+
+  menuTitle(): string {
+    return this.title;
+  }
+
+  menuFilterTarget(): Filterable {
+    return this;
+  }
+
+  setFilter(query: string): void {
+    this.query = query;
+    // Apply fuzzy filter if there's a query, otherwise show all
+    // Sorting already puts models with API keys first
+    // A whole name comes first, so Enter never picks a newer model that merely contains it. An exact id comes before
+    // a router's model of that name.
+    const trimmed = query.trim();
+    const isTypedId = (model: ModelItem) => model.id.toLowerCase() === trimmed.toLowerCase();
+    const named = this.catalog
+      .filter(model => isNamed(model, query))
+      .sort((a, b) => Number(isTypedId(b)) - Number(isTypedId(a)));
+    const matching = query
+      ? fuzzyFilter(this.allModels, query, m => `${m.displayName ?? ''} ${m.id} ${m.provider} ${m.modelName}`)
+      : this.allModels;
+    this.filteredModels = named.length ? [...named, ...matching.filter(model => !named.includes(model))] : matching;
+
+    // Show "Use: query" only for a complete provider/model-shaped ID.
+    // Plain search terms should select the best catalog match on Enter.
+    this.hasCustomItem =
+      trimmed.length > 0 && (trimmed.includes('/') || this.filteredModels.length === 0) && !named.some(isTypedId);
+
+    this.selectedIndex = 0;
+    this.updateList();
+    this.tui.requestRender();
+  }
+
+  private sortModels(models: ModelItem[], currentModelId?: string): ModelItem[] {
+    const sorted = newestFirst(models);
+
+    // Sort: current first, then API key available, then by use count (desc), then by lab. Ties stay newest first.
     sorted.sort((a, b) => {
       // Current model always first
       const aIsCurrent = a.id === currentModelId;
@@ -214,8 +242,8 @@ export class ModelSelectorComponent extends Box implements Focusable {
       const providerCompare = a.provider.localeCompare(b.provider);
       if (providerCompare !== 0) return providerCompare;
 
-      // Then by model name
-      return a.modelName.localeCompare(b.modelName);
+      // Then by lab, for routers that resell several
+      return labPrefix(a).localeCompare(labPrefix(b));
     });
 
     return this.keepFastEntriesNextToStandard(sorted, currentModelId);
@@ -249,31 +277,12 @@ export class ModelSelectorComponent extends Box implements Focusable {
     return result;
   }
 
-  /** Whether the custom "Use: ..." item is showing at the top */
-  private hasCustomItem = false;
-
-  private filterModels(query: string): void {
-    // Apply fuzzy filter if there's a query, otherwise show all
-    // Sorting already puts models with API keys first
-    this.filteredModels = query
-      ? fuzzyFilter(this.allModels, query, m => `${m.displayName ?? ''} ${m.id} ${m.provider} ${m.modelName}`)
-      : this.allModels;
-
-    // Show "Use: query" only for a complete provider/model-shaped ID.
-    // Plain search terms should select the best catalog match on Enter.
-    const trimmed = query.trim();
-    this.hasCustomItem =
-      trimmed.length > 0 &&
-      (trimmed.includes('/') || this.filteredModels.length === 0) &&
-      this.filteredModels[0]?.id !== trimmed;
-
-    const totalItems = this.filteredModels.length + (this.hasCustomItem ? 1 : 0);
-    this.selectedIndex = Math.min(this.selectedIndex, Math.max(0, totalItems - 1));
-    this.updateList();
+  invalidate(): void {
+    this.list.invalidate();
   }
 
-  private makeCustomModelItem(id: string): ModelItem {
-    return makeCustomModelItem(id, this.allModels);
+  render(width: number): string[] {
+    return this.list.render(width);
   }
 
   private updateList(): void {
@@ -283,78 +292,47 @@ export class ModelSelectorComponent extends Box implements Focusable {
   }
 
   private renderRow(item: ModelItem | null, isSelected: boolean): string {
-    if (!item) {
-      const query = this.searchInput.getValue().trim();
-      return isSelected
-        ? theme.fg('accent', '→ ') + theme.bold(theme.fg('accent', `Use: ${query}`))
-        : '  ' + theme.fg('muted', `Use: ${query}`);
-    }
-
-    const isCurrent = item.id === this.currentModelId;
+    if (!item) return menuRow(isSelected, `Use: ${this.query.trim()}`);
     const label = item.displayName ?? item.id;
-    const checkmark = isCurrent ? theme.fg('success', ' ✓') : '';
-    const noKeyIndicator = !item.hasApiKey
-      ? theme.fg('error', ' ✗') + theme.fg('muted', item.apiKeyEnvVar ? ` (${item.apiKeyEnvVar})` : ' (no key)')
-      : '';
-
-    if (isSelected) return theme.fg('accent', '→ ' + label) + checkmark + noKeyIndicator;
-    const modelText = item.hasApiKey ? label : theme.fg('muted', label);
-    return '  ' + modelText + checkmark + noKeyIndicator;
-  }
-
-  private confirmIndex(index: number): void {
-    this.selectedIndex = index;
-    this.updateList();
-    this.handleInput('\r');
+    const status = [
+      item.id === this.currentModelId ? theme.fg('success', '✓') : '',
+      item.hasApiKey ? '' : theme.fg('error', '✗') + theme.fg('muted', ` ${item.apiKeyEnvVar ?? 'no key'}`),
+    ]
+      .filter(Boolean)
+      .join(' ');
+    return menuRow(isSelected, item.hasApiKey ? label : theme.fg('muted', label), status, this.labelColumn);
   }
 
   handleInput(keyData: string): void {
     const kb = getKeybindings();
-
     const totalItems = this.filteredModels.length + (this.hasCustomItem ? 1 : 0);
 
-    // Up arrow
     if (kb.matches(keyData, 'tui.select.up')) {
       if (totalItems === 0) return;
       this.selectedIndex = this.selectedIndex === 0 ? totalItems - 1 : this.selectedIndex - 1;
       this.updateList();
       this.tui.requestRender();
-    }
-    // Down arrow
-    else if (kb.matches(keyData, 'tui.select.down')) {
+    } else if (kb.matches(keyData, 'tui.select.down')) {
       if (totalItems === 0) return;
       this.selectedIndex = this.selectedIndex === totalItems - 1 ? 0 : this.selectedIndex + 1;
       this.updateList();
       this.tui.requestRender();
-    }
-    // Enter
-    else if (kb.matches(keyData, 'tui.select.confirm')) {
+    } else if (kb.matches(keyData, 'tui.select.confirm')) {
       if (this.hasCustomItem && this.selectedIndex === 0) {
-        const query = this.searchInput.getValue().trim();
-        if (query) this.handleSelect(this.makeCustomModelItem(query));
+        const query = this.query.trim();
+        if (query) this.onSelectCallback(makeCustomModelItem(query, this.catalog));
       } else {
-        const modelIndex = this.hasCustomItem ? this.selectedIndex - 1 : this.selectedIndex;
-        const selected = this.filteredModels[modelIndex];
-        if (selected) this.handleSelect(selected);
+        const selected = this.filteredModels[this.hasCustomItem ? this.selectedIndex - 1 : this.selectedIndex];
+        if (selected) this.onSelectCallback(selected);
       }
-    }
-    // Escape or Ctrl+C
-    else if (kb.matches(keyData, 'tui.select.cancel')) {
+    } else if (kb.matches(keyData, 'tui.select.cancel')) {
       this.onCancelCallback();
+    } else if (matchesKey(keyData, 'backspace')) {
+      // In the prompt slot the search row handles typing; shown on its own, the selector does.
+      this.setFilter(this.query.slice(0, -1));
+    } else {
+      const typed = keyData.length === 1 && keyData >= ' ' ? keyData : decodeKittyPrintable(keyData);
+      if (typed) this.setFilter(this.query + typed);
     }
-    // Pass everything else to search input
-    else {
-      this.searchInput.handleInput(keyData);
-      this.filterModels(this.searchInput.getValue());
-      this.tui.requestRender();
-    }
-  }
-
-  private handleSelect(model: ModelItem): void {
-    this.onSelectCallback(model);
-  }
-
-  getSearchInput(): Input {
-    return this.searchInput;
   }
 }

@@ -15,10 +15,13 @@ import { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
 import { LibSQLStore } from '@mastra/libsql';
 import { PostgresStore } from '@mastra/pg';
+import { RedisStreamsPubSub } from '@mastra/redis-streams';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
+import { operationOf } from '../api/http.js';
+import { createOperationTools } from '../api/mcp.js';
 import { createBoardRegistry } from '../boards/index.js';
 import { createProjectSessionsReader } from '../routes/project-sessions.js';
 import { buildSourceControlSessionRoutes } from '../routes/source-control-sessions.js';
@@ -84,17 +87,26 @@ beforeEach(async () => {
 afterEach(async () => {
   resetTenantCredentialResolverForTests();
   for (const stop of stops.splice(0).reverse()) await stop();
+  openedSchemas.clear();
   await mock.stop();
   vi.unstubAllEnvs();
   rmSync(directory, { recursive: true, force: true });
 });
 
-async function sessionStorage(backend: string) {
+const openedSchemas = new Set<string>();
+
+/** Opens the session database; a second call with the same `schemaName` opens it again, as another process would. */
+async function sessionStorage(backend: string, schemaName = `approval_answer_${randomUUID().replaceAll('-', '')}`) {
   if (backend === 'libsql') {
     return new LibSQLStore({ id: 'approval-answer', url: `file:${path.join(directory, 'mastra.db')}` });
   }
-  const schemaName = `approval_answer_${randomUUID().replaceAll('-', '')}`;
   const storage = new PostgresStore({ id: 'approval-answer', connectionString: postgresUrl!, schemaName });
+  if (openedSchemas.has(schemaName)) {
+    stops.push(() => storage.close());
+    return storage;
+  }
+  openedSchemas.add(schemaName);
+  // Registered first, so it runs after every controller sharing the schema has stopped.
   stops.push(async () => {
     // The resumed run can still be saving its last messages; Postgres aborts one side, so ask again.
     await vi.waitFor(() => storage.pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`), { timeout: 10_000 });
@@ -125,6 +137,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       parkedOn?: keyof typeof PARKED;
       /** The person moved the card from their own session, rather than filing it. */
       movedFromOwnSession?: boolean;
+      /**
+       * Answers go to a second Factory process sharing the database and pubsub, which reopens the
+       * session, as during a deploy when the old and new processes both serve requests.
+       */
+      answeredOnSecondProcess?: boolean;
     }) {
       const parkedOn = options?.parkedOn ?? 'plan';
       const parked = PARKED[parkedOn];
@@ -154,37 +171,57 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       mock.onMessage(/.*/, { content: 'Carrying on.' });
       const shipped: string[] = [];
 
-      const code = await createMastraCode({
-        cwd: directory,
-        homeDir: directory,
-        configDir: '.mastracode-test',
-        settingsPath,
-        storage: await sessionStorage(backend),
-        storageBackend: backend === 'libsql' ? 'libsql' : 'pg',
-        pubsub: new EventEmitterPubSub(),
-        disableMcp: true,
-        disableHooks: true,
-        disableEnvFile: true,
-        disablePlugins: true,
-        disableGithubSignals: true,
-        createInitialThread: false,
-        plansDir,
-        // Tools run unasked by default; this session asks a person first, as a gated Factory tool does.
-        ...(parkedOn === 'release' ? { initialState: { yolo: false } } : {}),
-        extraTools: {
-          ship_release: createTool({
-            id: 'ship_release',
-            description: 'Ship a release. A person approves each one.',
-            inputSchema: z.object({ version: z.string() }),
-            requireApproval: true,
-            execute: async ({ version }) => {
-              shipped.push(version);
-              return { shipped: version };
-            },
-          }),
-        },
-      });
-      stops.push(() => code.controller.shutdown?.());
+      const redisUrl = process.env.FACTORY_TEST_REDIS_URL;
+      const redisKeyPrefix = `approval-answer:${randomUUID()}`;
+      const openPubsub = () => {
+        if (!(backend === 'postgres' && redisUrl)) return new EventEmitterPubSub();
+        const redis = new RedisStreamsPubSub({ url: redisUrl, keyPrefix: redisKeyPrefix });
+        stops.push(() => redis.close());
+        return redis;
+      };
+      const pubsub = openPubsub();
+      if (pubsub instanceof RedisStreamsPubSub) vi.stubEnv('MASTRACODE_EXPERIMENTAL_AGENT', 'evented');
+      const schemaName = `approval_answer_${randomUUID().replaceAll('-', '')}`;
+
+      /** One Factory process's Mastra Code. */
+      const boot = async (
+        processPubsub: EventEmitterPubSub | RedisStreamsPubSub,
+        { asksFirst }: { asksFirst: boolean },
+      ) => {
+        const booted = await createMastraCode({
+          cwd: directory,
+          homeDir: directory,
+          configDir: '.mastracode-test',
+          settingsPath,
+          storage: await sessionStorage(backend, schemaName),
+          storageBackend: backend === 'libsql' ? 'libsql' : 'pg',
+          pubsub: processPubsub,
+          disableMcp: true,
+          disableHooks: true,
+          disableEnvFile: true,
+          disablePlugins: true,
+          disableGithubSignals: true,
+          createInitialThread: false,
+          plansDir,
+          // Tools run unasked by default; this session asks a person first, as a gated Factory tool does.
+          ...(parkedOn === 'release' && asksFirst ? { initialState: { yolo: false } } : {}),
+          extraTools: {
+            ship_release: createTool({
+              id: 'ship_release',
+              description: 'Ship a release. A person approves each one.',
+              inputSchema: z.object({ version: z.string() }),
+              requireApproval: true,
+              execute: async ({ version }) => {
+                shipped.push(version);
+                return { shipped: version };
+              },
+            }),
+          },
+        });
+        stops.push(() => booted.controller.shutdown?.());
+        return booted;
+      };
+      const code = await boot(pubsub, { asksFirst: true });
 
       const seeded = await createFactoryStorageForTests();
       const sourceControl = seeded.sourceControl.forIntegration('github');
@@ -281,8 +318,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         const workItemTools = createFactoryWorkItemTools(scope, {
           workItems: seeded.workItems,
           boards: createBoardRegistry(),
-          transitionService: {
-            transition: async request => ({
+          boardEngine: {
+            requestMove: async request => ({
               status: 'accepted',
               transitionId: randomUUID(),
               itemId: request.workItemId,
@@ -355,12 +392,37 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       );
       if (parkedOn === 'plan') await session.mode.switch({ modeId: 'plan' });
       void session.sendMessage({ content: 'Plan the fix.', requestContext: ownerContext() }).catch(() => {});
-      /** The tool the run is stopped on, however it stopped. */
-      const waitingOn = () =>
-        session.suspensions.resolve({ toolCallId: parked.toolCallId })?.toolName ??
-        session.approval.list().find(gate => gate.toolCallId === parked.toolCallId)?.toolName;
-      await vi.waitFor(() => expect(waitingOn()).toBe(parked.toolName), { timeout: 30_000 });
+      /** The tool a session's run is stopped on, however it stopped. */
+      const waitingOnIn = (live: typeof session) =>
+        live.suspensions.resolve({ toolCallId: parked.toolCallId })?.toolName ??
+        live.approval.list().find(gate => gate.toolCallId === parked.toolCallId)?.toolName;
+      const waitingOn = () => waitingOnIn(session);
+      await vi.waitFor(
+        () => {
+          expect(errors).toEqual([]);
+          expect(waitingOn()).toBe(parked.toolName);
+        },
+        { timeout: 30_000 },
+      );
       expect(errors).toEqual([]);
+
+      // Redis carries events between real processes; the in-process bus is shared as one would be.
+      // The second process keeps the host's defaults, so it runs tools unasked.
+      const answering = options?.answeredOnSecondProcess
+        ? await boot(pubsub instanceof RedisStreamsPubSub ? openPubsub() : pubsub, { asksFirst: false })
+        : code;
+      let reopened: typeof session | undefined;
+      if (answering !== code) {
+        reopened = await answering.controller.createSession({
+          id: phase.sessionId,
+          resourceId: phase.sessionId,
+          threadId: phase.sessionId,
+          ownerId: owner,
+          requestContext: ownerContext(),
+        });
+        // A person answers from the card the reopened session shows.
+        await vi.waitFor(() => expect(waitingOnIn(reopened!)).toBe(parked.toolName), { timeout: 30_000 });
+      }
 
       const audit: Array<{ actorId: string }> = [];
       const profileLookups: string[] = [];
@@ -368,7 +430,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         sessions: sourceControl.sessions,
         workItems: seeded.workItems,
         auditRecorder: { record: (event: { actorId: string }) => audit.push(event) } as never,
-        messaging: async () => ({ controller: code.controller }) as never,
+        messaging: async () => ({ controller: answering.controller }) as never,
       });
       const answer = (decision: 'approve' | 'decline') =>
         (
@@ -376,37 +438,36 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
             execute: (input: unknown, context: unknown) => Promise<unknown>;
           }
         ).execute({ sessionId: phase.sessionId, toolCallId: parked.toolCallId, decision }, {});
+      const users = {
+        getUser: async (userId: string) => {
+          profileLookups.push(userId);
+          return { id: userId, name: `Person ${userId}` };
+        },
+      } as never;
+      const sessionRoutes = () =>
+        buildSourceControlSessionRoutes({
+          auth: fakeRouteAuth({ isOrganizationAdmin: async () => false }),
+          sourceControls: [sourceControl],
+          projects: seeded.projects,
+          memorySettings: seeded.memorySettings,
+          users,
+          projectSessions: createProjectSessionsReader({
+            sourceControls: [sourceControl],
+            users,
+            workItems: seeded.workItems,
+          }),
+          controller: answering.controller as never,
+          audit: { record: (event: { actorId: string }) => audit.push(event) } as never,
+          workItems: seeded.workItems,
+        });
       /** The web app, signed in as `viewer`. */
       const web = (viewer: string) => {
-        const users = {
-          getUser: async (userId: string) => {
-            profileLookups.push(userId);
-            return { id: userId, name: `Person ${userId}` };
-          },
-        } as never;
         const app = new Hono();
         app.use('*', async (context, next) => {
           context.set('factoryAuthUser' as never, { workosId: viewer, organizationId: ORG } as never);
           await next();
         });
-        mountApiRoutes(
-          app as never,
-          buildSourceControlSessionRoutes({
-            auth: fakeRouteAuth({ isOrganizationAdmin: async () => false }),
-            sourceControls: [sourceControl],
-            projects: seeded.projects,
-            memorySettings: seeded.memorySettings,
-            users,
-            projectSessions: createProjectSessionsReader({
-              sourceControls: [sourceControl],
-              users,
-              workItems: seeded.workItems,
-            }),
-            controller: code.controller as never,
-            audit: { record: (event: { actorId: string }) => audit.push(event) } as never,
-            workItems: seeded.workItems,
-          }),
-        );
+        mountApiRoutes(app as never, sessionRoutes());
         return app;
       };
       const answerOnWeb = (viewer: string, decision: 'approve' | 'decline', toolCallId?: string) =>
@@ -415,9 +476,31 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ decision, ...(toolCallId ? { toolCallId } : {}) }),
         });
+      /** The same route as a tool on the Factory MCP server, called as `viewer`. */
+      const answerOverMcp = (viewer: string, decision: 'approve' | 'decline', toolCallId?: string) => {
+        const tools = createOperationTools({
+          operations: sessionRoutes().flatMap(route => operationOf(route) ?? []),
+          access: 'write',
+          admin: false,
+          context: () => ({
+            tenant: { orgId: ORG, userId: viewer },
+            authEnabled: true,
+            surface: 'mcp',
+            isAdmin: async () => false,
+            audit: async () => {},
+            origin: () => ({ actorProfile: { name: `Person ${viewer}` }, context: {} }),
+          }),
+        });
+        return tools.factory_session_approval_answer!.execute!(
+          { sessionId: phase.sessionId, body: { decision, ...(toolCallId ? { toolCallId } : {}) } },
+          {} as never,
+        );
+      };
       return {
         answer,
         answerOnWeb,
+        answerOverMcp,
+        reopened,
         web,
         errors,
         audit,
@@ -439,19 +522,23 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
     // Technical: the resumed run takes the request context the answer hands it. It must name
     // the phase session's owner, so the run keeps one identity from kickoff to finish and never
     // runs with no user ("the request has no authenticated user" on a Factory server).
-    it("carries on as the phase session's owner, and records who approved", async () => {
-      const { answer, errors, audit } = await parkedPhaseSession();
-      const requestsBefore = mock.getRequests().length;
-      resolved = [];
+    it.each(backend === 'postgres' ? ['configured engine', 'evented opt-in'] : ['configured engine'])(
+      "carries on as the phase session's owner, and records who approved (%s)",
+      async engine => {
+        if (engine === 'evented opt-in') vi.stubEnv('MASTRACODE_EXPERIMENTAL_AGENT', 'evented');
+        const { answer, errors, audit } = await parkedPhaseSession();
+        const requestsBefore = mock.getRequests().length;
+        resolved = [];
 
-      await answer('approve');
+        await answer('approve');
 
-      await vi.waitFor(() => expect(mock.getRequests().length).toBeGreaterThan(requestsBefore), { timeout: 30_000 });
-      expect(errors).toEqual([]);
-      expect(resolved.length).toBeGreaterThan(0);
-      expect([...new Set(resolved.map(tenant => tenant?.userId))]).toEqual([OWNER]);
-      expect(audit.map(event => event.actorId)).toEqual([REQUESTER]);
-    });
+        await vi.waitFor(() => expect(mock.getRequests().length).toBeGreaterThan(requestsBefore), { timeout: 30_000 });
+        expect(errors).toEqual([]);
+        expect(resolved.length).toBeGreaterThan(0);
+        expect([...new Set(resolved.map(tenant => tenant?.userId))]).toEqual([OWNER]);
+        expect(audit.map(event => event.actorId)).toEqual([REQUESTER]);
+      },
+    );
 
     it('lets the person who asked approve the plan on the web, and the run carries on as its owner', async () => {
       const { answerOnWeb, errors, audit } = await parkedPhaseSession();
@@ -589,6 +676,89 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       },
     );
 
+    // During a deploy the old and new processes serve requests together, so an answer can reach
+    // the process that did not park the call. That process, running tools unasked by default,
+    // approved the replayed call itself, failed, and left nothing waiting: the person's answer was
+    // refused with "Nothing is waiting". (COR-1692) Only Redis carries a run between processes,
+    // so the in-process bus has no second process to model.
+    describe.skipIf(backend !== 'postgres' || !process.env.FACTORY_TEST_REDIS_URL).each(['tool', 'web'] as const)(
+      'answered on a second process (%s)',
+      surface => {
+        const answerFrom = async (
+          fixture: Awaited<ReturnType<typeof parkedPhaseSession>>,
+          decision: 'approve' | 'decline',
+          toolCallId: string,
+        ) => {
+          if (surface === 'tool') return void (await fixture.answer(decision));
+          const response = await fixture.answerOnWeb(REQUESTER, decision, toolCallId);
+          expect(await response.json()).toMatchObject({ answered: decision, toolCallId });
+          expect(response.status).toBe(200);
+        };
+
+        it('runs a tool waiting for a person to allow it, once, and carries on as its owner', async () => {
+          const fixture = await parkedPhaseSession({ parkedOn: 'release', answeredOnSecondProcess: true });
+          const requestsBefore = mock.getRequests().length;
+          resolved = [];
+
+          await answerFrom(fixture, 'approve', PARKED.release.toolCallId);
+
+          await vi.waitFor(() => expect(fixture.shipped).toEqual(['1.2.0']), { timeout: 30_000 });
+          await vi.waitFor(() => expect(mock.getRequests().length).toBeGreaterThan(requestsBefore), {
+            timeout: 30_000,
+          });
+          await new Promise(resolve => setTimeout(resolve, 500));
+          expect(fixture.shipped).toEqual(['1.2.0']);
+          expect(fixture.errors).toEqual([]);
+          expect([...new Set(resolved.map(tenant => tenant?.userId))]).toEqual([OWNER]);
+          expect(fixture.audit.map(event => event.actorId)).toEqual([REQUESTER]);
+        });
+
+        it('declines a tool waiting for a person to allow it, so it never runs', async () => {
+          const fixture = await parkedPhaseSession({ parkedOn: 'release', answeredOnSecondProcess: true });
+          const requestsBefore = mock.getRequests().length;
+
+          await answerFrom(fixture, 'decline', PARKED.release.toolCallId);
+
+          await vi.waitFor(() => expect(mock.getRequests().length).toBeGreaterThan(requestsBefore), {
+            timeout: 30_000,
+          });
+          expect(fixture.shipped).toEqual([]);
+          expect(fixture.errors).toEqual([]);
+        });
+
+        it('resumes a plan on its answer', async () => {
+          const fixture = await parkedPhaseSession({ answeredOnSecondProcess: true });
+          const requestsBefore = mock.getRequests().length;
+
+          await answerFrom(fixture, 'approve', PARKED.plan.toolCallId);
+
+          await vi.waitFor(() => expect(mock.getRequests().length).toBeGreaterThan(requestsBefore), {
+            timeout: 30_000,
+          });
+          expect(fixture.errors).toEqual([]);
+          // The plan carries on once, in Build, and the thread remembers Build for whoever opens it next.
+          const threadId = fixture.phase.sessionId;
+          await vi.waitFor(
+            async () =>
+              expect(
+                (await fixture.reopened!.thread.listMessages({ threadId })).filter(
+                  message => message.role === 'assistant' && JSON.stringify(message.content).includes('Carrying on.'),
+                ),
+              ).toHaveLength(1),
+            { timeout: 30_000 },
+          );
+          // The thread title can be generated in this window; only the turn itself counts.
+          const turns = mock
+            .getRequests()
+            .slice(requestsBefore)
+            .filter(request => !JSON.stringify(request.body).includes('generate a short title'));
+          expect(turns).toHaveLength(1);
+          expect(fixture.reopened!.mode.get()).toBe('build');
+          expect(await fixture.reopened!.thread.getSettingOn({ threadId, key: 'currentModeId' })).toBe('build');
+        });
+      },
+    );
+
     it('resumes a plan once when two followers answer it at the same moment, and tells the other it was answered', async () => {
       const { answerOnWeb, errors, audit, waitingOn } = await parkedPhaseSession();
 
@@ -613,6 +783,31 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect(waitingOn()).toBeUndefined();
       expect(shipped).toEqual([]);
       expect(errors).toEqual([]);
+    });
+
+    it('records an answer given over MCP as an MCP answer, not a click on the card', async () => {
+      const { answerOnWeb, answerOverMcp, audit, errors, waitingOn } = await parkedPhaseSession();
+      const requestsBefore = mock.getRequests().length;
+
+      await answerOverMcp(REQUESTER, 'decline');
+
+      await vi.waitFor(() => expect(mock.getRequests().length).toBeGreaterThan(requestsBefore), { timeout: 30_000 });
+      expect(waitingOn()).toBeUndefined();
+      expect(errors).toEqual([]);
+      expect(audit).toEqual([
+        expect.objectContaining({
+          actorId: REQUESTER,
+          actorType: 'human',
+          actorProfile: { name: `Person ${REQUESTER}` },
+          action: 'factory.run.dismissed',
+          metadata: expect.objectContaining({ decision: 'decline', cause: 'mcp' }),
+        }),
+      ]);
+      // The agent is told where the decline came from, not that someone clicked the card.
+      const resumed = JSON.stringify(mock.getRequests().slice(requestsBefore));
+      expect(resumed).toContain('Declined over MCP.');
+      expect(resumed).not.toContain('Declined from the card.');
+      expect((await answerOnWeb(REQUESTER, 'approve')).status).toBe(409);
     });
 
     it('leaves a question for the person to answer in the session, rather than approving it', async () => {

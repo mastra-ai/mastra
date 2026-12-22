@@ -23,6 +23,23 @@ afterEach(() => {
 });
 
 describe('Dialog', () => {
+  it('dims a dialog under a nested one with its own backdrop', () => {
+    render(
+      <Dialog defaultOpen>
+        <DialogContent>
+          <DialogTitle>Environment</DialogTitle>
+          <Dialog defaultOpen>
+            <DialogContent>
+              <DialogTitle>Add repository</DialogTitle>
+            </DialogContent>
+          </Dialog>
+        </DialogContent>
+      </Dialog>,
+    );
+
+    expect(document.querySelectorAll('[data-slot="dialog-overlay"]')).toHaveLength(2);
+  });
+
   it('mounts every dialog part inside an open dialog without throwing', () => {
     expect(() =>
       render(
