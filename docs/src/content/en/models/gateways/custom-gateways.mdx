@@ -422,6 +422,38 @@ async fetchProviders(): Promise<Record<string, ProviderConfig>> {
 }
 ```
 
+### Reported cost
+
+Some providers return the charge for each call. Pass it to Mastra as `cost`, a number in USD, in the provider metadata under your provider's name. When every model call in a generation reports a cost, [metrics](/docs/observability/metrics/overview) and traces use the sum of those costs, and the price estimate isn't used. This gives the right cost when one model ID routes to backends with different prices.
+
+```typescript
+type ResponseWithCost = { usage?: { cost?: number } };
+
+resolveLanguageModel({ modelId, apiKey }: { modelId: string; apiKey: string }) {
+  return createOpenAICompatible({
+    name: 'my-provider',
+    baseURL: 'https://api.myprovider.com/v1',
+    apiKey,
+    includeUsage: true,
+    metadataExtractor: {
+      extractMetadata: async ({ parsedBody }) => {
+        const cost = (parsedBody as ResponseWithCost).usage?.cost;
+        return cost === undefined ? undefined : { 'my-provider': { cost } };
+      },
+      createStreamExtractor: () => {
+        let cost: number | undefined;
+        return {
+          processChunk: chunk => {
+            cost = (chunk as ResponseWithCost).usage?.cost ?? cost;
+          },
+          buildMetadata: () => (cost === undefined ? undefined : { 'my-provider': { cost } }),
+        };
+      },
+    },
+  }).chatModel(modelId);
+}
+```
+
 ## Gateway IDs vs Keys
 
 Understanding the distinction:
