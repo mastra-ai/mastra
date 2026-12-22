@@ -111,17 +111,19 @@ describe('scopeSource', () => {
 
 describe('pagePath with an importer root', () => {
   it('names a scope and the root page that shares its name once', () => {
-    const scope = {
-      id: 's',
-      parentId: null,
-      isScope: true,
-      name: 'linear:lin_1',
-      address: 'linear:lin_1',
-      displayLabel: 'Linear',
-    } as KnowledgePagePayload;
-    const root = { id: 'r', parentId: 's', isScope: false, name: 'Linear', key: 'linear' } as KnowledgePagePayload;
-    const leaf = { id: 'l', parentId: 'r', isScope: false, name: 'Plan', key: 'plan' } as KnowledgePagePayload;
-    const byId = new Map([scope, root, leaf].map(page => [page.id, page]));
+    const linear: KnowledgePagePayload = { ...scope('linear:lin_1'), id: 's', displayLabel: 'Linear' };
+    const child = (id: string, parentId: string, name: string): KnowledgePagePayload => ({
+      ...linear,
+      id,
+      parentId,
+      isScope: false,
+      address: undefined,
+      name,
+      key: name.toLowerCase(),
+    });
+    const root = child('r', 's', 'Linear');
+    const leaf = child('l', 'r', 'Plan');
+    const byId = new Map([linear, root, leaf].map(page => [page.id, page]));
     expect(pagePath(leaf, byId)).toBe('Linear');
   });
 });
