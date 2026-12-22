@@ -991,8 +991,11 @@ export class Vault implements VaultBroker {
     const headers = new Headers(upstream.headers);
     stripTransportHeaders(headers);
     // An unknown coding causes fetch to pass the entire encoded body through.
-    const codings = headers.get('content-encoding')?.toLowerCase().split(',');
-    const decoded = codings?.every(coding => ['gzip', 'x-gzip', 'deflate', 'br'].includes(coding.trim())) ?? true;
+    const codings = (headers.get('content-encoding') ?? 'identity').split(',').map(c => c.trim().toLowerCase());
+    // fetch doesn't know `identity` either, so it's only readable when nothing else was applied.
+    const decoded =
+      codings.every(coding => coding === 'identity') ||
+      codings.every(coding => ['gzip', 'x-gzip', 'deflate', 'br'].includes(coding));
     if (upstream.body && !decoded && context) {
       await upstream.body.cancel().catch(() => {});
       return Response.json({ error: 'vault: response encoding cannot be checked' }, { status: 502 });

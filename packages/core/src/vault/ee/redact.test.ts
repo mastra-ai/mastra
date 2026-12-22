@@ -164,6 +164,29 @@ describe('ctx.vault.fetch with an API that echoes the credential', () => {
     expect(await res.text()).toBe(MARKER);
   });
 
+  it('reads a body labelled identity', async () => {
+    const { client } = await setup(
+      staticKey,
+      request =>
+        new Response(`sent ${request.headers.get('authorization')}`, { headers: { 'content-encoding': 'identity' } }),
+    );
+    const res = await client.fetch('https://api.test/me');
+    expect(res.status).toBe(200);
+    expect(res.headers.has('content-encoding')).toBe(false);
+    expect(await res.text()).toBe(`sent ${MARKER}`);
+  });
+
+  it('refuses gzip combined with identity, which fetch leaves compressed', async () => {
+    const { client } = await setup(
+      staticKey,
+      request =>
+        new Response(gzipSync(request.headers.get('authorization')!), {
+          headers: { 'content-encoding': 'identity, gzip' },
+        }),
+    );
+    expect((await client.fetch('https://api.test/me')).status).toBe(502);
+  });
+
   it('refuses a body in an encoding it cannot read', async () => {
     const { client } = await setup(
       staticKey,
