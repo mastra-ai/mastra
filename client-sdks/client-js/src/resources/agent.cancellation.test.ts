@@ -140,28 +140,31 @@ describe('stream execution cancellation over HTTP', () => {
     });
   }
 
-  it.each(['call', 'client'])('stops buffered callbacks when onChunk aborts the %s signal', async kind => {
-    attemptsBeforeAck = 2;
-    const ac = new AbortController();
-    const response = await start(
-      'stream',
-      kind === 'call' ? ac.signal : undefined,
-      kind === 'client' ? ac.signal : undefined,
-    );
-    const events = ['first', 'stale'].map(text => ({ type: 'text-delta', runId, payload: { id: '1', text } }));
-    stream.write(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
-    const received: unknown[] = [];
-    await expect(
-      response.processDataStream({
-        onChunk: chunk => {
-          received.push(chunk);
-          ac.abort();
-        },
-      }),
-    ).rejects.toMatchObject({ name: 'AbortError' });
-    expect(received).toEqual([events[0]]);
-    expect(aborts).toEqual(kind === 'call' ? [runId, runId] : []);
-  });
+  it.each(methods.flatMap(method => (['call', 'client'] as const).map(kind => ({ method, kind }))))(
+    '$method stops buffered callbacks when onChunk aborts the $kind signal',
+    async ({ method, kind }) => {
+      attemptsBeforeAck = 2;
+      const ac = new AbortController();
+      const response = await start(
+        method,
+        kind === 'call' ? ac.signal : undefined,
+        kind === 'client' ? ac.signal : undefined,
+      );
+      const events = ['first', 'stale'].map(text => ({ type: 'text-delta', runId, payload: { id: '1', text } }));
+      stream.write(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+      const received: unknown[] = [];
+      await expect(
+        response.processDataStream({
+          onChunk: chunk => {
+            received.push(chunk);
+            ac.abort();
+          },
+        }),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(received).toEqual([events[0]]);
+      expect(aborts).toEqual(kind === 'call' ? [runId, runId] : []);
+    },
+  );
 
   it('stops retrying and cancels the transport promptly once a run reports it finished', async () => {
     // The run is already over: every abort answers `{ aborted: false, reason: 'finished' }`.
