@@ -278,11 +278,13 @@ describe('evented agent cross-process tool suspension persistence (#30123)', () 
   );
 
   it.each<Boundary>(['fresh-worker', 'stale-message-list'])(
-    'saves the suspension on this turn, not an older turn that reused the tool call id (%s)',
+    'saves the suspension on this turn, not an older turn outside the recalled history that reused the tool call id (%s)',
     async boundary => {
       pubsub = new CrossProcessToolStepPubSub(boundary);
       const storage = new InMemoryStore();
-      const memory = new MockMemory({ storage });
+      // The older turn sits outside the recalled history, so the model step cannot see its call id
+      // to rename the reused one: storage then holds two assistant messages with call-1.
+      const memory = new MockMemory({ storage, options: { lastMessages: 1 } });
       await memory.saveThread({
         thread: { id: 'thread-1', resourceId: 'user-1', title: '', createdAt: new Date(0), updatedAt: new Date(0) },
       });
@@ -309,6 +311,14 @@ describe('evented agent cross-process tool suspension persistence (#30123)', () 
                 },
               ],
             },
+          },
+          {
+            id: 'old-reply',
+            role: 'assistant',
+            threadId: 'thread-1',
+            resourceId: 'user-1',
+            createdAt: new Date(1),
+            content: { format: 2, parts: [{ type: 'text', text: 'Red it is.' }] },
           },
         ],
       });
@@ -338,9 +348,10 @@ describe('evented agent cross-process tool suspension persistence (#30123)', () 
       cleanup();
 
       const { messages } = await memory.recall({ threadId: 'thread-1', resourceId: 'user-1', perPage: false });
-      expect(messages.map(m => m.role)).toEqual(['assistant', 'user', 'assistant']);
+      expect(messages.map(m => m.role)).toEqual(['assistant', 'assistant', 'user', 'assistant']);
       expect((messages[0]!.content.metadata as any)?.suspendedTools).toBeUndefined();
-      expect(Object.keys((messages[2]!.content.metadata as any)?.suspendedTools ?? {})).toEqual(['call-1']);
+      expect((messages[0]!.content.parts[0] as any).toolInvocation.result).toEqual({ colour: 'red' });
+      expect(Object.keys((messages[3]!.content.metadata as any)?.suspendedTools ?? {})).toEqual(['call-1']);
     },
     15_000,
   );
