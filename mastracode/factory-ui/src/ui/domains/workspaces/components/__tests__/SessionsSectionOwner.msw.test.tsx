@@ -3,7 +3,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
@@ -65,7 +65,6 @@ function renderSection(defaultState: 'default' | 'collapsed' = 'default') {
 describe('Sessions sidebar owner filter', () => {
   beforeEach(() => {
     localStorage.removeItem('mastracode.pinnedSessions');
-    window.__MASTRACODE_CONFIG__ = { authEnabled: true };
     server.use(
       http.get(`${TEST_BASE_URL}/auth/me`, () =>
         HttpResponse.json({
@@ -75,10 +74,6 @@ describe('Sessions sidebar owner filter', () => {
         }),
       ),
     );
-  });
-
-  afterEach(() => {
-    delete window.__MASTRACODE_CONFIG__;
   });
 
   const mixedSessions = () => [

@@ -8,8 +8,3 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
-
-interface Window {
-  /** Injected into index.html by the server (prod) or the Vite runtimeConfigPlugin (dev). */
-  __MASTRACODE_CONFIG__?: { authEnabled?: boolean };
-}
