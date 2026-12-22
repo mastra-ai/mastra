@@ -95,16 +95,24 @@ beforeAll(() => {
 
 const pageRegion = () => screen.getByRole('region', { name: 'Selected page' });
 const view = () => screen.getByTestId('view').textContent;
-const node = (id: string) => document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`);
+const node = (id: string) => {
+  const element = document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`);
+  if (!element) throw new Error(`node ${id} not drawn`);
+  return element;
+};
+const focused = () => {
+  if (!(document.activeElement instanceof HTMLElement)) throw new Error('nothing focused');
+  return document.activeElement;
+};
 
 describe('KnowledgePageExplorer Escape from the page view', () => {
   it('goes back to the graph from a page opened by clicking its node, keeps it selected and focuses its node', async () => {
     renderWithProviders(<Host initial="onboarding" />);
-    fireEvent.click(node('onboarding') as HTMLElement);
+    fireEvent.click(node('onboarding'));
     expect(view()).toBe('page');
     // The node left with the graph; focus is on the view tab, not dropped to the body.
     expect(document.activeElement).toBe(screen.getByRole('tab', { selected: true }));
-    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' });
+    fireEvent.keyDown(focused(), { key: 'Escape' });
     expect(view()).toBe('graph');
     expect(screen.getByTestId('selected').textContent).toBe('onboarding');
     await waitFor(() => expect(document.activeElement).toBe(node('onboarding')));
@@ -129,7 +137,7 @@ describe('KnowledgePageExplorer Escape from the page view', () => {
 
   it('lets something open on top of the page take the Escape first', () => {
     renderWithProviders(<Host initial="onboarding" />);
-    fireEvent.click(node('onboarding') as HTMLElement);
+    fireEvent.click(node('onboarding'));
     const close = within(pageRegion()).getByRole('button', { name: 'Close page' });
     close.setAttribute('aria-expanded', 'true');
     fireEvent.keyDown(close, { key: 'Escape' });
@@ -142,7 +150,7 @@ describe('KnowledgePageExplorer Escape from the page view', () => {
 
   it('ignores an Escape from a portaled popup outside the page', () => {
     renderWithProviders(<Host initial="onboarding" />);
-    fireEvent.click(node('onboarding') as HTMLElement);
+    fireEvent.click(node('onboarding'));
     fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(view()).toBe('page');
   });
