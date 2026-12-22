@@ -719,8 +719,8 @@ interface MentionSelection {
 }
 
 /**
- * Escape that belongs to the page itself, not to something open on top of it or a field using the key: a
- * portaled menu, popover or dialog (its events reach the page through React but not through the DOM), an
+ * Escape that belongs to the explorer itself, not to something open on top of it or a field using the key: a
+ * portaled menu, popover or dialog (its events reach the explorer through React but not through the DOM), an
  * expanded combobox, a text field, or a key that is part of an IME composition.
  */
 function isPageEscape(event: ReactKeyboardEvent<HTMLElement>): boolean {
@@ -1513,6 +1513,8 @@ export function KnowledgePageExplorer({
   // A page opened from a graph node (or its drawer) closes back to the graph on Escape, focused on its node.
   const [openedFromGraph, setOpenedFromGraph] = useState(false);
   const openFromGraph = (pageId: string) => {
+    // The node unmounts with the graph, so focus would fall to the body; it goes to the view tab instead.
+    focusTabOnPageOpen.current = true;
     setOpenedFromGraph(true);
     openPage(pageId);
   };
@@ -1523,7 +1525,7 @@ export function KnowledgePageExplorer({
     if (pageId && graphContainer.current) focusGraphNode(graphContainer.current, pageId);
   };
   const onPageKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (!openedFromGraph || !isPageEscape(event)) return;
+    if (!showPage || !openedFromGraph || !isPageEscape(event)) return;
     event.preventDefault();
     returnToGraph();
   };
@@ -1698,7 +1700,9 @@ export function KnowledgePageExplorer({
 
   return (
     <KnowledgePagesByRef.Provider value={fetchedPages}>
+      {/* On the explorer, not the page: Open page moves focus to the view tab, above the page. */}
       <div
+        onKeyDown={onPageKeyDown}
         className={cn(
           'flex min-h-0 flex-1 flex-col',
           floatingToolbar && 'relative isolate',
@@ -1813,7 +1817,6 @@ export function KnowledgePageExplorer({
             <section
               ref={focusPageTabOnMount}
               aria-label="Selected page"
-              onKeyDown={onPageKeyDown}
               className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card"
             >
               <SelectedPage
@@ -1956,7 +1959,6 @@ export function KnowledgePageExplorer({
                             tooltip="Open page"
                             aria-label="Open page"
                             onClick={() => {
-                              focusTabOnPageOpen.current = true;
                               openFromGraph(drawerShownId);
                             }}
                           >
@@ -1982,7 +1984,6 @@ export function KnowledgePageExplorer({
                           highlightMentionOf={highlightMentionOf}
                           compact
                           onOpenPage={() => {
-                            focusTabOnPageOpen.current = true;
                             openFromGraph(drawerShownId);
                           }}
                           sequencePreview={
@@ -1999,7 +2000,6 @@ export function KnowledgePageExplorer({
                 <section
                   ref={focusPageTabOnMount}
                   aria-label="Selected page"
-                  onKeyDown={onPageKeyDown}
                   className="absolute inset-y-2 right-2 left-[calc(var(--knowledge-tree-inset)+0.5rem)] z-20 flex transition-[left] duration-slow ease-out-custom motion-reduce:transition-none"
                 >
                   <DataPanel variant="inline" title="Page">

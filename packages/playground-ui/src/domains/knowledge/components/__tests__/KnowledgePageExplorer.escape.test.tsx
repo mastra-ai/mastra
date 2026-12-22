@@ -102,18 +102,22 @@ describe('KnowledgePageExplorer Escape from the page view', () => {
     renderWithProviders(<Host initial="onboarding" />);
     fireEvent.click(node('onboarding') as HTMLElement);
     expect(view()).toBe('page');
-    fireEvent.keyDown(pageRegion(), { key: 'Escape' });
+    // The node left with the graph; focus is on the view tab, not dropped to the body.
+    expect(document.activeElement).toBe(screen.getByRole('tab', { selected: true }));
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' });
     expect(view()).toBe('graph');
     expect(screen.getByTestId('selected').textContent).toBe('onboarding');
     await waitFor(() => expect(document.activeElement).toBe(node('onboarding')));
   });
 
-  it("goes back from a page opened with the drawer's Open page", () => {
+  it("goes back from a page opened with the drawer's Open page, where focus lands on the view tab", () => {
     renderWithProviders(<Host initial="onboarding" />);
     fireEvent.click(
       within(screen.getByRole('region', { name: 'Page details' })).getByRole('button', { name: 'Open page' }),
     );
-    fireEvent.keyDown(pageRegion(), { key: 'Escape' });
+    const tab = screen.getByRole('tab', { selected: true });
+    expect(document.activeElement).toBe(tab);
+    fireEvent.keyDown(tab, { key: 'Escape' });
     expect(view()).toBe('graph');
   });
 
