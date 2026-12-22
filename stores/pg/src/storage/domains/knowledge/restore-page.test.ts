@@ -1,4 +1,5 @@
 import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';
+import { MastraCompositeStore } from '@mastra/core/storage';
 import type { KnowledgePage } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -156,3 +157,27 @@ it.each(['delete', 'create', 'note'])(
   },
   10000,
 );
+
+it('rolls back with an outer journal transaction and reports only committed restores', async () => {
+  const deleted = await remove(await create('journal'));
+  const store = await host.getStorage();
+  const changed = vi.fn();
+  const stop = host.onChange(changed);
+  try {
+    await expect(
+      store.transaction(async tx => {
+        const nested = new Knowledge({
+          storage: new MastraCompositeStore({ id: 'journal', domains: { knowledge: tx } }),
+          scopes,
+        });
+        await nested.restoreDeletedPage(input(deleted));
+        throw new Error('journal failed');
+      }),
+    ).rejects.toThrow('journal failed');
+    expect(changed).not.toHaveBeenCalled();
+    const restored = await restore(deleted);
+    expect(changed).toHaveBeenCalledWith(expect.objectContaining({ kind: 'page', op: 'restore', pageId: restored.id }));
+  } finally {
+    stop();
+  }
+});
