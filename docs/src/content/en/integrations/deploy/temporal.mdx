@@ -311,13 +311,15 @@ Each step runs as a Temporal activity. Its `execute` function receives:
 - `mastra`, when the step's module can import the Mastra instance
 - `tracingContext`, when the run records a trace
 
+A `.map()` callback receives `inputData`, `getInitData()`, `runId`, `workflowId`, `resourceId`, `requestContext`, and, when the run records a trace, `tracingContext`.
+
 Other `execute` parameters, such as `state`, `setState()`, `getStepResult()`, `bail()`, `abort()`, and `writer`, aren't available. Steps in a nested workflow receive the parent's `runId`, `resourceId`, and request context, and the nested workflow's own `workflowId`.
 
 ### Tracing
 
 When the Mastra instance has [tracing](/docs/observability/tracing/overview) configured, a Temporal run records the trace the default workflow engine records. The trace has a workflow run span, a span for each step, and the spans a step creates, such as agent and tool calls. A nested workflow is recorded under its step, and a resumed run continues the trace of the suspended run, also when another process sends the resume. A run that starts inside another span, for example when an agent calls the workflow as a tool, is recorded under that span.
 
-`run.start()` accepts `tracingOptions`, and the result of `run.start()` and `run.resume()` includes the `traceId` and the `spanId` of the run span:
+`run.start()` and `run.resume()` accept `tracingOptions`, and their result includes the `traceId` and the `spanId` of the run span:
 
 ```ts
 const run = await mastra.getWorkflow('incrementWorkflow').createRun()

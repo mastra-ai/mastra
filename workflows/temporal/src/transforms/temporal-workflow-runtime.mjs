@@ -276,6 +276,7 @@ export class TemporalExecutionEngine {
     let output = await attempt();
     let suspendPayload;
     let resumeData;
+    let tracingOptions;
 
     while (output?.__temporalSuspension === true) {
       suspendPayload = output.suspendPayload;
@@ -322,6 +323,7 @@ export class TemporalExecutionEngine {
           return output;
         }
         resumeData = this.resumePayloads.get(id)?.resumeData;
+        tracingOptions = this.resumePayloads.get(id)?.tracingOptions;
         this.resumePayloads.delete(id);
       } finally {
         this.suspendedSteps.delete(id);
@@ -343,7 +345,11 @@ export class TemporalExecutionEngine {
       if (this.suspendedSpan) {
         const suspendedSpan = this.suspendedSpan;
         this.suspendedSpan = undefined;
-        this.runSpanStart = this.startRunSpan({ input: resumeData, resumeFrom: suspendedSpan.context }).then(() => {
+        this.runSpanStart = this.startRunSpan({
+          input: resumeData,
+          resumeFrom: suspendedSpan.context,
+          tracingOptions,
+        }).then(() => {
           // A resumed span that did not start leaves the next resume to try again.
           if (!this.runSpan) {
             this.suspendedSpan = suspendedSpan;

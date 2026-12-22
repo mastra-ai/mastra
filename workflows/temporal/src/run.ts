@@ -302,6 +302,7 @@ export class TemporalRun<
       | string[];
     label?: string;
     resumeData?: unknown;
+    tracingOptions?: unknown;
   }) {
     const step = Array.isArray(params.step) ? params.step.at(-1) : params.step;
     const stepId = typeof step === 'string' ? step : step?.id;
@@ -314,6 +315,7 @@ export class TemporalRun<
       ...(stepId !== undefined && { step: stepId }),
       ...(params.label !== undefined && { label: params.label }),
       resumeData,
+      ...(params.tracingOptions !== undefined && { tracingOptions: params.tracingOptions }),
     };
   }
 
