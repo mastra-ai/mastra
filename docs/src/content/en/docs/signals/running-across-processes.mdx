@@ -84,7 +84,7 @@ Mastra saves a signal for the current run in memory storage. The run reads it at
 
 [`abortThreadStream()`](/reference/agents/durable-agent#abortthreadstream-threadid-resourceid-expectedrunid-) finds the current run in the same storage.
 
-When `memory` is a function, Mastra calls it with the request context of the call. For a signal, that is `ifIdle.streamOptions.requestContext`. Every server must resolve a thread to the same database.
+When `memory` is a function, Mastra calls it with the request context of the call. For a signal, that's `ifIdle.streamOptions.requestContext`. Every server must resolve a thread to the same database.
 
 ### Crashes and recovery
 
