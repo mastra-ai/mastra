@@ -1,5 +1,66 @@
 # @mastra/core
 
+## 1.92.0-alpha.11
+
+### Minor Changes
+
+- Fixed missing release dates and deprecation marks on models listed through the Mastra gateway and Netlify. Without them, model pickers couldn't tell which models were new and recommended outdated ones. `listAvailableModels()` now also marks deprecated models from any provider with `deprecated: true`. ([#34208](https://github.com/mastra-ai/mastra/pull/34208))
+
+  Added `@mastra/core/llm/model-order`, a browser-safe entry with the order every Mastra model picker now uses. Use it to list models newest first in your own UI:
+
+  ```ts
+  import { newestFirst } from '@mastra/core/llm/model-order';
+
+  newestFirst(models);
+  ```
+
+  A model without a release date comes first when its version is higher than its family's latest dated model, since it is too new to have a date yet. Other undated models come last, with the newest version of each family first.
+
+- Added `visibility: 'requester'` to channel `toolDisplay` post results. The message shows only to the person whose message started the run, so nobody else in a shared channel can press its Approve, Deny or connect buttons. On Slack it posts as an ephemeral message. It posts to everyone in DMs, in runs nobody started, and on platforms without ephemeral messages; there, only the requester can still answer it (set `toolApprovers: 'requester'` to enforce that on every server). If the requester writes again without answering a private card, it's declined and their message is answered. Anyone else who writes or presses its buttons is told privately who the run is waiting on. When a server that didn't post the approval card handles the click, the resumed run's private messages go to the person who answered it. ([#33698](https://github.com/mastra-ai/mastra/pull/33698))
+
+  ```ts
+  toolDisplay: event =>
+    event.kind === 'approval' ? { kind: 'post', message: approvalCard(event), visibility: 'requester' } : undefined;
+  ```
+
+- Added `approvalHold` to channel adapters, so a thread waiting on a tool approval doesn't go silent. The person who asked can move on by writing again, which declines their pending approval and answers the new message. Anyone else is told privately who the run is waiting on, until the hold runs out; after that, their message declines the approval and gets answered. ([#33698](https://github.com/mastra-ai/mastra/pull/33698))
+
+  ```ts
+  channels: { adapters: { slack: { adapter, approvalHold: { ms: 120_000 } } } }
+  ```
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`f55c398`](https://github.com/mastra-ai/mastra/commit/f55c3987a16b9d75bfa0937ed64620e90a05be14))
+
+- Fixed agent runs hanging when a tool running as an awaited background task calls `suspend()` to ask for input. The run now pauses with a `tool-call-suspended` chunk, the same as an inline tool, and `resumeStream` hands the answer to the parked task and continues with its real result. ([#34138](https://github.com/mastra-ai/mastra/pull/34138))
+
+- Fixed `observe()` returning "Run not found" for finished durable agent runs, including the run that handles a background task's result. ([#34150](https://github.com/mastra-ai/mastra/pull/34150))
+
+  - Runs started by a durable `streamUntilIdle` now keep their replay history after the stream finishes, for the configured cleanup window. Calling `cleanup()` still releases them right away.
+  - When another server process ran a run's steps and each process has its own in-memory cache, that process can now authorize replay of the output it holds. Deployments sharing one cache (for example Redis) were not affected.
+
+- Fixed agents dropping a tool call when the model reuses a tool-call id from an earlier step of the same run. Some OpenAI-compatible gateways restart numbering on every response (`call_0`, `call_0`, ...); the second call vanished from the next prompt and its result was paired with the first call, so the model could repeat the call until `maxSteps`. A reused id now gets a fresh one (for example `call_0_1a2b3c4d`), so each call keeps its own result in the stream, in memory and in the next prompt. This also applies when the id matches a call from an earlier turn in the thread's history, so code that approves or declines a tool call should take its id from the `tool-call-approval` chunk rather than from the model's raw output. Fixes [#31609](https://github.com/mastra-ai/mastra/issues/31609). ([#34149](https://github.com/mastra-ai/mastra/pull/34149))
+
+- Fixed durable and evented agents calling a tool's `toModelOutput` with `undefined` when the tool suspends, for example while waiting for approval. The mapper now runs only after the tool returns a result on resume, so mappers that read fields from their input no longer throw and traces no longer show a failed output mapping. Fixes [#32315](https://github.com/mastra-ai/mastra/issues/32315). ([#34146](https://github.com/mastra-ai/mastra/pull/34146))
+
+- Fixed Groq tools requiring optional arguments by default. Mastra keeps those fields optional and sends maps as objects. For non-strict Groq tools, Mastra no longer adds `additionalProperties: false`. Models can send extra fields on open objects. Explicit closures and original input validation still apply. Mastra combines plain open object intersections and preserves other `allOf` constraints. When reading `oneOf` arguments, Mastra keeps optional fields declared outside the selected branch, including nested fields shared by both schemas. Tools that set `strict: true` keep the strict schema. ([#34128](https://github.com/mastra-ai/mastra/pull/34128))
+
+- Fixed tool approval cards that sometimes never posted in Slack and other channels when an evented agent ran on more than one worker. If the step that asked for approval ran on a different worker than the one that started the run, the run paused but no Approve/Deny card appeared, leaving the thread on "is working…". The card now posts once, and clicking Approve or Deny resumes the run and replies in the thread. ([#34145](https://github.com/mastra-ai/mastra/pull/34145))
+
+  On more than one worker, a reply that was already streaming when the run paused for approval is now taken back at the pause and posted in full after Approve, the same as on a single worker. Previously the partial reply stayed in the thread.
+
+  A tool approval that can't be shown in a channel is now logged as a warning instead of disappearing silently, as is a channel thread whose platform isn't configured or initialized on the worker trying to post to it.
+
+- Fixed `requestCredentialTool` hiding a missing Vault. Without `vault` on `Mastra`, the tool call now fails with an error that says how to fix it, instead of returning an `unavailable` result. ([#34268](https://github.com/mastra-ai/mastra/pull/34268))
+
+- Fixed a duplicate reply after background work finished during the same run. With a pubsub that keeps history, such as Redis Streams, the next message's `streamUntilIdle` stream could receive the earlier task's completion again and make an extra model call, saving two replies in one assistant message. The stream now only listens for new background task events. ([#34144](https://github.com/mastra-ai/mastra/pull/34144))
+
+  Background task streams opened with existing tasks included now also report tasks that are already suspended, with their suspend payload.
+
+- Updated dependencies [[`f46b776`](https://github.com/mastra-ai/mastra/commit/f46b776087e68002bfcce5da3f443c58db0dc2b7)]:
+  - @mastra/schema-compat@1.5.0-alpha.3
+
 ## 1.92.0-alpha.10
 
 ### Minor Changes
