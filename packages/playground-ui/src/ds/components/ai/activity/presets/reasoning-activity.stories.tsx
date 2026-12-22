@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { expect, userEvent, within } from 'storybook/test';
+import { expect, userEvent, waitFor, within } from 'storybook/test';
 import { ReasoningActivity } from './reasoning-activity';
 
 const meta = {
@@ -29,7 +29,7 @@ export const Collapsed: Story = {
     const toggle = canvas.getByRole('button', { name: 'Reasoning' });
     await userEvent.click(toggle);
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    await expect(canvas.queryByText(Reloaded.args.text)).not.toBeInTheDocument();
+    await waitFor(() => expect(canvas.queryByText(Reloaded.args.text)).not.toBeInTheDocument());
   },
 };
 

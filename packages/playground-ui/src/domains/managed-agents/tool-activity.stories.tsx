@@ -417,7 +417,7 @@ export const WaitingOnApproval: Story = {
   },
 };
 
-/** The finished reply: one line for the calls, opening onto their rows, then the answer with one copy. */
+/** The finished reply: one line for the calls, opening onto their rows, then the answer. */
 export const Done: Story = {
   args: { startAt: 'done' },
   play: async ({ canvasElement }) => {
@@ -426,6 +426,6 @@ export const Done: Story = {
     await expect(within(line).getByText('1 failed')).toBeVisible();
     await userEvent.click(within(line).getAllByRole('button')[0] ?? line);
     await expect(within(line).getByRole('group', { name: 'Signal: Knowledge scopes' })).toBeVisible();
-    await expect(canvas.getAllByRole('button', { name: 'Copy message' })).toHaveLength(1);
+    await expect(canvas.getByText(ANSWER)).toBeVisible();
   },
 };

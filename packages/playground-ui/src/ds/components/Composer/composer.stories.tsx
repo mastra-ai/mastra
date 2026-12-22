@@ -85,7 +85,7 @@ export const ModeStates: Story = {
 
 export const ModeStatesLight: Story = {
   ...ModeStates,
-  globals: { backgrounds: { value: 'light' } },
+  globals: { theme: 'light' },
 };
 
 export const WithModeControls: Story = {

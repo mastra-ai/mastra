@@ -15,4 +15,4 @@ export const Open: Story = {};
 export const Draft: Story = { args: { status: 'draft' } };
 export const Closed: Story = { args: { status: 'closed' } };
 export const Merged: Story = { args: { status: 'merged' } };
-export const MergedLight: Story = { args: { status: 'merged' }, globals: { backgrounds: { value: 'light' } } };
+export const MergedLight: Story = { args: { status: 'merged' }, globals: { theme: 'light' } };

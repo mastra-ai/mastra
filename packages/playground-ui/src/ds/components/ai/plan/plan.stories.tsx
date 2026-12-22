@@ -18,9 +18,6 @@ import {
   PlanStatus,
   PlanTitle,
 } from './plan';
-import { IconChatBubble7 } from '@/ds/icons/central/IconChatBubble7';
-import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
-import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 
 const planMarkdown = `## Implementation
 
@@ -47,6 +44,14 @@ export function renderPlan(markdown: string) {
 \`\`\``;
 
 const longPlanMarkdown = Array.from({ length: 12 }, (_, index) => `${index + 1}. Verify step ${index + 1}.`).join('\n');
+
+const shortPlanMarkdown = '1. Move the plan preview into the shared package.\n2. Add a story for it.';
+
+const decisions = [
+  { label: 'Approved', variant: 'green' },
+  { label: 'Changes requested', variant: 'orange' },
+  { label: 'Rejected', variant: 'red' },
+] as const;
 
 const meta: Meta<typeof Plan> = {
   title: 'AI/Plan',
@@ -113,47 +118,67 @@ export const Collapsed: Story = {
   ),
 };
 
-export const WithStatusAndActions: Story = {
+/** Factory: the run waits for the person to approve the plan or send it back. */
+export const AwaitingDecision: Story = {
   render: () => (
-    <Plan>
+    <Plan role="group" aria-label="Plan approval">
       <PlanHeader>
         <PlanLabel />
         <PlanHeaderActions>
-          <PlanStatus variant="info">Pending</PlanStatus>
           <PlanCopyButton content={planMarkdown} />
         </PlanHeaderActions>
       </PlanHeader>
       <PlanBody>
         <PlanIntro>
-          <PlanTitle>Approve submit_plan output</PlanTitle>
-          <PlanPath>/workspace/.mastracode/plans/submit-plan.md</PlanPath>
+          <PlanTitle>Review migration plan</PlanTitle>
+          <PlanPath>/workspace/.mastracode/plans/migration.md</PlanPath>
         </PlanIntro>
         <PlanMain>
           <PlanContent>{planMarkdown}</PlanContent>
           <PlanControls>
             <PlanActionGroup align="end">
-              <Button type="button" variant="primary" size="icon-sm" tooltip="Reject plan" aria-label="Reject plan">
-                <IconCrossMedium />
+              <Button type="button" size="sm" variant="primary" aria-label="Approve the plan and build it">
+                Approve & build
               </Button>
             </PlanActionGroup>
-            <PlanExpandButton />
+            <span className="flex justify-center">
+              <PlanExpandButton />
+            </span>
             <PlanActionGroup>
-              <Button
-                type="button"
-                variant="primary"
-                size="icon-sm"
-                tooltip="Request changes"
-                aria-label="Request changes"
-              >
-                <IconChatBubble7 />
-              </Button>
-              <Button type="button" variant="primary" size="icon-sm" tooltip="Approve plan" aria-label="Approve plan">
-                <IconCheckmark2Medium />
+              <Button type="button" size="sm" aria-label="Reject the plan">
+                Reject
               </Button>
             </PlanActionGroup>
           </PlanControls>
         </PlanMain>
       </PlanBody>
     </Plan>
+  ),
+};
+
+/** Studio: once answered, the plan says what was decided. */
+export const Decided: Story = {
+  render: () => (
+    <div className="flex flex-col gap-4">
+      {decisions.map(({ label, variant }) => (
+        <Plan key={label} role="group" aria-label="Submitted plan">
+          <PlanHeader>
+            <PlanLabel />
+            <PlanHeaderActions>
+              <PlanStatus variant={variant}>{label}</PlanStatus>
+              <PlanCopyButton content={shortPlanMarkdown} />
+            </PlanHeaderActions>
+          </PlanHeader>
+          <PlanBody>
+            <PlanIntro>
+              <PlanTitle>Review migration plan</PlanTitle>
+            </PlanIntro>
+            <PlanMain>
+              <PlanContent>{shortPlanMarkdown}</PlanContent>
+            </PlanMain>
+          </PlanBody>
+        </Plan>
+      ))}
+    </div>
   ),
 };
