@@ -46,6 +46,8 @@ import type { ProducedThreadWrite } from './execution-stream-publisher';
 import { persistDurableRunInput } from './persist-run-input';
 import { endRunSpansWithError, getRunRegistryEntry } from './run-registry';
 import type { ExtendedRunRegistry } from './run-registry';
+import { resumeDurableRun } from './run-resume';
+import type { DurableResumeRequest } from './run-resume';
 import { startDurableRun } from './run-start';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun } from './stored-signal-drain';
 import { createRunGenerationFilter, emitAbortEvent, emitErrorEvent } from './stream-adapter';
@@ -63,7 +65,7 @@ import { hydrateMessageListState, loadMessageListStateForResume } from './workfl
 export type DurableRunOutcome = { status?: string; error?: Error; state?: unknown; ran?: boolean };
 
 /**
- * Starts the durable runs of one agent instance and keeps their bookkeeping in
+ * Starts and resumes the durable runs of one agent instance and keeps their bookkeeping in
  * this process: execution claims, stream segments, reader and topic ownership, replay
  * floors, the history a resumed or recovered run reloads, run deadlines, and
  * settlement.
@@ -95,6 +97,10 @@ export class DurableRunRuntime implements AgentRunRuntime {
 
   start<OUTPUT>(request: AgentRunRequest<OUTPUT>): Promise<DurableAgentStreamResult<OUTPUT>> {
     return startDurableRun({ runtime: this, host: this.#options, engine: this.#engine }, request);
+  }
+
+  resume<OUTPUT>(request: DurableResumeRequest<OUTPUT>): Promise<DurableAgentStreamResult<OUTPUT>> {
+    return resumeDurableRun({ runtime: this, host: this.#options, engine: this.#engine }, request);
   }
 
   suspendSaved(runId: string): Promise<unknown> | undefined {
