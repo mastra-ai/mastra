@@ -172,7 +172,7 @@ export class CallMemory {
   }
 }
 
-type StoringAgent = { __threadAdmissionStore?: (memory: CallMemory) => AdmissionAnswer };
+type StoringAgent = { __findThreadStore?: (memory: CallMemory) => AdmissionAnswer };
 
 /** Whether agent `agentId` holds its threads through storage. False for an agent that `viewer`'s server doesn't know. */
 export async function agentUsesStorage(
@@ -187,7 +187,7 @@ export async function agentUsesStorage(
   // The viewer's memory must not answer for another agent.
   const agentMemory = isViewer ? memory : new CallMemory(agent, memory.requestContext);
   try {
-    const store = await (agent as StoringAgent).__threadAdmissionStore?.(agentMemory);
+    const store = await (agent as StoringAgent).__findThreadStore?.(agentMemory);
     return store !== undefined;
   } catch {
     return true;
