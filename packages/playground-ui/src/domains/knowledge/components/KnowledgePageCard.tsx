@@ -22,10 +22,15 @@ export interface KnowledgePageCardProps {
  * it. The graph's circles and dots and the hover cards on page links in chat all draw it. The page's address is
  * left to the page itself, where it can be read and copied whole.
  */
+function childrenText(childCount: string | undefined): string | undefined {
+  if (!childCount || childCount === '0') return undefined;
+  const noun = childCount === '1' ? 'child' : 'children';
+  return `${childCount} ${noun}`;
+}
+
 export function KnowledgePageCard({ name, kind, path, childCount, links, notShown }: KnowledgePageCardProps) {
-  const children =
-    childCount && childCount !== '0' ? `${childCount} ${childCount === '1' ? 'child' : 'children'}` : null;
-  const linkText = links && (links.in > 0 || links.out > 0) ? linkCountsText(links, notShown) : null;
+  const children = childrenText(childCount);
+  const linkText = links && (links.in > 0 || links.out > 0) ? linkCountsText(links, notShown) : undefined;
   return (
     <span className="flex min-w-0 flex-col gap-1">
       <span className="flex min-w-0 flex-col">

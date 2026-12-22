@@ -3,15 +3,23 @@ import type { KnowledgePageCardProps } from '@mastra/playground-ui/domains/knowl
 import { pagePath } from '@mastra/playground-ui/domains/knowledge/lib/pageAddress';
 import type { KnowledgePagePayload } from '@mastra/playground-ui/domains/knowledge/pageTypes';
 
+/** The tree route pages its children, so more to come shows as `2+`; none shows nothing. */
+function childCountText(children: KnowledgeTreeResponse | undefined): string | undefined {
+  if (!children?.pages.length) return undefined;
+  const more = children.nextCursor ? '+' : '';
+  return `${children.pages.length}${more}`;
+}
+
 /** What the hover card says about a fetched page: its label, where it lives, and how many children it has. */
 export function studioPageCard(view: KnowledgePageResponse, children?: KnowledgeTreeResponse): KnowledgePageCardProps {
-  const page = view.page as KnowledgePagePayload;
-  const byId = new Map([...(view.ancestors as KnowledgePagePayload[]), page].map(p => [p.id, p]));
+  const page: KnowledgePagePayload = view.page;
+  const ancestors: KnowledgePagePayload[] = view.ancestors;
+  const byId = new Map([...ancestors, page].map(p => [p.id, p]));
   return {
     name: page.name,
     kind: page.isScope ? (page.displayLabel ?? 'Scope') : 'Page',
     path: pagePath(page, byId) || undefined,
-    childCount: children?.pages.length ? `${children.pages.length}${children.nextCursor ? '+' : ''}` : undefined,
+    childCount: childCountText(children),
   };
 }
 
