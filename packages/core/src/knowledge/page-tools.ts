@@ -847,16 +847,15 @@ function searchTool(host: KnowledgePageToolHost) {
     id: 'knowledge_search',
     description:
       'Search the knowledge this run can read: page names, descriptions, bodies, notes and sequence items (dated entries, e.g. events or messages). A page hit whose body contains a matched word carries a short `snippet` around it, numbered line by line like knowledge_read (with the heading it sits under when that is out of view), the `line` the snippet is centred on and `matchingLines`, how many lines match; read from that line, or with `match`, before relying on a snippet. Optional `scope` narrows to pages in those scopes. ' +
-      (host.semantic ? 'Items match by keyword and by meaning. ' : 'Items match by keyword only, not by meaning. ') +
       '`in` (a sequence page), `since`, `until`, `types` or `untyped` search items alone. ' +
-      'For paged keyword search of items, set `properties` ({} for all). Repeat the same search with `cursor` set to `nextCursor` until absent. ' +
+      'For paged search of items, set `properties` ({} for all). Repeat the same search with `cursor` set to `nextCursor` until absent. Paged search can return fewer items than an unpaged search for the same query. ' +
       'Results are the best matches up to `limit`; more may match, so narrow the query or raise `limit` when a list looks short.',
     inputSchema: {
       type: 'object',
       properties: {
         query: {
           type: 'string',
-          description: 'What to look for. Use an empty string with pageProperties to filter without text.',
+          description: 'A search term or short phrase. Use an empty string with pageProperties to filter without text.',
         },
         pageProperties: {
           type: 'object',
@@ -883,7 +882,7 @@ function searchTool(host: KnowledgePageToolHost) {
           type: 'object',
           additionalProperties: { type: ['string', 'number', 'boolean', 'null'] },
           description:
-            'Only keyword item hits matching every top-level property exactly, including its JSON type. Null requires a present null.',
+            'Only item hits matching every top-level property exactly, including its JSON type. Null requires a present null.',
         },
         cursor: {
           type: 'string',
