@@ -10451,6 +10451,18 @@ export class AgentThreadStreamRuntime {
         return;
       }
       if (data.type === 'run-completed' || data.type === 'run-aborted' || data.type === 'run-suspended') {
+        // An admitted run announces that it parked again once it released its claim (`announceParkedRunReleased`), and a
+        // fast approval can be ahead of that: this process then runs the run already, and its own record says so. A
+        // produced stream's record trails its workers instead, which `localLive` below allows for.
+        const own = data.type === 'run-suspended' ? state.threadRunsById.get(data.runId) : undefined;
+        if (
+          own?.admitted &&
+          own.lifecycle === 'running' &&
+          own.registeredElsewhere === undefined &&
+          !(own.produced && own.streamId === data.streamId)
+        ) {
+          return;
+        }
         const eventStreamId = resolveTerminalEventStreamId(data.runId, data.type, data.streamId);
         if (data.type !== 'run-suspended') endStream(eventStreamId);
         // The run's producers end or park a produced stream this process registered while it may still be reading it.

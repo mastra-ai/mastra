@@ -51,7 +51,9 @@
  * thread's signals on any server, reported as claim-held and close-held. A follow-up refused because its stored message
  * no longer waits is reported as input-gone {runId}. With HOLD_PREPARE, while `hold-prepare` exists, the next
  * turn whose input processor runs, after it got the thread, is reported as preparing and waits for `release-prepare`,
- * then fails.
+ * then fails. With LATE_PARK, the second time a run announces that it parked goes out only once `release-park-repeat`
+ * exists (reported as park-repeat-held {runId}), and each listener that handled such an announcement is reported as
+ * park-heard {runId}.
  */
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -345,7 +347,14 @@ class ReportingPubSub extends RedisStreamsPubSub {
     return reporting;
   }
   override async subscribe(topic: string, cb: EventCallback, options?: SubscribeOptions) {
-    return super.subscribe(topic, this.#reportRedeliveries(topic, cb), options);
+    if (env.LATE_PARK && !this.#reporting.has(cb)) {
+      this.#reporting.set(cb, async (event, ...settle) => {
+        await cb(event, ...settle);
+        const { type, runId } = event.data ?? {};
+        if (type === 'run-suspended') emit('park-heard', { runId });
+      });
+    }
+    return super.subscribe(topic, this.#reporting.get(cb) ?? this.#reportRedeliveries(topic, cb), options);
   }
   override async unsubscribe(topic: string, cb: EventCallback) {
     return super.unsubscribe(topic, this.#reporting.get(cb) ?? cb);
@@ -364,8 +373,21 @@ class ReportingPubSub extends RedisStreamsPubSub {
       Object.defineProperty(error, Symbol.for('mastra.evented.nonRedeliverable'), { value: true });
       throw error;
     }
+    if (env.LATE_PARK && event?.data?.type === 'run-suspended') {
+      const announced = (this.#parks.get(event.data.runId) ?? 0) + 1;
+      this.#parks.set(event.data.runId, announced);
+      if (announced === 2) {
+        emit('park-repeat-held', { runId: event.data.runId });
+        void (async () => {
+          while (!existsSync(file('release-park-repeat'))) await sleep(20);
+          await super.publish(topic, event);
+        })();
+        return;
+      }
+    }
     return super.publish(topic, event);
   }
+  #parks = new Map<string, number>();
   override async acquireLease(key: string, owner: string, ttlMs: number) {
     this.#report('acquireLease', key);
     return super.acquireLease(key, owner, ttlMs);

@@ -1887,6 +1887,49 @@ describe('a thread runs one turn at a time across servers', () => {
         await settled(d);
       }, 180_000);
 
+      // The run announces that it parked a second time, once it gave up its claim. An approval can be faster than that:
+      // the announcement then reaches servers on which the run already runs again, and must not park it there.
+      it.each(['owner', 'other'])(
+        'a run approved on server %s before it was heard to let go of the thread still counts as running there',
+        async on => {
+          const d = await start(engine);
+          const labels = ['owner', 'other', 'watcher'];
+          const servers = Object.fromEntries(
+            await Promise.all(labels.map(async label => [label, await d.server(label, { LATE_PARK: '1' })] as const)),
+          );
+          const [owner, approver, watcher] = [servers.owner!, servers[on]!, servers.watcher!];
+          for (const server of Object.values(servers)) {
+            const history = server.next('sub');
+            server.send({ cmd: 'subscribe' });
+            await history;
+          }
+          const parked = owner.next('parked');
+          owner.send({ cmd: 'park', text: 'pay: the invoice' });
+          const { runId } = await parked;
+          await until(() => d.events('park-repeat-held')[0], 'the run to let go of the thread');
+          d.hold('A-resumed');
+          approver.send({ cmd: 'approve', runId });
+          await d.opened('A-resumed');
+          const heard = new Map(Object.values(servers).map(server => [server, server.all('park-heard').length]));
+          d.release('park-repeat');
+          await until(
+            () => [...heard].every(([server, before]) => before > 0 && server.all('park-heard').length >= 2 * before),
+            'every server to hear it',
+          );
+
+          // A server that stops says of each run it held whether it waits for an approval or was cut off. On evented
+          // another server goes on with the run instead.
+          approver.send({ cmd: 'shutdown' });
+          await until(() => approver.exited, 'the server to stop', 30_000);
+          const statuses = () =>
+            watcher.all('sub').flatMap(part => (part.runId === runId && part.status ? [part.status] : []));
+          if (engine !== 'evented') await until(() => statuses().length > 1, 'the client to be told', 10_000);
+          expect(statuses().slice(0, 2)).toEqual(engine === 'evented' ? ['suspended'] : ['suspended', 'interrupted']);
+          expect(d.events('pay-executed')).toHaveLength(1);
+        },
+        180_000,
+      );
+
       // Not waiting yet: the turn is sent as the prompt arrives, and may find the asking turn a moment before it lets go.
       it('a turn sent as the approval prompt arrives runs at once', async () => {
         const { d, servers, parked, owner } = await parkWithWaiters([{ on: 'other', cmd: { text: 'direct: hello' } }]);
