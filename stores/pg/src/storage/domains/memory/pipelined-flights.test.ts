@@ -583,6 +583,71 @@ describe.each([
       expect(await memory.listPendingSignals({ threadId: thread.id })).toEqual([]);
     });
 
+    it('an admitted run: the fence and the lock go together in its admission, claim, close and takeover', async () => {
+      const thread = await storedThread();
+      const { id: threadId, resourceId } = thread;
+      const fenceOf = async () => {
+        const fence: RunFence = { runId: `run-${randomUUID()}`, ownerId: 'owner', generation: 1 };
+        await memory.raiseRunFence(fence);
+        return fence;
+      };
+      const [first, second, third] = [await fenceOf(), await fenceOf(), await fenceOf()];
+
+      const admitted = await tripsOf(() => memory.tryAdmitSignalRun!({ threadId, resourceId, fence: first }));
+      expect(admitted.trips).toEqual(
+        expectedKinds([
+          ['BEGIN', 'fence', 'lock'],
+          ['update', 'move', 'COMMIT'],
+        ]),
+      );
+      expect(await signalRunOf(threadId)).toBe(first.runId);
+
+      const claimed = await tripsOf(() =>
+        memory.claimPendingSignals({ threadId, runId: first.runId, consumedIds: [], fence: first }),
+      );
+      expect(claimed.trips).toEqual(
+        expectedKinds([
+          ['BEGIN', 'fence', 'lock'],
+          ['move', 'read', 'COMMIT'],
+        ]),
+      );
+
+      // The raise of the predecessor's fence is a write, so it waits for the reply to BEGIN.
+      const predecessor = { fence: { ...first, ownerId: 'other', generation: 2 }, consumedIds: [] };
+      const tookOver = await tripsOf(() =>
+        memory.tryAdmitSignalRun!({ threadId, resourceId, fence: second, predecessor }),
+      );
+      expect(tookOver.trips).toEqual(
+        expectedKinds([['BEGIN'], ['fence', 'fence', 'lock'], ['settle', 'move', 'update', 'update', 'COMMIT']]),
+      );
+      expect(await signalRunOf(threadId)).toBe(second.runId);
+
+      const refused = await tripsOf(() =>
+        memory.closeSignalRun({ threadId, runId: first.runId, consumedIds: [], fence: first }),
+      );
+      expect(isRunFenceConflictError(refused.error)).toBe(true);
+      expect(await signalRunOf(threadId)).toBe(second.runId);
+
+      const closed = await tripsOf(() =>
+        memory.closeSignalRun({ threadId, runId: second.runId, consumedIds: [], fence: second }),
+      );
+      expect(closed.trips).toEqual(
+        expectedKinds([
+          ['BEGIN', 'fence', 'lock'],
+          ['settle', 'move', 'update', 'COMMIT'],
+        ]),
+      );
+
+      // The number of rows taken decides whether an admission with input commits, so its COMMIT waits for it.
+      const signal = await pendingSignal(thread);
+      const answering = await tripsOf(() =>
+        memory.tryAdmitSignalRun!({ threadId, resourceId, fence: third, inputIds: [signal.id] }),
+      );
+      expect(answering.trips).toEqual(
+        expectedKinds([['BEGIN', 'fence', 'lock'], ['update', 'move', 'move'], ['COMMIT']]),
+      );
+    });
+
     it('claimPendingSignals for another run takes nothing', async () => {
       const thread = await storedThread();
       await memory.setSignalRun({ threadId: thread.id, runId: `run-${randomUUID()}` });
