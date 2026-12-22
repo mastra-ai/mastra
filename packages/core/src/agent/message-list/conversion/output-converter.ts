@@ -112,6 +112,8 @@ function mergeTextPartsWithDuplicateItemIds<T extends { type: string }>(parts: T
  * unreplayable as none. An in-flight call has no output yet, so its call id alone
  * is complete.
  *
+ * A part with no provider metadata cannot be attributed, so it is treated as OpenAI's.
+ *
  * Client-executed `tool_search` (non-null `call_id` in the input) replays as
  * a plain function call and is never dropped here.
  */
@@ -125,6 +127,14 @@ function isUnreplayableHostedToolSearchPart(part: AIV5Type.ToolUIPart): boolean 
 
   const callProviderMetadata =
     'callProviderMetadata' in part ? (part.callProviderMetadata as Record<string, unknown> | undefined) : undefined;
+
+  // Other providers (e.g. Gemini) have a hosted tool of the same name that replays by
+  // value. Mastra's own namespace does not say which provider ran the search.
+  const namespaces = Object.keys(callProviderMetadata ?? {}).filter(key => key !== 'mastra');
+  if (namespaces.length > 0 && !RESPONSE_ITEM_ID_PROVIDERS.some(provider => namespaces.includes(provider))) {
+    return false;
+  }
+
   const callItem = getResponseProviderItemId(callProviderMetadata);
   if (callItem) {
     // Both completed states emit a tool-call AND a tool-result, each carrying the
