@@ -8,10 +8,10 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseek-4-1-flash-1214": [
+    "glm-5-4": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["low", "medium", "high", "max"]
       }
     ],
     "kimi-k3-1-pro": [
@@ -20,10 +20,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5-4": [
+    "deepseek-4-1-flash-1214": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "max"]
+        "values": ["none", "low", "high", "max"]
       }
     ]
   }

@@ -85,15 +85,6 @@ import { fuse, readSemanticPageHit } from './search';
 
 export type { KnowledgeDeleteScopeInput } from './scope-delete';
 
-function resolvePins(pins: KnowledgeConfig['pinnedContext']): false | PinBudget {
-  if (!pins) return false;
-  const options = pins === true ? {} : pins;
-  return {
-    maxPins: options.maxPins ?? DEFAULT_MAX_PINS,
-    maxTokens: options.maxTokens ?? DEFAULT_PINNED_MAX_TOKENS,
-  };
-}
-
 /** Overrides which tool groups `createTools` and `getInstructions` cover. */
 type KnowledgeToolSelection = { read?: boolean; write?: boolean; pinnedContext?: boolean };
 
@@ -129,7 +120,7 @@ export class Knowledge extends MastraBase {
   #runtime: KnowledgeScopeRuntime;
   readonly #schemas: KnowledgeSchemaRuntime;
   #tools: { read: boolean; write: boolean; maxTokens?: number; allowBulkEdits?: boolean };
-  #pins: false | PinBudget;
+  readonly #pins: false | Partial<PinBudget>;
   #instructions?: KnowledgeInstructionsOption;
   #importers?: KnowledgeConfig['importers'];
   #semantic?: KnowledgeSemanticIndex;
@@ -180,7 +171,7 @@ export class Knowledge extends MastraBase {
     if (maxTokens !== undefined && (!Number.isInteger(maxTokens) || maxTokens < 100)) {
       throw new Error(`Knowledge \`tools.read.maxTokens\` must be a whole number of at least 100; got ${maxTokens}.`);
     }
-    this.#pins = resolvePins(config.pinnedContext);
+    this.#pins = config.pinnedContext === true ? {} : config.pinnedContext ? { ...config.pinnedContext } : false;
     this.#instructions = config.instructions;
     if (config.importers) {
       knowledgeImporterRegistry(config.importers.map(importer => importer.constructor as KnowledgeImporterClass));
@@ -215,7 +206,7 @@ export class Knowledge extends MastraBase {
       message => this.logger.warn(message),
       () => this.#schemas.sensitiveItemTypes(),
     );
-    if (this.#pins) this.#warnOnPinOvercommit(this.#pins);
+    if (this.#pins) this.#warnOnPinOvercommit(this.#pinBudget());
     this.hasOwnStorage = config.storage !== undefined;
     if (config.storage) {
       this.#storageSource = getStorageSource(config.storage);
@@ -656,7 +647,7 @@ export class Knowledge extends MastraBase {
     if (full && (!cursor || cursor === probeCursor)) {
       cursor = undefined;
       try {
-        await index.preflight(manifest);
+        await index.preflight(manifest, current?.state.ready === false);
       } catch (error) {
         const reason = pauseReason(error);
         if (!reason) throw error;
@@ -696,7 +687,19 @@ export class Knowledge extends MastraBase {
       // A failed scan cannot activate, but it can still select its first dimension.
       const status = manifest.awaitingFirstPublication ? (failed ? 'failed-first' : 'first') : failed ? 'failed' : 'ok';
       result.nextCursor = `${state?.generation ?? 'empty'}.${status}.${result.nextCursor}`;
-    } else if (state && !failed) await manifest.activate(state.indexName);
+    } else if (state && !failed) {
+      // A final scope walk can finish without sending a single input.
+      if (!state.ready) {
+        try {
+          await index.verifyDimension(manifest, state.dimension);
+        } catch (error) {
+          const reason = pauseReason(error);
+          if (!reason) throw error;
+          return { ...result, [reason]: true, nextCursor: options?.cursor ?? probeCursor };
+        }
+      }
+      await manifest.activate(state.indexName);
+    }
     return result;
   }
 
@@ -749,10 +752,17 @@ export class Knowledge extends MastraBase {
    */
   async getPinnedContext(options: { principals: readonly string[]; read?: boolean }): Promise<PinEntry[]> {
     const principals = this.#hostPrincipals(options.principals);
-    const budget = this.#pins || resolvePins(true);
-    if (!budget) return [];
     const run = await KnowledgeRun.start(this.#runtime, await this.getStorage(), undefined, { principals });
-    return knowledgeDeliveredPins(run, budget, this.#groups({ read: options.read }).read);
+    return knowledgeDeliveredPins(run, this.#pinBudget(run), this.#groups({ read: options.read }).read);
+  }
+
+  // Starting the run refreshes scope declarations. Snapshot their budget before reading any pins.
+  #pinBudget(run?: KnowledgeRun): PinBudget {
+    const options = this.#pins || {};
+    return {
+      maxPins: options.maxPins ?? DEFAULT_MAX_PINS,
+      maxTokens: options.maxTokens ?? run?.storage.pinnedMaxTokens ?? DEFAULT_PINNED_MAX_TOKENS,
+    };
   }
 
   // Only the shape is checked here: whether each principal matches a declared scope type is checked
@@ -765,10 +775,8 @@ export class Knowledge extends MastraBase {
 
   /** The pinned pages a run receives this turn. @internal */
   async __deliveredPins(context: KnowledgeRunContext): Promise<PinEntry[]> {
-    const budget = this.#pins || resolvePins(true);
-    if (!budget) return [];
     const run = await KnowledgeRun.start(this.#runtime, await this.getStorage(), context);
-    return knowledgeDeliveredPins(run, budget, this.#groups().read);
+    return knowledgeDeliveredPins(run, this.#pinBudget(run), this.#groups().read);
   }
 
   /** The scopes a run holds a role on this turn, with that role. @internal */

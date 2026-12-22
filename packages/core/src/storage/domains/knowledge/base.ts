@@ -386,6 +386,9 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     };
   }
 
+  /** @internal Local counter only. No query, even after this transaction rolled back. */
+  getTransactionStatementCount?(): number | undefined;
+
   /**
    * Runs `operation` against a view of this store whose reads and writes all belong to one
    * transaction: it commits when `operation` resolves and rolls back when it throws, and no other
@@ -563,6 +566,9 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   async dangerouslyReset(): Promise<void> {
     throw new Error('This Knowledge storage adapter does not support an explicit Knowledge-only reset.');
   }
+
+  /** Cached token budget from the last scope read, if the store supplies one. @internal */
+  declare readonly pinnedMaxTokens?: number;
 
   /**
    * Scope declarations the store supplies itself, such as the scopes a hosted store's importers write

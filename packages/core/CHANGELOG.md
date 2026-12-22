@@ -1,5 +1,220 @@
 # @mastra/core
 
+## 1.92.0-alpha.10
+
+### Minor Changes
+
+- Added `AgentController.getModelAuthStatus(modelId)`, which reports whether a model provider has credentials configured, for any model id. It does not need the model catalog, so it also works when catalog discovery fails. ([#34220](https://github.com/mastra-ai/mastra/pull/34220))
+
+  ```ts
+  const { hasAuth, apiKeyEnvVar } = await controller.getModelAuthStatus('anthropic/claude-sonnet-5-5');
+  ```
+
+- Added `runHooks` to report on agent runs from whichever process runs them. Callbacks passed to `stream()` or `generate()` run only in the process that started the run, and only while its stream is open. On durable agents, they stop being called when that process exits or its stream ends, even though another process continues the run. `runHooks` are part of the Agent or `Mastra` config, so every process runs them. ([#32880](https://github.com/mastra-ai/mastra/pull/32880))
+
+  ```ts
+  const agent = new Agent({
+    id: 'support-agent',
+    name: 'Support Agent',
+    instructions: 'You answer support questions.',
+    model: 'openai/gpt-6.2-sol',
+    durable: { executionEngine: 'evented' },
+    runHooks: {
+      onStepFinish: async ({ eventId, runId, usage }) => {
+        await usageStore.record({ eventId, runId, tokens: usage.totalTokens });
+      },
+      onError: async ({ runId, error }) => {
+        logger.error(`Run ${runId} failed: ${error.message}`);
+      },
+    },
+  });
+  ```
+
+  The hooks are `onStepFinish`, `onFinish`, `onError`, `onSuspend`, and `onTitleGenerated`. Hooks set on `Mastra` run for every registered agent, sub-agents included, before the agent's own. A hook that throws is tried up to 3 times, then the run continues. A hook that hasn't settled within 30 seconds isn't tried again: the run continues without waiting for it. Each event has a stable `eventId`, so hooks can ignore repeated deliveries.
+
+- Use the hosted Knowledge pin budget for project-token apps. Upgrading raises the default from 500 to 2,000 tokens across all pinned pages. Changes apply on the next run after the scope cache refreshes (up to about 30 seconds). Local stores and older services still default to 500. ([#34172](https://github.com/mastra-ai/mastra/pull/34172))
+
+  To keep the previous budget, set `pinnedContext: { maxTokens: 500 }` on `PlatformKnowledge`. An explicit token budget takes precedence over the hosted setting.
+
+- Batched page chunks and notes during Knowledge re-embedding and grouped chunks when reconciling a page. Completed batches survive pauses. `reembed()` can report isolated rejected inputs to `onRejectedInput` for keyword-only handling instead of blocking activation. ([#34167](https://github.com/mastra-ai/mastra/pull/34167))
+
+  ```ts
+  await knowledge.reembed({
+    onRejectedInput: ({ kind, id }) => console.warn(`Keyword-only ${kind}: ${id}`),
+  });
+  ```
+
+- Fixed thread subscriptions staying open on the server when the client disconnected while the thread's history was still loading. They now close right away, and runs on the thread keep going. ([#34221](https://github.com/mastra-ai/mastra/pull/34221))
+
+  `agent.subscribeToThread()` also accepts an `abortSignal` to end a subscription, including while it is still loading history:
+
+  ```ts
+  const controller = new AbortController();
+  const subscription = await agent.subscribeToThread({
+    threadId: 'thread-1',
+    resourceId: 'user-1',
+    withInitialHistory: true,
+    abortSignal: controller.signal,
+  });
+  ```
+
+- Added Vault grants that hold several named secrets, such as a username and password. Tools use them by reference, so the values never reach the tool or the model. ([#34198](https://github.com/mastra-ai/mastra/pull/34198))
+
+  ```ts
+  const grant = await vault.grants.create({
+    orgId: 'default',
+    userId: 'user-1',
+    delegateAgentId: 'support-agent', // The agent whose tools may use it
+    label: 'Acme login',
+    hosts: ['api.acme.com'],
+    credential: { type: 'fields', values: { username, password } },
+  });
+
+  // Inside a tool
+  await ctx.vault.fetch('https://api.acme.com/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      username: `{{vault:${grant.id}.username}}`,
+      password: `{{vault:${grant.id}.password}}`,
+    }),
+  });
+  ```
+
+  References work in headers, JSON bodies and form bodies, and only for hosts the grant allows. Vault refuses references in headers it does not forward, such as `cookie`. Set `header` and `format` on the credential to send the fields as a header automatically.
+
+- Added a `vault` option to `Mastra`. Pass a `Vault` directly and read it back with `mastra.getVault()`: ([#34139](https://github.com/mastra-ai/mastra/pull/34139))
+
+  ```ts
+  import { Mastra } from '@mastra/core';
+  import { LocalEncryption, Vault } from '@mastra/core/vault/ee';
+
+  const mastra = new Mastra({
+    vault: new Vault({ storage, encryption: new LocalEncryption({ keys }) }),
+  });
+  ```
+
+  `vault.caller()` works out who a tool call acts as. By default that's the user set by your auth provider (the `MastraUser` the server stores after authenticating; a `user` key sent in the request body is ignored) and the running agent, in `orgId` (default `'default'`). Pass `scope` to choose the org, project, environment and principal yourself, or return `null` to deny access. With no user and no agent, the call gets no Vault access.
+
+  **Breaking (EE alpha):** the unused `toolScope` option on `VaultOptions` is removed. It never had an effect, so delete it. Use `scope` if you need to choose the caller yourself.
+
+  ```ts
+  // Before
+  new Vault({ storage, encryption, toolScope });
+
+  // After
+  new Vault({ storage, encryption });
+  // or, to pick the org/principal per call:
+  new Vault({
+    storage,
+    encryption,
+    scope: ({ agentId }) => (agentId ? { orgId, principal: { agentId } } : null),
+  });
+  ```
+
+- Added `requestCredentialTool`, which lets an agent ask the signed-in user for an API key or login while it works. The run pauses, the user's answer is saved to Vault, and the agent continues with a reference instead of the value. ([#34199](https://github.com/mastra-ai/mastra/pull/34199))
+
+  ```ts
+  import { Agent } from '@mastra/core/agent';
+  import { requestCredentialTool } from '@mastra/core/vault/ee';
+
+  const agent = new Agent({
+    id: 'billing',
+    name: 'Billing',
+    instructions: 'If a service needs a key, ask for it with request_credential.',
+    model: 'openai/gpt-5-mini',
+    tools: { request_credential: requestCredentialTool },
+  });
+  ```
+
+  Each request expires after 10 minutes, can be answered once, and only by the user who was asked. If a service rejects a credential saved this way, asking again replaces it for that user and agent, as long as the new request covers all of its hosts. Credentials added another way, such as a `static` grant, are never replaced; the new answer is refused instead. Requires `vault` and `storage` on `Mastra`.
+
+- Tools can now call APIs with Vault credentials through `ctx.vault.fetch`. Vault attaches the credential for the request host; the tool only gets the `Response`. ([#34140](https://github.com/mastra-ai/mastra/pull/34140))
+
+  ```ts
+  const listRepos = createTool({
+    id: 'list-repos',
+    description: 'List GitHub repositories',
+    execute: async (_input, ctx) => {
+      const res = await ctx.vault!.fetch('https://api.github.com/user/repos');
+      return res.json();
+    },
+  });
+  ```
+
+  `ctx.vault` is set when `Mastra` has a `vault`. Each tool call gets its own session, opened on the first `fetch` and ended when the call finishes, even if it throws. Calls with no authenticated user and no agent throw `VaultUnavailableError`. Audit records include `context: { toolName, agentId, runId }`.
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`0f06e84`](https://github.com/mastra-ai/mastra/commit/0f06e842854f46569941537aa2f87e5c973f3eb0))
+
+- Fixed a reply being saved twice when a run is canceled while a tool is running. The text a step already saved is no longer added to memory again. ([#32124](https://github.com/mastra-ai/mastra/issues/32124)) ([#34224](https://github.com/mastra-ai/mastra/pull/34224))
+
+- Fixed `CompositeFilesystem` not finding any files through a filesystem mounted at `/`. A root mount now serves every path that no other mount claims, and listing a directory shows its files together with any mounts below it. ([#34228](https://github.com/mastra-ai/mastra/pull/34228))
+
+  Channel attachments are now saved into a writable `/` mount when no other mount is writable.
+
+- Fixed the thinking level being stuck on "Off" for Snowflake Cortex models. GPT and Claude models on Cortex that support reasoning now offer low, medium and high, and the chosen level is sent with each request. ([#34222](https://github.com/mastra-ai/mastra/pull/34222))
+
+  Factory web chat also no longer sends a thinking level above what the provider accepts. For example, "Extra high" is sent as high on Cortex and Groq.
+
+- Fixed workflow steps retrying after remote cancellation or stopping early when another storage version had a run with the same ID. ([#34182](https://github.com/mastra-ai/mastra/pull/34182))
+
+- Fixed durable agents sending the structured output schema with its fields in a different order after the first step when runs are stored in Postgres. Every step now sends the fields in the order you declared them, which keeps provider prompt caching working. ([#34223](https://github.com/mastra-ai/mastra/pull/34223))
+
+- Fixed `beforeToolCall` and `afterToolCall` hooks passed to `new Agent()` being skipped when a durable agent's tool ran in a different process from the one that started the run. ([#34211](https://github.com/mastra-ai/mastra/pull/34211))
+
+- Fixed `dountil` and `dowhile` loops in evented workflows when the loop body is a nested workflow that suspends. After each resume, the loop condition now receives the correct `iterationCount`. Before this fix, the count either restarted at 1, so a count-based loop never finished, or used the nested workflow's own loop count, so the outer loop could end too early. ([#34212](https://github.com/mastra-ai/mastra/pull/34212))
+
+- Fixed parallel branches in evented workflows undoing each other's state changes. When one branch called `setState({ ...state, flagged: true })`, it also wrote back its old copy of every other key, which could overwrite a value another branch had just set. Now only the keys a branch changed are saved, as in the default engine. ([#34216](https://github.com/mastra-ai/mastra/pull/34216))
+
+- Keep Knowledge importer saves batched when pages move under a late parent. Gather links to the moving pages and split large groups inside the same transaction. ([#34161](https://github.com/mastra-ai/mastra/pull/34161))
+
+- Fixed goals pausing without a decision when the agent uses observational memory with `retrieval`. The built-in goal judge was given the agent's `recall` tool and could spend all its steps on it. The judge no longer gets the agent's memory tools. Tools set in `goal.tools` still work. ([#34206](https://github.com/mastra-ai/mastra/pull/34206))
+
+- Fixed nullable tool fields being sent to Gemini with the unsupported `nullable` keyword when using AI SDK 7 Google models. They are now sent as standard JSON Schema null types. This also covers the fields that `autoResumeSuspendedTools` adds to every tool. Older AI SDK versions are unchanged. ([#34226](https://github.com/mastra-ai/mastra/pull/34226))
+
+- Fixed a failed first workflow save leaving a pending run in memory on both execution engines. ([#34181](https://github.com/mastra-ai/mastra/pull/34181))
+
+- Fixed the `knowledge_search` tool description telling agents that search was keyword-only when results were also ranked by meaning. The description now reads the same whether or not semantic search is set up, and it notes that paged search can return fewer items than an unpaged search. ([#34148](https://github.com/mastra-ai/mastra/pull/34148))
+
+- Fixed `LocalFilesystem.moveFile` deleting files when moving a directory with `{ recursive: true, overwrite: false }`. If the destination already exists, it now throws `FileExistsError` and leaves both directories unchanged. Previously it merged the directories and deleted any source file whose name was already taken. ([#34158](https://github.com/mastra-ai/mastra/pull/34158))
+
+- Fixed `run.timeTravel()` restarting a `dountil` or `dowhile` loop's `iterationCount` at 1 when you recover a failed or suspended iteration. The loop now continues from that iteration's count and input, so loops that stop on `iterationCount` no longer run extra iterations. To use a different input, pass `inputData` or the previous step's `output` in `context`. ([#34214](https://github.com/mastra-ai/mastra/pull/34214))
+
+  You can also set the count yourself with `metadata.iterationCount` in the step's `context`. It must be a positive integer. `timeTravel()` now throws an error for any other value, which it previously ignored.
+
+  Time travelling to a loop that already finished still replays the whole loop.
+
+- Fixed missing channel webhook routes for agents exposed by an MCP server. When `new Mastra()` received both `mcpServers` and `server`, the webhook routes of those agents were dropped, so channel messages never reached them. ([#34164](https://github.com/mastra-ai/mastra/pull/34164))
+
+- Report the fallback category, moves and incoming link visits when a Knowledge importer write transaction times out. PostgreSQL also reports the statement count for that transaction. ([#34174](https://github.com/mastra-ai/mastra/pull/34174))
+
+- Choosing `xhigh` thinking for Claude Mythos 5, 5.1 and 5.2 now sends `xhigh` instead of silently sending `high`. ([#34252](https://github.com/mastra-ai/mastra/pull/34252))
+
+- Fixed a failed nested workflow losing the state its completed steps had set. The parent run's result now includes that state when you pass `outputOptions: { includeState: true }`, so you can see what was done before the failure. ([#34213](https://github.com/mastra-ai/mastra/pull/34213))
+
+- Fixed recovered durable agent runs announcing a suspension before it was saved. Answering a question right after a crash recovery no longer fails because the suspended run can't be found. ([#34179](https://github.com/mastra-ai/mastra/pull/34179))
+
+- Fixed a rejected durable agent resume changing the `requestContext` you passed in. If the resume is refused, for example because access is denied or the tool call ID is wrong, your context keeps its original values and can safely be reused. ([#34207](https://github.com/mastra-ai/mastra/pull/34207))
+
+- Fixed `workflow.createRun({ runId, resourceId })` ignoring `resourceId` when the run was still in memory. The returned run now has the `resourceId` you pass, the same as when it is loaded from storage. Reopening a run without a `resourceId` still keeps its current one. ([#34185](https://github.com/mastra-ai/mastra/pull/34185))
+
+- Fixed system messages added in `processInputStep` leaking into every step after a suspended agent run is resumed. The resumed run now starts from the same system messages the suspended run did, so each step gets only the messages its own processors add. ([#34189](https://github.com/mastra-ai/mastra/pull/34189))
+
+- Fixed `approveToolCall()` and `declineToolCall()` throwing `AGENT_RESUME_NO_SNAPSHOT_FOUND` on an `Agent` that isn't registered on a `Mastra` instance. The suspended run is now kept in the agent's in-memory store, so approval works without `new Mastra({ storage })`. Tools on such an agent still run without a Mastra. ([#34102](https://github.com/mastra-ai/mastra/pull/34102))
+
+- Fixed messages sent from another process throwing an error when the thread is still held by a suspended run that was released from memory. They now return `{ action: 'blocked', reason: 'thread-blocked', runId }`, the same as a message sent from the process that owns the thread, so you can handle both cases the same way and retry later. ([#34215](https://github.com/mastra-ai/mastra/pull/34215))
+
+- Trimming trailing slashes from skill paths, MCP skill roots and identity discovery URLs now runs in linear time. Very long runs of slashes could previously make these lookups slow. ([#34118](https://github.com/mastra-ai/mastra/pull/34118))
+
+- Vault now removes the credential it sent from API responses, so an API that echoes a key back cannot leak it to a tool or model. Matches in the body, headers and status text become `[vault:redacted]`, including JSON, URL, form, HTML and base64 forms. Streaming responses still stream. ([#34197](https://github.com/mastra-ai/mastra/pull/34197))
+
+  Values shorter than 4 characters are not removed. `ctx.vault.fetch` returns 502 for a response whose content encoding it cannot read. The proxy path, `vault.fetch({ token, request })`, passes those bodies through still encoded and without checking them.
+
+- Updated dependencies [[`157425a`](https://github.com/mastra-ai/mastra/commit/157425a4cb4fd3247bcf4ae52441fd591b762879)]:
+  - @mastra/schema-compat@1.5.0-alpha.2
+
 ## 1.92.0-alpha.9
 
 ### Patch Changes
