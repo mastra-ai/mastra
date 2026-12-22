@@ -136,8 +136,8 @@ interface ThreadAdmission {
   threadId: string;
   resourceId: string;
   fence: RunFence;
-  /** The thread's existing wait for a run that holds it, until that run ends. */
-  waitForHolder: (runId: string) => Promise<unknown>;
+  /** The thread's existing wait for a run that holds it, until that run ends or parks. `live`: its claim was live. */
+  waitForHolder: (runId: string, live: boolean) => Promise<unknown>;
   /**
    * The existing nonforced recovery of a crashed run of agent `agentId`, for a `recover` verdict. Settles when that
    * attempt is over, `false` when this process can't recover the run. A recovery's own admission refuses before it
@@ -156,8 +156,8 @@ export interface ThreadAdmissionRun {
   executionFence: ExecutionFence;
   /** Reads `threadAdmissionStore` for the run's memory. */
   admissionStore: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>;
-  /** The thread's existing wait for a run that holds it, until that run ends. */
-  waitForHolder: (thread: { threadId: string; resourceId: string }, runId: string) => Promise<unknown>;
+  /** The thread's existing wait for a run that holds it, until that run ends or parks. `live`: its claim was live. */
+  waitForHolder: (thread: { threadId: string; resourceId: string }, runId: string, live: boolean) => Promise<unknown>;
   /** The existing nonforced recovery of a crashed run of agent `agentId`; `false` when it can't be recovered here. */
   recoverHolder: (runId: string, agentId: string) => Promise<boolean>;
   abortSignal?: AbortSignal;
@@ -1125,7 +1125,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
         store,
         fence,
         mode,
-        waitForHolder: holder => run.waitForHolder(thread, holder),
+        waitForHolder: (holder, live) => run.waitForHolder(thread, holder, live),
       });
   }
 
@@ -1193,7 +1193,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
         }
       }
       // A declined retirement waits too: another run is taking the holder over, or the holder itself continues.
-      await untilAborted(admission.waitForHolder(holder), abortSignal);
+      await untilAborted(admission.waitForHolder(holder, verdict.kind === 'wait'), abortSignal);
     }
   }
 
