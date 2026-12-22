@@ -445,6 +445,7 @@ describe('Knowledge semantic search over sequence items', () => {
       standardSchemaToJSONSchema(tool.inputSchema as never, { io: 'input' }),
     ]);
     expect(text).toContain('A search term or short phrase.');
+    expect(text).toContain('Paged search can return fewer items than an unpaged search for the same query.');
     expect(text).not.toMatch(/keyword|meaning|semantic|hybrid/i);
   });
 
