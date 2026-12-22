@@ -85,6 +85,11 @@ type TruncationState = {
    * on offer and the file are unchanged.
    */
   files?: Map<string, ResultFile>;
+  /**
+   * Whether each tool result measured in this request is over the budget, by its text. A result
+   * is in the prompt of every later step, so it is measured once.
+   */
+  sizes?: Map<string, boolean>;
 };
 
 /** A tool result in the prompt that is over budget, with the value the model would have been sent. */
@@ -166,7 +171,7 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
 
     // A result in a workspace file is read with the workspace file tools: there is no reader to add.
     if (this.storage === 'workspace') return;
-    if (!this.hasLargeResult(messages)) return;
+    if (!this.hasLargeResult(messages, stepState)) return;
     if (this.storage === 'auto') {
       const { filesystem, readTool } = fileAccess(await agent?.getWorkspace({ requestContext }), this.directory);
       if (filesystem && isOffered(readTool, tools, activeTools)) return;
@@ -197,7 +202,7 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
     if (!isOffered(READ_TOOL_RESULT_TOOL_NAME, tools, activeTools)) return;
 
     const previews = new Map<LanguageModelV2ToolResultPart, string>();
-    for (const result of this.largeResults(prompt, [READ_TOOL_RESULT_TOOL_NAME])) {
+    for (const result of this.largeResults(prompt, [READ_TOOL_RESULT_TOOL_NAME], state)) {
       const lines = this.toLines(result);
       results.set(result.part.toolCallId, lines);
       previews.set(result.part, this.preview(result.part.toolCallId, lines));
@@ -222,7 +227,7 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
     if (this.storage === 'auto' && !(filesystem && canRead)) return;
 
     // What the model reads back from a result file is never itself written to a file.
-    const large = this.largeResults(prompt, [readTool, grepTool]);
+    const large = this.largeResults(prompt, [readTool, grepTool], state);
     if (large.length === 0) return;
 
     if (!filesystem) {
@@ -268,14 +273,14 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
   }
 
   /** Tool results in the prompt that are over budget, leaving out what the `readers` returned. */
-  private largeResults(prompt: LanguageModelV2Prompt, readers: string[]): LargeResult[] {
+  private largeResults(prompt: LanguageModelV2Prompt, readers: string[], state: TruncationState): LargeResult[] {
     const large: LargeResult[] = [];
     for (const message of prompt) {
       if (message.role !== 'tool') continue;
       for (const part of message.content) {
         if (part.type !== 'tool-result' || readers.includes(part.toolName)) continue;
         const visible = modelVisibleText(part.output);
-        if (visible === undefined || estimateTokenCount(visible.serialized) <= this.maxTokens) continue;
+        if (visible === undefined || !this.isOverBudget(visible.serialized, state)) continue;
         large.push({ part, ...visible });
       }
     }
@@ -287,7 +292,7 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
    * the same value the prompt will carry (the `toModelOutput` mapping when there is one), so the
    * reader is only offered when a result is likely to be over budget.
    */
-  private hasLargeResult(messages: MastraDBMessage[]): boolean {
+  private hasLargeResult(messages: MastraDBMessage[], state: TruncationState): boolean {
     for (const message of messages) {
       const parts = message.content?.parts;
       if (!Array.isArray(parts)) continue;
@@ -297,10 +302,26 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
         if (invocation.state !== 'result' || invocation.toolName === READ_TOOL_RESULT_TOOL_NAME) continue;
         const value = readModelOutput(part.providerMetadata) ?? invocation.result;
         const serialized = typeof value === 'string' ? value : safeStringify(value);
-        if (serialized && estimateTokenCount(serialized) > this.maxTokens) return true;
+        if (serialized && this.isOverBudget(serialized, state)) return true;
       }
     }
     return false;
+  }
+
+  /**
+   * Whether `text` is over the token budget. The answer is kept for the request under the text
+   * itself, so a result that changes is measured again and one that does not is measured once.
+   */
+  private isOverBudget(text: string, state: TruncationState): boolean {
+    // The estimate is at most two tokens a character, so short text needs no estimate.
+    if (text.length * 2 <= this.maxTokens) return false;
+    const sizes = (state.sizes ??= new Map());
+    let over = sizes.get(text);
+    if (over === undefined) {
+      over = estimateTokenCount(text) > this.maxTokens;
+      sizes.set(text, over);
+    }
+    return over;
   }
 
   private createReader(results: Map<string, ResultLine[]>) {

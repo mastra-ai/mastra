@@ -443,6 +443,17 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
     expect(await request(processor, 'small', { workspace: workspace() })).toBe('small');
   });
 
+  it('measures a result again when the same tool call id carries a different one later in the request', async () => {
+    const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
+    const state = {};
+
+    // A size is remembered for the request, by the result's text and not by its tool call id.
+    expect(await request(processor, 'small', { state })).toBe('small');
+    expect(await request(processor, rows('row'), { state })).toMatch(/^Full result saved to /);
+    expect(await request(processor, 'small', { state })).toBe('small');
+    expect(await request(processor, rows('row'), { state })).toMatch(/^Full result saved to /);
+  });
+
   it('keeps two results that share a tool call id in separate files', async () => {
     // Some providers number tool calls from 1 in every thread, and both results come from one tool.
     const processor = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
