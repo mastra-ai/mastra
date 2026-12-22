@@ -4,24 +4,24 @@
  */
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { EventEmitterPubSub } from '../../events/event-emitter';
-import { Mastra } from '../../mastra';
-import { MockMemory } from '../../memory/mock';
-import { InMemoryStore } from '../../storage';
-import type { WorkflowsStorage } from '../../storage';
-import { InMemoryDB } from '../../storage/domains/inmemory-db';
-import { InMemoryMemory } from '../../storage/domains/memory/inmemory';
-import { RUN_FENCE_CONFLICT_ERROR_ID } from '../../storage/run-fencing';
-import type { WorkflowRunState } from '../../workflows/types';
-import { createSignal } from '../signals';
-import { CallMemory } from '../thread-hold';
-import { AgentThreadLeaseConflictError } from '../thread-stream-runtime';
-import { DurableStepIds } from './constants';
-import { DefaultAgentExecutionEngine } from './execution-engine';
-import { EXECUTION_ABANDONED_ERROR_ID, ExecutionFence } from './execution-fence';
-import { CONSUMED_SIGNAL_IDS_KEY } from './stored-signal-drain';
-import { ThreadStoreLookup } from './thread-admission';
-import type { SignalRunAdmissionStore, StoredStartInput } from './thread-admission';
+import { EventEmitterPubSub } from '../../../events/event-emitter';
+import { Mastra } from '../../../mastra';
+import { MockMemory } from '../../../memory/mock';
+import { InMemoryStore } from '../../../storage';
+import type { WorkflowsStorage } from '../../../storage';
+import { InMemoryDB } from '../../../storage/domains/inmemory-db';
+import { InMemoryMemory } from '../../../storage/domains/memory/inmemory';
+import { RUN_FENCE_CONFLICT_ERROR_ID } from '../../../storage/run-fencing';
+import type { WorkflowRunState } from '../../../workflows/types';
+import { createSignal } from '../../signals';
+import { CallMemory } from '../../thread-hold/call-memory';
+import { AgentThreadLeaseConflictError } from '../../thread-stream-runtime';
+import { DurableStepIds } from '../constants';
+import { DefaultAgentExecutionEngine } from '../execution-engine';
+import { EXECUTION_ABANDONED_ERROR_ID, ExecutionFence } from '../execution-fence';
+import { CONSUMED_SIGNAL_IDS_KEY } from '../stored-signal-drain';
+import { ThreadStoreLookup } from './thread-store-lookup';
+import type { SignalRunAdmissionStore, StoredStartInput } from './thread-store-lookup';
 import { ThreadTurn } from './thread-turn';
 import type { ThreadTurnOptions } from './thread-turn';
 
@@ -123,7 +123,7 @@ describe('ThreadStoreLookup', () => {
 
   it('keeps the thread lease for in-memory stores that come from another copy of the package', async () => {
     vi.resetModules();
-    const otherCopy = await import('../../storage/mock');
+    const otherCopy = await import('../../../storage/mock');
     const storage = new otherCopy.InMemoryStore() as unknown as InMemoryStore;
     expect(storage).not.toBeInstanceOf(InMemoryStore);
 

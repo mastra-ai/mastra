@@ -17,7 +17,7 @@ import type { DurableRunScopeGrant } from '../scopes';
 import { intersectDurableRunScopeGrants } from '../scopes';
 import type { AgentRunRecord } from '../streams/run-records';
 import { durableReplayOwnerKey, readAgentRunRecord, readDurableReplayOwner } from '../streams/run-records';
-import type { ThreadHold, ThreadHoldOptions } from '../thread-hold';
+import type { ThreadHold, ThreadHoldOptions } from '../thread-hold/thread-hold';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import {
   AGENT_STREAM_TOPIC,
@@ -32,7 +32,6 @@ import {
   markErrorForStreamRejection,
   RECOVER_SHUTDOWN_ERROR_ID,
 } from './constants';
-import { DurableThreadHold } from './durable-thread-hold';
 import type { UntrackedRunLiveness } from './execution-fence';
 import {
   DurableExecutionFenceError,
@@ -52,7 +51,7 @@ import { getRunRegistryEntry } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun, savedWorkflowState } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
-import type { ThreadStoreFinder } from './thread-admission';
+import { DurableThreadHold } from './thread-hold/durable-thread-hold';
 import {
   isActiveSnapshot,
   lastIterationRunId,
@@ -60,8 +59,9 @@ import {
   loadLoopSnapshot,
   loadParkedSnapshot,
   savedRunInput,
-} from './thread-holder';
-import type { EnteringRun } from './thread-turn';
+} from './thread-hold/saved-run';
+import type { ThreadStoreFinder } from './thread-hold/thread-store-lookup';
+import type { EnteringRun } from './thread-hold/thread-turn';
 import type {
   DurableAgentActiveRun,
   DurableAgentListActiveRunsOptions,

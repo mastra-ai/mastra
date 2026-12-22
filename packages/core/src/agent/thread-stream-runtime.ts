@@ -62,7 +62,7 @@ import type { ThreadSignalsStore } from './stored-signals';
 import { publishSignalAvailable } from './streams/abort-transport';
 import { hasDurableExecution } from './streams/execution-capability';
 import { createThreadHistoryFilter, getPartProducedAt, stampPartProducedAt } from './thread-history';
-import type { HeldThread } from './thread-hold';
+import type { HeldThread } from './thread-hold/thread-hold';
 import { onThreadMessagesSaved } from './thread-saves';
 import { AGENT_THREAD_KEY_SEPARATOR, agentThreadStreamKey, agentThreadStreamTopicForKey } from './thread-stream-topic';
 import type {
@@ -1691,7 +1691,7 @@ export class AgentThreadStreamRuntime {
 
   // The next methods are for `ThreadHold` only.
 
-  /** @internal */
+  /** @internal Legacy, for `LeaseThreadHold`. */
   giveBackLease({ pubsub, key }: HeldThread, runId: string, owner?: string): void {
     this.#releaseThreadLease(pubsub, key, runId, owner);
   }
