@@ -228,10 +228,11 @@ import type {
   TerminalPublishWrapper,
   ThreadAdmissionRun,
 } from './durable/execution-engine';
-import type { DurableExecutionClaim, ExecutionFence, UntrackedRunLiveness } from './durable/execution-fence';
+import type { DurableExecutionClaim, UntrackedRunLiveness } from './durable/execution-fence';
 import {
   EXECUTION_ABANDONED_ERROR_ID,
   EXECUTION_CONFLICT_ERROR_ID,
+  ExecutionFence,
   fencePubSub,
   getExecutionClaim,
   setExecutionClaim,
@@ -10960,39 +10961,7 @@ export class Agent<
   }
 
   abortThreadStream(options: AgentAbortThreadOptions): boolean {
-    const passedOn = this.__abortRunPastParked(options);
-    if (!passedOn) return this.#abortThreadStreamNow(options);
-    // The synchronous API cannot wait for the store to say which run holds the thread.
-    void passedOn
-      .then(stopped => stopped || this.#abortThreadStreamNow(options))
-      .catch(error => {
-        this.#mastra?.getLogger?.()?.warn?.('Failed to abort the thread run past a parked one', {
-          agentId: this.id,
-          threadId: options.threadId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
-    return false;
-  }
-
-  /**
-   * Stops the run that took the thread over from an admitted run parked here: that one is the running reply then, and
-   * stopping the parked one would cancel its approval. Only the store tells, since this process may not have heard of
-   * the takeover. Resolves `false` when no other run holds the thread, so the parked one is the one to stop;
-   * `undefined` without a parked run here.
-   * @internal
-   */
-  __abortRunPastParked(options: AgentAbortThreadOptions): Promise<boolean> | undefined {
-    const pubsub = this.getPubSub();
-    const parked = agentThreadStreamRuntime.parkedAdmittedRun(options, pubsub);
-    if (!parked) return undefined;
-    const asked = { ...options, requestContext: options.requestContext ?? parked.requestContext };
-    return this.#threadHolderRunId(asked)
-      .catch(() => undefined)
-      .then(holder => !!holder && holder !== parked.runId && this.#abortThreadHolder(holder, options));
-  }
-
-  #abortThreadStreamNow(options: AgentAbortThreadOptions): boolean {
+    if (this.__abortParkedOrItsSuccessor(options)) return true;
     const holderOptions = this.#abortOfThreadHolder(options);
     const aborted = this.#abortThreadStreamLocally(options);
     // The synchronous API cannot report the asynchronous lease-owner lookup.
@@ -11006,6 +10975,39 @@ export class Agent<
       });
     }
     return aborted;
+  }
+
+  /**
+   * Stops an admitted run parked here or, when another run took the thread over from it, that one: it is the running
+   * reply then, and stopping the parked one would cancel its approval. Only the store tells, since this process may not
+   * have heard of the takeover, so the stop goes on in the background. A turn started here after the stop takes the
+   * thread over from the parked run too, and is no target. `undefined` without a parked run here.
+   * @internal
+   */
+  __abortParkedOrItsSuccessor(options: AgentAbortThreadOptions): Promise<boolean> | undefined {
+    const pubsub = this.getPubSub();
+    const parked = agentThreadStreamRuntime.beginParkedStop(options, pubsub);
+    if (!parked) return undefined;
+    const before = ExecutionFence.localRunIds();
+    const startedSince = (runId: string) =>
+      !before.has(runId) && (!!ExecutionFence.getLocalActive(runId) || parked.isRunHere(runId));
+    const requestContext = options.requestContext ?? parked.requestContext;
+    return this.#threadHolderRunId({ ...options, requestContext })
+      .catch(() => undefined)
+      .then(holder => {
+        if (!holder || holder === parked.runId || startedSince(holder))
+          return parked.agent.abortRunStream(parked.runId);
+        parked.keepAnswerable();
+        return this.#abortThreadHolder(holder, options);
+      })
+      .catch(error => {
+        this.logger.warn('Failed to abort the run of a thread with a parked run', {
+          agentId: this.id,
+          threadId: options.threadId,
+          error,
+        });
+        return false;
+      });
   }
 
   #abortThreadStreamLocally(options: AgentAbortThreadOptions): boolean {
@@ -11157,7 +11159,8 @@ export class Agent<
   /** @internal Abort the thread's run even when another process executes it, reporting whether one was asked to stop. */
   async __abortThreadStreamAcrossProcesses(options: AgentAbortThreadOptions): Promise<boolean> {
     if (!this.#engine().abortsRemoteExecutors) return this.abortThreadStream(options);
-    if (await this.__abortRunPastParked(options)) return true;
+    const stopping = this.__abortParkedOrItsSuccessor(options);
+    if (stopping) return stopping;
     const holderOptions = this.#abortOfThreadHolder(options);
     const aborted = this.#abortThreadStreamLocally(options);
     if (aborted || options.localOnly) return aborted;

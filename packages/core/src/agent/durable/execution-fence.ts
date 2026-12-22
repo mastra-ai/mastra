@@ -1090,6 +1090,11 @@ export class ExecutionFence implements RunFenceScope {
     return activeFenceByRunId.get(runId);
   }
 
+  /** The runs {@link getLocalActive} answers for now. */
+  static localRunIds(): ReadonlySet<string> {
+    return new Set(activeFenceByRunId.keys());
+  }
+
   /** The claim to carry on the run's RequestContext. */
   get claim(): DurableExecutionClaim {
     return {

@@ -684,6 +684,81 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     await expect.poll(() => memoryStore.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
   }, 30_000);
 
+  // A stop asks the store who holds the thread before it cancels a parked approval. What the caller does right after the
+  // stop must not become its target: here the store answers only once the caller's next turn has the thread.
+  describe.each(['abortThreadStream', 'subscription'] as const)('a stop of a parked approval through %s', via => {
+    const target = { resourceId: memory.resource, threadId: memory.thread };
+    const parkedAndFollowed = async () => {
+      const storage = new InMemoryStore();
+      const refunds: string[] = [];
+      const agent = startRefundMastra(engine, storage, refunds);
+      const { store, admit } = await watchAdmissions(storage);
+      const runId = await parkOnRefund(agent, storage);
+      const subscription = await agent.subscribeToThread(target);
+      let answer!: () => void;
+      const held = new Promise<void>(resolve => (answer = resolve));
+      const read = store.getSignalRun.bind(store);
+      const stop = (options: { clearPendingSignals?: boolean } = {}) => {
+        // Only the stop's own read waits.
+        vi.spyOn(store, 'getSignalRun').mockImplementationOnce(async args => {
+          await held;
+          return read(args);
+        });
+        return via === 'subscription'
+          ? subscription.abort(options)
+          : agent.abortThreadStream({ ...target, ...options });
+      };
+      const approvalIsGone = async () => {
+        await expect(
+          agent.approveToolCall({ runId, toolCallId: 'call-refund', memory }).then(output => textOf(output)),
+        ).rejects.toThrow();
+        expect(refunds).toEqual([]);
+        await expect.poll(() => read({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+        expect(await store.listPendingSignals({ threadId: memory.thread })).toEqual([]);
+        subscription.unsubscribe();
+      };
+      return { agent, store, admit, stop, answer, approvalIsGone };
+    };
+
+    it('followed at once by a new turn cancels the approval and not that turn', async () => {
+      const { agent, admit, stop, answer, approvalIsGone } = await parkedAndFollowed();
+      const admissions = admit.mock.results.length;
+      expect(stop()).toBe(true);
+      const next = agent.stream('Hello', { memory });
+      await expect
+        .poll(async () => (await admit.mock.results.slice(admissions).at(-1)?.value)?.acquired, { timeout: 10_000 })
+        .toBe(true);
+      answer();
+      expect(await textOf(await next)).toBe('noted');
+      await approvalIsGone();
+    }, 30_000);
+
+    it('followed at once by the approval refunds nothing', async () => {
+      const { stop, answer, approvalIsGone } = await parkedAndFollowed();
+      expect(stop()).toBe(true);
+      // Asked before the store answered the stop, and again once the stop is done.
+      const approving = approvalIsGone();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      answer();
+      await approving;
+    }, 30_000);
+
+    it('followed at once by a message cancels the approval, and the message is answered', async () => {
+      const { agent, store, stop, answer, approvalIsGone } = await parkedAndFollowed();
+      expect(stop({ clearPendingSignals: true })).toBe(true);
+      const sent = agent.sendMessage('Hello', target);
+      void sent.accepted.catch(() => {});
+      await new Promise(resolve => setTimeout(resolve, 100));
+      answer();
+      await expect
+        .poll(async () => JSON.stringify((await store.listMessages({ ...target, perPage: false })).messages), {
+          timeout: 10_000,
+        })
+        .toContain('noted');
+      await approvalIsGone();
+    }, 30_000);
+  });
+
   // A run parked long enough loses its registry entry here, and the approval rebuilds it from the stored run.
   it('an approval whose run lost its registry entry refunds once and frees the thread', async () => {
     const storage = new InMemoryStore();

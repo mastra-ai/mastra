@@ -1907,16 +1907,14 @@ describe('a thread runs one turn at a time across servers', () => {
       );
 
       // The turn that waited is the running reply now, on every server: a stop is for it, not for the run it waited for.
-      // A synchronous stop can't wait for the store to say which run that is, so it answers `false` and stops it after.
       it.each([
-        ['the abort route', 'owner', undefined, true],
-        ['the abort route', 'other', undefined, true],
-        ['abortThreadStream()', 'owner', 'abortThreadStream', false],
-        // It heard the turn that waited register, so it asks that one at once.
-        ['a subscription', 'owner', 'subscription', true],
+        ['the abort route', 'owner', undefined],
+        ['the abort route', 'other', undefined],
+        ['abortThreadStream()', 'owner', 'abortThreadStream'],
+        ['a subscription', 'owner', 'subscription'],
       ])(
         'a stop through %s on the server %s stops the turn that waited, and the approval works after it',
-        async (_, asked, via, aborted) => {
+        async (_, asked, via) => {
           const { d, owner, servers, parked } = await parkWithWaiters([
             { on: 'other', cmd: { text: 'direct: hello' } },
           ]);
@@ -1930,7 +1928,7 @@ describe('a thread runs one turn at a time across servers', () => {
           }
           const stopped = servers.other!.next('done');
           server.send({ cmd: 'abort', ...d.thread, via });
-          expect(await server.next('abort')).toMatchObject({ aborted });
+          expect(await server.next('abort')).toMatchObject({ aborted: true });
           expect(await d.closed('B')).toMatchObject({ aborted: true });
           expect((await stopped).reply).toBe('');
 
@@ -1989,7 +1987,7 @@ describe('a thread runs one turn at a time across servers', () => {
             await until(() => owner.all('sub')[0], 'the client to follow the thread');
           }
           owner.send({ cmd: 'abort', ...d.thread, via });
-          expect(await owner.next('abort')).toMatchObject({ aborted: via === undefined });
+          expect(await owner.next('abort')).toMatchObject({ aborted: true });
           const ended = servers.other!.next('done');
           d.release('prepare');
           await ended;
