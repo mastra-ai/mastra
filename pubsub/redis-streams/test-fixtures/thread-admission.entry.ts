@@ -76,7 +76,7 @@ const readOnlyMemory = { ...memory, options: { readOnly: true } };
 /** The own context of a request to agent `id`, new for every call as a server makes one. */
 const requestFields = (id: string) => ({ tenant: 'acme', agent: id });
 const caller = (id = 'support') =>
-  env.FUNCTION_MEMORY ? { requestContext: new RequestContext(Object.entries(requestFields(id))) } : {};
+  env.FUNCTION_MEMORY ? { requestContext: new RequestContext<unknown>(Object.entries(requestFields(id))) } : {};
 
 const emit = (type: string, data: Record<string, unknown> = {}) =>
   process.stdout.write(`${JSON.stringify({ type, at: Date.now(), ...data })}\n`);
