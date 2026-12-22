@@ -11,7 +11,10 @@ export type PickedThreadHold = ThreadHold | Promise<ThreadHold>;
 
 /** How an agent's runs hold one thread. The agent's execution engine picks the class. */
 export interface ThreadHold {
-  /** Whether runs on this thread take the legacy thread lease, which the runtime renews and releases. */
+  /**
+   * Whether runs on this thread take the legacy thread lease, which the runtime renews and releases.
+   * Not an `instanceof` check, because a hold can come from another copy of this package.
+   */
   readonly usesLease: boolean;
 
   /** The run on the thread that still executes or is parked. */
