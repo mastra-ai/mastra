@@ -190,6 +190,46 @@ describe.each(['durable', 'evented'] as const)(
       ).rejects.toThrow(FGADeniedError);
     });
 
+    it.each(
+      (['warm', 'cold'] as const).flatMap(mode =>
+        (['unknown tool call', 'invalid data', 'denied'] as const).map(reason => ({ mode, reason })),
+      ),
+    )(
+      "$mode, $reason: a rejected resume leaves the caller's request context as it was (#32663)",
+      async ({ mode, reason }) => {
+        const run = await suspendIn(mode, engine, true);
+        const callerMemory = { resourceId: 'caller' };
+        const requestContext = new RequestContext<unknown>([
+          ['user', { id: reason === 'denied' ? 'denied' : 'allowed' }],
+          ['caller', 'value'],
+          ['MastraMemory', callerMemory],
+        ]);
+        const before = [...requestContext.entries()];
+
+        await expect(
+          run.agent.resume(
+            run.runId,
+            { confirmed: reason === 'invalid data' ? 'yes' : true },
+            { requestContext, toolCallId: reason === 'unknown tool call' ? 'call-unknown' : 'call-1' },
+          ),
+        ).rejects.toThrow();
+
+        expect([...requestContext.entries()]).toEqual(before);
+        expect(requestContext.get('MastraMemory')).toBe(callerMemory);
+
+        const retried = await run.agent.resumeStream(
+          { confirmed: true },
+          {
+            runId: run.runId,
+            toolCallId: 'call-1',
+            requestContext: new RequestContext<unknown>([['user', { id: 'allowed' }]]),
+          },
+        );
+        expect(await drain(retried)).toBe('done');
+        expect(run.seen).toEqual([{ confirmed: true, tenant: 'original' }]);
+      },
+    );
+
     it('cold untilIdle: leaves a resume whose re-entry rebuilds the tool to the tool-call step', async () => {
       const run = await suspend(engine);
       globalRunRegistry.clear();

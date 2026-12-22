@@ -71,6 +71,7 @@
     "@internal/types-builder": "workspace:*",
     "@internal/workflow-test-utils": "workspace:*",
     "@mastra/core": "workspace:*",
+    "@mastra/observability": "workspace:*",
     "@types/node": "22.20.8",
     "tsdown": "0.23.10",
     "typescript": "catalog:",

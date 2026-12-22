@@ -56,6 +56,7 @@ import type {
   DurableAgenticWorkflowInput,
   DurableToolCallInput,
 } from './types';
+import { runUsageOf, withRunUsage } from './utils/fire-run-hooks';
 import { readRunThread } from './utils/run-thread';
 import {
   createDurableAgenticWorkflow,
@@ -916,14 +917,15 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     if (typeof status === 'number') Object.assign(error, { status });
     if (typeof code === 'string' || typeof code === 'number') Object.assign(error, { code });
     if (typeof expose === 'boolean') Object.assign(error, { expose });
-    return error;
+    // Kept for onError, but hidden from callers that serialize the error.
+    return withRunUsage(error, runUsageOf(workflowError), false);
   }
   workflowExecutionError(workflowError: unknown, fallbackMessage: string): Error {
     const serialized = (workflowError ?? {}) as { code?: unknown; id?: unknown };
     if (serialized.code === DURABLE_STOP_WHEN_ERROR_ID || serialized.id === DURABLE_STOP_WHEN_ERROR_ID) {
       return this.workflowFailureError(workflowError, fallbackMessage);
     }
-    return getErrorFromUnknown(workflowError, { fallbackMessage });
+    return withRunUsage(getErrorFromUnknown(workflowError, { fallbackMessage }), runUsageOf(workflowError), false);
   }
 
   /**

@@ -1,4 +1,4 @@
-import { ApplicationFailure } from '@temporalio/client';
+import { ApplicationFailure, TimeoutFailure } from '@temporalio/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const executeChild = vi.fn();
@@ -21,6 +21,7 @@ vi.mock('@temporalio/workflow', async importOriginal => {
   return {
     ApplicationFailure,
     TemporalFailure,
+    CancellationScope: { nonCancellable: (fn: () => Promise<unknown>) => fn() },
     isCancellation: () => false,
     condition,
     defineQuery,
@@ -370,6 +371,28 @@ describe('temporal workflow runtime helper module', () => {
     await workflow({ inputData: { city: 'SF' } });
 
     expect(proxyActivities).toHaveBeenCalledWith({ startToCloseTimeout: '5 minutes' });
+  });
+
+  it('gives span Activities their own time limit and finishes a run when one times out', async () => {
+    const fetchWeather = vi.fn(async ({ inputData }) => inputData);
+    proxyActivities.mockReturnValue({
+      'fetch-weather': fetchWeather,
+      'mastra.span.start': async () => {
+        throw new TimeoutFailure(undefined, undefined, 'SCHEDULE_TO_CLOSE');
+      },
+    });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('weather-workflow', { startToCloseTimeout: '5 minutes' })
+      .then('fetch-weather')
+      .commit();
+
+    await expect(workflow({ inputData: { city: 'SF' }, tracing: {} })).resolves.toMatchObject({ status: 'success' });
+    expect(fetchWeather).toHaveBeenCalledTimes(1);
+    expect(proxyActivities).toHaveBeenCalledWith({
+      startToCloseTimeout: '10 seconds',
+      scheduleToCloseTimeout: '30 seconds',
+    });
   });
 
   it('executes child workflow entries through executeChild', async () => {

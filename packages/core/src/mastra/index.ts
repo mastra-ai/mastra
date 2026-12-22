@@ -9,6 +9,7 @@ import {
   getExecutingInstances,
   isDurableAgentExecutionDetached,
 } from '../agent/durable/run-registry';
+import type { RunHooks } from '../agent/run-hooks';
 import { hasDurableExecution } from '../agent/streams/execution-capability';
 import type { ExecutionEngineDefaults } from '../agent/streams/execution-policy';
 import { agentThreadStreamRuntime } from '../agent/thread-stream-runtime';
@@ -673,6 +674,16 @@ export interface Config<
   schedules?: SchedulesConfig<Mastra>;
 
   /**
+   * Callbacks for the runs of every agent registered on this instance, sub-agents included:
+   * step finish, finish, error, suspend and generated title. They run before an Agent's own
+   * `runHooks`, and each event carries `agentId`. On durable engines they run in whichever
+   * process runs the step, so they keep firing when the run moves to another process.
+   * Agents on Inngest don't call `onStepFinish` or `onFinish` yet, and call `onError` only for
+   * failures a model step reports, such as a failed model call or structured output that fails validation.
+   */
+  runHooks?: RunHooks;
+
+  /**
    * Platform channels for messaging integrations (Slack, Discord, etc.).
    * Routes are automatically registered and agents can reference channel configs.
    *
@@ -1247,6 +1258,7 @@ export class Mastra<
   #attachedChannelProviders = new WeakSet<ChannelProvider>();
   #schedules?: Schedules;
   #schedulesConfig?: SchedulesConfig<Mastra>;
+  #runHooks?: RunHooks;
   #environment?: string;
   #toolPayloadTransform?: ToolPayloadTransformPolicy;
   #workers: MastraWorker[] = [];
@@ -1702,6 +1714,15 @@ export class Mastra<
    */
   __getScheduleHooks(): ScheduleHooks<Mastra> | undefined {
     return this.#schedulesConfig;
+  }
+
+  /**
+   * The run hooks passed to `new Mastra()`. They apply to every registered agent's runs.
+   *
+   * @internal
+   */
+  __getRunHooks(): RunHooks | undefined {
+    return this.#runHooks;
   }
 
   /**
@@ -2190,6 +2211,7 @@ export class Mastra<
     this.#schedulerConfig = config?.scheduler;
     this.#notificationDispatchConfig = config?.notifications?.dispatch;
     this.#schedulesConfig = config?.schedules;
+    this.#runHooks = config?.runHooks;
 
     // Now add primitives - order matters for auto-registration
     // Tools and processors should be added before agents and MCP servers that might use them

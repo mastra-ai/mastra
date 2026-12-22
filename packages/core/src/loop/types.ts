@@ -388,6 +388,8 @@ export type LoopRun<Tools extends ToolSet = ToolSet, OUTPUT = undefined> = LoopO
     /** Pass a suspension chunk the step just emitted so the state reflects it. */
     serialize: (pendingSuspension?: { usage?: LanguageModelUsage }) => any;
     deserialize: (state: any) => void;
+    /** Untagged system messages every step starts from, before `processInputStep` adds its own. */
+    initialUntaggedSystemMessages?: ReturnType<MessageList['getSystemMessages']>;
   };
   methodType: ModelMethodType;
 };

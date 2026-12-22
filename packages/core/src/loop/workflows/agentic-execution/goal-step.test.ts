@@ -183,7 +183,7 @@ async function runGoalStep(
       generateId: () => 'response-2',
       threadId: THREAD_ID,
       resourceId: 'resource-1',
-      ...(opts?.useMemory ? { memory: { id: 'memory' } } : {}),
+      ...(opts?.useMemory ? { memory: { id: 'memory', getMergedThreadConfig: () => ({}) } } : {}),
     },
     agentId: 'agent',
     agentName: 'Agent',
