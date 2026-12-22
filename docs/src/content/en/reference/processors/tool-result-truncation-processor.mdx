@@ -236,7 +236,7 @@ The file holds the value the model would have seen, laid out the same way as the
 
 - **File names**: A file is named after the tool and a hash of its content. A result is written once, identical results share one file, and different results never do.
 - **Missing files**: When a file is gone on a later step or turn, for example because the sandbox was replaced, the processor writes it again from the stored result.
-- **Long lines**: A line too long for the workspace read tool to return in one call is split across lines in the file. Every line can then be read whole.
+- **Long lines**: A line too long for the workspace read tool to return in one call is split across lines in the file, after a space where there is one. Every line can then be read whole. The search tool matches one line at a time, and the preview tells the model to search for one word at a time.
 - **Mounts**: In a workspace with mounts, set `directory` to a path inside a writable mount, such as `/data/tool-results`. The default `tool-results` is outside every mount.
 - **Page size**: Results of the workspace read and search tools are never truncated or written to a file. Set their size with the workspace's [`maxOutputTokens` tool config](/reference/workspace/workspace-class#tool-configuration).
 - **Renamed tools**: The preview uses the names the workspace gives its tools.

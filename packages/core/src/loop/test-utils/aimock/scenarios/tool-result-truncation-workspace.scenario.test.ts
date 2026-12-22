@@ -429,6 +429,9 @@ describeForAllEngines('AIMock loop scenario: tool result truncation to a workspa
     expect(toolMessage(requests[1], 'call_1')).toMatch(
       new RegExp(`^Full result saved to ${LOG_PATH.replace('.', '\\.')}\\. Lines: 84\\n`),
     );
+    expect(toolMessage(requests[1], 'call_1')).toContain(
+      'Long lines are split in the file: search for one word at a time.',
+    );
     expect(await onDisk(LOG_PATH)).toBe(LOG_FILE);
     // The last line comes back whole, with no cut by the read tool.
     const lastLine = toolMessage(requests[2], 'call_2')!;

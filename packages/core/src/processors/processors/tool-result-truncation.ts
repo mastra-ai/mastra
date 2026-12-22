@@ -249,14 +249,17 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
         file.searchTool === searchTool &&
         (await filesystem.exists(file.path));
       if (!file || !current) {
-        const lines = logicalLines(value, this.lineWidth).flatMap(line => wrap(line, this.lineWidth, lineTokens));
+        const logical = logicalLines(value, this.lineWidth);
+        const lines = logical.flatMap(line => wrapAtSpaces(line, this.lineWidth, lineTokens));
+        const split = lines.length > logical.length;
         const content = lines.join('\n');
         const path = `${this.directory}/${resultFileName(part.toolName, content)}`;
         // The name carries a hash of the content, so a file that exists already holds this result.
         if (!(await filesystem.exists(path))) {
           await filesystem.writeFile(path, content, { recursive: true });
         }
-        file = { serialized, path, readTool, searchTool, preview: this.filePreview(path, lines, readTool, searchTool) };
+        const preview = this.filePreview(path, lines, split, readTool, searchTool);
+        file = { serialized, path, readTool, searchTool, preview };
         files.set(part.toolCallId, file);
       }
       previews.set(part, file.preview);
@@ -368,13 +371,22 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
   /**
    * The preview of a result written to a workspace file. Its lines are numbered like the
    * workspace read tool numbers them, so the model can carry on from the last one it saw.
+   * `split` says a long line of the result was split across lines in the file.
    */
-  private filePreview(path: string, lines: string[], readTool: string, searchTool: string | undefined): string {
+  private filePreview(
+    path: string,
+    lines: string[],
+    split: boolean,
+    readTool: string,
+    searchTool: string | undefined,
+  ): string {
     const header =
       `Full result saved to ${path}. Lines: ${lines.length}\n` +
       `Read it with ${readTool} (path, offset, limit)` +
       (searchTool ? ` or search it with ${searchTool}` : '') +
-      '.';
+      '.' +
+      // The search tool matches one line at a time.
+      (split && searchTool ? ' Long lines are split in the file: search for one word at a time.' : '');
     const render = (shown: string[]) =>
       shown.length > 0 ? `${header}\n${formatWithLineNumbers(shown.join('\n'))}` : header;
     const fits = (shown: string[]) => estimateTokenCount(render(shown)) <= this.maxTokens;
@@ -696,6 +708,26 @@ function wrap(line: string, width: number, tokens: number): string[] {
     const end = pairBoundary(line, Math.min(start + width, line.length));
     pieces.push(...fitTokens(line.slice(start, end), tokens));
     start = end;
+  } while (start < line.length);
+  return pieces;
+}
+
+/**
+ * Splits a line as `wrap` does, for a file: a piece ends after its last whitespace when it has
+ * any in its second half, so a search of the file still finds whole words.
+ */
+function wrapAtSpaces(line: string, width: number, tokens: number): string[] {
+  const pieces: string[] = [];
+  let start = 0;
+  do {
+    const end = pairBoundary(line, Math.min(start + width, line.length));
+    let piece = fitTokens(line.slice(start, end), tokens)[0]!;
+    if (start + piece.length < line.length) {
+      const space = piece.search(/\s\S*$/);
+      if (space >= piece.length / 2) piece = piece.slice(0, space + 1);
+    }
+    pieces.push(piece);
+    start += piece.length;
   } while (start < line.length);
   return pieces;
 }

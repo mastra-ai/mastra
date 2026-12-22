@@ -515,6 +515,34 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
     expect(Math.max(...lines.map(line => estimateTokenCount(line)))).toBeLessThanOrEqual(maxTokens / 2);
   });
 
+  it('splits a long line after a space and tells the model, so a search still finds whole words', async () => {
+    const processor = new ToolResultTruncationProcessor({ maxTokens: 100, storage: 'workspace' });
+    const long = 'alpha beta gamma '.repeat(400);
+
+    const preview = await request(processor, long);
+
+    const lines = (await fs.readFile(path.join(tempDir, savedPath(preview)), 'utf8')).split('\n');
+    expect(lines.join('')).toBe(long);
+    expect(lines.length).toBeGreaterThan(1);
+    // No word is cut: every line holds whole words and ends on the space after one.
+    for (const line of lines) expect(line).toMatch(/^((alpha|beta|gamma) )+$/);
+    expect(preview).toContain(
+      'or search it with mastra_workspace_grep. Long lines are split in the file: search for one word at a time.\n',
+    );
+  });
+
+  it('says nothing about split lines when no line was split, or when the model has no search tool', async () => {
+    const processor = new ToolResultTruncationProcessor({ maxTokens: 100, storage: 'workspace' });
+
+    const shortLines = await request(processor, rows('row'));
+    const noSearch = await request(processor, 'alpha beta gamma '.repeat(400), {
+      tools: { mastra_workspace_read_file: {} },
+    });
+
+    expect(shortLines).not.toContain('split');
+    expect(noSearch).not.toContain('split');
+  });
+
   it('wraps lines to half of what the workspace read tool returns in one call', async () => {
     const processor = new ToolResultTruncationProcessor({ maxTokens: 5000, storage: 'workspace' });
     const smallReads = localWorkspace({ tools: { mastra_workspace_read_file: { maxOutputTokens: 400 } } });
@@ -528,7 +556,7 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
   });
 
   it('shows the start of the first line when the budget has no room for all of it', async () => {
-    const maxTokens = 60;
+    const maxTokens = 80;
     const processor = new ToolResultTruncationProcessor({ maxTokens, storage: 'workspace' });
 
     const preview = await request(processor, '界'.repeat(5000));
