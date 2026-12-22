@@ -102,6 +102,29 @@ describe.concurrent.each(TWO_ENGINES)('%s: turns on several servers', engine => 
     expect(reads).toBeGreaterThan(0);
     expect(reads).toBeLessThanOrEqual(6);
   }, 180_000);
+
+  // Mastra without `storage` keeps run claims in each server's own memory. A turn must not take the thread from a run
+  // whose claim it can't see, so these agents stay on the lease. That lets turns overlap on the default engine, as on
+  // main.
+  it('with only memory in Postgres, a turn on another server does not cost the running turn its answer', async ctx => {
+    const d = await startDeployment(ctx, engine, { WORKFLOWS_IN_MEMORY: '1' });
+    d.takesThreadLease = true;
+    const [a, b] = await d.servers('a', 'b');
+    d.hold('first');
+    a.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+    await d.opened('first');
+    b.send({ cmd: 'stream', text: 'ask: what is my name?' });
+    await until(() => d.events('model-open', 'second')[0] ?? b.all('done')[0], 'the other turn to run or be refused');
+
+    const done = a.next('done');
+    d.release('first');
+    const first = await done;
+    expect(first.error).toBeUndefined();
+    expect(first).toMatchObject({ reply: 'noted' });
+    expect(await d.storedCount('noted', 'assistant')).toBe(1);
+    expect(d.events('admitted-past')).toEqual([]);
+    expect(d.events('thread-lease').length).toBeGreaterThan(0);
+  }, 180_000);
 });
 
 // The end of the turn it waits for wakes a waiting turn. These run at the lease TTL production uses, whose recheck of the

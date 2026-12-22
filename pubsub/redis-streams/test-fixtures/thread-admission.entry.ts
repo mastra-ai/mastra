@@ -48,6 +48,8 @@
  * memory is a function of the request context that throws unless the context names the `tenant` and that agent, as
  * every command and HTTP request to it does. With AUTO_RESUME, the agents' default options
  * set `autoResumeSuspendedTools`. With NEST_READONLY, the turn the `nest` tool starts has `readOnly` memory.
+ * With WORKFLOWS_IN_MEMORY, only the agents' memory is in Postgres: Mastra gets no `storage`, so each server keeps its
+ * own workflows in memory.
  * While `hold-admit` exists, the next turn that asks for the thread on a server with HOLD_ADMIT is reported as admitting
  * {runId} and waits for `release-admit`; `hold-claim` and `hold-close` hold the next claim and the next close of the
  * thread's signals on any server, reported as claim-held and close-held. A follow-up refused because its stored message
@@ -454,7 +456,10 @@ class LeaselessPubSub extends PubSub {
 
 const storage = new PostgresStore({ id: 'thread-admission', connectionString: env.POSTGRES!, schemaName: env.SCHEMA! });
 const memoryOf = (id: string) => {
-  const own = new Memory({ options: { lastMessages: 20, generateTitle: false } });
+  const own = new Memory({
+    ...(env.WORKFLOWS_IN_MEMORY ? { storage } : {}),
+    options: { lastMessages: 20, generateTitle: false },
+  });
   if (!env.FUNCTION_MEMORY) return own;
   return ({ requestContext }: { requestContext: RequestContext }) => {
     if (requestContext.get('tenant') !== 'acme' || requestContext.get('agent') !== id) {
@@ -523,7 +528,7 @@ const bus = new ReportingPubSub({
 const mastra = new Mastra({
   logger: false,
   agents: { ...(env.ONLY_BILLING ? {} : { support: agent }), billing, plain },
-  storage,
+  ...(env.WORKFLOWS_IN_MEMORY ? {} : { storage }),
   pubsub: env.NO_LEASES ? new LeaselessPubSub(bus) : bus,
   ...(engine === 'default-auto' || env.RECOVERY_AUTO ? { recovery: { durableAgents: 'auto' as const } } : {}),
   ...(env.PORT
