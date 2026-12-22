@@ -152,11 +152,8 @@ interface ThreadAdmission {
 /** What a start, resume or recovery passes to its engine's thread admission; see `threadAdmission`. */
 export interface ThreadAdmissionRun {
   executionFence: ExecutionFence;
-  /** The agent's fixed memory and its resolution, as `threadAdmissionStore` takes them. */
-  memory: MastraMemory | undefined;
-  resolveMemory: () => Promise<MastraMemory | undefined>;
-  /** The buses the agent's runs use besides Mastra's, as `threadAdmissionStore` takes them. */
-  buses: () => (PubSub | undefined)[];
+  /** Reads `threadAdmissionStore` for the run's memory. */
+  admissionStore: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>;
   /** The thread's existing wait for a run that holds it, until that run ends. */
   waitForHolder: (thread: { threadId: string; resourceId: string }, runId: string) => Promise<unknown>;
   /** The existing nonforced recovery of a crashed run of agent `agentId`; `false` when it can't be recovered here. */
@@ -907,8 +904,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   };
 
   /**
-   * Admits the agent's runs only when its memory is a fixed instance, Mastra's workflows store claims runs with
-   * generations, and the memory store implements `tryAdmitSignalRun` and fences run writes. The memory store also
+   * Admits the agent's runs only when it has a memory of its own, Mastra's workflows store claims runs with generations, and the memory store implements `tryAdmitSignalRun` and fences run writes. The memory store also
    * either shares its signal rows across processes, or is the in-memory store over the same database as Mastra's
    * workflows store, not declaring its rows shared, with Mastra's bus and every bus in `buses` staying in this
    * process. What the storages say is kept per pair of Mastra and memory storages, so a swapped storage is asked
@@ -1007,13 +1003,13 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   admittedOrLeased<T>(
     admission: () => SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>,
     admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
-    leased: () => T | Promise<T>,
+    leased: (lookupFailed?: boolean) => T | Promise<T>,
   ): T | Promise<T> {
     const store = admission();
     if (!(store instanceof Promise)) return store ? admitted(store) : leased();
     return store.then(
       found => (found ? admitted(found) : leased()),
-      () => leased(),
+      () => leased(true),
     );
   }
 
@@ -1046,7 +1042,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
 
   /**
    * The admission a writable start makes before input processors read the thread's history, or `undefined` when the
-   * run takes the thread lease. Asked before preparation, which adds the input of a run that may wait after it.
+   * run takes the thread lease. Asked before preparation adds the run's input: a run that may wait adds it after it.
    */
   beforeHistoryRead(run: ThreadAdmissionRun): Promise<ThreadAdmitter | undefined> {
     return this.threadAdmission(run, 'start');
@@ -1093,7 +1089,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   ): Promise<ThreadAdmitter | undefined> {
     const { executionFence } = run;
     if (executionFence.generation === undefined) return undefined;
-    const store = await this.threadAdmissionStore(run.memory, run.resolveMemory, run.buses);
+    const store = await run.admissionStore();
     if (!store) return undefined;
     const fence = {
       runId: executionFence.runId,

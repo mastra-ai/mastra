@@ -3,6 +3,8 @@
  * `tryAdmitSignalRun`, gated by the run's memory fence, instead of taking the thread lease. It applies only where
  * {@link threadAdmissionStore} names a store; every other run keeps the thread lease.
  */
+import type { MastraMemory } from '../../memory/memory';
+import { RequestContext } from '../../request-context';
 import type { MemoryStorage } from '../../storage/domains/memory/base';
 import type { WorkflowRunState } from '../../workflows/types';
 import { supportsRunFencing } from './execution-fence';
@@ -20,13 +22,33 @@ export async function admissionStoreOf(store: MemoryStorage | undefined): Promis
 }
 
 /**
+ * What a caller knows of the memory of an agent whose `memory` is a function; other agents ignore it. The function is
+ * called with `requestContext`, and never without one: the lookup then fails. The memory it returned is kept here, so
+ * a caller that asks again with the same lookup does not call it again.
+ */
+export type AdmissionLookup = {
+  requestContext?: RequestContext;
+  memory?: MastraMemory | Promise<MastraMemory | undefined>;
+};
+
+/** The lookup of a call that starts a run, or may: without a request context the run gets an empty one. */
+export const runLookup = (call: { requestContext?: RequestContext } | undefined): AdmissionLookup => ({
+  requestContext: call?.requestContext ?? new RequestContext(),
+});
+
+/**
  * The memory store that admits `agent`'s runs to their threads, as its execution engine answers (see
  * `AgentExecutionEngine.threadAdmissionStore`), or `undefined` for an object that is no agent. Every caller (the
  * thread runtime, preparation, abort and settlement) asks here, so they agree.
  */
-export function threadAdmissionStore(agent: unknown): AdmissionAnswer | Promise<AdmissionAnswer> {
-  const owner = agent as { __threadAdmissionStore?: () => AdmissionAnswer | Promise<AdmissionAnswer> } | undefined;
-  return typeof owner?.__threadAdmissionStore === 'function' ? owner.__threadAdmissionStore() : undefined;
+export function threadAdmissionStore(
+  agent: unknown,
+  lookup?: AdmissionLookup,
+): AdmissionAnswer | Promise<AdmissionAnswer> {
+  const owner = agent as
+    | { __threadAdmissionStore?: (lookup?: AdmissionLookup) => AdmissionAnswer | Promise<AdmissionAnswer> }
+    | undefined;
+  return typeof owner?.__threadAdmissionStore === 'function' ? owner.__threadAdmissionStore(lookup) : undefined;
 }
 
 /**
@@ -36,17 +58,21 @@ export function threadAdmissionStore(agent: unknown): AdmissionAnswer | Promise<
 export function admittedOrLeased<T>(
   agent: unknown,
   admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
-  leased: () => T | Promise<T>,
+  leased: (lookupFailed?: boolean) => T | Promise<T>,
+  lookup?: AdmissionLookup,
 ): T | Promise<T> {
   const owner = agent as
     | {
         __admittedOrLeased?: <U>(
           admitted: (store: SignalRunAdmissionStore) => U | Promise<U>,
-          leased: () => U | Promise<U>,
+          leased: (lookupFailed?: boolean) => U | Promise<U>,
+          lookup?: AdmissionLookup,
         ) => U | Promise<U>;
       }
     | undefined;
-  return typeof owner?.__admittedOrLeased === 'function' ? owner.__admittedOrLeased(admitted, leased) : leased();
+  return typeof owner?.__admittedOrLeased === 'function'
+    ? owner.__admittedOrLeased(admitted, leased, lookup)
+    : leased();
 }
 
 /**
