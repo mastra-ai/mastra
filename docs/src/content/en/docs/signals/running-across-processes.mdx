@@ -62,9 +62,11 @@ A durable agent run takes no thread lease when all of these are true:
   - `PostgresStore` from `@mastra/pg`.
   - `LibSQLStore` from `@mastra/libsql` with a database file or a remote database. A LibSQL in-memory database, an embedded replica (`syncUrl`), and a local database passed in as `client` keep the thread lease.
   - The same `InMemoryStore` as Mastra, when Mastra's pubsub, the agent's pubsub, and its `durable.pubsub` all stay in the process, as the default `EventEmitterPubSub` does. Mastra instances in one process that share the store then run one turn at a time on a thread.
-- The call has a `threadId` and a `resourceId`, and its memory isn't `readOnly`. A `readOnly` run runs beside the thread's run, as it does with the lease.
+- The call has a `threadId` and a `resourceId`.
 
 When `memory` is a function, Mastra calls it with the request context of the call: the one passed to `stream()`, `subscribeToThread()`, or `abortThreadStream()`, or `ifIdle.streamOptions.requestContext` for a signal. Every server must resolve a thread to the same database.
+
+A run whose memory is `readOnly` writes nothing to the thread, so it runs beside the thread's run: it doesn't wait for that run, and runs on other servers don't wait for it.
 
 Memory storage records which run holds the thread. A new run checks that record before it reads the thread's history, and a resumed run checks it before it continues an approval. While the holder executes on any process, the new run waits for it to end, then reads its messages. Pass an `abortSignal` to stop waiting. When the holder ended, the new run starts. A run started directly while a run of any agent is parked on an approval also starts, and the approval stays answerable.
 

@@ -15956,7 +15956,7 @@ export class Agent<
       // before the suspended iteration is loaded and the approval is consumed. A refused resume leaves the run parked.
       const resumedState = (current?.context?.input as DurableAgenticWorkflowInput | undefined)?.state;
       const resumeAdmission =
-        memoryInfo?.threadId && memoryInfo.resourceId && !resumedState?.memoryConfig?.readOnly
+        memoryInfo?.threadId && memoryInfo.resourceId
           ? await this.executionEngine.threadAdmission(
               this.#threadAdmissionRun(
                 executionFence,
@@ -15967,7 +15967,10 @@ export class Agent<
             )
           : undefined;
       if (resumeAdmission) {
-        await resumeAdmission({ threadId: memoryInfo!.threadId!, resourceId: memoryInfo!.resourceId! });
+        // A read-only run stays beside the thread's run, without the lease.
+        if (!resumedState?.memoryConfig?.readOnly) {
+          await resumeAdmission({ threadId: memoryInfo!.threadId!, resourceId: memoryInfo!.resourceId! });
+        }
         for (const reg of new Set([entry, getRunRegistryEntry(runId, this.#mastra)])) {
           if (reg) reg.threadAdmitted = true;
         }

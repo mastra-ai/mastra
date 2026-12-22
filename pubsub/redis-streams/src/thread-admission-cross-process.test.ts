@@ -1404,6 +1404,83 @@ describe('a thread runs one turn at a time across servers', () => {
     }, 180_000);
   });
 
+  // A `readOnly` turn writes nothing to the thread, so it neither holds it nor waits for it.
+  describe.each(ENGINES)('%s, a read-only turn', engine => {
+    it('two run at once on other servers while a turn holds the thread, and neither is shown as its turn', async () => {
+      const d = await start(engine);
+      const [owner, reader, second] = await Promise.all([d.server('owner'), d.server('reader'), d.server('second')]);
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      const { runId } = await owner.next('started');
+      await d.opened('first');
+      d.hold('B');
+      reader.send({ cmd: 'read', text: 'direct: hello' });
+      await d.opened('B');
+      second.send({ cmd: 'read', text: 'inner: hello' });
+      expect(await second.next('done')).toMatchObject({ reply: 'inner answered' });
+      second.send({ cmd: 'history' });
+      expect(await second.next('history')).toMatchObject({ activeRunId: runId });
+      d.release('B');
+      expect(await reader.next('done')).toMatchObject({ reply: 'B aPaid=false' });
+
+      expect(d.events('model-close', 'first')).toEqual([]);
+      d.release('first');
+      expect(await owner.next('done')).toMatchObject({ reply: 'noted' });
+      expect(d.events('admission-refused')).toEqual([]);
+      const stored = await d.storedTexts();
+      expect(stored.some(text => text.includes('hello') || text.includes('answered'))).toBe(false);
+    }, 180_000);
+
+    it('does not hold the thread for a server watching it: a message there starts its own turn at once', async () => {
+      const d = await start(engine);
+      const [reader, watcher] = await Promise.all([d.server('reader'), d.server('watcher')]);
+      watcher.send({ cmd: 'subscribe' });
+      await until(() => watcher.all('sub')[0], 'the watcher to subscribe');
+      d.hold('B');
+      reader.send({ cmd: 'read', text: 'direct: hello' });
+      await d.opened('B');
+      watcher.send({ cmd: 'history' });
+      expect(await watcher.next('history')).toMatchObject({ activeRunId: null });
+      const done = watcher.next('done');
+      watcher.send({ cmd: 'signal', idle: 'wake', text: 'name: my name is Arthur' });
+      expect(await watcher.next('signal')).toMatchObject({ accepted: { action: 'wake' } });
+      expect(await done).toMatchObject({ reply: 'noted' });
+
+      expect(d.events('model-close', 'B')).toEqual([]);
+      d.release('B');
+      expect(await reader.next('done')).toMatchObject({ reply: 'B aPaid=false' });
+    }, 180_000);
+
+    it('a message queued behind it on its server is answered once after it', async () => {
+      const d = await start(engine);
+      const reader = await d.server('reader');
+      d.hold('B');
+      reader.send({ cmd: 'read', text: 'direct: hello' });
+      await d.opened('B');
+      reader.send({ cmd: 'queue', text: 'queued: and then?' });
+      expect((await reader.next('queued')).error).toBeUndefined();
+      d.release('B');
+      expect(await reader.next('done')).toMatchObject({ reply: 'B aPaid=false' });
+
+      const answered = await d.closed('Q');
+      expect(answered.at).toBeGreaterThan((await d.closed('B')).at);
+      // By the end of a later turn, a second answer would have been asked for too.
+      reader.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      expect((await reader.next('done')).error).toBeUndefined();
+      expect(d.events('model-open', 'Q')).toHaveLength(1);
+    }, 180_000);
+
+    it('started by a tool of the turn that holds the thread runs inside it', async () => {
+      const d = await start(engine);
+      const server = await d.server('server', { NEST_READONLY: '1' });
+      const nested = server.next('nested');
+      server.send({ cmd: 'stream', text: 'nest: start a turn from the tool' });
+      expect(await nested).toMatchObject({ admitted: true, reply: 'inner answered' });
+      expect(await server.next('done')).toMatchObject({ reply: 'nest done' });
+      expect(d.events('admission-refused')).toEqual([]);
+    }, 180_000);
+  });
+
   describe.each(ENGINES)('%s', engine => {
     const ends = new Set(['finish', 'error', 'abort', 'thread-run-status']);
     const endsOf = (server: Server, runId: string) =>

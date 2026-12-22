@@ -1126,7 +1126,8 @@ async function prepareInScope<OUTPUT>(
             typedAgent.__getEnqueuePendingSignal()({ runId, resourceId, threadId }, signalInput),
         }),
     ...(signalsStore ? { pendingSignalsStore: signalsStore } : {}),
-    ...(threadAdmitted ? { threadAdmitted } : {}),
+    // A read-only run of an agent whose runs are admitted takes no lease either.
+    ...(admitThread ? { threadAdmitted: true } : {}),
     // The in-process interrupt for a run executing where its signals are sent.
     subscribePendingSignals: listener => typedAgent.__getSubscribePendingSignals()(runId, listener),
     // Thread title generation — mirrors the non-durable `#executeOnFinish` branch,
