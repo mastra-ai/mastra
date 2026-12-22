@@ -141,7 +141,9 @@ export type VaultRejection =
   | 'ambiguous_credential'
   | 'policy_denied'
   | 'runtime_not_allowed'
-  | 'source_failed';
+  | 'source_failed'
+  /** A `{{vault:...}}` reference names another grant or field, or sits where it can't be filled in. */
+  | 'reference_not_allowed';
 
 export type VaultDecision =
   | {
@@ -261,6 +263,10 @@ export interface VaultBinding {
 
 /** Restricted execution surface for tools. No grant management or credential access. */
 export interface VaultClient {
+  /**
+   * Fetches with the caller's credential for the host attached. `{{vault:<grantId>.<field>}}` in a header, JSON body
+   * or form body is replaced with that field, only when the grant is the one approved for the host.
+   */
   fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
 }
 
