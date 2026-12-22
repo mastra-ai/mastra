@@ -41,7 +41,7 @@ export function inputSignalIds(messageList: MessageList): string[] {
 type DurableRunInput = Partial<
   Pick<
     DurableAgenticWorkflowInput,
-    'agentId' | 'agentVersionId' | 'requestContextEntries' | 'signalsStored' | 'threadAdmitted'
+    'agentId' | 'agentVersionId' | 'requestContextEntries' | 'signalsStored' | 'holdsThreadInStorage'
   >
 > & {
   state?: Partial<Pick<DurableAgenticWorkflowInput['state'], 'threadId' | 'resourceId' | 'scopeGrant'>>;
@@ -176,7 +176,7 @@ export function closeStoredSignalRun({
         runId,
         consumedIds: readConsumedSignalIds(saved),
         // Without a thread lease, only this stops a run from closing a thread that another run took over.
-        fence: input?.threadAdmitted ? resolveRunFence(queue.store, fence, runId) : undefined,
+        fence: input?.holdsThreadInStorage ? resolveRunFence(queue.store, fence, runId) : undefined,
       });
       return true;
     } catch (error) {
@@ -262,7 +262,7 @@ export function storedSignalDrain({
         runId,
         consumed: readConsumedSignalIds(await getState([CONSUMED_SIGNAL_IDS_KEY])),
         logger,
-        fence: input?.threadAdmitted ? resolveRunFence(queue.store, undefined, runId) : undefined,
+        fence: input?.holdsThreadInStorage ? resolveRunFence(queue.store, undefined, runId) : undefined,
       });
     } catch (error) {
       logger?.warn?.('Could not read the stored signals of a run', { runId, error });

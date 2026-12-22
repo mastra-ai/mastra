@@ -19,8 +19,9 @@ import { intersectDurableRunScopeGrants } from '../scopes';
 import { memoryStorageOf } from '../stored-signals';
 import type { AgentRunRecord } from '../streams/run-records';
 import { durableReplayOwnerKey, readAgentRunRecord, readDurableReplayOwner } from '../streams/run-records';
-import { AgentThreadLeaseConflictError, agentThreadStreamRuntime } from '../thread-stream-runtime';
-import type { AgentThreadIdentityOptions } from '../types';
+import { LeaseThreadHold } from '../thread-hold';
+import type { ThreadHold, ThreadHoldOptions } from '../thread-hold';
+import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import {
   AGENT_STREAM_TOPIC,
   AgentStreamEventTypes,
@@ -34,6 +35,7 @@ import {
   markErrorForStreamRejection,
   RECOVER_SHUTDOWN_ERROR_ID,
 } from './constants';
+import { DurableThreadHold } from './durable-thread-hold';
 import type { UntrackedRunLiveness } from './execution-fence';
 import {
   DurableExecutionFenceError,
@@ -49,7 +51,7 @@ import {
 } from './execution-fence';
 import { withExecutionStreamProducer } from './execution-stream-publisher';
 import type { ExtendedRunRegistry } from './run-registry';
-import { getRunRegistryEntry, isRunRegisteredOnBus } from './run-registry';
+import { getRunRegistryEntry } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun, savedWorkflowState } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
@@ -63,8 +65,7 @@ import {
   loadParkedSnapshot,
   savedRunInput,
 } from './thread-holder';
-import { ThreadTurn } from './thread-turn';
-import type { ThreadAdmissionRun, ThreadAdmitter, ThreadTurnOptions } from './thread-turn';
+import type { EnteringRun } from './thread-turn';
 import type {
   DurableAgentActiveRun,
   DurableAgentListActiveRunsOptions,
@@ -104,8 +105,8 @@ export interface ExecutionStart {
   threadId: string | undefined;
   resourceId: string | undefined;
   sharedExecution: boolean;
-  /** See `RunRegistryEntry.threadAdmitted`. */
-  threadAdmitted?: boolean;
+  /** See `RunRegistryEntry.threadHold`. */
+  threadHold?: ThreadHold;
 }
 
 /**
@@ -780,29 +781,12 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     return leavesProcess ? undefined : found.store;
   }
 
-  async threadHolderRunId(
-    pubsub: PubSub | undefined,
-    thread: AgentThreadIdentityOptions,
-    admission: SignalRunAdmissionStore | undefined,
-  ): Promise<string | undefined> {
-    // Runs without a resource always take the lease.
-    if (!admission || !thread.resourceId) {
-      return agentThreadStreamRuntime.getThreadLeaseOwnerRunId(pubsub, thread);
-    }
+  threadHold(options: ThreadHoldOptions, findStore: () => AdmissionAnswer): ThreadHold {
+    const store = options.thread.resourceId ? findStore() : undefined;
+    if (!store) return new LeaseThreadHold(options);
 
-    const { threadId } = thread;
-    const [stored, runId] = await Promise.all([
-      admission.getThreadById({ threadId }),
-      admission.getSignalRun({ threadId }),
-    ]);
-    if (stored?.resourceId !== thread.resourceId) return undefined;
-    if (!runId) return undefined;
-
-    if (!pubsub || reachesOtherProcesses(pubsub)) return runId;
-    // An in-process bus reaches the run only when the run is on that bus too.
-    if (isRunRegisteredOnBus(runId, pubsub)) return runId;
-
-    return agentThreadStreamRuntime.getThreadLeaseOwnerRunId(pubsub, thread);
+    const recoversCrashedHolders = () => this.recoversCrashedHolders();
+    return new DurableThreadHold({ ...options, findStore, recoversCrashedHolders }, store);
   }
 
   /** Whether a crashed run that holds a thread is recovered. Otherwise the next run takes the thread over. */
@@ -810,48 +794,29 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     return this.mastra?.recoveryConfig?.durableAgents === 'auto';
   }
 
-  /** Call it once the run's memory fence is raised. Throws when another run has its thread. */
+  /**
+   * Call it once the run's memory fence is raised. Throws when another run has its thread. Resolves how the run holds
+   * the thread, or `undefined` when it takes a lease.
+   */
   async beforeRecoveredRun(
-    run: ThreadAdmissionRun,
+    hold: ThreadHold,
+    run: EnteringRun,
     workflowInput: DurableAgenticWorkflowInput,
     snapshot: WorkflowRunState,
-    entry: { threadAdmitted?: boolean },
-  ): Promise<void> {
-    const { threadId, resourceId } = readRunThread(workflowInput);
-    if (!threadId || !resourceId) return;
-
-    const takeThread = await this.threadAdmission(run, 'recovery');
-    if (!takeThread) return;
+  ): Promise<ThreadHold | undefined> {
+    const entry = await hold.entryFor(run, 'recovery');
+    if (!entry) return undefined;
 
     const readOnly = workflowInput.state?.memoryConfig?.readOnly;
-    if (!readOnly) await takeThread({ threadId, resourceId });
-    entry.threadAdmitted = true;
+    if (!readOnly) await entry.enter();
 
     const fence = run.executionFence.runFence;
     const replaysSavedEnd = TERMINAL_WORKFLOW_RUN_STATUSES.has(snapshot.status);
     if (fence && replaysSavedEnd) {
       await this.#closeEndedRunSignals(snapshot, fence);
     }
-  }
 
-  /** `undefined` when `run` uses the thread lease. */
-  async threadAdmission(run: ThreadAdmissionRun, mode: ThreadTurnOptions['mode']): Promise<ThreadAdmitter | undefined> {
-    const fence = run.executionFence.runFence;
-    if (!fence) return undefined;
-
-    const store = await run.admissionStore();
-    if (!store) return undefined;
-
-    return async thread => {
-      const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
-      // Can't happen: a store is only found next to a workflows store that claims runs.
-      if (!workflowsStore) throw new AgentThreadLeaseConflictError(fence.runId, 'an unknown run');
-
-      const { mastra, id: agentId } = this;
-      const recoversCrashedHolders = this.recoversCrashedHolders();
-      const context = { thread, mode, fence, store, workflowsStore, mastra, agentId, recoversCrashedHolders };
-      await new ThreadTurn({ ...run, ...context }).take();
-    };
+    return entry.hold;
   }
 
   async isRunCanceledInStorage(runId: string): Promise<boolean> {
@@ -1654,7 +1619,7 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
     const { runId, pubsub, executionFence, requestContext, threadId, resourceId } = start;
     if (!start.sharedExecution || !pubsub || !requestContext || !executionFence || !threadId) return;
     // Its claim names no thread, so workers renew no lease for it.
-    if (start.threadAdmitted) {
+    if (start.threadHold) {
       await executionFence.verify();
       return;
     }

@@ -10,19 +10,15 @@ import { RECOVER_RUN_NOT_ACTIVE_ERROR_ID } from './constants';
 import { DurableExecutionFenceError, EXECUTION_ABANDONED_ERROR_ID, EXECUTION_LEASE_TTL_MS } from './execution-fence';
 import type { ExecutionFence } from './execution-fence';
 import { untilAborted } from './run-registry';
-import type { AdmissionAnswer, SignalRunAdmissionStore, StoredStartInput } from './thread-admission';
+import type { SignalRunAdmissionStore, StoredStartInput } from './thread-admission';
 import { loadConsumedSignalIds, loadLoopSnapshot, loadThreadHolder, stoppedStatus } from './thread-holder';
 import type { ThreadHolder } from './thread-holder';
 
-type ThreadIdentity = { threadId: string; resourceId: string };
+export type ThreadTurnMode = 'start' | 'resume' | 'recovery';
 
-export type ThreadAdmitter = (thread: ThreadIdentity) => Promise<void>;
-
-export interface ThreadAdmissionRun {
+/** A run that needs its thread before it continues. */
+export interface EnteringRun {
   executionFence: ExecutionFence;
-  admissionStore: () => AdmissionAnswer;
-  /** Resolves when `runId` ends or parks. `live`: its run claim was live when it was read. */
-  waitForHolder: (thread: ThreadIdentity, runId: string, live: boolean) => Promise<unknown>;
   /** Resolves `false` when this process can't recover the run. */
   recoverHolder: (runId: string, agentId: string) => Promise<boolean>;
   abortSignal?: AbortSignal;
@@ -30,9 +26,11 @@ export interface ThreadAdmissionRun {
   storedInput?: StoredStartInput;
 }
 
-export interface ThreadTurnOptions extends ThreadAdmissionRun {
-  thread: ThreadIdentity;
-  mode: 'start' | 'resume' | 'recovery';
+export interface ThreadTurnOptions extends EnteringRun {
+  thread: { threadId: string; resourceId: string };
+  mode: ThreadTurnMode;
+  /** Resolves when the holder ends or parks. `holderIsLive`: its run claim was live when it was read. */
+  waitForHolder: (holderRunId: string, holderIsLive: boolean) => Promise<unknown>;
   fence: RunFence;
   store: SignalRunAdmissionStore;
   workflowsStore: WorkflowsStorage;
@@ -95,7 +93,7 @@ export class ThreadTurn {
 
   /** Resolves `true` when this run took the thread over, `false` when it should try again. */
   async #passHolder(holderRunId: string): Promise<boolean> {
-    const { mode, workflowsStore, thread, waitForHolder, abortSignal, recoversCrashedHolders } = this.options;
+    const { mode, workflowsStore, waitForHolder, abortSignal, recoversCrashedHolders } = this.options;
     if (mode === 'recovery') throw this.#conflictWith(holderRunId, 'held-by-another-run');
 
     // A tool of the holder started this run. The holder waits for its tool, so waiting here would never end.
@@ -129,7 +127,7 @@ export class ThreadTurn {
 
     if (tookOver) return true;
 
-    await untilAborted(waitForHolder(thread, holderRunId, holder.status === 'live'), abortSignal);
+    await untilAborted(waitForHolder(holderRunId, holder.status === 'live'), abortSignal);
     return false;
   }
 

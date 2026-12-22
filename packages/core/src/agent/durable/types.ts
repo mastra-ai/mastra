@@ -64,6 +64,7 @@ import type { DurableRunScopeGrant } from '../scopes';
 import type { PendingSignalListener, AgentSignalInput, CreatedAgentSignal } from '../signals';
 import type { ThreadSignalsStore } from '../stored-signals';
 import type { AgentStreamsConfig } from '../streams/types';
+import type { ThreadHold } from '../thread-hold';
 import type { TripwireData } from '../trip-wire';
 import type { AgentMethodType, GoalConfig, StructuredOutputOptions, ToolsInput } from '../types';
 import type { ExecutionFence } from './execution-fence';
@@ -374,8 +375,8 @@ export interface DurableAgenticWorkflowInput {
    * @internal
    */
   signalsStored?: boolean;
-  /** The run took its thread through the memory store, not the thread lease. Decided once, at its start. @internal */
-  threadAdmitted?: boolean;
+  /** The run holds its thread through memory storage, not the thread lease. Decided once, at its start. @internal */
+  holdsThreadInStorage?: boolean;
   /**
    * Exact stored version id the run resolved to at start time. A run that
    * suspends while executing a stored version must resume on *that* version —
@@ -1097,8 +1098,8 @@ export interface RunRegistryEntry {
    * @internal
    */
   pendingSignalsStore?: ThreadSignalsStore;
-  /** The run has no thread lease. Also set for a read-only run, which runs beside the thread's holder. @internal */
-  threadAdmitted?: boolean;
+  /** Set for a run without a thread lease. Such a read-only run holds nothing and runs beside the holder. @internal */
+  threadHold?: ThreadHold;
   /**
    * Thread title generation closure — mirrors the non-durable `#executeOnFinish`
    * title-generation branch, which was never ported to the durable finish step

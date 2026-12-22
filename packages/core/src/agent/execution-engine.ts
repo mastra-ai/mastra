@@ -6,6 +6,7 @@ import type { ExtendedRunRegistry } from './durable/run-registry';
 import type { AdmissionAnswer } from './durable/thread-admission';
 import type { AgentStreamBus } from './streams/bus';
 import type { AgentRunRecord } from './streams/run-records';
+import type { ThreadHold, ThreadHoldOptions } from './thread-hold';
 
 /** The resource and thread a run belongs to, which the server authorizes callers against. */
 export interface AgentRunOwner {
@@ -101,4 +102,7 @@ export abstract class AgentExecutionEngine {
     resolveMemory: () => Promise<MastraMemory | undefined>,
     buses: () => (PubSub | undefined)[],
   ): AdmissionAnswer;
+
+  /** How this agent's runs hold a thread. `findStore` is the agent's `threadAdmissionStore`. */
+  abstract threadHold(options: ThreadHoldOptions, findStore: () => AdmissionAnswer): ThreadHold;
 }

@@ -20,7 +20,8 @@ import { DefaultAgentExecutionEngine } from './execution-engine';
 import { EXECUTION_ABANDONED_ERROR_ID, ExecutionFence } from './execution-fence';
 import { CONSUMED_SIGNAL_IDS_KEY } from './stored-signal-drain';
 import type { SignalRunAdmissionStore, StoredStartInput } from './thread-admission';
-import type { ThreadAdmissionRun } from './thread-turn';
+import { ThreadTurn } from './thread-turn';
+import type { ThreadTurnOptions } from './thread-turn';
 
 /** Storage that looks shared between processes, as a Postgres one does. */
 function sharedStorage() {
@@ -168,7 +169,6 @@ class ThreadScenario {
     readonly engine: DefaultAgentExecutionEngine,
     readonly workflows: WorkflowsStorage,
     readonly memoryStore: SignalRunAdmissionStore,
-    private readonly memory: MockMemory,
     private readonly pubsub: EventEmitterPubSub,
   ) {}
 
@@ -182,7 +182,6 @@ class ThreadScenario {
       new DefaultAgentExecutionEngine('support', mastra),
       (await storage.getStore('workflows'))!,
       (await storage.getStore('memory')) as SignalRunAdmissionStore,
-      new MockMemory({ storage }),
       pubsub,
     );
     await scenario.#saveThread();
@@ -300,28 +299,31 @@ class ThreadScenario {
   }
 
   /** Resolves once `run` holds the thread. By default, waiting for the holder fails the test. */
-  async takeThread(run: ExecutionFence, options?: Partial<ThreadAdmissionRun>) {
-    const takeThread = await this.engine.threadAdmission(this.admissionRun(run, options), 'start');
-    expect(takeThread).toBeDefined();
-    await takeThread!(this.thread);
-  }
-
-  admissionRun(run: ExecutionFence, options: Partial<ThreadAdmissionRun> = {}): ThreadAdmissionRun {
+  takeThread(run: ExecutionFence, options: Partial<ThreadTurnOptions> = {}) {
     const { waitForHolder = failOnWait, recoverHolder = async () => true, ...rest } = options;
 
-    return {
+    const turn = new ThreadTurn({
       executionFence: run,
-      admissionStore: () => lookUpStore(this.engine, this.memory),
-      waitForHolder: async (thread, runId, live) => {
+      thread: this.thread,
+      mode: 'start',
+      fence: run.runFence!,
+      store: this.memoryStore,
+      workflowsStore: this.workflows,
+      mastra: this.mastra,
+      agentId: 'support',
+      recoversCrashedHolders: this.engine.recoversCrashedHolders(),
+      waitForHolder: async (runId, live) => {
         this.waits.push({ runId, live });
-        return waitForHolder(thread, runId, live);
+        return waitForHolder(runId, live);
       },
       recoverHolder: async (runId, agentId) => {
         this.recoveries.push({ runId, agentId });
         return recoverHolder(runId, agentId);
       },
       ...rest,
-    };
+    });
+
+    return turn.take();
   }
 }
 
@@ -359,7 +361,7 @@ describe('a run that wants its thread', () => {
   it('of two runs that want a free thread at once, one takes it and the other waits for it', async () => {
     const scenario = await ThreadScenario.create();
     const [a, b] = await Promise.all([scenario.startRun(), scenario.startRun()]);
-    const waitForHolder = async (_thread: unknown, holderRunId: string) => {
+    const waitForHolder = async (holderRunId: string) => {
       await scenario.giveThreadBack(holderRunId === a.runId ? a : b);
     };
 
@@ -571,16 +573,8 @@ describe('a run that wants its thread', () => {
     const parked = await scenario.startStoppedHolder('suspended', { agentId: 'billing' });
     const recovered = await scenario.startRun();
 
-    const registryEntry: { threadAdmitted?: boolean } = {};
-    const continuing = scenario.engine.beforeRecoveredRun(
-      scenario.admissionRun(recovered),
-      { agentId: 'support', runId: recovered.runId, state: { ...scenario.thread } } as never,
-      { status: 'running' } as never,
-      registryEntry,
-    );
+    await expect(scenario.takeThread(recovered, { mode: 'recovery' })).rejects.toThrow(/was not recovered/);
 
-    await expect(continuing).rejects.toThrow(/was not recovered/);
-    expect(registryEntry.threadAdmitted).toBeUndefined();
     expect(await scenario.holderRunId()).toBe(parked.run.runId);
     expect(scenario.waits).toEqual([]);
   });

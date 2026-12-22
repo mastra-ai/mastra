@@ -1,5 +1,4 @@
 import type { MastraMemory } from '../../memory/memory';
-import { RequestContext } from '../../request-context';
 import type { MastraCompositeStore } from '../../storage/base';
 import { hasInMemoryBacking, sameInMemoryBacking } from '../../storage/domains/inmemory-backing';
 import type { MemoryStorage } from '../../storage/domains/memory/base';
@@ -61,34 +60,4 @@ async function readAdmissionStore(
 
   const fencesWrites = await supportsRunFencing(store);
   return fencesWrites ? { store: store as SignalRunAdmissionStore, inProcess } : 'none';
-}
-
-/** Needed only when the agent's `memory` is a function. `memory` keeps its result, so one lookup calls it once. */
-export type AdmissionLookup = {
-  requestContext?: RequestContext;
-  memory?: MastraMemory | Promise<MastraMemory | undefined>;
-};
-
-export function runLookup(call: { requestContext?: RequestContext } | undefined): AdmissionLookup {
-  return { requestContext: call?.requestContext ?? new RequestContext() };
-}
-
-export function threadAdmissionStore(agent: unknown, lookup?: AdmissionLookup): AdmissionAnswer {
-  const owner = agent as { __threadAdmissionStore?: (lookup?: AdmissionLookup) => AdmissionAnswer } | undefined;
-  return owner?.__threadAdmissionStore?.(lookup);
-}
-
-/** Calls `admitted` when a store gives the agent's runs their threads, else `leased`, also when the lookup fails. */
-export function admittedOrLeased<T>(
-  agent: unknown,
-  admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
-  leased: () => T | Promise<T>,
-  lookup?: AdmissionLookup,
-): T | Promise<T> {
-  const store = threadAdmissionStore(agent, lookup);
-  if (!(store instanceof Promise)) return store ? admitted(store) : leased();
-  return store.then(
-    found => (found ? admitted(found) : leased()),
-    () => leased(),
-  );
 }
