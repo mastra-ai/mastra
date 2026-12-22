@@ -1761,6 +1761,148 @@ describe('a thread runs one turn at a time across servers', () => {
       180_000,
     );
 
+    // A turn that asks for an approval gives up the thread to a turn already waiting for it, not only to later ones. At
+    // the default lease TTL, whose recheck comes 15 s after the wait began.
+    describe('a turn asks for an approval while others wait for the thread', () => {
+      const parkWithWaiters = async (waiters: Array<{ on: 'other' | 'third' | 'owner'; cmd: object }>) => {
+        const d = await start(engine);
+        const ttl = { MASTRA_AGENT_THREAD_LEASE_TTL_MS: undefined };
+        const owner = await d.server('owner', ttl);
+        d.hold('A-ask');
+        owner.send({ cmd: 'park', text: 'pay: the invoice' });
+        await d.opened('A-ask');
+        // Started only now, so no worker of theirs runs a step of the turn that asks.
+        const labels = [...new Set(waiters.map(waiter => waiter.on))].filter(label => label !== 'owner');
+        const started = await Promise.all(labels.map(label => d.server(label, ttl)));
+        const servers = Object.fromEntries([['owner', owner], ...labels.map((label, i) => [label, started[i]!])]);
+        for (const { on, cmd } of waiters) servers[on]!.send({ cmd: 'stream', ...cmd });
+        const remote = waiters.filter(waiter => waiter.on !== 'owner').length;
+        await until(
+          () => new Set(d.events('admission-refused').map(event => event.runId)).size >= remote,
+          'the later turns to wait',
+        );
+        // A turn on the owner waits in its thread runtime, before it asks the store: it is past that once it answers.
+        if (remote < waiters.length) {
+          owner.send({ cmd: 'history' });
+          await owner.next('history');
+        }
+        const parked = owner.next('parked');
+        d.release('A-ask');
+        return { d, owner, servers, parked, asked: async () => (await d.closed('A-ask')).at };
+      };
+      const settled = async (d: Awaited<ReturnType<typeof deployment>>) => {
+        const memory = (await d.store.getStore('memory'))!;
+        await until(
+          async () => (await memory.getSignalRun({ threadId: d.thread.threadId })) === null,
+          'the thread to be free',
+        );
+        expect(await d.pendingSignals()).toEqual([]);
+        expect(d.events('pay-executed')).toHaveLength(1);
+      };
+      /** No model call opened while another was open. */
+      const oneAtATime = (d: Awaited<ReturnType<typeof deployment>>) => {
+        const opens = d.events('model-open');
+        const closes = d.events('model-close');
+        for (let i = 1; i < opens.length; i++) expect(opens[i]!.at).toBeGreaterThanOrEqual(closes[i - 1]!.at);
+      };
+
+      it.each([
+        ['another server', 'support'],
+        ['another server', 'billing'],
+        ['the same server', 'support'],
+        ['the same server', 'billing'],
+      ])(
+        'a turn waiting on %s (agent %s) runs at once, and the approval works after it',
+        async (where, agent) => {
+          const on = where === 'the same server' ? 'owner' : 'other';
+          const { d, owner, servers, parked, asked } = await parkWithWaiters([
+            { on, cmd: { agent, text: 'direct: hello' } },
+          ]);
+          const { runId } = await parked;
+          const done = await until(() => servers[on]!.all('done')[0], 'the waiting turn to end', 30_000);
+          expect(done.error).toBeUndefined();
+          expect(done.reply).toBe('B aPaid=false');
+          expect((await d.opened('B')).at - (await asked())).toBeLessThan(5_000);
+          expect(d.events('pay-executed')).toEqual([]);
+
+          owner.send({ cmd: 'approve', runId });
+          expect(await owner.next('approved')).toMatchObject({ reply: 'A paid' });
+          oneAtATime(d);
+          await settled(d);
+        },
+        180_000,
+      );
+
+      it('an approval given while the waiting turn runs waits for it', async () => {
+        const { d, owner, servers, parked } = await parkWithWaiters([{ on: 'other', cmd: { text: 'direct: hello' } }]);
+        d.hold('B');
+        const { runId } = await parked;
+        await d.opened('B');
+        const refused = owner.all('admission-refused').length;
+        owner.send({ cmd: 'approve', runId });
+        await until(() => owner.all('admission-refused').length > refused, 'the approval to wait');
+        d.release('B');
+        const approved = await until(() => owner.all('approved')[0], 'the approval to run', 30_000);
+        expect(approved.reply).toBe('A paid');
+        expect((await until(() => servers.other!.all('done')[0], 'the turn to end')).error).toBeUndefined();
+        expect((await d.opened('A-resumed')).at - (await d.closed('B')).at).toBeLessThan(5_000);
+        oneAtATime(d);
+        await settled(d);
+      }, 180_000);
+
+      // The approval is sent as its prompt arrives, while the waiting turn takes the thread over: either goes first.
+      it.each(['other', 'owner'] as const)(
+        'an approval given at once beside a turn waiting on server %s: both run once, one after the other',
+        async on => {
+          const { d, owner, servers, parked } = await parkWithWaiters([{ on, cmd: { text: 'direct: hello' } }]);
+          const { runId, at } = await parked;
+          owner.send({ cmd: 'approve', runId });
+          const approved = await until(() => owner.all('approved')[0], 'the approval to run', 60_000);
+          const done = await until(() => servers[on]!.all('done')[0], 'the turn to end', 60_000);
+          expect(approved.reply).toBe('A paid');
+          expect(done.error).toBeUndefined();
+          expect(Math.max(approved.at, done.at) - at).toBeLessThan(10_000);
+          oneAtATime(d);
+          await settled(d);
+        },
+        180_000,
+      );
+
+      it('two waiting turns run one after another, each reading the one before it', async () => {
+        const { d, owner, servers, parked, asked } = await parkWithWaiters([
+          { on: 'other', cmd: { text: 'direct: hello' } },
+          { on: 'third', cmd: { text: 'queued: and now?' } },
+        ]);
+        const { runId } = await parked;
+        const [b, q] = await Promise.all(
+          ['other', 'third'].map(on => until(() => servers[on]!.all('done')[0], `the turn on ${on}`, 60_000)),
+        );
+        expect([b!.error, q!.error]).toEqual([undefined, undefined]);
+        expect(Math.max(b!.at, q!.at) - (await asked())).toBeLessThan(10_000);
+        const [firstTurn, secondTurn] = d.events('model-open').filter(call => ['B', 'Q'].includes(call.who));
+        expect(secondTurn!.replies).toContain(firstTurn!.who === 'B' ? 'B aPaid=false' : 'queued answered');
+        owner.send({ cmd: 'approve', runId });
+        expect(await owner.next('approved')).toMatchObject({ reply: 'A paid' });
+        oneAtATime(d);
+        await settled(d);
+      }, 180_000);
+
+      // Not waiting yet: the turn is sent as the prompt arrives, and may find the asking turn a moment before it lets go.
+      it('a turn sent as the approval prompt arrives runs at once', async () => {
+        const { d, servers, parked, owner } = await parkWithWaiters([{ on: 'other', cmd: { text: 'direct: hello' } }]);
+        const { runId, at } = await parked;
+        owner.send({ cmd: 'stream', text: 'queued: and now?' });
+        const late = await until(() => owner.all('done')[0], 'the late turn to end', 60_000);
+        expect(late.error).toBeUndefined();
+        expect((await until(() => servers.other!.all('done')[0], 'the turn to end')).error).toBeUndefined();
+        expect(late.at - at).toBeLessThan(10_000);
+        owner.send({ cmd: 'approve', runId });
+        expect(await owner.next('approved')).toMatchObject({ reply: 'A paid' });
+        oneAtATime(d);
+        await settled(d);
+      }, 180_000);
+    });
+
     // The dead turn took a message, and its saved state no longer says which. The message goes to the next turn: shown
     // twice is better than lost, and either is better than a thread that never answers again.
     it('a turn runs past an ended turn whose taken messages cannot be told, and is handed them again', async () => {
