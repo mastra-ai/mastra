@@ -3,6 +3,7 @@ import { createPool } from 'mysql2/promise';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DatasetsMySQL } from './domains/datasets';
 import { StoreOperationsMySQL } from './domains/operations';
+import { WorkflowsMySQL } from './domains/workflows';
 
 import { MySQLStore } from './index';
 import type { MySQLStoreConfig } from './index';
@@ -279,6 +280,20 @@ describe('retention', () => {
 // https://github.com/mastra-ai/mastra/issues/33890
 describe('MySQL workflow status index', () => {
   const INDEX = 'mastra_workflow_snapshot_name_status_createdat_idx';
+
+  it('can be created from the exported DDL when the connection character set is Latin1', async () => {
+    const statement = WorkflowsMySQL.getExportDDL().find(ddl => ddl.includes(INDEX))!;
+    const setup = new MySQLStore({ ...TEST_CONFIG, id: 'mysql-status-index-latin1' });
+    const pool = createPool({ ...TEST_CONFIG, connectionLimit: 1, charset: 'latin1_swedish_ci' });
+    try {
+      await setup.init();
+      await pool.query(`DROP INDEX \`${INDEX}\` ON \`mastra_workflow_snapshot\``);
+      await expect(pool.query(statement)).resolves.toBeDefined();
+    } finally {
+      await setup.close();
+      await pool.end();
+    }
+  });
 
   it('is added to an existing table and lets a status listing read only the matching runs', async () => {
     const pool = createPool({ ...TEST_CONFIG, connectionLimit: 1 });

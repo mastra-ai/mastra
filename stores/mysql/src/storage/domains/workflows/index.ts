@@ -48,7 +48,7 @@ const WORKFLOW_SNAPSHOT_STATUS_INDEX = 'mastra_workflow_snapshot_name_status_cre
  * Index for the status filter in `listWorkflowRuns()`, which run recovery repeats on a timer.
  * MySQL matches that filter to the indexed expression, so keep the two in step. Needs MySQL 8.0.13+.
  */
-const WORKFLOW_SNAPSHOT_STATUS_INDEX_SQL = `CREATE INDEX ${quoteIdentifier(WORKFLOW_SNAPSHOT_STATUS_INDEX, 'index name')} ON ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} (${quoteIdentifier('workflow_name', 'column name')}, (CAST(${quoteIdentifier('snapshot', 'column name')}->>'$.status' AS CHAR(32)) COLLATE utf8mb4_bin), ${quoteIdentifier('createdAt', 'column name')})`;
+const WORKFLOW_SNAPSHOT_STATUS_INDEX_SQL = `CREATE INDEX ${quoteIdentifier(WORKFLOW_SNAPSHOT_STATUS_INDEX, 'index name')} ON ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} (${quoteIdentifier('workflow_name', 'column name')}, (CAST(${quoteIdentifier('snapshot', 'column name')}->>'$.status' AS CHAR(32) CHARACTER SET utf8mb4) COLLATE utf8mb4_bin), ${quoteIdentifier('createdAt', 'column name')})`;
 
 const DUPLICATE_KEY_ERROR_CODES = new Set([1062, 'ER_DUP_ENTRY']);
 
