@@ -751,7 +751,12 @@ describe.each(['default', 'evented'] as const)('DurableAgent.recoverActiveRuns (
   });
 
   it('defers cleanup of a failed recovered run until terminal error delivery when cleanupTimeoutMs is 0', async () => {
-    const baseAgent = new Agent({ id: 'agent-Z-fail', name: 'agent-Z-fail', instructions: 'x', model: makeMockModel() });
+    const baseAgent = new Agent({
+      id: 'agent-Z-fail',
+      name: 'agent-Z-fail',
+      instructions: 'x',
+      model: makeMockModel(),
+    });
     const zeroStore = new InMemoryStore();
     const zeroAgent =
       engine === 'evented'
