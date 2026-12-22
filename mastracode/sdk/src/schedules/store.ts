@@ -116,13 +116,15 @@ export class ActiveThreadScheduler {
     return !this.#pending && this.#target === target && this.#options.isSelected(target);
   }
 
+  // Worktrees of one repository share threads, so the partition covers the whole
+  // thread and `#parse` keeps each project to its own schedules.
   #partition({ threadId, resourceId }: Target) {
-    const key = JSON.stringify([this.#options.projectPath, resourceId, threadId]);
+    const key = JSON.stringify([resourceId, threadId]);
     return this.#schedules.forTenant(`mastracode_${createHash('sha256').update(key).digest('hex')}`);
   }
 
   #parse(row: Schedule | null, { threadId, resourceId }: Target): Saved | undefined {
-    if (!row) return;
+    if (!row || row.metadata?.projectPath !== this.#options.projectPath) return;
     // Parsing also fixes the key order, which JSON columns don't keep and the grant digest depends on.
     return record.safeParse({
       ...row.metadata,
@@ -131,12 +133,11 @@ export class ActiveThreadScheduler {
       nextFireAt: row.nextFireAt,
       threadId,
       resourceId,
-      projectPath: this.#options.projectPath,
     }).data;
   }
 
-  #grantPath(target: Target, id: string) {
-    const key = JSON.stringify([this.#options.projectPath, target.resourceId, target.threadId, id]);
+  #grantPath(target: Target, id: string, projectPath: unknown = this.#options.projectPath) {
+    const key = JSON.stringify([projectPath, target.resourceId, target.threadId, id]);
     return join(this.#options.consentDir, createHash('sha256').update(key).digest('hex'));
   }
 
@@ -185,7 +186,7 @@ export class ActiveThreadScheduler {
         nextFireAt: saved.nextFireAt,
         createdAt,
         updatedAt: createdAt,
-        metadata: { trigger, prompt, file, extraPrompt, createdBy, createdAt },
+        metadata: { projectPath: saved.projectPath, trigger, prompt, file, extraPrompt, createdBy, createdAt },
       });
     } catch (error) {
       if (grant) rmSync(grant, { force: true });
@@ -239,19 +240,21 @@ export class ActiveThreadScheduler {
   async delete(id: string) {
     const target = this.#target;
     if (!target || !this.#current(target)) return false;
-    const partition = this.#partition(target);
-    if (!(await partition.getSchedule(id))) return false;
-    await this.#remove(target, id);
+    const schedule = this.#parse(await this.#partition(target).getSchedule(id), target);
+    if (!schedule) return false;
+    await this.#remove(target, id, schedule.projectPath);
     return true;
   }
-  /** Remove a deleted thread's schedules, which nothing could reach anymore. */
+  /** Remove a deleted thread's schedules, including those created from other worktrees. */
   async deleteThread(threadId: string, resourceId: string) {
     const target = { threadId, resourceId };
-    for (const { id } of await this.#partition(target).listSchedules()) await this.#remove(target, id);
+    for (const { id, metadata } of await this.#partition(target).listSchedules()) {
+      await this.#remove(target, id, metadata?.projectPath);
+    }
   }
-  async #remove(target: Target, id: string) {
+  async #remove(target: Target, id: string, projectPath: unknown) {
     await this.#partition(target).deleteSchedule(id);
-    rmSync(this.#grantPath(target, id), { force: true });
+    rmSync(this.#grantPath(target, id, projectPath), { force: true });
   }
   isFiring(id: string) {
     return this.#busy.has(id);

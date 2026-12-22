@@ -124,7 +124,7 @@ export function createScheduleTools(options: ScheduleToolsOptions) {
     id: SCHEDULE_TOOL_IDS.create,
     description: `Schedule a recurring prompt on this thread. Each fire arrives as a new user turn labelled "schedule".
 
-Pass exactly one source: "prompt" (text sent each fire), "promptFile" (a file re-read and sent as the prompt each fire), or "script" (run each fire; its output is sent, followed by "extraPrompt" if given). In local Mastra Code, schedules survive restarts and run only while this thread is selected. They resume at the next clock boundary without replaying missed fires. Prompt files and scripts require local authorization at creation.`,
+Pass exactly one source: "prompt" (text sent each fire), "promptFile" (a file re-read and sent as the prompt each fire), or "script" (run each fire; its output is sent, followed by "extraPrompt" if given). In local Mastra Code, schedules run only while this thread is selected, and survive restarts when storage is LibSQL or PostgreSQL. They resume at the next clock boundary without replaying missed fires. Prompt files and scripts require local authorization at creation.`,
     inputSchema: z
       .object({
         trigger: triggerSchema,
