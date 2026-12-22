@@ -76,7 +76,7 @@
   },
   "overrides": {
     "raw-body": "4.0.0",
-    "@hono/node-server": "2.1.6",
+    "@hono/node-server": "2.1.13",
     "nanoid": "5.1.16",
     "undici": "8.14.1",
     "oxfmt": {
@@ -87,13 +87,15 @@
     "vite": "8.3.8",
     "wsl-utils": "1.0.1",
     "@ts-morph/common": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.14"
     },
     "readdir-glob": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.14"
     },
     "serve-handler": {
-      "minimatch": "11.0.10"
-    }
+      "minimatch": "11.0.14"
+    },
+    "minimatch": "11.0.14",
+    "systeminformation": "5.33.37"
   }
 }
