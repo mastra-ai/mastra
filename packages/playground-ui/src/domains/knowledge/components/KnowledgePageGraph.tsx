@@ -282,10 +282,15 @@ function dotHint(page: KnowledgePagePayload): string | undefined {
   return undefined;
 }
 
+function childrenText(page: KnowledgePagePayload): string | undefined {
+  if (!page.childCount) return undefined;
+  const noun = page.childCount === 1 ? 'child' : 'children';
+  return `${childCountLabel(page)} ${noun}`;
+}
+
 function dotLabel({ page, path, links, notShown }: PageNodeData): string {
   const hint = dotHint(page);
-  const children =
-    !hint && page.childCount ? `${childCountLabel(page)} ${page.childCount === 1 ? 'child' : 'children'}` : undefined;
+  const children = hint ? undefined : childrenText(page);
   const linkText = links && (links.in > 0 || links.out > 0) ? linkCountsText(links, notShown) : undefined;
   return [page.name, hint ?? path, children, linkText].filter(Boolean).join(', ');
 }
