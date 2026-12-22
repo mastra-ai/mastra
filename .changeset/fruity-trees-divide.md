@@ -4,7 +4,7 @@
 
 Fixed stored agent updates dropping the model list. `PATCH /stored/agents/:storedAgentId` validated `modelList` and then never saved it, so a reordered or edited fallback list was lost on every save after the first. The update now saves it in the new version, and an empty `modelList` clears the list so the agent runs on `model` again. An agent defined in code or in an `agents/` folder keeps its list from code unless its editor config sets `model: true`, on create as well as on update.
 
-For an agent that only exists as a stored record, a save also keeps `model` and the first entry of `modelList` naming the same model, keeping whichever one the save changed. Reordering the list makes its new first entry the `model`, and changing `model` moves it to the front of the list:
+For an agent that only exists as a stored record, a save also keeps `model` and the first entry of `modelList` naming the same model, keeping whichever one the save changed. Reordering the list makes its new first entry the `model`, and changing `model` moves it to the front of the list and turns its entry on if it was off:
 
 ```ts
 // saved: model gpt-6-luna, modelList [gpt-6-luna, gpt-6.2-sol]

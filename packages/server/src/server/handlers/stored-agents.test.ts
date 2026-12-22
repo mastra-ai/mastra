@@ -1911,7 +1911,12 @@ describe('Stored Agents Handlers', () => {
     });
 
     describe('version publication lifecycle', () => {
-      const setupPublishedAgent = async (agentId: string, source?: 'code', modelList?: StorageModelListEntry[]) => {
+      const setupPublishedAgent = async (
+        agentId: string,
+        source?: 'code',
+        modelList?: StorageModelListEntry[],
+        modelName = 'gpt-4',
+      ) => {
         const storage = new InMemoryStore();
         const editor = createMockEditor();
         if (source) {
@@ -1927,7 +1932,7 @@ describe('Stored Agents Handlers', () => {
             id: agentId,
             name: 'Lifecycle Agent',
             instructions: 'Published instructions',
-            model: { name: 'gpt-4', provider: 'openai' },
+            model: { name: modelName, provider: 'openai' },
             modelList,
           },
         });
@@ -2063,11 +2068,12 @@ describe('Stored Agents Handlers', () => {
           sentList: StorageModelListEntry[] | undefined,
         ) => {
           const agentId = `model-list-align-${savedModel}-${sentModel}`;
-          const { agentsStore, lifecycleMastra } = await setupPublishedAgent(agentId, undefined, [
-            modelEntry('gpt-6-luna'),
-            modelEntry('gpt-6.2-sol'),
-          ]);
-          await agentsStore.update({ id: agentId, model: { provider: 'openai', name: savedModel } });
+          const { agentsStore, lifecycleMastra } = await setupPublishedAgent(
+            agentId,
+            undefined,
+            [modelEntry('gpt-6-luna'), modelEntry('gpt-6.2-sol')],
+            savedModel,
+          );
           await useRealAutoVersioningOnce();
           await UPDATE_STORED_AGENT_ROUTE.handler({
             ...createTestContext(lifecycleMastra),
@@ -2096,6 +2102,29 @@ describe('Stored Agents Handlers', () => {
 
           expect(saved?.model).toMatchObject({ name: 'gpt-6.2-sol' });
           expect(saved?.modelList).toEqual([modelEntry('gpt-6.2-sol'), modelEntry('gpt-6-luna')]);
+        });
+
+        it('turns on an edited model whose entry was turned off', async () => {
+          const saved = await saveModelAndList('gpt-6-luna', 'gpt-6.2-sol', [
+            modelEntry('gpt-6-luna'),
+            { ...modelEntry('gpt-6.2-sol'), enabled: false },
+          ]);
+
+          expect(saved?.modelList).toEqual([modelEntry('gpt-6.2-sol'), modelEntry('gpt-6-luna')]);
+        });
+
+        it('turns on an edited model that is already first but turned off', async () => {
+          const list = [{ ...modelEntry('gpt-6-luna'), enabled: false }, modelEntry('gpt-6.2-sol')];
+          const saved = await saveModelAndList('gpt-6.2-sol', 'gpt-6-luna', list);
+
+          expect(saved?.modelList).toEqual([modelEntry('gpt-6-luna'), modelEntry('gpt-6.2-sol')]);
+        });
+
+        it('keeps an entry off when the save only turns it off', async () => {
+          const list = [{ ...modelEntry('gpt-6-luna'), enabled: false }, modelEntry('gpt-6.2-sol')];
+          const saved = await saveModelAndList('gpt-6-luna', 'gpt-6-luna', list);
+
+          expect(saved?.modelList).toEqual(list);
         });
 
         it('puts an edited model that is not in the list in front of it', async () => {

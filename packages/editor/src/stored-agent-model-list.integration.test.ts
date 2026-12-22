@@ -120,4 +120,32 @@ describe('stored agent with a model list', () => {
 
     expect(modelsTried()).toEqual([FALLBACK]);
   });
+
+  describe('when editor.agent.update changes only the model', () => {
+    it('runs the new model first', async () => {
+      llm.on({ model: FALLBACK }, { content: FALLBACK_REPLY });
+      const editor = await saveStoredAgent([entry(PRIMARY), entry(FALLBACK)]);
+
+      const agent = await editor.agent.update({
+        id: 'release-notes',
+        model: { provider: 'openai', name: FALLBACK },
+      });
+      await agent.generate('Summarize the release.');
+
+      expect(modelsTried()).toEqual([FALLBACK]);
+    });
+
+    it('turns on the entry it selects', async () => {
+      llm.on({ model: FALLBACK }, { content: FALLBACK_REPLY });
+      const editor = await saveStoredAgent([entry(PRIMARY), entry(FALLBACK, { enabled: false })]);
+
+      const agent = await editor.agent.update({
+        id: 'release-notes',
+        model: { provider: 'openai', name: FALLBACK },
+      });
+      await agent.generate('Summarize the release.');
+
+      expect(modelsTried()).toEqual([FALLBACK]);
+    });
+  });
 });

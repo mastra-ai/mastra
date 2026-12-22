@@ -32,6 +32,7 @@ import type {
   StorageBrowserRef,
   StorageMemoryRef,
 } from '@mastra/core/storage';
+import { alignStoredAgentModelList } from '@mastra/core/storage';
 import { convertSchemaToZod } from '@mastra/schema-compat';
 
 import type { AgentVersion, CreateVersionInput } from '@mastra/core/storage/domains/agents';
@@ -294,6 +295,19 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
     );
     if ('workspace' in providedConfig) {
       await this.ensureStoredWorkspaceRefs(providedConfig.workspace);
+    }
+
+    if (
+      (providedConfig.model !== undefined || providedConfig.modelList !== undefined) &&
+      !this.getCodeDefinedAgent(input.id)
+    ) {
+      const saved = await store.getByIdResolved(input.id, { status: 'draft' });
+      const { model, modelList } = alignStoredAgentModelList(
+        { model: providedConfig.model, modelList: providedConfig.modelList },
+        saved ?? {},
+      );
+      if (model !== undefined) providedConfig.model = model;
+      if (modelList !== undefined) providedConfig.modelList = modelList;
     }
 
     if (Object.keys(providedConfig).length > 0) {
