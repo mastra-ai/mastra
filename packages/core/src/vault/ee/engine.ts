@@ -5,6 +5,8 @@ import { isEEEnabled } from '../../auth/ee/index';
 import type { StorageVaultGrant } from '../../storage/domains/vault/base';
 import { getRequestUser } from '../../utils/dynamic-argument';
 import { bind } from './binding';
+import { createVaultRequests } from './requests';
+import type { VaultRequests } from './requests';
 import type { VaultEncryption } from './encryption';
 import { HmacGrantSigner, mintSessionToken, verifySessionToken } from './token';
 import type {
@@ -385,6 +387,11 @@ export class Vault implements VaultBroker {
     return row;
   }
   readonly grants = this.#grants();
+
+  /** Asks a signed-in user for a credential; the submitted values become a grant delegated to the agent. */
+  readonly requests: VaultRequests = createVaultRequests({
+    createGrant: ({ values, ...input }) => this.grants.create({ ...input, credential: { type: 'fields', values } }),
+  });
 
   /** Resolves who a tool call acts as. `null` means the call gets no Vault access. */
   async caller(input: VaultCallerInput): Promise<VaultCaller | null> {
