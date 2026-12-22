@@ -57,22 +57,14 @@ const source: KnowledgeExplorerSource = {
 
 const graph = { pages, edges: [], pinnedIds: [], truncated: false };
 
-function Host({
-  initial = null,
-  initialView = 'graph',
-}: {
-  initial?: string | null;
-  initialView?: KnowledgeExplorerView;
-}) {
-  const [selected, setSelected] = useState<string | null>(initial);
+// Every case starts on Onboarding; the explorer's own contract uses null for "nothing selected".
+function Host({ initialView = 'graph' }: { initialView?: KnowledgeExplorerView }) {
+  const [selected, setSelected] = useState<string | null>('onboarding');
   const [view, setView] = useState<KnowledgeExplorerView>(initialView);
   return (
     <>
       <output data-testid="view">{view}</output>
       <output data-testid="selected">{selected ?? ''}</output>
-      <button type="button" onClick={() => setSelected(null)}>
-        Host clears the selection
-      </button>
       <KnowledgePageExplorer
         graph={graph}
         source={source}
@@ -107,7 +99,7 @@ const focused = () => {
 
 describe('KnowledgePageExplorer Escape from the page view', () => {
   it('goes back to the graph from a page opened by clicking its node, keeps it selected and focuses its node', async () => {
-    renderWithProviders(<Host initial="onboarding" />);
+    renderWithProviders(<Host />);
     fireEvent.click(node('onboarding'));
     expect(view()).toBe('page');
     // The node left with the graph; focus is on the view tab, not dropped to the body.
@@ -119,7 +111,7 @@ describe('KnowledgePageExplorer Escape from the page view', () => {
   });
 
   it("goes back from a page opened with the drawer's Open page, where focus lands on the view tab", () => {
-    renderWithProviders(<Host initial="onboarding" />);
+    renderWithProviders(<Host />);
     fireEvent.click(
       within(screen.getByRole('region', { name: 'Page details' })).getByRole('button', { name: 'Open page' }),
     );
@@ -130,13 +122,13 @@ describe('KnowledgePageExplorer Escape from the page view', () => {
   });
 
   it('stays on a page that was not opened from the graph', () => {
-    renderWithProviders(<Host initial="onboarding" initialView="page" />);
+    renderWithProviders(<Host initialView="page" />);
     fireEvent.keyDown(pageRegion(), { key: 'Escape' });
     expect(view()).toBe('page');
   });
 
   it('lets something open on top of the page take the Escape first', () => {
-    renderWithProviders(<Host initial="onboarding" />);
+    renderWithProviders(<Host />);
     fireEvent.click(node('onboarding'));
     const close = within(pageRegion()).getByRole('button', { name: 'Close page' });
     close.setAttribute('aria-expanded', 'true');
@@ -149,7 +141,7 @@ describe('KnowledgePageExplorer Escape from the page view', () => {
   });
 
   it('ignores an Escape from a portaled popup outside the page', () => {
-    renderWithProviders(<Host initial="onboarding" />);
+    renderWithProviders(<Host />);
     fireEvent.click(node('onboarding'));
     fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(view()).toBe('page');
