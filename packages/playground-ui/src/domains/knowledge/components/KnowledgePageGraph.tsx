@@ -920,14 +920,12 @@ const LEGEND_SWATCH = cn(
 type Point = { x: number; y: number };
 
 /**
- * Where a circle is on screen while an earlier move is still running, so a second refocus starts its arc there
- * instead of jumping to where the first one was heading. The earlier move is stopped.
+ * Where a circle is on screen while its last arc is still running, so a second refocus starts there instead of
+ * jumping to where the first one was heading.
  */
-function shownPosition(element: HTMLElement): Point | undefined {
-  const running = element.getAnimations().filter(animation => animation.playState === 'running');
-  if (running.length === 0) return undefined;
+function shownPosition(element: HTMLElement, arc: Animation | undefined): Point | undefined {
+  if (arc?.playState !== 'running') return undefined;
   const { m41: x, m42: y } = new DOMMatrixReadOnly(getComputedStyle(element).transform);
-  for (const animation of running) animation.cancel();
   return { x, y };
 }
 
@@ -1241,7 +1239,6 @@ function useStableEdges<E extends Edge>(edges: E[]): E[] {
 const FOCUSED_SCALE = 1.2;
 /** Pages in other branches that the focus links to draw a little smaller than its own neighbours. */
 const LINK_END_SCALE = 0.8;
-/** Most branch colours the legend names; the rest are counted. */
 /** Most links a hovered page draws that aren't drawn already. */
 const HOVER_LINK_CAP = 40;
 /** Rows an open timeline card makes room for in the layout; the host pages five items at a time. */
@@ -1502,11 +1499,6 @@ function KnowledgePageGraphInner({
     const parentId = laidOut.shape.center ? pageById.get(laidOut.shape.center)?.parentId : undefined;
     return parentId && laidOut.positions.has(parentId) ? parentId : null;
   }, [laidOut, pageById]);
-  const drawnLevels = useMemo(() => {
-    const kinds = new Set<GraphLevel>();
-    for (const [id, level] of laidOut.shape.level) if (laidOut.shape.form.get(id) === 'full') kinds.add(level);
-    return [...kinds];
-  }, [laidOut]);
   // The colours the drawn dots take from their branches, for the legend's "farther out" mark.
   const dotColors = branchColorsOfDots(laidOut);
 
@@ -2021,6 +2013,7 @@ function KnowledgePageGraphInner({
   // drawn where the circles end up, so while any circle moves or appears they wait out the glide and fade in as
   // the circles land, instead of pointing at empty space.
   const lastPositions = useRef(new Map<string, { x: number; y: number }>());
+  const arcs = useRef(new Map<string, Animation>());
   useLayoutEffect(() => {
     const previous = lastPositions.current;
     const next = new Map(drawnNodes.map(node => [node.id, node.position]));
@@ -2028,24 +2021,28 @@ function KnowledgePageGraphInner({
     const root = containerRef.current;
     if (!root || !prefersMotion()) return;
     const timing = { duration: KNOWLEDGE_GRAPH_TRANSITION_MS, easing: 'cubic-bezier(0.65, 0, 0.35, 1)' };
+    // Every position is read before anything is animated: a read after a write restyles the graph, once per circle.
+    const moves: { id: string; element: HTMLElement; from: Point; to: Point }[] = [];
+    for (const element of root.querySelectorAll<HTMLElement>('.react-flow__node')) {
+      const id = element.dataset.id ?? '';
+      const from = previous.get(id);
+      const to = next.get(id);
+      if (!from || !to || !isMove(from, to)) continue;
+      moves.push({ id, element, from: shownPosition(element, arcs.current.get(id)) ?? from, to });
+    }
     const arrived = [...next.keys()].some(id => !previous.has(id));
-    const moved = [...next].some(([id, to]) => isMove(previous.get(id), to));
     const lines = root.querySelector<HTMLElement>('.react-flow__edges');
-    if ((arrived || moved) && typeof lines?.animate === 'function') {
+    if ((arrived || moves.length > 0) && typeof lines?.animate === 'function') {
       lines.animate([{ opacity: 0 }, { opacity: 0, offset: 0.55 }, { opacity: 1 }], timing);
     }
-    for (const [id, to] of next) {
-      const from = previous.get(id);
-      if (!from || !isMove(from, to)) continue;
-      const element = root.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`);
+    for (const id of arcs.current.keys()) if (!next.has(id)) arcs.current.delete(id);
+    for (const { id, element, from, to } of moves) {
       // jsdom has no Web Animations; there the circle simply lands.
-      if (typeof element?.animate !== 'function') continue;
-      element.animate(
-        arcPoints(shownPosition(element) ?? from, to).map(point => ({
-          transform: `translate(${point.x}px, ${point.y}px)`,
-        })),
-        timing,
-      );
+      if (typeof element.animate !== 'function') continue;
+      // Only the arc: the circle's resize and fade are CSS transitions that should carry on.
+      arcs.current.get(id)?.cancel();
+      const path = arcPoints(from, to).map(point => ({ transform: `translate(${point.x}px, ${point.y}px)` }));
+      arcs.current.set(id, element.animate(path, timing));
     }
   }, [drawnNodes]);
   const linkedIds = laidOut.shape.linked;

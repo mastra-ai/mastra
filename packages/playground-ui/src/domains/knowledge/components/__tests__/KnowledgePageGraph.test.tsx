@@ -338,11 +338,12 @@ describe('KnowledgePageGraph', () => {
 
   describe('lines while the circles move', () => {
     // jsdom has neither Web Animations nor matchMedia; stand in for both and record what the lines are asked to do.
-    const animate = vi.fn();
+    const runningAnimation = () => ({ playState: 'running', cancel: vi.fn() });
+    const animate = vi.fn((_: Keyframe[]) => runningAnimation());
     beforeEach(() => {
       animate.mockClear();
+      // @ts-expect-error the graph only reads an animation's state and cancels it
       Element.prototype.animate = animate;
-      Element.prototype.getAnimations = () => [];
       vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('no-preference') }));
     });
     afterEach(() => {
@@ -367,6 +368,33 @@ describe('KnowledgePageGraph', () => {
       expect(lineFades()).toBe(first);
       rerender(graph('refunds'));
       expect(lineFades()).toBeGreaterThan(first);
+    });
+
+    it('start again from where a circle is on screen when a second refocus interrupts, and stop only its arc', () => {
+      const resize = runningAnimation();
+      // @ts-expect-error a CSS resize under way on every circle, of which only cancel matters
+      Element.prototype.getAnimations = () => [resize];
+      vi.stubGlobal(
+        'DOMMatrixReadOnly',
+        class {
+          m41 = 123;
+          m42 = 45;
+        },
+      );
+      const arcsOf = (id: string) =>
+        animate.mock.contexts.flatMap((target, call) =>
+          target instanceof HTMLElement && target.dataset.id === id
+            ? [{ start: animate.mock.calls[call][0][0], arc: animate.mock.results[call].value }]
+            : [],
+        );
+      const { rerender } = renderWithProviders(graph('org'));
+      rerender(graph('refunds'));
+      rerender(graph('org'));
+      const [first, second] = arcsOf('org');
+      expect(second.start).toEqual({ transform: 'translate(123px, 45px)' });
+      expect(first.arc.cancel).toHaveBeenCalledOnce();
+      expect(second.arc.cancel).not.toHaveBeenCalled();
+      expect(resize.cancel).not.toHaveBeenCalled();
     });
 
     it('keep the circles in one order across a refocus, so each glides instead of being re-added', () => {
