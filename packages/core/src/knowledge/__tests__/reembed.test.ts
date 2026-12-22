@@ -291,6 +291,13 @@ describe('Knowledge reembed()', () => {
       expect(vector.sources()).not.toContain(`page:${a!.id}`);
       expect(vector.sources()).not.toContain(`page:${b!.id}`);
     });
+    it('resumes an incomplete generation even without a pause callback', async () => {
+      await make().reembed({ limit: 2 });
+      const saved = batches.flat();
+      expect(saved.length).toBeGreaterThan(0);
+      await make().reembed({ limit: 2 });
+      expect(batches.flat()).toEqual(saved);
+    });
     it('replays a lost checkpoint without billing saved inputs in an incomplete generation', async () => {
       const options = { limit: 2, pauseOnError: shouldPause };
       await make().reembed(options);
