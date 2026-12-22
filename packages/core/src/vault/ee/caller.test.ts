@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Mastra } from '../../mastra';
-import { RequestContext } from '../../request-context';
+import { MASTRA_NORMALIZED_USER_KEY, RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage/mock';
 import { LocalEncryption } from './encryption';
 import { HmacGrantSigner, Vault } from './index';
@@ -19,7 +19,7 @@ async function vaultWith(opts: Partial<VaultOptions> = {}) {
 
 function withUser(user: unknown) {
   const ctx = new RequestContext();
-  ctx.set('user', user);
+  ctx.set(MASTRA_NORMALIZED_USER_KEY, user);
   return ctx;
 }
 
@@ -50,9 +50,20 @@ describe('Vault tool callers', () => {
     expect(await vault.caller({})).toBeNull();
   });
 
+  it('ignores a caller-supplied user key', async () => {
+    const vault = await vaultWith();
+    const ctx = new RequestContext();
+    ctx.set('user', { id: 'victim' });
+    expect(await vault.caller({ requestContext: ctx })).toBeNull();
+    expect(await vault.caller({ requestContext: ctx, agentId: 'a1' })).toEqual({
+      orgId: 'default',
+      principal: { agentId: 'a1' },
+    });
+  });
+
   it('ignores a user without a usable id', async () => {
     const vault = await vaultWith();
-    for (const user of [{}, { id: '' }, { id: 42 }, 'u1', null]) {
+    for (const user of [{}, { id: '' }, { id: '  ' }, { id: 42 }, 'u1', null]) {
       expect(await vault.caller({ requestContext: withUser(user) })).toBeNull();
     }
   });
@@ -63,7 +74,7 @@ describe('Vault tool callers', () => {
       orgId: 'ignored',
       scope: async ({ requestContext, agentId, toolName }) => {
         seen.push({ agentId, toolName });
-        const user = requestContext?.get('user') as { id: string } | undefined;
+        const user = requestContext?.get(MASTRA_NORMALIZED_USER_KEY) as { id: string } | undefined;
         return user ? { orgId: 'org', projectId: 'p', environmentId: 'e', principal: { userId: user.id } } : null;
       },
     });

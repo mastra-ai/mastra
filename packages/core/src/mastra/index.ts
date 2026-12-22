@@ -584,7 +584,7 @@ export interface Config<
   workspace?: AnyWorkspace;
 
   /**
-   * Credential broker for tools (Enterprise). Tools reach it through `ctx.vault`; trusted code through `getVault()`.
+   * Credential broker for tools (Enterprise). Trusted code reaches it through `getVault()`.
    */
   vault?: Vault;
 

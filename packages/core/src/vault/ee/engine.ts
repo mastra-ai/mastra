@@ -3,6 +3,7 @@
  */
 import { isEEEnabled } from '../../auth/ee/index';
 import type { StorageVaultGrant } from '../../storage/domains/vault/base';
+import { getRequestUser } from '../../utils/dynamic-argument';
 import { bind } from './binding';
 import type { VaultEncryption } from './encryption';
 import { HmacGrantSigner, mintSessionToken, verifySessionToken } from './token';
@@ -332,8 +333,9 @@ export class Vault implements VaultBroker {
   /** Resolves who a tool call acts as. `null` means the call gets no Vault access. */
   async caller(input: VaultCallerInput): Promise<VaultCaller | null> {
     if (this.#opts.scope) return (await this.#opts.scope(input)) ?? null;
-    const user = input.requestContext?.get('user') as { id?: unknown } | undefined;
-    const userId = typeof user?.id === 'string' && user.id ? user.id : undefined;
+    // Only the auth middleware can write this reserved key; a request body's `user` is ignored.
+    const id = getRequestUser(input.requestContext)?.id;
+    const userId = id?.trim() ? id : undefined;
     const agentId = input.agentId || undefined;
     const orgId = this.#opts.orgId ?? 'default';
     if (userId) return { orgId, principal: agentId ? { userId, agentId } : { userId } };

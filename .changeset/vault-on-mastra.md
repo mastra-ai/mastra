@@ -13,6 +13,16 @@ const mastra = new Mastra({
 });
 ```
 
-`vault.caller()` works out who a tool call acts as. By default that's the authenticated user (`requestContext.get('user').id`) and the running agent, in `orgId` (default `'default'`). Pass `scope` to choose the org, project, environment and principal yourself, or return `null` to deny access. With no user and no agent, the call gets no Vault access.
+`vault.caller()` works out who a tool call acts as. By default that's the user set by your auth provider (the `MastraUser` the server stores after authenticating; a `user` key sent in the request body is ignored) and the running agent, in `orgId` (default `'default'`). Pass `scope` to choose the org, project, environment and principal yourself, or return `null` to deny access. With no user and no agent, the call gets no Vault access.
 
-The unused `toolScope` option is removed.
+**Breaking (EE alpha):** the unused `toolScope` option on `VaultOptions` is removed. It never had an effect, so delete it. Use `scope` if you need to choose the caller yourself.
+
+```ts
+// Before
+new Vault({ storage, encryption, toolScope });
+
+// After
+new Vault({ storage, encryption });
+// or, to pick the org/principal per call:
+new Vault({ storage, encryption, scope: ({ requestContext, agentId }) => ({ orgId, principal: { agentId } }) });
+```
