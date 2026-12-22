@@ -225,14 +225,17 @@ describe('KnowledgePageGraph', () => {
         ],
         selectedPageId: 'org',
       });
-      const circle = (id: string) =>
-        document.querySelector<HTMLElement>(
+      const circle = (id: string) => {
+        const found = document.querySelector<HTMLElement>(
           `[data-testid="knowledge-page-node"][data-page-id="${id}"] .knowledge-circle`,
         );
-      await user.hover(circle('short') ?? document.body);
+        if (!found) throw new Error(`No circle is drawn for ${id}`);
+        return found;
+      };
+      await user.hover(circle('short'));
       // Tooltips open after a delay, so wait past it before saying none came.
       await expect(screen.findByRole('tooltip', undefined, { timeout: 1500 })).rejects.toThrow();
-      await user.hover(circle('long') ?? document.body);
+      await user.hover(circle('long'));
       expect((await screen.findByRole('tooltip')).textContent).toBe('Internationalisation-and-localisation');
     });
 
