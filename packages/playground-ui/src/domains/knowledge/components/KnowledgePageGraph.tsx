@@ -10,7 +10,7 @@ import {
   useStore,
 } from '@xyflow/react';
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties, ReactNode, SVGProps } from 'react';
 
 import { fitWords } from '../lib/circleText';
 import {
@@ -103,30 +103,22 @@ const CIRCLE_SURFACE = cn(
 // A scope keeps the opaque info tint, so its colour coding survives without mixing a see-through blue.
 const SCOPE_STYLE: CircleStyle = { '--knowledge-color': 'var(--chart-blue)', background: 'var(--info-subtle)' };
 const PAGE_STYLE: CircleStyle = { '--knowledge-color': 'var(--border-focus)' };
-// The legend's focused page: the rim knowledge.css gives a selected circle.
-const FOCUSED_SWATCH_STYLE = { '--surface-rim': 'var(--border-focus)' } as CSSProperties;
 /** The least zoom an opened timeline card is shown at to bring its line ends on screen; below it rows can't be read. */
 const CARD_MIN_ZOOM = 0.5;
 /** The two copies behind a sequence's circle, up and to the right: solid raised circles, never dimmed. */
 const SEQUENCE_STACK = [22, 11] as const;
-/** A farther page drawn as a named circle: the legend's "Page in another branch" dot grown, same solid grey fill, name in the page background colour to read on it. */
-const FAR_FILL = 'var(--muted-foreground)';
-const FAR_STYLE: CircleStyle = { '--knowledge-color': FAR_FILL, background: FAR_FILL };
+/** A farther page drawn as a named circle: an ordinary page surface, its name muted so it reads as further away. */
+const FAR_STYLE: CircleStyle = { '--knowledge-color': 'var(--border-focus)' };
 
-const PARENT_EDGE_STYLE = {
+// Every parent-to-child line, the focus's own parent included: one quiet dashed grey with no head. The level
+// icons on the circles already say which way is up, so the lines only have to say "these belong together".
+const HIERARCHY_EDGE_STYLE = {
   stroke: 'var(--foreground)',
-  strokeOpacity: 0.45,
+  strokeOpacity: 0.3,
   strokeDasharray: '4 4',
   strokeWidth: 1,
 };
-// The line from the focused page's parent: solid cyan with a closed head, apart from every child's dashed grey one.
-const UP_EDGE_COLOR = 'var(--chart-cyan)';
-const UP_EDGE_STYLE = { stroke: UP_EDGE_COLOR, strokeWidth: 1.5 };
-const UP_ARROW = { type: MarkerType.ArrowClosed, color: UP_EDGE_COLOR, width: 14, height: 14 };
 const MENTION_EDGE_COLOR = 'var(--chart-blue)';
-// An open chevron in the dashed line's muted tone, at the child end: distinct from a mention's filled blue head.
-const PARENT_ARROW_COLOR = 'var(--muted-foreground)';
-const PARENT_ARROW = { type: MarkerType.Arrow, color: PARENT_ARROW_COLOR, width: 12, height: 12, strokeWidth: 1.5 };
 // Grants: purple dash-dot from the principal scope to the scope it reaches, so neither colour nor pattern
 // alone tells it apart from a parent or mention line.
 const GRANT_EDGE_COLOR = 'var(--chart-purple)';
@@ -157,8 +149,6 @@ const ITEM_ARROW = {
   out: { ...LINK_ARROW, width: 11, height: 11 },
   in: { ...DIRECTION_ARROW.in, width: 11, height: 11 },
 };
-// A parent line out to a dot: thin and faint, with no head, so rings of dots don't turn into a thicket.
-const DOT_PARENT_EDGE_STYLE = { stroke: 'var(--foreground)', strokeOpacity: 0.2, strokeWidth: 1 };
 const PLACEHOLDER_STYLE = {
   background: 'var(--card)',
   borderColor: 'var(--chart-purple)',
@@ -531,10 +521,9 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
           <Txt
             as="span"
             variant={compact ? 'caption' : 'body-sm'}
-            tone="ink"
+            tone={data.far ? 'muted' : 'ink'}
             lines={compact ? 2 : 3}
             className="pointer-events-none max-w-full"
-            style={data.far ? { color: 'var(--background)' } : undefined}
             data-testid="knowledge-circle-name"
           >
             <BreakAtColons text={fitWords(scopeTitle(page), fit)} />
@@ -646,14 +635,6 @@ function PinBadge({ size }: { size: number }) {
       <IconPin size={Math.round(badge * 0.6)} aria-hidden />
     </span>
   );
-}
-
-/** A colour the legend explains: the circle the dots of that colour hang under. */
-interface LegendBranch {
-  id: string;
-  name: string;
-  color: string;
-  scope: boolean;
 }
 
 type RimEdgeData = PageFlowEdge['data'] & { from: Circle; to: Circle };
@@ -877,7 +858,11 @@ function graphBounds(nodes: Array<{ position: { x: number; y: number }; width?: 
   return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
 }
 
-const LEGEND_SWATCH = cn('knowledge-circle inline-block size-3 shrink-0 rounded-full', raisedSurfaceStyle);
+// At 12px the card's faint rim disappears in dark mode, so a swatch takes the stronger focus rim.
+const LEGEND_SWATCH = cn(
+  'knowledge-circle inline-block size-3 shrink-0 rounded-full [--surface-rim:var(--border-focus)]',
+  raisedSurfaceStyle,
+);
 
 /** The line styles the graph draws, which its legend names. */
 /** One column for every legend mark, so circles, lines and icons of different widths line their labels up. */
@@ -889,17 +874,38 @@ function LegendMark({ children }: { children: ReactNode }) {
   );
 }
 
-type EdgeStyleKey = 'out' | 'in' | 'mention' | 'link' | 'grant' | 'denial' | 'dot-parent' | 'parent' | 'up';
+type EdgeStyleKey = 'out' | 'in' | 'mention' | 'link' | 'grant' | 'denial' | 'hierarchy';
 
-/** What the circles, lines and badge mean. */
+/** One legend entry: its mark in the shared column, then its label. */
+function LegendRow({ mark, label, testId }: { mark: ReactNode; label: ReactNode; testId?: string }) {
+  return (
+    <li className="flex items-center gap-2" data-testid={testId}>
+      <LegendMark>{mark}</LegendMark>
+      <Txt as="span" variant="caption" tone="muted">
+        {label}
+      </Txt>
+    </li>
+  );
+}
+
+function LegendLine({ style, head }: { style: SVGProps<SVGLineElement>; head?: string }) {
+  return (
+    <svg width="16" height="8" aria-hidden className="shrink-0">
+      <line x1="0" y1="4" x2={head ? 12 : 16} y2="4" {...style} strokeWidth={1.25} />
+      {head ? <polygon points="11,1 16,4 11,7" fill={head} /> : null}
+    </svg>
+  );
+}
+
+/**
+ * What the circles and lines mean, in two short groups: kinds of page, then kinds of line. A row shows only
+ * while what it explains is on screen.
+ */
 function GraphLegend({
   drawn,
   counts,
-  dots,
-  linkEnds,
-  focused,
-  levels,
-  branches,
+  farther,
+  branchColors,
   sequences,
   pins,
   collapsible,
@@ -909,305 +915,161 @@ function GraphLegend({
   pins: boolean;
   /** A timeline or ordered page is drawn, with its stack. */
   sequences: boolean;
-  /** The line styles on screen right now; the legend explains those and only those. */
+  /** The line styles on screen right now. */
   drawn: ReadonlySet<EdgeStyleKey>;
   /** Some circle carries an in/out link badge. */
   counts: boolean;
-  dots: boolean;
-  /** Link ends drawn as circles in the farther-page grey. */
-  linkEnds: boolean;
-  /** A page is focused, drawn larger and ringed at the centre. */
-  focused: boolean;
-  /** Which kinds of higher-level circle are drawn, to explain their icons. */
-  levels: GraphLevel[];
-  /** The branches dots are coloured by, each named for the circle it hangs under. */
-  branches: LegendBranch[];
+  /** Pages far from the focus are drawn, as dots or as small linked circles. */
+  farther: boolean;
+  /** The colours dots take from the branch they hang under, for the "farther out" mark. */
+  branchColors: string[];
 }) {
   const [pinned, setPinned] = useState(!collapsible);
   const [peeking, setPeeking] = useState(false);
   const open = pinned || peeking;
+  const lines = (['out', 'in', 'link', 'mention', 'hierarchy', 'grant', 'denial'] as const).some(key => drawn.has(key));
+  const farColors = branchColors.length ? branchColors.slice(0, 3) : ['var(--muted-foreground)'];
   return (
+    // Stops above the zoom controls, so a long legend never covers them.
     <div
-      className="absolute top-[calc(var(--knowledge-toolbar-inset,0px)+0.75rem)] left-3 z-10 flex translate-x-(--knowledge-pane-left) flex-col items-start gap-1.5 transition-transform duration-slow ease-out-custom motion-reduce:transition-none"
+      className="pointer-events-none absolute top-[calc(var(--knowledge-toolbar-inset,0px)+0.75rem)] bottom-14 left-3 z-10 flex translate-x-(--knowledge-pane-left) flex-col items-start gap-1.5 transition-transform duration-slow ease-out-custom motion-reduce:transition-none"
       onPointerEnter={collapsible ? () => setPeeking(true) : undefined}
       onPointerLeave={collapsible ? () => setPeeking(false) : undefined}
     >
       {collapsible ? (
-        <Button
-          size="sm"
-          icon={<IconCircleInfo />}
-          aria-expanded={open}
-          onFocus={() => setPeeking(true)}
-          onBlur={() => setPeeking(false)}
-          onClick={() => {
-            setPinned(current => !current);
-            setPeeking(false);
-          }}
-        >
-          Legend
-        </Button>
+        <span className="pointer-events-auto">
+          <Button
+            size="sm"
+            icon={<IconCircleInfo />}
+            aria-expanded={open}
+            onFocus={() => setPeeking(true)}
+            onBlur={() => setPeeking(false)}
+            onClick={() => {
+              setPinned(current => !current);
+              setPeeking(false);
+            }}
+          >
+            Legend
+          </Button>
+        </span>
       ) : null}
       <ul
         aria-label="Legend"
         hidden={collapsible && !open}
         className={cn(
-          'pointer-events-none flex flex-col gap-1 rounded-lg px-3 py-2',
-          collapsible ? overlaySurfaceStyle : raisedSurfaceStyle,
+          'flex min-h-0 flex-col gap-1 overflow-y-auto rounded-lg px-3 py-2',
+          // Open on demand, it can take the pointer to scroll; always shown, the graph under it stays clickable.
+          collapsible ? cn('pointer-events-auto', overlaySurfaceStyle) : cn('pointer-events-none', raisedSurfaceStyle),
         )}
       >
-        <li className="flex items-center gap-2">
-          <LegendMark>
-            <span className={LEGEND_SWATCH} style={SCOPE_STYLE} data-scope aria-hidden />
-          </LegendMark>
-          <Txt as="span" variant="meta" tone="muted">
-            Scope
-          </Txt>
-        </li>
-        {levels.includes('scope') ? (
-          <li className="flex items-center gap-2" data-testid="knowledge-legend-level-scope">
-            <LegendMark>
-              <IconLayersTwo aria-hidden tone="muted" className="size-icon-xs shrink-0" />
-            </LegendMark>
-            <Txt as="span" variant="meta" tone="muted">
-              Scope, above its pages
-            </Txt>
-          </li>
-        ) : null}
-        {levels.includes('ancestor') ? (
-          <li className="flex items-center gap-2" data-testid="knowledge-legend-level-ancestor">
-            <LegendMark>
-              <IconArrowWallUp aria-hidden tone="muted" className="size-icon-xs shrink-0" />
-            </LegendMark>
-            <Txt as="span" variant="meta" tone="muted">
-              Page above the focus
-            </Txt>
-          </li>
-        ) : null}
-        <li className="flex items-center gap-2">
-          <LegendMark>
-            <span className={LEGEND_SWATCH} aria-hidden />
-          </LegendMark>
-          <Txt as="span" variant="meta" tone="muted">
-            Page
-          </Txt>
-        </li>
+        <LegendRow
+          mark={
+            <span className={cn(LEGEND_SWATCH, 'flex items-center justify-center')} style={SCOPE_STYLE} data-scope />
+          }
+          label="Scope"
+        />
+        <LegendRow mark={<span className={LEGEND_SWATCH} />} label="Page" />
         {sequences ? (
-          <li className="flex items-center gap-2" data-testid="knowledge-legend-sequence">
-            <LegendMark>
-              <span className="relative inline-flex shrink-0" aria-hidden>
+          <LegendRow
+            testId="knowledge-legend-sequence"
+            mark={
+              <span className="relative inline-flex shrink-0">
                 <span className={cn(LEGEND_SWATCH, 'absolute')} style={{ transform: 'translate(3px, -3px)' }} />
                 <span className={cn(LEGEND_SWATCH, 'relative')} />
               </span>
-            </LegendMark>
-            <Txt as="span" variant="meta" tone="muted">
-              Timeline or ordered list: holds items, listed on the Page tab
-            </Txt>
-          </li>
+            }
+            label="Timeline or ordered list"
+          />
         ) : null}
-        {focused ? (
-          <li className="flex items-center gap-2" data-testid="knowledge-legend-focused">
-            <LegendMark>
-              <span className={LEGEND_SWATCH} style={FOCUSED_SWATCH_STYLE} aria-hidden />
-            </LegendMark>
-            <Txt as="span" variant="meta" tone="muted">
-              Focused page
-            </Txt>
-          </li>
-        ) : null}
-        {dots || linkEnds ? (
-          <li className="flex items-center gap-2" data-testid="knowledge-legend-dot">
-            <LegendMark>
-              <span className="inline-block size-2 shrink-0 rounded-full bg-muted-foreground" aria-hidden />
-            </LegendMark>
-            <Txt as="span" variant="meta" tone="muted">
-              Page in another branch
-            </Txt>
-          </li>
-        ) : null}
-        {/* One parent group reads generically; several would look identical, so each row names its parent. */}
-        {branches.slice(0, LEGEND_BRANCH_CAP).map(branch => (
-          <li key={branch.id} className="flex items-center gap-2" data-testid="knowledge-legend-branch">
-            <LegendMark>
-              <span
-                className="inline-block size-2 shrink-0 rounded-full"
-                style={{ background: branch.color }}
-                aria-hidden
-              />
-            </LegendMark>
-            <KnowledgeTooltip label={branch.name}>
-              <Txt as="span" variant="meta" tone="muted" truncate className="pointer-events-auto max-w-40">
-                {branches.length > 1
-                  ? `Under ${branch.name}`
-                  : branch.scope
-                    ? 'Under parent scope'
-                    : 'Under parent page'}
-              </Txt>
-            </KnowledgeTooltip>
-          </li>
-        ))}
-        {branches.length > LEGEND_BRANCH_CAP ? (
-          <li className="pl-6">
-            <Txt as="span" variant="meta" tone="muted">
-              +{branches.length - LEGEND_BRANCH_CAP} more branches
-            </Txt>
-          </li>
-        ) : null}
-        {drawn.has('out') || drawn.has('in') ? (
-          <>
-            {drawn.has('out') ? (
-              <li className="flex items-center gap-2" data-testid="knowledge-legend-out">
-                <LegendMark>
-                  <svg width="16" height="8" aria-hidden className="shrink-0">
-                    <line x1="0" y1="4" x2="12" y2="4" stroke={LINK_EDGE_COLOR} strokeWidth="1" />
-                    <polygon points="11,1 16,4 11,7" fill={LINK_EDGE_COLOR} />
-                  </svg>
-                </LegendMark>
-                <Txt as="span" variant="meta" tone="muted">
-                  Links out of the focused page
-                </Txt>
-              </li>
-            ) : null}
-            {drawn.has('in') ? (
-              <li className="flex items-center gap-2" data-testid="knowledge-legend-in">
-                <LegendMark>
-                  <svg width="16" height="8" aria-hidden className="shrink-0">
-                    <line
-                      x1="0"
-                      y1="4"
-                      x2="12"
-                      y2="4"
-                      stroke="var(--chart-orange)"
-                      strokeWidth="1"
-                      strokeDasharray="3 2"
-                    />
-                    <polygon points="11,1 16,4 11,7" fill="var(--chart-orange)" />
-                  </svg>
-                </LegendMark>
-                <Txt as="span" variant="meta" tone="muted">
-                  Links into it
-                </Txt>
-              </li>
-            ) : null}
-          </>
-        ) : null}
-        {drawn.has('mention') ? (
-          <li className="flex items-center gap-2" data-testid="knowledge-legend-mention">
-            <LegendMark>
-              <svg width="12" height="4" aria-hidden className="shrink-0">
-                <line x1="0" y1="2" x2="12" y2="2" stroke={MENTION_EDGE_COLOR} strokeWidth="1.5" />
-              </svg>
-            </LegendMark>
-            <Txt as="span" variant="meta" tone="muted">
-              Mentioned in notes
-            </Txt>
-          </li>
-        ) : null}
-        {drawn.has('link') ? (
-          <li className="flex items-center gap-2">
-            <LegendMark>
-              <svg width="16" height="8" aria-hidden className="shrink-0" data-testid="knowledge-legend-link">
-                <line x1="0" y1="4" x2="12" y2="4" {...LINK_EDGE_STYLE} />
-                <polygon points="11,1 16,4 11,7" fill={LINK_EDGE_COLOR} />
-              </svg>
-            </LegendMark>
-            <Txt as="span" variant="meta" tone="muted">
-              Linked in page body
-            </Txt>
-          </li>
-        ) : null}
-        {drawn.has('dot-parent') ? (
-          <li className="flex items-center gap-2" data-testid="knowledge-legend-dot-parent">
-            <LegendMark>
-              <svg width="16" height="4" aria-hidden className="shrink-0">
-                <line x1="0" y1="2" x2="16" y2="2" {...DOT_PARENT_EDGE_STYLE} strokeOpacity={0.5} />
-              </svg>
-            </LegendMark>
-            <Txt as="span" variant="meta" tone="muted">
-              Child page (dot)
-            </Txt>
-          </li>
-        ) : null}
-        {drawn.has('up') ? (
-          <li className="flex items-center gap-2" data-testid="knowledge-legend-up">
-            <LegendMark>
-              <svg width="16" height="8" aria-hidden className="shrink-0">
-                <line x1="0" y1="4" x2="12" y2="4" {...UP_EDGE_STYLE} />
-                <polygon points="9,1 15,4 9,7" fill={UP_EDGE_COLOR} />
-              </svg>
-            </LegendMark>
-            <Txt as="span" variant="meta" tone="muted">
-              Parent of the focused page
-            </Txt>
-          </li>
-        ) : null}
-        {drawn.has('parent') ? (
-          <li className="flex items-center gap-2">
-            <LegendMark>
-              <svg width="16" height="8" aria-hidden className="shrink-0" data-testid="knowledge-legend-parent-arrow">
-                <line x1="0" y1="4" x2="14" y2="4" {...PARENT_EDGE_STYLE} strokeDasharray="3 2" />
-                <polyline
-                  points="10,1 14,4 10,7"
-                  fill="none"
-                  stroke={PARENT_ARROW_COLOR}
-                  strokeWidth="1.25"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </LegendMark>
-            <Txt as="span" variant="meta" tone="muted">
-              Parent → child
-            </Txt>
-          </li>
-        ) : null}
-        {counts ? (
-          <li className="flex items-center gap-2" data-testid="knowledge-legend-link-counts">
-            <Txt as="span" variant="meta" style={{ color: 'var(--chart-orange)' }}>
-              →4
-            </Txt>
-            <Txt as="span" variant="meta" style={{ color: LINK_EDGE_COLOR }}>
-              14→
-            </Txt>
-            <Txt as="span" variant="meta" tone="muted">
-              Links in, links out (not drawn)
-            </Txt>
-          </li>
-        ) : null}
-        {drawn.has('grant') ? (
-          <li className="flex items-center gap-2">
-            <LegendMark>
-              <svg width="16" height="8" aria-hidden className="shrink-0" data-testid="knowledge-legend-grant">
-                <line x1="0" y1="4" x2="12" y2="4" {...GRANT_EDGE_STYLE} strokeDasharray="4 2 1 2" strokeWidth="1.25" />
-                <polygon points="11,1 16,4 11,7" fill={GRANT_EDGE_COLOR} />
-              </svg>
-            </LegendMark>
-            <Txt as="span" variant="meta" tone="muted">
-              Grants access (hover for role)
-            </Txt>
-          </li>
-        ) : null}
-        {drawn.has('denial') ? (
-          <li className="flex items-center gap-2">
-            <LegendMark>
-              <svg width="16" height="8" aria-hidden className="shrink-0" data-testid="knowledge-legend-denial">
-                <line x1="0" y1="4" x2="14" y2="4" {...DENIAL_EDGE_STYLE} strokeDasharray="2 2" strokeWidth="1.25" />
-                <line x1="14.5" y1="0" x2="14.5" y2="8" stroke={DENIAL_EDGE_COLOR} strokeWidth="2" />
-              </svg>
-            </LegendMark>
-            <Txt as="span" variant="meta" tone="muted">
-              No access (a none rule)
-            </Txt>
-          </li>
+        {farther ? (
+          <LegendRow
+            testId="knowledge-legend-dot"
+            mark={
+              <span className="flex -space-x-0.5">
+                {farColors.map(color => (
+                  <span key={color} className="inline-block size-1.5 rounded-full" style={{ background: color }} />
+                ))}
+              </span>
+            }
+            label="Pages farther out"
+          />
         ) : null}
         {pins ? (
-          <li className="flex items-center gap-2" data-testid="knowledge-legend-pinned">
-            <LegendMark>
+          <LegendRow
+            testId="knowledge-legend-pinned"
+            mark={
               <span className="flex size-3 shrink-0 items-center justify-center rounded-full bg-badge-amber-strong text-badge-amber-foreground [&>svg]:size-2">
                 <IconPin />
               </span>
-            </LegendMark>
-            <Txt as="span" variant="meta" tone="muted">
-              Pinned
+            }
+            label="Pinned"
+          />
+        ) : null}
+        {lines || counts ? <li aria-hidden className="my-1 border-t border-border" /> : null}
+        {drawn.has('out') ? (
+          <LegendRow
+            testId="knowledge-legend-out"
+            mark={<LegendLine style={LINK_EDGE_STYLE} head={LINK_EDGE_COLOR} />}
+            label="Links out"
+          />
+        ) : null}
+        {drawn.has('in') ? (
+          <LegendRow
+            testId="knowledge-legend-in"
+            mark={<LegendLine style={{ stroke: IN_EDGE_COLOR, strokeDasharray: '3 2' }} head={IN_EDGE_COLOR} />}
+            label="Links in"
+          />
+        ) : null}
+        {drawn.has('link') ? (
+          <LegendRow
+            testId="knowledge-legend-link"
+            mark={<LegendLine style={LINK_EDGE_STYLE} head={LINK_EDGE_COLOR} />}
+            label="Link between pages"
+          />
+        ) : null}
+        {drawn.has('mention') ? (
+          <LegendRow
+            testId="knowledge-legend-mention"
+            mark={<LegendLine style={{ stroke: MENTION_EDGE_COLOR }} head={MENTION_EDGE_COLOR} />}
+            label="Mentioned in a note"
+          />
+        ) : null}
+        {drawn.has('hierarchy') ? (
+          <LegendRow
+            testId="knowledge-legend-hierarchy"
+            mark={<LegendLine style={{ ...HIERARCHY_EDGE_STYLE, strokeDasharray: '3 2', strokeOpacity: 0.6 }} />}
+            label="Parent and child"
+          />
+        ) : null}
+        {drawn.has('grant') ? (
+          <LegendRow
+            testId="knowledge-legend-grant"
+            mark={<LegendLine style={{ ...GRANT_EDGE_STYLE, strokeDasharray: '4 2 1 2' }} head={GRANT_EDGE_COLOR} />}
+            label="Grants access"
+          />
+        ) : null}
+        {drawn.has('denial') ? (
+          <LegendRow
+            testId="knowledge-legend-denial"
+            mark={
+              <svg width="16" height="8" aria-hidden className="shrink-0">
+                <line x1="0" y1="4" x2="14" y2="4" {...DENIAL_EDGE_STYLE} strokeDasharray="2 2" />
+                <line x1="14.5" y1="0" x2="14.5" y2="8" stroke={DENIAL_EDGE_COLOR} strokeWidth="2" />
+              </svg>
+            }
+            label="No access"
+          />
+        ) : null}
+        {counts ? (
+          <li className="flex items-center gap-2" data-testid="knowledge-legend-link-counts">
+            <Txt as="span" variant="caption" numeric style={{ color: 'var(--chart-orange)' }}>
+              →4
+            </Txt>
+            <Txt as="span" variant="caption" numeric style={{ color: LINK_EDGE_COLOR }}>
+              14→
+            </Txt>
+            <Txt as="span" variant="caption" tone="muted">
+              Links not drawn
             </Txt>
           </li>
         ) : null}
@@ -1256,7 +1118,6 @@ const FOCUSED_SCALE = 1.2;
 /** Pages in other branches that the focus links to draw a little smaller than its own neighbours. */
 const LINK_END_SCALE = 0.8;
 /** Most branch colours the legend names; the rest are counted. */
-const LEGEND_BRANCH_CAP = 4;
 /** Most links a hovered page draws that aren't drawn already. */
 const HOVER_LINK_CAP = 40;
 /** Rows an open timeline card makes room for in the layout; the host pages five items at a time. */
@@ -1523,18 +1384,17 @@ function KnowledgePageGraphInner({
     return [...kinds];
   }, [laidOut]);
   // Each dot takes its branch's colour; the legend says which circle each colour hangs under.
-  const dotBranches = useMemo(() => {
-    const seen = new Map<string, LegendBranch>();
+  // The colours the drawn dots take from their branches, for the legend's "farther out" mark.
+  const dotColors = useMemo(() => {
+    const colors = new Set<string>();
     for (const node of laidOut.nodes) {
       if (laidOut.shape.form.get(node.id) !== 'dot' || isChildPlaceholder(node.data.page)) continue;
       const branch = laidOut.shape.branch.get(node.id);
       const color = branch ? laidOut.colors.get(branch) : undefined;
-      const owner = branch ? pageById.get(branch) : undefined;
-      if (branch && color && owner && !seen.has(branch))
-        seen.set(branch, { id: branch, name: owner.displayLabel ?? scopeTitle(owner), color, scope: !!owner.isScope });
+      if (color) colors.add(color);
     }
-    return [...seen.values()];
-  }, [laidOut, pageById]);
+    return [...colors];
+  }, [laidOut]);
 
   const pinned = useMemo(() => new Set(pinnedIds), [pinnedIds]);
   // Pages with children none of which is drawn yet (stand-ins don't count) carry their child count.
@@ -1933,7 +1793,6 @@ function KnowledgePageGraphInner({
         const grant = edge.data?.kind === 'grant';
         const denial = edge.data?.kind === 'denial';
         const link = edge.data?.kind === 'link';
-        const toDot = laidOut.shape.form.get(edge.target) === 'dot';
         // A link touching the selected page reads by direction: out of it or into it.
         const direction =
           (mention || link) && emphasisId
@@ -1943,28 +1802,8 @@ function KnowledgePageGraphInner({
                 ? 'in'
                 : undefined
             : undefined;
-        const up =
-          !mention &&
-          !grant &&
-          !denial &&
-          !link &&
-          edge.source === focusParentId &&
-          edge.target === laidOut.shape.center;
         drawn.add(
-          direction ??
-            (up
-              ? 'up'
-              : mention
-                ? 'mention'
-                : grant
-                  ? 'grant'
-                  : denial
-                    ? 'denial'
-                    : link
-                      ? 'link'
-                      : toDot
-                        ? 'dot-parent'
-                        : 'parent'),
+          direction ?? (mention ? 'mention' : grant ? 'grant' : denial ? 'denial' : link ? 'link' : 'hierarchy'),
         );
         return {
           ...edge,
@@ -1983,36 +1822,26 @@ function KnowledgePageGraphInner({
             ? { ...DIRECTION_EDGE_STYLE[direction], strokeWidth: mention ? 1.5 : 1 }
             : mention
               ? { stroke: MENTION_EDGE_COLOR, strokeWidth: Math.min(1 + (edge.data?.count ?? 1) * 0.5, 3) }
-              : up
-                ? UP_EDGE_STYLE
-                : grant
-                  ? GRANT_EDGE_STYLE
-                  : denial
-                    ? DENIAL_EDGE_STYLE
-                    : link
-                      ? LINK_EDGE_STYLE
-                      : toDot
-                        ? DOT_PARENT_EDGE_STYLE
-                        : PARENT_EDGE_STYLE,
+              : grant
+                ? GRANT_EDGE_STYLE
+                : denial
+                  ? DENIAL_EDGE_STYLE
+                  : link
+                    ? LINK_EDGE_STYLE
+                    : HIERARCHY_EDGE_STYLE,
           markerEnd: direction
             ? DIRECTION_ARROW[direction]
-            : up
-              ? UP_ARROW
-              : mention
-                ? { type: MarkerType.ArrowClosed, color: MENTION_EDGE_COLOR, width: 14, height: 14 }
-                : grant
-                  ? GRANT_ARROW
-                  : denial
-                    ? undefined
-                    : link
-                      ? LINK_ARROW
-                      : toDot
-                        ? undefined
-                        : PARENT_ARROW,
+            : mention
+              ? { type: MarkerType.ArrowClosed, color: MENTION_EDGE_COLOR, width: 14, height: 14 }
+              : grant
+                ? GRANT_ARROW
+                : link
+                  ? LINK_ARROW
+                  : undefined,
         };
       });
     return { flowEdges, drawnEdgeStyles: drawn };
-  }, [laidOut, hoverExtra, onMentionSelect, emphasisId, focusParentId, openTimeline, timeline, itemView]);
+  }, [laidOut, hoverExtra, onMentionSelect, emphasisId, openTimeline, timeline, itemView]);
   const legendEdgeStyles = useMemo(() => {
     if (itemEdges.length === 0) return drawnEdgeStyles;
     const drawn = new Set(drawnEdgeStyles);
@@ -2390,15 +2219,12 @@ function KnowledgePageGraphInner({
     >
       <GraphLegend
         collapsible={collapsibleLegend}
-        branches={dotBranches}
-        levels={drawnLevels}
+        branchColors={dotColors}
         pins={drawnNodes.some(node => node.data.pinned)}
         sequences={drawnNodes.some(
           node => node.data.form === 'full' && !node.data.page.isScope && !!node.data.page.sequence,
         )}
-        focused={!!selectedPageId && laidOut.positions.has(selectedPageId)}
-        dots={[...laidOut.shape.form.values()].includes('dot')}
-        linkEnds={laidOut.shape.linked.size > 0}
+        farther={[...laidOut.shape.form.values()].includes('dot') || laidOut.shape.linked.size > 0}
         drawn={legendEdgeStyles}
         counts={[...(hiddenLinks ?? [])].some(
           ([id, hidden]) => laidOut.shape.form.get(id) === 'full' && (hidden.in > 0 || hidden.out > 0),

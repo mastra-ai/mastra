@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { act, fireEvent, screen, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '../../../../test/render';
@@ -290,14 +289,12 @@ describe('KnowledgePageGraph', () => {
       expect(caption.textContent).toBe('');
     });
 
-    it('is joined to the focus by its own solid line, not the dashed child line, and the legend says so', async () => {
+    it('is joined to the focus by the same quiet dashed line as every other parent and child', async () => {
       renderGraph({ selectedPageId: 'refunds' });
       await screen.findAllByTestId('knowledge-page-node');
-      const up = line('parent:org->refunds') as SVGElement | null;
-      expect(up).toBeTruthy();
-      const path = up?.querySelector('path');
-      expect(path?.getAttribute('stroke-dasharray') ?? path?.style.strokeDasharray ?? '').toBe('');
-      expect(screen.getByTestId('knowledge-legend-up').textContent).toBe('Parent of the focused page');
+      const path = (line('parent:org->refunds') as SVGElement | null)?.querySelector('path');
+      expect(path?.style.strokeDasharray).toBe('4 4');
+      expect(screen.getByTestId('knowledge-legend-hierarchy').textContent).toBe('Parent and child');
     });
 
     it('is not singled out when nothing above the focus is drawn', async () => {
@@ -344,10 +341,10 @@ describe('KnowledgePageGraph', () => {
         within(screen.getByRole('list', { name: 'Legend' }))
           .getAllByRole('listitem')
           .map(item => item.textContent);
-      expect(items()).toEqual(['Scope', 'Scope, above its pages', 'Page', 'Parent → child']);
+      expect(items()).toEqual(['Scope', 'Page', 'Parent and child']);
       unmount();
       renderGraph({ pinnedIds: ['refunds'] });
-      expect(items()).toEqual(['Scope', 'Scope, above its pages', 'Page', 'Parent → child', 'Pinned']);
+      expect(items()).toEqual(['Scope', 'Page', 'Pinned', 'Parent and child']);
     });
 
     it('shows again when the window narrows after it was collapsed', () => {
@@ -379,24 +376,15 @@ describe('KnowledgePageGraph', () => {
       expect(parent?.style.strokeDasharray).toBe('4 4');
     });
 
-    it('points each parent line at the child with an open arrowhead unlike a mention head', async () => {
+    it('draws parent lines with no head, and keeps the head on a mention', async () => {
       const { container } = renderGraph({ pages: withBilling, edges: mention });
       await screen.findAllByTestId('knowledge-page-node');
-      const markerOf = (edgeId: string) => {
-        const path = container.querySelector<SVGPathElement>(`[data-id="${edgeId}"] path.react-flow__edge-path`);
-        const ref = path?.getAttribute('marker-end')?.match(/^url\('#(.*)'\)$/)?.[1];
-        return [...container.querySelectorAll('marker')].find(marker => marker.id === ref) ?? null;
-      };
-      const parent = markerOf('parent:org->refunds');
-      const mentionHead = markerOf('mention:refunds->billing');
-      if (!parent || !mentionHead) throw new Error('arrowheads not drawn');
-      const chevron = parent.querySelector('polyline');
-      expect(chevron?.getAttribute('style')).toContain('var(--muted-foreground)');
-      expect(chevron?.getAttribute('fill')).toBe('none');
-      expect(mentionHead.id).not.toBe(parent.id);
-      expect(
-        within(screen.getByRole('list', { name: 'Legend' })).getByTestId('knowledge-legend-parent-arrow'),
-      ).toBeTruthy();
+      const head = (edgeId: string) =>
+        container
+          .querySelector<SVGPathElement>(`[data-id="${edgeId}"] path.react-flow__edge-path`)
+          ?.getAttribute('marker-end');
+      expect(head('parent:org->refunds')).toBeFalsy();
+      expect(head('mention:refunds->billing')).toBeTruthy();
     });
 
     it('reports both ends and where it was clicked when a mention line is clicked', async () => {
@@ -423,12 +411,10 @@ describe('KnowledgePageGraph', () => {
       page('ticket', 'support', { name: 'Ticket', key: 'ticket' }),
     ];
 
-    it('marks a scope with a layers icon and says so in the legend', () => {
+    it('marks a scope with a layers icon', () => {
       renderGraph();
       const org = document.querySelector('[data-page-id="org"]') as HTMLElement;
       expect(within(org).getByTestId('knowledge-level-icon-scope')).toBeTruthy();
-      expect(legend().getByTestId('knowledge-legend-level-scope')).toBeTruthy();
-      expect(legend().queryByTestId('knowledge-legend-level-ancestor')).toBeNull();
     });
 
     it('marks the pages above the focus with an up icon, and leaves the focus and its children bare', () => {
@@ -437,7 +423,6 @@ describe('KnowledgePageGraph', () => {
       expect(within(support).getByTestId('knowledge-level-icon-ancestor')).toBeTruthy();
       const ticket = document.querySelector('[data-page-id="ticket"]') as HTMLElement;
       expect(within(ticket).queryByTestId('knowledge-level-icon-ancestor')).toBeNull();
-      expect(legend().getByTestId('knowledge-legend-level-ancestor')).toBeTruthy();
     });
   });
 
@@ -445,13 +430,10 @@ describe('KnowledgePageGraph', () => {
     const width = (id: string) =>
       Number.parseFloat(document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)?.style.width ?? '');
 
-    it('is drawn larger than the circles around it and named in the legend', () => {
+    it('is drawn larger than the circles around it', () => {
       renderGraph({ selectedPageId: 'refunds' });
       expect(width('refunds')).toBeGreaterThan(108);
       expect(width('org')).toBe(108);
-      expect(
-        within(screen.getByRole('list', { name: 'Legend' })).getByTestId('knowledge-legend-focused').textContent,
-      ).toBe('Focused page');
     });
 
     it('shares one size with every other circle at its level, scopes included', () => {
@@ -511,52 +493,13 @@ describe('KnowledgePageGraph', () => {
       expect(badge.className).toContain('bg-card');
     });
 
-    it('says in the legend which circle each dot colour hangs under', async () => {
+    it('explains dots as pages farther out, marked in the colours of their branches', () => {
       renderGraph({ pages: deep });
-      const rows = within(screen.getByRole('list', { name: 'Legend' })).getAllByTestId('knowledge-legend-branch');
-      expect(rows.map(row => row.textContent)).toEqual(['Under parent scope']);
-      await userEvent.hover(within(rows[0]).getByText('Under parent scope'));
-      expect((await screen.findByRole('tooltip')).textContent).toBe('Support');
-    });
-
-    it('says "Under parent page" when the dots hang under a page, not a scope', () => {
-      const pages = [
-        page('org', null, { name: 'Acme', address: 'org:acme' }),
-        page('guide', 'org', { name: 'Guide', key: 'guide' }),
-        page('a', 'guide', { name: 'A', key: 'a' }),
-        page('b', 'a', { name: 'B', key: 'b' }),
-        page('c', 'b', { name: 'C', key: 'c' }),
-        page('d', 'c', { name: 'D', key: 'd' }),
-      ];
-      renderGraph({ pages });
-      const rows = within(screen.getByRole('list', { name: 'Legend' })).queryAllByTestId('knowledge-legend-branch');
-      expect(rows.length).toBeGreaterThan(0);
-      expect(rows.map(row => row.textContent)).not.toContain('Under parent scope');
-      expect(rows.every(row => row.textContent === 'Under parent page')).toBe(true);
-    });
-
-    it('names each parent when the dots hang under several, so the colours can be told apart', () => {
-      const chain = (parent: string, name: string) => [
-        page(parent, 'org', { name, key: parent }),
-        page(`${parent}-a`, parent, { name: 'A', key: 'a' }),
-        page(`${parent}-b`, `${parent}-a`, { name: 'B', key: 'b' }),
-        page(`${parent}-c`, `${parent}-b`, { name: 'C', key: 'c' }),
-        page(`${parent}-d`, `${parent}-c`, { name: 'D', key: 'd' }),
-      ];
-      renderGraph({
-        pages: [
-          page('org', null, { name: 'Acme', address: 'org:acme' }),
-          ...chain('deployment', 'Deployment'),
-          ...chain('agents', 'Agents'),
-        ],
-      });
-      const rows = within(screen.getByRole('list', { name: 'Legend' })).getAllByTestId('knowledge-legend-branch');
-      expect(rows.length).toBeGreaterThan(1);
-      const labels = rows.map(row => row.textContent);
-      expect(new Set(labels).size).toBe(labels.length);
-      expect(labels.every(label => label?.startsWith('Under '))).toBe(true);
-      expect(labels).not.toContain('Under parent page');
-      expect(labels).not.toContain('Under parent scope');
+      const row = within(screen.getByRole('list', { name: 'Legend' })).getByTestId('knowledge-legend-dot');
+      expect(row.textContent).toBe('Pages farther out');
+      const swatches = [...row.querySelectorAll<HTMLElement>('span[style]')].map(swatch => swatch.style.background);
+      expect(swatches.length).toBeGreaterThan(0);
+      expect(swatches).not.toContain('var(--muted-foreground)');
     });
 
     it('leaves colours out of the legend when there are no dots', () => {
@@ -672,10 +615,10 @@ describe('KnowledgePageGraph', () => {
         expect(Number.parseFloat(dot('ticket').style.width)).toBe(KNOWLEDGE_COUNTED_DOT_SIZE);
       });
 
-      it('names the grey dots "Page in another branch", with no hover hint', () => {
+      it('names the dots "Pages farther out"', () => {
         renderGraph({ pages: linked, knownLinks: known });
         const legend = within(screen.getByRole('list', { name: 'Legend' }));
-        expect(legend.getByTestId('knowledge-legend-dot').textContent).toBe('Page in another branch');
+        expect(legend.getByTestId('knowledge-legend-dot').textContent).toBe('Pages farther out');
       });
 
       it('draws links both ways on one path, the dashed way in over the solid way out', () => {
@@ -718,7 +661,7 @@ describe('KnowledgePageGraph', () => {
         const legend = within(screen.getByRole('list', { name: 'Legend' }));
         expect(legend.queryByTestId('knowledge-legend-link')).toBeNull();
         expect(legend.queryByTestId('knowledge-legend-mention')).toBeNull();
-        expect(legend.getByTestId('knowledge-legend-dot-parent')).toBeTruthy();
+        expect(legend.getByTestId('knowledge-legend-hierarchy')).toBeTruthy();
         // Lines touching the hovered page read by direction, so they get the in/out rows, not the plain ones.
         fireEvent.mouseEnter(dot('ticket'));
         expect(legend.getByTestId('knowledge-legend-out')).toBeTruthy();
@@ -843,7 +786,7 @@ describe('KnowledgePageGraph', () => {
       await screen.findAllByTestId('knowledge-page-node');
       expect(
         within(screen.getByRole('list', { name: 'Legend' })).getByTestId('knowledge-legend-sequence').textContent,
-      ).toBe('Timeline or ordered list: holds items, listed on the Page tab');
+      ).toBe('Timeline or ordered list');
       unmount();
       renderGraph();
       await screen.findAllByTestId('knowledge-page-node');
