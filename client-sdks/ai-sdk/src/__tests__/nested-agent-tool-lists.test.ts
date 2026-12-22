@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import { handleChatStream } from '../chat-route';
+import { transformAgent } from '../transformers';
 import type { AgentDataPart, AgentStepDataPart } from '../transformers';
 
 /** Calls `toolName` on the first turn and answers with text on the next. */
@@ -78,5 +79,28 @@ describe('nested agent tool lists (#32326)', () => {
       expect(step.dynamicToolCalls).toEqual([]);
       expect(step.dynamicToolResults).toEqual([]);
     }
+  });
+
+  it('lists a result without a dynamic flag under the kind of its call', () => {
+    const bufferedSteps = new Map<string, any>();
+    const send = (type: string, payload: object) =>
+      transformAgent({ type, runId: 'run', payload } as any, bufferedSteps) as any;
+
+    send('start', { id: 'child' });
+    send('tool-call', { toolCallId: 'd', toolName: 'mcpTool', args: {}, dynamic: true });
+    send('tool-call', { toolCallId: 's', toolName: 'weather', args: {} });
+    send('tool-result', { toolCallId: 'd', toolName: 'mcpTool', result: 1 });
+    send('tool-result', { toolCallId: 's', toolName: 'weather', result: 2 });
+    const parts = send('step-finish', {
+      stepResult: { reason: 'tool-calls', warnings: [] },
+      output: { usage: {} },
+      metadata: {},
+    });
+
+    const { step } = parts.find((part: any) => part.type === 'data-tool-agent-step').data as AgentStepDataPart['data'];
+    expect(step.dynamicToolCalls.map(call => call.toolName)).toEqual(['mcpTool']);
+    expect(step.dynamicToolResults.map(result => result.toolName)).toEqual(['mcpTool']);
+    expect(step.staticToolCalls.map(call => call.toolName)).toEqual(['weather']);
+    expect(step.staticToolResults.map(result => result.toolName)).toEqual(['weather']);
   });
 });

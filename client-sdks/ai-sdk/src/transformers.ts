@@ -143,7 +143,9 @@ type AgentSnapshotFields = {
   warnings?: LLMStepResult['warnings'];
   request: LLMStepResult['request'];
   /** `timestamp` is a string once the part has been sent to a client as JSON. */
-  response: Omit<LLMStepResult['response'], 'timestamp'> & { timestamp?: Date | string };
+  response: {
+    [K in keyof LLMStepResult['response']]: K extends 'timestamp' ? Date | string : LLMStepResult['response'][K];
+  };
   providerMetadata?: LLMStepResult['providerMetadata'];
   status: 'running' | 'finished';
 };
