@@ -391,7 +391,13 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     // from KnowledgeStorage, reaches the service when it calls them on `this`.
     for (const operation of operations) {
       if (operation === 'listPageActivity' || operation === 'materializeScope') continue;
-      if (operation === 'createPage' || operation === 'updatePage' || operation === 'movePage') {
+      if (operation === 'listPages' || operation === 'searchPages') {
+        own(this, operation, async (input: Parameters<KnowledgePageStore[typeof operation]>[0]) => {
+          // JSON.stringify would silently change a non-finite number to null.
+          if (input.properties !== undefined) coreStorage.checkKnowledgeSearchProperties(input.properties);
+          return this.request(operation, input);
+        });
+      } else if (operation === 'createPage' || operation === 'updatePage' || operation === 'movePage') {
         own(this, operation, async (input: Parameters<KnowledgeStorage[PageWrite]>[0]) => {
           if (!input.record) return this.request(operation, input);
           const { schema, type, properties, requireStrictPages } = input.record;

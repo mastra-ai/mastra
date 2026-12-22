@@ -2,7 +2,7 @@ import { Pool } from 'pg';
 import type { PoolClient, QueryResult } from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 
-import { PinnedClientAdapter, PoolAdapter } from './client';
+import { PinnedClientAdapter, PoolAdapter, TransactionClient } from './client';
 import { connectionString } from './test-utils';
 
 /**
@@ -41,6 +41,15 @@ function createStrictClient() {
 }
 
 describe('TransactionClient COMMIT/ROLLBACK drain', () => {
+  it.each([false, true])('statement counter excludes transaction control with deadline=%s', async deadline => {
+    const { client } = createStrictClient();
+    const tx = new TransactionClient(client, deadline ? Date.now() + 10000 : undefined);
+    await tx.savepoint('good', () => tx.none('SELECT 1'));
+    await expect(tx.savepoint('bad', () => tx.none('FAIL1'))).rejects.toThrow('FAIL1');
+    await tx.flight(() => [tx.none('SELECT 2')], { commit: true });
+    expect(tx.statementCount).toBe(3);
+  });
+
   it('releases a savepoint after rolling back to it, so failed savepoints do not nest', async () => {
     const { client, statements } = createStrictClient();
     const adapter = new PoolAdapter({ connect: async () => client } as unknown as Pool);

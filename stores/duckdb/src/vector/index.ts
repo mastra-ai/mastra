@@ -16,7 +16,7 @@ import type {
   DeleteVectorsParams,
 } from '@mastra/core/vector';
 import { bindParam } from '../storage/db/index';
-import { buildFilterClause } from './filter-builder';
+import { buildFilterClause, MATCH_ALL_CLAUSE } from './filter-builder';
 import type { DuckDBVectorConfig, DuckDBVectorFilter } from './types';
 
 /**
@@ -461,6 +461,9 @@ export class DuckDBVector extends MastraVector<DuckDBVectorFilter> {
       }
 
       const { clause } = buildFilterClause(filter);
+      if (clause === MATCH_ALL_CLAUSE) {
+        throw new Error('Cannot update with a filter that matches every vector');
+      }
       // Update ALL matching vectors, not just the first one
       await this.runStatement(`UPDATE ${tableName} SET ${updates.join(', ')} WHERE ${clause}`);
     }
@@ -510,6 +513,9 @@ export class DuckDBVector extends MastraVector<DuckDBVectorFilter> {
       }
 
       const { clause } = buildFilterClause(filter);
+      if (clause === MATCH_ALL_CLAUSE) {
+        throw new Error('Cannot delete with a filter that matches every vector');
+      }
       await this.runStatement(`DELETE FROM ${tableName} WHERE ${clause}`);
     }
   }

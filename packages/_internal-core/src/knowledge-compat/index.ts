@@ -774,3 +774,16 @@ export function checkPageRecordMerge(...pages: StoredPageFacts[]) {
   )
     throw new Error('Cannot merge structured pages or strict collections.');
 }
+
+/** Match literal keys, without treating absent properties as JSON null. */
+export function matchesKnowledgeProperties(
+  properties: Record<string, unknown> | null | undefined,
+  filter: Record<string, string | number | boolean | null> | undefined,
+) {
+  return (
+    !filter ||
+    Object.keys(filter).every(
+      key => properties != null && Object.hasOwn(properties, key) && properties[key] === filter[key],
+    )
+  );
+}

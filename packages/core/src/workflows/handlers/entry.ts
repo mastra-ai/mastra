@@ -10,6 +10,7 @@ import { WORKFLOW_CANCELLED_SYMBOL } from '../constants';
 import type { DefaultExecutionEngine } from '../default';
 import { workflowChildTermination as workflowTermination } from '../execution-outcome';
 import type { RunJournal } from '../run-journal';
+import { createRunStorage } from '../run-storage';
 import type {
   EntryExecutionResult,
   ExecutionContext,
@@ -218,12 +219,18 @@ export async function isWorkflowRunCanceled(
   engine: DefaultExecutionEngine,
   workflowId: string,
   runId: string,
+  // During a step (including retries), the journal identifies the active run's storage version.
+  storageVersion: 1 | 2 = engine.getRunJournal(runId) ? 2 : 1,
 ): Promise<boolean> {
   // These runs are never stored, so the read could only miss.
   if (engine.options?.localCancellationOnly) return false;
   try {
     const workflowsStore = await engine.mastra?.getStorage()?.getStore('workflows');
-    const status = await workflowsStore?.loadWorkflowRunStatus({ workflowName: workflowId, runId });
+    if (!workflowsStore) return false;
+    const run = { workflowName: workflowId, runId, storageVersion };
+    const status = workflowsStore.supportsVersionedRunStatus?.()
+      ? await workflowsStore.loadWorkflowRunStatus(run)
+      : await createRunStorage({ ...run, getStore: async () => workflowsStore }).loadStatus();
     return status === 'canceled';
   } catch {
     return false;
@@ -339,7 +346,7 @@ export async function persistStepUpdate(
     } else {
       const workflowsStore = await engine.mastra?.getStorage()?.getStore('workflows');
       const atomicGuard = guardCancellation && !!workflowsStore?.supportsGuardedSnapshotWrites?.();
-      if (guardCancellation && !atomicGuard && (await isWorkflowRunCanceled(engine, workflowId, runId))) {
+      if (guardCancellation && !atomicGuard && (await isWorkflowRunCanceled(engine, workflowId, runId, 1))) {
         engine.setLastPersistedStatus(runId, 'canceled');
         return;
       }

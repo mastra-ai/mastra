@@ -48,7 +48,9 @@ import {
 import { hasPageFacts, pageRecord, PageRecordInvalidError } from '../page-record';
 import type { KnowledgeSchemaRuntime } from '../schema-runtime';
 import {
+  DELETE_AFTER_WRITE,
   ImportOverlay,
+  LINKING_NODES_OVERFLOW,
   importChainPaths,
   importPathKey,
   KnowledgeImportBatchUnsupportedError,
@@ -456,7 +458,22 @@ function order(ops: KnowledgeImporterPageOp[]): KnowledgeImporterPageOp[] {
   return [...sorted, ...removes];
 }
 
+export interface ImportWork {
+  moves: number;
+  linkingVisits: number;
+  fallbackReason: 'none' | 'gather_passes' | 'linker_limit' | 'lock_churn' | 'other' | 'structured' | 'unsupported';
+}
+
+// Never copy an adapter error or an operation argument into a timeout warning.
+function fallbackReason(reason: string): ImportWork['fallbackReason'] {
+  if (reason === LINKING_NODES_OVERFLOW) return 'linker_limit';
+  if (reason === 'gather passes') return 'gather_passes';
+  if (reason === 'lock-churn') return 'lock_churn';
+  return 'other';
+}
+
 export interface KnowledgeImportSinkInput {
+  work?: ImportWork;
   schemas?: KnowledgeSchemaRuntime;
   /** A transaction view. */
   storage: KnowledgeStorage;
@@ -753,6 +770,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     if (anchorChanged) throw new RefusedFlush({ ...result, applied: false, embeds: [] });
     return result;
   }
+  const anchorPage = anchor?.page ?? null;
   const anchorPath = anchor?.keys ?? [];
   // A path counts from where the anchor is now: a person may have moved it nearer the scope or
   // further down.
@@ -1083,6 +1101,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       ...(key !== undefined && key !== page.key ? { key } : {}),
       provenance,
     });
+    if (input.work) input.work.moves++;
     const keys = [...parent.keys, moved.key!];
 
     const relinked: Relinked[] = [];
@@ -1095,6 +1114,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       deferredLinkers = true;
     }
     for (const sourceId of linking.items.filter(id => id !== self).slice(0, MAX_KNOWLEDGE_LINK_REFRESH_SOURCES)) {
+      if (input.work) input.work.linkingVisits++;
       const node = await importers.getNode(binding.id, sourceId);
       if (!node) continue;
       let current: Awaited<ReturnType<typeof owned>>;
@@ -1179,6 +1199,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
         key: `~absorbing-${randomUUID()}`,
         provenance,
       });
+      if (input.work) input.work.moves++;
     }
     // The children end at the same paths once the item's page is at the folder's, so their links stand.
     for (const child of children.filter(child => child.id !== page.id)) {
@@ -1190,6 +1211,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
         parentId: page.id,
         provenance,
       });
+      if (input.work) input.work.moves++;
       const node = await importers.getNodeByPage(child.id);
       if (node?.bindingId === binding.id && node.parentSourceId === holder.sourceId) {
         await importers.saveNode({ ...node, parentSourceId: self });
@@ -1451,7 +1473,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     return { page, change, moved, relinked };
   };
 
-  const runOps = async () => {
+  const orderedOps = async (ops: KnowledgeImporterPageOp[]) => {
     // Removes child-first: deepest current page first, so a parent removed with its children is deleted, not stubbed.
     const depth = new Map<string, number>();
     for (const op of ops) {
@@ -1466,7 +1488,11 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       .filter((op): op is Extract<KnowledgeImporterPageOp, { op: 'remove' }> => op.op === 'remove')
       .sort((a, b) => depth.get(b.sourceId)! - depth.get(a.sourceId)!);
 
-    for (const op of [...writes, ...removes]) {
+    return [...writes, ...removes];
+  };
+
+  const runOps = async (group: KnowledgeImporterPageOp[], ordered = false) => {
+    for (const op of ordered ? group : await orderedOps(group)) {
       const sourceId = op.op === 'remove' ? op.sourceId : op.item.sourceId;
       const embeds: KnowledgeImportEmbedJob[] = [];
       madeFolders = [];
@@ -1606,17 +1632,27 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     }
   };
 
-  if (
-    ops.some(op => op.op !== 'remove' && hasPageFacts(op.item)) ||
-    !canBatchImportFlush(input.storage, input.importers)
-  )
-    await runOps();
-  else if (ops.length) {
-    const fallback = await applyBatched(anchor?.page ?? null);
-    if (fallback) {
-      result.fallback = fallback;
-      await runOps();
+  const structured = ops.some(op => op.op !== 'remove' && hasPageFacts(op.item));
+  if (structured || !canBatchImportFlush(input.storage, input.importers)) {
+    if (input.work && ops.length) input.work.fallbackReason = structured ? 'structured' : 'unsupported';
+    await runOps(ops);
+  } else if (ops.length) await saveGroup(ops);
+
+  // A gather that overflowed has rolled back its savepoint. Split in execution order inside
+  // the same flush transaction. Resolve removal depths once, before any group moves a page.
+  async function saveGroup(group: KnowledgeImporterPageOp[], ordered = false): Promise<void> {
+    const fallback = await applyBatched(anchorPage, group, ordered);
+    if (!fallback) return;
+    if ((fallback === LINKING_NODES_OVERFLOW || fallback === DELETE_AFTER_WRITE) && group.length > 1) {
+      const sorted = ordered ? group : await orderedOps(group);
+      const mid = Math.floor(sorted.length / 2);
+      await saveGroup(sorted.slice(0, mid), true);
+      await saveGroup(sorted.slice(mid), true);
+      return;
     }
+    if (input.work) input.work.fallbackReason = fallbackReason(fallback);
+    result.fallback = fallback;
+    await runOps(group, ordered);
   }
   if (anchorChanged) {
     // A removal never needs a new target. Keep the anchor only for an accepted write.
@@ -1735,7 +1771,11 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
    * set-based statements, all in one savepoint (batched-flush plan v3.1). Returns why it fell back,
    * with the savepoint rolled back and the result as before, or null once the ops landed.
    */
-  async function applyBatched(folder: KnowledgePage | null): Promise<string | null> {
+  async function applyBatched(
+    folder: KnowledgePage | null,
+    ops: KnowledgeImporterPageOp[],
+    ordered: boolean,
+  ): Promise<string | null> {
     const writeOps = new Map(ops.flatMap(op => (op.op === 'remove' ? [] : [[op.item.sourceId, op] as const])));
     const removed = ops.flatMap(op => (op.op === 'remove' ? [op.sourceId] : []));
     const sourceIds = new Set<string>(removed);
@@ -1798,7 +1838,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
         notes: [],
         holders: [],
         subtrees: [],
-        linkTargets: removed,
+        linkTargets: [...removed],
         bindings: removed.length > 0,
         inPlace: removed.length === 0,
       };
@@ -1830,6 +1870,8 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
           (page!.parentId !== destination.id || (keyed(op) && page!.key !== leafOf(op)))
         ) {
           out.subtrees.push(page!.id);
+          // The subtree read returns descendants only. The moving page also has incoming links.
+          out.linkTargets.push(op.item.sourceId);
           if (page!.parentId) left.add(page!.parentId);
         }
         if (!op.item.path) continue;
@@ -1874,7 +1916,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       return out;
     };
 
-    return batchedOver(folder, sourceIds, plan, runOps);
+    return batchedOver(folder, sourceIds, plan, () => runOps(ops, ordered));
   }
 
   /**
@@ -1890,11 +1932,14 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
   ): Promise<string | null> {
     const real = { storage: input.storage, importers: input.importers };
     const before = structuredClone(result);
+    const workBefore = input.work && { ...input.work };
     const deferredBefore = deferredLinkers;
     const linkBudgetBefore = linkBudget;
     const linksDeferredBefore = linksDeferred;
     const itemTargetsBefore = itemTargets;
     const reset = () => {
+      // Do not count decisions that the next gather or serial fallback will replay.
+      if (input.work) Object.assign(input.work, workBefore);
       const copy = structuredClone(before);
       Object.assign(result, copy);
       deferredLinkers = deferredBefore;
@@ -1931,6 +1976,13 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
           try {
             await decide();
           } catch (error) {
+            // A new gather can time out before reset runs again.
+            if (
+              input.work &&
+              (error instanceof KnowledgeImportNotGatheredError || error instanceof KnowledgeImportRereadRequiredError)
+            ) {
+              Object.assign(input.work, workBefore);
+            }
             if (error instanceof KnowledgeImportNotGatheredError) {
               for (const [name, set] of Object.entries(working.missing)) {
                 const into = missing[name as keyof ImportOverlayMissing];
@@ -2113,6 +2165,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       }
       return settledSlice;
     }
+    if (input.work && fallback) input.work.fallbackReason = fallbackReason(fallback);
     result.fallback = result.fallback ? `${result.fallback}; settle: ${fallback}` : `settle: ${fallback}`;
     return settleNodeByNode(budget);
   }

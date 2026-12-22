@@ -37,24 +37,10 @@
     "step-5-preview"
   ],
   "reasoning": {
-    "glm-5.3-flash": [
+    "gemini-4-hydrogen": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "command-a-plus": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "gemini-4-carbon": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["low", "medium", "high", "xhigh"]
       }
     ],
     "deepseek-v4-pro": [
@@ -66,10 +52,22 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "qwen4-max": [
+    "gemini-4-carbon": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "xhigh"]
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "step-5-preview": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "inkling-2-small": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
     "qwen3.7-plus": [
@@ -80,13 +78,22 @@
         "type": "budget_tokens"
       }
     ],
-    "nvidia-nemotron-3-ultra-550b-a55b": [
+    "glm-5.3": [
       {
         "type": "effort",
-        "values": ["none", "medium", "high"]
-      },
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "qwen4-max": [
       {
-        "type": "budget_tokens"
+        "type": "effort",
+        "values": ["none", "low", "high", "xhigh"]
+      }
+    ],
+    "glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "deepseek-v4.1-flash": [
@@ -98,28 +105,21 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "gemini-4-hydrogen": [
+    "nvidia-nemotron-3-ultra-550b-a55b": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh"]
+        "values": ["none", "medium", "high"]
+      },
+      {
+        "type": "budget_tokens"
       }
     ],
-    "glm-5.3": [
+    "command-a-plus": [
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "inkling-2-small": [
+        "type": "toggle"
+      },
       {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "step-5-preview": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
+        "type": "budget_tokens"
       }
     ]
   }

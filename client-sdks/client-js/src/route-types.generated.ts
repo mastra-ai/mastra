@@ -26101,6 +26101,41 @@ export interface PutAgentControllerControllerIdSessionsSessionIdState_RouteContr
 }
 
 // ============================================================================
+// Route: POST /vault/requests/submit
+// ============================================================================
+export type PostVaultRequestsSubmit_Body = {
+  ticket: string;
+  values: {
+    [key: string]: string;
+  };
+  hosts?: string[] | undefined;
+};
+
+export type PostVaultRequestsSubmit_Response = {
+  grantId: string;
+  hosts: string[];
+};
+
+export type PostVaultRequestsSubmit_Request = Simplify<
+  (never extends never ? {} : { params: never }) &
+    (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
+    (PostVaultRequestsSubmit_Body extends never
+      ? {}
+      : {} extends PostVaultRequestsSubmit_Body
+        ? { body?: PostVaultRequestsSubmit_Body }
+        : { body: PostVaultRequestsSubmit_Body })
+>;
+
+export interface PostVaultRequestsSubmit_RouteContract {
+  pathParams: never;
+  queryParams: never;
+  body: PostVaultRequestsSubmit_Body;
+  request: PostVaultRequestsSubmit_Request;
+  response: PostVaultRequestsSubmit_Response;
+  responseType: 'json';
+}
+
+// ============================================================================
 // Master Route Type Map
 // ============================================================================
 export interface RouteTypes {
@@ -26568,6 +26603,7 @@ export interface RouteTypes {
   'PUT /agent-controller/:controllerId/sessions/:sessionId/permissions/tool': PutAgentControllerControllerIdSessionsSessionIdPermissionsTool_RouteContract;
   'DELETE /agent-controller/:controllerId/sessions/:sessionId/permissions/grants/categories/:category': DeleteAgentControllerControllerIdSessionsSessionIdPermissionsGrantsCategoriesCategory_RouteContract;
   'PUT /agent-controller/:controllerId/sessions/:sessionId/state': PutAgentControllerControllerIdSessionsSessionIdState_RouteContract;
+  'POST /vault/requests/submit': PostVaultRequestsSubmit_RouteContract;
 }
 
 export type RouteKey = keyof RouteTypes;
@@ -27672,6 +27708,9 @@ export interface Client {
   '/v1/responses/:responseId': {
     DELETE: DeleteV1ResponsesResponseId_RouteContract;
     GET: GetV1ResponsesResponseId_RouteContract;
+  };
+  '/vault/requests/submit': {
+    POST: PostVaultRequestsSubmit_RouteContract;
   };
   '/vector/:vectorName/create-index': {
     POST: PostVectorVectorNameCreateIndex_RouteContract;

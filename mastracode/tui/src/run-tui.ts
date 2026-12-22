@@ -59,16 +59,10 @@ let controller: Awaited<ReturnType<typeof createMastraCode>>['controller'];
 let mcpManager: Awaited<ReturnType<typeof createMastraCode>>['mcpManager'];
 let hookManager: Awaited<ReturnType<typeof createMastraCode>>['hookManager'];
 let authStorage: Awaited<ReturnType<typeof createMastraCode>>['authStorage'];
-let signalsPubSub: Awaited<ReturnType<typeof createMastraCode>>['signalsPubSub'];
-let storageMaintenance: Awaited<ReturnType<typeof createMastraCode>>['storageMaintenance'];
-let stopPluginSignalProviders: Awaited<ReturnType<typeof createMastraCode>>['stopPluginSignalProviders'] | undefined;
-let threadScheduler: Awaited<ReturnType<typeof createMastraCode>>['threadScheduler'] | undefined;
-let stopNotificationDispatch: Awaited<ReturnType<typeof createMastraCode>>['stopNotificationDispatch'] | undefined;
-let releaseThreadClaims: Awaited<ReturnType<typeof createMastraCode>>['releaseThreadClaims'] | undefined;
+let shutdownMastraCode: Awaited<ReturnType<typeof createMastraCode>>['shutdown'] | undefined;
 let analytics: ReturnType<typeof createMastraCodeAnalytics> | undefined;
 let tui: MastraTUI | undefined;
 let processMemoryDiagnostics: ProcessMemoryDiagnostics | undefined;
-let storageClosed = false;
 let cleanupPromise: Promise<void> | null = null;
 let getResumeThreadId: (() => string | null) | undefined;
 let remoteSession: RemoteSession | undefined;
@@ -227,12 +221,7 @@ async function bootLocal(
   mcpManager = result.mcpManager;
   hookManager = result.hookManager;
   authStorage = result.authStorage;
-  signalsPubSub = result.signalsPubSub;
-  storageMaintenance = result.storageMaintenance;
-  stopPluginSignalProviders = result.stopPluginSignalProviders;
-  threadScheduler = result.threadScheduler;
-  stopNotificationDispatch = result.stopNotificationDispatch;
-  releaseThreadClaims = result.releaseThreadClaims;
+  shutdownMastraCode = result.shutdown;
 
   if (result.storageWarning) {
     console.info(`⚠ ${result.storageWarning}`);
@@ -323,48 +312,12 @@ const asyncCleanup = (): Promise<void> => {
     // so it finishes inside the shutdown deadline whatever the steps below take.
     const browserClosed = closeActiveBrowser();
     releaseAllThreadLocks();
-    // Release thread claims before the slow teardown below, so a restarted
-    // session can claim its thread (and peers can reach it) right away.
-    try {
-      releaseThreadClaims?.();
-    } catch {
-      // Best-effort — the process is exiting.
-    }
-    // Stop plugin-contributed signal providers (and the plugin reload listener)
-    // before quiescing workers: a provider that keeps polling past this point
-    // could dispatch into a controller that is shutting down.
-    try {
-      stopPluginSignalProviders?.();
-    } catch {
-      // Best-effort — the process is exiting.
-    }
     const diagnosticsShutdown = processMemoryDiagnostics
       ? stopProcessMemoryDiagnosticsWithTimeout(processMemoryDiagnostics, message => console.warn(message))
       : undefined;
-    // Schedules live only in this process; stop their timers so none fires mid-shutdown.
-    threadScheduler?.stop();
-    // Release this process's notification dispatch leases before the pubsub that holds them closes.
-    await stopNotificationDispatch?.().catch(() => {});
     remoteSession?.disconnect();
-    await Promise.allSettled([mcpManager?.disconnect(), controller?.stopIntervals(), browserClosed]);
-    // Mastra owns the workspaces and must destroy them to stop retained language
-    // servers before storage is closed.
-    await Promise.allSettled([controller?.getMastra()?.shutdown(), analytics?.shutdown()]);
-    // The signals pubsub is Mastra's event bus: in-flight runs and background
-    // tasks drain through it during shutdown, so close it only afterwards. Call
-    // close() on the object; a detached method loses `this` and rejects silently.
-    const pubsubToClose = signalsPubSub as { close?: () => Promise<void> | void } | undefined;
-    await Promise.allSettled([pubsubToClose?.close?.()]);
-    // Checkpoint WAL and close the local storage connection after all producers
-    // and timers are quiesced. Idempotent — repeated signals (SIGINT then SIGHUP)
-    // close only once. LibSQLStore.close()/LibSQLVector.close() truncate the WAL
-    // and switch back to DELETE journal mode for a clean shutdown.
-    if (!storageClosed) {
-      storageClosed = true;
-      await storageMaintenance?.closeStorage?.().catch(() => {
-        // Swallow — best-effort cleanup during shutdown. The process is exiting.
-      });
-    }
+    // The process is exiting: a step that fails to release must not stop the rest.
+    await Promise.allSettled([shutdownMastraCode?.(), analytics?.shutdown(), browserClosed]);
     await diagnosticsShutdown;
   })();
   return cleanupPromise;

@@ -1,8 +1,11 @@
 import { MastraClient } from '@mastra/client-js';
-import type { MastraReactProvider as RealMastraReactProvider } from '@mastra/react';
+import type {
+  MastraReactProvider as RealMastraReactProvider,
+  recordMicrophoneToFile as realRecordMicrophoneToFile,
+} from '@mastra/react';
 // Aliased in main.ts to the real `@mastra/react`, which this mock otherwise stands in for.
 // @ts-expect-error -- not a published subpath; only the Storybook alias resolves it.
-import { MastraReactProvider as RealProvider } from '@mastra/react/provider';
+import { MastraReactProvider as RealProvider, recordMicrophoneToFile as realRecorder } from '@mastra/react/provider';
 import type { ReactNode } from 'react';
 import { createContext, createElement, useContext, useMemo } from 'react';
 
@@ -26,6 +29,9 @@ const stub = {
 const ClientContext = createContext<unknown>(stub);
 
 const Real: typeof RealMastraReactProvider = RealProvider;
+
+/** The real recorder: the Factory composer's voice button dictates through it. */
+export const recordMicrophoneToFile: typeof realRecordMicrophoneToFile = realRecorder;
 
 export function MastraReactProvider({
   children,
