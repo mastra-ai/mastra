@@ -189,8 +189,8 @@ describe('Fast entries next to their standard model', () => {
           openai('gpt-5.6-luna'),
           openai('gpt-5.6-luna-mini'),
           twin('gpt-5.6-luna'),
-          openai('gpt-5.6-terra'),
-          twin('gpt-5.6-terra'),
+          openai('gpt-6.1-terra'),
+          twin('gpt-6.1-terra'),
           openai('gpt-6.2-sol'),
           twin('gpt-6.2-sol'),
         ],
@@ -213,13 +213,13 @@ describe('Fast entries next to their standard model', () => {
       'openai/gpt-5.6-luna-mini',
       'openai/gpt-6.2-sol',
       'openai/gpt-6.2-sol:fast',
-      'openai/gpt-5.6-terra',
-      'openai/gpt-5.6-terra:fast',
+      'openai/gpt-6.1-terra',
+      'openai/gpt-6.1-terra:fast',
     ];
     expect(openaiRows(claude.id)).toEqual(expected);
-    expect(openaiRows('openai/gpt-5.6-terra:fast')).toEqual([
-      'openai/gpt-5.6-terra:fast',
-      'openai/gpt-5.6-terra',
+    expect(openaiRows('openai/gpt-6.1-terra:fast')).toEqual([
+      'openai/gpt-6.1-terra:fast',
+      'openai/gpt-6.1-terra',
       'openai/gpt-5.6-luna',
       'openai/gpt-5.6-luna:fast',
       'openai/gpt-5.6-luna-mini',
