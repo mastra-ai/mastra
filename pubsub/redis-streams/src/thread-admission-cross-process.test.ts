@@ -141,7 +141,7 @@ async function deployment(engine: Engine) {
     events,
     /** Set by a case whose agent is not admitted, so its runs take the thread lease. */
     takesThreadLease: false,
-    async server(label: string, extra: Record<string, string> = {}) {
+    async server(label: string, extra: Record<string, string | undefined> = {}) {
       const proc = spawn(process.execPath, ['--import', 'tsx', ENTRY], {
         cwd: PACKAGE_DIR,
         env: {
@@ -1250,5 +1250,141 @@ describe('a thread runs one turn at a time across servers', () => {
       const recovered = watcher.all('sub').filter(event => event.runId === runId && event.part === 'text-delta');
       expect(recovered.map(event => event.text)).toEqual(['noted']);
     }, 240_000);
+  });
+
+  // A turn that finds its thread taken waits and runs when it can, whichever agent holds the thread and whatever became
+  // of the holder: it never fails because the thread is taken.
+  describe.each(ENGINES)('%s', engine => {
+    it.each(['another server', 'the same server'])(
+      'a turn of another agent on %s runs while an approval is pending, and the approved tool runs once after it',
+      async where => {
+        const d = await start(engine);
+        const owner = await d.server('owner');
+        const other = where === 'the same server' ? owner : await d.server('other');
+        owner.send({ cmd: 'park', text: 'pay: the invoice' });
+        const { runId } = await owner.next('parked');
+        const workflows = (await d.store.getStore('workflows'))!;
+        await until(async () => !(await workflows.getRunOwnership({ runId }))?.live, 'the parked turn to settle');
+
+        other.send({ cmd: 'stream', agent: 'billing', text: 'direct: hello' });
+        const direct = await other.next('done', 30_000);
+        expect(direct.error).toBeUndefined();
+        expect(direct.reply).toBe('B aPaid=false');
+        expect(d.events('pay-executed')).toEqual([]);
+
+        owner.send({ cmd: 'approve', runId });
+        expect(await owner.next('approved')).toMatchObject({ reply: 'A paid' });
+        expect(d.events('pay-executed')).toHaveLength(1);
+        expect(await (await d.store.getStore('memory'))!.getSignalRun({ threadId: d.thread.threadId })).toBeNull();
+        expect(await d.pendingSignals()).toEqual([]);
+      },
+      180_000,
+    );
+
+    // The dead turn took a message, and its saved state no longer says which. The message goes to the next turn: shown
+    // twice is better than lost, and either is better than a thread that never answers again.
+    it('a turn runs past an ended turn whose taken messages cannot be told, and is handed them again', async () => {
+      const d = await start(engine);
+      const owner = await d.server('owner');
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      const { runId } = await owner.next('started');
+      await d.opened('first');
+      // The message cuts the held call short; the call that takes it is held in turn.
+      d.hold('first');
+      owner.send({ cmd: 'signal', text: 'SIGNAL_T: also add a note' });
+      await until(() => d.events('model-open', 'first').some(call => call.signal), 'the turn to take the message');
+      await owner.kill();
+      const workflows = (await d.store.getStore('workflows'))!;
+      const loop = { workflowName: 'durable-agentic-loop', runId };
+      const saved = await workflows.loadWorkflowSnapshot(loop);
+      const input = { ...(saved?.context as any)?.input, agentId: 'support', signalsStored: true };
+      await workflows.deleteWorkflowRunById({ ...loop, workflowName: 'durable-agentic-execution' });
+      // Replaced rather than updated: the store keeps the state of a run it still has as running.
+      await workflows.deleteWorkflowRunById(loop);
+      await workflows.persistWorkflowSnapshot({
+        ...loop,
+        snapshot: { ...saved!, status: 'failed', value: undefined as any, context: { input } as any },
+      });
+
+      expect((await workflows.loadWorkflowSnapshot(loop))?.status).toBe('failed');
+      const next = await d.server('next');
+      next.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      const done = await next.next('done', 60_000);
+      expect(done.error).toBeUndefined();
+      expect(d.events('model-open', 'second').some(call => call.signal)).toBe(true);
+      expect(await d.pendingSignals()).toEqual([]);
+      expect(await (await d.store.getStore('memory'))!.getSignalRun({ threadId: d.thread.threadId })).toBeNull();
+    }, 180_000);
+  });
+
+  describe.each([
+    ['default-off', {}],
+    ['default-auto', {}],
+    ['evented', {}],
+    ['evented', { RECOVERY_AUTO: '1' }],
+  ] as const)('%s %o', (engine, env) => {
+    const recovers = engine === 'default-auto' || 'RECOVERY_AUTO' in env;
+    /** `support`'s server dies while a model call of its turn is open; `billing` then gets a turn on `survivor`. */
+    const billingAfterDeath = async (survivorEnv: Record<string, string> = {}) => {
+      const d = await start(engine);
+      const owner = await d.server('owner', env);
+      let runId: string;
+      if (engine === 'default-off') {
+        // Without recovery the default engine saves a turn as running only once an approval resumed it (#27619).
+        owner.send({ cmd: 'park', text: 'pay: the invoice' });
+        ({ runId } = await owner.next('parked'));
+        d.hold('A-resumed');
+        owner.send({ cmd: 'approve', runId });
+        await d.opened('A-resumed');
+      } else {
+        d.hold('first');
+        owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+        ({ runId } = await owner.next('started'));
+        await d.opened('first');
+      }
+      await owner.kill();
+      d.release('first');
+      const survivor = await d.server('survivor', { ...env, ...survivorEnv });
+      survivor.send({ cmd: 'stream', agent: 'billing', text: 'ask: what is my name?' });
+      const done = await survivor.next('done', 90_000);
+      return { d, runId, done };
+    };
+
+    it("after a server dies during one agent's turn, another agent's turn on the thread runs, after that turn where recovery is on", async () => {
+      const { d, runId, done } = await billingAfterDeath();
+      expect(done.error).toBeUndefined();
+      expect(done.runId).not.toBe(runId);
+      expect(done.reply).toMatch(/^name-known:/);
+      const asked = d.events('model-open', 'second');
+      expect(asked.map(call => call.noted)).toEqual([recovers]);
+      expect(d.events('model-open', 'first').filter(call => call.server === 'survivor')).toHaveLength(recovers ? 1 : 0);
+      expect(d.events('admitted-past').map(event => event.holder)).toEqual(recovers ? [] : [runId]);
+      expect(d.events('pay-executed')).toHaveLength(engine === 'default-off' ? 1 : 0);
+      expect(await (await d.store.getStore('memory'))!.getSignalRun({ threadId: d.thread.threadId })).toBeNull();
+    }, 180_000);
+
+    if (!recovers) return;
+
+    it("another agent's turn takes the thread over when the dead turn's agent is not registered on its server", async () => {
+      const { d, runId, done } = await billingAfterDeath({ ONLY_BILLING: '1' });
+      expect(done.error).toBeUndefined();
+      expect(d.events('admitted-past').map(event => event.holder)).toEqual([runId]);
+    }, 180_000);
+
+    it('a turn waits and recovers the dead turn again when its first recovery met a storage outage', async () => {
+      const { d, done } = await billingAfterDeath({ RECOVERY_CLAIM_ERROR: 'ECONNRESET' });
+      expect(d.events('recovery-claim-failed')).toHaveLength(1);
+      expect(done.error).toBeUndefined();
+      expect(d.events('model-open', 'second').map(call => call.noted)).toEqual([true]);
+      expect(d.events('admitted-past')).toEqual([]);
+    }, 180_000);
+
+    it('a turn takes the thread over when the dead turn cannot be recovered', async () => {
+      const { d, runId, done } = await billingAfterDeath({ RECOVERY_CLAIM_ERROR: 'broken' });
+      expect(d.events('recovery-claim-failed')).toHaveLength(1);
+      expect(done.error).toBeUndefined();
+      expect(d.events('admitted-past').map(event => event.holder)).toEqual([runId]);
+    }, 180_000);
   });
 });

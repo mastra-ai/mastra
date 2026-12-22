@@ -9073,12 +9073,20 @@ export class AgentThreadStreamRuntime {
             return;
           }
           if (
-            (options.untilSuspended || activeRecord.agent.id === agent.id) &&
-            !this.#isActivelyRunning(activeRecord)
+            !this.#isActivelyRunning(activeRecord) &&
+            (options.untilSuspended ||
+              activeRecord.agent.id === agent.id ||
+              (activeRecord.admitted &&
+                (await admittedOrLeased(
+                  agent,
+                  () => true,
+                  () => false,
+                ))))
           ) {
             // A suspended/suspending record waits on human input (resume/approval), so waiting
             // could block indefinitely. Same-agent callers keep the historical exemption; with
-            // `untilSuspended`, any agent's parked run ends the wait.
+            // `untilSuspended`, any agent's parked run ends the wait. Between admitted runs, the
+            // caller's admission takes the thread over from any agent's parked run.
             return 'suspended';
           }
           await activeRecord.output._waitUntilFinished().catch(() => {});

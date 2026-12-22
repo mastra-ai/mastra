@@ -62,16 +62,16 @@ A durable agent run takes no thread lease when all of these are true:
   - The same `InMemoryStore` as Mastra, when Mastra's pubsub, the agent's pubsub, and its `durable.pubsub` all stay in the process, as the default `EventEmitterPubSub` does. Mastra instances in one process that share the store then run one turn at a time on a thread.
 - The call has a `threadId` and a `resourceId`, and its memory isn't `readOnly`. A `readOnly` run runs beside the thread's run, as it does with the lease.
 
-Memory storage records which run holds the thread. A new run checks that record before it reads the thread's history, and a resumed run checks it before it continues an approval. While the holder executes on any process, the new run waits for it to end, then reads its messages. Pass an `abortSignal` to stop waiting. When the holder ended, the new run starts. A run started directly while the same agent's run is parked on an approval also starts, and the approval stays answerable.
+Memory storage records which run holds the thread. A new run checks that record before it reads the thread's history, and a resumed run checks it before it continues an approval. While the holder executes on any process, the new run waits for it to end, then reads its messages. Pass an `abortSignal` to stop waiting. When the holder ended, the new run starts. A run started directly while a run of any agent is parked on an approval also starts, and the approval stays answerable.
 
 Mastra stores a signal sent to the holder in memory storage, on both engines. An executing holder takes the signal at its next model request. A holder parked on an approval takes the signal when it resumes. When the holder ended before the signal was stored, the signal starts a new turn. [`abortThreadStream()`](/reference/agents/durable-agent#abortthreadstream-threadid-resourceid-expectedrunid-) finds the holder through the same record.
 
 ### Crashes and recovery
 
-When the holder's process crashes, new runs wait until its claim lapses. See [run ownership](/docs/harness/durable-agents#run-ownership). The next run of the same agent then:
+When the holder's process crashes, new runs wait until its claim lapses. See [run ownership](/docs/harness/durable-agents#run-ownership). The next run on the thread, of any agent, then:
 
-- Takes over the thread when the crashed run saved no checkpoint, or when `recovery.durableAgents` isn't `'auto'`.
-- Starts the existing recovery of the crashed run, waits for it to end, then runs, when `recovery.durableAgents` is `'auto'`.
+- Takes over the thread when the crashed run saved no checkpoint, when `recovery.durableAgents` isn't `'auto'`, or when the crashed run can't be recovered on this process, for example because its agent isn't registered there.
+- Otherwise starts the existing recovery of the crashed run through that run's agent, waits for it to end, then runs.
 
 ## Route signals to another process
 

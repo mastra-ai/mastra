@@ -1,10 +1,11 @@
 /**
  * One server of a deployment sharing Postgres and Redis, for `thread-admission-cross-process.test.ts`. Every server
- * registers the same durable agent `support` (ENGINE: `default-off`, `default-auto` or `evented`) on one thread.
+ * registers the same durable agents `support` and `billing` (ENGINE: `default-off`, `default-auto` or `evented`) on
+ * one thread. Commands go to `support` unless `stream` names another `agent`.
  *
  * The test drives it with newline-delimited JSON commands on stdin and reads newline-delimited JSON events on stdout
  * (`{ "type": ..., "at": <epoch ms>, ... }`):
- *   {"cmd":"stream","text":...}           -> started {runId}, done {reply, types, error?}
+ *   {"cmd":"stream","text":...,"agent"?}  -> started {runId}, done {reply, types, error?}
  *   {"cmd":"park","text":"pay: ..."}       -> parked {runId}            (the run waits on the `pay` approval)
  *   {"cmd":"approve","runId":...}          -> approved {reply, error?}
  *   {"cmd":"signal","text":...}            -> signal {accepted, error?}
@@ -31,12 +32,16 @@
  * reported as admitted-past {holder}. With RECOVERY_AUTO, an evented server sets `recovery.durableAgents: 'auto'` too.
  * With RECLAIM_IDLE_MS, the broker takes over a dead consumer's pending events after that idle time, checked every
  * 100 ms, and each event delivered again is reported as redelivered {topic, event, runId, attempt}, then
- * redelivery-settled {how} once its handler acks or nacks it.
+ * redelivery-settled {how} once its handler acks or nacks it. With ONLY_BILLING, `support` is not registered here. With
+ * RECOVERY_CLAIM_ERROR, this server's first claim of a stopped run fails with that error code. With NO_LEASES, the
+ * broker has no lease methods, as Google Cloud Pub/Sub. While `hold-admit-past` exists, a turn about to be admitted past
+ * a retired run is reported as admitting-past and waits for `release-admit-past`.
  */
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { Agent } from '@mastra/core/agent';
+import { PubSub } from '@mastra/core/events';
 import type { EventCallback, SubscribeOptions } from '@mastra/core/events';
 import { Mastra } from '@mastra/core/mastra';
 import { createTool } from '@mastra/core/tools';
@@ -299,41 +304,70 @@ class ReportingPubSub extends RedisStreamsPubSub {
   }
 }
 
+/** Redis Streams without its lease methods: only what every pubsub has. */
+class LeaselessPubSub extends PubSub {
+  constructor(private readonly bus: RedisStreamsPubSub) {
+    super();
+  }
+  override get supportedModes() {
+    return this.bus.supportedModes;
+  }
+  override get redeliversUnacked() {
+    return this.bus.redeliversUnacked;
+  }
+  publish(...args: Parameters<PubSub['publish']>) {
+    return this.bus.publish(...args);
+  }
+  subscribe(...args: Parameters<PubSub['subscribe']>) {
+    return this.bus.subscribe(...args);
+  }
+  unsubscribe(topic: string, cb: EventCallback) {
+    return this.bus.unsubscribe(topic, cb);
+  }
+  flush() {
+    return this.bus.flush();
+  }
+}
+
 const storage = new PostgresStore({ id: 'thread-admission', connectionString: env.POSTGRES!, schemaName: env.SCHEMA! });
-const agent = new Agent({
-  id: 'support',
-  name: 'support',
-  instructions: 'Help the customer.',
-  model: model as any,
-  tools: { pay, lookup, nest },
-  memory: new Memory({ options: { lastMessages: 20, generateTitle: false } }),
-  // With FAIL_LOOKUP_RESULT, an output processor fails on the `lookup` result, which fails the iteration that called it.
-  ...(env.FAIL_LOOKUP_RESULT
-    ? {
-        outputProcessors: [
-          {
-            id: 'fail-lookup-result',
-            async processOutputStream({ part }: { part: any }) {
-              if (part.type === 'tool-result' && part.payload?.toolName === 'lookup') {
-                throw new Error('could not process the lookup result');
-              }
-              return part;
+const agentOf = (id: string) =>
+  new Agent({
+    id,
+    name: id,
+    instructions: 'Help the customer.',
+    model: model as any,
+    tools: { pay, lookup, nest },
+    memory: new Memory({ options: { lastMessages: 20, generateTitle: false } }),
+    // With FAIL_LOOKUP_RESULT, an output processor fails on the `lookup` result, which fails the iteration that called it.
+    ...(env.FAIL_LOOKUP_RESULT
+      ? {
+          outputProcessors: [
+            {
+              id: 'fail-lookup-result',
+              async processOutputStream({ part }: { part: any }) {
+                if (part.type === 'tool-result' && part.payload?.toolName === 'lookup') {
+                  throw new Error('could not process the lookup result');
+                }
+                return part;
+              },
             },
-          },
-        ],
-      }
-    : {}),
-  durable: { executionEngine: engine === 'evented' ? 'evented' : 'default' },
+          ],
+        }
+      : {}),
+    durable: { executionEngine: engine === 'evented' ? 'evented' : 'default' },
+  });
+const agent = agentOf('support');
+const billing = agentOf('billing');
+const bus = new ReportingPubSub({
+  url: env.REDIS_URL,
+  keyPrefix: env.KEY_PREFIX,
+  ...(env.RECLAIM_IDLE_MS ? { reclaimIdleMs: Number(env.RECLAIM_IDLE_MS), reclaimIntervalMs: 100 } : {}),
 });
 const mastra = new Mastra({
   logger: false,
-  agents: { support: agent },
+  agents: { ...(env.ONLY_BILLING ? {} : { support: agent }), billing },
   storage,
-  pubsub: new ReportingPubSub({
-    url: env.REDIS_URL,
-    keyPrefix: env.KEY_PREFIX,
-    ...(env.RECLAIM_IDLE_MS ? { reclaimIdleMs: Number(env.RECLAIM_IDLE_MS), reclaimIntervalMs: 100 } : {}),
-  }),
+  pubsub: env.NO_LEASES ? new LeaselessPubSub(bus) : bus,
   ...(engine === 'default-auto' || env.RECOVERY_AUTO ? { recovery: { durableAgents: 'auto' as const } } : {}),
   ...(env.PORT ? { server: { port: Number(env.PORT) } } : {}),
   // With NO_WORKERS, this server starts runs and reads their streams; the steps run on other servers.
@@ -374,6 +408,10 @@ if (env.NOT_ADMITTED) {
       process.stdout.write(line, () => process.exit(1));
       return new Promise<never>(() => {});
     }
+    if (args[0]?.predecessor && existsSync(file('hold-admit-past'))) {
+      emit('admitting-past', { holder: args[0].predecessor.fence.runId });
+      while (!existsSync(file('release-admit-past'))) await sleep(20);
+    }
     const result = await admit(...args);
     if (!result?.acquired) emit('admission-refused', { holder: result?.holder ?? null, runId: args[0]?.fence?.runId });
     else if (args[0]?.predecessor) {
@@ -382,6 +420,19 @@ if (env.NOT_ADMITTED) {
     return result;
   };
 }
+
+// With RECOVERY_CLAIM_ERROR, the first claim of a run another server left behind fails, as when the database drops out.
+const workflowsStore = (await storage.getStore('workflows'))!;
+const claimRun = workflowsStore.claimRunOwnership.bind(workflowsStore);
+let failsRecoveryClaim = !!env.RECOVERY_CLAIM_ERROR;
+workflowsStore.claimRunOwnership = async args => {
+  if (failsRecoveryClaim && !args.force && args.expectedGeneration) {
+    failsRecoveryClaim = false;
+    emit('recovery-claim-failed', { runId: args.runId });
+    throw Object.assign(new Error('the claim failed'), { code: env.RECOVERY_CLAIM_ERROR });
+  }
+  return claimRun(args);
+};
 
 if (!env.NO_WORKERS) await mastra.startWorkers();
 if (env.PORT) {
@@ -405,7 +456,7 @@ async function drain(output: { fullStream: AsyncIterable<any> }, untilApproval =
 const options = { memory, maxSteps: 4 };
 const commands: Record<string, (cmd: any) => Promise<void>> = {
   async stream(cmd) {
-    const out = await agent.stream(cmd.text, options);
+    const out = await (cmd.agent === 'billing' ? billing : agent).stream(cmd.text, options);
     emit('started', { runId: out.runId });
     emit('done', { runId: out.runId, ...(await drain(out)) });
   },

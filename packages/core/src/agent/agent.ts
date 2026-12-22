@@ -363,6 +363,7 @@ import { publishAbortRequest, requestAcknowledgedAbort } from './streams/abort-t
 import { AgentStreamBus } from './streams/bus';
 import { agentStreamsConfig, areAgentStreamsEnabled } from './streams/config';
 import { AGENT_STREAM_TOPIC } from './streams/constants';
+import { hasDurableExecution } from './streams/execution-capability';
 import { ExecutionEnginePolicy } from './streams/execution-policy';
 import type { ExecutionEngineDefaults } from './streams/execution-policy';
 import type { ResponseMessagesReplay } from './streams/response-messages';
@@ -15019,20 +15020,25 @@ export class Agent<
         ),
       // The existing single-run recovery: nonforced, rebuilt from the crashed run's own stored input and context, and
       // deduplicated with any recovery of it already running here.
-      recoverHolder: runId => this.#recoverThreadHolder(runId),
+      recoverHolder: (runId, agentId) => this.#recoverThreadHolder(runId, agentId),
       logger: this.logger,
       ...options,
     };
   }
 
   /**
-   * Recovers a crashed run that holds a thread, with the existing single-run recovery. Settles once the recovery
-   * attempt of the run here is over: one already in progress (a boot recovery, a re-check or another caller's) skips
-   * this attempt, and is the one awaited.
+   * Recovers a crashed run of agent `agentId` that holds a thread, with that agent's existing single-run recovery.
+   * Settles once the recovery attempt of the run here is over: one already in progress (a boot recovery, a re-check or
+   * another caller's) skips this attempt, and is the one awaited. Resolves `false` when the run can't be recovered
+   * here: its agent isn't registered as a durable agent, or its recovery failed for good.
    */
-  async #recoverThreadHolder(runId: string): Promise<void> {
-    await this.recoverActiveRuns({ runId });
-    await this.#durableRuntime.recoveryAttempt(runId)?.catch(() => {});
+  async #recoverThreadHolder(runId: string, agentId: string): Promise<boolean> {
+    const owner =
+      agentId === this.id ? this : Object.values(this.#mastra?.listAgents() ?? {}).find(agent => agent.id === agentId);
+    if (!owner || !hasDurableExecution(owner)) return false;
+    const { failed } = await owner.recoverActiveRuns({ runId });
+    if (#durableRuntime in owner) await owner.#durableRuntime.recoveryAttempt(runId)?.catch(() => {});
+    return failed === 0;
   }
 
   async #prepareAndStartDurableRun(
