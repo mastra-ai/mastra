@@ -270,7 +270,7 @@ function overflowLine(names: string[], more: number, read: boolean): string {
  * The pinned pages a run receives, rendered: config pins first (always delivered), then
  * stored pins by `pinnedContextPriority` and recency while the
  * pin and token budgets last, then one line naming up to ten stored pins that didn't fit and counting
- * the rest. The line counts against the token budget. Only pages the run can read and that have a body
+ * the rest. Only a compact count after configured pins alone can exceed the token budget. Only pages the run can read and that have a body
  * are delivered. A run costs a fixed handful of store calls however many pins exist.
  */
 /** `read` is whether the run has `knowledge_read` and `knowledge_list`; without them no entry names either. */
@@ -351,33 +351,38 @@ export async function knowledgeDeliveredPins(run: KnowledgeRun, budget: PinBudge
     candidates.push(listing ? listPin(listing) : pagePin(page));
   }
 
-  // Admit a ranked prefix at excerpt size. Reserve the count first, then name as many
-  // omitted pins as fit. A summary must never evict the last useful excerpt.
-  const sizes = candidates.map(pin => estimateTokenCount(pin.render(Infinity)));
-  // Use the same useful excerpt size as the config overcommit warning.
-  const minimum = (size: number) => Math.min(size, MIN_PIN_EXCERPT_TOKENS);
-  const configCount = configured.length + listings.length;
-  const configSize = sizes.slice(0, configCount).reduce((sum, size) => sum + size, 0);
-  // Admit stored pins against spare room only when the configured instructions fit.
-  const keepConfig = configSize <= budget.maxTokens;
-  const reservation = (size: number, index: number) => (keepConfig && index < configCount ? size : minimum(size));
-  let reserved = sizes.reduce((sum, size, index) => sum + reservation(size, index), 0);
-  const omitted = () => total - selected.length;
-  // When listings rank ahead of all page pins, keep room for the first body too.
-  const firstBody = selected.find(pin => pin.kind !== 'list');
-  while (
-    selected.length > (keepConfig && configured.length ? 0 : 1) &&
-    reserved + (omitted() ? estimateTokenCount(overflowLine([], omitted(), read)) : 0) > budget.maxTokens
-  ) {
-    const index = selected.length - (selected.length > 1 && selected.at(-1) === firstBody ? 2 : 1);
-    const offset = candidates.length - selected.length + index;
-    reserved -= minimum(sizes.splice(offset, 1)[0]!);
-    candidates.splice(offset, 1);
-    selected.splice(index, 1);
-  }
+  const entries: PinEntry[] = [];
   let remaining = Math.max(0, budget.maxTokens);
+  const deliver = (index: number, room: number) => {
+    const pin = candidates[index]!;
+    let text = pin.render(room);
+    // Even a single listing line can exceed its share. Recheck estimates after slicing.
+    for (let cap = room; estimateTokenCount(text) > room; cap--) text = sliceByTokens(text, 0, cap);
+    entries.push({ id: pin.id, text });
+    remaining -= estimateTokenCount(text);
+  };
+
+  // Configured pages and listings arrive whole or share the budget equally, never with stored pins.
+  const sizes = candidates.map(pin => estimateTokenCount(pin.render(Infinity)));
+  const configCount = configured.length + listings.length;
+  const overcommitted = sizes.slice(0, configCount).reduce((sum, size) => sum + size, 0) > remaining;
+  const share = overcommitted ? Math.floor(remaining / configCount) : Infinity;
+  for (let i = 0; i < configCount; i++) deliver(i, share);
+
+  // Reserve minimum excerpts for a ranked prefix plus a count for every omitted pin.
+  const minima = sizes.slice(configCount).map(size => Math.min(size, MIN_PIN_EXCERPT_TOKENS));
+  let reserved = minima.reduce((sum, size) => sum + size, 0);
+  const omitted = () => total - selected.length;
+  const count = () => `${omitted()} more pinned`;
+  while (selected.length && (overcommitted || reserved + (omitted() ? estimateTokenCount(count()) : 0) > remaining)) {
+    selected.pop();
+    reserved -= minima.pop()!;
+  }
   let overflow = '';
   if (omitted()) {
+    // Never shorten configured instructions for a summary. Only this compact count may
+    // exceed the budget, and only when no stored pin is delivered.
+    overflow = count();
     const delivered = new Set(selected);
     const names = pins
       .filter(pin => !delivered.has(pin))
@@ -387,32 +392,15 @@ export async function knowledgeDeliveredPins(run: KnowledgeRun, budget: PinBudge
       const line = overflowLine(names, omitted() - names.length, read);
       if (estimateTokenCount(line) <= remaining - reserved) {
         overflow = line;
-        remaining -= estimateTokenCount(line);
         break;
       }
     } while (names.pop() !== undefined);
-    if (!overflow) {
-      const count = `${omitted()} more pinned`;
-      const cost = estimateTokenCount(count);
-      if (remaining >= cost) {
-        overflow = count;
-        remaining -= cost;
-      }
-    }
+    remaining -= estimateTokenCount(overflow);
   }
-
-  // Give spare space to higher-ranked pins. Only split evenly if even the
-  // minimum reservations exceed the budget, e.g. too many configured pins.
-  const entries: PinEntry[] = [];
-  for (const [i, pin] of candidates.entries()) {
-    const overcommitted = reserved > remaining;
-    reserved -= reservation(sizes[i]!, i);
-    const room = overcommitted ? Math.floor(remaining / (candidates.length - i)) : remaining - reserved;
-    let text = pin.render(room);
-    // Even a single listing line can exceed its share. Recheck token estimates after slicing.
-    for (let cap = room; estimateTokenCount(text) > room; cap--) text = sliceByTokens(text, 0, cap);
-    entries[i] = { id: pin.id, text };
-    remaining -= estimateTokenCount(text);
+  // Higher-ranked stored pins get all space not owed to later excerpts.
+  for (const [i, minimum] of minima.entries()) {
+    reserved -= minimum;
+    deliver(configCount + i, remaining - reserved);
   }
   const byId = new Map([...configured, ...pinnedPages].map(page => [page.id, page]));
   for (const listing of allListings) byId.set(`${PIN_LIST_ID_PREFIX}${listing.origin.id}`, listing.origin);
