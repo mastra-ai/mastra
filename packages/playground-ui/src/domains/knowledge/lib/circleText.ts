@@ -31,8 +31,8 @@ function cutToWidth(word: string, maxEms: number): string {
 /** The text with any word wider than the circle cut short with an ellipsis, so words never break mid-way. */
 export function fitWords(text: string, maxEms: number): string {
   return text
-    .split(/(\s+|(?<=:))/)
-    .map(word => (/^\s+$/.test(word) ? word : cutToWidth(word, maxEms)))
+    .split(/([^\S\u00a0\u202f]+|(?<=:))/)
+    .map(word => (/^[^\S\u00a0\u202f]+$/.test(word) ? word : cutToWidth(word, maxEms)))
     .join('');
 }
 
@@ -42,7 +42,7 @@ export function fitWords(text: string, maxEms: number): string {
  */
 export function wrappedLineCount(text: string, maxEms: number): number {
   const pieces = fitWords(text, maxEms)
-    .split(/\s+/)
+    .split(/[^\S\u00a0\u202f]+/)
     .filter(Boolean)
     .flatMap(word => word.split(/(?<=:)/).map((part, index) => ({ part, spaced: index === 0 })));
   let lines = 0;
