@@ -280,6 +280,39 @@ describe('delegation result references — restoring from the conversation', () 
     ]);
     expect(registry.get('explorer-1')?.text).toBe('live');
   });
+
+  it('leaves an ID that history gives two different results unresolvable but still skips past it', () => {
+    const registry = createDelegationRefRegistry();
+    restoreDelegationRefs(registry, [
+      toolResult('agent-explorer', { type: 'text', value: `turn one${formatDelegationRefTrailer('explorer-1')}` }),
+      toolResult('agent-explorer', { type: 'text', value: `turn two${formatDelegationRefTrailer('explorer-1')}` }),
+      toolResult('agent-explorer', { type: 'text', value: `same${formatDelegationRefTrailer('explorer-2')}` }),
+      toolResult('agent-explorer', { type: 'text', value: `same${formatDelegationRefTrailer('explorer-2')}` }),
+    ]);
+
+    expect(registry.get('explorer-1')).toBeUndefined();
+    expect(registry.get('explorer-2')?.text).toBe('same');
+    expect(registry.register('explorer', 'next')).toBe('explorer-3');
+  });
+
+  it('changes nothing when reading the conversation fails partway', () => {
+    const registry = createDelegationRefRegistry();
+    const broken = {
+      role: 'tool',
+      get content(): unknown {
+        throw new Error('unreadable message');
+      },
+    };
+    expect(() =>
+      restoreDelegationRefs(registry, [
+        toolResult('agent-explorer', { type: 'text', value: `first${formatDelegationRefTrailer('explorer-4')}` }),
+        broken,
+      ]),
+    ).toThrow('unreadable message');
+
+    expect(registry.get('explorer-4')).toBeUndefined();
+    expect(registry.register('explorer', 'next')).toBe('explorer-1');
+  });
 });
 
 describe('delegation result references — agent integration', () => {
@@ -332,6 +365,25 @@ describe('delegation result references — agent integration', () => {
       messages: [],
     } as any)) as { text: string; ref?: string };
     expect(fg.ref).toBe('explorer-1');
+  });
+
+  it('runs the delegation as before when the conversation cannot be read for restoring', async () => {
+    const { supervisor, implementerPrompts } = buildAgents([]);
+    const tools = await supervisor.getToolsForExecution({ delegation: { enableResultReferences: true } });
+    const result = (await tools['agent-implementer']!.execute!({ prompt: 'Fix it', contextFromRefs: ['explorer-1'] }, {
+      toolCallId: 'fg-1',
+      messages: [
+        {
+          role: 'tool',
+          get content(): unknown {
+            throw new Error('unreadable message');
+          },
+        },
+      ],
+    } as any)) as { text: string; ref?: string };
+
+    expect(userText(implementerPrompts[0]!)).toContain('Fix it');
+    expect(result.ref).toBe('implementer-1');
   });
 
   it('supports the { ref, as, note } form', async () => {

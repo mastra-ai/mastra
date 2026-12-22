@@ -6752,7 +6752,16 @@ export class Agent<
 
             if (refRegistry && !refRegistryRestored) {
               refRegistryRestored = true;
-              restoreDelegationRefs(refRegistry, context?.agent?.messages);
+              // Restoring is best-effort: on any failure the run keeps the
+              // empty registry, as it did before refs were restored.
+              try {
+                restoreDelegationRefs(refRegistry, context?.agent?.messages);
+              } catch (error) {
+                this.logger.warn('Could not restore delegation result references from the conversation', {
+                  agent: this.name,
+                  error,
+                });
+              }
             }
 
             // Expand `contextFromRefs` into the prompt before any hook runs so

@@ -21,9 +21,10 @@ export interface DelegationRefRegistry {
   /**
    * Re-add a result minted earlier, read back from the conversation. Keeps an
    * existing entry and advances the agent's counter past the ref so new IDs
-   * never collide with ones the model has already seen.
+   * never collide with ones the model has already seen. Without `text`, only
+   * the counter advances and the ref stays unresolvable.
    */
-  restore(ref: string, entry: DelegationRefEntry): void;
+  restore(ref: string, entry: { agentName: string; text?: string }): void;
 }
 
 export function createDelegationRefRegistry(): DelegationRefRegistry {
@@ -45,7 +46,9 @@ export function createDelegationRefRegistry(): DelegationRefRegistry {
       if (!ref.startsWith(prefix)) return;
       const suffix = ref.slice(prefix.length);
       if (!/^[1-9]\d*$/.test(suffix)) return;
-      if (!entries.has(ref)) entries.set(ref, entry);
+      if (entry.text !== undefined && !entries.has(ref)) {
+        entries.set(ref, { agentName: entry.agentName, text: entry.text });
+      }
       counters.set(entry.agentName, Math.max(counters.get(entry.agentName) ?? 0, Number(suffix)));
     },
   };
@@ -95,9 +98,13 @@ export function parseSubAgentModelOutput(output: unknown): { ref: string; text: 
  * Re-populate a rebuilt result registry from the delegation results already in
  * the conversation, so refs the supervisor has seen keep resolving and new IDs
  * continue past them (e.g. after a durable suspend/resume rebuilds the tools).
+ * Every result is read before the registry changes. An ID that appears with
+ * different texts (threads from before refs were restored reused IDs across
+ * turns) is left unresolvable rather than guessed.
  */
 export function restoreDelegationRefs(registry: DelegationRefRegistry, messages: unknown): void {
   if (!Array.isArray(messages)) return;
+  const found = new Map<string, { agentName: string; text?: string }>();
   for (const message of messages) {
     if (message?.role !== 'tool' || !Array.isArray(message.content)) continue;
     for (const part of message.content) {
@@ -109,11 +116,13 @@ export function restoreDelegationRefs(registry: DelegationRefRegistry, messages:
       // becomes `agent-research_agent`). Take the key from the ref and check it
       // maps to this tool.
       const agentName = parsed && /^(.+)-[1-9]\d*$/.exec(parsed.ref)?.[1];
-      if (parsed && agentName && formatToolName(`agent-${agentName}`) === part.toolName) {
-        registry.restore(parsed.ref, { agentName, text: parsed.text });
-      }
+      if (!parsed || !agentName || formatToolName(`agent-${agentName}`) !== part.toolName) continue;
+      const seen = found.get(parsed.ref);
+      if (!seen) found.set(parsed.ref, { agentName, text: parsed.text });
+      else if (seen.text !== parsed.text) seen.text = undefined;
     }
   }
+  for (const [ref, entry] of found) registry.restore(ref, entry);
 }
 
 export type DelegationRefInput = string | { ref: string; as?: string | null; note?: string | null };
