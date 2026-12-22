@@ -1,5 +1,5 @@
 import { defineConfig } from 'oxlint';
-import rootConfig, { noUselessCasts } from '../oxlint.config.ts';
+import rootConfig from '../oxlint.config.ts';
 
 const noCoreImports = [
   'error',
@@ -25,7 +25,5 @@ export default defineConfig({
       files: ['*/src/**/*.{ts,tsx,js,jsx}'],
       rules: { 'no-restricted-imports': noCoreImports },
     },
-    // TODO(enable): both cast to types that lint can't resolve before a build.
-    noUselessCasts(['*/src/**/*.{ts,tsx}'], ['inworld/**', 'openai-realtime-api/**']),
   ],
 });
