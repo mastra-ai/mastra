@@ -559,3 +559,14 @@ it('inlines named references for Google v1 without changing current providers', 
     properties: { name: { type: 'string' }, children: { type: 'array', items: { type: 'object' } } },
   });
 });
+
+it('keeps explicit null in the matching Gemini object branch', async () => {
+  const schema = z.object({
+    action: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('a'), note: z.string().optional() }),
+      z.object({ kind: z.literal('b'), note: z.string().nullable() }),
+    ]),
+  });
+  const result = await layer.processToCompatSchema(schema)['~standard'].validate({ action: { kind: 'b', note: null } });
+  expect(result).toEqual({ value: { action: { kind: 'b', note: null } } });
+});
