@@ -1179,14 +1179,12 @@ export class SandboxFilesystem implements WorkspaceFilesystem {
     };
   }
 
-  /** Waits for a lazy workdir, so the model's first step already names the real root. */
-  async getInstructionsAsync(): Promise<string> {
-    // Instructions are still useful without the root; the next file operation retries it.
-    await this.base().catch(() => undefined);
-    return this.getInstructions();
-  }
-
   getInstructions(): string {
-    return `Files are stored in a remote sandbox at ${this.basePath}. Use absolute workspace paths like /src/index.ts. All reads, writes and commands run inside the same sandbox. Absolute paths are workspace-relative (/tmp/x resolves to ${this.basePath}/tmp/x), so file tools cannot reach files outside ${this.basePath}. Create scratch git worktrees under ${this.basePath}/.worktrees/, then, in a pnpm monorepo, run \`pnpm install --prefer-offline --frozen-lockfile\` in the worktree and build the workspace packages you test against (with Turborepo: \`pnpm turbo build --filter="<package>^..."\`, which reuses the build cache).`;
+    // A lazy root is unknown until the sandbox runs; describing the workspace must not start it.
+    const root = this.basePath;
+    const location = root ? ` at ${root}` : '';
+    const example = root ? `${root}/tmp/x` : 'tmp/x under the workspace root';
+    const worktrees = root ? `${root}/.worktrees/` : '.worktrees/ in the workspace root';
+    return `Files are stored in a remote sandbox${location}. Use absolute workspace paths like /src/index.ts. All reads, writes and commands run inside the same sandbox. Absolute paths are workspace-relative (/tmp/x resolves to ${example}), so file tools cannot reach files outside ${root || 'the workspace root'}. Create scratch git worktrees under ${worktrees}, then, in a pnpm monorepo, run \`pnpm install --prefer-offline --frozen-lockfile\` in the worktree and build the workspace packages you test against (with Turborepo: \`pnpm turbo build --filter="<package>^..."\`, which reuses the build cache).`;
   }
 }

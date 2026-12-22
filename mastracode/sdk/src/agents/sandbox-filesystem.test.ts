@@ -395,28 +395,28 @@ describe('SandboxFilesystem', () => {
       expect(resolves).toBe(1);
     });
 
-    it('waits for the lazy workdir before describing its paths (#32249)', async () => {
-      const fs = new SandboxFilesystem({ sandbox: new FakeSandbox(), workdir: async () => WORKDIR });
-
-      const firstStep = await fs.getInstructionsAsync();
-
-      expect(firstStep).toContain(`remote sandbox at ${WORKDIR}.`);
-      expect(firstStep).toBe(fs.getInstructions());
-    });
-
-    it('still returns instructions when the lazy workdir fails, and retries on the next file operation', async () => {
-      let attempt = 0;
+    it('leaves the root out of its instructions until it is known, without resolving it (#32249)', async () => {
+      let resolves = 0;
       const fs = new SandboxFilesystem({
         sandbox: new FakeSandbox(),
         workdir: async () => {
-          attempt += 1;
-          if (attempt === 1) throw new Error('VM not up');
+          resolves += 1;
           return WORKDIR;
         },
       });
 
-      await expect(fs.getInstructionsAsync()).resolves.toContain('Files are stored in a remote sandbox');
-      await expect(fs.exists('/a.txt')).resolves.toBe(true);
+      const before = fs.getInstructions();
+      expect(resolves).toBe(0);
+      expect(before).toContain('Files are stored in a remote sandbox. ');
+      expect(before).toContain('(/tmp/x resolves to tmp/x under the workspace root)');
+      expect(before).toContain('file tools cannot reach files outside the workspace root.');
+      expect(before).toContain('worktrees under .worktrees/ in the workspace root,');
+
+      await fs.exists('/a.txt');
+      const after = fs.getInstructions();
+      expect(after).toContain(`remote sandbox at ${WORKDIR}. `);
+      expect(after).toContain(`(/tmp/x resolves to ${WORKDIR}/tmp/x)`);
+      expect(after).toContain(`worktrees under ${WORKDIR}/.worktrees/,`);
     });
 
     it('rejects when a lazy workdir resolves to an empty path', async () => {
