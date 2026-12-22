@@ -2667,42 +2667,16 @@ Prints the Mastra CLI version and exits.
 
 Prints help message and exits.
 
-### `--no-telemetry`
+## `mastra telemetry`
 
-Disables anonymous telemetry for this command and any child processes, including a server or Studio it starts. Equivalent to setting `MASTRA_TELEMETRY_DISABLED=1`.
-
-## Telemetry
-
-By default, Mastra collects anonymous telemetry about your project, including your OS, OS version, Node.js version, and Mastra version. Mastra products share one anonymous install ID of the form `mastra-<uuid>`, stored in `~/.mastra/analytics.json`. Server events also include the project identifiers described below. You can read the [CLI telemetry source code](https://github.com/mastra-ai/mastra/blob/main/packages/cli/src/analytics/index.ts) and the [shared telemetry source code](https://github.com/mastra-ai/mastra/blob/main/packages/core/src/telemetry/posthog.ts) to check what's collected.
-
-When a server started with `mastra dev`, `mastra start`, or a `mastra build` output has observability configured, Mastra counts the input and output tokens each model call uses in that server process. Every 15 minutes, and once more when the server shuts down, it sends a `mastra_model_token_usage_v2` event per provider and model used since the previous report. If no model calls finished since then, nothing is sent. Each event contains the tokens used since the previous report, the report window's start and end times, the reason for the report (`interval` or `shutdown`), the command (`dev`, `start`, or `server` when the build output runs directly), and `NODE_ENV`. No prompts, responses, or other message content is sent. You can read the [model usage telemetry source code](https://github.com/mastra-ai/mastra/blob/main/packages/core/src/telemetry/model-usage-telemetry.ts) to check what's collected.
-
-For compatibility with older analysis, servers also send the earlier `mastra_model_token_usage` event at startup. It reads token totals from observability storage and sends the usage added since a cursor saved in `~/.mastra/usage-telemetry.json`. You can read the [startup usage telemetry source code](https://github.com/mastra-ai/mastra/blob/main/packages/core/src/telemetry/usage-telemetry.ts) to check what's collected.
-
-At server startup, Mastra sends a project-surface snapshot with component counts, feature flags, and the coarse storage backend category, but no component names or component identifiers. You can read the [feature telemetry source code](https://github.com/mastra-ai/mastra/blob/main/packages/core/src/telemetry/feature-telemetry.ts) to check what's collected.
-
-The server events `mastra_feature_usage`, `mastra_model_token_usage`, and `mastra_model_token_usage_v2` include:
-
-- `project_id`: The first 16 hexadecimal characters of the SHA-256 hash of `MASTRA_PROJECT_ROOT`, or the current working directory when unset. This identifier also keys the local model-usage cursor.
-- `project_id2`: An optional identifier for correlation across machines and deployments. If the trimmed `MASTRA_PROJECT_ID` value has UUID format, the value is sent **unhashed**, prefixed with `mp_`. Search for `mp_<platform-project-id>` to find that project's telemetry. Names, slugs, and other non-UUID values aren't sent as Platform identifiers.
-
-When no UUID-shaped Platform ID is available, `project_id2` is omitted. Mastra doesn't read the Git remote for telemetry.
-
-These server events aren't anonymous: a Platform ID links them to that project.
-
-The Studio UI also collects anonymous browser-side usage analytics, such as page views and UI interactions. You can read the [source code](https://github.com/mastra-ai/mastra/blob/main/packages/playground/src/lib/analytics.tsx) to check what's collected. Setting `MASTRA_TELEMETRY_DISABLED` disables this too: the value is injected into the served page, so it applies to `mastra dev` and self-hosted builds alike.
-
-You can opt out of CLI, server, and Studio analytics by setting this environment variable before starting Mastra. Values `1`, `true`, and `yes` disable telemetry, ignoring case and surrounding whitespace. When disabled, Mastra doesn't create the identity file or send events or project identifiers:
+Shows or changes whether Mastra sends anonymous telemetry. The choice is saved in `~/.mastra/analytics.json` and applies to the CLI, Mastra servers, Studio, Mastra Code, and Factory. `DO_NOT_TRACK` and `MASTRA_TELEMETRY_DISABLED` override it.
 
 ```bash
-MASTRA_TELEMETRY_DISABLED=1
+mastra telemetry status
+mastra telemetry disable
+mastra telemetry enable
 ```
 
-You can also set this while using other `mastra` commands, or pass `--no-telemetry` to any `mastra` command:
-
-```bash
-MASTRA_TELEMETRY_DISABLED=1 mastra dev
-mastra dev --no-telemetry
-```
+See [Telemetry: what Mastra tracks and why](/docs/telemetry) for what's sent and every opt-out.
 
 [common-flags]: #common-flags

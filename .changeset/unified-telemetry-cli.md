@@ -4,4 +4,14 @@
 'create-factory': patch
 ---
 
-CLI telemetry now uses the shared `@mastra/core` client and anonymous install ID stored in `~/.mastra/analytics.json`. Added a global `--no-telemetry` flag to `mastra`, `create-mastra`, and `create-factory`. Removed `machine_id` from CLI events and dropped the separate PostHog dependency.
+Added `mastra telemetry disable`, `mastra telemetry enable`, and `mastra telemetry status`. The choice is saved in `~/.mastra/analytics.json` and applies to the CLI, Mastra servers, Studio, Mastra Code, and Factory. `DO_NOT_TRACK` and `MASTRA_TELEMETRY_DISABLED` override it.
+
+```bash
+mastra telemetry disable
+```
+
+`create-mastra` and `create-factory` run before the CLI is installed, so opt out of their telemetry with `DO_NOT_TRACK=1` or `MASTRA_TELEMETRY_DISABLED=1`.
+
+CLI events now use the shared install ID in `~/.mastra/analytics.json` instead of a separate one, and no longer send `machine_id` (your hostname). Event names and command properties are unchanged. `mastra studio` now hides Studio analytics whenever telemetry is off, including when you used `mastra telemetry disable`.
+
+See [Telemetry: what Mastra tracks and why](https://mastra.ai/docs/telemetry) for what's sent.

@@ -1,0 +1,120 @@
+---
+title: 'Telemetry: what Mastra tracks and why'
+description: 'What anonymous telemetry the Mastra CLI, server, Studio, Mastra Code, and Factory send, why Mastra collects it, and how to turn it off.'
+packages:
+  - '@mastra/core'
+  - 'mastra'
+---
+
+# Telemetry: what Mastra tracks and why
+
+Mastra sends anonymous usage telemetry so the team can see which parts of the framework people use. Every Mastra tool uses one telemetry module in `@mastra/core`, with one anonymous install ID, one set of rules about what can be sent, and one setting to turn it off.
+
+## Why Mastra collects telemetry
+
+The team uses telemetry to decide what to build and fix:
+
+- Which commands, features, storage adapters, and model providers projects use, so work goes where it helps the most people.
+- How many projects run on self-hosted servers compared with the Mastra platform. Without telemetry, self-hosted adoption is invisible.
+- Where setup fails, such as a `create-mastra` run that doesn't finish, so those steps can be fixed.
+
+## Where telemetry goes
+
+Events go only to Mastra's [PostHog](https://posthog.com) project in the US region. Mastra doesn't sell or share them. GeoIP lookup is turned off, and events don't create PostHog person profiles.
+
+## The anonymous install ID
+
+Each machine gets a random ID of the form `mastra-<uuid>`. It's stored in `~/.mastra/analytics.json` and shared by the CLI, Mastra servers, Mastra Code, and Factory. It isn't derived from your hostname, account, or hardware. Delete the file to get a new ID.
+
+When telemetry is off, Mastra doesn't create this file and sends nothing.
+
+## What every event includes
+
+| Property | Meaning |
+| - | - |
+| `mastra_version` | The version of the running package, when known |
+| `os`, `os_version` | Operating system and its version |
+| `node_version` | Node.js version |
+| `platform` | CPU architecture, such as `x64` or `arm64` |
+| `platform_org_id` | `MASTRA_ORGANIZATION_ID`, or the organization Factory verified, when known |
+| `platform_project_id` | `MASTRA_PROJECT_ID`, when set |
+| `platform_hosted` | `true` when the server runs on the Mastra platform |
+
+## What each tool sends
+
+### CLI
+
+| Event | Properties |
+| - | - |
+| `cli_session_start` | `session_id` (random per run), `cli_version`, `package_manager` |
+| `cli_command` | Command name, `status`, `durationMs`, `origin`, and a fixed list of option names and choices, such as `components` or `llm`. Error messages are sent with URL credentials removed |
+| `cli_observability_selected`, `cli_create_mode_selected`, `cli_model_provider_selected`, `cli_template_used`, `cli_observability_outcome`, `cli_gateway_outcome`, `cli_create_post_setup` | The choice made during `create` or `init`, such as the model provider or whether observability was set up |
+| `cli_dev_session_end` | How long `mastra dev` ran, in minutes |
+
+`create-mastra` sends the same events. `create-factory` sends `sf_create_started` and `sf_create_completed` with the package manager, `no_platform`, the version tag, and whether platform provisioning succeeded.
+
+### Mastra server
+
+Servers started with `mastra dev`, `mastra start`, or a `mastra build` output send:
+
+| Event | When | Properties |
+| - | - | - |
+| `mastra_feature_usage` | At startup | Counts of registered agents, workflows, tools, processors, memory, vectors, scorers, workspaces, MCP servers and channels, and the storage type |
+| `mastra_model_token_usage_v2` | Every 15 minutes and at shutdown, when observability is on | Model provider and model ID, input and output tokens since the last report, the report window, and `report_reason` (`interval` or `shutdown`) |
+| `mastra_model_token_usage` | At startup | Token totals from observability storage since the cursor saved in `~/.mastra/usage-telemetry.json` |
+
+Each server event also includes `command` (`dev`, `start`, or `server`), `NODE_ENV`, and:
+
+- `project_id`: the first 16 hexadecimal characters of the SHA-256 hash of `MASTRA_PROJECT_ROOT`, or of the working directory.
+- `project_id2`: `mp_` followed by `MASTRA_PROJECT_ID`, sent only when that value is a UUID. It links events to that Mastra platform project, so those events aren't anonymous. Mastra doesn't read your Git remote.
+
+Names and configuration of your agents, tools, and workflows, and prompts or model responses, aren't sent.
+
+With an Enterprise Edition license, `ee_license_check` reports whether a license is valid and a hash of it. `ee_feature_used` reports RBAC use with role and permission counts, the user ID and organization membership ID your auth provider assigns, and the request IP address.
+
+### Studio
+
+Studio uses PostHog's browser library, tagged `mastraSource: playground`, to record page views and UI interactions. It's off in Brave and whenever telemetry is off for the server that serves Studio.
+
+### Mastra Code
+
+Mastra Code sends `mastracode_session_started`, `mastracode_prompt_submitted`, `mastracode_thread_changed`, `mastracode_model_changed`, `mastracode_command_used`, and `mastracode_interactive_prompt_shown`. Events include the mode, the model ID, slash command names, whether a prompt had images, and Mastra Code's generated thread and resource IDs. Prompt text isn't sent.
+
+### Factory
+
+Factory sends `factory_web_activity` for signed-in users of any auth provider: whether it was a page view or an interaction, and a page category such as `work` or `settings`. It also sends the deployment ID and region when set. The distinct ID is the Factory server's install ID, not the user's. The event counts Factory installs, not people.
+
+## What Mastra never sends
+
+Telemetry never includes names, email addresses, prompts or model responses, your code or file contents, card or thread titles, branch names, or repository contents.
+
+## Turn telemetry off
+
+Use any of these. Environment variables override the saved setting.
+
+| Method | Effect |
+| - | - |
+| `DO_NOT_TRACK=1` | Turns telemetry off. Any value except empty, `0`, or `false` counts |
+| `MASTRA_TELEMETRY_DISABLED=1` | Turns telemetry off with `1`, `true`, or `yes`. `0` or `false` turns it back on |
+| `mastra telemetry disable` | Saves the choice in `~/.mastra/analytics.json` for every Mastra tool |
+
+```bash
+mastra telemetry disable
+mastra telemetry status
+mastra telemetry enable
+```
+
+`create-mastra` and `create-factory` run before the CLI is installed, so use an environment variable with them:
+
+```bash
+DO_NOT_TRACK=1 npx create-mastra@latest
+```
+
+## See what's sent
+
+Set `MASTRA_TELEMETRY_DEBUG=1` to print each event name and whether it was sent to stderr. The event properties aren't printed. To read exactly what's collected, see the [telemetry source](https://github.com/mastra-ai/mastra/tree/main/packages/core/src/telemetry).
+
+## Related
+
+- [`mastra` CLI reference](/reference/cli/mastra)
+- [Mastra Code configuration](/mastra-code/configuration)
