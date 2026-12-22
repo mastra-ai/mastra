@@ -38,6 +38,7 @@ import {
 import type { UntrackedRunLiveness } from './execution-fence';
 import {
   DurableExecutionFenceError,
+  EXECUTION_ABANDONED_ERROR_ID,
   EXECUTION_LEASE_TTL_MS,
   EXECUTION_UNVERIFIED_ERROR_ID,
   ExecutionFence,
@@ -1147,7 +1148,15 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     if (!workflowsStore) throw new AgentThreadLeaseConflictError(fence.runId, 'an unknown run');
     // Crashed holders this process can't recover: each is retired instead on the next pass.
     const unrecoverable = new Set<string>();
-    for (;;) {
+    for (let refused = false; ; refused = true) {
+      // A turn that waited here must not take the thread into a process that is stopping: it would hold it unanswered.
+      if (refused && this.mastra?.__shuttingDown) {
+        throw new DurableExecutionFenceError(EXECUTION_ABANDONED_ERROR_ID, {
+          agentId: this.id,
+          runId: fence.runId,
+          executionId: fence.ownerId,
+        });
+      }
       const result = await tryAdmit(admission);
       if (result.acquired) return;
       abortSignal?.throwIfAborted();
