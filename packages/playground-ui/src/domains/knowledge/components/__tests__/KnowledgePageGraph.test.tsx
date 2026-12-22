@@ -298,6 +298,24 @@ describe('KnowledgePageGraph', () => {
         expect(circle.closest('.react-flow__node')?.getAttribute('aria-label')).toBe(label);
       }
     });
+
+    it('announces pages as buttons and leaves the lines out of the tab order', async () => {
+      renderGraph({ selectedPageId: 'refunds' });
+      await screen.findAllByTestId('knowledge-page-node');
+      const nodes = [...document.querySelectorAll('.react-flow__node')];
+      expect(nodes.length).toBeGreaterThan(0);
+      for (const node of nodes) expect(node.getAttribute('role')).toBe('button');
+      const lines = [...document.querySelectorAll('.react-flow__edge')];
+      expect(lines.length).toBeGreaterThan(0);
+      for (const line of lines) expect(line.getAttribute('tabindex')).toBeNull();
+    });
+
+    it("describes what Enter does, not React Flow's delete and move keys", async () => {
+      renderGraph();
+      await screen.findAllByTestId('knowledge-page-node');
+      expect(screen.getByText(/Enter to focus this page in the graph, then Enter again to open it/)).toBeTruthy();
+      expect(screen.queryByText(/Press delete/i)).toBeNull();
+    });
   });
 
   describe('legend', () => {

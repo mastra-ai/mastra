@@ -297,7 +297,8 @@ function DotNode({ data }: { data: PageNodeData }) {
   const tipRef = useRef<HTMLDivElement>(null);
   const [side, setSide] = useState<TooltipSide>('top');
   // The graph is often zoomed far out; the tooltip is scaled back up so it stays as readable as the page.
-  const zoom = useStore(state => state.transform[2]);
+  // Only a hovered dot reads the zoom: every dot subscribing would re-render them all on each zoom frame.
+  const zoom = useStore(state => (hover ? state.transform[2] : 1));
   const tipScale = Math.min(Math.max(1 / zoom, 1), TOOLTIP_MAX_SCALE);
   const standIn = isChildPlaceholder(page);
   const group = isScopeGroup(page);
@@ -1149,6 +1150,16 @@ function GraphLegend({
   );
 }
 
+// React Flow's default tells a screen reader that Delete removes the node and arrows move it; this graph
+// does neither.
+const NODE_KEYBOARD_HINT = 'Press Enter to focus this page in the graph, then Enter again to open it.';
+const GRAPH_ARIA_LABELS = {
+  'node.a11yDescription.default': NODE_KEYBOARD_HINT,
+  'node.a11yDescription.keyboardDisabled': NODE_KEYBOARD_HINT,
+  // Lines are out of the tab order, so nothing is described as reachable on them.
+  'edge.a11yDescription.default': '',
+};
+
 /** How far the pointer may move between press and release and still count as a click, not a pan. */
 const CLICK_SLOP_PX = 4;
 /** Marks the nodes and lines that stay lit while the rest of the graph fades (see knowledge.css). */
@@ -1664,6 +1675,7 @@ function KnowledgePageGraphInner({
           data,
           // The hover card is pointer-only; the node itself carries what it says for keyboard and screen readers.
           ariaLabel: data.form === 'dot' ? dotLabel(data) : circleTooltip(data, pageKindLabel(data.page)),
+          ariaRole: 'button' as const,
         };
       }),
     [laidOut, selectedPageId, pinned, childrenUndrawn, pageById, hiddenLinks, linkCounts, showCounts, focusParentId],
@@ -2343,6 +2355,9 @@ function KnowledgePageGraphInner({
         proOptions={{ hideAttribution: true }}
         nodesConnectable={false}
         nodesDraggable={false}
+        // Lines do nothing from the keyboard; as tab stops they put a dozen stops before the first page.
+        edgesFocusable={false}
+        ariaLabelConfig={GRAPH_ARIA_LABELS}
         zoomOnScroll={!panOnScroll}
         onPaneClick={onPaneClick}
         onNodeMouseEnter={onNodeMouseEnter}
