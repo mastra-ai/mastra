@@ -213,10 +213,11 @@ describe('KnowledgePageExplorer focused page links to pages the graph has not lo
     }
     for (const id of ['ward', 'authors']) {
       expect(circle(id)?.getAttribute('data-far'), id).toBeNull();
-      expect((circle(id) as HTMLElement).style.background, id).toBe('');
-      expect((circle(id)?.querySelector('[data-testid="knowledge-circle-name"]') as HTMLElement).style.color, id).toBe(
-        '',
-      );
+      expect(circle(id)?.getAttribute('style') ?? '', id).not.toMatch(/background/);
+      expect(
+        circle(id)?.querySelector('[data-testid="knowledge-circle-name"]')?.getAttribute('style') ?? '',
+        id,
+      ).not.toMatch(/color/);
     }
   });
 
