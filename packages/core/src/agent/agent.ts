@@ -15029,7 +15029,7 @@ export class Agent<
   #threadAdmissionRun(
     executionFence: ExecutionFence,
     lookup: AdmissionLookup,
-    options: { abortSignal?: AbortSignal } = {},
+    options: Pick<ThreadAdmissionRun, 'abortSignal' | 'storedInput'> = {},
   ): ThreadAdmissionRun {
     return {
       executionFence,
@@ -15104,7 +15104,14 @@ export class Agent<
         durableAgentName: this.name,
         threadAdmission: memory =>
           this.executionEngine.beforeHistoryRead(
-            this.#threadAdmissionRun(executionFence, { requestContext, memory }, { abortSignal: options?.abortSignal }),
+            this.#threadAdmissionRun(
+              executionFence,
+              { requestContext, memory },
+              {
+                abortSignal: options?.abortSignal,
+                storedInput: agentThreadStreamRuntime.storedStartInput(runId, this.getPubSub()),
+              },
+            ),
           ),
       });
     } catch (error) {

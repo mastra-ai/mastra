@@ -40,6 +40,10 @@
  * a retired run is reported as admitting-past and waits for `release-admit-past`. With FUNCTION_MEMORY, each agent's
  * memory is a function of the request context that throws unless the context names the `tenant` and that agent, as
  * every command and HTTP request to it does. With NEST_READONLY, the turn the `nest` tool starts has `readOnly` memory.
+ * While `hold-admit` exists, the next turn that asks for the thread on a server with HOLD_ADMIT is reported as admitting
+ * {runId} and waits for `release-admit`; `hold-claim` and `hold-close` hold the next claim and the next close of the
+ * thread's signals on any server, reported as claim-held and close-held. A follow-up refused because its stored message
+ * no longer waits is reported as input-gone {runId}.
  */
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -97,6 +101,8 @@ type Turn = {
   noted: boolean;
   /** The assistant replies the prompt carries, in order. */
   replies: string[];
+  /** The user messages the prompt carries, in order. */
+  asked: string[];
 };
 function turnOf(prompt: Prompt): Turn {
   const all = JSON.stringify(prompt);
@@ -115,6 +121,7 @@ function turnOf(prompt: Prompt): Turn {
     arthur: said('my name is Arthur'),
     noted: prompt.some(m => m.role === 'assistant' && textOf(m.content).includes('noted')),
     replies: prompt.filter(m => m.role === 'assistant').map(m => textOf(m.content)),
+    asked: prompt.filter(m => m.role === 'user').map(m => textOf(m.content)),
   };
   switch (own?.split(':')[0]) {
     case 'name':
@@ -442,6 +449,23 @@ if (env.FAIL_REPLY_SAVE) {
     return saveMessages(args);
   };
 }
+/** Holds the call that finds `hold-<name>` until `release-<name>` exists, as a slow database does. */
+const heldOnce = async (name: string, reported: string, runId: string) => {
+  if (!existsSync(file(`hold-${name}`))) return;
+  rmSync(file(`hold-${name}`), { force: true });
+  emit(reported, { runId });
+  while (!existsSync(file(`release-${name}`))) await sleep(20);
+};
+for (const [method, name] of [
+  ['claimPendingSignals', 'claim'],
+  ['closeSignalRun', 'close'],
+] as const) {
+  const original = memoryStore[method]!.bind(memoryStore);
+  memoryStore[method] = async (args: { runId: string }) => {
+    await heldOnce(name, `${name}-held`, args.runId);
+    return original(args);
+  };
+}
 const admit = memoryStore.tryAdmitSignalRun?.bind(memoryStore);
 if (env.NOT_ADMITTED) {
   // Without it the agent is not admitted: its runs take the thread lease, as on a store without admission.
@@ -459,8 +483,11 @@ if (env.NOT_ADMITTED) {
       emit('admitting-past', { holder: args[0].predecessor.fence.runId });
       while (!existsSync(file('release-admit-past'))) await sleep(20);
     }
+    if (env.HOLD_ADMIT) await heldOnce('admit', 'admitting', args[0]?.fence?.runId);
     const result = await admit(...args);
-    if (!result?.acquired) emit('admission-refused', { holder: result?.holder ?? null, runId: args[0]?.fence?.runId });
+    if (result?.inputGone) emit('input-gone', { runId: args[0]?.fence?.runId });
+    else if (!result?.acquired)
+      emit('admission-refused', { holder: result?.holder ?? null, runId: args[0]?.fence?.runId });
     else if (args[0]?.predecessor) {
       emit('admitted-past', { holder: args[0].predecessor.fence.runId, runId: args[0]?.fence?.runId });
     }

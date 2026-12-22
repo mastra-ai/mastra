@@ -38,7 +38,7 @@ import type { ActiveRunSignalQueues } from './active-run-signal-queues';
 import type { Agent } from './agent';
 import type { AgentExecutionOptions } from './agent.types';
 import { DurableStepIds } from './durable/constants';
-import type { AdmissionLookup, SignalRunAdmissionStore } from './durable/thread-admission';
+import type { AdmissionLookup, SignalRunAdmissionStore, StoredStartInput } from './durable/thread-admission';
 import { admittedOrLeased, runLookup, threadAdmissionStore } from './durable/thread-admission';
 import type { MessageListInput } from './message-list';
 import { createRecentRequests } from './recent-requests';
@@ -890,7 +890,15 @@ type AgentThreadRuntimeState = {
   /** A follow-up of a storage-backed run also names its run id and the store its leftovers were read from. */
   drainingPendingSignalsByThread: Map<
     string,
-    { signal: CreatedAgentSignal; cancelled: boolean; handedOff: boolean; runId?: string; store?: ThreadSignalsStore }
+    StoredStartInput & {
+      signal: CreatedAgentSignal;
+      cancelled: boolean;
+      handedOff: boolean;
+      runId?: string;
+      store?: ThreadSignalsStore;
+      /** The follow-up's admission takes its row, so until then the row can still be cancelled. */
+      admitted?: boolean;
+    }
   >;
   pendingContinuationsByThread: Map<string, PendingContinuation<any>[]>;
   claimedThreadOwnerDiscoveries: Map<string, Promise<string | undefined>>;
@@ -4991,6 +4999,13 @@ export class AgentThreadStreamRuntime {
     return this.#getState(pubsub).abortedRunIds.has(runId);
   }
 
+  /** The stored message `runId`, a follow-up this process is starting, starts with, for its admission. @internal */
+  storedStartInput(runId: string, pubsub?: PubSub): StoredStartInput | undefined {
+    const state = this.#getState(pubsub);
+    const draining = state.drainingPendingSignalsByThread.get(state.threadKeysByRunId.get(runId) ?? '');
+    return draining?.runId === runId ? draining : undefined;
+  }
+
   /**
    * Whether an abort stopped `runId` while it was waiting on a tool approval or
    * suspension, so that suspension must never be resumed.
@@ -6383,7 +6398,7 @@ export class AgentThreadStreamRuntime {
    * run's admission decides, as a failed lease read starts one.
    */
   async #threadSignalRun(
-    store: SignalRunAdmissionStore,
+    store: Pick<SignalRunAdmissionStore, 'getSignalRun'>,
     agent: Agent<any, any, any, any>,
     key: string,
   ): Promise<string | undefined> {
@@ -8451,6 +8466,12 @@ export class AgentThreadStreamRuntime {
    * every store, and a follow-up that keeps its signals in storage counts the
    * id as consumed, so its claims never return it.
    *
+   * This read only says that the thread needs a run. An admitted follow-up may
+   * wait for another run, which can take the row meanwhile, so its admission
+   * takes the row in the step that gives it the thread. When the row is gone
+   * by then, the follow-up never started: nothing is announced, and the thread
+   * is checked again for what waited behind it.
+   *
    * `freshLease` is for a check that a late send triggered after the run's own
    * check: the ended run's lease may be gone, so it is acquired fresh, and
    * queued work is only taken under a lease this check acquired.
@@ -8494,7 +8515,9 @@ export class AgentThreadStreamRuntime {
       const signal = state.storedSignals.takeFollowUpInput(key, leftovers, rows);
       if (!signal || !store) return { next: undefined };
       const runId = globalThis.crypto.randomUUID();
-      const next = { runId, draining: { signal, cancelled: false, handedOff: false, runId, store }, store };
+      const { admitted } = previousRun;
+      const draining = { signal, cancelled: false, handedOff: false, runId, store, admitted, gone: false };
+      const next = { runId, draining, store };
       state.activeThreadRunIds.set(key, next.runId);
       state.threadKeysByRunId.set(next.runId, key);
       state.drainingPendingSignalsByThread.set(key, next.draining);
@@ -8596,12 +8619,20 @@ export class AgentThreadStreamRuntime {
         state.threadKeysByRunId.delete(nextRunId);
         this.#cleanupPreparedRun(state, nextRunId);
         if (state.activeThreadRunIds.get(key) === nextRunId) state.activeThreadRunIds.delete(key);
-        this.#publish(pubsub, key, {
-          type: 'run-failed',
-          runId: nextRunId,
-          error: `failed to start follow-up run for queued message: ${getErrorFromUnknown(err).message}${draining.cancelled ? '; the message was cancelled' : '; the message stays queued and will deliver on the next turn'}`,
-        });
-        this.#trimRunLater(pubsub, key, nextRunId);
+        if (draining.gone) {
+          // The rows still waiting belong to a run that holds the thread, executing or parked. Without one, a crashed
+          // holder included, the next of them starts a follow-up.
+          if (!(await this.#threadSignalRun(store.store, previousRun.agent, key))) {
+            return this.#drainStoredLeftovers(state, pubsub, key, previousRun, store, freshLease);
+          }
+        } else {
+          this.#publish(pubsub, key, {
+            type: 'run-failed',
+            runId: nextRunId,
+            error: `failed to start follow-up run for queued message: ${getErrorFromUnknown(err).message}${draining.cancelled ? '; the message was cancelled' : '; the message stays queued and will deliver on the next turn'}`,
+          });
+          this.#trimRunLater(pubsub, key, nextRunId);
+        }
         if (!owns?.acquired && leaseRunId) {
           // The lease call itself threw, so the ended run may still hold the lease under its own id. Queued work
           // below then acquires it fresh; releasing is owner-guarded.
@@ -11120,7 +11151,7 @@ export class AgentThreadStreamRuntime {
    * The stored part of a cancellation: delete what no run has taken yet,
    * behind this process's earlier writes for the thread, and announce only
    * what the store deleted. A follow-up already started with a signal as its
-   * input keeps it.
+   * input keeps it; one still waiting for its admission is dropped by it.
    */
   async #cancelStoredPendingSignals(
     state: AgentThreadRuntimeState,
@@ -11147,7 +11178,7 @@ export class AgentThreadStreamRuntime {
       ) {
         current.cancelled = true;
       }
-      const started = current?.handedOff ? current.signal.id : undefined;
+      const started = current?.handedOff && !current.admitted ? current.signal.id : undefined;
       const ids = signalIds
         ? [...signalIds]
         : (await store.store.listPendingSignals({ threadId: store.threadId })).map(row => row.id);

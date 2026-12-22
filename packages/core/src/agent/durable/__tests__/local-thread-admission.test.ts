@@ -173,6 +173,44 @@ function seesInOrder(prompt: Prompt, question: string, next: string) {
 const memory = { thread: 'support-thread', resource: 'customer' };
 
 describe.each<Engine>(['default', 'evented'])('thread admission on one InMemoryStore (%s engine)', engine => {
+  // The follow-up of a message stored for the next turn takes the message's row as it gets the thread. When its start
+  // then fails, the row must not stay with it.
+  it('a message whose follow-up failed to start is answered by the next turn', async () => {
+    const storage = new InMemoryStore();
+    const prompts: Prompt[] = [];
+    const agent = startMastra(engine, storage, prompts, new Map());
+    const { store, admit } = await watchAdmissions(storage);
+    let sent: Promise<unknown> | undefined;
+    const close = store.closeSignalRun.bind(store);
+    vi.spyOn(store, 'closeSignalRun').mockImplementation(async args => {
+      sent ??= agent.sendSignal(
+        { type: 'user', contents: 'second question' },
+        { resourceId: memory.resource, threadId: memory.thread },
+      ).accepted;
+      await sent;
+      return close(args);
+    });
+    const list = store.listMessages.bind(store);
+    let failed = false;
+    vi.spyOn(store, 'listMessages').mockImplementation(async args => {
+      if (admit.mock.calls.length > 1 && !failed) {
+        failed = true;
+        throw new Error('could not read the history');
+      }
+      return list(args);
+    });
+
+    await textOf(await agent.stream('first question', { memory }));
+    await expect.poll(() => failed, { timeout: 10_000 }).toBe(true);
+    expect(admit.mock.calls[1]![0].inputIds).toHaveLength(1);
+    await textOf(await agent.stream('third question', { memory }));
+
+    expect(prompts).toHaveLength(2);
+    expect(JSON.stringify(prompts[1]).split('second question')).toHaveLength(2);
+    expect(await store.listPendingSignals({ threadId: memory.thread })).toEqual([]);
+    expect(await store.getSignalRun({ threadId: memory.thread })).toBeNull();
+  });
+
   it('a message sent through another Mastra on the same store waits for the turn the thread is answering', async () => {
     const storage = new InMemoryStore();
     const prompts: Prompt[] = [];
