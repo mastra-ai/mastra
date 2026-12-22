@@ -1862,7 +1862,10 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
           status: 'error',
         },
       );
-      return [...result, newMessage];
+      // Storage keeps the failure on the run's reply, above messages sent mid-reply.
+      const runIndex = chunk.runId ? runRowIndex(result, chunk.runId) : -1;
+      if (runIndex === -1) return [...result, newMessage];
+      return [...result.slice(0, runIndex + 1), newMessage, ...result.slice(runIndex + 1)];
     }
 
     // ----- Rotated response message ids (`step-start.payload.messageId` carries
