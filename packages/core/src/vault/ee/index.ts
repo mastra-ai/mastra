@@ -49,6 +49,11 @@ export type VaultCredential =
   | { type: 'static'; header: string; prefix?: string }
   | { type: 'source'; source: string; params: Record<string, unknown> }
   /**
+   * Named secret fields (e.g. `username`, `password`) encrypted together. `fields` lists the names only.
+   * With `header` and `format`, `fetch` sends the header with `{{field}}` placeholders filled in.
+   */
+  | { type: 'fields'; fields: string[]; header?: string; format?: string }
+  /**
    * Binding grants only: borrow the credential of `grantId`, a user- or agent-owned grant the binding's principal
    * can use. Checked live on every request, so revoking the parent cuts the binding off immediately.
    */
@@ -73,6 +78,7 @@ export interface VaultGrant extends VaultScope {
 
 export type NewVaultCredential =
   | { type: 'static'; secret: string; header?: string; prefix?: string }
+  | { type: 'fields'; values: Record<string, string>; header?: string; format?: string }
   | {
       type: 'source';
       source: string;
@@ -135,7 +141,9 @@ export type VaultRejection =
   | 'ambiguous_credential'
   | 'policy_denied'
   | 'runtime_not_allowed'
-  | 'source_failed';
+  | 'source_failed'
+  /** A `{{vault:...}}` reference names another grant or field, or sits where it can't be filled in. */
+  | 'reference_not_allowed';
 
 export type VaultDecision =
   | {
@@ -255,6 +263,10 @@ export interface VaultBinding {
 
 /** Restricted execution surface for tools. No grant management or credential access. */
 export interface VaultClient {
+  /**
+   * Fetches with the caller's credential for the host attached. `{{vault:<grantId>.<field>}}` in a header, JSON body
+   * or form body is replaced with that field, only when the grant is the one approved for the host.
+   */
   fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
 }
 

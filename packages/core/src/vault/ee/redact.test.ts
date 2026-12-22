@@ -124,6 +124,19 @@ describe('ctx.vault.fetch with an API that echoes the credential', () => {
     expect(all).not.toContain('55812');
   });
 
+  it('scrubs values filled from references', async () => {
+    const { client, grant } = await setup(
+      { type: 'fields', values: { password: SECRET } },
+      async request => new Response(await request.text()),
+    );
+    const res = await client.fetch('https://api.test/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: `{{vault:${grant.id}.password}}` }),
+    });
+    expect(await res.json()).toEqual({ password: MARKER });
+  });
+
   it('scrubs the password inside a source’s Basic header', async () => {
     const { client } = await setup(
       { type: 'source', source: 'basic' },
