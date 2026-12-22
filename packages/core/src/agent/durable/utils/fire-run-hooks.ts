@@ -3,7 +3,7 @@ import type { Mastra } from '../../../mastra';
 import type { RequestContext } from '../../../request-context';
 import type { Agent } from '../../agent';
 import { restoreRequestContext } from '../../request-context-snapshot';
-import { fireRunHooks, runHookLevels, runHookToolArgs } from '../../run-hooks';
+import { fireRunHooks, runHookLevels, runHookToolArgs, runHookUsage } from '../../run-hooks';
 import type {
   RunHookEvent,
   RunHookEventFor,
@@ -11,6 +11,7 @@ import type {
   RunHooks,
   RunHookToolCall,
   RunHookToolResult,
+  RunHookUsage,
 } from '../../run-hooks';
 import { getLiveRunRequestContext, getRunRegistryEntry } from '../run-registry';
 import type { DurableToolCallOutput } from '../types';
@@ -66,6 +67,23 @@ export async function fireDurableRunHooks<K extends RunHookName>(
       // A failing logger must not fail the run either.
     }
   }
+}
+
+const RUN_USAGE_KEY = 'mastraRunUsage';
+
+/**
+ * Sets the run's usage on a failure that ends a durable run, so `onError` reports it from whichever process
+ * settles the run. Enumerable by default, so it survives the workflow engine copying the failed step's error.
+ */
+export function withRunUsage<E extends Error>(error: E, usage: RunHookUsage | undefined, enumerable = true): E {
+  if (usage) Object.defineProperty(error, RUN_USAGE_KEY, { value: usage, enumerable, configurable: true });
+  return error;
+}
+
+/** The run's usage a failure carries (see `withRunUsage`). */
+export function runUsageOf(error: unknown): RunHookUsage | undefined {
+  const usage = error && typeof error === 'object' ? (error as Record<string, unknown>)[RUN_USAGE_KEY] : undefined;
+  return usage && typeof usage === 'object' ? runHookUsage(usage as RunHookUsage) : undefined;
 }
 
 /**

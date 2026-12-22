@@ -35,7 +35,7 @@ import { closeStoredSignalRun } from './stored-signal-drain';
 import { emitErrorEvent } from './stream-adapter';
 import { threadPartsOfEvent } from './stream-parts';
 import type { DurableAgenticWorkflowInput } from './types';
-import { fireDurableRunHooks } from './utils/fire-run-hooks';
+import { fireDurableRunHooks, runUsageOf } from './utils/fire-run-hooks';
 
 type Participant = { fence: Promise<ExecutionFence | undefined>; stop: (interrupt?: boolean) => Promise<void> };
 const PARTICIPANTS = createRunScopeKey<Map<string, Participant>>('durable-evented-execution-participants');
@@ -462,7 +462,7 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
           resourceId: claim.resourceId ?? input?.state?.resourceId,
           requestContext: context,
           error: runHookError(error),
-          totalUsage: getRunRegistryEntry(event.runId, mastra)?.completedStepsUsage ?? {},
+          totalUsage: runUsageOf(error) ?? getRunRegistryEntry(event.runId, mastra)?.completedStepsUsage ?? {},
         },
         { agentVersionId: input?.agentVersionId, logger: mastra.getLogger?.() },
       );

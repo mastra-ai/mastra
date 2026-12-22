@@ -305,7 +305,7 @@ import type {
   RunRegistryEntry,
   SerializableModelListEntry,
 } from './durable/types';
-import { fireDurableRunHooks } from './durable/utils/fire-run-hooks';
+import { fireDurableRunHooks, runUsageOf } from './durable/utils/fire-run-hooks';
 import { DurableProcessorRebuildError } from './durable/utils/resolve-runtime';
 import { restoreCompletionPolicy } from './durable/utils/restore-completion';
 import { normalizeResumeGenerateArgs } from './durable/utils/resume-generate-args';
@@ -13882,7 +13882,7 @@ export class Agent<
           resourceId: memoryInfo?.resourceId ?? claim?.resourceId,
           requestContext: entry?.requestContext ?? new RequestContext(),
           error: runHookError(error),
-          totalUsage: entry?.completedStepsUsage ?? {},
+          totalUsage: runUsageOf(error) ?? entry?.completedStepsUsage ?? {},
         },
         { agent: this, logger: this.logger },
       );
