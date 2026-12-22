@@ -177,3 +177,22 @@ describe('non-strict Groq arguments', () => {
     });
   });
 });
+
+it('does not close a merged Groq object against a required but undeclared key', () => {
+  const layer = new OpenAISchemaCompatLayer(
+    { provider: 'groq.chat', modelId: 'openai/gpt-oss-120b', supportsStructuredOutputs: false },
+    { strict: false },
+  );
+  const wire = layer.processToJSONSchema({
+    type: 'object',
+    properties: {
+      value: {
+        allOf: [
+          { type: 'object', properties: { name: { type: 'string' } } },
+          { type: 'object', required: ['count'] },
+        ],
+      },
+    },
+  });
+  expect(compile(wire).validate({ value: { name: 'x', count: 2 } })).toBe(true);
+});
