@@ -9,7 +9,7 @@ const client = new OpenAI({
 })
 
 const result = await client.embeddings.create({
-  model: '__GATEWAY_OPENAI_EMBEDDING_MODEL__',
+  model: '__GATEWAY_API_OPENAI_EMBEDDING_MODEL__',
   input: ['first document', 'second document'],
 })
 
@@ -21,5 +21,5 @@ From a Mastra application, use the model router:
 ```typescript
 import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
 
-const embedder = new ModelRouterEmbeddingModel('mastra/__GATEWAY_OPENAI_EMBEDDING_MODEL__')
+const embedder = new ModelRouterEmbeddingModel('__MASTRA_GATEWAY_OPENAI_EMBEDDING_MODEL__')
 ```

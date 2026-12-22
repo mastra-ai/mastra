@@ -28,6 +28,10 @@ tester.run('button-loading', plugin.rules['button-loading'], {
     },
     { name: 'allows a loader beside the button', code: jsx('<div><Spinner /><Button>Save</Button></div>') },
     {
+      name: 'allows an icon whose spin is written off',
+      code: jsx('<Button icon={<IconRefresh spin={false} />}>Save</Button>'),
+    },
+    {
       name: 'allows a loader in a prop that is not rendered in the button',
       code: jsx('<Button render={<Link icon={<Spinner />} />}>Save</Button>'),
     },
@@ -108,6 +112,13 @@ tester.run('button-loading', plugin.rules['button-loading'], {
       name: 'flags an icon that spins',
       code: jsx('<Button icon={<IconLoadingCircle className="motion-safe:animate-spin" />}>Save</Button>'),
       errors: [loader()],
+    },
+    {
+      name: 'flags an icon spun by its spin prop, always or on a condition',
+      code: jsx(
+        '<Button icon={<IconLoadingCircle spin />}>Save</Button>; <Button><IconRefresh spin={busy} /></Button>',
+      ),
+      errors: [loader(), loader()],
     },
     {
       name: 'flags an icon that spins on a condition',

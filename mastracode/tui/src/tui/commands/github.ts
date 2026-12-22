@@ -22,11 +22,6 @@ function formatLocalTimestamp(value: unknown): string | undefined {
   }).format(date);
 }
 
-function formatPollInterval(value: number): string {
-  if (value % 60_000 === 0) return `${value / 60_000}m`;
-  return `${Math.round(value / 1000)}s`;
-}
-
 const GITHUB_USAGE =
   'Usage: /github subscribe <PR> [--mode review|working], /github <PR> [--mode review|working], /github unsubscribe <PR>, /github sync, or /github debug. <PR> can be 123, owner/repo#123, or a GitHub pull request URL.';
 
@@ -523,11 +518,33 @@ async function unsubscribeAll(ctx: SlashCommandContext): Promise<void> {
   await runGithubPROperations(ctx, 'unsubscribe', items);
 }
 
+/**
+ * Same style as `formatDuration`, but with every unit: its two-unit cut would hide part of a saved interval ("1h" for
+ * 3630s, "1m" for a legacy 60.9s setting), so the label wouldn't match what's saved and used.
+ */
+export function formatPollInterval(ms: number): string {
+  let rest = Math.max(0, ms);
+  const parts: string[] = [];
+  for (const [unit, unitMs] of [
+    ['d', 86_400_000],
+    ['h', 3_600_000],
+    ['m', 60_000],
+  ] as const) {
+    const value = Math.floor(rest / unitMs);
+    if (value > 0) parts.push(`${value}${unit}`);
+    rest -= value * unitMs;
+  }
+  if (rest > 0 || parts.length === 0) parts.push(`${Number((rest / 1000).toFixed(3))}s`);
+  return parts.join(' ');
+}
+
 async function manageGithubPollInterval(ctx: SlashCommandContext): Promise<void> {
   const currentInterval = loadSettings().signals.githubPollIntervalMs ?? 300_000;
   const currentLabel = formatPollInterval(currentInterval);
+  const intervalMap: Record<string, number> = { '30s': 30_000, '1m': 60_000, '2m': 120_000, '5m': 300_000 };
+  const currentPreset = Object.keys(intervalMap).find(label => intervalMap[label] === currentInterval);
   const markCurrent = (label: string, description: string) =>
-    label === currentLabel ? `${description} (current)` : description;
+    label === currentPreset ? `${description} (current)` : description;
   const answer = await askModalQuestion(ctx.state.ui, {
     question: `GitHub polling interval (current: ${currentLabel})`,
     options: [
@@ -537,15 +554,14 @@ async function manageGithubPollInterval(ctx: SlashCommandContext): Promise<void>
       { label: '5m', description: markCurrent('5m', 'Check every five minutes') },
       {
         label: 'Custom',
-        description: `Enter seconds${['30s', '1m', '2m', '5m'].includes(currentLabel) ? '' : ' (current)'}`,
+        description: `Enter seconds${currentPreset ? '' : ' (current)'}`,
       },
     ],
     allowCustomResponse: false,
-    selectedOptionLabel: ['30s', '1m', '2m', '5m'].includes(currentLabel) ? currentLabel : 'Custom',
+    selectedOptionLabel: currentPreset ?? 'Custom',
   });
   if (!answer) return;
 
-  const intervalMap: Record<string, number> = { '30s': 30_000, '1m': 60_000, '2m': 120_000, '5m': 300_000 };
   let interval = intervalMap[answer];
   if (answer === 'Custom') {
     const custom = await askModalQuestion(ctx.state.ui, {
@@ -558,7 +574,7 @@ async function manageGithubPollInterval(ctx: SlashCommandContext): Promise<void>
       ctx.showError('GitHub polling interval must be at least 10 seconds.');
       return;
     }
-    interval = Math.round(seconds * 1000);
+    interval = Math.round(seconds) * 1000;
   }
   if (!interval) return;
 

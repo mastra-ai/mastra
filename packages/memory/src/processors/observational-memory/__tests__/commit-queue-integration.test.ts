@@ -11,11 +11,13 @@ import type { SwapBufferedToActiveResult } from '@mastra/core/storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BufferingCoordinator } from '../buffering-coordinator';
-import { getOMLockKey, isInOMCommit, runOMCommit, waitingOMCommits } from '../commit-queue';
+import { getOMFlagWriteKey, getOMLockKey, isInOMCommit, runOMCommit, waitingOMCommits } from '../commit-queue';
 import { AsyncBufferObservationStrategy } from '../observation-strategies/async-buffer';
 import { ObservationalMemory } from '../observational-memory';
 
 const SECRET = 'QUEUED_FACT_51d2';
+
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -133,6 +135,243 @@ afterEach(() => {
 });
 
 describe('OM commit queue with real ObservationalMemory', () => {
+  it("a step's pending-token write lands without queuing behind a buffering-flag write, and the step ends once both land", async () => {
+    const storage = new InMemoryMemory({ db: new InMemoryDB() });
+    const om = createOM(storage);
+    const ids = await setupThread(storage);
+    const { messages, record } = await seed(storage, om, ids);
+    const observerGate = deferred();
+    observerReturns(om, `- ${SECRET}`, observerGate.promise);
+    // The flag write hangs, as a row-locked write does while another process holds the row.
+    const flagGate = deferred();
+    const setFlag = storage.setBufferingObservationFlag.bind(storage);
+    vi.spyOn(storage, 'setBufferingObservationFlag').mockImplementation(async (...args) => {
+      await flagGate.promise;
+      return setFlag(...args);
+    });
+
+    const buffering = om.buffer({ threadId: ids.threadId, resourceId: ids.resourceId, messages, record });
+    await vi.waitFor(() => expect(storage.setBufferingObservationFlag).toHaveBeenCalled());
+
+    const pendingWrite = om.setPendingMessageTokens({
+      recordId: record.id,
+      threadId: ids.threadId,
+      resourceId: ids.resourceId,
+      pendingTokens: 1_234,
+    });
+    // The pending-token write itself does not wait for the flag write...
+    await vi.waitFor(async () =>
+      expect((await storage.getObservationalMemory(ids.threadId, ids.resourceId))!.pendingMessageTokens).toBe(1_234),
+    );
+    // ...but the step does not end until the flag has landed too, so the next step sees it.
+    const outcome = await Promise.race([pendingWrite.then(() => 'ended'), sleep(300).then(() => 'waiting')]);
+    expect(outcome).toBe('waiting');
+
+    flagGate.resolve();
+    await pendingWrite;
+    expect((await storage.getObservationalMemory(ids.threadId, ids.resourceId))!.isBufferingObservation).toBe(true);
+    observerGate.resolve();
+    expect((await buffering).buffered).toBe(true);
+  });
+
+  it('a step whose pending-token write fails still ends only once its flag write lands', async () => {
+    const storage = new InMemoryMemory({ db: new InMemoryDB() });
+    const om = createOM(storage);
+    const ids = await setupThread(storage);
+    const { messages, record } = await seed(storage, om, ids);
+    const observerGate = deferred();
+    observerReturns(om, `- ${SECRET}`, observerGate.promise);
+    const flagGate = deferred();
+    const setFlag = storage.setBufferingObservationFlag.bind(storage);
+    vi.spyOn(storage, 'setBufferingObservationFlag').mockImplementation(async (...args) => {
+      await flagGate.promise;
+      return setFlag(...args);
+    });
+    const tokenError = new Error('pending-token write failed');
+    vi.spyOn(storage, 'setPendingMessageTokens').mockRejectedValueOnce(tokenError);
+
+    const buffering = om.buffer({ threadId: ids.threadId, resourceId: ids.resourceId, messages, record });
+    await vi.waitFor(() => expect(storage.setBufferingObservationFlag).toHaveBeenCalled());
+
+    const pendingWrite = om.setPendingMessageTokens({
+      recordId: record.id,
+      threadId: ids.threadId,
+      resourceId: ids.resourceId,
+      pendingTokens: 1_234,
+    });
+    pendingWrite.catch(() => {});
+    await vi.waitFor(() => expect(storage.setPendingMessageTokens).toHaveBeenCalled());
+    const outcome = await Promise.race([
+      pendingWrite.then(
+        () => 'ended',
+        () => 'ended',
+      ),
+      sleep(300).then(() => 'waiting'),
+    ]);
+    expect(outcome).toBe('waiting');
+
+    flagGate.resolve();
+    await expect(pendingWrite).rejects.toBe(tokenError);
+    expect((await storage.getObservationalMemory(ids.threadId, ids.resourceId))!.isBufferingObservation).toBe(true);
+    observerGate.resolve();
+    expect((await buffering).buffered).toBe(true);
+  });
+
+  it('an aborted step stops waiting for its flag write', async () => {
+    const storage = new InMemoryMemory({ db: new InMemoryDB() });
+    const om = createOM(storage);
+    const ids = await setupThread(storage);
+    const { messages, record } = await seed(storage, om, ids);
+    const observerGate = deferred();
+    observerReturns(om, `- ${SECRET}`, observerGate.promise);
+    const flagGate = deferred();
+    const setFlag = storage.setBufferingObservationFlag.bind(storage);
+    vi.spyOn(storage, 'setBufferingObservationFlag').mockImplementation(async (...args) => {
+      await flagGate.promise;
+      return setFlag(...args);
+    });
+
+    const buffering = om.buffer({ threadId: ids.threadId, resourceId: ids.resourceId, messages, record });
+    await vi.waitFor(() => expect(storage.setBufferingObservationFlag).toHaveBeenCalled());
+
+    const abort = new AbortController();
+    const pendingWrite = om.setPendingMessageTokens({
+      recordId: record.id,
+      threadId: ids.threadId,
+      resourceId: ids.resourceId,
+      pendingTokens: 1_234,
+      abortSignal: abort.signal,
+    });
+    pendingWrite.catch(() => {});
+    abort.abort(new Error('aborted'));
+    const outcome = await Promise.race([
+      pendingWrite.then(
+        () => 'ended',
+        () => 'ended',
+      ),
+      sleep(300).then(() => 'waiting'),
+    ]);
+    expect(outcome).toBe('ended');
+
+    flagGate.resolve();
+    observerGate.resolve();
+    expect((await buffering).buffered).toBe(true);
+  });
+
+  it('starting to buffer over a stale flag writes the flag once, not a clear and then a set', async () => {
+    const storage = new InMemoryMemory({ db: new InMemoryDB() });
+    const om = createOM(storage);
+    const ids = await setupThread(storage);
+    const { messages, record } = await seed(storage, om, ids);
+    // Left set by a process that crashed while buffering.
+    await storage.setBufferingObservationFlag(record.id, true);
+    const stale = (await storage.getObservationalMemory(ids.threadId, ids.resourceId))!;
+    const observerGate = deferred();
+    observerReturns(om, `- ${SECRET}`, observerGate.promise);
+    const flagWrites = vi.spyOn(storage, 'setBufferingObservationFlag');
+
+    const buffering = om.buffer({ threadId: ids.threadId, resourceId: ids.resourceId, messages, record: stale });
+    await vi.waitFor(() => expect(om.observer.call).toHaveBeenCalled());
+    expect(flagWrites.mock.calls.map(call => call[1])).toEqual([true]);
+
+    observerGate.resolve();
+    expect((await buffering).buffered).toBe(true);
+    expect((await storage.getObservationalMemory(ids.threadId, ids.resourceId))!.isBufferingObservation).toBe(false);
+  });
+
+  it('a stale flag is cleared once, however many times the step checks whether to buffer', async () => {
+    const storage = new InMemoryMemory({ db: new InMemoryDB() });
+    const om = createOM(storage);
+    const ids = await setupThread(storage);
+    const { record } = await seed(storage, om, ids);
+    await storage.setBufferingObservationFlag(record.id, true);
+    // A copy, as a database store returns: the stored row must not change under the step's record.
+    const stale = structuredClone((await storage.getObservationalMemory(ids.threadId, ids.resourceId))!);
+    const flagWrites = vi.spyOn(storage, 'setBufferingObservationFlag');
+
+    for (let check = 0; check < 3; check++) {
+      om.buffering.shouldTriggerAsyncObservation(10, ids.key, stale, storage, 1_000);
+    }
+    await vi.waitFor(async () =>
+      expect((await storage.getObservationalMemory(ids.threadId, ids.resourceId))!.isBufferingObservation).toBe(false),
+    );
+    await sleep(50);
+
+    expect(flagWrites.mock.calls).toEqual([[record.id, false]]);
+    expect(stale.isBufferingObservation).toBe(false);
+  });
+
+  it('a stale-flag clear that fails is tried again on the next check', async () => {
+    const storage = new InMemoryMemory({ db: new InMemoryDB() });
+    const om = createOM(storage);
+    const ids = await setupThread(storage);
+    const { record } = await seed(storage, om, ids);
+    await storage.setBufferingObservationFlag(record.id, true);
+    const stale = structuredClone((await storage.getObservationalMemory(ids.threadId, ids.resourceId))!);
+    const setFlag = storage.setBufferingObservationFlag.bind(storage);
+    const flagWrites = vi
+      .spyOn(storage, 'setBufferingObservationFlag')
+      .mockRejectedValueOnce(new Error('connection reset'))
+      .mockImplementation(setFlag);
+
+    om.buffering.shouldTriggerAsyncObservation(10, ids.key, stale, storage, 1_000);
+    await vi.waitFor(() => expect(flagWrites).toHaveBeenCalledTimes(1));
+    await sleep(50);
+    expect(stale.isBufferingObservation).toBe(true);
+    expect((await storage.getObservationalMemory(ids.threadId, ids.resourceId))!.isBufferingObservation).toBe(true);
+
+    om.buffering.shouldTriggerAsyncObservation(10, ids.key, stale, storage, 1_000);
+    await vi.waitFor(async () =>
+      expect((await storage.getObservationalMemory(ids.threadId, ids.resourceId))!.isBufferingObservation).toBe(false),
+    );
+    await vi.waitFor(() => expect(stale.isBufferingObservation).toBe(false));
+    expect(flagWrites).toHaveBeenCalledTimes(2);
+  });
+
+  it("a turn that starts while a buffer's boundary write is queued still resets a stale boundary", async () => {
+    const storage = new InMemoryMemory({ db: new InMemoryDB() });
+    const om = createOM(storage);
+    const ids = await setupThread(storage);
+    const { messages, record } = await seed(storage, om, ids);
+    observerReturns(om, `- ${SECRET}`);
+    const bufferKey = om.buffering.getObservationBufferKey(ids.key);
+    // The buffer's start write (flag set, boundary X) waits in the database, as behind a row lock.
+    const flagGate = deferred();
+    const setFlag = storage.setBufferingObservationFlag.bind(storage);
+    vi.spyOn(storage, 'setBufferingObservationFlag').mockImplementation(async (...args) => {
+      await flagGate.promise;
+      return setFlag(...args);
+    });
+
+    const buffering = om.buffer({ threadId: ids.threadId, resourceId: ids.resourceId, messages, record });
+    await vi.waitFor(() => expect(storage.setBufferingObservationFlag).toHaveBeenCalled());
+    const boundary = BufferingCoordinator.lastBufferedBoundary.get(bufferKey)!;
+    expect(boundary).toBeGreaterThan(200);
+    // The next turn reads the record before the write lands: the stored boundary is still 0.
+    const turnRecord = (await storage.getObservationalMemory(ids.threadId, ids.resourceId))!;
+    expect(turnRecord.lastBufferedAtTokens ?? 0).toBe(0);
+    const short = message(ids.threadId, ids.resourceId, `m3-${ids.threadId}`, 'thanks', new Date());
+    expect(om.getTokenCounter().countMessages([short])).toBeLessThan(boundary / 2);
+
+    const activating = om.activate({
+      threadId: ids.threadId,
+      resourceId: ids.resourceId,
+      messages: [short],
+      record: turnRecord,
+    });
+    await vi.waitFor(() => expect(BufferingCoordinator.lastBufferedBoundary.get(bufferKey)).toBe(0));
+
+    flagGate.resolve();
+    await activating;
+    expect((await buffering).buffered).toBe(true);
+
+    const stored = (await storage.getObservationalMemory(ids.threadId, ids.resourceId))!;
+    expect(stored.lastBufferedAtTokens).toBe(0);
+    expect(BufferingCoordinator.lastBufferedBoundary.get(bufferKey)).toBe(0);
+    // Buffering triggers again once the turn passes one buffer interval.
+    expect(om.buffering.shouldTriggerAsyncObservation(201, ids.key, stored, storage, 1_000)).toBe(true);
+  });
+
   it('commits a waiting reflection before a waiting append; the append then lands on the new head', async () => {
     const storage = new InMemoryMemory({ db: new InMemoryDB() });
     const om = createOM(storage);
@@ -283,7 +522,9 @@ describe('every OM storage write runs inside a queued op', () => {
       const original = (storage[method] as (...args: any[]) => Promise<unknown>).bind(storage);
       vi.spyOn(storage, method).mockImplementation((async (...args: any[]) => {
         called.add(method);
-        if (!isInOMCommit(ids.key)) unqueued.push(method);
+        // Flag writes run in order on their own queue, so a step's commits never wait behind them.
+        const queue = method === 'setBufferingObservationFlag' ? getOMFlagWriteKey(ids.key) : ids.key;
+        if (!isInOMCommit(queue)) unqueued.push(method);
         return original(...args);
       }) as any);
     }

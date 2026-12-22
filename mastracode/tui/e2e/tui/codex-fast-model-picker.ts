@@ -8,8 +8,7 @@ import { AuthStorage } from '@mastra/code-sdk/auth/storage';
 import { readMutableSettingsFixture } from './settings-fixture.js';
 import type { McE2eScenario } from './types.js';
 
-const FAST_BASE_MODEL = 'openai/gpt-6.2-sol';
-const FAST_MODEL = `${FAST_BASE_MODEL}:fast`;
+const FAST_MODEL = 'openai/gpt-6.2-sol:fast';
 
 // The account's model catalog, served locally: only the standard model advertises Ultrafast.
 let catalogUrl = '';
@@ -44,8 +43,8 @@ export const codexFastModelPickerScenario = {
       skippedAt: null,
       version: 1,
     };
-    // Start on a model that has Fast, so its Fast entry is the row checked below, whatever the app's default is.
-    settings.models = { ...settings.models, activeModelPackId: null, modeDefaults: { build: FAST_BASE_MODEL } };
+    // Pin a Fast-capable model so the scenario does not depend on the OpenAI Build default.
+    settings.models = { ...settings.models, activeModelPackId: null, modeDefaults: { build: 'openai/gpt-6.2-sol' } };
     settings.customModelPacks = [];
     writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
 

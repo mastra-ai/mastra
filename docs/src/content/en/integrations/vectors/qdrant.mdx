@@ -7,36 +7,179 @@ packages:
 
 # Qdrant vector store
 
-The QdrantVector class provides vector search using [Qdrant](https://qdrant.tech/), a vector similarity search engine.
-It provides a production-ready service with a convenient API to store, search, and manage vectors with additional payload and extended filtering support.
+`QdrantVector` stores embeddings in [Qdrant](https://qdrant.tech/), a vector similarity search engine you can run yourself or use through Qdrant Cloud. Register it with Mastra to search your own documents, or pass it to `Memory` to give an agent semantic recall. It's part of the `@mastra/qdrant` package and supports payload (metadata) filtering.
 
-## Constructor options
+## Installation
+
+```bash npm2yarn
+npm install @mastra/qdrant@latest
+```
+
+## Usage
+
+### Configure the connection
+
+Run Qdrant locally, for example with `docker run -p 6333:6333 qdrant/qdrant`, or create a cluster in [Qdrant Cloud](https://cloud.qdrant.io/) and copy its URL and an API key. `QdrantVector` takes them as constructor options and doesn't read environment variables itself. This guide reads them from `.env`:
+
+```bash title=".env"
+QDRANT_URL=https://your-cluster.cloud.qdrant.io:6333
+# Only needed for Qdrant Cloud or a secured instance
+QDRANT_API_KEY=your-api-key
+```
+
+For a local instance, set `QDRANT_URL=http://localhost:6333`.
+
+### Register the vector store
+
+Create the store and register it under `vectors` on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { QdrantVector } from '@mastra/qdrant'
+
+export const mastra = new Mastra({
+  vectors: {
+    qdrantVector: new QdrantVector({
+      id: 'qdrant-vector',
+      url: process.env.QDRANT_URL!,
+      apiKey: process.env.QDRANT_API_KEY,
+    }),
+  },
+})
+```
+
+Get the store anywhere you have the `Mastra` instance with `mastra.getVector('qdrantVector')`.
+
+### Store and query vectors
+
+Create an index whose dimension matches your embedding model, upsert vectors with metadata, and query by similarity:
+
+```typescript
+const store = mastra.getVector('qdrantVector')
+
+await store.createIndex({
+  indexName: 'my_collection',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my_collection',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my_collection',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+When you pass your own `ids` to `upsert()`, each one must be an unsigned integer or a UUID, because Qdrant rejects other point IDs. Without `ids`, the store generates UUIDs.
+
+### Use it for semantic recall
+
+To let an agent recall earlier messages by meaning, pass the store to `Memory` together with an embedder. Memory also needs a storage adapter. Without a `storage` option, it uses the `Mastra` instance's storage once you register the agent under `agents` on that instance. If the instance has no `storage`, register one such as [libSQL](/integrations/databases/libsql) there, or pass `storage` to `Memory`.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/qdrant-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { QdrantVector } from '@mastra/qdrant'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new QdrantVector({
+      id: 'qdrant-vector',
+      url: process.env.QDRANT_URL!,
+      apiKey: process.env.QDRANT_API_KEY,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## Verify the setup
+
+Run a short script that creates a small index, upserts one vector, queries it back, and deletes the index. It uses a three-dimensional vector, so it doesn't need an embedding model:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('qdrantVector')
+  const indexName = 'verify_setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+The script prints `Vector store works` followed by the matching result. If it throws, check `QDRANT_URL` and, for Qdrant Cloud, `QDRANT_API_KEY`.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this vector store instance',
-  },
-  {
-    name: 'url',
-    type: 'string',
-    description: 'REST URL of the Qdrant instance. Eg. https://xyz-example.eu-central.aws.cloud.qdrant.io:6333',
-  },
-  {
-    name: 'apiKey',
-    type: 'string',
-    description: 'Optional Qdrant API key',
-    isOptional: true,
-  },
-  {
-    name: 'https',
-    type: 'boolean',
-    description: 'Whether to use TLS when setting up the connection. Recommended.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this vector store instance',
+    },
+    {
+      name: 'url',
+      type: 'string',
+      description: 'REST URL of the Qdrant instance. Eg. https://xyz-example.eu-central.aws.cloud.qdrant.io:6333',
+    },
+    {
+      name: 'apiKey',
+      type: 'string',
+      description: 'Optional Qdrant API key',
+      isOptional: true,
+    },
+    {
+      name: 'https',
+      type: 'boolean',
+      description: 'Whether to use TLS when setting up the connection. Recommended.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Methods
@@ -45,31 +188,31 @@ It provides a production-ready service with a convenient API to store, search, a
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to create',
-  },
-  {
-    name: 'dimension',
-    type: 'number',
-    description: 'Vector dimension (must match your embedding model). Required for single-vector collections.',
-  },
-  {
-    name: 'metric',
-    type: "'cosine' | 'euclidean' | 'dotproduct'",
-    isOptional: true,
-    defaultValue: 'cosine',
-    description: 'Distance metric for similarity search',
-  },
-  {
-    name: 'namedVectors',
-    type: "Record<string, { size: number; distance: 'cosine' | 'euclidean' | 'dotproduct' }>",
-    isOptional: true,
-    description:
-      'Configuration for named vector spaces. When provided, creates a collection with multiple named vector fields.',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to create',
+    },
+    {
+      name: 'dimension',
+      type: 'number',
+      description: 'Vector dimension (must match your embedding model). Required for single-vector collections.',
+    },
+    {
+      name: 'metric',
+      type: "'cosine' | 'euclidean' | 'dotproduct'",
+      isOptional: true,
+      defaultValue: 'cosine',
+      description: 'Distance metric for similarity search',
+    },
+    {
+      name: 'namedVectors',
+      type: "Record<string, { size: number; distance: 'cosine' | 'euclidean' | 'dotproduct' }>",
+      isOptional: true,
+      description:
+        'Configuration for named vector spaces. When provided, creates a collection with multiple named vector fields.',
+    },
+  ]}
 />
 
 #### Creating a `named vectors` collection
@@ -90,35 +233,35 @@ await store.createIndex({
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to upsert into',
-  },
-  {
-    name: 'vectors',
-    type: 'number[][]',
-    description: 'Array of embedding vectors',
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, any>[]',
-    isOptional: true,
-    description: 'Metadata for each vector',
-  },
-  {
-    name: 'ids',
-    type: 'string[]',
-    isOptional: true,
-    description: 'Optional vector IDs (auto-generated if not provided)',
-  },
-  {
-    name: 'vectorName',
-    type: 'string',
-    isOptional: true,
-    description: 'Name of the vector space to upsert into when using named vectors.',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to upsert into',
+    },
+    {
+      name: 'vectors',
+      type: 'number[][]',
+      description: 'Array of embedding vectors',
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, any>[]',
+      isOptional: true,
+      description: 'Metadata for each vector',
+    },
+    {
+      name: 'ids',
+      type: 'string[]',
+      isOptional: true,
+      description: 'Optional vector IDs (auto-generated if not provided)',
+    },
+    {
+      name: 'vectorName',
+      type: 'string',
+      isOptional: true,
+      description: 'Name of the vector space to upsert into when using named vectors.',
+    },
+  ]}
 />
 
 #### Upserting into named vector spaces
@@ -145,44 +288,44 @@ await store.upsert({
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to query',
-  },
-  {
-    name: 'queryVector',
-    type: 'number[]',
-    description: 'Query vector to find similar vectors',
-  },
-  {
-    name: 'topK',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '10',
-    description: 'Number of results to return',
-  },
-  {
-    name: 'filter',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description: 'Metadata filters for the query',
-  },
-  {
-    name: 'includeVector',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description: 'Whether to include vectors in the results',
-  },
-  {
-    name: 'using',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Name of the vector field to query when using named vectors. Use this when your collection has multiple named vector fields.',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to query',
+    },
+    {
+      name: 'queryVector',
+      type: 'number[]',
+      description: 'Query vector to find similar vectors',
+    },
+    {
+      name: 'topK',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '10',
+      description: 'Number of results to return',
+    },
+    {
+      name: 'filter',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description: 'Metadata filters for the query',
+    },
+    {
+      name: 'includeVector',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description: 'Whether to include vectors in the results',
+    },
+    {
+      name: 'using',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Name of the vector field to query when using named vectors. Use this when your collection has multiple named vector fields.',
+    },
+  ]}
 />
 
 #### `named vectors`
@@ -206,12 +349,12 @@ Returns an array of index names as strings.
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to describe',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to describe',
+    },
+  ]}
 />
 
 Returns:
@@ -228,12 +371,12 @@ interface IndexStats {
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to delete',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to delete',
+    },
+  ]}
 />
 
 ### `updateVector()`
@@ -242,29 +385,29 @@ Update a single vector by ID, or every vector that matches a metadata filter. Ei
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to update',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    isOptional: true,
-    description: 'ID of the vector to update (mutually exclusive with filter)',
-  },
-  {
-    name: 'filter',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description: 'Metadata filter to identify vector(s) to update (mutually exclusive with id)',
-  },
-  {
-    name: 'update',
-    type: '{ vector?: number[]; metadata?: Record<string, any>; }',
-    description: 'Object containing the vector and/or metadata to update',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to update',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      isOptional: true,
+      description: 'ID of the vector to update (mutually exclusive with filter)',
+    },
+    {
+      name: 'filter',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description: 'Metadata filter to identify vector(s) to update (mutually exclusive with id)',
+    },
+    {
+      name: 'update',
+      type: '{ vector?: number[]; metadata?: Record<string, any>; }',
+      description: 'Object containing the vector and/or metadata to update',
+    },
+  ]}
 />
 
 Updates a vector and/or its metadata in the specified index. If both vector and metadata are provided, both will be updated. Providing either value updates that value alone.
@@ -273,17 +416,17 @@ Updates a vector and/or its metadata in the specified index. If both vector and 
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index from which to delete the vector',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    description: 'ID of the vector to delete',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index from which to delete the vector',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      description: 'ID of the vector to delete',
+    },
+  ]}
 />
 
 Deletes a vector from the specified index by its ID.
@@ -294,24 +437,24 @@ Delete multiple vectors by IDs or by metadata filter. Either `ids` or `filter` m
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index containing the vectors to delete',
-  },
-  {
-    name: 'ids',
-    type: 'string[]',
-    isOptional: true,
-    description: 'Array of vector IDs to delete (mutually exclusive with filter)',
-  },
-  {
-    name: 'filter',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description: 'Metadata filter to identify vectors to delete (mutually exclusive with ids)',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index containing the vectors to delete',
+    },
+    {
+      name: 'ids',
+      type: 'string[]',
+      isOptional: true,
+      description: 'Array of vector IDs to delete (mutually exclusive with filter)',
+    },
+    {
+      name: 'filter',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description: 'Metadata filter to identify vectors to delete (mutually exclusive with ids)',
+    },
+  ]}
 />
 
 ### `createPayloadIndex()`
@@ -320,29 +463,29 @@ Creates a payload (metadata) index on a collection field to enable efficient fil
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the collection to create the payload index on',
-  },
-  {
-    name: 'fieldName',
-    type: 'string',
-    description: 'Name of the payload field to index',
-  },
-  {
-    name: 'fieldSchema',
-    type: "'keyword' | 'integer' | 'float' | 'geo' | 'text' | 'bool' | 'datetime' | 'uuid'",
-    description: 'The schema type for the payload field',
-  },
-  {
-    name: 'wait',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'true',
-    description: 'Whether to wait for the operation to complete',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the collection to create the payload index on',
+    },
+    {
+      name: 'fieldName',
+      type: 'string',
+      description: 'Name of the payload field to index',
+    },
+    {
+      name: 'fieldSchema',
+      type: "'keyword' | 'integer' | 'float' | 'geo' | 'text' | 'bool' | 'datetime' | 'uuid'",
+      description: 'The schema type for the payload field',
+    },
+    {
+      name: 'wait',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'true',
+      description: 'Whether to wait for the operation to complete',
+    },
+  ]}
 />
 
 ```typescript
@@ -366,24 +509,24 @@ Removes a payload index from a collection field.
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the collection to delete the payload index from',
-  },
-  {
-    name: 'fieldName',
-    type: 'string',
-    description: 'Name of the payload field index to delete',
-  },
-  {
-    name: 'wait',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'true',
-    description: 'Whether to wait for the operation to complete',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the collection to delete the payload index from',
+    },
+    {
+      name: 'fieldName',
+      type: 'string',
+      description: 'Name of the payload field index to delete',
+    },
+    {
+      name: 'wait',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'true',
+      description: 'Whether to wait for the operation to complete',
+    },
+  ]}
 />
 
 ## Response types

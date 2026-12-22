@@ -58,6 +58,28 @@ describe('toolCardKind', () => {
       expect(toolCardKind(fields('request_connection'), { metadata })).toBe('connect_prompt');
     });
 
+    it('draws the credential form only while its own request_credential call is paused', () => {
+      const suspended = (toolCallId: string): MessageMetadata => ({
+        suspendedTools: {
+          request_credential: {
+            toolCallId,
+            suspendPayload: {
+              type: 'vault_credential_request',
+              ticket: 'ticket-1',
+              label: 'Acme login',
+              hosts: ['api.acme.com'],
+              fields: [{ name: 'token', secret: true }],
+              expiresAt: '2026-12-21T00:10:00.000Z',
+            },
+          },
+        },
+      });
+      const call = fields('request_credential');
+      expect(toolCardKind(call, { metadata: suspended('call-1') })).toBe('credential_request');
+      expect(toolCardKind(call, { metadata: suspended('call-2') })).toBe('plain');
+      expect(toolCardKind({ ...call, state: 'output-available' }, { metadata: suspended('call-1') })).toBe('plain');
+    });
+
     it('detects submit_plan by tool name', () => {
       expect(toolCardKind(fields('submit_plan'), {})).toBe('submit_plan');
     });

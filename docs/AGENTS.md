@@ -20,7 +20,7 @@ Relevant guidance:
 - @CONTRIBUTING.md: Setup, frontmatter, and MDX syntax
 - .claude/skills/docs-diagrams: Existing image-to-Mermaid conversions
 
-Use model tokens from src/plugins/remark-model-tokens/models.ts for model names and IDs.
+Use model tokens from src/plugins/remark-model-tokens/models.ts for model names and IDs. Its header explains which token family to use; never hand-compose `mastra/` onto a router ID.
 
 Follow @styleguides/AUTHORING_WORKFLOW.md for operational commands and checks.
 

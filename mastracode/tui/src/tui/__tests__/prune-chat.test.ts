@@ -127,7 +127,6 @@ describe('pruneChatContainer', () => {
       'lastAskUserComponent',
       'activeInlineQuestion',
       'activeInlinePlanApproval',
-      'pendingFocus',
       'activeOnboarding',
       'lastSubmitPlanComponent',
       'omProgressComponent',

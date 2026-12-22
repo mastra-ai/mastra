@@ -98,6 +98,7 @@ describe('runExperiment', () => {
       getAgent: vi.fn().mockReturnValue(mockAgent),
       getAgentById: vi.fn().mockReturnValue(mockAgent),
       getScorerById: vi.fn(),
+      listScorers: vi.fn(),
       getWorkflowById: vi.fn(),
       getWorkflow: vi.fn(),
     } as unknown as Mastra;
@@ -523,7 +524,7 @@ describe('runExperiment', () => {
         input: { prompt: 'test' },
         scorerIds: ['missing-item-scorer'],
       });
-      (mastra.getScorerById as ReturnType<typeof vi.fn>).mockReturnValue(lowerScorer);
+      (mastra.listScorers as ReturnType<typeof vi.fn>).mockReturnValue({ lowerScorer });
 
       const result = await runExperiment(mastra, {
         datasetId: dataset.id,
@@ -534,7 +535,7 @@ describe('runExperiment', () => {
       expect(result.results[0].scores.map(score => score.scorerId)).toEqual(['run', 'run']);
       expect(runScorer.run).toHaveBeenCalledTimes(2);
       expect(lowerScorer.run).not.toHaveBeenCalled();
-      expect(mastra.getScorerById).not.toHaveBeenCalled();
+      expect(mastra.listScorers).not.toHaveBeenCalled();
     });
 
     it('treats an explicit run-level empty array as an override', async () => {
@@ -545,7 +546,7 @@ describe('runExperiment', () => {
         input: { prompt: 'test' },
         scorerIds: ['lower'],
       });
-      (mastra.getScorerById as ReturnType<typeof vi.fn>).mockReturnValue(lowerScorer);
+      (mastra.listScorers as ReturnType<typeof vi.fn>).mockReturnValue({ lowerScorer });
 
       const result = await runExperiment(mastra, {
         datasetId: dataset.id,
@@ -555,12 +556,12 @@ describe('runExperiment', () => {
 
       expect(result.results[0].scores).toEqual([]);
       expect(lowerScorer.run).not.toHaveBeenCalled();
-      expect(mastra.getScorerById).not.toHaveBeenCalled();
+      expect(mastra.listScorers).not.toHaveBeenCalled();
     });
 
     it('treats an empty categorized run-level config as an override', async () => {
       const lowerScorer = createMockScorer('lower', 'Lower');
-      (mastra.getScorerById as ReturnType<typeof vi.fn>).mockReturnValue(lowerScorer);
+      (mastra.listScorers as ReturnType<typeof vi.fn>).mockReturnValue({ lowerScorer });
 
       const result = await runExperiment(mastra, {
         data: [{ input: { prompt: 'test' }, scorerIds: ['lower'] }],
@@ -570,19 +571,14 @@ describe('runExperiment', () => {
 
       expect(result.results[0].scores).toEqual([]);
       expect(lowerScorer.run).not.toHaveBeenCalled();
-      expect(mastra.getScorerById).not.toHaveBeenCalled();
+      expect(mastra.listScorers).not.toHaveBeenCalled();
     });
 
     it('uses item scorer IDs before dataset IDs and preserves empty item overrides', async () => {
       const itemScorer = createMockScorer('item', 'Item');
       const datasetScorer = createMockScorer('dataset', 'Dataset');
       const sharedScorer = createMockScorer('shared', 'Shared');
-      const scorerRegistry = new Map([
-        ['item', itemScorer],
-        ['dataset', datasetScorer],
-        ['shared', sharedScorer],
-      ]);
-      (mastra.getScorerById as ReturnType<typeof vi.fn>).mockImplementation((id: string) => scorerRegistry.get(id));
+      (mastra.listScorers as ReturnType<typeof vi.fn>).mockReturnValue({ itemScorer, datasetScorer, sharedScorer });
 
       const dataset = await datasetsStorage.createDataset({
         name: 'Item precedence',
@@ -624,10 +620,6 @@ describe('runExperiment', () => {
 
     it('does not resolve dataset scorer IDs when every item has an override', async () => {
       const task = vi.fn().mockResolvedValue('output');
-      const getScorerById = vi.fn().mockImplementation(() => {
-        throw new Error('Scorer not found');
-      });
-      const localMastra = { ...mastra, getScorerById } as unknown as Mastra;
       const dataset = await datasetsStorage.createDataset({
         name: 'Ignored dataset scorer',
         scorerIds: ['missing-dataset'],
@@ -638,12 +630,12 @@ describe('runExperiment', () => {
         scorerIds: [],
       });
 
-      const result = await runExperiment(localMastra, { datasetId: dataset.id, task });
+      const result = await runExperiment(mastra, { datasetId: dataset.id, task });
 
       expect(result.status).toBe('completed');
       expect(result.results[0].scores).toEqual([]);
       expect(task).toHaveBeenCalledTimes(1);
-      expect(getScorerById).not.toHaveBeenCalled();
+      expect(mastra.listScorers).not.toHaveBeenCalled();
     });
 
     it('runs no scorers when no source is configured', async () => {
@@ -653,12 +645,12 @@ describe('runExperiment', () => {
       });
 
       expect(result.results[0].scores).toEqual([]);
-      expect(mastra.getScorerById).not.toHaveBeenCalled();
+      expect(mastra.listScorers).not.toHaveBeenCalled();
     });
 
     it('supports scorer IDs on inline data', async () => {
       const itemScorer = createMockScorer('inline-item', 'Inline Item');
-      (mastra.getScorerById as ReturnType<typeof vi.fn>).mockReturnValue(itemScorer);
+      (mastra.listScorers as ReturnType<typeof vi.fn>).mockReturnValue({ itemScorer });
 
       const result = await runExperiment(mastra, {
         data: [{ input: { prompt: 'test' }, scorerIds: ['inline-item'] }],
@@ -677,7 +669,7 @@ describe('runExperiment', () => {
       });
       const localMastra = {
         ...mastra,
-        getScorerById: vi.fn().mockImplementation(() => (hydrated ? storedScorer : undefined)),
+        listScorers: vi.fn().mockImplementation(() => (hydrated ? { storedScorer } : {})),
         getEditor: vi.fn().mockReturnValue({ scorer: { getById: getStoredScorer } }),
       } as unknown as Mastra;
 
@@ -696,13 +688,7 @@ describe('runExperiment', () => {
 
     it('fails only an item with stale scorer IDs before target execution and without retries', async () => {
       const task = vi.fn().mockResolvedValue('output');
-      const localMastra = {
-        ...mastra,
-        getScorerById: vi.fn().mockImplementation(() => {
-          throw new Error('Scorer not found');
-        }),
-      } as unknown as Mastra;
-      const result = await runExperiment(localMastra, {
+      const result = await runExperiment(mastra, {
         data: [
           { id: 'stale-item', input: { prompt: 'stale' }, scorerIds: ['missing'] },
           { id: 'valid-item', input: { prompt: 'valid' }, scorerIds: [] },
@@ -736,15 +722,9 @@ describe('runExperiment', () => {
 
     it('rejects experiment setup when a selected run-level scorer ID is missing', async () => {
       const task = vi.fn().mockResolvedValue('output');
-      const localMastra = {
-        ...mastra,
-        getScorerById: vi.fn().mockImplementation(() => {
-          throw new Error('Scorer not found');
-        }),
-      } as unknown as Mastra;
 
       await expect(
-        runExperiment(localMastra, {
+        runExperiment(mastra, {
           data: [{ input: { prompt: 'run' } }],
           task,
           scorers: ['missing-run'],
@@ -755,12 +735,6 @@ describe('runExperiment', () => {
 
     it('fails the items that fall back to a missing dataset scorer, and keeps running the rest', async () => {
       const task = vi.fn().mockResolvedValue('output');
-      const localMastra = {
-        ...mastra,
-        getScorerById: vi.fn().mockImplementation(() => {
-          throw new Error('Scorer not found');
-        }),
-      } as unknown as Mastra;
       const dataset = await datasetsStorage.createDataset({
         name: 'Missing dataset scorer',
         scorerIds: ['missing-dataset'],
@@ -768,7 +742,7 @@ describe('runExperiment', () => {
       await datasetsStorage.addItem({ datasetId: dataset.id, input: { prompt: 'dataset' } });
       await datasetsStorage.addItem({ datasetId: dataset.id, input: { prompt: 'unscored' }, scorerIds: [] });
 
-      const result = await runExperiment(localMastra, { datasetId: dataset.id, task });
+      const result = await runExperiment(mastra, { datasetId: dataset.id, task });
 
       expect(result.status).toBe('completed');
       expect(result.succeededCount).toBe(1);
@@ -1071,7 +1045,7 @@ describe('runExperiment', () => {
         input: { prompt: 'Hello' },
         scorerIds: ['lower'],
       });
-      (mastra.getScorerById as ReturnType<typeof vi.fn>).mockReturnValue(lowerScorer);
+      (mastra.listScorers as ReturnType<typeof vi.fn>).mockReturnValue({ lowerScorer });
 
       const result = await runExperiment(mastra, {
         datasetId: dataset.id,

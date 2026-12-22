@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { isProcessorWorkflow } from '..';
-import type { OutputResult } from '..';
 import type { MastraDBMessage } from '../../agent';
 import { Agent, MessageList } from '../../agent';
 import { noopLogger } from '../../logger';
 import type { MemoryRuntimeContext } from '../../memory';
 import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage';
+import { isProcessorWorkflow } from '../index';
+import type { OutputResult } from '../index';
 import { ProcessorRunner } from '../runner';
 import { MessageHistory } from './message-history';
 

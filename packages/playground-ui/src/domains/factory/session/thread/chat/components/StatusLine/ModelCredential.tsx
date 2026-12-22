@@ -59,13 +59,15 @@ export function ModelCredential() {
           <HolderBadge holder={holder} />
         </span>
       </TooltipTrigger>
-      <TooltipContent className="grid gap-1">
-        <span className="font-medium">{credential}</span>
-        <span className="flex items-center gap-1.5 text-muted-foreground">
-          <HolderBadge holder={holder} />
-          {holderDescription}
-        </span>
-        {warning ? <span className="text-warning-foreground">{warning}</span> : null}
+      <TooltipContent>
+        <div className="grid gap-1">
+          <span className="font-medium">{credential}</span>
+          <span className="flex items-center gap-1.5 text-muted-foreground">
+            <HolderBadge holder={holder} />
+            {holderDescription}
+          </span>
+          {warning ? <span className="text-warning-foreground">{warning}</span> : null}
+        </div>
       </TooltipContent>
     </Tooltip>
   );

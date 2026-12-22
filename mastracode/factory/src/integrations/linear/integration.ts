@@ -33,13 +33,14 @@ import type {
   UpdateIntakeIssueInput,
 } from '../../capabilities/intake.js';
 import type { RouteAuth } from '../../routes/route.js';
+import { assertNoRuleOverrides } from '../../rules/event-rules.js';
 import type { IntegrationStorageHandle } from '../../storage/domains/integrations/base.js';
 import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
 import type { FactoryIntegration, IntegrationContext, IntegrationTools } from '../base.js';
 import { IssueReconcileWorker } from '../issue-reconcile-worker.js';
 import { buildLinearAgentTools } from './agent-tools.js';
-import type { LinearEventRules, LinearRuleOverrides } from './default-rules.js';
-import { resolveLinearRules } from './default-rules.js';
+import type { LinearEventRules } from './default-rules.js';
+import { defaultLinearRules } from './default-rules.js';
 import {
   collectIssueComments,
   createComment,
@@ -63,10 +64,9 @@ import type { LinearConnectionRow, LinearStorageHandle, UpsertLinearConnectionIn
 const LINEAR_TOKEN_URL = 'https://api.linear.app/oauth/token';
 const LINEAR_AUTHORIZE_URL = 'https://linear.app/oauth/authorize';
 
-/** Credentials and optional event rules for the Linear OAuth application. */
+/** Credentials for the Linear OAuth application. */
 export interface LinearIntegrationConfig {
-  /** Per-event replacements; omitted events retain defaults, null disables. */
-  rules?: LinearRuleOverrides;
+
   /** OAuth client id of the Linear application. */
   clientId: string;
   /** OAuth client secret of the Linear application. */
@@ -563,7 +563,8 @@ export class LinearIntegration implements FactoryIntegration {
   }
 
   constructor(config: LinearIntegrationConfig) {
-    this.#rules = resolveLinearRules(config.rules);
+    assertNoRuleOverrides('LinearIntegration', config);
+    this.#rules = defaultLinearRules;
     const missing = (['clientId', 'clientSecret'] as const).filter(key => !config[key]);
     if (missing.length > 0) {
       throw new Error(`LinearIntegration is missing required config: ${missing.join(', ')}.`);

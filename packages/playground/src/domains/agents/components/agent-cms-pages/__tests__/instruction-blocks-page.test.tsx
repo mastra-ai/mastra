@@ -8,7 +8,7 @@ import type { AgentFormValues } from '../../agent-edit-page/utils/form-validatio
 import { InstructionBlocksPage } from '../instruction-blocks-page';
 
 vi.mock('../../agent-cms-blocks', () => ({
-  AgentCMSBlocks: ({ readOnly }: { readOnly?: boolean }) => (
+  StudioAgentCMSBlocks: ({ readOnly }: { readOnly?: boolean }) => (
     <div data-testid="cms-blocks" data-readonly={String(!!readOnly)} />
   ),
 }));

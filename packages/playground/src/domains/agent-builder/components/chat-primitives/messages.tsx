@@ -7,12 +7,15 @@ import {
   ToolCallArguments,
   ToolCallOutput,
 } from '@mastra/playground-ui/components/ai/tool-call';
+import { Arriving } from '@mastra/playground-ui/components/Arrival';
 import { Button } from '@mastra/playground-ui/components/Button';
-import { Card } from '@mastra/playground-ui/components/Card';
+import { Card, CardContent } from '@mastra/playground-ui/components/Card';
 import { Code } from '@mastra/playground-ui/components/Code';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@mastra/playground-ui/components/Collapsible';
 import { InlineCode } from '@mastra/playground-ui/components/InlineCode';
 import { MarkdownRenderer } from '@mastra/playground-ui/components/MarkdownRenderer';
+import { Message } from '@mastra/playground-ui/components/Message';
+import { Notice } from '@mastra/playground-ui/components/Notice';
 import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import type { MessageMetadata } from '@mastra/playground-ui/domains/chat';
@@ -33,15 +36,11 @@ import { IconAlignmentLeft } from '@mastra/playground-ui/icons/central/IconAlign
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
 import { IconBuildings } from '@mastra/playground-ui/icons/central/IconBuildings';
 import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
-import { IconExclamationTriangle } from '@mastra/playground-ui/icons/central/IconExclamationTriangle';
 import { IconFileText } from '@mastra/playground-ui/icons/central/IconFileText';
 import { IconGlobe } from '@mastra/playground-ui/icons/central/IconGlobe';
 import { IconMaintenance } from '@mastra/playground-ui/icons/central/IconMaintenance';
 import { IconZap } from '@mastra/playground-ui/icons/central/IconZap';
 import { Icon } from '@mastra/playground-ui/icons/Icon';
-import { controlStateColorTransition } from '@mastra/playground-ui/primitives/transitions';
-import { quietTextHover } from '@mastra/playground-ui/primitives/typography';
-import { cn } from '@mastra/playground-ui/utils/cn';
 import type { MastraDBMessageMetadata, RequireApprovalEntry } from '@mastra/react';
 import { MessageFactory } from '@mastra/react/ui';
 import type { MessageRenderers, MessageStatusRenderers, DynamicToolPart, ToolInvocationPart } from '@mastra/react/ui';
@@ -88,8 +87,8 @@ const ToolApprovalPrompt = ({ toolCallId, toolName }: { toolCallId: string; tool
   };
 
   return (
-    <ToolCard testId="agent-builder-chat-tool-approval" className="border-transparent bg-muted">
-      <Txt as="p" variant="caption" tone="ink" className="pb-2">
+    <ToolCard testId="agent-builder-chat-tool-approval">
+      <Txt as="p" variant="caption" tone="ink" className="mb-2">
         Approval required for <InlineCode>{toolName}</InlineCode>
       </Txt>
       <div className="flex items-center gap-2">
@@ -268,19 +267,17 @@ export const Txtmessage = ({
 }) => {
   if (role === 'user') {
     return (
-      <div className="flex justify-end">
-        <div className="max-w-[80%] rounded-2xl bg-white px-4 py-2.5 [&_li]:!my-0 [&_ol]:!space-y-1 [&_p]:!whitespace-normal [&_ul]:!space-y-1">
-          <MarkdownRenderer className="text-black">{txt}</MarkdownRenderer>
-        </div>
-      </div>
+      <Message from="user" flush>
+        <MarkdownRenderer>{txt}</MarkdownRenderer>
+      </Message>
     );
   }
 
   if (role === 'assistant' || role === 'system') {
     return (
-      <div className="max-w-[80%] text-muted-foreground [&_li]:!my-0 [&_ol]:!space-y-1 [&_p]:!whitespace-normal [&_ul]:!space-y-1">
+      <Message from="assistant" flush className="max-w-[80%]">
         <MessageText text={txt} metadata={metadata} externalLinkTarget={role === 'assistant' ? 'window' : undefined} />
-      </div>
+      </Message>
     );
   }
 
@@ -288,78 +285,53 @@ export const Txtmessage = ({
 };
 
 export const ErrorMessage = ({ error, onRetry }: { error: ParsedStreamError; onRetry: (() => void) | null }) => {
+  const retry = onRetry !== null && (
+    <Button
+      variant="default"
+      onClick={onRetry}
+      data-testid="agent-builder-chat-error-retry"
+      icon={<IconArrowRotateClockwise aria-hidden />}
+    >
+      Try again
+    </Button>
+  );
+  const details = error.details && error.details !== error.summary ? error.details : undefined;
+
   return (
-    <Card
-      className="flex max-w-[80%] flex-col gap-3 border-warning-edge bg-warning-subtle p-4"
+    <Notice
+      variant="warning"
       role="alert"
       data-testid="agent-builder-chat-error"
+      className="max-w-[80%]"
+      title="Something went wrong while building the agent."
+      action={details ? undefined : retry}
     >
-      <div className="flex items-start gap-2.5">
-        <IconExclamationTriangle className="mt-0.5 size-icon-md shrink-0 text-warning-foreground" aria-hidden />
-        <div className="flex min-w-0 flex-col gap-1">
-          <Txt as="p" variant="subheading" tone="ink">
-            Something went wrong while building the agent.
-          </Txt>
-          <Txt
-            as="p"
-            variant="caption"
-            tone="muted"
-            data-testid="agent-builder-chat-error-summary"
-            className="break-words"
-          >
-            {error.summary}
-          </Txt>
-        </div>
-      </div>
-
-      {error.details && error.details !== error.summary ? (
-        <Collapsible className="flex flex-col gap-2">
-          <div className="flex items-center gap-3">
-            {onRetry !== null && (
-              <Button
-                variant="default"
-                onClick={onRetry}
-                data-testid="agent-builder-chat-error-retry"
-                icon={<IconArrowRotateClockwise aria-hidden />}
-              >
-                Try again
-              </Button>
-            )}
+      <Notice.Message>
+        <span data-testid="agent-builder-chat-error-summary">{error.summary}</span>
+      </Notice.Message>
+      {details && (
+        <Collapsible>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            {retry}
             <CollapsibleTrigger
-              className={cn(
-                'underline-offset-2 hover:underline',
-                quietTextHover,
-                controlStateColorTransition,
-                'text-body',
-              )}
+              render={<Button variant="link">Details</Button>}
               data-testid="agent-builder-chat-error-details-trigger"
-            >
-              Details
-            </CollapsibleTrigger>
+            />
           </div>
-          <CollapsibleContent>
+          <CollapsibleContent gap="field">
             <Code
-              className="max-h-48 overflow-auto rounded-md bg-nested p-2 text-caption break-all whitespace-pre-wrap text-muted-foreground"
+              size="caption"
+              tone="muted"
+              overflow="wrap"
+              inset
+              className="max-h-48"
               data-testid="agent-builder-chat-error-details"
-              code={error.details}
+              code={details}
             />
           </CollapsibleContent>
         </Collapsible>
-      ) : (
-        onRetry !== null && (
-          <div className="flex items-center gap-3">
-            <Button
-              variant="default"
-              onClick={onRetry}
-              data-testid="agent-builder-chat-error-retry"
-              icon={<IconArrowRotateClockwise aria-hidden />}
-            >
-              Try again
-            </Button>
-          </div>
-        )
       )}
-    </Card>
+    </Notice>
   );
 };
 
@@ -367,14 +339,14 @@ export const MessagesSkeleton = ({ testId }: { testId?: string }) => {
   return (
     <div className="flex flex-col gap-4" data-testid={testId}>
       <div className="flex justify-end">
-        <Skeleton className="h-10 w-56 rounded-2xl" />
+        <Skeleton shape="card" className="h-10 w-56" />
       </div>
-      <Skeleton className="h-6 w-[70%] rounded-full" />
-      <Skeleton className="h-6 w-[55%] rounded-full" />
+      <Skeleton className="h-6 w-[70%]" />
+      <Skeleton className="h-6 w-[55%]" />
       <div className="flex justify-end">
-        <Skeleton className="h-10 w-40 rounded-2xl" />
+        <Skeleton shape="card" className="h-10 w-40" />
       </div>
-      <Skeleton className="h-6 w-[65%] rounded-full" />
+      <Skeleton className="h-6 w-[65%]" />
     </div>
   );
 };
@@ -402,21 +374,16 @@ const GenericTool = ({ toolName, input, output }: { toolName: string; input?: un
   );
 };
 
-export const ToolCard = ({
-  children,
-  testId,
-  className,
-}: {
-  children: ReactNode;
-  testId?: string;
-  className?: string;
-}) => (
-  <Card
-    data-testid={testId}
-    className={cn('max-w-[80%] animate-in bg-background/60 p-3 duration-300 fade-in slide-in-from-left-2', className)}
-  >
-    {children}
-  </Card>
+/** A card in the builder chat. It fades in when it lands during the run, not when the history loads. */
+export const ToolCard = ({ children, testId }: { children: ReactNode; testId?: string }) => (
+  <Arriving className="max-w-[80%]">
+    <Card data-testid={testId}>
+      <CardContent>
+        {/* One block: what it holds keeps its own spacing instead of the card's 16px gap. */}
+        <div>{children}</div>
+      </CardContent>
+    </Card>
+  </Arriving>
 );
 
 const SkillToolLine = ({ icon, label, value }: { icon: ReactNode; label: string; value: ReactNode }) => (
@@ -424,7 +391,7 @@ const SkillToolLine = ({ icon, label, value }: { icon: ReactNode; label: string;
     <div className="pt-0.5">
       <Icon>{icon}</Icon>
     </div>
-    <Txt tone="muted" as="p" variant="body" className="min-w-0 flex-1 truncate">
+    <Txt tone="muted" as="p" variant="body" truncate className="min-w-0 flex-1">
       {label}{' '}
       <Txt as="strong" variant="subheading" tone="ink">
         {value}

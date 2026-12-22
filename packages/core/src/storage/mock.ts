@@ -22,6 +22,7 @@ import { ScoresInMemory } from './domains/scores/inmemory';
 import { InMemorySkillsStorage } from './domains/skills/inmemory';
 import { InMemoryThreadStateStorage } from './domains/thread-state/inmemory';
 import { InMemoryToolProviderConnectionsStorage } from './domains/tool-provider-connections/inmemory';
+import { InMemoryVaultStorage } from './domains/vault/inmemory';
 import { InMemoryWorkflowDefinitionsStorage } from './domains/workflow-definitions/inmemory';
 import { WorkflowsInMemory } from './domains/workflows/inmemory';
 import { InMemoryWorkspacesStorage } from './domains/workspaces/inmemory';
@@ -90,6 +91,7 @@ export class InMemoryStore extends MastraCompositeStore {
       schedules: new InMemorySchedulesStorage({ db: this.#db }),
       harness: new InMemoryHarness(),
       toolProviderConnections: new InMemoryToolProviderConnectionsStorage({ db: this.#db }),
+      vault: new InMemoryVaultStorage({ db: this.#db }),
       threadState: new InMemoryThreadStateStorage(),
     };
   }

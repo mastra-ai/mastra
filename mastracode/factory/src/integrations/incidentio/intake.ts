@@ -219,7 +219,6 @@ function followUpToIntakeIssue(followUp: IncidentioFollowUp): IntakeIssue {
 function intakeMetadata(issue: IntakeIssue): Record<string, unknown> {
   return {
     identifier: issue.identifier,
-    autoStartCandidate: issue.stateType === 'unstarted' || issue.stateType === 'started',
     incidentioState: issue.state,
     incidentioStateType: issue.stateType,
     incidentioPriority: issue.priority,

@@ -34,23 +34,23 @@ console.log(`${experiment.succeededCount}/${experiment.totalItems} succeeded`)
 
 <PropertiesTable
   content={[
-  {
-    name: 'experimentId',
-    type: 'string',
-    description: 'ID of the experiment to retrieve.',
-  },
-]}
+    {
+      name: 'experimentId',
+      type: 'string',
+      description: 'ID of the experiment to retrieve.',
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'result',
-    type: 'Promise<Experiment | null>',
-    description:
-      'The experiment record, or null if no experiment with that ID exists in this dataset. See dataset.listExperiments() for the full shape.',
-  },
-]}
+    {
+      name: 'result',
+      type: 'Promise<Experiment | null>',
+      description:
+        'The experiment record, or null if no experiment with that ID exists in this dataset. See dataset.listExperiments() for the full shape.',
+    },
+  ]}
 />

@@ -1,14 +1,19 @@
 import { useMcpAppTools } from '@mastra/react/hooks/mcps';
+import { useSubmitVaultRequest } from '@mastra/react/hooks/vault';
 import { useCallback, useContext, useMemo } from 'react';
 import { AgentBadgeWrapper } from './badges/agent-badge-wrapper';
 import { FileTreeBadge } from './badges/file-tree-badge';
-import { KnowledgeToolBadge, knowledgeCard } from './badges/knowledge-tool-badge';
+import { knowledgeCard } from './badges/knowledge-card';
+import { KnowledgeToolBadge } from './badges/knowledge-tool-badge';
 import { DeferredMcpInputRequest, ForegroundMcpInputRequest } from './badges/mcp-input-request-badge';
 import { SandboxExecutionBadge } from './badges/sandbox-execution-badge';
 import { ToolBadge } from './badges/tool-badge';
 import { ToolResumeAnswer } from './badges/tool-resume-answer';
 import { useDeferredInputRequest } from './badges/use-deferred-input-request';
 import { useWorkflowStream, WorkflowBadge } from './badges/workflow-badge';
+import { credentialAnswerText, credentialRequest } from './credential-request';
+import type { CredentialRequest } from './credential-request';
+import { CredentialAnswer, CredentialRequestTool } from './credential-request-tool';
 import { suspendedMcpInputRequest } from './mcp-input-request';
 import { SubmitPlanTool } from './submit-plan-tool';
 import { ToolResultMedia } from './tool-result-media';
@@ -37,6 +42,8 @@ import {
 } from '@/domains/chat/tools/tool-card-kind';
 import { McpAppToolResult } from '@/domains/mcps/components/mcp-app-tool-result';
 import { PlaygroundWorkflowRunProvider } from '@/domains/workflows/context/playground-workflow-run-provider';
+import { AskUser } from '@/ds/components/ai/ask-user';
+import type { AskUserPayload } from '@/ds/components/ai/ask-user';
 
 /** A `data`-typed part the agent wrote via `writer.custom`, scoped to a call by `data.toolCallId`. */
 export interface DataMessagePart {
@@ -154,6 +161,16 @@ export const ToolCardInner = ({
         />
       )
     : undefined;
+  // `ask_user` called from a Code Mode program takes the same answer it takes when called directly.
+  const askUserAnswer = resumeWith
+    ? (payload: AskUserPayload) => (
+        <AskUser
+          payload={payload}
+          isSubmitting={toolCallContext?.isRunning}
+          onSubmit={answer => resumeWith(toolCallId, answer)}
+        />
+      )
+    : undefined;
 
   const body = renderKind();
   // A deferred call's question shows under whichever badge draws the call. One fragment either way, so
@@ -186,6 +203,16 @@ export const ToolCardInner = ({
             readOnly={readOnly}
           />
         );
+      case 'credential_request': {
+        const request = credentialRequest(suspension?.suspendPayload);
+        if (readOnly || isNetwork || !request) break;
+        return <CredentialRequestCard key={request.ticket} toolCallId={toolCallId} request={request} />;
+      }
+      case 'credential_answer': {
+        const text = credentialAnswerText(input, output);
+        if (!text) break;
+        return <CredentialAnswer text={text} />;
+      }
       case 'submit_plan':
         return (
           <SubmitPlanTool
@@ -326,6 +353,7 @@ export const ToolCardInner = ({
               suspendPayload={suspension?.suspendPayload}
               resumeSchema={suspension?.resumeSchema}
               resumeAnswer={resumeAnswer}
+              askUserAnswer={askUserAnswer}
               metadata={metadata}
               toolCallId={toolCallId}
               toolApprovalMetadata={toolApprovalMetadata}
@@ -397,4 +425,17 @@ export const ToolCardInner = ({
       </>
     );
   }
+};
+
+/** Hosts the credential form: it sends the values to Vault, the form only draws the request. */
+const CredentialRequestCard = ({ toolCallId, request }: { toolCallId: string; request: CredentialRequest }) => {
+  const { mutateAsync, reset } = useSubmitVaultRequest();
+  return (
+    <CredentialRequestTool
+      toolCallId={toolCallId}
+      request={request}
+      // A settled mutation keeps its variables, here the secret: drop them whether or not it saved.
+      onSubmit={answer => mutateAsync(answer).finally(reset)}
+    />
+  );
 };

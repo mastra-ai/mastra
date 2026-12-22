@@ -1459,12 +1459,11 @@ describe('sandboxToModelOutput', () => {
     expect(sandboxToModelOutput('\x1b[32mok\x1b[0m')).toEqual({ type: 'text', value: 'ok' });
   });
 
-  it('passes non-string values through unchanged', () => {
-    const obj = { foo: 'bar' };
-    expect(sandboxToModelOutput(obj)).toBe(obj);
-    expect(sandboxToModelOutput(42)).toBe(42);
-    expect(sandboxToModelOutput(null)).toBe(null);
-    expect(sandboxToModelOutput(undefined)).toBe(undefined);
+  it('opts out of mapping for non-string values so the default JSON mapping applies', () => {
+    expect(sandboxToModelOutput({ foo: 'bar' })).toBeUndefined();
+    expect(sandboxToModelOutput(42)).toBeUndefined();
+    expect(sandboxToModelOutput(null)).toBeUndefined();
+    expect(sandboxToModelOutput(undefined)).toBeUndefined();
   });
 });
 

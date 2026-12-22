@@ -1,6 +1,9 @@
+import { once } from 'node:events';
+import { serve } from '@hono/node-server';
 import { Agent, MessageList } from '@mastra/core/agent';
+import type { MastraDBMessage } from '@mastra/core/agent';
 import { createMockModel } from '@mastra/core/test-utils/llm-mock';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { PlatformMemoryClient } from './client';
 import { PlatformMemory } from './platform-memory';
@@ -183,6 +186,19 @@ function fakeMemoryApi() {
       renamesAfterRead.set(threadId, title);
     },
   };
+}
+
+async function serveMemoryApi(api: ReturnType<typeof fakeMemoryApi>) {
+  async function handleRequest(request: Request) {
+    const { url, method, headers } = request;
+    return api.fetchImpl(url, { method, headers, body: await request.text() });
+  }
+  const server = serve({ fetch: handleRequest, port: 0, hostname: '127.0.0.1' });
+  onTestFinished(() => server[Symbol.asyncDispose]());
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP port');
+  return new PlatformMemory({ accessToken: 'tok_1', instanceId: 'mem_1', apiUrl: `http://127.0.0.1:${address.port}` });
 }
 
 describe('PlatformMemory', () => {
@@ -387,6 +403,52 @@ describe('PlatformMemory', () => {
       'does not support metadata filters',
     );
     expect((await memory.recall({ threadId: 'missing' })).messages).toEqual([]);
+  });
+
+  it('restores a plan and a pending tool approval on reload until each has been answered', async () => {
+    const memory = await serveMemoryApi(api);
+    const threadId = 'thread_plan';
+    const plan = { toolCallId: 'plan', toolName: 'submit_plan', args: { path: '/workspace/plan.md' } };
+    const publish = { toolCallId: 'publish', toolName: 'publish', args: {} };
+    const suspendPayload = { ...plan.args, plan: 'Fix the failing test before publishing.' };
+    const suspension = { ...plan, type: 'suspension', runId: 'run', suspendPayload };
+    const approval = { ...publish, type: 'approval', runId: 'run' };
+    const message: MastraDBMessage = {
+      id: 'response',
+      threadId,
+      resourceId: 'user',
+      role: 'assistant',
+      createdAt: new Date(),
+      content: {
+        format: 2,
+        parts: [
+          { type: 'tool-invocation', toolInvocation: { ...plan, state: 'call' } },
+          { type: 'tool-invocation', toolInvocation: { ...publish, state: 'call' } },
+        ],
+        metadata: { suspendedTools: { plan: suspension }, pendingToolApprovals: { publish: approval } },
+      },
+    };
+
+    async function reload() {
+      await memory.saveMessages({ messages: [message] });
+      const { messages } = await memory.recall({ threadId });
+      return new MessageList()
+        .add(messages, 'memory')
+        .get.all.aiV5.ui()
+        .flatMap(m => m.parts);
+    }
+
+    const planPrompt = { type: 'data-tool-call-suspended', data: suspension };
+    const approvalPrompt = { type: 'data-tool-call-approval', data: approval };
+    expect(await reload()).toEqual(expect.arrayContaining([planPrompt, approvalPrompt]));
+
+    delete message.content.metadata?.suspendedTools;
+    const remaining = await reload();
+    expect(remaining).not.toContainEqual(planPrompt);
+    expect(remaining).toContainEqual(approvalPrompt);
+
+    delete message.content.metadata?.pendingToolApprovals;
+    expect(await reload()).not.toContainEqual(approvalPrompt);
   });
 
   it('recalls a stored signal as a signal, with its type and metadata', async () => {

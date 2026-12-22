@@ -116,9 +116,6 @@ export interface E2BFactorySandboxOptions extends Omit<E2BSandboxOptions, 'id' |
   defaults?: Partial<E2BFactorySandboxSettings>;
 }
 
-/** Log entries E2B returns per build-status call. */
-const BUILD_LOG_PAGE = 100;
-
 /** The id of a build that needed no build: the sha-tagged template already existed. */
 const EXISTING_BUILD = 'existing';
 
@@ -149,7 +146,7 @@ export class E2BFactorySandbox extends FactorySandbox<E2BFactorySandboxSettings>
     };
     this.builds = {
       start: (ctx, settings) => this.#startBuild(ctx, settings),
-      get: (_ctx, _settings, buildId) => this.#getBuild(buildId),
+      get: (_ctx, _settings, buildId, options) => this.#getBuild(buildId, options?.logsOffset),
       list: (ctx, settings) => this.#listBuilds(ctx, settings),
     };
   }
@@ -165,6 +162,7 @@ export class E2BFactorySandbox extends FactorySandbox<E2BFactorySandboxSettings>
       ...(env ? { env: typeof env === 'function' ? env(ctx) : env } : {}),
       id: ctx.sessionId,
       sandboxId: ctx.sandboxId,
+      reattach: ctx.reattach ?? options.reattach,
       template: this.template(ctx, settings),
       ...(ctx.workingDirectory ? { workingDirectory: ctx.workingDirectory } : {}),
       timeout: this.#timeout(settings),
@@ -207,33 +205,32 @@ export class E2BFactorySandbox extends FactorySandbox<E2BFactorySandboxSettings>
     return { buildId: `${info.templateId}:${info.buildId}`, templateId: info.templateId, status: 'pending' };
   }
 
-  async #getBuild(compositeId: string): Promise<FactorySandboxBuild> {
-    const { templateId, buildId } = splitBuildId(compositeId);
+  async #getBuild(compositeId: string, logsOffset?: number): Promise<FactorySandboxBuild> {
+    const parts = splitBuildId(compositeId);
+    // An id recorded under another sandbox provider cannot name an E2B build.
+    // Let Factory replace it instead of blocking every build on the stale id.
+    if (parts === null) {
+      return { buildId: compositeId, status: 'unknown' };
+    }
+    const { templateId, buildId } = parts;
     if (buildId === EXISTING_BUILD) {
       return { buildId: compositeId, templateId, status: 'ready' };
     }
-    // E2B returns at most BUILD_LOG_PAGE entries per status call; drain them by offset.
-    let response = await Template.getBuildStatus({ templateId, buildId }, this.#connection);
-    const entries = [...(response.logEntries ?? [])];
-    while (response.logEntries && response.logEntries.length >= BUILD_LOG_PAGE) {
-      response = await Template.getBuildStatus(
-        { templateId, buildId },
-        { ...this.#connection, logsOffset: entries.length },
-      );
-      entries.push(...(response.logEntries ?? []));
-    }
-    const logs = entries.length
-      ? entries.map(entry => entry.toString())
-      : response.logs?.length
-        ? response.logs
-        : undefined;
-    return {
+    const response = await Template.getBuildStatus(
+      { templateId, buildId },
+      logsOffset === undefined ? this.#connection : { ...this.#connection, logsOffset },
+    );
+    const reply = {
       buildId: compositeId,
       templateId: response.templateID,
       status: mapStatus(response.status),
-      ...(logs ? { logs } : {}),
       ...(response.reason?.message ? { error: response.reason.message } : {}),
+      ...(response.reason?.step ? { failedStep: response.reason.step } : {}),
     };
+    // Logs only when asked for: one page from the offset, like E2B's own read.
+    if (logsOffset === undefined) return reply;
+    const logs = response.logEntries?.map(entry => entry.toString()) ?? [];
+    return { ...reply, ...(logs.length ? { logs } : {}) };
   }
 
   async #listBuilds(ctx: FactorySandboxContext, settings: E2BFactorySandboxSettings): Promise<FactorySandboxBuild[]> {
@@ -272,10 +269,10 @@ function describeApiError(error: unknown): string {
 }
 
 /** `<templateId>:<buildId>`, split on the last colon because a template ref itself carries one (`name:sha-<head>`). */
-function splitBuildId(compositeId: string): { templateId: string; buildId: string } {
+function splitBuildId(compositeId: string): { templateId: string; buildId: string } | null {
   const at = compositeId.lastIndexOf(':');
   if (at <= 0 || at === compositeId.length - 1) {
-    throw new Error(`Invalid E2B build id "${compositeId}": expected "<templateId>:<buildId>"`);
+    return null;
   }
   return { templateId: compositeId.slice(0, at), buildId: compositeId.slice(at + 1) };
 }

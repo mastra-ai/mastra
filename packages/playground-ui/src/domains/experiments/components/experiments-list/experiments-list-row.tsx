@@ -61,7 +61,7 @@ export function ExperimentsListRow({
           {children}
         </DataList.RowLink>
       )}
-      <DataList.ActionsCell className="pl-2">{actions}</DataList.ActionsCell>
+      <DataList.ActionsCell>{actions}</DataList.ActionsCell>
     </DataList.RowWrapper>
   );
 }

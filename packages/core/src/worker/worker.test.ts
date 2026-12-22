@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { currentDeliveryOwnership } from '../events/delivery-ownership';
+import type { DeliveryOwnership } from '../events/delivery-ownership';
 import { MastraWorker } from './worker';
 import type { WorkerDeps } from './worker';
 import { BackgroundTaskWorker } from './workers/background-task-worker';
@@ -398,6 +400,35 @@ describe('OrchestrationWorker', () => {
       const calls = extend.mock.calls.length;
       await new Promise(r => setTimeout(r, 20));
       expect(extend).toHaveBeenCalledTimes(calls);
+      restore();
+    });
+
+    it('tells the running handler once the broker hands its delivery to another consumer', async () => {
+      const a = instance();
+      let ownership: DeliveryOwnership | undefined;
+      let proceed!: () => void;
+      const checks: boolean[] = [];
+      a.__delegateWorkflowEvent.mockImplementation(async () => {
+        ownership = currentDeliveryOwnership();
+        checks.push(await ownership!.verify());
+        await new Promise<void>(r => (proceed = r));
+        // Past the confirmation window, as after the process was paused.
+        await new Promise(r => setTimeout(r, 1_100));
+        checks.push(await ownership!.verify());
+        return { ok: true };
+      });
+      const { route, restore } = await startWith(async () => ({ mastra: a }), { leaseRenewIntervalMs: 60_000 });
+      const ack = vi.fn().mockResolvedValue(undefined);
+      const extend = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+      await route(event('x'), ack, vi.fn(), extend);
+      await vi.waitFor(() => expect(checks).toEqual([true]));
+      // The first check asks the broker: being handed the event is not a broker confirmation.
+      expect(extend).toHaveBeenCalledTimes(1);
+      proceed();
+      await vi.waitFor(() => expect(ack).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+      expect(checks).toEqual([true, false]);
+      expect(ownership!.isLost()).toBe(true);
+      expect(currentDeliveryOwnership()).toBeUndefined();
       restore();
     });
 

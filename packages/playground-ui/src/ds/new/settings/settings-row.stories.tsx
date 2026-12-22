@@ -1,9 +1,12 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { expect } from 'storybook/test';
 import { SettingsContainer, SettingsRow } from './index';
 import { Button } from '@/ds/components/Button';
 import { Combobox } from '@/ds/components/Combobox';
+import { Field } from '@/ds/components/Field';
 import { Input } from '@/ds/components/Input';
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from '@/ds/components/InputGroup';
+import { InputNumber, InputNumberGroup, InputNumberInput } from '@/ds/components/InputNumber';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
 import { Switch } from '@/ds/components/Switch';
 import { ThemeProvider } from '@/ds/components/ThemeProvider';
@@ -48,6 +51,85 @@ export const Default: Story = {
       <Combobox options={models} value="google/gemini-3.5-flash" />
     </SettingsRow>
   ),
+};
+
+/** The width every field you type in takes beside its label (13.75rem), wrapped or not. */
+const FIELD_WIDTH_PX = 220;
+
+/**
+ * Fields you type in share one width set by the row, wrapped or not. Below `sm` the control column takes the row's
+ * width and a combobox fills it. A width class on the field still wins.
+ */
+export const FieldWidths: Story = {
+  render: () => (
+    <>
+      <SettingsRow label="Text field">
+        <Input aria-label="Text field" defaultValue="/api" />
+      </SettingsRow>
+      <SettingsRow label="Input group">
+        <InputGroup>
+          <InputGroupAddon>
+            <InputGroupText>$</InputGroupText>
+          </InputGroupAddon>
+          <InputGroupInput aria-label="Input group" defaultValue="50" />
+        </InputGroup>
+      </SettingsRow>
+      <SettingsRow label="Number field">
+        <InputNumber defaultValue={3}>
+          <InputNumberGroup>
+            <InputNumberInput aria-label="Number field" />
+          </InputNumberGroup>
+        </InputNumber>
+      </SettingsRow>
+      <SettingsRow label="Combobox">
+        <Combobox options={models} value="google/gemini-3.5-flash" aria-label="Combobox" />
+      </SettingsRow>
+      <SettingsRow label="Wrapped in a field">
+        <Field>
+          <Input aria-label="Wrapped in a field" defaultValue="/api" />
+        </Field>
+      </SettingsRow>
+      <SettingsRow label="Wrapped number field">
+        <div>
+          <InputNumber defaultValue={3}>
+            <InputNumberGroup>
+              <InputNumberInput aria-label="Wrapped number field" />
+            </InputNumberGroup>
+          </InputNumber>
+        </div>
+      </SettingsRow>
+      <SettingsRow label="Own width">
+        <Input aria-label="Own width" className="w-40" defaultValue="5" />
+      </SettingsRow>
+    </>
+  ),
+  play: async ({ canvas }) => {
+    /** The field's outer surface: the group or combobox around an input, or the input itself. */
+    const surface = (name: string) => {
+      const input = canvas.getByRole(name === 'Combobox' ? 'combobox' : 'textbox', { name });
+      return input.closest('[data-slot=input-group],[data-slot=input-number],[data-slot=combobox-input]') ?? input;
+    };
+    const width = (name: string) => surface(name).getBoundingClientRect().width;
+    const shared = [
+      'Text field',
+      'Input group',
+      'Number field',
+      'Combobox',
+      'Wrapped in a field',
+      'Wrapped number field',
+    ];
+
+    if (window.matchMedia('(min-width: 40rem)').matches) {
+      for (const name of shared) {
+        await expect({ name, width: width(name) }).toEqual({ name, width: FIELD_WIDTH_PX });
+      }
+    } else {
+      // Stacked: the combobox fills the control column instead of collapsing to its chevron.
+      const column = surface('Combobox').parentElement?.getBoundingClientRect().width;
+      await expect(width('Combobox')).toBe(column);
+    }
+    await expect(width('Own width')).toBe(160);
+  },
 };
 
 /** Selects and comboboxes beside the label share one width set by the row; other controls keep their own. */

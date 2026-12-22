@@ -245,6 +245,26 @@ describe('WorkflowEventProcessor — scheduled default-engine fires (#18807)', (
     await mastra.shutdown();
   });
 
+  it('applies input schema defaults to a scheduled evented-engine fire', async () => {
+    const inputSchema = z.object({ n: z.number(), limit: z.number().default(10) });
+    const wf = createEventedWorkflow({ id: 'nightly', inputSchema, outputSchema: z.any() });
+    wf.then(
+      createEventedStep({
+        id: 'record',
+        inputSchema,
+        outputSchema: z.any(),
+        execute: async ({ inputData }) => inputData,
+      }) as any,
+    ).commit();
+    const { mastra, stepRuns } = await setup(wf);
+
+    await mastra.handleWorkflowEvent(makeStartEvent({ scheduleTrigger: trigger(), inputData: { n: 7 } }));
+
+    expect((stepRuns()[0]?.data as any)?.prevResult?.output).toEqual({ n: 7, limit: 10 });
+
+    await mastra.shutdown();
+  });
+
   it('keeps stepping marked starts that belong to a parent workflow through the evented engine', async () => {
     const execute = vi.fn<StepExecute>(async ({ inputData }) => inputData);
     const wf = buildDefaultWorkflow(execute);

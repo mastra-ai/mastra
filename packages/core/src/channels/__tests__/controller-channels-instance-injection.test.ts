@@ -46,6 +46,7 @@ import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage/mock';
 import { AgentChannels } from '../agent-channels';
 import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from '../output-processor';
+import { markNewChannelThread } from '../thread-link-processor';
 
 const FORK_SECRET = 'FORK_SECRET_MUST_NOT_REACH_SLACK';
 const PARENT_TEXT = 'Parent reply to the channel.';
@@ -211,5 +212,81 @@ describe('controller-channels instance injection: forked-subagent render-key cle
     // inherited the render key, yet FORK_SECRET never posted — proving the forked
     // context cleared CHAT_CHANNEL_RENDER_CONTEXT_KEY.
     expect(allPostedText(adapter, chatThread)).not.toContain(FORK_SECRET);
+  }, 40_000);
+
+  // The parent run opened the channel thread, so its request context carries the new-thread marker.
+  // A fork copies that context and runs on the parent agent, whose thread link processor would add
+  // the link to the fork's own answer when reply text is shown.
+  it('keeps the thread link out of a forked subagent started from a new channel thread', async () => {
+    const adapter = createMockAdapter('discord');
+    const store = new InMemoryStore();
+    const memory = new MockMemory({ storage: store });
+    const parentAgent = new Agent({
+      id: 'parent-agent',
+      name: 'parent-agent',
+      instructions: 'parent',
+      model: createTextModel(FORK_SECRET),
+      memory,
+    });
+    const channels = new AgentChannels({
+      adapters: { discord: { adapter, threadLink: () => 'https://app.test/threads/parent' } },
+    });
+    parentAgent.setChannels(channels);
+
+    const memStore = (await store.getStore('memory'))!;
+    await memStore.saveThread({
+      thread: {
+        id: 'parent-thread',
+        resourceId: 'parent-resource',
+        title: 'parent',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        metadata: { channel_platform: 'discord', channel_externalThreadId: 'chan-1:t-proof' },
+      },
+    } as any);
+    const subagentTool = createSubagentTool({
+      subagents: [
+        { id: 'explore', name: 'Explore', description: 'Explore', instructions: 'Be exploratory.', forked: true },
+      ],
+      resolveModel: (m: string) => m,
+      fallbackModelId: 'openai/gpt-4o',
+      getParentAgent: () => parentAgent,
+      getParentModelId: () => 'openai/gpt-4o',
+      cloneThreadForFork: async ({
+        sourceThreadId,
+        resourceId,
+        title,
+      }: {
+        sourceThreadId: string;
+        resourceId: string;
+        title?: string;
+      }) => memory.cloneThread({ sourceThreadId, resourceId, title }).then(r => r.thread),
+    } as any);
+
+    const chatThread = createChatThread(adapter, 'chan-1:t-proof');
+    const events: any[] = [];
+    const forkParentContext = new RequestContext();
+    forkParentContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, channels._buildRenderContext(chatThread as any, 'discord'));
+    forkParentContext.set('channel', { platform: 'discord', isDM: true });
+    markNewChannelThread(forkParentContext);
+    forkParentContext.set('controller', {
+      threadId: 'parent-thread',
+      resourceId: 'parent-resource',
+      emitEvent: (event: unknown) => events.push(event),
+    });
+
+    const result = await (subagentTool as any).execute(
+      { agentType: 'explore', task: 'do sub work', forked: true },
+      {
+        requestContext: forkParentContext,
+        agent: { toolCallId: 'tc-fork', flushMessages: async () => {} },
+        workspace: createMockWorkspace(),
+      },
+    );
+
+    expect(result.isError).toBe(false);
+    expect(result.content).toBe(FORK_SECRET);
+    const streamed = events.filter(event => event.type === 'subagent_text_delta').map(event => event.textDelta);
+    expect(streamed.join('')).toBe(FORK_SECRET);
   }, 40_000);
 });

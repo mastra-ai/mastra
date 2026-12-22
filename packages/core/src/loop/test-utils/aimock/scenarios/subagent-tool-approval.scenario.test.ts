@@ -148,6 +148,11 @@ describeForAllEngines(
         };
       });
 
+      // The supervisor's approval names the sub-agent's call. It carries no copy of the sub-agent's
+      // approval as a suspend payload: that copy would skip the transcript redaction of its args.
+      expect(approval).not.toHaveProperty('suspendPayload');
+      expect(entry).not.toHaveProperty('suspendPayload');
+
       return { agent, memory, executions, approval: approval!, entry, thread, resource };
     }
 

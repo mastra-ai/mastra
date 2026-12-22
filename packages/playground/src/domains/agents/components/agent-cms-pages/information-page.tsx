@@ -31,7 +31,7 @@ export function InformationPage() {
           <FieldError>{errors.name?.message}</FieldError>
         </Field>
 
-        <Field invalid={Boolean(errors.description)} disabled={readOnly} className="pb-8">
+        <Field invalid={Boolean(errors.description)} disabled={readOnly} className="mb-8">
           <FieldLabel>Description</FieldLabel>
           <Textarea placeholder="Describe what this agent does" {...register('description')} />
           <FieldError>{errors.description?.message}</FieldError>

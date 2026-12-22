@@ -21,11 +21,12 @@ export const FoundationPage = ({
   noteAside,
   children,
 }: FoundationPageProps) => (
-  <div className="max-w-320 bg-background px-5 sm:px-8">
+  <div className="max-w-320 bg-background px-6 sm:px-8">
+    {/* Same columns and gap as FoundationSection, so the title lines up with every section's content. */}
     <header
       className={cn(
-        'grid gap-5 border-y border-border py-6 sm:py-8',
-        aside ? 'sm:grid-cols-[10rem_minmax(0,1fr)_auto]' : 'sm:grid-cols-[10rem_minmax(0,1fr)]',
+        'grid gap-4 border-y border-border py-6 sm:py-8 lg:gap-6',
+        aside ? 'lg:grid-cols-[9rem_minmax(0,1fr)_auto]' : 'lg:grid-cols-[9rem_minmax(0,1fr)]',
       )}
     >
       <Txt variant="meta" font="mono" tone="muted" className="uppercase">
@@ -45,7 +46,7 @@ export const FoundationPage = ({
     {children}
 
     {(note || noteAside) && (
-      <footer className="flex flex-col gap-1 py-5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-8">
+      <footer className="flex flex-col gap-1 py-6 sm:flex-row sm:items-baseline sm:justify-between sm:gap-8">
         {note && <Txt variant="caption">{note}</Txt>}
         {noteAside && (
           <Txt variant="caption" tone="muted">
@@ -66,7 +67,7 @@ interface FoundationSectionProps {
 
 export const FoundationSection = ({ label, description, surface = 'canvas', children }: FoundationSectionProps) => (
   <section
-    className={cn('border-b border-border py-8', surface === 'sidebar' && '-mx-5 bg-sidebar px-5 sm:-mx-8 sm:px-8')}
+    className={cn('border-b border-border py-8', surface === 'sidebar' && '-mx-6 bg-sidebar px-6 sm:-mx-8 sm:px-8')}
   >
     <div className="flex flex-col gap-4 lg:grid lg:grid-cols-[9rem_minmax(0,1fr)] lg:gap-6">
       <div className="flex flex-col gap-1">
@@ -77,7 +78,7 @@ export const FoundationSection = ({ label, description, surface = 'canvas', chil
           {description}
         </Txt>
       </div>
-      <div className="flex min-w-0 flex-col gap-5">{children}</div>
+      <div className="flex min-w-0 flex-col gap-6">{children}</div>
     </div>
   </section>
 );

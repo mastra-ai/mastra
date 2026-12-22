@@ -31,7 +31,9 @@ export const SuggestedPromptList = ({ prompts }: SuggestedPromptListProps) => {
         >
           <Button
             variant="ghost"
-            className="h-auto w-full justify-start py-2 text-left whitespace-normal"
+            align="start"
+            wrap
+            className="w-full"
             disabled={isDisabled}
             onClick={() => void send({ message: prompt })}
           >

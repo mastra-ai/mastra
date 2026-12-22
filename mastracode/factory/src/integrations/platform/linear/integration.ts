@@ -2,16 +2,17 @@ import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 import type { MastraWorker } from '@mastra/core/worker';
-
 import { loose } from '../../../routes/route.js';
+
 import type { RouteAuth } from '../../../routes/route.js';
+import { assertNoRuleOverrides } from '../../../rules/event-rules.js';
 import type { FactoryProjectsStorage } from '../../../storage/domains/projects/base.js';
 import type { IntegrationContext, IntegrationTools } from '../../base.js';
 import { IssueReconcileWorker } from '../../issue-reconcile-worker.js';
 import type { IssueReconciler } from '../../issue-reconciler.js';
 import { buildLinearAgentTools } from '../../linear/agent-tools.js';
-import type { LinearEventRules, LinearRuleOverrides } from '../../linear/default-rules.js';
-import { resolveLinearRules } from '../../linear/default-rules.js';
+import type { LinearEventRules } from '../../linear/default-rules.js';
+import { defaultLinearRules } from '../../linear/default-rules.js';
 import type {
   LinearConnectionCheck,
   LinearIntegration,
@@ -42,7 +43,6 @@ export type { DecodedSource } from './source-id.js';
 const PLATFORM_SCOPE = 'read,comments:create';
 
 export interface PlatformLinearIntegrationConfig {
-  rules?: LinearRuleOverrides;
   connect?: PlatformConnectOption;
 }
 
@@ -85,7 +85,8 @@ export class PlatformLinearIntegration extends PlatformConnectIntegration {
       connectProviders: [{ provider: 'linear', integrationId: 'linear' }],
       ...(intervalMs ? { reconcileIntervalMs: intervalMs } : {}),
     });
-    this.#rules = resolveLinearRules(config.rules);
+    assertNoRuleOverrides('PlatformLinearIntegration', config);
+    this.#rules = defaultLinearRules;
     this.#endpointHost = new URL(this.connect.baseUrl).host;
     this.#migration = new PlatformLinearMigration({
       connect: () => this.connect,

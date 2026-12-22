@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { LocalFilesystem, Workspace } from '@mastra/core/workspace';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
-import { MongoDBVector } from './';
+import { MongoDBVector } from './index';
 
 /**
  * Workspace search driven entirely by MongoDB: the Workspace is built with no embedder, so every

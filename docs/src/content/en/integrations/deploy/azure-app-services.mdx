@@ -111,9 +111,16 @@ In these steps, you'll connect your Azure App Service to your GitHub repository 
 
 ## Verify your deployment
 
-Once the build is successful, wait a few moments for the application to start. You can access your deployed application using the default URL provided in the **Overview** tab in the Azure portal. Your application will be available at `https://<your-app-name>.azurewebsites.net`.
+Once the build is successful, wait a few moments for the application to start. Copy the default URL from the **Overview** tab in the Azure portal, for example `https://<your-app-name>.azurewebsites.net`, and call the health check and the agents endpoint:
 
-Copy the URL from the Azure portal and visit `https://<your-app-name>.azurewebsites.net/api/agents` in your browser. The response is a JSON list of your agents.
+```bash
+curl https://<your-app-name>.azurewebsites.net/health
+curl https://<your-app-name>.azurewebsites.net/api/agents
+```
+
+The health check returns `{"success":true}`. The agents endpoint returns a JSON object keyed by agent ID with one entry for each agent registered on your `Mastra` instance. If you configured authentication, add your credentials to the second request, for example an `Authorization: Bearer <token>` header.
+
+If the requests fail, open **Log stream** in the Azure portal to see the application's startup output.
 
 You can now call your Mastra endpoints over HTTP.
 

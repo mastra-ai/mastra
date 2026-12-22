@@ -13,7 +13,7 @@
  * anything else degrades to `unknown`.
  */
 
-import type { JSONSchema7, JSONSchema7Definition, JSONSchema7TypeName } from 'json-schema';
+import type { JSONSchema7, JSONSchema7Definition } from 'json-schema';
 import type { ToolsInput } from '../../agent/types';
 import { isStandardSchemaWithJSON, standardSchemaToJSONSchema } from '../../schema';
 import type { StandardSchemaWithJSON } from '../../schema';
@@ -42,7 +42,18 @@ export function jsonSchemaToTsString(schema: JSONSchema7Definition | undefined):
     return union.map(jsonSchemaToTsString).join(' | ');
   }
 
-  const type = normalizeType(schema.type);
+  // e.g. ['string', 'null'] -> string | null
+  if (Array.isArray(schema.type)) {
+    if (!schema.type.length) return 'unknown';
+    const members = schema.type.map(type => {
+      if (type === 'object') return objectType(schema);
+      if (type === 'array') return arrayType(schema);
+      return jsonSchemaToTsString({ type });
+    });
+    return [...new Set(members)].join(' | ');
+  }
+
+  const type = schema.type;
 
   if (type === 'object' || schema.properties) {
     return objectType(schema);
@@ -64,15 +75,6 @@ export function jsonSchemaToTsString(schema: JSONSchema7Definition | undefined):
     default:
       return 'unknown';
   }
-}
-
-function normalizeType(type: JSONSchema7['type']): JSONSchema7TypeName | undefined {
-  if (Array.isArray(type)) {
-    // e.g. ['string', 'null'] — caller folds null in via nullability; pick the
-    // first non-null for the base type.
-    return type.find(t => t !== 'null');
-  }
-  return type;
 }
 
 function objectType(schema: JSONSchema7): string {
@@ -110,12 +112,17 @@ function arrayType(schema: JSONSchema7): string {
   return isTopLevelUnion(inner) ? `Array<${inner}>` : `${inner}[]`;
 }
 
-/** True if `ts` is a union at the top level (a ` | ` not nested in braces/brackets). */
+/** True if `ts` is a union at the top level (a ` | ` not nested in braces/brackets or inside a quoted key/literal). */
 function isTopLevelUnion(ts: string): boolean {
   let depth = 0;
   for (let i = 0; i < ts.length; i++) {
     const c = ts[i];
-    if (c === '{' || c === '[' || c === '(' || c === '<') depth++;
+    if (c === '"') {
+      // Skip the JSON-quoted string, including escaped quotes
+      for (i++; i < ts.length && ts[i] !== '"'; i++) {
+        if (ts[i] === '\\') i++;
+      }
+    } else if (c === '{' || c === '[' || c === '(' || c === '<') depth++;
     else if (c === '}' || c === ']' || c === ')' || c === '>') depth--;
     else if (c === '|' && depth === 0) return true;
   }

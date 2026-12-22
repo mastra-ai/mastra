@@ -35,11 +35,10 @@ export function WorkspaceFilesToggle() {
         side="bottom"
         sideOffset={8}
         style={cardWidthStyle}
-        className={cn(
-          'flex flex-col overflow-hidden p-0 transition-[width,height] duration-360 ease-out-custom [interpolate-size:allow-keywords] motion-reduce:transition-none',
-          cardRadiusClass,
-          popoverSizeClass[size],
-        )}
+        padding="flush"
+        fill
+        animateSize
+        className={cn(cardRadiusClass, popoverSizeClass[size])}
       >
         <WorkspaceFilesContent visible={open} onSizeChange={setSize} />
       </PopoverContent>

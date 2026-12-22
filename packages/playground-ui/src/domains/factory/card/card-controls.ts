@@ -33,9 +33,10 @@ interface CardControlsInput {
   sessionHolds?: boolean;
   /** Why the card's board run gave up on it, when it did. */
   attentionReason?: string;
+  interrupted?: boolean;
   onApproveProposal: (decisionId: string) => void;
   onRetryDecision: (decisionId: string) => void;
-  onMove: (toStage: string) => void;
+  onMove: (toStage: string, options?: { reenter: true }) => void;
 }
 
 /** What a card says about itself and the buttons it offers, wherever it renders. */
@@ -53,6 +54,7 @@ export function cardControls({
   sessionStatus,
   sessionHolds,
   attentionReason,
+  interrupted,
   onApproveProposal,
   onRetryDecision,
   onMove,
@@ -76,6 +78,16 @@ export function cardControls({
     held: awaitsTriageDecision(item, columnStage, definition),
     attentionReason,
   });
+  // A phase run the board stopped retrying runs again, whatever made the board give up; this Retry takes
+  // the place of a failed decision's own.
+  const retryPhase = interrupted && state.status.kind !== 'waiting' && state.owner.kind === 'free';
+  if (retryPhase && transitionReason === undefined) {
+    state.status = {
+      kind: 'error',
+      label: attentionReason ?? 'Factory stopped retrying this run',
+      ...(state.status.kind === 'error' && state.status.detail ? { detail: state.status.detail } : {}),
+    };
+  }
   const { status } = state;
   const run = cardPrimaryAction({
     item,
@@ -92,10 +104,12 @@ export function cardControls({
   // release, so it stays on the card beside a finished triage session.
   const actions = cardActions({
     state,
-    retry: retryButton({
-      decisionId: status.kind === 'error' ? status.retryDecisionId : undefined,
-      onRetry: onRetryDecision,
-    }),
+    retry: retryPhase
+      ? { label: 'Retry', ariaLabel: 'Run this phase again', start: () => onMove(columnStage, { reenter: true }) }
+      : retryButton({
+          decisionId: status.kind === 'error' ? status.retryDecisionId : undefined,
+          onRetry: onRetryDecision,
+        }),
     run,
   });
   return { moves, proposedRunLabel: proposedRun?.label, state, actions };

@@ -1,11 +1,10 @@
-import { useState } from 'react';
 import type { ReactNode } from 'react';
 
 import type { TraceSearchResult } from '../../../hooks/use-trace-search';
 import type { TraceUsageSummary } from '../../../trace-list-columns';
 import type { TraceNavigation } from '../../trace-navigation';
-import { TracePanel, useTracePanelSide } from '../../trace-panel';
-import type { TracePanelSpan, TraceSideView, TraceSpanView } from '../../trace-panel';
+import { TracePanel } from '../../trace-panel';
+import type { TraceMainView, TracePanelSpan, TraceSpanView } from '../../trace-panel';
 import type { TraceStreamingTimings } from '../../trace-span-timeline';
 import { getTraceRootSpan } from '../../trace-thread-context';
 import { FixtureTraceSlot } from './fixture-trace-slot';
@@ -43,17 +42,21 @@ export interface FullTracePanelProps {
   anchorSpanId?: string;
   entityType?: string | null;
   showUnavailableFeaturesMsg?: boolean;
-  scoresTabSlot?: (args: { traceId: string; rootSpanId: string | undefined }) => ReactNode;
-  scoresTabBadge?: ReactNode;
-  feedbackTabSlot?: (args: { traceId: string }) => ReactNode;
-  feedbackTabBadge?: ReactNode;
+  /** The trace's scores, shown in the toolbar's Scores popover. */
+  scoresSlot?: (args: { traceId: string; rootSpanId: string | undefined }) => ReactNode;
+  scoresCount?: number;
+  /** The trace's feedback thread, shown in the toolbar's Feedback popover. */
+  feedbackSlot?: (args: { traceId: string }) => ReactNode;
+  feedbackCount?: number;
   featuredSpanIds?: string[];
-  messagesPanelSlot?: ReactNode;
-  sideHeaderActions?: (options: { compact: boolean }) => ReactNode;
+  /** The agent turn, offered as the main column's Messages tab. */
+  messagesSlot?: ReactNode;
+  /** At the end of the main column's tab row (e.g. "Open full thread"). */
+  mainActions?: ReactNode;
   spanView?: TraceSpanView;
   onSpanViewChange?: (view: TraceSpanView) => void;
-  sideView?: TraceSideView;
-  onSideViewChange?: (view: TraceSideView) => void;
+  mainView?: TraceMainView;
+  onMainViewChange?: (view: TraceMainView) => void;
   spanPanelSlot?: ReactNode;
 }
 
@@ -88,28 +91,26 @@ export function FullTracePanel({
   anchorSpanId,
   entityType,
   showUnavailableFeaturesMsg = true,
-  scoresTabSlot,
-  scoresTabBadge,
-  feedbackTabSlot,
-  feedbackTabBadge,
+  scoresSlot,
+  scoresCount,
+  feedbackSlot,
+  feedbackCount,
   featuredSpanIds,
-  messagesPanelSlot,
-  sideHeaderActions,
-  sideView: controlledSideView,
-  onSideViewChange,
+  messagesSlot,
+  mainActions,
+  mainView,
+  onMainViewChange,
   spanView,
   onSpanViewChange,
   spanPanelSlot,
 }: FullTracePanelProps) {
   const { spans } = useFixtureTrace(givenSpans);
   const isOnTracePage = placement === 'trace-page';
-  const [ownSideView, setOwnSideView] = useState<string>();
   const rootSpanId = getTraceRootSpan(spans, anchorSpanId)?.spanId;
   const showUnavailableNotice =
     !isOnTracePage && !onEvaluateTrace && !onSaveAsDatasetItem && showUnavailableFeaturesMsg;
   const download = onDownloadTrace && <TracePanel.DownloadButton onDownload={onDownloadTrace} />;
   const score = onEvaluateTrace && <TracePanel.ScoreButton onClick={onEvaluateTrace} />;
-  const hasSide = !!(messagesPanelSlot || feedbackTabSlot || scoresTabSlot);
 
   return (
     <TracePanel
@@ -123,11 +124,8 @@ export function FullTracePanel({
       onSearchQueryChange={onSearchQueryChange}
       spanView={spanView}
       onSpanViewChange={onSpanViewChange}
-      sideView={controlledSideView ?? ownSideView}
-      onSideViewChange={view => {
-        setOwnSideView(view);
-        if (view === 'messages' || view === 'feedback' || view === 'scores') onSideViewChange?.(view);
-      }}
+      mainView={mainView}
+      onMainViewChange={onMainViewChange}
       onClose={onClose}
       navigation={navigation}
     >
@@ -138,72 +136,56 @@ export function FullTracePanel({
         banner={headerSlot}
         header={
           isOnTracePage ? (
-            <TracePanel.Header
-              title={<TracePanel.PageHeading usage={usage} />}
-              actions={
-                <>
-                  {headerActionsSlot}
-                  {score}
-                  {download}
-                </>
-              }
-            />
+            <TracePanel.Header title={<TracePanel.PageHeading usage={usage} />} />
           ) : (
             <TracePanel.Header
               navigation={<TracePanel.Navigation onPrevious={onPrevious} onNext={onNext} />}
               title={<TracePanel.TraceId />}
-              actions={
-                <>
-                  {headerActionsSlot}
-                  {score}
-                  {onSaveAsDatasetItem && <TracePanel.DatasetButton onSaveAsDatasetItem={onSaveAsDatasetItem} />}
-                  <TracePanel.OpenPageButton />
-                  {download}
-                  <TracePanel.CloseButton />
-                </>
+              meta={
+                <FixtureTraceSlot skeleton={<TracePanel.MetaSkeleton />}>
+                  <TracePanel.Meta
+                    entity={<TracePanel.Entity />}
+                    status={<TracePanel.Status />}
+                    stats={<TracePanel.Stats usage={usage} />}
+                  />
+                </FixtureTraceSlot>
               }
+              actions={<TracePanel.CloseButton />}
             />
           )
         }
-        summary={
-          !isOnTracePage && (
-            <FixtureTraceSlot skeleton={<TracePanel.SummarySkeleton />}>
-              <TracePanel.Summary
-                entity={<TracePanel.Entity />}
-                status={<TracePanel.Status />}
-                stats={<TracePanel.Stats usage={usage} />}
-              />
-            </FixtureTraceSlot>
-          )
+        toolbar={
+          <TracePanel.Toolbar
+            end={
+              <>
+                {!isOnTracePage && onSaveAsDatasetItem && (
+                  <TracePanel.DatasetButton onSaveAsDatasetItem={onSaveAsDatasetItem} />
+                )}
+                {!isOnTracePage && <TracePanel.OpenPageButton />}
+                {download}
+              </>
+            }
+          >
+            {headerActionsSlot}
+            {scoresSlot && traceId ? (
+              <TracePanel.Scores count={scoresCount} action={score}>
+                {scoresSlot({ traceId, rootSpanId })}
+              </TracePanel.Scores>
+            ) : (
+              score
+            )}
+            {feedbackSlot && traceId && (
+              <TracePanel.Feedback count={feedbackCount}>{feedbackSlot({ traceId })}</TracePanel.Feedback>
+            )}
+          </TracePanel.Toolbar>
         }
         body={
           <TracePanel.Body
-            side={
-              hasSide && (
-                <FixtureTraceSlot skeleton={<TracePanel.SideSkeleton />}>
-                  <TracePanel.Side actions={sideHeaderActions && <SideHeaderActions render={sideHeaderActions} />}>
-                    {messagesPanelSlot && (
-                      <TracePanel.SideView value="messages">{messagesPanelSlot}</TracePanel.SideView>
-                    )}
-                    {feedbackTabSlot && traceId && (
-                      <TracePanel.SideView value="feedback" count={feedbackTabBadge}>
-                        {feedbackTabSlot({ traceId })}
-                      </TracePanel.SideView>
-                    )}
-                    {scoresTabSlot && traceId && (
-                      <TracePanel.SideView value="scores" count={scoresTabBadge}>
-                        {scoresTabSlot({ traceId, rootSpanId })}
-                      </TracePanel.SideView>
-                    )}
-                  </TracePanel.Side>
-                </FixtureTraceSlot>
-              )
-            }
             main={
               <TracePanel.Main
-                toolbar={
-                  <TracePanel.SpansToolbar search={<TracePanel.Search />} actions={<TracePanel.SpanViewSwitch />} />
-                }
+                search={<TracePanel.Search />}
+                messages={messagesSlot}
+                actions={mainActions}
                 notices={
                   <>
                     {showUnavailableNotice && <TracePanel.UnavailableFeaturesNotice />}
@@ -227,10 +209,4 @@ export function FullTracePanel({
       />
     </TracePanel>
   );
-}
-
-/** The `sideHeaderActions` render prop, given the side column's width. */
-function SideHeaderActions({ render }: { render: (options: { compact: boolean }) => ReactNode }) {
-  const { compact } = useTracePanelSide();
-  return render({ compact });
 }

@@ -219,7 +219,11 @@ export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<v
         ctx.showInfo(`Notifications: ${mode}`);
       },
       onYoloChange: async enabled => {
-        await ctx.state.session.state.set({ yolo: enabled } as any);
+        try {
+          await ctx.state.session.state.set({ yolo: enabled } as any);
+        } catch (error) {
+          ctx.showError(error instanceof Error ? error.message : String(error));
+        }
       },
       onThinkingLevelChange: async level => {
         // Global default only — session overrides are managed via /think.

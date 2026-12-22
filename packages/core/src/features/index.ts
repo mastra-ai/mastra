@@ -22,6 +22,7 @@ export const coreFeatures = new Set<string>([
   'datasets',
   // Dataset item data can be permanently purged from history and linked experiment results.
   'dataset-item-purge',
+  'dataset-item-version-check',
   'observability:v1.13.2',
   'observability-delta-polling',
   // Shared span-type-aware input, output, and error preview formatting.
@@ -37,8 +38,11 @@ export const coreFeatures = new Set<string>([
   'knowledge-v2',
   // Knowledge schema 4 (pages, notes, stamps, mentions, pins) and its shared bound helpers.
   'knowledge-pages',
+  'knowledge-page-limits',
   // KnowledgeStorage.importers: importer bookkeeping beside the pages, and its error classes.
   'knowledge-importers',
+  'knowledge-sequences',
+  'knowledge-page-records-v1',
   // Experiments can be deleted, including experiments orphaned by dataset
   // deletion, and the deletion cascades to the experiment's observability traces.
   'experiment-deletion',
@@ -64,4 +68,8 @@ export const coreFeatures = new Set<string>([
   // on the request context (`carrySegmentSpans`), and every durable step ends
   // that pair instead of the run's first one (`segmentSpanData`).
   'durable-segment-spans',
+  // Channels accept a `dispatchAgent` hook that picks the agent for each
+  // thread. Older cores accept the option and ignore it, so channel providers
+  // must refuse it unless this flag is present.
+  'channel-dispatch-agent',
 ]);

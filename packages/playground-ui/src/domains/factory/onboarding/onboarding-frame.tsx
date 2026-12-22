@@ -30,7 +30,7 @@ export const OnboardingFrame = forwardRef<HTMLElement, OnboardingFrameProps>(fun
           </div>
           {headerEnd}
         </header>
-        <main ref={mainRef} className="mx-auto flex w-full max-w-[520px] flex-col gap-2 px-4 py-6 min-[900px]:px-5">
+        <main ref={mainRef} className="mx-auto flex w-full max-w-[520px] flex-col gap-2 px-4 py-6 min-[900px]:px-6">
           <Txt as="h1" variant="display" className="mb-4">
             {title}
           </Txt>

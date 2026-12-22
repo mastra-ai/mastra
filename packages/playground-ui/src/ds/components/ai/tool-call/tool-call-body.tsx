@@ -38,7 +38,7 @@ function CommandBody({ command, output }: { command: string; output?: string }) 
       <ToolCallCommand command={command} />
       {output && (
         // Reversed, the block starts at its end and stays on the latest line as output streams in.
-        <ToolCallMono copyText={output} className="flex flex-col-reverse text-muted-foreground">
+        <ToolCallMono copyText={output} className="flex flex-col-reverse">
           {output}
         </ToolCallMono>
       )}

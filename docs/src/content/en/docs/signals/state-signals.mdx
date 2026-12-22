@@ -62,7 +62,7 @@ Use [`computeStateSignal()`](/reference/processors/processor-interface#computest
 ```typescript title="src/mastra/processors/browser-state.ts"
 import type { ComputeStateSignalArgs, Processor } from '@mastra/core/processors'
 
-export const browserStateProcessor: Processor = {
+export const browserStateProcessor = {
   id: 'browser-state',
   stateId: 'browser',
   computeStateSignal(args: ComputeStateSignalArgs) {
@@ -85,7 +85,7 @@ export const browserStateProcessor: Processor = {
       ...(isDelta ? { delta: changed } : {}),
     }
   },
-}
+} satisfies Processor
 ```
 
 The browser-reading, comparison, cache-key, and description helpers in this example are application code you supply. Mastra provides `lastSnapshot` and `deltasSinceSnapshot`, loading them from message history if needed. Your processor uses them to decide what changed and what text to send.

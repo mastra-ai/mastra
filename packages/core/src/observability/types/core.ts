@@ -36,6 +36,7 @@ import type {
   StartSpanOptions,
   TracingContext,
   TracingEvent,
+  SpanFilteredEvent,
 } from './tracing';
 
 // ============================================================================
@@ -428,13 +429,14 @@ export enum SamplingStrategyType {
 }
 
 /**
- * Sampling strategy configuration
+ * Sampling strategy configuration.
+ * `type` accepts the `SamplingStrategyType` enum or its string value, for example `'ratio'`.
  */
 export type SamplingStrategy =
-  | { type: SamplingStrategyType.ALWAYS }
-  | { type: SamplingStrategyType.NEVER }
-  | { type: SamplingStrategyType.RATIO; probability: number }
-  | { type: SamplingStrategyType.CUSTOM; sampler: (options?: CustomSamplerOptions) => boolean };
+  | { type: `${SamplingStrategyType.ALWAYS}` }
+  | { type: `${SamplingStrategyType.NEVER}` }
+  | { type: `${SamplingStrategyType.RATIO}`; probability: number }
+  | { type: `${SamplingStrategyType.CUSTOM}`; sampler: (options?: CustomSamplerOptions) => boolean };
 
 /**
  * Options passed when using a custom sampler strategy
@@ -520,8 +522,8 @@ export interface ObservabilityInstanceConfig {
    * spanFilter: (span) => {
    *   // Drop all model chunks
    *   if (span.type === SpanType.MODEL_CHUNK) return false;
-   *   // Only keep tool calls that failed
-   *   if (span.type === SpanType.TOOL_CALL && span.attributes?.success) return false;
+   *   // Drop the calls of one tool
+   *   if (span.type === SpanType.TOOL_CALL && span.entityId === 'get-time') return false;
    *   return true;
    * }
    * ```
@@ -629,8 +631,23 @@ export interface ObservabilityExporter extends ObservabilityEvents {
   /** Exporter name */
   name: string;
 
+  /**
+   * Close a span whose start was exported and whose end was dropped. Exporters
+   * that only act on span ends skip it. Bridges get `releaseSpan` instead.
+   */
+  onSpanFilteredEvent?(event: SpanFilteredEvent): void | Promise<void>;
+
   /** Initialize exporter with tracing configuration and/or access to Mastra */
   init?(options: InitExporterOptions): void;
+
+  /**
+   * A span was rebuilt from a snapshot (`rebuildSpan`). It started elsewhere, usually in another
+   * process, so this exporter never saw its `span_started`. Exporters that track parents in memory
+   * register it here so the spans created under it in this process attach to it. The span itself
+   * is never started, ended or aborted through this exporter. Called at the rebuild and again
+   * before each span created under the rebuilt span, so an exporter may forget it in between.
+   */
+  onSpanRebuilt?(span: AnyExportedSpan): void | Promise<void>;
 
   /** Sets logger instance on the exporter.  */
   __setLogger?(logger: IMastraLogger): void;

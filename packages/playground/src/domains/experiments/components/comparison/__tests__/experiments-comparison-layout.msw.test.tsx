@@ -247,7 +247,7 @@ describe('experiments comparison table', () => {
     it('does not open the dataset item side panel', async () => {
       renderComparison();
       const trigger = await waitFor(() =>
-        within(sideOf('item-a', 'Baseline')).getByRole('button', { name: 'Show accuracy reason' }),
+        within(sideOf('item-a', 'Baseline')).getByRole('button', { name: 'Show Answer accuracy reason' }),
       );
 
       fireEvent.click(trigger);
@@ -264,7 +264,7 @@ describe('experiments comparison table', () => {
         ),
         // The trace drawer reads the whole trace: its tree, messages and tool results.
         http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(contenderTraceSpans)),
-        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () =>
           HttpResponse.json(scoresResponse([])),
         ),
         http.get(`${TEST_BASE_URL}/api/observability/feedback`, () => HttpResponse.json(contenderTraceFeedback)),
@@ -440,7 +440,9 @@ describe('experiments comparison table', () => {
       renderComparison();
 
       await waitFor(() => {
-        expect(within(sideOf('item-a', 'Contender 1')).getByRole('link', { name: 'Open accuracy' })).toBeTruthy();
+        expect(
+          within(sideOf('item-a', 'Contender 1')).getByRole('link', { name: 'Open Answer accuracy' }),
+        ).toBeTruthy();
       });
       // accuracy 0.9 against 0.5.
       expect(within(sideOf('item-a', 'Contender 1')).getByText('+80.0%')).toBeTruthy();
@@ -453,7 +455,7 @@ describe('experiments comparison table', () => {
       renderComparison();
 
       const trigger = await waitFor(() =>
-        within(sideOf('item-a', 'Baseline')).getByRole('button', { name: 'Show accuracy reason' }),
+        within(sideOf('item-a', 'Baseline')).getByRole('button', { name: 'Show Answer accuracy reason' }),
       );
       expect(screen.queryByText('Missing the country')).toBeNull();
 
@@ -468,9 +470,11 @@ describe('experiments comparison table', () => {
       renderComparison();
 
       await waitFor(() => {
-        expect(within(sideOf('item-a', 'Baseline')).getByRole('link', { name: 'Open relevancy' })).toBeTruthy();
+        expect(within(sideOf('item-a', 'Baseline')).getByRole('link', { name: 'Open Answer relevancy' })).toBeTruthy();
       });
-      expect(within(sideOf('item-a', 'Baseline')).queryByRole('button', { name: 'Show relevancy reason' })).toBeNull();
+      expect(
+        within(sideOf('item-a', 'Baseline')).queryByRole('button', { name: 'Show Answer relevancy reason' }),
+      ).toBeNull();
     });
   });
 
@@ -552,7 +556,7 @@ describe('experiments comparison table', () => {
 
       await waitFor(() => expect(requestedExperimentIds).toHaveLength(2));
       expect(await screen.findByRole('columnheader', { name: 'Items' })).toBeTruthy();
-      expect(screen.queryByText('Total cost')).toBeNull();
+      expect(screen.queryByText('Agent cost')).toBeNull();
     });
   });
 
@@ -562,12 +566,25 @@ describe('experiments comparison table', () => {
       renderComparison();
 
       const baseline = await findSummaryOf('Baseline');
-      await waitFor(() => expect(within(baseline).getByText('Total cost')).toBeTruthy());
+      await waitFor(() => expect(within(baseline).getByText('Agent cost')).toBeTruthy());
       expect(within(baseline).getByText('$0.002')).toBeTruthy();
 
       const contender = summaryOf('Contender 1');
       expect(within(contender).getByText('$0.003')).toBeTruthy();
       expect(within(contender).getByText('+100.0%')).toBeTruthy();
+    });
+
+    it("shows each experiment's judge cost apart from its agent cost", async () => {
+      useMetricsUsage();
+      renderComparison();
+
+      const baseline = await findSummaryOf('Baseline');
+      await waitFor(() => expect(within(baseline).getByText('Judge cost')).toBeTruthy());
+      expect(within(baseline).getByText('$0.004')).toBeTruthy();
+
+      const contender = summaryOf('Contender 1');
+      expect(within(contender).getByText('$0.002')).toBeTruthy();
+      expect(within(contender).getByText('-50.0%')).toBeTruthy();
     });
 
     it('reveals the absolute cost difference when the contender delta is focused', async () => {
@@ -621,7 +638,7 @@ describe('experiments comparison table', () => {
       renderComparison();
 
       await waitFor(() => expect(within(sideOf('item-a', 'Baseline')).getByText(/"Paris"/)).toBeTruthy());
-      expect(screen.queryByText('Total cost')).toBeNull();
+      expect(screen.queryByText('Agent cost')).toBeNull();
       expect(screen.queryByText('Cost')).toBeNull();
       expect(screen.queryByText('Total tokens')).toBeNull();
       expect(screen.queryByText('Tokens')).toBeNull();
@@ -721,11 +738,11 @@ describe('experiments comparison table', () => {
       renderWithPicker();
       await findItemRow('item-a');
 
-      await uncheck('accuracy');
+      await uncheck('Answer accuracy');
 
-      await waitFor(() => expect(termsOf(summaryOf('Baseline'))).not.toContain('accuracy'));
-      expect(termsOf(sideOf('item-a', 'Baseline'))).not.toContain('accuracy');
-      expect(termsOf(sideOf('item-a', 'Baseline'))).toContain('relevancy');
+      await waitFor(() => expect(termsOf(summaryOf('Baseline'))).not.toContain('Answer accuracy'));
+      expect(termsOf(sideOf('item-a', 'Baseline'))).not.toContain('Answer accuracy');
+      expect(termsOf(sideOf('item-a', 'Baseline'))).toContain('Answer relevancy');
     });
 
     it('keeps it hidden after the page is reopened', async () => {

@@ -45,7 +45,6 @@ export const THREAD_EXISTS_KEY = createRunScopeKey<boolean>('loop:threadExists')
 // --- Step-local tool/workspace mutations -----------------------------------
 
 export const STEP_TOOLS_KEY = createRunScopeKey<ToolSet>('loop:stepTools');
-export const REQUEST_TOOLS_KEY = createRunScopeKey<ToolSet>('loop:requestTools');
 export const STEP_ACTIVE_TOOLS_KEY = createRunScopeKey<string[]>('loop:stepActiveTools');
 export const STEP_WORKSPACE_KEY = createRunScopeKey<Workspace>('loop:stepWorkspace');
 export const TOOL_APPROVAL_VERDICTS_KEY = createRunScopeKey<Map<string, boolean>>('loop:toolApprovalVerdicts');
@@ -57,6 +56,9 @@ export const STEP_USAGE_KEY = createRunScopeKey<LanguageModelUsage | undefined>(
 /** Provider metadata of the current model step, carried and consumed like {@link STEP_USAGE_KEY}. */
 export const STEP_PROVIDER_METADATA_KEY = createRunScopeKey<ProviderMetadata | undefined>('loop:stepProviderMetadata');
 export const STEP_MODEL_MESSAGES_KEY = createRunScopeKey<ModelMessage[]>('loop:stepModelMessages');
+export const UPSTREAM_ERROR_MODEL_KEY = createRunScopeKey<{ error: Error; provider: string; modelId: string }>(
+  'loop:upstreamErrorModel',
+);
 /**
  * Response message the current step is writing into. A signal or a retry rotates the id
  * mid-iteration, so tool-emitted data chunks must use this instead of the run-level id.
@@ -91,6 +93,7 @@ export const INITIAL_SIGNAL_ECHOES_KEY = createRunScopeKey<CreatedAgentSignal[]>
 // --- Tool payload transform ------------------------------------------------
 
 export const TOOL_PAYLOAD_TRANSFORM_KEY = createRunScopeKey<ToolPayloadTransformPolicy>('loop:toolPayloadTransform');
+export const TOOL_SCHEMA_COMPAT_KEY = createRunScopeKey<boolean>('loop:toolSchemaCompat');
 
 export const CONTINUATION_STOP_CAUSE_KEY = createRunScopeKey<
   import('./shared/continuation-core').ContinuationStopCause | undefined
@@ -98,3 +101,9 @@ export const CONTINUATION_STOP_CAUSE_KEY = createRunScopeKey<
 
 export const DELEGATION_FAILURE_KEY =
   createRunScopeKey<import('../observability/types').SpanTermination>('loop:delegationFailure');
+
+/**
+ * Usage of the step whose error ends the run, set before `onError` is called: that step's usage
+ * reaches the run's total only after `onError` returns.
+ */
+export const FAILED_STEP_USAGE_KEY = createRunScopeKey<LanguageModelUsage>('loop:failedStepUsage');

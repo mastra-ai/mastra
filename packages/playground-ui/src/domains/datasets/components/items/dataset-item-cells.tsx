@@ -20,7 +20,7 @@ export function DatasetItemCells({ item }: { item: DatasetItem }) {
         )}
       </DataList.Cell>
       <DataList.Cell className="min-w-0">
-        <Txt as="span" variant="body-sm" tone="faint" className="block truncate">
+        <Txt as="span" variant="body-sm" tone="faint" truncate className="block">
           {formatDate(new Date(item.createdAt), 'date-time')}
         </Txt>
       </DataList.Cell>

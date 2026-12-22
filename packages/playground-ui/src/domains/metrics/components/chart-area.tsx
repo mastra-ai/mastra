@@ -59,7 +59,7 @@ function ChartEmpty({ message }: { message: string }) {
       <Ruler />
       <div className="flex items-center gap-3">
         <Ruler className="flex-1" />
-        <Txt as="span" variant="body-sm" tone="muted" className="max-w-[70%] text-center font-[450] text-balance">
+        <Txt as="span" variant="body-sm" tone="muted" align="center" wrap="balance" className="max-w-[70%]">
           {message}
         </Txt>
         <Ruler className="flex-1" />

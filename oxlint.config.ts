@@ -78,6 +78,7 @@ export default defineConfig({
     'react/jsx-boolean-value': ['error', 'never'],
     'react/self-closing-comp': 'error',
     'react/jsx-key': 'warn',
+    'mastra/no-directory-import': 'error',
     'mastra/import-order': [
       'error',
       {

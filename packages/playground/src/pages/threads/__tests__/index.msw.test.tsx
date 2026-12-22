@@ -8,7 +8,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw';
 import { Outlet, Route, Routes, useLocation } from 'react-router';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import ThreadsPage from '..';
+import ThreadsPage from '../index';
 import {
   emptyEntityNames,
   emptyEnvironments,
@@ -310,7 +310,7 @@ describe('Threads page', () => {
         http.get(`${TEST_BASE_URL}/api/mcp/v0/servers`, () => HttpResponse.json(emptyMcpServers)),
         http.post(TRACES_QUERY_URL, () => HttpResponse.json(supportThreadTurns)),
         http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(supportTurnSpans)),
-        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () =>
           HttpResponse.json(supportTurnScores),
         ),
       );

@@ -26,7 +26,7 @@ import { MockStore } from '../../storage/mock';
 import { ChunkFrom } from '../../stream/types';
 import { createEventedEngineTestSuite } from '../test-utils/evented-engine-suite';
 import { WorkflowEventProcessor } from './workflow-event-processor';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 // ============================================================================
 // Shared Test Suite (Evented Engine)
@@ -185,6 +185,112 @@ describe('Workflow (Evented Engine Specific)', () => {
       const result = await runWorkflow(workflow, id);
       expect(result.status).toBe('success');
       expect((result as any).state).toEqual({ first: 1, second: 1 });
+    });
+
+    describe('when a branch spreads the state into setState (#34091)', () => {
+      const looseState = z.record(z.string(), z.any());
+      const branch = (id: string, delayMs: number, execute: (context: any) => Promise<unknown>) =>
+        createStep({
+          id,
+          inputSchema: z.any(),
+          outputSchema: z.any(),
+          stateSchema: looseState,
+          execute: async context => {
+            await new Promise(resolve => setTimeout(resolve, delayMs));
+            return execute(context);
+          },
+        });
+      const flagger = (delayMs: number) =>
+        branch('flagger', delayMs, async ({ state, setState }) => {
+          await setState({ ...state, flagged: true });
+          return {};
+        });
+      const runBranches = async (
+        id: string,
+        branches: any[],
+        initialState: Record<string, unknown>,
+        resume?: { step: string },
+      ) => {
+        const workflow = createWorkflow({
+          id,
+          inputSchema: z.any(),
+          outputSchema: z.any(),
+          stateSchema: looseState,
+        });
+        (workflow as any).parallel(branches).commit();
+        const mastra = new Mastra({
+          workflows: { [id]: workflow },
+          storage: testStorage,
+          pubsub: new EventEmitterPubSub(),
+          logger: false,
+        });
+        await mastra.startWorkers();
+        try {
+          const run = await workflow.createRun();
+          const outputOptions = { includeState: true };
+          let result: any = await run.start({ inputData: {}, initialState, outputOptions });
+          if (resume) {
+            expect(result.status).toBe('suspended');
+            result = await run.resume({ step: resume.step, resumeData: { ok: true }, outputOptions } as any);
+          }
+          expect(result.status).toBe('success');
+          return result.state;
+        } finally {
+          await mastra.stopWorkers();
+        }
+      };
+
+      it.for([
+        ['spreading branch last', 5, 40],
+        ['spreading branch first', 40, 5],
+      ] as const)("keeps a sibling's changes (%s)", async ([name, counterDelay, flaggerDelay]) => {
+        const counter = branch('counter', counterDelay, async ({ state, setState }) => {
+          await setState({ ...state, count: state.count + 1, tags: [...state.tags, 'counted'] });
+          return {};
+        });
+        const state = await runBranches(`spread-${name.replaceAll(' ', '-')}`, [counter, flagger(flaggerDelay)], {
+          count: 0,
+          tags: [],
+        });
+        expect(state).toEqual({ count: 1, tags: ['counted'], flagged: true });
+      });
+
+      it('keeps a value the branch changed in place', async () => {
+        const mutator = branch('mutator', 5, async ({ state, setState }) => {
+          state.nested.items.push('added');
+          await setState({ ...state });
+          return {};
+        });
+        const other = branch('other', 40, async ({ setState }) => {
+          await setState({ flagged: true });
+          return {};
+        });
+        const state = await runBranches('spread-in-place', [mutator, other], { nested: { items: [] } });
+        expect(state).toEqual({ nested: { items: ['added'] }, flagged: true });
+      });
+
+      it('keeps a value the branch changed and then set back', async () => {
+        const setter = branch('setter', 40, async ({ state, setState }) => {
+          await setState({ ...state, count: 5 });
+          await setState({ ...state, count: 0 });
+          return {};
+        });
+        const state = await runBranches('spread-set-back', [setter, flagger(5)], { count: 0 });
+        expect(state).toEqual({ count: 0, flagged: true });
+      });
+
+      it('keeps what the branch set before it suspended', async () => {
+        const approver = branch('approver', 5, async ({ state, setState, resumeData, suspend }) => {
+          if (!resumeData) {
+            await setState({ ...state, asked: true });
+            return suspend({});
+          }
+          await setState({ ...state, approved: true });
+          return {};
+        });
+        const state = await runBranches('spread-resume', [approver, flagger(20)], { count: 0 }, { step: 'approver' });
+        expect(state).toEqual({ count: 0, asked: true, approved: true, flagged: true });
+      });
     });
 
     it('merges setState updates from multiple executed conditional branches', async () => {

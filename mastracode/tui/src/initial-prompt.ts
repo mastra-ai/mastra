@@ -1,7 +1,9 @@
-export const INITIAL_PROMPT_FLAG = '--tui-initial-prompt' as const;
+import { optionFlag, TUI_OPTIONS } from './cli-options.js';
+
+export const INITIAL_PROMPT_FLAG = optionFlag(TUI_OPTIONS.tuiInitialPrompt);
 export const INITIAL_PROMPT_ENV = 'MASTRACODE_TUI_INITIAL_PROMPT';
 
-export const TUI_PROMPT_FLAG = '--tui-prompt' as const;
+export const TUI_PROMPT_FLAG = optionFlag(TUI_OPTIONS.tuiPrompt);
 
 export type InitialPromptArgs = {
   /** argv with the flag and its value removed, so headless detection never mistakes the value for a prompt. */
@@ -94,7 +96,7 @@ export function initialMessageOptions(
   };
 }
 
-export const PACK_FLAG = '--pack' as const;
+export const PACK_FLAG = optionFlag(TUI_OPTIONS.pack);
 
 export type PackFlagArgs = {
   /** argv with `--pack` and its value removed. */

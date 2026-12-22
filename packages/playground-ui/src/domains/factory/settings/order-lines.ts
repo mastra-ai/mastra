@@ -1,7 +1,7 @@
 import type { IntakeDryRunResponse, IntakeRouteInfo, IntakeSkippedResponse } from '@mastra/client-js';
 
-import { isOpenedLane, boardRulesOf, ruleLines } from '..';
-import type { RuleEvent, RuleLine } from '..';
+import { isOpenedLane, boardRulesOf, ruleLines } from '../index';
+import type { RuleEvent, RuleLine } from '../index';
 
 /**
  * Each board's rules on the arrival triggers, with what they filed in the last 30 days, and those counts summed per

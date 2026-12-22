@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/v4';
-import { createStep, createWorkflow } from '..';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import type { Event } from '../../../events/types';
 import { Mastra } from '../../../mastra';
 import { MockStore } from '../../../storage/mock';
 import { computeScheduleDefinitionHash } from '../../scheduler/definition-hash';
+import { createStep, createWorkflow } from '../index';
 
 function makeStartEvent(workflowId: string, runId: string): Event {
   return {

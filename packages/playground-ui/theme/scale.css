@@ -3,7 +3,10 @@
      silently dropped every larger utility in the codebase (`max-w-120` on the
      list filters, `max-w-140` on page descriptions, `w-150`…). The enumeration
      was exactly this multiplier, so nothing moves — the missing rungs just
-     start resolving. Named rungs (`--spacing-control-*`) are declared below. */
+     start resolving. Named rungs (`--spacing-control-*`) are declared below.
+     Sizes may take any multiple; padding, margin and gap keep to the ladder
+     0 · px · 0.5 · 1 · 1.5 · 2 · 3 · 4 · 6 · 8 · 12 · 16, enforced by the
+     `playground-ui/spacing-scale` lint rule (oxlint/index.js). */
   --spacing: 0.25rem;
 
   --breakpoint-2xl: 1536px;

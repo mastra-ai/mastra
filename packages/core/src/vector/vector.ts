@@ -164,6 +164,13 @@ export abstract class MastraVector<Filter = VectorFilter> extends MastraBase {
    */
   abstract deleteVectors(params: DeleteVectorsParams<Filter>): Promise<void>;
 
+  /** Drop a never-reused generation, serializing against writes. Once this resolves,
+   * an upsert must not be able to recreate the index. Throw if absence is uncertain. */
+  disposeKnowledgeIndex?(input: { indexName: string }): Promise<void>;
+
+  /** Exact check in the default namespace. False means all requested IDs are absent; throw if unknown. */
+  hasKnowledgeVectors?(input: { indexName: string; ids: string[] }): Promise<boolean>;
+
   protected async validateExistingIndex(indexName: string, dimension: number, metric: string) {
     let info: IndexStats;
     try {

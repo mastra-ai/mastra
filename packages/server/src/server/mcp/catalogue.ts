@@ -31,21 +31,10 @@ type MCPTool = ReturnType<typeof createTool>;
 export type ToolAnnotations = { readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean };
 export type Args = Record<string, any>;
 type Execute = (args: Args, signal?: AbortSignal) => Promise<unknown>;
-/** What the model reads instead of the full output, when the caller renders the tool's app with it. */
-export type ModelSummary = (output: Args) => string;
 type AddOptions = {
   annotations?: ToolAnnotations;
   outputSchema?: JSONSchema7;
-  meta?: Record<string, unknown>;
-  summary?: ModelSummary;
 };
-
-const modelSummaries = new WeakMap<object, ModelSummary>();
-
-/** The summary a tool sends the model when its result is rendered in an MCP App, if it has one. */
-export function modelSummaryOf(tool: object | undefined): ModelSummary | undefined {
-  return tool ? modelSummaries.get(tool) : undefined;
-}
 
 /** What a toolset needs to register route-backed tools. Every call goes through `dispatchRoute`. */
 export interface CatalogueKit {
@@ -53,8 +42,6 @@ export interface CatalogueKit {
   requestContext: RequestContext;
   config: ResolvedBuiltinMCPConfig;
   capabilities: BuiltinMCPCapabilities;
-  /** `ui://` URIs of the MCP Apps the server ships, keyed by app; empty without `@mastra/mcp-apps-components`. */
-  apps: BuiltinMCPApps;
   /** Whether the caller may use the route in the selected toolsets, mode, and server capabilities. */
   offered(route: ServerRoute): boolean;
   /** Whether the caller may run the route from a tool (route RBAC and read-only mode), whether or not it has its own tool. */
@@ -99,11 +86,7 @@ export interface BuiltinMCPContext {
   waitUntil?: ServerContext['waitUntil'];
   /** The built-in MCP route, used to check `mcp:execute` with the same RBAC provider. */
   mcpRoute: ServerRoute;
-  /** `ui://` URIs of the MCP Apps the server ships. */
-  apps?: BuiltinMCPApps;
 }
-
-export type BuiltinMCPApps = { traceViewer?: string; observabilityExplorer?: string };
 
 /** A backing route's permission is a read when every permission it accepts has the `read` action. */
 function isReadRoute(route: ServerRoute): boolean {
@@ -307,13 +290,9 @@ export async function buildBuiltinMCPTools(
       description,
       inputSchema,
       outputSchema: options.outputSchema,
-      mcp: {
-        annotations: options.annotations ?? annotationsFor(route),
-        ...(options.meta ? { _meta: options.meta } : {}),
-      },
+      mcp: { annotations: options.annotations ?? annotationsFor(route) },
       execute: async (args, context) => execute((args ?? {}) as Args, context?.abortSignal),
     });
-    if (options.summary) modelSummaries.set(tools[name], options.summary);
   };
   const addOperation = (
     route: ServerRoute,
@@ -642,7 +621,6 @@ export async function buildBuiltinMCPTools(
     requestContext,
     config,
     capabilities,
-    apps: ctx.apps ?? {},
     offered,
     permitted,
     call,

@@ -145,7 +145,11 @@ function getPackagesToCheck() {
   }
 
   const packages: PackageInfo[] = [];
-  const defaultPackageRoots = [join(repoRoot, 'packages', 'server'), ...findPackageRoots(join(repoRoot, 'stores'))];
+  const defaultPackageRoots = [
+    join(repoRoot, 'packages', 'server'),
+    ...findPackageRoots(join(repoRoot, 'stores')),
+    ...findPackageRoots(join(repoRoot, 'pubsub')),
+  ];
 
   for (const packageRoot of defaultPackageRoots) {
     const packageInfo = getPackageInfo(packageRoot);

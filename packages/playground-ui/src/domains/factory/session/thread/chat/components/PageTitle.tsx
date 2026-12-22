@@ -13,7 +13,7 @@ function sessionRepository({ project, userSession }: SessionHostData) {
 
 /** Tab title for the open thread: the session card's reference (`PR #1567`, `ENG-123`), else the thread title. */
 export function PageTitle() {
-  const { factoryProjectId: factoryId, threadId, data } = useSessionHost();
+  const { factoryProjectId: factoryId, threadId, data, appTitle } = useSessionHost();
   const routeSessionId = useRouteSessionId();
   const { item } = useOpenSessionCard();
   const repository = sessionRepository(data);
@@ -28,6 +28,6 @@ export function PageTitle() {
     void data.onSessionTitleChanged(factoryId, routeSessionId, threadTitle);
   }, [data, factoryId, routeSessionId, threadTitle]);
 
-  useDocumentTitle(reference ?? threadTitle);
+  useDocumentTitle(reference ?? threadTitle, appTitle);
   return null;
 }

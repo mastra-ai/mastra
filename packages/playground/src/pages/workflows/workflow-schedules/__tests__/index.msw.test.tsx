@@ -2,7 +2,7 @@ import { screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Route, Routes } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
-import WorkflowSchedules from '..';
+import WorkflowSchedules from '../index';
 import { WORKFLOW_ID, weatherWorkflowSchedules } from './fixtures/schedules';
 import { TestLinkProvider } from '@/test/link-provider';
 import { server } from '@/test/msw-server';

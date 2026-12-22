@@ -121,104 +121,104 @@ Frontmatter accepts every option below except `handler`, which needs a function 
 
 <PropertiesTable
   content={[
-  {
-    name: 'cron',
-    type: 'string',
-    description: 'A 5-, 6-, or 7-part cron expression. Required.',
-  },
-  {
-    name: 'prompt',
-    type: 'string',
-    description: 'Message the agent runs on each fire. Set this or `handler`, not both.',
-    isOptional: true,
-  },
-  {
-    name: 'handler',
-    type: '(ctx) => AgentScheduleHandlerResult | null | undefined | void | Promise<AgentScheduleHandlerResult | null | undefined | void>',
-    description:
-      'Computes the fire at trigger time and can be `async`. Return overrides to apply as an `AgentScheduleHandlerResult` (`Partial<ScheduleEffective>`), or `null` to skip this fire. Returning nothing applies no overrides, which fails the fire because handler mode has no stored prompt. Set this or `prompt`, not both.',
-    isOptional: true,
-  },
-  {
-    name: 'timezone',
-    type: 'string',
-    description:
-      'IANA timezone the cron is evaluated in (e.g. `America/New_York`). Defaults to the host process timezone, which varies by deployment, so set this explicitly for anything time-of-day sensitive. DST transitions are handled by the timezone rules, so `0 9 * * *` stays 9am local across the shift.',
-    isOptional: true,
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Free-form label shown in Studio and filterable via `mastra.schedules.list({ name })`.',
-    isOptional: true,
-  },
-  {
-    name: 'threadId',
-    type: 'string',
-    description:
-      'Sends the fire as a signal into an existing thread instead of starting a fresh run. Requires `resourceId`.',
-    isOptional: true,
-  },
-  {
-    name: 'resourceId',
-    type: 'string',
-    description: 'Owner of the target thread. Required when `threadId` is set.',
-    isOptional: true,
-  },
-  {
-    name: 'signalType',
-    type: "'user' | 'state' | 'reactive' | 'notification' | 'user-message' | 'system-reminder'",
-    description: 'Signal category for the fire. Threaded schedules only.',
-    isOptional: true,
-    defaultValue: "'notification'",
-  },
-  {
-    name: 'tagName',
-    type: 'string',
-    description: 'XML tag the signal renders as, so a fire reaches the agent as `<schedule>…</schedule>`.',
-    isOptional: true,
-    defaultValue: "'schedule'",
-  },
-  {
-    name: 'attributes',
-    type: 'Record<string, string | number | boolean | null>',
-    description: 'Attributes rendered onto the signal XML tag.',
-    isOptional: true,
-  },
-  {
-    name: 'providerOptions',
-    type: 'Record<string, unknown>',
-    description: 'Provider options merged into the schedule signal payload on every fire. Must be JSON-safe.',
-    isOptional: true,
-  },
-  {
-    name: 'ifActive',
-    type: 'ScheduleIfActive',
-    description:
-      'What to do when the target thread is already streaming: `deliver`, `persist`, or `discard`. Threaded schedules only.',
-    isOptional: true,
-  },
-  {
-    name: 'ifIdle',
-    type: 'ScheduleIfIdle',
-    description: 'What to do when the target thread is idle: `wake`, `persist`, or `discard`. Threaded schedules only.',
-    isOptional: true,
-  },
-  {
-    name: 'status',
-    type: "'active' | 'paused'",
-    description:
-      'Status the row is created with. Applies on first create, because a redeploy that leaves the cadence unchanged never patches `status`, so pausing through the API survives it. Changing this value in code later has no effect on an existing schedule. A cadence with no future occurrence is registered as `completed`, and a later cadence edit that can fire reactivates a completed row.',
-    isOptional: true,
-    defaultValue: "'active'",
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, unknown>',
-    description: 'Arbitrary JSON-safe data stored alongside the schedule row.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'cron',
+      type: 'string',
+      description: 'A 5-, 6-, or 7-part cron expression. Required.',
+    },
+    {
+      name: 'prompt',
+      type: 'string',
+      description: 'Message the agent runs on each fire. Set this or `handler`, not both.',
+      isOptional: true,
+    },
+    {
+      name: 'handler',
+      type: '(ctx) => AgentScheduleHandlerResult | null | undefined | void | Promise<AgentScheduleHandlerResult | null | undefined | void>',
+      description:
+        'Computes the fire at trigger time and can be `async`. Return overrides to apply as an `AgentScheduleHandlerResult` (`Partial<ScheduleEffective>`), or `null` to skip this fire. Returning nothing applies no overrides, which fails the fire because handler mode has no stored prompt. Set this or `prompt`, not both.',
+      isOptional: true,
+    },
+    {
+      name: 'timezone',
+      type: 'string',
+      description:
+        'IANA timezone the cron is evaluated in (e.g. `America/New_York`). Defaults to the host process timezone, which varies by deployment, so set this explicitly for anything time-of-day sensitive. DST transitions are handled by the timezone rules, so `0 9 * * *` stays 9am local across the shift.',
+      isOptional: true,
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Free-form label shown in Studio and filterable via `mastra.schedules.list({ name })`.',
+      isOptional: true,
+    },
+    {
+      name: 'threadId',
+      type: 'string',
+      description:
+        'Sends the fire as a signal into an existing thread instead of starting a fresh run. Requires `resourceId`.',
+      isOptional: true,
+    },
+    {
+      name: 'resourceId',
+      type: 'string',
+      description: 'Owner of the target thread. Required when `threadId` is set.',
+      isOptional: true,
+    },
+    {
+      name: 'signalType',
+      type: "'user' | 'state' | 'reactive' | 'notification' | 'user-message' | 'system-reminder'",
+      description: 'Signal category for the fire. Threaded schedules only.',
+      isOptional: true,
+      defaultValue: "'notification'",
+    },
+    {
+      name: 'tagName',
+      type: 'string',
+      description: 'XML tag the signal renders as, so a fire reaches the agent as `<schedule>…</schedule>`.',
+      isOptional: true,
+      defaultValue: "'schedule'",
+    },
+    {
+      name: 'attributes',
+      type: 'Record<string, string | number | boolean | null>',
+      description: 'Attributes rendered onto the signal XML tag.',
+      isOptional: true,
+    },
+    {
+      name: 'providerOptions',
+      type: 'Record<string, unknown>',
+      description: 'Provider options merged into the schedule signal payload on every fire. Must be JSON-safe.',
+      isOptional: true,
+    },
+    {
+      name: 'ifActive',
+      type: 'ScheduleIfActive',
+      description:
+        'What to do when the target thread is already streaming: `deliver`, `persist`, or `discard`. Threaded schedules only.',
+      isOptional: true,
+    },
+    {
+      name: 'ifIdle',
+      type: 'ScheduleIfIdle',
+      description: 'What to do when the target thread is idle: `wake`, `persist`, or `discard`. Threaded schedules only.',
+      isOptional: true,
+    },
+    {
+      name: 'status',
+      type: "'active' | 'paused'",
+      description:
+        'Status the row is created with. Applies on first create, because a redeploy that leaves the cadence unchanged never patches `status`, so pausing through the API survives it. Changing this value in code later has no effect on an existing schedule. A cadence with no future occurrence is registered as `completed`, and a later cadence edit that can fire reactivates a completed row.',
+      isOptional: true,
+      defaultValue: "'active'",
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, unknown>',
+      description: 'Arbitrary JSON-safe data stored alongside the schedule row.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Testing a schedule in development
@@ -281,7 +281,7 @@ src/mastra/agents/
 import { agentConfig } from '@mastra/core/agent'
 
 export default agentConfig({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 ```
 

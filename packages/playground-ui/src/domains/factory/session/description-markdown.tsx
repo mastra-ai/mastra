@@ -32,10 +32,7 @@ export function DescriptionMarkdown({
   titleLevel: keyof typeof HEADINGS_BELOW;
 }) {
   return (
-    <MarkdownRenderer
-      className="max-w-none text-caption text-foreground [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
-      components={HEADINGS_BELOW[titleLevel]}
-    >
+    <MarkdownRenderer size="caption" components={HEADINGS_BELOW[titleLevel]}>
       {children}
     </MarkdownRenderer>
   );

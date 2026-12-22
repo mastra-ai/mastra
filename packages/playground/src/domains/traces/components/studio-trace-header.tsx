@@ -1,32 +1,23 @@
-import { TracePanel, useTracePanel } from '@mastra/playground-ui/domains/traces/components/trace-panel';
+import { TracePanel } from '@mastra/playground-ui/domains/traces/components/trace-panel';
+import type { TraceUsageSummary } from '@mastra/playground-ui/domains/traces/trace-list-columns';
 import type { ReactNode } from 'react';
-import { StudioDownloadButton } from './studio-download-button';
-import { LiveKitRecordingReview } from '@/domains/voice/components/livekit-recording-review';
+import { StudioTraceMeta } from './studio-trace-meta';
 
 export interface StudioTraceHeaderProps {
   /** Before the trace id, e.g. the list's previous/next buttons. */
   navigation?: ReactNode;
-  /** After "Score", before the page, download and close buttons, e.g. "Add to dataset". */
-  actions?: ReactNode;
+  /** Token and estimated-cost totals of the trace, shown with its stats. */
+  usage?: TraceUsageSummary;
 }
 
-/** The open trace's header as Studio draws it in every trace drawer: its id, its recording, and its actions. */
-export function StudioTraceHeader({ navigation, actions }: StudioTraceHeaderProps) {
-  const { traceId, spans } = useTracePanel();
+/** The open trace's header as Studio draws it in every trace drawer: its id, what ran, how it ended, and the close button. */
+export function StudioTraceHeader({ navigation, usage }: StudioTraceHeaderProps) {
   return (
     <TracePanel.Header
       navigation={navigation}
       title={<TracePanel.TraceId />}
-      actions={
-        <>
-          {traceId && <LiveKitRecordingReview key={traceId} traceId={traceId} spans={spans} />}
-          <TracePanel.ScoreButton />
-          {actions}
-          <TracePanel.OpenPageButton />
-          <StudioDownloadButton />
-          <TracePanel.CloseButton />
-        </>
-      }
+      meta={<StudioTraceMeta usage={usage} />}
+      actions={<TracePanel.CloseButton />}
     />
   );
 }

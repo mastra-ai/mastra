@@ -2,17 +2,16 @@ import type { LanguageModelV2, LanguageModelV2StreamPart } from '@ai-sdk/provide
 import { createOpenAI } from '@ai-sdk/openai-v5';
 import { stepCountIs } from '@internal/ai-sdk-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../../../events/event-emitter';
+import { MockMemory } from '../../../../memory/mock';
 import type { Processor } from '../../../../processors';
 import { createTool } from '../../../../tools';
-import {
-  runLoopScenario,
-  useLoopScenarioAimock,
-  describeForAllEngines,
-  isDurableEngineVariant,
-} from '../aimock-scenario';
+import { runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '../aimock-scenario';
+
+const RESOURCE = 'structured-output-validation-failure';
+const RUN_SCHEMA = z.object({ name: z.string() });
 
 /**
  * Regression class: structured output schema validation failures.
@@ -113,19 +112,37 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
    * Runs a step that streams the start of an answer and a tool input without its final call, then
    * stops on the length limit, so structured output reports the answer as truncated.
    * @param options.toolInput - The tool input the model streams
+   * @param options.optionalToolInput - Whether every tool input field is optional, so empty args still run the tool
+   * @param options.stepOverrides - prepareStep or input processors that give the step its own options
    * @param options.agentOutputProcessors - Output processors on the agent, which run on the step
    * @param options.pubsub - The transport of the run's stream, for engines that take one
+   * @param options.memory - Memory the run saves its thread to, under `threadId`
+   * @param options.threadId - The thread the run saves to
    */
   async function runTruncatedStepWithToolInput({
+    text = '{"name":"Jo',
     toolInput = '{"query":"ad',
     agentOutputProcessors,
     pubsub,
-  }: { toolInput?: string; agentOutputProcessors?: Processor[]; pubsub?: EventEmitterPubSub } = {}) {
+    memory,
+    threadId,
+    optionalToolInput,
+    stepOverrides,
+  }: {
+    text?: string;
+    toolInput?: string;
+    optionalToolInput?: boolean;
+    stepOverrides?: Pick<Parameters<typeof runLoopScenario>[0], 'prepareStep' | 'inputProcessors'>;
+    agentOutputProcessors?: Processor[];
+    pubsub?: EventEmitterPubSub;
+    memory?: MockMemory;
+    threadId?: string;
+  } = {}) {
     let executed = 0;
     const lookup = createTool({
       id: 'lookup',
       description: 'Look something up.',
-      inputSchema: z.object({ query: z.string() }),
+      inputSchema: optionalToolInput ? z.object({ query: z.string().optional() }) : z.object({ query: z.string() }),
       execute: async () => {
         executed++;
         return { found: true };
@@ -137,7 +154,7 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
           { type: 'stream-start', warnings: [] },
           { type: 'response-metadata', id: 'r-1', modelId: 'mock', timestamp: new Date(0) },
           { type: 'text-start', id: 't' },
-          { type: 'text-delta', id: 't', delta: '{"name":"Jo' },
+          { type: 'text-delta', id: 't', delta: text },
           { type: 'text-end', id: 't' },
           { type: 'tool-input-start', id: 'call-1', toolName: 'lookup' },
           { type: 'tool-input-delta', id: 'call-1', delta: toolInput },
@@ -156,10 +173,12 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
       prompt: 'Extract the name.',
       stopWhen: stepCountIs(2),
       tools: { lookup },
-      structuredOutput: { schema: z.object({ name: z.string() }) },
+      structuredOutput: { schema: RUN_SCHEMA },
       collectChunks: true,
       ...(agentOutputProcessors ? { agentOutputProcessors } : {}),
       ...(pubsub ? { pubsub } : {}),
+      ...(memory ? { memory, threadId, resourceId: RESOURCE } : {}),
+      ...stepOverrides,
       fixtures: () => {},
     });
     return { output, chunks, executed: () => executed };
@@ -197,15 +216,298 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
 
   // On plain, the structured-output error reaches the step's stream before its finish, so the
   // stream drops the pending tool input instead of turning it into a call. A durable step validates
-  // after its model stream ended, and that stream has already turned the input into a `tool-call`
-  // with the arguments that arrived, which the step publishes. The reader's registration of the
-  // structured-output error cannot undo a call that is no longer pending. Tracked in COR-1706.
-  const itFailsOnDurableEngines = isDurableEngineVariant(engine) ? it.fails : it;
-  itFailsOnDurableEngines('records no tool call from a step that failed structured output validation', async () => {
-    const { output, chunks } = await runTruncatedStepWithToolInput();
+  // after its model stream ended, so it holds a call built from truncated tool input until it has
+  // validated the answer, and drops it when the step fails (COR-1706): neither the run stream nor
+  // the saved thread may hold a call with empty args.
+  it('records no tool call from a step that failed structured output validation', async () => {
+    const memory = new MockMemory();
+    const threadId = `truncated-tool-input-${engine}`;
+    const { output, chunks } = await runTruncatedStepWithToolInput({ memory, threadId });
 
     expect(chunks.filter(chunk => chunk.type === 'tool-call')).toEqual([]);
     expect(await output.toolCalls).toEqual([]);
+
+    // The step's answer and its error are saved together, so once the error part is saved the
+    // assistant message is complete.
+    const assistantParts = await vi.waitFor(async () => {
+      const { messages } = await memory.recall({ threadId, resourceId: RESOURCE });
+      const parts = messages.filter(message => message.role === 'assistant').flatMap(message => message.content.parts);
+      expect(parts.some(part => part.type === 'error')).toBe(true);
+      return parts;
+    });
+    expect(assistantParts.filter(part => part.type === 'tool-invocation')).toEqual([]);
+  });
+
+  // A step may set its own structured-output schema through prepareStep or an input processor, even
+  // the run's own schema object. Plain validates the step with it; durable steps skipped validation
+  // whenever the step's schema was not the run's persisted one, so they ran the truncated call with
+  // empty args and finished with `length` (COR-1760).
+  const stepSchemaOverrides = {
+    'prepareStep returning a new schema': () => ({
+      prepareStep: async () => ({ structuredOutput: { schema: z.object({ name: z.string() }) } }),
+    }),
+    'prepareStep returning the run schema': (runSchema: unknown) => ({
+      prepareStep: async () => ({ structuredOutput: { schema: runSchema } }),
+    }),
+    'an input processor': () => ({
+      inputProcessors: [
+        {
+          id: 'step-schema',
+          processInputStep: async () => ({ structuredOutput: { schema: z.object({ name: z.string() }) } }),
+        },
+      ],
+    }),
+  } as const;
+  for (const [name, overrides] of Object.entries(stepSchemaOverrides)) {
+    it(`runs and records no truncated tool call when ${name} sets the step's schema`, async () => {
+      const memory = new MockMemory();
+      const threadId = `step-schema-${name}-${engine}`;
+      const { output, chunks, executed } = await runTruncatedStepWithToolInput({
+        memory,
+        threadId,
+        optionalToolInput: true,
+        stepOverrides: overrides(RUN_SCHEMA),
+      });
+
+      expect(await output.finishReason).toBe('error');
+      expect(executed()).toBe(0);
+      expect(chunks.filter(chunk => chunk.type === 'tool-call')).toEqual([]);
+      const assistantParts = await vi.waitFor(async () => {
+        const parts = await savedAssistantParts(memory, threadId);
+        expect(parts.some(part => part.type === 'error')).toBe(true);
+        return parts;
+      });
+      expect(assistantParts.filter(part => part.type === 'tool-invocation')).toEqual([]);
+    });
+  }
+
+  const answerModel = (answer: string) =>
+    new MockLanguageModelV2({
+      doStream: async () => ({
+        stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
+          { type: 'stream-start', warnings: [] },
+          { type: 'response-metadata', id: 'r-1', modelId: 'mock', timestamp: new Date(0) },
+          { type: 'text-start', id: 't' },
+          { type: 'text-delta', id: 't', delta: answer },
+          { type: 'text-end', id: 't' },
+          { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+        ]),
+        rawCall: { rawPrompt: null, rawSettings: {} },
+      }),
+    }) as LanguageModelV2;
+
+  // The step is judged and shaped by its own schema, not the run's, as on plain: the caller gets the
+  // object the step's schema built, and an answer only the run's schema accepts fails. Durable
+  // readers validated the producer's raw value with the run's schema instead (COR-1760).
+  const titleSchemaOverrides = {
+    prepareStep: () => ({
+      prepareStep: async () => ({ structuredOutput: { schema: z.object({ title: z.string() }) } }),
+    }),
+    'an input processor': () => ({
+      inputProcessors: [
+        {
+          id: 'step-schema',
+          processInputStep: async () => ({ structuredOutput: { schema: z.object({ title: z.string() }) } }),
+        } satisfies Processor,
+      ],
+    }),
+  } as const;
+  const runAnswer = (answer: string, overrides: object) =>
+    runLoopScenario({
+      engine,
+      llm: getMock(),
+      model: () => answerModel(answer),
+      errorProcessors: [],
+      prompt: 'Extract the title.',
+      stopWhen: stepCountIs(1),
+      structuredOutput: { schema: RUN_SCHEMA },
+      ...overrides,
+      fixtures: () => {},
+    });
+  for (const [name, overrides] of Object.entries(titleSchemaOverrides)) {
+    it(`returns the object the schema ${name} set for the step builds`, async () => {
+      for (const answer of ['{"title":"Dune"}', '{"name":"Jo","title":"Dune"}']) {
+        const { output } = await runAnswer(answer, overrides());
+        expect(await output.finishReason).toBe('stop');
+        expect(await output.object).toEqual({ title: 'Dune' });
+      }
+    });
+
+    it(`fails an answer the schema ${name} set for the step rejects`, async () => {
+      const { output } = await runAnswer('{"name":"Jo"}', overrides());
+      expect(await output.finishReason).toBe('error');
+      await expect(output.object).rejects.toThrow('Structured output validation failed');
+    });
+  }
+
+  it("returns the object the run's schema builds when no step sets its own", async () => {
+    const { output } = await runAnswer('{"name":"Jo","title":"Dune"}', {});
+    expect(await output.finishReason).toBe('stop');
+    expect(await output.object).toEqual({ name: 'Jo' });
+  });
+
+  it('returns the fallback value of the schema a step set when the answer fails it', async () => {
+    const { output } = await runAnswer('{"name":"Jo"}', {
+      prepareStep: async () => ({
+        structuredOutput: {
+          schema: z.object({ title: z.string() }),
+          errorStrategy: 'fallback',
+          fallbackValue: { title: 'Untitled' },
+        },
+      }),
+    });
+    expect(await output.finishReason).toBe('stop');
+    expect(await output.object).toEqual({ title: 'Untitled' });
+  });
+
+  // A step may keep the caller's schema and change only how a failed answer is handled. Plain uses
+  // the step's errorStrategy and fallbackValue; durable used the run's.
+  it("uses the error handling a step sets alongside the caller's schema", async () => {
+    const fallbackStep = {
+      prepareStep: async () => ({
+        structuredOutput: { schema: RUN_SCHEMA, errorStrategy: 'fallback', fallbackValue: { name: 'Anon' } },
+      }),
+    };
+    const failed = await runAnswer('{"title":"Dune"}', fallbackStep);
+    expect(await failed.output.finishReason).toBe('stop');
+    expect(await failed.output.object).toEqual({ name: 'Anon' });
+
+    const valid = await runAnswer('{"name":"Jo"}', fallbackStep);
+    expect(await valid.output.finishReason).toBe('stop');
+    expect(await valid.output.object).toEqual({ name: 'Jo' });
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      model: () => answerModel('{"title":"Dune"}'),
+      errorProcessors: [],
+      prompt: 'Extract the name.',
+      stopWhen: stepCountIs(1),
+      structuredOutput: { schema: RUN_SCHEMA, errorStrategy: 'fallback', fallbackValue: { name: 'Anon' } },
+      prepareStep: async () => ({ structuredOutput: { schema: RUN_SCHEMA, errorStrategy: 'strict' } }),
+      fixtures: () => {},
+    });
+    expect(await output.finishReason).toBe('error');
+    await expect(output.object).rejects.toThrow('Structured output validation failed');
+  });
+
+  // With a structuring model the main model answers in prose and the structuring model builds the
+  // object, so the producer must not validate the prose itself when a step sets its own schema.
+  it('builds the object with the structuring model when a step sets its own schema', async () => {
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      model: () => answerModel('Jo wrote Dune'),
+      errorProcessors: [],
+      prompt: 'Extract the name.',
+      stopWhen: stepCountIs(1),
+      structuredOutput: { schema: RUN_SCHEMA, model: answerModel('{"name":"Jo","title":"Dune"}') },
+      prepareStep: async ({ structuredOutput }: { structuredOutput?: object }) => ({
+        structuredOutput: { ...structuredOutput, schema: z.object({ title: z.string() }) },
+      }),
+      fixtures: () => {},
+    });
+    expect(await output.finishReason).toBe('stop');
+    expect(await output.object).toEqual({ name: 'Jo' });
+  });
+
+  // A durable step judges the answer its output processors produced, so whether a truncated tool
+  // input becomes a call depends on that answer, as on plain (COR-1706).
+  const savedAssistantParts = async (memory: MockMemory, threadId: string) => {
+    const { messages } = await memory.recall({ threadId, resourceId: RESOURCE });
+    return messages.filter(message => message.role === 'assistant').flatMap(message => message.content.parts);
+  };
+
+  it('records no tool call when an output processor turns blank text into an answer that fails validation', async () => {
+    const memory = new MockMemory();
+    const threadId = `processor-fills-text-${engine}`;
+    const { output, chunks } = await runTruncatedStepWithToolInput({
+      text: ' ',
+      memory,
+      threadId,
+      agentOutputProcessors: [
+        {
+          id: 'fill-text',
+          processOutputStream: async ({ part }) =>
+            part.type === 'text-delta' ? { ...part, payload: { ...part.payload, text: '{"name":"Jo' } } : part,
+        },
+      ],
+    });
+
+    expect(chunks.filter(chunk => chunk.type === 'error')).toHaveLength(1);
+    expect(chunks.filter(chunk => chunk.type === 'tool-call')).toEqual([]);
+    expect(await output.toolCalls).toEqual([]);
+    const parts = await vi.waitFor(async () => {
+      const parts = await savedAssistantParts(memory, threadId);
+      expect(parts.some(part => part.type === 'error')).toBe(true);
+      return parts;
+    });
+    expect(parts.filter(part => part.type === 'tool-invocation')).toEqual([]);
+  });
+
+  // A durable step's output processors see the call it built from truncated tool input; plain builds
+  // that call after its processors ran, so there they never see it. On a durable step, text a
+  // processor publishes in place of the call is part of the answer and must be validated: a
+  // truncated answer with text fails.
+  it('validates text an output processor publishes in place of a truncated tool call', async () => {
+    const { output, chunks } = await runTruncatedStepWithToolInput({
+      text: ' ',
+      agentOutputProcessors: [
+        {
+          id: 'call-to-text',
+          processOutputStream: async ({ part }) =>
+            part.type === 'tool-call'
+              ? {
+                  type: 'text-delta',
+                  runId: part.runId,
+                  from: part.from,
+                  payload: { id: 'text-2', text: '{"name":"Jo' },
+                }
+              : part,
+        },
+      ],
+    });
+
+    if (engine !== 'normal' && engine !== 'fs') {
+      expect(
+        chunks
+          .filter(chunk => chunk.type === 'text-delta')
+          .map(chunk => chunk.payload.text)
+          .join(''),
+      ).toBe(' {"name":"Jo');
+      const errors = chunks.filter(chunk => chunk.type === 'error');
+      expect(errors).toHaveLength(1);
+      expect(JSON.stringify(errors[0])).toContain('STRUCTURED_OUTPUT_TRUNCATED');
+      expect(chunks.filter(chunk => chunk.type === 'tool-call')).toEqual([]);
+      expect(await output.finishReason).toBe('error');
+    } else {
+      expect(chunks.filter(chunk => chunk.type === 'error')).toEqual([]);
+      expect(await output.finishReason).toBe('length');
+    }
+  });
+
+  it('keeps the tool call when an output processor removes the text that would fail validation', async () => {
+    const memory = new MockMemory();
+    const threadId = `processor-blanks-text-${engine}`;
+    const { output, chunks } = await runTruncatedStepWithToolInput({
+      memory,
+      threadId,
+      agentOutputProcessors: [
+        { id: 'drop-text', processOutputStream: async ({ part }) => (part.type === 'text-delta' ? null : part) },
+      ],
+    });
+
+    expect(chunks.filter(chunk => chunk.type === 'error')).toEqual([]);
+    expect(await output.finishReason).toBe('length');
+    expect(chunks.filter(chunk => chunk.type === 'tool-call')).toHaveLength(1);
+    expect(chunks.filter(chunk => chunk.type === 'tool-result')).toHaveLength(1);
+    expect(await output.toolCalls).toHaveLength(1);
+    const parts = await vi.waitFor(async () => {
+      const parts = await savedAssistantParts(memory, threadId);
+      expect(parts.some(part => part.type === 'tool-invocation')).toBe(true);
+      return parts;
+    });
+    expect(parts.filter(part => part.type === 'tool-invocation')).toHaveLength(1);
   });
 
   // COR-1547 (D1): a caller that cancels while the error processors handle the validation failure

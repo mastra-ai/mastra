@@ -4,6 +4,10 @@ import type { ReactNode } from 'react';
 import type { SettingsScope } from '../preferences/settings-scope';
 import { SettingsSubsection } from '../preferences/settings-subsection';
 
+import { catalogGroups, grantSummary } from '../tools/tool-catalog';
+import type { CatalogGrantBoard, ToolCatalogState } from '../tools/tool-catalog';
+import { ToolCatalogPicker } from '../tools/tool-catalog-picker';
+
 import { useFactorySettingsSlice } from './factory-settings-host';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
@@ -108,12 +112,42 @@ export interface FactorySettingsTools {
   scope?: SettingsScope;
   /** Lets the user turn each connection on or off; without it every listed connection is in use. */
   selection?: SettingsToolSelection;
+  /** Every tool sessions get, with the boards whose phases grant them. */
+  catalog?: SettingsToolCatalog;
+}
+
+/** The session tool catalog, and the boards whose phases may grant its tools. */
+export interface SettingsToolCatalog {
+  state: ToolCatalogState;
+  /** The project's boards; undefined until they load. */
+  boards: readonly CatalogGrantBoard[] | undefined;
 }
 
 const SECTION_LABEL = 'Mastra Connect';
 
 export function ToolsSection() {
   const tools = useFactorySettingsSlice('tools');
+  const { connections } = tools;
+  return (
+    <>
+      {tools.catalog && (
+        <SettingsSubsection
+          scope={tools.scope ?? 'deployment'}
+          title="Session tools"
+          description="Every tool Factory gives sessions, and the board phases that grant it. A tool no phase grants is open to every phase."
+        >
+          <CatalogList
+            catalog={tools.catalog}
+            connections={connections.status === 'success' ? connections.connections : undefined}
+          />
+        </SettingsSubsection>
+      )}
+      <ConnectSubsection tools={tools} />
+    </>
+  );
+}
+
+function ConnectSubsection({ tools }: { tools: FactorySettingsTools }) {
   const { connections } = tools;
   return (
     <SettingsSubsection scope={tools.scope ?? 'deployment'} title={tools.title} description={tools.description}>
@@ -228,6 +262,47 @@ function ConnectionList({
   );
 }
 
+function CatalogList({
+  catalog,
+  connections,
+}: {
+  catalog: SettingsToolCatalog;
+  /** Unset while the connections load or can't be listed, so Connect tools then share one group. */
+  connections: SettingsToolConnection[] | undefined;
+}) {
+  const { state, boards } = catalog;
+  if (state.status === 'pending') {
+    return (
+      <SettingsContainer>
+        <SettingsSkeleton variant="item" label="Loading session tools" />
+      </SettingsContainer>
+    );
+  }
+  if (state.status === 'error') {
+    return (
+      <SettingsContainer>
+        <RetryRow label="Session tools" errorMsg="Couldn't load the session tools." onRetry={state.onRetry} />
+      </SettingsContainer>
+    );
+  }
+  const groups = catalogGroups(state.tools, {
+    // Connect gives sessions only the tools of live connections.
+    connections: connections
+      ?.filter(connection => connection.status === 'active')
+      .map(connection => ({ integrationId: connection.integrationId, name: connection.providerName })),
+  });
+  return (
+    <SettingsContainer>
+      {state.problem && <SettingsRow label="Tools" errorMsg={state.problem} />}
+      {groups.length === 0 ? (
+        <SettingsEmptyRow>No session tools</SettingsEmptyRow>
+      ) : (
+        <ToolCatalogPicker groups={groups} note={tool => (boards ? grantSummary(tool.id, boards) : undefined)} />
+      )}
+    </SettingsContainer>
+  );
+}
+
 function RetryRow({ label, errorMsg, onRetry }: { label: string; errorMsg: string; onRetry: () => void }) {
   return (
     <SettingsRow label={label} errorMsg={errorMsg}>
@@ -294,9 +369,11 @@ function ToolsDisclosure({
         )}
         {toggle}
       </SettingsItem>
-      <CollapsibleContent className="flex gap-3 pt-3">
-        <span aria-hidden className="w-avatar-md shrink-0" />
-        <ToolList tools={tools} />
+      <CollapsibleContent gap="list">
+        <div className="flex gap-3">
+          <span aria-hidden className="w-avatar-md shrink-0" />
+          <ToolList tools={tools} />
+        </div>
       </CollapsibleContent>
     </Collapsible>
   );
@@ -310,7 +387,7 @@ function ToolList({ tools }: { tools: SettingsToolInfo[] }) {
       {ordered.map(tool => (
         <li key={tool.name} className="flex min-w-0 flex-col gap-1">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <Txt as="span" font="mono" variant="meta" className="min-w-0 break-all">
+            <Txt as="span" font="mono" variant="meta" wrap="anywhere" className="min-w-0">
               {tool.name}
             </Txt>
             {tool.requiresApproval && (
@@ -343,7 +420,7 @@ function ConnectionDescription({ connection }: { connection: SettingsToolConnect
   return (
     <Metadata>
       {connection.accountLabel && <Metadata.Item>{connection.accountLabel}</Metadata.Item>}
-      <Metadata.Item className="text-destructive-foreground">{status}</Metadata.Item>
+      <Metadata.Item tone="destructive">{status}</Metadata.Item>
     </Metadata>
   );
 }
@@ -356,8 +433,8 @@ function ProviderLogo({ connection }: { connection: SettingsToolConnection }) {
       {logoUrl && failedSrc !== logoUrl ? (
         <img src={logoUrl} alt="" className="size-4 shrink-0 object-contain" onError={() => setFailedSrc(logoUrl)} />
       ) : (
-        <Txt as="span" variant="column" className="uppercase">
-          {providerName.charAt(0)}
+        <Txt as="span" variant="column">
+          {providerName.charAt(0).toUpperCase()}
         </Txt>
       )}
     </SettingsItemIcon>

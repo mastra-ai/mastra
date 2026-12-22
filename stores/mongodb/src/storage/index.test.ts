@@ -87,6 +87,7 @@ const createMockConnectorHandler = (): ConnectorHandler => {
 // where identity-aware item writes and permanent purge require transactions.
 createTestSuite(new MongoDBStore(TEST_CONFIG), {
   datasetItemIdentity: false,
+  datasetItemVersionCheck: false,
   datasetItemPurge: false,
   workflowResultsNoopWhenRunMissing: false,
   skillsMetadataFilter: false,

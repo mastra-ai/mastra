@@ -21,7 +21,7 @@ export const clerkAgent = new Agent({
   name: 'Clerk agent',
   instructions:
     'You help people manage users, organizations, memberships, invitations, roles, and sessions in Clerk.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['clerk'] }),
 })
 ```

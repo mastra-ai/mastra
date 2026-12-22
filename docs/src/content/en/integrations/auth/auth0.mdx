@@ -101,6 +101,18 @@ const auth0Provider = new MastraAuthAuth0({
 
 Visit [MastraAuthAuth0](/reference/auth/auth0) for all available configuration options.
 
+### Studio sign-in
+
+To sign in to Studio with Auth0, add the OAuth credentials of your Auth0 application. Mastra enables the sign-in flow when both `AUTH0_CLIENT_ID` and `AUTH0_CLIENT_SECRET` are set:
+
+```env title=".env"
+AUTH0_CLIENT_ID=your-client-id
+AUTH0_CLIENT_SECRET=your-client-secret
+AUTH0_COOKIE_PASSWORD=a-random-string-at-least-32-characters-long
+```
+
+Add `http://localhost:4111/api/auth/sso/callback` to the application's **Allowed Callback URLs** in Auth0. In production, use your server's public HTTPS origin. `AUTH0_COOKIE_PASSWORD` encrypts the session cookie. Without it, sessions don't survive a server restart.
+
 ## Client-side setup
 
 When using Auth0 auth, you'll need to set up the Auth0 React SDK, authenticate users, and retrieve their access tokens to pass to your Mastra requests.
@@ -244,3 +256,30 @@ Once `MastraClient` is configured with the Auth0 access token, you can send auth
     ```
   </TabItem>
 </Tabs>
+
+## Verify the setup
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Call a protected route without credentials:
+
+   ```bash
+   curl -i http://localhost:4111/api/agents
+   ```
+
+   The response is `401 Unauthorized`.
+
+1. Repeat the request with an Auth0 access token issued for your API audience (see [Retrieving access tokens](#retrieving-access-tokens)):
+
+   ```bash
+   curl -i http://localhost:4111/api/agents \
+     -H "Authorization: Bearer <token>"
+   ```
+
+   The response is `200 OK` with a JSON object of your agents.
+
+1. If you configured [Studio sign-in](#studio-sign-in), open [Studio](http://localhost:4111) in a signed-out browser session, select the Auth0 sign-in option, and confirm Studio loads after Auth0 redirects back.

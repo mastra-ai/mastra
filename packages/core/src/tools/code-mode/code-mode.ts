@@ -269,6 +269,28 @@ export function createCodeModeTool(
       // request-context checks, tracing) on the host, with the outer tool's context.
       const abortReason = () => runController.signal.reason ?? new Error('Code Mode run aborted');
 
+      // Nested tools run on behalf of the same agent, so identity-scoped tools
+      // (memory, Knowledge) need its ids. Only the identity carries over: each
+      // nested call gets its own toolCallId and no parent conversation, stream or
+      // resume state (resume state would make a nested tool skip input
+      // validation). A nested suspend is refused, since it would suspend the
+      // outer Code Mode call instead.
+      const outerAgent = ctx?.agent;
+      const nestedAgent = () =>
+        outerAgent
+          ? {
+              agentId: outerAgent.agentId,
+              threadId: outerAgent.threadId,
+              resourceId: outerAgent.resourceId,
+              runId: outerAgent.runId,
+              toolCallId: globalThis.crypto.randomUUID(),
+              messages: [],
+              suspend: async () => {
+                throw new Error('Tools called from Code Mode cannot suspend');
+              },
+            }
+          : undefined;
+
       const dispatch: CodeModeToolDispatcher = async (toolId, args) => {
         // A run that is already aborted — the caller cancelled, or a limit
         // tripped — must not start new nested work, and the abort that came
@@ -300,6 +322,7 @@ export function createCodeModeTool(
             requestContext: ctx?.requestContext,
             abortSignal: runController.signal,
             workspace: ctx?.workspace,
+            agent: nestedAgent(),
           });
           if (isValidationError(result)) {
             throw new Error(result.message ?? `Invalid input for tool "${toolId}"`);

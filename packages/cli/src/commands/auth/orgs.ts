@@ -1,4 +1,5 @@
 import * as p from '@clack/prompts';
+import { isInteractive } from '../../utils/interactive.js';
 import { fetchOrgs } from './api.js';
 import { getToken, getCurrentOrgId, setCurrentOrgId } from './credentials.js';
 
@@ -21,10 +22,6 @@ export class OrgSelectionCancelledError extends Error {
     super('Organization selection cancelled');
     this.name = 'OrgSelectionCancelledError';
   }
-}
-
-function isInteractive(): boolean {
-  return Boolean(process.stdin.isTTY && process.stdout.isTTY) && !process.env.CI;
 }
 
 /**

@@ -28,7 +28,7 @@ export function DisconnectedLinearWorkspaces({
         const name = workspaces.length > 1 ? `Other Linear workspace ${index + 1}` : 'Other Linear workspace';
         const count = workspace.sourceIds.length;
         return (
-          <li key={workspace.workspaceId} className="py-3.25 first:pt-0 last:pb-0">
+          <li key={workspace.workspaceId} className="py-3 first:pt-0 last:pb-0">
             <SettingsItem
               media={<IntegrationItemIcon provider="linear" />}
               title={

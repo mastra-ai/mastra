@@ -50,7 +50,8 @@ export function GrowIn({
   );
 }
 
-const TAB = 'text-column flex h-6.5 items-center rounded-full px-2.5';
+// 28px inside the 32px nav and its 2px inset, so the pill sits concentric in the nav's 16px corners.
+const TAB = 'text-column flex h-7 items-center rounded-full px-3';
 
 /** One of the board's views in the tabs, lit while it's the page shown. */
 function ViewTab({
@@ -98,10 +99,7 @@ export function CanvasViewTabs({
   return (
     <div className="flex items-center gap-2">
       {leading}
-      <nav
-        aria-label="Board views"
-        className="flex h-8 items-center gap-2 rounded-2xl bg-card p-0.75 pl-2.5 shadow-rim"
-      >
+      <nav aria-label="Board views" className="flex h-8 items-center gap-2 rounded-2xl bg-card p-0.5 pl-3 shadow-rim">
         <Link href={cardsHref} className="flex items-center gap-1.5 rounded-full pr-1 text-column text-foreground">
           <IconArrowLeft className="size-icon-xs" aria-hidden />
           Cards
@@ -124,7 +122,7 @@ export function CanvasViewTabs({
 function PeriodLabel() {
   return (
     <div className="flex h-8 items-center gap-1.5 rounded-2xl bg-card px-3 shadow-rim">
-      <IconClock className="size-icon-xs text-muted-foreground" aria-hidden />
+      <IconClock tone="muted" className="size-icon-xs" aria-hidden />
       <Txt as="span" variant="caption" tone="muted">
         Last 30 days
       </Txt>
@@ -140,7 +138,7 @@ export function SidePanel({ label, children }: { label: string; children: ReactN
   const sheet = useInSheet();
   if (sheet) {
     return (
-      <aside aria-label={label} className="flex flex-col gap-4 px-3.5 pt-1 pb-4">
+      <aside aria-label={label} className="flex flex-col gap-4 px-4 pt-1 pb-4">
         <DrawerTitle className="sr-only">{label}</DrawerTitle>
         {children}
       </aside>
@@ -150,7 +148,7 @@ export function SidePanel({ label, children }: { label: string; children: ReactN
     <aside
       aria-label={label}
       className={cn(
-        'flex max-h-[100cqh] flex-col gap-4 overflow-y-auto px-3.5 pt-3.5 pb-4',
+        'flex max-h-[100cqh] flex-col gap-4 overflow-y-auto p-4',
         'transition-opacity duration-fast ease-out-custom starting:opacity-0',
       )}
     >
@@ -202,7 +200,7 @@ function PanelDock({ panel }: { panel: PanelSlot | undefined }) {
         className={cn(
           overlaySurfaceStyle,
           'pointer-events-auto overflow-hidden rounded-card',
-          'transition-[opacity,translate,height] duration-normal ease-out-custom motion-reduce:h-auto! motion-reduce:transition-opacity',
+          'transition-[opacity,translate,height] duration-normal ease-out-custom motion-reduce:transition-opacity',
           'starting:opacity-0 motion-safe:starting:translate-x-3',
           leaving && 'pointer-events-none opacity-0 duration-fast motion-safe:translate-x-3',
         )}
@@ -250,7 +248,9 @@ export function CanvasFrame({
         {status ? (
           <div className="flex size-full pt-16">{status}</div>
         ) : (
-          <div className="flex w-max min-w-full items-start px-6 pt-21 pb-40 max-sm:w-full max-sm:px-4 max-sm:pt-5.5">
+          // Clear of the chrome floating over the flow: 32px under the 32px-tall tabs at top-5.5, and 64px over the
+          // 48px-tall toolbar at bottom-6, room for a draft bar above it. On a phone the tabs scroll with the flow.
+          <div className="flex w-max min-w-full items-start px-6 pt-[calc(var(--spacing)*5.5+var(--spacing)*16)] pb-[calc(var(--spacing)*6+var(--spacing)*12+var(--spacing)*16)] max-sm:w-full max-sm:px-4 max-sm:pt-6">
             <span aria-hidden className="flex-1" />
             <div ref={flow} className="shrink-0 max-sm:w-full">
               {tabsInFlow && <div className="mb-8">{tabs}</div>}
@@ -275,15 +275,15 @@ export function CanvasFrame({
         <div
           className={cn(
             'pointer-events-none absolute inset-x-0 bottom-6 flex flex-col items-center gap-3 px-4 *:pointer-events-auto',
-            'transition-[right,padding] duration-normal ease-out-custom motion-reduce:transition-none',
-            panel ? 'sm:right-104' : 'md:px-32',
+            'transition-[left,right] duration-normal ease-out-custom motion-reduce:transition-none',
+            panel ? 'sm:right-104' : 'md:inset-x-28',
           )}
         >
           {bar}
         </div>
       )}
 
-      <div className="absolute right-4 bottom-8 flex h-8 items-center gap-2.5 rounded-2xl bg-card px-2.5 shadow-rim max-md:hidden">
+      <div className="absolute right-4 bottom-8 flex h-8 items-center gap-2 rounded-2xl bg-card px-3 shadow-rim max-md:hidden">
         <button
           type="button"
           aria-label="Zoom out"

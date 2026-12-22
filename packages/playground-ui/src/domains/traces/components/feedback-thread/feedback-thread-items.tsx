@@ -25,7 +25,7 @@ export function FeedbackThreadItems({ items, onDelete, onMarkReviewed }: Feedbac
   const { variant } = useFeedbackThread();
   if (items.length === 0) {
     return (
-      <Txt variant="body" tone="muted" className="text-center">
+      <Txt variant="body" tone="muted" align="center">
         No feedback yet
       </Txt>
     );

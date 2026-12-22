@@ -46,13 +46,11 @@ function IntakeSkeleton() {
       <SkeletonRows label="Loading intake sources" rows={4} className="gap-3">
         <SettingsContainer aria-hidden>
           <SettingsItem
-            media={<Skeleton className="size-avatar-md shrink-0 rounded-lg motion-reduce:before:animate-none" />}
-            title={<SkeletonText line="text-label" className="w-24 motion-reduce:before:animate-none" />}
-            description={
-              <SkeletonText line="text-caption" className="w-48 max-w-full motion-reduce:before:animate-none" />
-            }
+            media={<Skeleton shape="box" className="size-avatar-md shrink-0" />}
+            title={<SkeletonText line="label" className="w-24" />}
+            description={<SkeletonText line="caption" className="w-48 max-w-full" />}
           >
-            <Skeleton className="h-control-sm w-24 rounded-full motion-reduce:before:animate-none" />
+            <Skeleton shape="pill" className="h-control-sm w-24" />
           </SettingsItem>
         </SettingsContainer>
       </SkeletonRows>

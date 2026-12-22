@@ -1,11 +1,12 @@
 import { TriangleAlert } from 'lucide-react';
 import type { ComponentType, ReactElement } from 'react';
+import { Badge } from '@/ds/components/Badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { IconArrowUpRight } from '@/ds/icons/central/IconArrowUpRight';
 import type { LinkComponent } from '@/ds/types/link-component';
 import { cn } from '@/utils/cn';
 
-export const RULE_CHIP = 'bg-fill-subtle hover:bg-fill flex h-6.5 min-w-0 items-center gap-1.5 rounded-full px-2.5';
+export const RULE_CHIP = 'bg-fill-subtle hover:bg-fill flex h-6.5 min-w-0 items-center gap-1.5 rounded-full px-3';
 export const CANVAS_SELECTED_RING = 'ring-foreground ring-2';
 
 /**
@@ -116,9 +117,7 @@ export function RuleChip({ line, LinkComponent: Link }: { line: FlowRuleLine; Li
           <span className="shrink-0 text-caption text-muted-foreground tabular-nums">{line.filed}</span>
         )}
         {warned && <TriangleAlert className="size-icon-xs shrink-0 text-warning-indicator" aria-hidden />}
-        {emphasis === 'elsewhere' && (
-          <IconArrowUpRight className="size-icon-xs shrink-0 text-muted-foreground" aria-hidden />
-        )}
+        {emphasis === 'elsewhere' && <IconArrowUpRight tone="muted" className="size-icon-xs shrink-0" aria-hidden />}
       </Link>
     </ChipTooltip>
   );
@@ -127,9 +126,9 @@ export function RuleChip({ line, LinkComponent: Link }: { line: FlowRuleLine; Li
 /** A rule's place among the rules on its trigger, when it shares the trigger. */
 export function RuleRank({ line }: { line: { rank: number; of: number } }) {
   return (
-    <span className="flex h-4 shrink-0 items-center rounded-lg bg-background px-1.5 text-meta text-muted-foreground tabular-nums">
+    <Badge size="xs" emphasis="subtle" shape="pill" numeric>
       {line.rank}/{line.of}
-    </span>
+    </Badge>
   );
 }
 
@@ -147,11 +146,13 @@ export function ChipTooltip({
   return (
     <Tooltip>
       <TooltipTrigger render={children} />
-      <TooltipContent className="flex max-w-72 flex-col gap-1">
-        {title && <span className="text-foreground">{title}</span>}
-        {lines.map(line => (
-          <span key={line}>{line}</span>
-        ))}
+      <TooltipContent className="max-w-72">
+        <div className="flex flex-col gap-1">
+          {title && <span className="text-foreground">{title}</span>}
+          {lines.map(line => (
+            <span key={line}>{line}</span>
+          ))}
+        </div>
       </TooltipContent>
     </Tooltip>
   );

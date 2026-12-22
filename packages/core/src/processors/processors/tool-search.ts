@@ -215,7 +215,12 @@ function buildToolCatalog(tools: Record<string, Tool<any, any>>): ToolCatalog {
     // id-less tool is still searchable under the name the model calls.
     const name = tool.id || key;
     const description = tool.description || '';
-    index.add(name, `${name} ${description}`);
+    // The tokenizer lowercases before splitting, so it cannot see case boundaries.
+    // Index the words of camelCase/PascalCase IDs (getHTTPResponse -> get HTTP Response);
+    // other IDs are left as-is so their scores do not change. A trailing lowercase "s"
+    // stays on its acronym (listPRs -> list PRs, not list P Rs).
+    const words = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z](?!s(?![a-z]))[a-z])/g, '$1 $2');
+    index.add(name, words === name ? `${name} ${description}` : `${name} ${words} ${description}`);
     descriptions.set(name, description);
   }
 
@@ -629,8 +634,9 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
       if (catalogList) {
         messageList.addSystem(
           (autoLoad
-            ? 'The following tools are available. Call search_tools with a keyword to load one — ' +
-              'matching tools are loaded automatically and can be called now.'
+            ? 'The following tools can be found with search_tools. Any listed tool that is not in your tool list cannot be called yet. ' +
+              'Call search_tools with a keyword first — matching tools are then loaded automatically ' +
+              'and can be called in the next step.'
             : 'The following tools are available to load. Call load_tool with a toolName or toolNames array ' +
               'to add one or more before using them — no search step is required.' +
               (searchAvailable ? ' search_tools is also available if you need to rediscover tools by keyword.' : '')) +

@@ -552,3 +552,137 @@ describe('createCodeMode log caps — core replay guard', () => {
     expect(result.logs).toEqual(['a', 'b', 'c']);
   });
 });
+
+describe('createCodeMode dispatch — agent context', () => {
+  const outerAgent = (overrides: Record<string, unknown> = {}) => ({
+    agentId: 'support-agent',
+    toolCallId: 'call-1',
+    messages: [],
+    threadId: 'thread-1',
+    resourceId: 'user-1',
+    runId: 'run-1',
+    suspend: vi.fn(async () => {}),
+    ...overrides,
+  });
+
+  it('gives nested tools the calling agent, so identity-scoped tools see who called them', async () => {
+    let seen: any;
+    const whoami = createTool({
+      id: 'whoami',
+      description: 'whoami',
+      inputSchema: z.object({}),
+      execute: async (_input, context) => {
+        seen = context?.agent;
+        return { ok: true };
+      },
+    });
+    const transport = scripted(async opts => {
+      await opts.dispatch('whoami', {});
+      return { success: true, logs: [] };
+    });
+    const { tool } = createCodeMode({ tools: { whoami } }, transport);
+    const result = await run(tool, 'ignored', ctx({ agent: outerAgent() }));
+
+    expect(result.success).toBe(true);
+    expect(seen).toMatchObject({
+      agentId: 'support-agent',
+      threadId: 'thread-1',
+      resourceId: 'user-1',
+      runId: 'run-1',
+    });
+  });
+
+  it('carries only the identity: each nested call gets its own toolCallId and no parent conversation or stream', async () => {
+    const seen: any[] = [];
+    const whoami = createTool({
+      id: 'whoami',
+      description: 'whoami',
+      inputSchema: z.object({}),
+      execute: async (_input, context) => {
+        seen.push(context?.agent);
+        return { ok: true };
+      },
+    });
+    const transport = scripted(async opts => {
+      await opts.dispatch('whoami', {});
+      await opts.dispatch('whoami', {});
+      return { success: true, logs: [] };
+    });
+    const { tool } = createCodeMode({ tools: { whoami } }, transport);
+    await run(
+      tool,
+      'ignored',
+      ctx({
+        agent: outerAgent({
+          messages: [{ role: 'user', content: 'parent turn' }],
+          getMessages: () => [],
+          writableStream: new WritableStream(),
+          flushMessages: async () => {},
+          isBackgroundTask: true,
+        }),
+      }),
+    );
+
+    expect(seen).toHaveLength(2);
+    for (const agent of seen) {
+      expect(agent.messages).toEqual([]);
+      expect(agent.toolCallId).not.toBe('call-1');
+      for (const key of ['getMessages', 'writableStream', 'flushMessages', 'isBackgroundTask']) {
+        expect(agent).not.toHaveProperty(key);
+      }
+    }
+    expect(seen[0].toolCallId).not.toBe(seen[1].toolCallId);
+  });
+
+  it('does not hand the outer call’s resume state or suspend to nested tools', async () => {
+    let seen: any;
+    let suspendError: unknown;
+    const outerSuspend = vi.fn(async () => {});
+    const strict = createTool({
+      id: 'strict',
+      description: 'strict',
+      inputSchema: z.object({ n: z.number() }),
+      execute: async (_input, context) => {
+        seen = context?.agent;
+        try {
+          await context?.agent?.suspend({ ask: 'x' });
+        } catch (error) {
+          suspendError = error;
+        }
+        return { ok: true };
+      },
+    });
+    let invalid: unknown;
+    const transport = scripted(async opts => {
+      try {
+        await opts.dispatch('strict', { n: 'not a number' });
+      } catch (error) {
+        invalid = error;
+      }
+      await opts.dispatch('strict', { n: 1 });
+      return { success: true, logs: [] };
+    });
+    const { tool } = createCodeMode({ tools: { strict } }, transport);
+    await run(
+      tool,
+      'ignored',
+      ctx({
+        agent: outerAgent({
+          suspend: outerSuspend,
+          resumeData: { approved: true },
+          suspendPayload: { ask: 'outer' },
+          suspendedToolRunId: 'outer-run',
+        }),
+      }),
+    );
+
+    // Outer resume state would make the nested tool skip input validation.
+    expect(invalid).toBeInstanceOf(Error);
+    expect(seen.agentId).toBe('support-agent');
+    expect(seen).not.toHaveProperty('resumeData');
+    expect(seen).not.toHaveProperty('suspendPayload');
+    expect(seen).not.toHaveProperty('suspendedToolRunId');
+    expect(suspendError).toBeInstanceOf(Error);
+    expect(outerSuspend).not.toHaveBeenCalled();
+  });
+});

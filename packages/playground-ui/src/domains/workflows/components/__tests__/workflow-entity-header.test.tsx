@@ -1,18 +1,17 @@
 // @vitest-environment jsdom
 import type { GetWorkflowResponse } from '@mastra/client-js';
-import { MastraReactProvider } from '@mastra/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
-import { http, HttpResponse } from 'msw';
-import { afterEach, describe, expect, it } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
 
 import { WorkflowEntityHeader } from '../workflow-entity-header';
-import { server } from '@/test/msw-server';
+import { recordRequests } from '@/test/record-requests';
 
-const BASE_URL = 'http://localhost:4111';
+const WORKFLOW_ID = 'demo-workflow';
+
+const step = { id: 'step', description: '' };
 
 const baseWorkflow: GetWorkflowResponse = {
-  name: 'demo-workflow',
+  name: 'Demo workflow',
   description: '',
   steps: {},
   allSteps: {},
@@ -22,45 +21,70 @@ const baseWorkflow: GetWorkflowResponse = {
   stateSchema: '',
 };
 
-function renderHeader(workflowId = 'demo-workflow') {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
-  return render(
-    <MastraReactProvider baseUrl={BASE_URL}>
-      <QueryClientProvider client={queryClient}>
-        <WorkflowEntityHeader workflowId={workflowId} />
-      </QueryClientProvider>
-    </MastraReactProvider>,
-  );
-}
-
-afterEach(() => cleanup());
+const twoStepWorkflow: GetWorkflowResponse = {
+  ...baseWorkflow,
+  steps: { first: { ...step, id: 'first' }, second: { ...step, id: 'second' } },
+};
 
 describe('WorkflowEntityHeader', () => {
-  it("renders the Dynamic badge when the workflow's origin is 'dynamic'", async () => {
-    server.use(
-      http.get(`${BASE_URL}/api/workflows/demo-workflow`, () =>
-        HttpResponse.json({ ...baseWorkflow, origin: 'dynamic' } satisfies GetWorkflowResponse),
-      ),
-    );
+  describe('when the workflow is loaded', () => {
+    it('titles it by name, with its id and step count', () => {
+      render(<WorkflowEntityHeader workflowId={WORKFLOW_ID} workflow={twoStepWorkflow} />);
 
-    renderHeader();
+      expect(screen.getByRole('heading', { name: 'Demo workflow' })).not.toBeNull();
+      expect(screen.getByRole('button', { name: WORKFLOW_ID })).not.toBeNull();
+      expect(screen.getByText('2 steps')).not.toBeNull();
+    });
 
-    await waitFor(() => expect(screen.getByText('Dynamic')).not.toBeNull());
+    it('counts a single step in the singular', () => {
+      render(<WorkflowEntityHeader workflowId={WORKFLOW_ID} workflow={{ ...baseWorkflow, steps: { only: step } }} />);
+
+      expect(screen.getByText('1 step')).not.toBeNull();
+    });
+
+    it('falls back to the id when the workflow has no name', () => {
+      render(<WorkflowEntityHeader workflowId={WORKFLOW_ID} workflow={{ ...baseWorkflow, name: '' }} />);
+
+      expect(screen.getByRole('heading', { name: WORKFLOW_ID })).not.toBeNull();
+    });
+
+    it('marks a processor workflow', () => {
+      render(
+        <WorkflowEntityHeader workflowId={WORKFLOW_ID} workflow={{ ...baseWorkflow, isProcessorWorkflow: true }} />,
+      );
+
+      expect(screen.getByText('Processor')).not.toBeNull();
+    });
+
+    it('marks a workflow registered through the dynamic-workflows API', () => {
+      render(<WorkflowEntityHeader workflowId={WORKFLOW_ID} workflow={{ ...baseWorkflow, origin: 'dynamic' }} />);
+
+      expect(screen.getByRole('note', { name: 'Dynamic workflow' })).not.toBeNull();
+    });
+
+    it('does not mark a workflow defined in code as dynamic', () => {
+      render(<WorkflowEntityHeader workflowId={WORKFLOW_ID} workflow={{ ...baseWorkflow, origin: 'code' }} />);
+
+      expect(screen.queryByRole('note', { name: 'Dynamic workflow' })).toBeNull();
+      expect(screen.queryByText('Dynamic')).toBeNull();
+    });
   });
 
-  it("does not render the Dynamic badge when the workflow's origin is 'code'", async () => {
-    server.use(
-      http.get(`${BASE_URL}/api/workflows/demo-workflow`, () =>
-        HttpResponse.json({ ...baseWorkflow, origin: 'code' } satisfies GetWorkflowResponse),
-      ),
-    );
+  describe('while the workflow loads', () => {
+    it('holds the title with a placeholder and already offers the id', () => {
+      render(<WorkflowEntityHeader.Skeleton workflowId={WORKFLOW_ID} />);
 
-    renderHeader();
+      expect(screen.queryByRole('heading')).toBeNull();
+      expect(screen.getByRole('button', { name: WORKFLOW_ID })).not.toBeNull();
+      expect(screen.queryByText(/steps?$/)).toBeNull();
+    });
+  });
 
-    // Header always renders the workflowId badge — wait for that to prove the query resolved.
-    await waitFor(() => expect(screen.getByText('demo-workflow')).not.toBeNull());
-    expect(screen.queryByText('Dynamic')).toBeNull();
+  it('renders from what it is given, without a request', () => {
+    const requests = recordRequests();
+
+    render(<WorkflowEntityHeader workflowId={WORKFLOW_ID} workflow={twoStepWorkflow} />);
+
+    expect(requests).toEqual([]);
   });
 });

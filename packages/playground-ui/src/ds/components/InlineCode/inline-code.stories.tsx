@@ -40,6 +40,29 @@ export const InText: Story = {
   ),
 };
 
+/** Outside running text, as a value in a row, inline code sets its own size and ink. */
+export const SizeAndTone: Story = {
+  render: () => (
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center gap-2">
+        <InlineCode size="caption" tone="ink">
+          userId
+        </InlineCode>
+        <InlineCode size="caption" tone="muted">
+          string
+        </InlineCode>
+      </div>
+      <Txt variant="body" tone="muted">
+        Use{' '}
+        <InlineCode size="label" tone="ink">
+          {'{{variableName}}'}
+        </InlineCode>{' '}
+        syntax in your content.
+      </Txt>
+    </div>
+  ),
+};
+
 /** Code that runs past one line is a highlighted `CodeBlock`, not inline code. */
 export const WithCodeBlock: Story = {
   render: () => (

@@ -90,7 +90,7 @@ export async function fetchIntegrationCatalog(token: string, orgId: string): Pro
   const resp = await platformFetch(`${getIntegrationsApiUrl()}/v2/integrations`, { headers: headers(token, orgId) });
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to fetch integration catalog', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to fetch integration catalog', resp.status, token, extractApiErrorDetail(err));
   }
   const data = (await resp.json()) as { integrations: IntegrationCatalogEntry[] };
   return data.integrations;
@@ -109,7 +109,7 @@ export async function fetchProjectConnections(
   );
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to fetch project connections', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to fetch project connections', resp.status, token, extractApiErrorDetail(err));
   }
   const data = (await resp.json()) as { connections?: ProjectConnection[] };
   return data.connections ?? [];
@@ -130,7 +130,7 @@ export async function fetchOrgConnections(
   );
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to fetch connections', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to fetch connections', resp.status, token, extractApiErrorDetail(err));
   }
   const data = (await resp.json()) as { connections?: ProjectConnection[] };
   return data.connections ?? [];
@@ -153,7 +153,7 @@ export async function updateConnectionDisplayName(
   });
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to set the display name', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to set the display name', resp.status, token, extractApiErrorDetail(err));
   }
 }
 
@@ -170,7 +170,7 @@ export async function addConnectionToProject(
   );
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to add connection to project', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to add connection to project', resp.status, token, extractApiErrorDetail(err));
   }
 }
 
@@ -190,7 +190,7 @@ export async function createProjectConnectSession(
   );
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to create connect session', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to create connect session', resp.status, token, extractApiErrorDetail(err));
   }
   return (await resp.json()) as ConnectSession;
 }
@@ -200,7 +200,7 @@ export async function fetchOrgMembers(token: string, orgId: string): Promise<Org
   const client = createApiClient(token, orgId);
   const { data, error, response } = await client.GET('/v1/org/members');
   if (error) {
-    throwApiError('Failed to fetch org members', response.status, extractApiErrorDetail(error));
+    throwApiError('Failed to fetch org members', response.status, token, extractApiErrorDetail(error));
   }
   return data.members;
 }
@@ -218,6 +218,6 @@ export async function removeProjectConnection(
   );
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to remove connection', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to remove connection', resp.status, token, extractApiErrorDetail(err));
   }
 }

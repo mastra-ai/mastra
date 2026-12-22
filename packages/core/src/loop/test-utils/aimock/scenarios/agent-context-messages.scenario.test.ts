@@ -5,7 +5,7 @@ import { createSharedAgent, describeForAllEngines, useLoopScenarioAimock } from 
  * Messages passed through the `context` option must reach the model alongside
  * the agent instructions and the prompt: system context stays a system message
  * (whether its content is a string or text parts), and user/assistant context
- * keeps its role.
+ * keeps its role. Per-call `instructions` and `system` reach every request of the turn.
  *
  * Replaces the hash-matched `agent.e2e` recordings for the `context` parameter.
  */
@@ -78,5 +78,38 @@ describeForAllEngines('AIMock loop scenario: context messages', engine => {
       { role: 'assistant', text: 'Previous assistant response' },
       { role: 'user', text: 'Current question' },
     ]);
+  });
+
+  // Technical: durable runs keep the per-call `instructions` and `system` only in the serialized
+  // conversation, not in the run's options, so the request after a tool call must still carry them.
+  it('sends per-call instructions and system on every model request of the turn', async () => {
+    const llm = getMock();
+    llm.on(
+      { endpoint: 'chat', hasToolResult: false },
+      { toolCalls: [{ id: 'call-1', name: 'lookup', arguments: {} }] },
+    );
+    llm.on({ endpoint: 'chat', hasToolResult: true }, { content: 'ok' });
+    const { agent } = await createSharedAgent(llm, {
+      engine,
+      instructions: 'You are a helpful assistant.',
+      tools: { lookup: { parameters: { type: 'object', properties: {} }, execute: async () => 'found' } },
+    });
+
+    const stream: any = await agent.stream('Look it up', {
+      instructions: 'Per-call instructions.',
+      system: 'Per-call system note.',
+    });
+    for await (const _chunk of stream.fullStream as AsyncIterable<unknown>) {
+      // drain
+    }
+
+    const requests = llm.getRequests();
+    expect(requests).toHaveLength(2);
+    for (const request of requests) {
+      const system = (request.body!.messages ?? [])
+        .filter((m: any) => m.role === 'system')
+        .map((m: any) => textOf(m.content));
+      expect(system).toEqual(['Per-call instructions.', 'Per-call system note.']);
+    }
   });
 });

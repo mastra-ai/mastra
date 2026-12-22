@@ -314,3 +314,70 @@ export const InCard: Story = {
     );
   },
 };
+
+// A pull request webhook: arrays of objects and of plain strings
+const pullRequestSchema: JsonSchema = {
+  type: 'object',
+  properties: {
+    action: { type: 'string', title: 'Action' },
+    pull_request: {
+      type: 'object',
+      title: 'Pull request',
+      properties: {
+        draft: { type: 'boolean', title: 'Draft' },
+        labels: {
+          type: 'array',
+          title: 'Labels',
+          items: { type: 'object', properties: { name: { type: 'string', title: 'Name' } } },
+        },
+        reviews: {
+          type: 'array',
+          title: 'Reviews',
+          items: {
+            type: 'object',
+            properties: {
+              state: { type: 'string', title: 'State' },
+              author: { type: 'string', title: 'Author' },
+            },
+          },
+        },
+        changed_files: { type: 'array', title: 'Changed files', items: { type: 'string' } },
+      },
+    },
+  },
+};
+
+export const ArrayItems: Story = {
+  render: () => (
+    <RuleBuilderWithState
+      schema={pullRequestSchema}
+      initialRuleGroup={{
+        operator: 'AND',
+        conditions: [
+          { field: 'action', operator: 'equals', value: 'opened' },
+          {
+            field: 'pull_request.labels',
+            operator: 'some',
+            value: { operator: 'AND', conditions: [{ field: 'name', operator: 'equals', value: 'bug' }] },
+          },
+          {
+            field: 'pull_request.reviews',
+            operator: 'some',
+            value: {
+              operator: 'AND',
+              conditions: [
+                { field: 'state', operator: 'equals', value: 'approved' },
+                { field: 'author', operator: 'equals', value: 'alice' },
+              ],
+            },
+          },
+          {
+            field: 'pull_request.changed_files',
+            operator: 'every',
+            value: { operator: 'AND', conditions: [{ field: '', operator: 'not_contains', value: 'migrations/' }] },
+          },
+        ],
+      }}
+    />
+  ),
+};

@@ -14,6 +14,8 @@ export interface TracePanelFrameProps {
   title?: string;
   /** Drawer width; defaults to `wide` since the panel lays out several columns. */
   size?: DataPanelDrawerProps['size'];
+  /** Drawer width as CSS, in place of `size`'s, e.g. to fit the header row (see `DataPanel`). */
+  width?: DataPanelDrawerProps['width'];
   /** Drawer elevation when opened next to sibling drawers. */
   depth?: DataPanelDrawerProps['depth'];
   className?: string;
@@ -21,8 +23,8 @@ export interface TracePanelFrameProps {
   banner?: ReactNode;
   /** Typically a `TracePanel.Header`. */
   header?: ReactNode;
-  /** Typically a `TracePanel.Summary`. */
-  summary?: ReactNode;
+  /** Between the header and the body, typically a `TracePanel.Toolbar`. */
+  toolbar?: ReactNode;
   /** Typically a `TracePanel.Body`. */
   body?: ReactNode;
   /**
@@ -33,18 +35,19 @@ export interface TracePanelFrameProps {
 }
 
 /**
- * The card that frames the trace and lays its rows out top to bottom: banner, header, summary, body. A
+ * The card that frames the trace and lays its rows out top to bottom: banner, header, toolbar, body. A
  * drawer animates in and out with the root's trace; an inline card renders while there is one.
  */
 export function TracePanelFrame({
   variant = 'drawer',
   title,
   size = 'wide',
+  width,
   depth,
   className,
   banner,
   header,
-  summary,
+  toolbar,
   body,
   dialogs,
 }: TracePanelFrameProps) {
@@ -54,7 +57,7 @@ export function TracePanelFrame({
     <>
       {banner}
       {header}
-      {summary}
+      {toolbar}
       {body}
     </>
   ) : null;
@@ -72,7 +75,15 @@ export function TracePanelFrame({
   }
   return (
     <>
-      <DataPanel open={!!traceId} onClose={onClose} title={name} size={size} depth={depth} className={className}>
+      <DataPanel
+        open={!!traceId}
+        onClose={onClose}
+        title={name}
+        size={size}
+        width={width}
+        depth={depth}
+        className={className}
+      >
         {rows}
       </DataPanel>
       {dialogs}

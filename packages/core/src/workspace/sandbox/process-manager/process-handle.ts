@@ -290,6 +290,9 @@ export abstract class ProcessHandle {
   private _outputLimitError?: ProcessOutputLimitError;
   private _killedByAbort = false;
   private _abortKill?: Promise<void>;
+  private _exited = false;
+  private _exitPromise?: Promise<void>;
+  private _exitResolve?: (() => void) | undefined;
   private _stdoutListeners = new Set<(data: string) => void>();
   private _stderrListeners = new Set<(data: string) => void>();
   private _reader?: Readable;
@@ -348,7 +351,12 @@ export abstract class ProcessHandle {
           stderrDroppedBytes: this.stderrDroppedBytes,
         };
       } finally {
+        // This signal only interrupts this wait, so it stops reaching the
+        // process as soon as the wait settles, even if the process still runs.
         abortSignal?.removeEventListener('abort', onAbort);
+        // Providers that record their exit code by the time wait() resolves
+        // report the exit to `whenExited()` here.
+        if (this.exitCode !== undefined) this.notifyExited();
         if (waitOptions?.onStdout) this._stdoutListeners.delete(waitOptions.onStdout);
         if (waitOptions?.onStderr) this._stderrListeners.delete(waitOptions.onStderr);
       }
@@ -384,6 +392,37 @@ export abstract class ProcessHandle {
       this._abortKill = undefined;
       throw error;
     }
+  }
+
+  /**
+   * @internal Resolves once the handle's process has actually exited.
+   *
+   * `wait()` is not a proxy for this: a descendant the command left behind can
+   * hold the process's output open, so `wait()` settles while the handle still
+   * counts as running (`exitCode` undefined) and can still be killed. Providers
+   * that only learn the real exit after `wait()` returned call
+   * {@link notifyExited}.
+   */
+  whenExited(): Promise<void> {
+    if (this._exited || this.exitCode !== undefined) return Promise.resolve();
+    return (this._exitPromise ??= new Promise<void>(resolve => {
+      this._exitResolve = resolve;
+    }));
+  }
+
+  /**
+   * @internal Providers call this right after setting {@link exitCode}, so
+   * everything waiting on {@link whenExited} runs as soon as the process is
+   * really gone. A provider that sets `exitCode` only after `wait()` has
+   * resolved must call it, or the process manager keeps the spawn-time abort
+   * listener attached (idle, since an exited process is not killed) until then.
+   */
+  protected notifyExited(): void {
+    if (this._exited) return;
+    this._exited = true;
+    const resolve = this._exitResolve;
+    this._exitResolve = undefined;
+    resolve?.();
   }
 
   /** Retained stdout so far */

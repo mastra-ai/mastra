@@ -2,42 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { setRunAgentScopes } from '../../agent/scopes';
 import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage';
-import { MastraVector } from '../../vector';
-import type { MastraEmbeddingModel, QueryResult } from '../../vector';
+import type { MastraEmbeddingModel } from '../../vector';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
 import type { KnowledgeChangeEvent } from '../index';
 
-/** Records which ids are embedded; enough of a vector store for writes. */
-class RecordingVector extends MastraVector {
-  rows = new Map<string, string>();
-  indexes = new Set<string>();
-  constructor() {
-    super({ id: 'recording' });
-  }
-  async upsert({ ids, metadata }: any): Promise<string[]> {
-    ids.forEach((id: string, i: number) => this.rows.set(id, metadata?.[i]?.kind ?? ''));
-    return ids;
-  }
-  async deleteVectors({ ids }: any): Promise<void> {
-    for (const id of ids ?? []) this.rows.delete(id);
-  }
-  async createIndex({ indexName }: any): Promise<void> {
-    this.indexes.add(indexName);
-  }
-  async listIndexes(): Promise<string[]> {
-    return [...this.indexes];
-  }
-  async query(): Promise<QueryResult[]> {
-    return [];
-  }
-  async describeIndex(): Promise<any> {
-    return { dimension: 2, count: this.rows.size, metric: 'cosine' };
-  }
-  async deleteIndex(): Promise<void> {}
-  async updateVector(): Promise<void> {}
-  async deleteVector(): Promise<void> {}
-}
+import { MemoryVector } from './semantic-fixtures';
 
 const embedder = {
   specificationVersion: 'v2',
@@ -52,7 +22,7 @@ const memory = knowledgeMemoryScopes();
 
 function setup() {
   const storage = new InMemoryStore();
-  const vector = new RecordingVector();
+  const vector = new MemoryVector();
   const knowledge = new Knowledge({
     storage,
     tools: true,
@@ -116,7 +86,7 @@ describe('Knowledge host page writes', () => {
     });
     expect(updated.page.description).toBe('How to install');
 
-    expect(vector.rows.get(`page:${first.page.id}`)).toBe('page');
+    expect(vector.sources()).toContain(`page:${first.page.id}`);
     expect(events.filter(event => event.kind === 'page').map(event => (event as { op: string }).op)).toEqual([
       'create',
       'create',
@@ -131,7 +101,11 @@ describe('Knowledge host page writes', () => {
     const guides = await store.getPageByPath({ scopeId: page.scopeId, path: ['guides'], read: 'all' });
     expect(guides).toMatchObject({ name: 'guides', key: 'guides' });
     const cli = await store.getPageByPath({ scopeId: page.scopeId, path: ['guides', 'cli'], read: 'all' });
-    expect([guides!.id, cli!.id, page.id].map(id => vector.rows.has(`page:${id}`))).toEqual([true, true, true]);
+    expect([guides!.id, cli!.id, page.id].map(id => vector.sources().includes(`page:${id}`))).toEqual([
+      true,
+      true,
+      true,
+    ]);
 
     const named = await knowledge.upsertPage({
       scope: 'docs:acme',
@@ -172,7 +146,7 @@ describe('Knowledge host page writes', () => {
     const removed = await knowledge.removePage({ scope: 'docs:acme', path: 'old' });
     expect(removed).toMatchObject({ id: page.id });
     expect(removed!.deletedAt).toBeInstanceOf(Date);
-    expect(vector.rows.has(`page:${page.id}`)).toBe(false);
+    expect(vector.sources().includes(`page:${page.id}`)).toBe(false);
     await expect(call(['org:acme'], 'knowledge_read', { page: 'docs:acme#old' })).rejects.toThrow(/not found/);
 
     expect(await knowledge.removePage({ scope: 'docs:acme', path: 'old' })).toBeNull();
@@ -193,7 +167,7 @@ describe('Knowledge host page writes', () => {
 
     await knowledge.upsertPage({ scope: 'docs:acme', path: 'guides/install', name: 'Install' });
     await expect(knowledge.removePage({ scope: 'docs:acme', path: 'guides' })).rejects.toThrow(
-      '"docs:acme#guides" has child pages; remove them first.',
+      '"docs:acme#guides" has child pages: 2 pages with it. To delete them all, pass withChildren: true and expectedPages: 2.',
     );
   });
 
@@ -248,7 +222,11 @@ describe('Knowledge host page writes', () => {
     it('updates the page it read, at the version it read, and indexes and links it', async () => {
       const { knowledge, storage, vector } = setup();
       const { page } = await knowledge.upsertPage({ ...faq, body: 'placeholder' });
-      vector.rows.delete(`page:${page.id}`);
+      for (const [indexName, index] of vector.indexes) {
+        const ids = [...index.rows.keys()].filter(id => vector.label(id) === `page:${page.id}`);
+        await vector.deleteVectors({ indexName, ids });
+      }
+      expect(vector.sources()).not.toContain(`page:${page.id}`);
 
       const filled = await knowledge.upsertPage({
         ...faq,
@@ -259,7 +237,7 @@ describe('Knowledge host page writes', () => {
         status: 'updated',
         page: { id: page.id, version: 2, body: 'See [[docs:acme#start]]' },
       });
-      expect(vector.rows.get(`page:${page.id}`)).toBe('page');
+      expect(vector.sources()).toContain(`page:${page.id}`);
       const store = (await storage.getStore('knowledge'))!;
       const links = await store.listPageLinks({ pageIds: [page.id], read: 'all', direction: 'out' });
       expect(links).toHaveLength(1);
@@ -357,7 +335,7 @@ describe('Knowledge host page writes', () => {
       expect(note.pageId).toBe(install.page.id);
       expect(note.provenance.author).toBe('host');
       expect(note.mentions).toHaveLength(1);
-      expect(vector.rows.has(`note:${note.id}`)).toBe(true);
+      expect(vector.sources().includes(`note:${note.id}`)).toBe(true);
 
       const read = await call(['org:acme'], 'knowledge_read', { page: 'docs:acme#install' });
       expect(read.notes.map((n: { text: string }) => n.text)).toEqual([note.text]);
@@ -385,8 +363,8 @@ describe('Knowledge host page writes', () => {
       expect(updated.id).not.toBe(old.id);
       expect(updated.when).toEqual(old.when);
       expect(updated.stampScopeIds).toEqual(old.stampScopeIds);
-      expect(vector.rows.has(`note:${old.id}`)).toBe(false);
-      expect(vector.rows.has(`note:${updated.id}`)).toBe(true);
+      expect(vector.sources().includes(`note:${old.id}`)).toBe(false);
+      expect(vector.sources().includes(`note:${updated.id}`)).toBe(true);
       const read = await call(['org:acme'], 'knowledge_read', { page: 'docs:acme#install' });
       expect(read.notes.map((n: { text: string }) => n.text)).toEqual(['Node 20']);
 
@@ -401,7 +379,7 @@ describe('Knowledge host page writes', () => {
       await knowledge.upsertPage({ scope: 'docs:acme', path: 'install', name: 'Install' });
       const note = await knowledge.addNote({ scope: 'docs:acme', path: 'install', text: 'Old tip' });
       expect((await knowledge.removeNote({ id: note.id }))?.deletedBy).toBe('host');
-      expect(vector.rows.has(`note:${note.id}`)).toBe(false);
+      expect(vector.sources().includes(`note:${note.id}`)).toBe(false);
       const read = await call(['org:acme'], 'knowledge_read', { page: 'docs:acme#install' });
       expect(read.notes).toEqual([]);
       expect(await knowledge.removeNote({ id: note.id })).toBeNull();

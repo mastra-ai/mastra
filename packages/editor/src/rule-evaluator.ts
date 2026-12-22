@@ -5,15 +5,19 @@
  *   - Leaf rules with operators: equals, not_equals, contains, not_contains,
  *     greater_than, less_than, greater_than_or_equal, less_than_or_equal,
  *     in, not_in, exists, not_exists
+ *   - Array rules: some, every, which test each element of an array field against an
+ *     element group whose fields are paths inside the element
  *   - Recursive AND / OR grouping via RuleGroup
  */
 
-import type { Rule, RuleGroup } from '@mastra/core/storage';
+import type { ElementRule, ElementRuleGroup, Rule, RuleGroup } from '@mastra/core/storage';
 
 /**
- * Resolves a dot-notation path against a context object.
+ * Resolves a dot-notation path against a context object. An empty path is the context itself,
+ * so element rules can test array elements that are plain values.
  */
-function resolvePath(context: Record<string, unknown>, path: string): unknown {
+function resolvePath(context: unknown, path: string): unknown {
+  if (path === '') return context;
   const segments = path.split('.');
   let current: unknown = context;
 
@@ -30,7 +34,7 @@ function resolvePath(context: Record<string, unknown>, path: string): unknown {
 /**
  * Evaluates a single leaf rule against a context object.
  */
-function evaluateRule(rule: Rule, context: Record<string, unknown>): boolean {
+function evaluateRule(rule: Rule, context: unknown): boolean {
   const fieldValue = resolvePath(context, rule.field);
 
   switch (rule.operator) {
@@ -84,9 +88,64 @@ function evaluateRule(rule: Rule, context: Record<string, unknown>): boolean {
     case 'not_exists':
       return fieldValue === undefined || fieldValue === null;
 
+    // A field that isn't an array fails both; an empty array fails `some` and passes `every`.
+    case 'some':
+    case 'every': {
+      const elementGroup = rule.value;
+      if (!Array.isArray(fieldValue) || !isElementRuleGroup(elementGroup)) return false;
+      const matches = (element: unknown) => evaluateElementGroup(elementGroup, element);
+      return rule.operator === 'some' ? fieldValue.some(matches) : fieldValue.every(matches);
+    }
+
     default:
       return false;
   }
+}
+
+function isElementRuleGroup(value: unknown): value is ElementRuleGroup {
+  if (typeof value !== 'object' || value === null) return false;
+  const { operator, conditions } = value as Partial<ElementRuleGroup>;
+  return (operator === 'AND' || operator === 'OR') && Array.isArray(conditions);
+}
+
+/**
+ * Stored rules don't always pass the server schema, so an element condition that is not a plain
+ * leaf (a nested group, `some` or `every`, or not an object at all) fails instead of throwing.
+ */
+function isElementRule(condition: unknown): condition is ElementRule {
+  if (typeof condition !== 'object' || condition === null || 'conditions' in condition) return false;
+  const { field, operator } = condition as Partial<Rule>;
+  return typeof field === 'string' && typeof operator === 'string' && operator !== 'some' && operator !== 'every';
+}
+
+function evaluateElementGroup(group: ElementRuleGroup, element: unknown): boolean {
+  // Empty conditions = always true (no constraints)
+  if (group.conditions.length === 0) return true;
+  const matches = (condition: unknown) => isElementRule(condition) && evaluateRule(condition, element);
+  return group.operator === 'AND' ? group.conditions.every(matches) : group.conditions.some(matches);
+}
+
+function evaluateGroup(group: RuleGroup, context: unknown): boolean {
+  if (group.conditions.length === 0) {
+    // Empty conditions = always true (no constraints)
+    return true;
+  }
+
+  const results = group.conditions.map(condition => {
+    if ('conditions' in condition) {
+      // Nested RuleGroup
+      return evaluateGroup(condition, context);
+    }
+    // Leaf Rule
+    return evaluateRule(condition, context);
+  });
+
+  if (group.operator === 'AND') {
+    return results.every(Boolean);
+  }
+
+  // OR
+  return results.some(Boolean);
 }
 
 /**
@@ -97,24 +156,5 @@ function evaluateRule(rule: Rule, context: Record<string, unknown>): boolean {
  * @returns true if the rule group passes, false otherwise
  */
 export function evaluateRuleGroup(ruleGroup: RuleGroup, context: Record<string, unknown>): boolean {
-  if (ruleGroup.conditions.length === 0) {
-    // Empty conditions = always true (no constraints)
-    return true;
-  }
-
-  const results = ruleGroup.conditions.map(condition => {
-    if ('conditions' in condition) {
-      // Nested RuleGroup
-      return evaluateRuleGroup(condition, context);
-    }
-    // Leaf Rule
-    return evaluateRule(condition, context);
-  });
-
-  if (ruleGroup.operator === 'AND') {
-    return results.every(Boolean);
-  }
-
-  // OR
-  return results.some(Boolean);
+  return evaluateGroup(ruleGroup, context);
 }

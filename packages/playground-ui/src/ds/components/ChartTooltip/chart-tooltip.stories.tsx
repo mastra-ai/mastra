@@ -63,6 +63,11 @@ export const Percentiles: Story = {
   ),
 };
 
+/** `variant="label"`: one line naming a single mark, such as a point on a lifeline. */
+export const Label: Story = {
+  render: () => <ChartTooltip variant="label">Deploy · Oct 2, 12:42:07</ChartTooltip>,
+};
+
 /** The bare surface, for custom readouts (scatter points, sankey nodes). */
 export const Custom: Story = {
   render: () => (

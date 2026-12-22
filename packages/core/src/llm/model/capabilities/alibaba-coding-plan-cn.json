@@ -7,6 +7,11 @@
         "type": "toggle"
       }
     ],
+    "qwen3.5-plus": [
+      {
+        "type": "toggle"
+      }
+    ],
     "qwen3.6-plus": [
       {
         "type": "toggle"
@@ -18,11 +23,6 @@
       }
     ],
     "qwen3.7-plus": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "qwen3.5-plus": [
       {
         "type": "toggle"
       }

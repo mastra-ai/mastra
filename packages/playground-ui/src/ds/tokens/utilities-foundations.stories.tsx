@@ -35,7 +35,7 @@ const DemoButton = ({ onClick, children }: { onClick: () => void; children: Reac
   <button
     type="button"
     onClick={onClick}
-    className="w-fit cursor-pointer rounded-md border border-border bg-card state-layer px-2.5 py-1 text-label text-foreground"
+    className="w-fit cursor-pointer rounded-md border border-border bg-card state-layer px-3 py-1 text-label text-foreground"
   >
     {children}
   </button>
@@ -164,7 +164,9 @@ const animationSpecimens: UtilitySpecimen[] = [
     note: 'Ascending: drawn from the bottom up, the way it points',
     demo: (
       <div className="flex h-16 items-center justify-center rounded-md bg-background">
-        <IconArrowUp className="animate-sort-arrow-up size-icon-lg text-foreground" />
+        <span className="animate-sort-arrow-up flex">
+          <IconArrowUp tone="ink" className="size-icon-lg" />
+        </span>
       </div>
     ),
   },
@@ -173,7 +175,9 @@ const animationSpecimens: UtilitySpecimen[] = [
     note: 'Descending: the same reveal, top down',
     demo: (
       <div className="flex h-16 items-center justify-center rounded-md bg-background">
-        <IconArrowDown className="animate-sort-arrow-down size-icon-lg text-foreground" />
+        <span className="animate-sort-arrow-down flex">
+          <IconArrowDown tone="ink" className="size-icon-lg" />
+        </span>
       </div>
     ),
   },
@@ -270,7 +274,7 @@ export const UtilitiesFoundations: Story = {
       >
         <UtilityGrid specimens={frameSpecimens} />
         <Txt variant="caption" tone="muted">
-          --studio-frame-radius defaults to 1.5rem and --studio-frame-inset to 0.5rem. A panel's radius is the
+          --studio-frame-radius defaults to 1.125rem and --studio-frame-inset to 0.5rem. A panel's radius is the
           difference between the two, floored at 0, which is what keeps the two curves concentric when a container
           changes either one.
         </Txt>

@@ -163,6 +163,20 @@ export abstract class PubSub {
   }
 
   /**
+   * How many times one event is delivered (the first delivery included)
+   * before a nacked event stops being redelivered. `undefined` when the
+   * transport has no such cap or doesn't report it, `Infinity` when the cap
+   * is disabled.
+   *
+   * Evented workflows fail a run on the transport's last delivery. When this
+   * is `undefined` or not a finite number of at least 1, they fail it after 3
+   * deliveries.
+   */
+  get maxDeliveryAttempts(): number | undefined {
+    return undefined;
+  }
+
+  /**
    * Whether a subscriber that attaches after events were published on `topic`
    * can still read them (`getHistory`, a replaying subscribe). A publisher that
    * sends changes against its earlier events resends the whole state when it
@@ -358,6 +372,18 @@ export function isLeaseProvider(value: unknown): value is LeaseProvider {
     typeof candidate.renewLease === 'function' &&
     typeof candidate.transferLease === 'function'
   );
+}
+
+/**
+ * Resolve the lease backend behind a pubsub. `CachingPubSub` exposes its
+ * inner's capability through `getLeaseProvider()`; backends without leasing
+ * fall back to the always-win {@link NoopLeaseProvider}.
+ */
+export function resolveLeaseProvider(pubsub: PubSub | undefined): LeaseProvider {
+  if (!pubsub) return NoopLeaseProvider;
+  const unwrap = (pubsub as { getLeaseProvider?: () => LeaseProvider | undefined }).getLeaseProvider;
+  if (typeof unwrap === 'function') return unwrap.call(pubsub) ?? NoopLeaseProvider;
+  return isLeaseProvider(pubsub) ? pubsub : NoopLeaseProvider;
 }
 
 /**

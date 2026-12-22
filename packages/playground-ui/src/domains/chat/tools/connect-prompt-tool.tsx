@@ -139,7 +139,7 @@ const ConnectPromptCard = ({ toolCallId, payload, paused, readOnly }: ConnectPro
     if (!outcome || resumedRef.current === outcome) return;
     resumedRef.current = outcome;
     const resume = connectPromptResumeFor(payload, cancelled, settled, createError);
-    if (resume) approveToolcall(toolCallId, resume);
+    if (resume) void approveToolcall(toolCallId, resume);
   }, [
     readOnly,
     paused,
@@ -156,35 +156,37 @@ const ConnectPromptCard = ({ toolCallId, payload, paused, readOnly }: ConnectPro
   return (
     <section aria-label="Connect an account" className="my-2 space-y-3">
       <DataList columns="minmax(0, 1fr)" fit="container" scrollable={false}>
-        <DataList.Subheader className="flex items-center justify-between gap-3">
-          <Txt as="h4" variant="subheading" tone="ink">
-            Connect an account
-          </Txt>
-          {canCancel ? (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Cancel"
-              tooltip="Cancel"
-              onClick={() => {
-                cancel();
-                setCancelled(true);
-              }}
-            >
-              <IconCrossMedium aria-hidden />
-            </Button>
-          ) : null}
+        <DataList.Subheader>
+          <div className="flex items-center justify-between gap-3">
+            <Txt as="h4" variant="subheading" tone="ink">
+              Connect an account
+            </Txt>
+            {canCancel ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Cancel"
+                tooltip="Cancel"
+                onClick={() => {
+                  cancel();
+                  setCancelled(true);
+                }}
+              >
+                <IconCrossMedium aria-hidden />
+              </Button>
+            ) : null}
+          </div>
         </DataList.Subheader>
         {payload.providers.map(provider => {
           const isConnected = provider.connected || connectedProviders.has(provider.id);
           const isPending = pending?.provider === provider.id;
           return (
             <DataList.RowStatic key={provider.id}>
-              <DataList.Cell className="col-span-full py-2">
-                <div className="flex flex-wrap items-center justify-between gap-3">
+              <DataList.Cell className="col-span-full">
+                <div className="flex flex-wrap items-center justify-between gap-3 py-2">
                   <div className="flex min-w-0 flex-1 items-center gap-2">
                     <ProviderLogo logoUrl={provider.logoUrl} />
-                    <Txt as="span" variant="body-sm" tone="ink" className="truncate">
+                    <Txt as="span" variant="body-sm" tone="ink" truncate>
                       {provider.displayName ?? provider.id}
                     </Txt>
                   </div>
@@ -205,17 +207,14 @@ const ConnectPromptCard = ({ toolCallId, payload, paused, readOnly }: ConnectPro
                       </a>
                     ) : null}
                     {isConnected ? (
-                      <Txt
-                        as="span"
-                        variant="body-sm"
-                        tone="muted"
-                        className="flex min-w-24 items-center justify-center gap-1"
-                      >
-                        <Icon size="sm">
+                      <span className="flex min-w-24 items-center justify-center gap-1.5">
+                        <Icon size="sm" tone="muted">
                           <IconCheckmark2Medium aria-hidden />
                         </Icon>
-                        Connected
-                      </Txt>
+                        <Txt as="span" variant="body-sm" tone="muted">
+                          Connected
+                        </Txt>
+                      </span>
                     ) : (
                       <Button
                         variant="primary"

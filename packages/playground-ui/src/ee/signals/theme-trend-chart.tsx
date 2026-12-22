@@ -53,13 +53,18 @@ export function ThemeTrendChart({ points, signalName }: { points: ThemeHistoryPo
             <Tooltip key={point.snapshotId}>
               <TooltipTrigger
                 aria-label={label}
-                className="absolute size-2 -translate-1/2 cursor-default rounded-full transition-transform hover:scale-150"
-                style={{
-                  left: `${x(point)}%`,
-                  top: `${(y(point) / TREND_CHART_HEIGHT) * 100}%`,
-                  backgroundColor: color,
-                }}
-              />
+                className="group absolute size-2 -translate-1/2"
+                style={{ left: `${x(point)}%`, top: `${(y(point) / TREND_CHART_HEIGHT) * 100}%` }}
+              >
+                {/* The point's mark, drawn in the series color; it grows while pointed at. */}
+                <svg
+                  aria-hidden
+                  viewBox="0 0 8 8"
+                  className="block size-full transition-transform group-hover:scale-150 motion-reduce:transition-none"
+                >
+                  <circle cx="4" cy="4" r="4" fill={color} />
+                </svg>
+              </TooltipTrigger>
               <TooltipContent>{label}</TooltipContent>
             </Tooltip>
           );

@@ -160,7 +160,7 @@ function RulesContent({ factoryProjectId }: { factoryProjectId: string | undefin
         <ScrollArea className="min-h-0 flex-1" revealScrollbarOnHover={false}>
           <div className="flex flex-col gap-8 pt-2 pr-1">
             {groupByDay(decisions.map(decision => ({ decision, at: Date.parse(decision.createdAt) }))).map(day => (
-              <section key={day.dayMs} className="flex flex-col gap-5">
+              <section key={day.dayMs} className="flex flex-col gap-4">
                 <DayHeading>{dayHeading(day.dayMs, nowMs)}</DayHeading>
                 <ul className={RAIL_LIST}>
                   {day.items.map(({ decision }, index) => {

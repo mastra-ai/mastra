@@ -43,8 +43,8 @@ export function workLaneForRole(board: unknown, role: string): string | undefine
 export function workStageCarries(board: unknown, stage: string, role: string, skillName: unknown): boolean | undefined {
   if (!isWorkBoard(board)) return undefined;
   if (role === LEGACY_PLAN_ROLE) return stage === 'planning';
-  if (role !== 'work') return board.roleForPhase(stage) === role;
-  if (board.roleForPhase(stage) !== 'work') return false;
+  if (role !== 'work') return board.contextForPhase(stage) === role;
+  if (board.contextForPhase(stage) !== 'work') return false;
   return (stage === 'planning') === (skillName === 'factory-plan');
 }
 

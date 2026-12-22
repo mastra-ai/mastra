@@ -44,41 +44,43 @@ export function DatasetCompareVersionToolbar({
   });
 
   return (
-    <Column.Toolbar className="grid w-full grid-cols-[1fr_1fr_1fr_10rem] gap-4">
-      <div />
-      <Select
-        items={options}
-        value={versionA ?? ''}
-        onValueChange={(val: string) => onVersionChange?.(val, versionB ?? '')}
-      >
-        <SelectTrigger aria-label="Version A" size="md">
-          <SelectValue placeholder="Select version" />
-        </SelectTrigger>
-        <SelectContent>
-          {options.map(option => (
-            <SelectItem key={option.value} value={option.value} label={option.label}>
-              {option.content}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <Select
-        items={options}
-        value={versionB ?? ''}
-        onValueChange={(val: string) => onVersionChange?.(versionA ?? '', val)}
-      >
-        <SelectTrigger aria-label="Version B" size="md">
-          <SelectValue placeholder="Select an option" />
-        </SelectTrigger>
-        <SelectContent>
-          {options.map(option => (
-            <SelectItem key={option.value} value={option.value} label={option.label}>
-              {option.content}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <div />
+    <Column.Toolbar>
+      <div className="grid w-full grid-cols-[1fr_1fr_1fr_10rem] gap-4">
+        <div />
+        <Select
+          items={options}
+          value={versionA ?? ''}
+          onValueChange={(val: string) => onVersionChange?.(val, versionB ?? '')}
+        >
+          <SelectTrigger aria-label="Version A" size="md">
+            <SelectValue placeholder="Select version" />
+          </SelectTrigger>
+          <SelectContent>
+            {options.map(option => (
+              <SelectItem key={option.value} value={option.value} label={option.label}>
+                {option.content}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select
+          items={options}
+          value={versionB ?? ''}
+          onValueChange={(val: string) => onVersionChange?.(versionA ?? '', val)}
+        >
+          <SelectTrigger aria-label="Version B" size="md">
+            <SelectValue placeholder="Select an option" />
+          </SelectTrigger>
+          <SelectContent>
+            {options.map(option => (
+              <SelectItem key={option.value} value={option.value} label={option.label}>
+                {option.content}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <div />
+      </div>
     </Column.Toolbar>
   );
 }

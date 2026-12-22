@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useLocation } from 'react-router';
 import { beforeEach, describe, expect, it } from 'vitest';
-import CompareExperimentsPage from '..';
+import CompareExperimentsPage from '../index';
 import {
   sameDatasetA,
   sameDatasetB,

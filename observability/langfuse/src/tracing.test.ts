@@ -394,6 +394,37 @@ describe('LangfuseExporter', () => {
       expect(attrs['mastra.metadata.langfuse']).toBeUndefined();
     });
 
+    it('maps skills metadata to langfuse.observation.skills_available', async () => {
+      exporter = new LangfuseExporter({ publicKey: 'pk-test', secretKey: 'sk-test' });
+      const skills = [{ name: 'refund-policy', version: 2 }, { name: 'tone-guide' }];
+      await exportSpan(exporter, makeSpan({ metadata: { langfuse: { skills, customerId: 'abc' } } }));
+
+      const attrs = processedSpans[0].attributes;
+      expect(attrs['langfuse.observation.skills_available']).toBe(JSON.stringify(skills));
+      expect(attrs['langfuse.trace.metadata.skills']).toBeUndefined();
+      expect(attrs['langfuse.trace.metadata.customerId']).toBe('abc');
+    });
+
+    it('forwards a skills list without skill names as trace metadata', async () => {
+      exporter = new LangfuseExporter({ publicKey: 'pk-test', secretKey: 'sk-test' });
+      const skills = ['typescript', 'react'];
+      await exportSpan(exporter, makeSpan({ metadata: { langfuse: { skills } } }));
+
+      const attrs = processedSpans[0].attributes;
+      expect(attrs['langfuse.observation.skills_available']).toBeUndefined();
+      expect(attrs['langfuse.trace.metadata.skills']).toBe(JSON.stringify(skills));
+    });
+
+    it('maps skills for a run nested under an existing span', async () => {
+      exporter = new LangfuseExporter({ publicKey: 'pk-test', secretKey: 'sk-test' });
+      const skills = [{ name: 'refund-policy', version: 2 }];
+      await exportSpan(exporter, makeSpan({ nestedUnderParent: true, metadata: { langfuse: { skills } } }));
+
+      const attrs = processedSpans[0].attributes;
+      expect(attrs['langfuse.observation.skills_available']).toBe(JSON.stringify(skills));
+      expect(attrs['langfuse.trace.metadata.skills']).toBeUndefined();
+    });
+
     it('forwards custom mastra.metadata.langfuse.* keys to langfuse.trace.metadata.*', async () => {
       exporter = new LangfuseExporter({ publicKey: 'pk-test', secretKey: 'sk-test' });
       await exportSpan(

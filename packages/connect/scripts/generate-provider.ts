@@ -192,6 +192,24 @@ function normalizeSupportedRuntimeImports(source: SourceFile): void {
   }
 }
 
+/**
+ * `z.looseObject(shape)` and `.loose()` only exist in zod 4, and the package
+ * also supports zod 3. `z.object(shape).passthrough()` validates the same in both.
+ */
+function replaceLooseObjects(source: SourceFile): void {
+  // Innermost first, so replacing a nested call doesn't forget its parent.
+  for (const callee of source.getDescendantsOfKind(SyntaxKind.PropertyAccessExpression).reverse()) {
+    const call = callee.getParentIfKind(SyntaxKind.CallExpression);
+    if (call?.getExpression() !== callee) continue;
+    if (callee.getName() === 'loose' && call.getArguments().length === 0) {
+      callee.getNameNode().replaceWithText('passthrough');
+    } else if (callee.getName() === 'looseObject' && callee.getExpression().getText() === 'z') {
+      const shape = call.getArguments().map(argument => argument.getText());
+      call.replaceWithText(`z.object(${shape.join(', ')}).passthrough()`);
+    }
+  }
+}
+
 function unsupportedImportReason(source: SourceFile): string | undefined {
   for (const declaration of source.getImportDeclarations()) {
     const moduleName = declaration.getModuleSpecifierValue();
@@ -516,6 +534,7 @@ function extractAction(
 ): { kind: 'ok'; value: ExtractedAction } | { kind: 'skip'; reason: string } {
   const source = project.addSourceFileAtPath(candidate.file);
   normalizeSupportedRuntimeImports(source);
+  replaceLooseObjects(source);
   const importReason = unsupportedImportReason(source);
   if (importReason) return { kind: 'skip', reason: importReason };
 
@@ -2831,8 +2850,28 @@ function applyProviderActionOverrides(action: ExtractedAction): ExtractedAction 
   if (action.candidate.localId === 'microsoft-excel' && action.candidate.actionSlug === 'delete-workbook') {
     return bypassSharedLockOnDelete(action);
   }
+  if (action.candidate.localId === 'sharepoint-online' && action.candidate.actionSlug === 'list-list-content-types') {
+    return rewriteExecBody(action, [GRAPH_ORIGIN_CURSOR]);
+  }
   return action;
 }
+
+// A `startsWith` check let a cursor like `https://graph.microsoft.com.evil.com/x` through as the path
+// `.evil.com/x`, which the proxy joins onto the provider base to reach another host. Only follow Graph URLs.
+const GRAPH_ORIGIN_CURSOR: StatementRewrite = {
+  pattern:
+    /endpoint = input\.cursor\.startsWith\(graphBaseUrl\) \? input\.cursor\.slice\(graphBaseUrl\.length\) : input\.cursor;/,
+  replacement: `const next = URL.canParse(input.cursor, graphBaseUrl) ? new URL(input.cursor, graphBaseUrl) : undefined;
+        if (next?.origin !== graphBaseUrl) {
+          throw new platformProxy.ActionError({
+            type: 'invalid_input',
+            message: 'cursor must be a Microsoft Graph URL',
+          });
+        }
+        endpoint = \`\${next.pathname}\${next.search}\`;`,
+  count: 1,
+  what: 'Graph-origin cursor',
+};
 
 // The Excel workbook tools write through sessionless workbook API calls, which leave a shared lock on the
 // file that can last 30 minutes; without this header, deleting a workbook the agent just edited fails with 423.
@@ -3006,6 +3045,13 @@ function outputSecretFields(action: ExtractedAction): readonly string[] | undefi
   return fields && fields.length > 0 ? fields : undefined;
 }
 
+// One Graph ID, written as `/id` or `('id')`. `..` and `%2e%2e` don't match, since URL parsing resolves them to
+// another endpoint. Avoids lookaheads because some model APIs reject them in tool schemas.
+const GRAPH_ENCODED_NON_DOT = '%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-DFa-df])';
+const GRAPH_ID =
+  `(?:\\/\\.*(?:[^/?#\\\\\\s%.]|${GRAPH_ENCODED_NON_DOT})(?:[^/?#\\\\\\s%]|${GRAPH_ENCODED_NON_DOT})*` +
+  `|\\((?:[^/?#\\\\\\s%]|${GRAPH_ENCODED_NON_DOT})+\\))`;
+
 /**
  * Input fields whose values a template uses as a raw proxy endpoint, mapped to
  * the pattern a legitimate value must match. Graph list templates follow the
@@ -3068,6 +3114,29 @@ const INPUT_FIELD_PATTERNS = new Map<string, Readonly<Record<string, { pattern: 
         // Graph may percent-encode the quotes around the search term.
         pattern: /^https:\/\/graph\.microsoft\.com\/v1\.0\/drives\/[^/?#]+\/root\/search\(q=[^/?#]*\)\?/,
         message: 'cursor must be the nextCursor returned by a previous list_workbooks call',
+      },
+    },
+  ],
+  [
+    'sharepoint-online/list-list-content-types',
+    {
+      cursor: {
+        pattern: new RegExp(
+          `^https:\\/\\/graph\\.microsoft\\.com\\/v1\\.0\\/sites${GRAPH_ID}\\/lists${GRAPH_ID}\\/contentTypes\\?`,
+        ),
+        message: 'cursor must be the next_cursor returned by a previous list_list_content_types call',
+      },
+    },
+  ],
+  [
+    'sharepoint-online/list-site-pages',
+    {
+      cursor: {
+        // The tool returns `nextCursor` without the Graph origin.
+        pattern: new RegExp(
+          `^(?:https:\\/\\/graph\\.microsoft\\.com)?\\/v1\\.0\\/sites${GRAPH_ID}\\/pages\\/microsoft\\.graph\\.sitePage\\?`,
+        ),
+        message: 'cursor must be the nextCursor returned by a previous list_site_pages call',
       },
     },
   ],

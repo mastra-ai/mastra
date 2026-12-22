@@ -17,112 +17,112 @@ Providers expose metadata and the legacy discovery and resolution methods. Agent
 
 <PropertiesTable
   content={[
-  {
-    name: 'info',
-    type: 'ToolProviderInfo',
-    description: 'Provider ID, name, and description.',
-  },
-  {
-    name: 'displayName',
-    type: 'string',
-    description: 'Optional name shown in the tool picker. Defaults to info.name.',
-    isOptional: true,
-  },
-  {
-    name: 'capabilities',
-    type: 'ToolProviderCapabilities',
-    description: 'Static connection and revocation capabilities. Required for VNext providers.',
-    isOptional: true,
-  },
-  {
-    name: 'defaultScope',
-    type: "'per-author' | 'shared' | 'caller-supplied'",
-    description: "Default connection identity scope. Defaults to 'per-author' when omitted.",
-    isOptional: true,
-  },
-  {
-    name: 'listToolkits()',
-    type: '() => Promise<ToolProviderListResult<ToolProviderToolkit>>',
-    description: 'Lists available toolkits through the legacy interface.',
-    isOptional: true,
-  },
-  {
-    name: 'listTools(params?)',
-    type: '(params?: ListToolProviderToolsOptions) => Promise<ToolProviderListResult<ToolProviderToolInfo>>',
-    description: 'Lists tools with optional toolkit, search, and pagination filters.',
-  },
-  {
-    name: 'getToolSchema(slug)',
-    type: '(slug: string) => Promise<Record<string, unknown> | null>',
-    description: 'Returns a tool input schema through the legacy interface.',
-    isOptional: true,
-  },
-  {
-    name: 'resolveTools(slugs, configs?, options?)',
-    type: '(slugs: string[], configs?: Record<string, StorageToolConfig>, options?: ResolveToolProviderToolsOptions) => Promise<Record<string, ToolAction>>',
-    description: 'Resolves legacy tool selections into executable Mastra tools.',
-  },
-  {
-    name: 'listToolkitsVNext()',
-    type: '() => Promise<ListToolkitsResult>',
-    description: 'Lists allowed toolkits for Agent Builder and Editor.',
-    isOptional: true,
-  },
-  {
-    name: 'listToolsVNext(options?)',
-    type: '(options?: ListToolsOpts) => Promise<ListToolsResult>',
-    description: 'Lists allowed tools with toolkit, search, and pagination options.',
-    isOptional: true,
-  },
-  {
-    name: 'resolveToolsVNext(options)',
-    type: '(options: ResolveToolsOpts) => Promise<Record<string, ToolAction>>',
-    description: 'Resolves tools for one set of slugs and one authorized connection.',
-    isOptional: true,
-  },
-  {
-    name: 'authorize(options)',
-    type: '(options: AuthorizeOpts) => Promise<{ url: string; authId: string }>',
-    description: 'Starts an authorization flow.',
-    isOptional: true,
-  },
-  {
-    name: 'listConnectionFields(options)',
-    type: '(options: { toolkit: string }) => Promise<ConnectionField[]>',
-    description: 'Lists provider-specific values required to authorize a toolkit.',
-    isOptional: true,
-  },
-  {
-    name: 'getAuthStatus(authId)',
-    type: '(authId: string) => Promise<AuthFlowStatus>',
-    description: 'Returns the state of an authorization flow.',
-    isOptional: true,
-  },
-  {
-    name: 'getConnectionStatus(options)',
-    type: '(options: { items: Array<{ connectionId: string; toolkit: string }> }) => Promise<Record<string, { connected: boolean }>>',
-    description: 'Checks whether a batch of connections is still active.',
-    isOptional: true,
-  },
-  {
-    name: 'listConnections(options)',
-    type: '(options: ListConnectionsOpts) => Promise<ListConnectionsResult>',
-    description: 'Lists existing provider connections for a user and toolkit.',
-    isOptional: true,
-  },
-  {
-    name: 'getHealth()',
-    type: '() => Promise<ToolProviderHealth>',
-    description: 'Returns provider configuration and reachability health.',
-    isOptional: true,
-  },
-  {
-    name: 'revokeConnection(connectionId)',
-    type: '(connectionId: string) => Promise<void>',
-    description: 'Revokes a provider connection.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'info',
+      type: 'ToolProviderInfo',
+      description: 'Provider ID, name, and description.',
+    },
+    {
+      name: 'displayName',
+      type: 'string',
+      description: 'Optional name shown in the tool picker. Defaults to info.name.',
+      isOptional: true,
+    },
+    {
+      name: 'capabilities',
+      type: 'ToolProviderCapabilities',
+      description: 'Static connection and revocation capabilities. Required for VNext providers.',
+      isOptional: true,
+    },
+    {
+      name: 'defaultScope',
+      type: "'per-author' | 'shared' | 'caller-supplied'",
+      description: "Default connection identity scope. Defaults to 'per-author' when omitted.",
+      isOptional: true,
+    },
+    {
+      name: 'listToolkits()',
+      type: '() => Promise<ToolProviderListResult<ToolProviderToolkit>>',
+      description: 'Lists available toolkits through the legacy interface.',
+      isOptional: true,
+    },
+    {
+      name: 'listTools(params?)',
+      type: '(params?: ListToolProviderToolsOptions) => Promise<ToolProviderListResult<ToolProviderToolInfo>>',
+      description: 'Lists tools with optional toolkit, search, and pagination filters.',
+    },
+    {
+      name: 'getToolSchema(slug)',
+      type: '(slug: string) => Promise<Record<string, unknown> | null>',
+      description: 'Returns a tool input schema through the legacy interface.',
+      isOptional: true,
+    },
+    {
+      name: 'resolveTools(slugs, configs?, options?)',
+      type: '(slugs: string[], configs?: Record<string, StorageToolConfig>, options?: ResolveToolProviderToolsOptions) => Promise<Record<string, ToolAction>>',
+      description: 'Resolves legacy tool selections into executable Mastra tools.',
+    },
+    {
+      name: 'listToolkitsVNext()',
+      type: '() => Promise<ListToolkitsResult>',
+      description: 'Lists allowed toolkits for Agent Builder and Editor.',
+      isOptional: true,
+    },
+    {
+      name: 'listToolsVNext(options?)',
+      type: '(options?: ListToolsOpts) => Promise<ListToolsResult>',
+      description: 'Lists allowed tools with toolkit, search, and pagination options.',
+      isOptional: true,
+    },
+    {
+      name: 'resolveToolsVNext(options)',
+      type: '(options: ResolveToolsOpts) => Promise<Record<string, ToolAction>>',
+      description: 'Resolves tools for one set of slugs and one authorized connection.',
+      isOptional: true,
+    },
+    {
+      name: 'authorize(options)',
+      type: '(options: AuthorizeOpts) => Promise<{ url: string; authId: string }>',
+      description: 'Starts an authorization flow.',
+      isOptional: true,
+    },
+    {
+      name: 'listConnectionFields(options)',
+      type: '(options: { toolkit: string }) => Promise<ConnectionField[]>',
+      description: 'Lists provider-specific values required to authorize a toolkit.',
+      isOptional: true,
+    },
+    {
+      name: 'getAuthStatus(authId)',
+      type: '(authId: string) => Promise<AuthFlowStatus>',
+      description: 'Returns the state of an authorization flow.',
+      isOptional: true,
+    },
+    {
+      name: 'getConnectionStatus(options)',
+      type: '(options: { items: Array<{ connectionId: string; toolkit: string }> }) => Promise<Record<string, { connected: boolean }>>',
+      description: 'Checks whether a batch of connections is still active.',
+      isOptional: true,
+    },
+    {
+      name: 'listConnections(options)',
+      type: '(options: ListConnectionsOpts) => Promise<ListConnectionsResult>',
+      description: 'Lists existing provider connections for a user and toolkit.',
+      isOptional: true,
+    },
+    {
+      name: 'getHealth()',
+      type: '() => Promise<ToolProviderHealth>',
+      description: 'Returns provider configuration and reachability health.',
+      isOptional: true,
+    },
+    {
+      name: 'revokeConnection(connectionId)',
+      type: '(connectionId: string) => Promise<void>',
+      description: 'Revokes a provider connection.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ---
@@ -150,45 +150,45 @@ const editor = new MastraEditor({
 
 <PropertiesTable
   content={[
-  {
-    name: 'apiKey',
-    type: 'string',
-    description: 'Your Composio API key.',
-  },
-  {
-    name: 'allowedToolkits',
-    type: 'readonly string[]',
-    description: 'Toolkit slug allowlist. Supports exact matches and suffix wildcards.',
-    isOptional: true,
-  },
-  {
-    name: 'allowedTools',
-    type: 'Readonly<Record<string, readonly string[]>>',
-    description: 'Per-toolkit tool slug allowlists. Supports exact matches and prefix wildcards.',
-    isOptional: true,
-  },
-  {
-    name: 'defaultScope',
-    type: "'per-author' | 'shared' | 'caller-supplied'",
-    description: 'Connection identity scope. Defaults to per-author.',
-    isOptional: true,
-    defaultValue: "'per-author'",
-  },
-  {
-    name: 'userIdResolver',
-    type: 'ComposioUserIdResolver',
-    description:
-      'Server-side resolver that derives the effective Composio userId from authenticated context fields. Used for invoker and caller-supplied execution. The exact connected account always comes from the stored connection pin.',
-    isOptional: true,
-  },
-  {
-    name: 'sharedConnections',
-    type: '{ acl?: ComposioSharedAccountAcl }',
-    description:
-      "Opt in to Composio SHARED connected accounts. When set, connections authorized with `scope: 'shared'` are created as Composio SHARED accounts. `acl` accepts `allowAllUsers`, `allowedUserIds`, and `notAllowedUserIds`. Omit `acl` to keep Composio's deny-by-default access.",
-    isOptional: true,
-  },
-]}
+    {
+      name: 'apiKey',
+      type: 'string',
+      description: 'Your Composio API key.',
+    },
+    {
+      name: 'allowedToolkits',
+      type: 'readonly string[]',
+      description: 'Toolkit slug allowlist. Supports exact matches and suffix wildcards.',
+      isOptional: true,
+    },
+    {
+      name: 'allowedTools',
+      type: 'Readonly<Record<string, readonly string[]>>',
+      description: 'Per-toolkit tool slug allowlists. Supports exact matches and prefix wildcards.',
+      isOptional: true,
+    },
+    {
+      name: 'defaultScope',
+      type: "'per-author' | 'shared' | 'caller-supplied'",
+      description: 'Connection identity scope. Defaults to per-author.',
+      isOptional: true,
+      defaultValue: "'per-author'",
+    },
+    {
+      name: 'userIdResolver',
+      type: 'ComposioUserIdResolver',
+      description:
+        'Server-side resolver that derives the effective Composio userId from authenticated context fields. Used for invoker and caller-supplied execution. The exact connected account always comes from the stored connection pin.',
+      isOptional: true,
+    },
+    {
+      name: 'sharedConnections',
+      type: '{ acl?: ComposioSharedAccountAcl }',
+      description:
+        "Opt in to Composio SHARED connected accounts. When set, connections authorized with `scope: 'shared'` are created as Composio SHARED accounts. `acl` accepts `allowAllUsers`, `allowedUserIds`, and `notAllowedUserIds`. Omit `acl` to keep Composio's deny-by-default access.",
+      isOptional: true,
+    },
+  ]}
 />
 
 ### Tool slugs
@@ -264,27 +264,27 @@ type ComposioUserIdResolver = (
 
 <PropertiesTable
   content={[
-  {
-    name: 'requestContext',
-    type: 'RequestContext',
-    description:
-      'Live per-request context. Client-provided non-reserved entries are untrusted. Derive identity and authorize connectedAccountId only from validated, server-populated fields such as MASTRA_USER_KEY, read with getRaw().',
-    isOptional: true,
-  },
-  {
-    name: 'toolkit',
-    type: 'string',
-    description: 'Toolkit slug the identity is being resolved for, when known.',
-    isOptional: true,
-  },
-  {
-    name: 'connectedAccountId',
-    type: 'string',
-    description:
-      'Stored connection pin being resolved, when one exists. Use it to validate that the invoker may use this exact account.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'requestContext',
+      type: 'RequestContext',
+      description:
+        'Live per-request context. Client-provided non-reserved entries are untrusted. Derive identity and authorize connectedAccountId only from validated, server-populated fields such as MASTRA_USER_KEY, read with getRaw().',
+      isOptional: true,
+    },
+    {
+      name: 'toolkit',
+      type: 'string',
+      description: 'Toolkit slug the identity is being resolved for, when known.',
+      isOptional: true,
+    },
+    {
+      name: 'connectedAccountId',
+      type: 'string',
+      description:
+        'Stored connection pin being resolved, when one exists. Use it to validate that the invoker may use this exact account.',
+      isOptional: true,
+    },
+  ]}
 />
 
 The resolver returns the Composio user ID, or `undefined` to use the provider's default resolution. Returning an empty string throws instead of silently falling back. The resolver can't replace the connected account.
@@ -390,18 +390,18 @@ const editor = new MastraEditor({
 
 <PropertiesTable
   content={[
-  {
-    name: 'apiKey',
-    type: 'string',
-    description: 'Your Arcade API key.',
-  },
-  {
-    name: 'baseURL',
-    type: 'string',
-    description: 'Custom base URL for the Arcade API.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'apiKey',
+      type: 'string',
+      description: 'Your Arcade API key.',
+    },
+    {
+      name: 'baseURL',
+      type: 'string',
+      description: 'Custom base URL for the Arcade API.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### Tool slugs

@@ -33,7 +33,8 @@ export const CARD_PORT = 'absolute left-1/2 -translate-x-1/2 max-sm:left-5';
  */
 export function StackLink() {
   return (
-    <div aria-hidden className="relative z-10 -my-1.25 flex h-10.5 flex-col items-center">
+    // Pulled half a port (size-2.5) into each card, so each port centers on the card's edge.
+    <div aria-hidden className="relative z-10 -my-[calc(var(--spacing)*2.5/2)] flex h-10.5 flex-col items-center">
       <Port />
       <span className={cn(LINK_LINE, 'flex-1')} />
       <Port />

@@ -258,6 +258,70 @@ export function createAgentsTests({ storage }: { storage: MastraStorage }) {
       });
     });
 
+    describe('getLatestVersions', () => {
+      it('should return the latest version of each agent, dropping duplicate and unknown ids', async () => {
+        const first = createSampleAgent({ name: 'First v1' });
+        const second = createSampleAgent({ name: 'Second v1' });
+        await agentsStorage.create({ agent: first });
+        await agentsStorage.create({ agent: second });
+
+        await agentsStorage.createVersion({
+          id: randomUUID(),
+          agentId: first.id,
+          versionNumber: 2,
+          name: 'First v2',
+          instructions: first.instructions,
+          model: first.model,
+        });
+        await agentsStorage.createVersion({
+          id: randomUUID(),
+          agentId: first.id,
+          versionNumber: 3,
+          name: 'First v3',
+          instructions: first.instructions,
+          model: first.model,
+        });
+
+        const latest = await agentsStorage.getLatestVersions([first.id, second.id, 'does-not-exist', first.id]);
+
+        expect([...latest.keys()].sort()).toEqual([first.id, second.id].sort());
+        expect(latest.get(first.id)?.versionNumber).toBe(3);
+        expect(latest.get(first.id)?.name).toBe('First v3');
+        expect(latest.get(second.id)?.versionNumber).toBe(1);
+        expect(latest.get('does-not-exist')).toBeUndefined();
+      });
+
+      it('should resolve every listed agent with its latest version when asked, and with its active one otherwise', async () => {
+        const agent = createSampleAgent({ name: 'Published name' });
+        await agentsStorage.create({ agent });
+
+        const versionTwoId = randomUUID();
+        await agentsStorage.createVersion({
+          id: versionTwoId,
+          agentId: agent.id,
+          versionNumber: 2,
+          name: 'Published name',
+          instructions: agent.instructions,
+          model: agent.model,
+        });
+        await agentsStorage.createVersion({
+          id: randomUUID(),
+          agentId: agent.id,
+          versionNumber: 3,
+          name: 'Draft name',
+          instructions: agent.instructions,
+          model: agent.model,
+        });
+        await agentsStorage.update({ id: agent.id, activeVersionId: versionTwoId });
+
+        const byActive = await agentsStorage.listResolved({ perPage: false });
+        expect(byActive.agents.find(entry => entry.id === agent.id)?.name).toBe('Published name');
+
+        const byLatest = await agentsStorage.listResolved({ perPage: false, resolveLatest: true });
+        expect(byLatest.agents.find(entry => entry.id === agent.id)?.name).toBe('Draft name');
+      });
+    });
+
     describe('update', () => {
       it('should update agent metadata without creating new version', async () => {
         const agent = createSampleAgent({

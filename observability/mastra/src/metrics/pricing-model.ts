@@ -71,13 +71,31 @@ export class PricingModel {
   readonly model: string;
   readonly currency: string;
   readonly tiers: PricingTier[];
+  /** Tiers of the model's other service modes, such as Anthropic fast mode (`fast`). */
+  readonly modes: Record<string, PricingTier[]>;
 
-  constructor(args: { id: string; provider: string; model: string; currency: string; tiers: PricingTier[] }) {
+  constructor(args: {
+    id: string;
+    provider: string;
+    model: string;
+    currency: string;
+    tiers: PricingTier[];
+    modes?: Record<string, PricingTier[]>;
+  }) {
     this.id = args.id;
     this.provider = args.provider;
     this.model = args.model;
     this.currency = args.currency;
     this.tiers = args.tiers;
+    this.modes = args.modes ?? {};
+  }
+
+  /** This model priced in one of its service modes, or `undefined` when the mode has no price. */
+  inMode(mode: string): PricingModel | undefined {
+    const tiers = this.modes[mode];
+    if (!tiers) return undefined;
+    const { id, provider, model, currency } = this;
+    return new PricingModel({ id, provider, model, currency, tiers });
   }
 
   getPricingTierForUsage(usage: UsageStats): PricingTier | null {

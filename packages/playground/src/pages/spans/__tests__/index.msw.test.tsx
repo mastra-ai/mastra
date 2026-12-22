@@ -7,8 +7,8 @@ import { delay, http, HttpResponse } from 'msw';
 import { useEffect, useImperativeHandle } from 'react';
 import { Link, Outlet, Route, Routes, useLocation } from 'react-router';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import SpansPage from '..';
 import ThreadsPage from '../../threads';
+import SpansPage from '../index';
 import {
   emptyEntityNames,
   emptyEnvironments,

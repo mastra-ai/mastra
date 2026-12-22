@@ -287,8 +287,9 @@ describe('Board card buttons move the card', () => {
     expect(screen.getByRole('menuitem', { name: 'Plan' })).toBeVisible();
   });
 
-  it("keeps Work's moves against a server older than the board loop", async () => {
-    const { flow: _flow, ...olderWork } = workBoardInfo;
+  it("reads Work's moves off its phases, as the catalog sends no loop parts", async () => {
+    const olderWork = workBoardInfo;
+    expect(olderWork).not.toHaveProperty('flow');
     const { transitions } = stubBoardEndpoints({ workItems: [intakeWorkItem] });
     server.use(
       http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/boards`, () =>

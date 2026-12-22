@@ -1,6 +1,5 @@
-import type { StoredBoardInfo, BoardDraft } from '..';
-
 import { BoardHeader as SharedBoardHeader } from '../canvas';
+import type { StoredBoardInfo, BoardDraft } from '../index';
 import type { BoardActionWrites } from './board-actions';
 
 interface BoardHeaderProps {
@@ -15,7 +14,7 @@ interface BoardHeaderProps {
   writes: BoardActionWrites;
   /** The project's rules couldn't be read, so the canvas shows none. */
   rulesUnavailable: boolean;
-  onChange: (patch: Pick<BoardDraft, 'name'> | Pick<BoardDraft, 'description'>) => void;
+  onChange: (patch: Pick<BoardDraft, 'name'> | Pick<BoardDraft, 'description'> | Pick<BoardDraft, 'icon'>) => void;
 }
 
 /** The board's header, its reset and delete sent with the revision the board was read at. */
@@ -34,6 +33,7 @@ export function BoardSettingsHeader({
     <SharedBoardHeader
       name={draft.name}
       description={draft.description}
+      icon={draft.icon}
       readOnly={readOnly}
       manageable={manageable}
       editable={board.editable}

@@ -1,9 +1,11 @@
+import { coreFeatures } from '@mastra/core/features';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { PostgresStore } from '../../index';
 import { connectionString as defaultConnectionString } from '../../test-utils';
 
-import { KnowledgePG } from '.';
+import { KnowledgePG } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -62,6 +64,7 @@ beforeAll(async () => {
       unresolvedLinks: [],
       links: [],
       linkSection: null,
+      template: null,
       stub: false,
       adopted: false,
       unsettled: false,
@@ -90,6 +93,14 @@ describe('KnowledgePG batch reads', () => {
     expect(await queriesFor(async () => (chains = await store.getPageChains({ ids: leaves, read: 'all' })))).toBe(1);
     expect(chains[leaves[5]!]).toHaveLength(7);
     expect(Object.keys(chains)).toHaveLength(leaves.length);
+  });
+
+  it('reads a single deep path in one statement', async () => {
+    const queries = await queriesFor(async () => {
+      const page = await store.getPageByPath({ scopeId, path: paths[5]!, read: 'all' });
+      expect(page?.id).toBe(leaves[5]);
+    });
+    expect(queries).toBe(1);
   });
 
   it('reads every path in one statement', async () => {
@@ -172,4 +183,136 @@ describe('KnowledgePG batch reads', () => {
     expect(await queriesFor(async () => (nodes = await store.importers!.getNodesByPages(leaves)))).toBe(1);
     expect(nodes).toHaveLength(leaves.length);
   });
+});
+
+it('reports verified limits and resolves 100-level paths', async () => {
+  expect(store).toMatchObject({ knowledgeLimits: { pageDepth: 100, linkRefLength: 8192 } });
+  let parentId = scopeId;
+  const path: string[] = [];
+  for (let i = 0; i < 100; i++) {
+    const key = `depth-${i}`;
+    path.push(key);
+    parentId = (await store.createPage({ parentId, key, name: key, provenance })).id;
+  }
+  expect((await store.getPageByPath({ scopeId, path, read: 'all' }))?.id).toBe(parentId);
+  await expect(store.createPage({ parentId, key: 'extra', name: 'extra', provenance })).rejects.toThrow(
+    'more than 100 levels',
+  );
+});
+
+it('bounds the link migration lock wait and releases its session for retry', async () => {
+  const blocker = await pool.connect();
+  const config = { pool, schemaName };
+  try {
+    await blocker.query('BEGIN');
+    await blocker.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+      `mastra-knowledge-sequences-schema:${schemaName}`,
+    ]);
+    const start = performance.now();
+    await expect(
+      KnowledgePG.migrateKnowledgeLinkIndexes(config, { activate: false, lockTimeoutMs: 100 }),
+    ).rejects.toMatchObject({ code: '55P03' });
+    expect(performance.now() - start).toBeLessThan(3000);
+  } finally {
+    await blocker.query('ROLLBACK');
+    blocker.release();
+  }
+  await KnowledgePG.migrateKnowledgeLinkIndexes(config, { activate: false, lockTimeoutMs: 1000 });
+});
+
+it.each([0, -1, 1.5, NaN, Infinity, 2_147_483_648])(
+  'rejects invalid migration lock timeout %s',
+  async lockTimeoutMs => {
+    await expect(
+      KnowledgePG.migrateKnowledgeLinkIndexes({ pool, schemaName }, { activate: false, lockTimeoutMs }),
+    ).rejects.toThrow(RangeError);
+  },
+);
+
+it('keeps legacy limits until activation and refuses incomplete active indexes', async () => {
+  const schemaName = 'knowledge_batch_link_upgrade_test';
+  const config = { pool, schemaName, autoMigrateKnowledgeLinkIndexes: false };
+  await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE; CREATE SCHEMA ${schemaName}`);
+  try {
+    await new KnowledgePG(config).init();
+    await pool.query(`ALTER TABLE ${schemaName}.mastra_knowledge_access_state DROP COLUMN "linkLimits";
+      DROP INDEX ${schemaName}.mastra_knowledge_page_source_digest, ${schemaName}.mastra_knowledge_page_unresolved_digest,
+        ${schemaName}.mastra_knowledge_page_target_digest, ${schemaName}.mastra_knowledge_item_source_digest,
+        ${schemaName}.mastra_knowledge_item_ref_prefix;
+      ALTER TABLE ${schemaName}.mastra_knowledge_page_links ADD PRIMARY KEY ("fromPageId", ref);
+      ALTER TABLE ${schemaName}.mastra_knowledge_sequence_item_links ADD PRIMARY KEY ("sequenceId", "itemId", ref);
+      INSERT INTO ${schemaName}.mastra_knowledge_page_links ("fromPageId",ref,count) VALUES ('a','org:acme#b',1)`);
+    const legacy = new KnowledgePG(config);
+    await legacy.init();
+    expect(legacy.knowledgeLimits).toBeUndefined();
+    const catalog = async () =>
+      (await pool.query(`SELECT indexdef FROM pg_indexes WHERE schemaname=$1 ORDER BY indexname`, [schemaName])).rows;
+    await pool.query(`CREATE INDEX custom_ref ON ${schemaName}.mastra_knowledge_page_links(ref)`);
+    const before = await catalog();
+    await expect(KnowledgePG.migrateKnowledgeLinkIndexes(config, { activate: false })).rejects.toThrow(
+      'Unexpected Knowledge ref index',
+    );
+    expect(await catalog()).toEqual(before);
+    await pool.query(`DROP INDEX ${schemaName}.custom_ref`);
+    await KnowledgePG.migrateKnowledgeLinkIndexes(config, { activate: false });
+    const staged = new KnowledgePG(config);
+    await staged.verifyKnowledgeLimits();
+    expect(staged.knowledgeLimits).toBeUndefined();
+    await KnowledgePG.migrateKnowledgeLinkIndexes(config, { activate: true });
+    const active = new KnowledgePG(config);
+    await active.verifyKnowledgeLimits();
+    expect(active.knowledgeLimits?.pageDepth).toBe(100);
+    expect(await active.listPageBodyLinkSources({ refs: ['org:acme#b'] })).toEqual(['a']);
+    await pool.query(`DROP INDEX ${schemaName}.mastra_knowledge_item_ref_prefix`);
+    await expect(new KnowledgePG(config).verifyKnowledgeLimits()).rejects.toThrow('Missing or invalid');
+  } finally {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+  }
+});
+
+it('keeps fresh installs on legacy limits with older Core, including verification without init', async () => {
+  const schemaName = 'knowledge_batch_old_core_test';
+  const config = { pool, schemaName, autoMigrateKnowledgeLinkIndexes: false };
+  const has = coreFeatures.has.bind(coreFeatures);
+  const spy = vi.spyOn(coreFeatures, 'has').mockImplementation(flag => flag !== 'knowledge-page-limits' && has(flag));
+  try {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE; CREATE SCHEMA ${schemaName}`);
+    const old = new KnowledgePG(config);
+    await old.init();
+    expect(old.knowledgeLimits).toBeUndefined();
+    const disabled = new KnowledgePG(config);
+    await disabled.verifyKnowledgeLimits();
+    expect(disabled.knowledgeLimits).toBeUndefined();
+    await expect(
+      new KnowledgePG({ pool, schemaName: 'knowledge_batch_reads_test' }).verifyKnowledgeLimits(),
+    ).rejects.toThrow('Upgrade Core');
+    spy.mockRestore();
+    const upgraded = new KnowledgePG(config);
+    await upgraded.init();
+    expect(upgraded.knowledgeLimits).toBeUndefined();
+    await KnowledgePG.migrateKnowledgeLinkIndexes(config, { activate: true });
+    const current = new KnowledgePG(config);
+    await current.verifyKnowledgeLimits();
+    expect(current.knowledgeLimits?.pageDepth).toBe(100);
+  } finally {
+    spy.mockRestore();
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+  }
+});
+
+it('allows manual Knowledge init with disableInit but verifies activated schemas on access', async () => {
+  const schemaName = `manual_init_${process.pid}`;
+  const open = () => new PostgresStore({ id: 'manual', pool, schemaName, disableInit: true }).getStore('knowledge');
+  await pool.query(`CREATE SCHEMA "${schemaName}"`);
+  try {
+    const domain = await open();
+    expect(domain!.knowledgeLimits).toBeUndefined();
+    await domain!.init();
+    expect(domain!.knowledgeLimits?.pageDepth).toBe(100);
+    expect((await open())!.knowledgeLimits?.pageDepth).toBe(100);
+    await pool.query(`DROP INDEX "${schemaName}".mastra_knowledge_item_ref_prefix`);
+    await expect(open()).rejects.toThrow('Missing or invalid');
+  } finally {
+    await pool.query(`DROP SCHEMA "${schemaName}" CASCADE`);
+  }
 });

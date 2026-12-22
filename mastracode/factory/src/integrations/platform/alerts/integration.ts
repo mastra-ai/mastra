@@ -83,7 +83,11 @@ export class PlatformAlertsIntegration implements FactoryIntegration {
   };
 
   constructor(config: PlatformAlertsIntegrationConfig = {}) {
-    this.#client = createPlatformConnectClient(config.connect ?? alertsClientConfigFromEnv());
+    this.#client = createPlatformConnectClient(config.connect ?? alertsClientConfigFromEnv(), {
+      // Not connected is a 404, and the sweep polls for the connection every interval.
+      isExpectedFailure: ({ method, path, status }) =>
+        method === 'GET' && status === 404 && path.endsWith(`${API_PREFIX}/connection`),
+    });
     this.#pollIntervalMs = config.pollIntervalMs ?? DEFAULT_ALERT_POLL_INTERVAL_MS;
     this.#reader = new AlertReadClient({
       mint: incidentId =>

@@ -22,16 +22,10 @@ export function SidebarNavigationSkeleton({
           render={
             <div>
               <span className="flex h-lh shrink-0 items-center">
-                <Skeleton className="size-4 shrink-0 motion-reduce:before:animate-none" />
+                <Skeleton className="size-4 shrink-0" />
               </span>
-              <Sidebar.NavLabel
-                description={
-                  description && (
-                    <SkeletonText line="text-meta" className="h-2.5 w-20 motion-reduce:before:animate-none" />
-                  )
-                }
-              >
-                <SkeletonText line="text-label" className="h-3 w-3/4 max-w-40 motion-reduce:before:animate-none" />
+              <Sidebar.NavLabel description={description && <SkeletonText line="meta" className="h-2.5 w-20" />}>
+                <SkeletonText line="label" className="h-3 w-3/4 max-w-40" />
               </Sidebar.NavLabel>
             </div>
           }
@@ -60,7 +54,7 @@ export function SidebarLoadError({
 }) {
   return (
     <div role={announce ? 'alert' : undefined} className="flex min-w-0 items-center justify-between gap-2 py-0.5 pl-3">
-      <Txt as="p" variant="label" className="m-0 min-w-0 truncate text-destructive-foreground">
+      <Txt as="p" variant="label" tone="destructive" truncate className="m-0 min-w-0">
         {children}
       </Txt>
       {onRetry && (
@@ -83,7 +77,7 @@ export function SidebarLoadError({
 /** A sidebar list that loaded with nothing in it. */
 export function SidebarEmptyNote({ children }: { children: ReactNode }) {
   return (
-    <Txt as="p" variant="label" tone="muted" role="status" className="m-0 px-3 py-1.5">
+    <Txt as="p" variant="label" tone="muted" role="status" className="mx-3 my-1.5">
       {children}
     </Txt>
   );

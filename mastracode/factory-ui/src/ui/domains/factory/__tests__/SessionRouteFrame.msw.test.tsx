@@ -158,12 +158,19 @@ describe('SessionRouteFrame', () => {
           kind: 'working',
           context: 'review',
           role: 'review',
+          agentId: 'proofreader',
           transitions: to('writing', 'published'),
         },
         { id: 'published', name: 'Published', title: 'Published', kind: 'terminal', transitions: [] },
         { id: 'shelved', name: 'Shelved', title: 'Shelved', kind: 'terminal', transitions: to('drafting') },
       ],
     };
+
+    // Factory's code agent comes first and works the phases that name none.
+    const launchAgents: BoardCatalogResponse['agents'] = [
+      { id: 'code-agent', name: 'Code agent' },
+      { id: 'proofreader', name: 'Proofreader' },
+    ];
 
     function launchCard(stage: string, revision = 1) {
       return {
@@ -184,7 +191,7 @@ describe('SessionRouteFrame', () => {
       stubHeader(card);
       server.use(
         http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/boards`, () =>
-          HttpResponse.json({ boards: [launchBoard] } satisfies BoardCatalogResponse),
+          HttpResponse.json({ boards: [launchBoard], agents: launchAgents } satisfies BoardCatalogResponse),
         ),
         http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items`, () =>
           HttpResponse.json({ workItems: [card] }),
@@ -228,25 +235,77 @@ describe('SessionRouteFrame', () => {
       );
     });
 
-    it('moves the card on to the next phase', async () => {
+    const accepted = (body: Record<string, unknown>) => ({
+      status: 'accepted',
+      transitionId: 'transition-1',
+      itemId: 'work-item-1',
+      revision: 2,
+      stage: body.stage,
+      decisions: [],
+    });
+
+    it('moves the card on to the next phase once the person confirms the run it starts', async () => {
       const user = userEvent.setup();
-      const moves = stubLaunchCard('writing', body => ({
-        status: 'accepted',
-        transitionId: 'transition-1',
-        itemId: 'work-item-1',
-        revision: 2,
-        stage: body.stage,
-        decisions: [],
-      }));
+      const moves = stubLaunchCard('writing', accepted);
       renderHeader();
 
       await user.click(await screen.findByRole('button', { name: 'Move to Proofing' }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Move the card from Writing to Proofing?' });
+      expect(dialog).toHaveTextContent('Factory works on it in the Proofing session');
+      expect(moves).toEqual([]);
+      await user.click(within(dialog).getByRole('button', { name: 'Move to Proofing' }));
 
       expect(await screen.findByRole('button', { name: 'Change stage from Proofing' })).toBeInTheDocument();
       expect(moves).toEqual([
         expect.objectContaining({ board: 'launch', stage: 'proofing', expectedRevision: 1, cause: 'card_action' }),
       ]);
       expect(screen.getByRole('button', { name: 'Move to Published' })).toBeEnabled();
+    });
+
+    it('leaves the card where it was when the person cancels the move', async () => {
+      const user = userEvent.setup();
+      const moves = stubLaunchCard('writing', accepted);
+      renderHeader();
+
+      await user.click(await screen.findByRole('button', { name: 'Change stage from Writing' }));
+      await user.click(await screen.findByRole('menuitemradio', { name: 'Move to Shelved' }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Move the card from Writing to Shelved?' });
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+      expect(screen.getByRole('button', { name: 'Change stage from Writing' })).toBeInTheDocument();
+      expect(moves).toEqual([]);
+    });
+
+    it('drops the question when the card moves on while it is open', async () => {
+      const user = userEvent.setup();
+      const moves = stubLaunchCard('writing', accepted);
+      const { client } = renderHeader();
+
+      await user.click(await screen.findByRole('button', { name: 'Move to Proofing' }));
+      await screen.findByRole('alertdialog', { name: 'Move the card from Writing to Proofing?' });
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items`, () =>
+          HttpResponse.json({ workItems: [launchCard('proofing', 2)] }),
+        ),
+      );
+      await client.invalidateQueries();
+
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+      expect(await screen.findByRole('button', { name: 'Change stage from Proofing' })).toBeInTheDocument();
+      expect(moves).toEqual([]);
+    });
+
+    it('parks the card in a phase that runs nothing without asking', async () => {
+      const user = userEvent.setup();
+      const moves = stubLaunchCard('writing', accepted);
+      renderHeader();
+
+      await user.click(await screen.findByRole('button', { name: 'Move back to Drafting' }));
+
+      expect(await screen.findByRole('button', { name: 'Change stage from Drafting' })).toBeInTheDocument();
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      expect(moves).toEqual([expect.objectContaining({ board: 'launch', stage: 'drafting' })]);
     });
 
     it('says why the server refused a move and leaves the card where it was', async () => {
@@ -262,22 +321,51 @@ describe('SessionRouteFrame', () => {
 
       await user.click(await screen.findByRole('button', { name: 'Change stage from Writing' }));
       await user.click(await screen.findByRole('menuitemradio', { name: 'Move to Proofing' }));
+      await user.click(
+        within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Move to Proofing' }),
+      );
 
       expect(await screen.findByText('Proofing needs an editor to sign off first')).toBeInTheDocument();
       expect(await screen.findByRole('button', { name: 'Change stage from Writing' })).toBeInTheDocument();
     });
 
     it.each([
-      { stage: 'writing', name: 'Writing', kind: 'a phase Factory works in', elapsed: '46m' },
-      { stage: 'drafting', name: 'Drafting', kind: 'a phase the card waits in', elapsed: undefined },
-      { stage: 'published', name: 'Published', kind: 'a phase the card ends in', elapsed: undefined },
-    ])('times the card in $name only when it is $kind', async ({ stage, name, elapsed }) => {
+      { stage: 'writing', name: 'Writing', kind: 'a phase that names no agent', agent: 'Code agent' },
+      { stage: 'proofing', name: 'Proofing', kind: "a phase that names the project's agent", agent: 'Proofreader' },
+      { stage: 'drafting', name: 'Drafting', kind: 'a phase the card waits in', agent: undefined },
+      { stage: 'published', name: 'Published', kind: 'a phase the card ends in', agent: undefined },
+    ])('names the agent working the card in $name, $kind', async ({ stage, name, agent }) => {
       stubLaunchCard(stage, () => ({}));
       renderHeader();
 
       const current = await screen.findByRole('button', { name: `Change stage from ${name}` });
-      if (elapsed) expect(current).toHaveTextContent(elapsed);
-      else expect(current).toHaveTextContent(new RegExp(`^${name}$`));
+      const stageBar = screen.getByRole('group', { name: 'Card stage' });
+      // The agent hangs in a tab under the pill, not in the stage trigger.
+      expect(current).toHaveTextContent(new RegExp(`^${name}$`));
+      if (agent) {
+        expect(within(stageBar).getByText(agent)).toBeVisible();
+        expect(current).toHaveAccessibleDescription(`Worked by ${agent}`);
+      } else {
+        expect(within(stageBar).queryByText('Code agent')).not.toBeInTheDocument();
+        expect(within(stageBar).queryByText('Proofreader')).not.toBeInTheDocument();
+        expect(current).not.toHaveAccessibleDescription();
+      }
+    });
+
+    it('names no agent where the server lists none', async () => {
+      stubLaunchCard('writing', () => ({}));
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/boards`, () =>
+          HttpResponse.json({ boards: [launchBoard] } satisfies BoardCatalogResponse),
+        ),
+      );
+      renderHeader();
+
+      const current = await screen.findByRole('button', { name: 'Change stage from Writing' });
+      expect(
+        within(screen.getByRole('group', { name: 'Card stage' })).queryByText('Code agent'),
+      ).not.toBeInTheDocument();
+      expect(current).not.toHaveAccessibleDescription();
     });
 
     it('offers no arrow toward a phase the card never enters from its own', async () => {

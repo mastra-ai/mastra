@@ -54,7 +54,7 @@ vi.mock('@mastra/core/vector/filter', () => ({
 }));
 
 import { namespaceSchemaReadyResult } from './namespace-test-utils';
-import { PgVector } from '.';
+import { PgVector } from './index';
 
 const mockClient = {
   query: vi.fn(),

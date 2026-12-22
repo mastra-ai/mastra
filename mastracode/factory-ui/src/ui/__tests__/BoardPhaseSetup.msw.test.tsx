@@ -217,7 +217,7 @@ describe('Board phase setup', () => {
               name: 'Plans go to Planning',
               on: ['work_item.updated'],
               when: { operator: 'AND', conditions: [{ field: 'item.labels', operator: 'contains', value: 'plan' }] },
-              target: { boardKey: 'work', phaseKey: 'planning', joinClosedIssue: false, moveToBoardKey: null },
+              target: { boardKey: 'work', phaseKey: 'planning', moveToBoardKey: null },
             }),
           ],
           canEdit: true,

@@ -93,6 +93,13 @@
   /* Databases keep the colors they had before the ramp retune: pinned on the soft ramp, which did not move. */
   --database-indicator: var(--amber-soft-300);
   --session-initializing: var(--orange-400);
+
+  /* An icon's color is a hue the element sets (`--icon-hue`, in degrees) at one lightness and
+     chroma per theme, so every hue weighs the same. Measured over hues 0 to 359: the glyph holds
+     at least 4.6:1 on its strong tile in dark and 3:1 in light; hues near 186 to 213 sit a hair
+     past sRGB here (wider past it in light, 170 to 230) and the browser maps them in. */
+  --icon-hue-l: 0.74;
+  --icon-hue-c: 0.13;
 }
 
 html.light {
@@ -186,6 +193,8 @@ html.light {
   --info-bright: var(--blue-600);
   --database-indicator: var(--amber-soft-600);
   --session-initializing: var(--orange-500);
+  --icon-hue-l: 0.55;
+  --icon-hue-c: 0.11;
 }
 
 @theme inline {
@@ -273,4 +282,16 @@ html.light {
   --color-product-persistent-server-foreground: var(--product-persistent-server-foreground);
   --color-product-persistent-server-subtle: var(--product-persistent-server-subtle);
   --color-brand-green-indicator: var(--brand-green-indicator);
+  /* Inline, so `--icon-hue` resolves on the element that sets it rather than at the root. */
+  --color-icon-hue: oklch(var(--icon-hue-l) var(--icon-hue-c) var(--icon-hue));
+  --color-icon-hue-subtle: color-mix(
+    in oklab,
+    oklch(var(--icon-hue-l) var(--icon-hue-c) var(--icon-hue)) 12%,
+    transparent
+  );
+  --color-icon-hue-strong: color-mix(
+    in oklab,
+    oklch(var(--icon-hue-l) var(--icon-hue-c) var(--icon-hue)) 20%,
+    transparent
+  );
 }

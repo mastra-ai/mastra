@@ -2,11 +2,12 @@ import { cva } from 'class-variance-authority';
 import type { VariantProps } from 'class-variance-authority';
 import type { ComponentPropsWithoutRef } from 'react';
 
+import { textTones } from '@/ds/primitives/text';
 import { cn } from '@/lib/utils';
 
 import './spinner.css';
 
-const spinnerVariants = cva('spinner inline-block text-foreground', {
+const spinnerVariants = cva('spinner inline-block', {
   variants: {
     size: {
       sm: 'size-4',
@@ -17,27 +18,35 @@ const spinnerVariants = cva('spinner inline-block text-foreground', {
       default: '',
       pulse: '',
     },
+    // The ink of the text it waits beside, as `Txt` names it. In a button or link it takes the control's icon
+    // colour instead (spinner.css).
+    tone: textTones,
   },
   defaultVariants: {
     size: 'md',
     variant: 'default',
+    tone: 'ink',
   },
 });
 
 type SpinnerVariantsProps = VariantProps<typeof spinnerVariants>;
 export type SpinnerVariant = NonNullable<SpinnerVariantsProps['variant']>;
 export type SpinnerSize = NonNullable<SpinnerVariantsProps['size']>;
+export type SpinnerTone = NonNullable<SpinnerVariantsProps['tone']>;
 
 export type SpinnerProps = Omit<ComponentPropsWithoutRef<'svg'>, 'color' | 'size' | 'fill'> &
   SpinnerVariantsProps & {
     /** Center the spinner in the full height of its parent — the parent must have a definite height. */
     fill?: boolean;
+    /** Ink of the spinner, as `Txt` names it: `muted` beside muted text, `faint` for a quiet placeholder. Defaults to `ink`. */
+    tone?: SpinnerTone;
   };
 
 function Spinner({
   className,
   size = 'md',
   variant = 'default',
+  tone = 'ink',
   fill = false,
   'aria-label': ariaLabel = 'Loading',
   role = 'status',
@@ -53,7 +62,7 @@ function Spinner({
       aria-label={ariaLabel}
       data-size={resolvedSize}
       data-variant={resolvedVariant}
-      className={cn(spinnerVariants({ size: resolvedSize, variant: resolvedVariant }), className)}
+      className={cn(spinnerVariants({ size: resolvedSize, variant: resolvedVariant, tone: tone ?? 'ink' }), className)}
       xmlns="http://www.w3.org/2000/svg"
       viewBox="0 0 24 24"
     >

@@ -44,6 +44,16 @@ describe('DataCodeSection', () => {
       expect(added).toHaveLength(1);
       expect(added[0]?.textContent).toContain('Lyon');
     });
+
+    // The editor's active-line style paints over a line's background, so the cursor line must not be marked active.
+    it('keeps the highlight on the line that holds the cursor', () => {
+      const { container } = render(
+        <DataCodeSection title="Input" codeStr='"Paris"' diff={{ against: '"Lyon"', side: 'a' }} />,
+      );
+
+      expect(container.querySelector('.code-diff-removed')).not.toBeNull();
+      expect(container.querySelector('.cm-activeLine')).toBeNull();
+    });
   });
 
   describe('when no diff is given', () => {

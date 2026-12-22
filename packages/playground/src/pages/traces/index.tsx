@@ -1,5 +1,4 @@
 import type { EntityType } from '@mastra/core/observability';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { TracesExplorer } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
 import { TracesPageSkeleton } from '@mastra/playground-ui/domains/traces/components/traces-page-skeleton';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
@@ -23,6 +22,7 @@ import { TracesListRows } from './traces-list-rows';
 import { TracesPageFrame } from './traces-page-frame';
 import { TracesPanel } from './traces-panel';
 import { TracesToolbar } from './traces-toolbar';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { useObservabilityStorageCapabilities } from '@/domains/configuration/hooks/use-observability-storage-capabilities';
 
 type TracesPageProps = {
@@ -135,7 +135,7 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
               list.error &&
               !list.isFetchNextPageError && (
                 <TracesExplorer.ListError
-                  sessionExpired={<SessionExpired />}
+                  sessionExpired={<StudioSessionExpired />}
                   error={list.error}
                   onRetry={list.refetch}
                 />

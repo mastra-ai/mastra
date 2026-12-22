@@ -43,7 +43,9 @@ import {
   cleanupOwnedStagingDirectory,
   createOwnedStagingDirectory,
   publishStagedProject,
+  writeAgentsMd,
   writeEmptyScaffold,
+  writePreviewRegistryConfig,
 } from './utils';
 
 export {
@@ -350,6 +352,9 @@ export const create = async (args: CreateOptions): Promise<void> => {
   const packageManager = getPackageManager();
   const invocationIsGitWorktree = await isGitInitialized({ cwd: invocationCwd });
   const staging = await createOwnedStagingDirectory(invocationCwd, projectName);
+  const stagingNotice = `Preparing files in a temporary folder. Your project will appear at ./${projectName} when setup finishes.`;
+  // Platform sign-in prompts run alongside the scaffold, so that flow shows the notice once they are done.
+  if (!platformSetupPromise) p.log.info(stagingNotice);
   const materializationController = new AbortController();
   let interruptionSignal: 'SIGINT' | 'SIGTERM' | undefined;
   const interrupt = (signal: 'SIGINT' | 'SIGTERM') => {
@@ -365,6 +370,7 @@ export const create = async (args: CreateOptions): Promise<void> => {
   let selectedApiKeyEnv: string | undefined;
   let selectedApiKeyWritten = false;
   let materializationError: unknown;
+  let materializationSettled = false;
 
   const materializationPromise = (async () => {
     try {
@@ -406,6 +412,9 @@ export const create = async (args: CreateOptions): Promise<void> => {
         }
       }
 
+      await writePreviewRegistryConfig(staging.projectPath);
+      await writeAgentsMd(staging.projectPath);
+
       if (options.install) {
         if (platformSetupPromise) {
           await installDependencies(
@@ -426,8 +435,10 @@ export const create = async (args: CreateOptions): Promise<void> => {
       }
       materializationController.signal.throwIfAborted();
       await publishStagedProject({ projectPath: staging.projectPath, targetPath, projectName });
+      materializationSettled = true;
     } catch (error) {
       materializationError = error;
+      materializationSettled = true;
       platformSetupController?.abort();
     } finally {
       if (process.cwd() !== invocationCwd) {
@@ -457,6 +468,7 @@ export const create = async (args: CreateOptions): Promise<void> => {
       }
       p.log.info('Skipping Mastra platform setup.');
     }
+    if (!materializationSettled) p.log.info(stagingNotice);
     const scaffoldSpinner = p.spinner();
     scaffoldSpinner.start(options.install ? 'Cloning template and installing dependencies...' : 'Cloning template...');
     await materializationPromise;
@@ -562,7 +574,7 @@ export const create = async (args: CreateOptions): Promise<void> => {
     );
   }
 
-  postCreate({ projectName, packageManager });
+  postCreate({ projectName, packageManager, skillPath: postSetup.skillPath });
 };
 
 async function setUpGateway({
@@ -696,8 +708,20 @@ async function finishGatewaySetup({
 interface PostCreateSetupResult {
   skillsAgents: AgentResult[0][];
   skillsOutcome: 'installed' | 'failed' | 'opted_out';
+  /** Path of the installed Mastra SKILL.md, relative to the project root. */
+  skillPath?: string;
   gitOutcome: 'initialized' | 'failed' | 'opted_out' | 'parent_worktree' | 'target_worktree';
   hasFailure: boolean;
+}
+
+// `skills add` puts its main copy in .agents/skills and links agent folders to it.
+// When Claude Code is the only agent, the copy lands in .claude/skills instead.
+const MASTRA_SKILL_DIRECTORIES = ['.agents/skills/mastra', '.claude/skills/mastra'];
+
+function findInstalledSkillPath(projectPath: string): string | undefined {
+  return MASTRA_SKILL_DIRECTORIES.map(directory => `${directory}/SKILL.md`).find(skillPath =>
+    fsSync.existsSync(path.join(projectPath, skillPath)),
+  );
 }
 
 async function runPostCreateSetup({
@@ -746,6 +770,7 @@ async function runPostCreateSetup({
   return {
     skillsAgents: skillsAgents.map(([executable, _]) => executable),
     skillsOutcome,
+    skillPath: skillsOutcome === 'installed' ? findInstalledSkillPath(projectPath) : undefined,
     gitOutcome,
     hasFailure: skillsOutcome === 'failed' || gitOutcome === 'failed',
   };
@@ -782,12 +807,23 @@ function formatPostCreateSetup(result: PostCreateSetupResult): string {
   return `${skillsSummary} ${gitSummaries[result.gitOutcome]}`;
 }
 
-const postCreate = ({ projectName, packageManager }: { projectName: string; packageManager: string }) => {
+const postCreate = ({
+  projectName,
+  packageManager,
+  skillPath,
+}: {
+  projectName: string;
+  packageManager: string;
+  skillPath?: string;
+}) => {
+  const skillHint = skillPath
+    ? `\n\n   ${color.green('Coding agents:')} read ${color.cyan(`${projectName}/${skillPath}`)} before writing Mastra code.`
+    : '';
   p.outro(`
    ${color.green('To start your project:')}
 
     ${color.cyan('cd')} ${projectName}
-    ${color.cyan(`${packageManager} run dev`)}
+    ${color.cyan(`${packageManager} run dev`)}${skillHint}
   `);
 };
 

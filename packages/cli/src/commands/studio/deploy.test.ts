@@ -488,12 +488,15 @@ describe('getDeployEnvFiles', () => {
     await expect(getDeployEnvFiles('/project')).resolves.toEqual([]);
   });
 
-  it('returns sorted deploy env files, excluding .example and .env.schema files', async () => {
+  it('returns sorted deploy env files, excluding .example, .env.schema, *.local and .env.test files', async () => {
     const { readdir } = await import('node:fs/promises');
     vi.mocked(readdir).mockResolvedValue([
       { name: '.env.production', isFile: () => true, isSymbolicLink: () => false },
       { name: '.env.example', isFile: () => true, isSymbolicLink: () => false },
       { name: '.env.schema', isFile: () => true, isSymbolicLink: () => false },
+      { name: '.env.local', isFile: () => true, isSymbolicLink: () => false },
+      { name: '.env.production.local', isFile: () => true, isSymbolicLink: () => false },
+      { name: '.env.test', isFile: () => true, isSymbolicLink: () => false },
       { name: '.env', isFile: () => true, isSymbolicLink: () => false },
       { name: 'package.json', isFile: () => true, isSymbolicLink: () => false },
     ] as unknown as Awaited<ReturnType<typeof readdir>>);
@@ -771,21 +774,22 @@ describe('deployAction', () => {
     const { deployAction } = await import('./deploy.js');
 
     await expect(deployAction(undefined, {})).rejects.toThrow(
-      'MASTRA_ORG_ID and MASTRA_PROJECT_ID are required when MASTRA_API_TOKEN is set',
+      'MASTRA_ORG_ID and MASTRA_PROJECT_ID are required when MASTRA_API_TOKEN is set.',
     );
   });
 
   it('throws when headless mode missing MASTRA_PROJECT_ID', async () => {
     process.env.MASTRA_API_TOKEN = 'headless-token';
-    process.env.MASTRA_ORG_ID = 'org-1';
+    process.env.MASTRA_ORG_ID = 'org_1';
     // Missing MASTRA_PROJECT_ID
     vi.resetModules();
 
     const { deployAction } = await import('./deploy.js');
 
-    await expect(deployAction(undefined, {})).rejects.toThrow(
-      'MASTRA_ORG_ID and MASTRA_PROJECT_ID are required when MASTRA_API_TOKEN is set',
-    );
+    const error = await deployAction(undefined, {}).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message.split('\n')[0]).toBe('MASTRA_PROJECT_ID is required when MASTRA_API_TOKEN is set.');
+    expect((error as Error).message).toContain('https://mastra.ai/reference/cli/mastra#cicd-usage');
   });
 });
 
@@ -951,5 +955,34 @@ describe('worker manifest archive override', () => {
       prefix: 'output',
     });
     expect(archiveInstance?.append).not.toHaveBeenCalled();
+  });
+});
+
+describe('no local env file notice', () => {
+  it('names the skipped .env.test and *.local files and points to --env-file', async () => {
+    const { readdir } = await import('node:fs/promises');
+    vi.mocked(readdir).mockResolvedValue([
+      { name: '.env.local', isFile: () => true, isSymbolicLink: () => false },
+      { name: '.env.example', isFile: () => true, isSymbolicLink: () => false },
+      { name: '.env.test', isFile: () => true, isSymbolicLink: () => false },
+      { name: '.envrc', isFile: () => true, isSymbolicLink: () => false },
+    ] as unknown as Awaited<ReturnType<typeof readdir>>);
+
+    const { getDeployEnvFiles, getSkippedDeployEnvFiles, noLocalEnvFileNotice } = await import('./deploy.js');
+
+    await expect(getDeployEnvFiles('/project')).resolves.toEqual([]);
+    const skipped = await getSkippedDeployEnvFiles('/project');
+    expect(skipped).toEqual(['.env.local', '.env.test']);
+    expect(noLocalEnvFileNotice(skipped, 'project')).toBe(
+      'No local env file — using env vars stored on the project. Skipped .env.local, .env.test; pass --env-file to deploy one of them.',
+    );
+  });
+
+  it('keeps the plain notice when no env files were skipped', async () => {
+    const { noLocalEnvFileNotice } = await import('./deploy.js');
+
+    expect(noLocalEnvFileNotice([], 'environment')).toBe(
+      'No local env file — using env vars stored on the environment',
+    );
   });
 });

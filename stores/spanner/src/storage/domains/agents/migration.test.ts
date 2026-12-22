@@ -2,7 +2,7 @@ import type { Database } from '@google-cloud/spanner';
 import { AGENT_VERSIONS_SCHEMA, TABLE_AGENT_VERSIONS } from '@mastra/core/storage';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SpannerDB } from '../../db';
-import { AgentsSpanner } from '.';
+import { AgentsSpanner } from './index';
 
 describe('AgentsSpanner migrations', () => {
   afterEach(() => vi.restoreAllMocks());

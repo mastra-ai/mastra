@@ -13,6 +13,7 @@ import type { BoardSource } from '../hooks/useWorkSourceConnections';
 import type { SourceControlRepository } from '../services/github';
 import { connectGithub, manageGithubConnection } from '../services/github';
 import {
+  defaultFactoryName,
   persistOnboardingDraft,
   persistOnboardingStep,
   readOnboardingDraft,
@@ -35,6 +36,8 @@ import { VcsFactoryStep } from './VcsFactoryStep';
 
 interface SectionPreview extends OnboardingModelPreview {
   repository?: SourceControlRepository;
+  /** Codebase's selection before Continue stores it. */
+  repositories?: SourceControlRepository[];
 }
 
 interface LanePreview {
@@ -127,7 +130,9 @@ export function FactoryOnboarding({ local, githubCallback, onDismissGithubCallba
     persistOnboardingStep('vcs');
     connectGithub(baseUrl);
   };
-  const manageGithubFromOnboarding = () => {
+  const manageGithubFromOnboarding = (repositories: SourceControlRepository[]) => {
+    // Manage access leaves the page, so the picks made so far are kept for the return.
+    updateDraft({ repositories: repositories.length > 0 ? repositories : undefined });
     persistOnboardingStep('vcs');
     manageGithubConnection(baseUrl);
   };
@@ -144,6 +149,14 @@ export function FactoryOnboarding({ local, githubCallback, onDismissGithubCallba
   };
   const companyPreview = lanePreview(setup.company, preview.providerId, preview.method);
   const personalPreview = lanePreview(setup.personal, preview.personalProviderId, preview.personalMethod);
+  const previewRepositories = preview.repositories ?? draft.repositories ?? [];
+  const previewRepository = preview.repository ?? previewRepositories[0];
+  const otherPreviewRepositories = previewRepositories.filter(repository => repository.id !== previewRepository?.id);
+  const previewFactoryName =
+    draft.name?.trim() ||
+    defaultFactoryName(
+      previewRepositories.length > 0 ? previewRepositories : previewRepository ? [previewRepository] : [],
+    );
 
   return (
     <div className="bg-background text-foreground min-h-dvh min-[900px]:grid min-[900px]:grid-cols-[minmax(0,600px)_minmax(0,1fr)]">
@@ -159,7 +172,7 @@ export function FactoryOnboarding({ local, githubCallback, onDismissGithubCallba
         </header>
         <main
           ref={mainRef}
-          className="mx-auto flex w-full max-w-[520px] flex-col gap-2 px-4 pt-6 pb-6 min-[900px]:px-5"
+          className="mx-auto flex w-full max-w-[520px] flex-col gap-2 px-4 pt-6 pb-6 min-[900px]:px-6"
         >
           <Txt as="h1" variant="display" className="mb-4">
             Set up your factory
@@ -167,21 +180,24 @@ export function FactoryOnboarding({ local, githubCallback, onDismissGithubCallba
           <OnboardingSlot>
             {openStep === 'vcs' ? (
               <VcsFactoryStep
-                initialRepository={draft.repository}
+                initialRepositories={draft.repositories}
+                initialName={draft.name}
                 githubRedirecting={githubRedirecting}
                 githubCallback={githubCallback}
                 onDismissGithubCallback={onDismissGithubCallback}
                 onConnect={connectGithubFromOnboarding}
                 onManageConnection={manageGithubFromOnboarding}
+                onNameChange={name => updateDraft({ name })}
                 onPreviewRepository={repository => setPreview(current => ({ ...current, repository }))}
-                onSelectRepository={repository => {
+                onSelectionChange={repositories => setPreview(current => ({ ...current, repositories }))}
+                onContinue={repositories => {
                   // The GitHub result has served its purpose; kept, it would reopen Change on GitHub over a GitLab pick.
                   onDismissGithubCallback();
-                  finish({ repository });
+                  finish({ repositories });
                 }}
               />
             ) : (
-              <OnboardingCodebaseRow repository={draft.repository} {...change('vcs')} />
+              <OnboardingCodebaseRow repositories={draft.repositories} factoryName={draft.name} {...change('vcs')} />
             )}
           </OnboardingSlot>
           <OnboardingSlot>
@@ -190,14 +206,14 @@ export function FactoryOnboarding({ local, githubCallback, onDismissGithubCallba
                 onPreviewSource={setPreviewSource}
                 onConnect={connectLinearFromOnboarding}
                 onContinue={() => finish({ workConfirmed: true })}
-                repository={draft.repository}
+                repositories={draft.repositories}
                 codeHostSync={draft.codeHostSync}
                 onCodeHostSyncChange={codeHostSync => updateDraft({ codeHostSync })}
               />
             ) : (
               <OnboardingWorkRow
                 confirmed={draft.workConfirmed === true}
-                repository={draft.repository}
+                repository={draft.repositories?.[0]}
                 codeHostSync={draft.codeHostSync}
                 {...change('project-management')}
               />
@@ -222,8 +238,8 @@ export function FactoryOnboarding({ local, githubCallback, onDismissGithubCallba
             )}
           </OnboardingSlot>
         </main>
-        <Txt as="p" variant="meta" tone="muted" className="mt-auto px-6 pt-2 pb-32 min-[900px]:pb-5">
-          You can change your codebase, work sources and model anytime in Settings.
+        <Txt as="p" variant="meta" tone="muted" className="mt-auto px-6 pt-2 pb-16 min-[900px]:pb-6">
+          You can change your factory name, repositories, work sources and model anytime in Settings.
         </Txt>
       </div>
       {/* The page scrolls the form; the preview stays pinned to the viewport beside it, like ChatGPT's main pane. */}
@@ -234,7 +250,9 @@ export function FactoryOnboarding({ local, githubCallback, onDismissGithubCallba
               step={openStep}
               modelScope={setup.scope}
               local={local}
-              repository={preview.repository ?? draft.repository}
+              repository={previewRepository}
+              moreRepositories={otherPreviewRepositories.length}
+              factoryName={previewFactoryName}
               source={previewSource}
               providerId={companyPreview.providerId}
               connectionMethod={companyPreview.method}

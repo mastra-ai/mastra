@@ -18,8 +18,8 @@
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
 import type { MastraWorker } from '@mastra/core/worker';
-
 import type { IntegrationConnection } from '../../capabilities/connection.js';
+
 import type {
   CreateIntakeCommentInput,
   CreatedIntakeComment,
@@ -36,6 +36,7 @@ import type {
   UpdateIntakeIssueInput,
 } from '../../capabilities/intake.js';
 import type { RouteAuth } from '../../routes/route.js';
+import { assertNoRuleOverrides } from '../../rules/event-rules.js';
 import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
 import type { FactoryIntegration, IntegrationContext, IntegrationTools } from '../base.js';
 import { IssueReconcileWorker } from '../issue-reconcile-worker.js';
@@ -43,8 +44,8 @@ import { adfToText } from './adf.js';
 import { buildJiraAgentTools } from './agent-tools.js';
 import type { JiraComment, JiraIssue, JiraTransition } from './api.js';
 import { JiraApiClient, JiraApiError } from './api.js';
-import type { JiraEventRules, JiraRuleOverrides } from './default-rules.js';
-import { resolveJiraRules } from './default-rules.js';
+import type { JiraEventRules } from './default-rules.js';
+import { defaultJiraRules } from './default-rules.js';
 import { buildIntakeJql, unfilteredJiraScopes } from './intake-jql.js';
 import type { JiraIntakeScope } from './intake-jql.js';
 import { attachJiraIssueReconciler } from './issue-reconciler.js';
@@ -61,8 +62,7 @@ export interface JiraIntegrationConfig {
   email: string;
   /** API token from id.atlassian.com → Security → API tokens. */
   apiToken: string;
-  /** Per-event replacements; omitted events retain defaults, null disables. */
-  rules?: JiraRuleOverrides;
+
 }
 
 /** Hard stop for comment pagination so a misbehaving `total` can't loop forever. */
@@ -143,7 +143,8 @@ export class JiraIntegration implements FactoryIntegration {
   }
 
   constructor(config: JiraIntegrationConfig) {
-    this.#rules = resolveJiraRules(config.rules);
+    assertNoRuleOverrides('JiraIntegration', config);
+    this.#rules = defaultJiraRules;
     this.#baseUrl = normalizeSiteBaseUrl(config.baseUrl);
     // JiraApiClient validates the credential group and normalizes the API URL.
     this.api = new JiraApiClient({ ...config, baseUrl: config.apiBaseUrl ?? config.baseUrl });

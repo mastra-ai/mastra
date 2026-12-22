@@ -1,10 +1,11 @@
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
+const path = require('node:path');
+const { loadTiers, selectJobs, selectUnitTests } = require('../../scripts/test-tiers/select.mjs');
 const { discoverWorkspacePackages, selectWorkspacePackages } = require('./ci-routing.cjs');
 const { dependencyAffectedTests } = require('./dependency-test-routing.cjs');
 const { experimentWorkerE2eChanged } = require('./experiment-worker-routing.cjs');
 const { studioE2eChanged } = require('./studio-e2e-routing.cjs');
-const { loadTiers, selectJobs, selectUnitTests } = require('../../scripts/test-tiers/select.mjs');
 
 // Prebuild's test routing: which tests and suites a diff needs. Run by the
 // "Compute affected test files" step in .github/workflows/prebuild.yml.
@@ -16,7 +17,9 @@ const UNIT_FILES_PER_SHARD = 300;
 const MAX_UNIT_SHARDS = 8;
 const WORKSPACE_DOCKER_PACKAGES = ['s3', 'gcs', 'azure'];
 const TEST_FILE_RE = /\.(?:test|spec)(?:-d)?\.tsx?$/;
+const TYPE_TEST_RE = /\.(?:test|spec)-d\.tsx?$/;
 const FIXTURE_RE = /__fixtures__|\/fixtures\//;
+const STORE_PATH_RE = /^stores\/([^/]+)\//;
 // Jobs of e2e-tests.yml tiered as a whole (job:e2e/<name>); experiments is tiered on its own.
 const E2E_TIER_JOBS = [
   'monorepo',
@@ -38,6 +41,56 @@ const isPackageE2eTest = file =>
 const isExternalE2eTest = file => file.startsWith('e2e-tests/') || file.startsWith('packages/playground/e2e/');
 
 /**
+ * Discovers store packages under `stores/` (excluding `_test-utils`) along with their
+ * declared dependencies so store routing can include transitive dependent stores
+ * (for example, `turso` depending on `@mastra/libsql`).
+ */
+function discoverStorePackages(rootDir = process.cwd()) {
+  const storesDir = path.join(rootDir, 'stores');
+  if (!fs.existsSync(storesDir)) return [];
+  const entries = fs.readdirSync(storesDir, { withFileTypes: true });
+  const packages = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === '_test-utils') continue;
+    const pkgPath = path.join(storesDir, entry.name, 'package.json');
+    if (!fs.existsSync(pkgPath)) {
+      packages.push({ id: entry.name, name: '', dependencies: {} });
+      continue;
+    }
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+    packages.push({
+      id: entry.name,
+      name: pkg.name || '',
+      dependencies: {
+        ...pkg.dependencies,
+        ...pkg.devDependencies,
+        ...pkg.optionalDependencies,
+        ...pkg.peerDependencies,
+      },
+    });
+  }
+  return packages.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/**
+ * Reads `vitest.dist-tests.json` from `headSha` (the exact revision `test-suite.yml` checks out),
+ * falling back to the working tree when `headSha` is absent or unavailable.
+ */
+function readDistTestPaths(git, headSha) {
+  if (headSha) {
+    try {
+      const raw = git('show', `${headSha}:vitest.dist-tests.json`);
+      return Object.keys(JSON.parse(raw));
+    } catch {
+      // Fall back to the working tree if headSha isn't available locally.
+    }
+  }
+  return fs.existsSync('vitest.dist-tests.json')
+    ? Object.keys(JSON.parse(fs.readFileSync('vitest.dist-tests.json', 'utf-8')))
+    : [];
+}
+
+/**
  * Turns the changed files and the selected tests into the routing Prebuild's jobs read.
  *
  * @param {{
@@ -48,6 +101,8 @@ const isExternalE2eTest = file => file.startsWith('e2e-tests/') || file.startsWi
  *   experimentEntryDiff?: string,
  *   tiers?: { tiers: object | null, problem?: string | null, fullTestsLabel: boolean },
  *   storeNames?: string[],
+ *   storePackages?: ReturnType<typeof discoverStorePackages>,
+ *   distTestPaths?: string[],
  * }} input
  */
 function routeTests({
@@ -58,6 +113,8 @@ function routeTests({
   experimentEntryDiff = '',
   tiers = { tiers: null, problem: 'no tiers given', fullTestsLabel: false },
   storeNames = [],
+  storePackages = null,
+  distTestPaths = [],
 }) {
   const codeFiles = changedFiles.filter(file => !file.endsWith('.md'));
   const changed = predicate => codeFiles.some(predicate);
@@ -72,36 +129,80 @@ function routeTests({
     workspacePackages,
   });
 
+  const normalizedStorePackages = storePackages ?? storeNames.map(id => ({ id, name: '', dependencies: {} }));
+  const effectiveStoreNames = storePackages ? storePackages.map(pkg => pkg.id) : storeNames;
+
+  const allStoresChanged =
+    fullSuite ||
+    routingChanged ||
+    changed(file => file === '.github/workflows/test-combined-stores.yml' || file.startsWith('stores/_test-utils/'));
+  const storeNameSet = new Set(effectiveStoreNames);
+  const routedStoreNames = new Set();
+  for (const file of [...codeFiles, ...affectedTests]) {
+    const match = STORE_PATH_RE.exec(file);
+    if (!match || match[1] === '_test-utils') continue;
+    if (effectiveStoreNames.length === 0 || storeNameSet.has(match[1])) routedStoreNames.add(match[1]);
+  }
+  // Include transitive dependent stores (e.g. turso depends on @mastra/libsql, libsql on @mastra/pg).
+  if (routedStoreNames.size > 0 && normalizedStorePackages.length > 0) {
+    const pkgById = new Map(normalizedStorePackages.map(pkg => [pkg.id, pkg]));
+    const selectedPkgNames = new Set([...routedStoreNames].map(id => pkgById.get(id)?.name).filter(Boolean));
+    let expanded = true;
+    while (expanded) {
+      expanded = false;
+      for (const pkg of normalizedStorePackages) {
+        if (routedStoreNames.has(pkg.id)) continue;
+        const deps = pkg.dependencies || {};
+        if (Object.keys(deps).some(dep => selectedPkgNames.has(dep))) {
+          routedStoreNames.add(pkg.id);
+          if (pkg.name) selectedPkgNames.add(pkg.name);
+          expanded = true;
+        }
+      }
+    }
+  }
+  const candidateStores = allStoresChanged ? [...effectiveStoreNames] : [...routedStoreNames].sort();
+
   const flags = {
-    stores_changed:
-      fullSuite ||
-      routingChanged ||
-      affected(file => file.startsWith('stores/')) ||
-      changed(file => file.startsWith('stores/') || file === '.github/workflows/test-combined-stores.yml'),
+    stores_changed: allStoresChanged || routedStoreNames.size > 0,
     workspaces_changed: workspaceSelection.packages.length > 0,
     memory_changed:
       fullSuite ||
       routingChanged ||
       affected(file => file.startsWith('packages/memory/integration-tests/')) ||
       changed(file => file.startsWith('packages/memory/')),
+    // Registry/CLI/packaging/MCP E2E suites (publish-e2e-registry, e2e-monorepo, e2e-light,
+    // e2e-mcp-compat, e2e-client-js). Studio-only edits run e2e-kitchen-sink via studio_e2e_changed
+    // without publishing the local registry or running CLI/monorepo suites.
     e2e_changed:
       fullSuite ||
       lockfileChanged ||
-      studioE2eChanged(codeFiles) ||
-      affected(isExternalE2eTest) ||
+      affected(file => file.startsWith('e2e-tests/')) ||
       changed(
         file =>
-          (file.startsWith('e2e-tests/') &&
-            !file.startsWith('e2e-tests/experiment-worker/') &&
-            !file.startsWith('e2e-tests/_local-registry-setup/')) ||
-          file.startsWith('packages/playground/e2e/') ||
-          file.startsWith('packages/playground-ui/') ||
+          (file.startsWith('e2e-tests/') && !file.startsWith('e2e-tests/experiment-worker/')) ||
           file.startsWith('server-adapters/hono/') ||
           file.startsWith('packages/server/') ||
           // e2e-mcp-compat: the core MCP/tool contract must keep published @mastra/mcp 1.x working.
           file.startsWith('packages/core/src/mcp/') ||
           file.startsWith('packages/core/src/tools/') ||
           file.startsWith('packages/mcp/integration-tests/') ||
+          file === '.github/workflows/e2e-tests.yml',
+      ),
+    studio_e2e_changed:
+      fullSuite ||
+      lockfileChanged ||
+      studioE2eChanged(codeFiles) ||
+      affected(file => file.startsWith('packages/playground/e2e/')) ||
+      changed(
+        file =>
+          file.startsWith('packages/playground/e2e/') ||
+          file.startsWith('packages/playground-ui/') ||
+          file.startsWith('server-adapters/hono/') ||
+          file.startsWith('packages/server/') ||
+          file.startsWith('packages/mcp/src/') ||
+          file.startsWith('packages/core/src/mcp/') ||
+          file.startsWith('packages/core/src/tools/') ||
           file === '.github/workflows/e2e-tests.yml',
       ),
     experiment_worker_e2e_changed: fullSuite || experimentWorkerE2eChanged(codeFiles, experimentEntryDiff),
@@ -146,7 +247,7 @@ function routeTests({
   const workspaceDockerPackages = workspaceSelection.packages.filter(pkg => WORKSPACE_DOCKER_PACKAGES.includes(pkg));
   const jobs = selectJobs({
     keys: [
-      ...storeNames.map(name => `job:store/${name}`),
+      ...effectiveStoreNames.map(name => `job:store/${name}`),
       'job:memory',
       ...workspaceSelection.packages.map(name => `job:workspace-unit/${name}`),
       ...workspaceDockerPackages.map(name => `job:workspace-docker/${name}`),
@@ -172,16 +273,26 @@ function routeTests({
   const workspaceDockerRun = workspacesEdited
     ? workspaceDockerPackages.filter(name => runs(`job:workspace-docker/${name}`))
     : [];
-  flags.stores_changed &&= storeNames.length === 0 || storeNames.some(name => runs(`job:store/${name}`));
+  const storesRun = candidateStores.filter(name => runs(`job:store/${name}`));
+  flags.stores_changed &&= effectiveStoreNames.length === 0 || storesRun.length > 0;
+  // Empty array means "run all discovered stores" in test-combined-stores.yml (full suite,
+  // _test-utils, or routing changes).
+  const selectedStores = allStoresChanged ? [] : storesRun;
   flags.memory_changed &&= runs('job:memory');
   // e2e_changed stays as routed: E2E npm import is not tiered, so the workflow always has a job to run.
+  flags.studio_e2e_changed &&= runs('job:e2e/kitchen-sink');
   flags.experiment_worker_e2e_changed &&= runs('job:e2e/experiments');
   flags.mastracode_e2e_changed &&= runs('job:mastracode-e2e') || runs('job:mastracode-om');
   flags.workspaces_changed = workspaceUnitRun.length + workspaceDockerRun.length > 0;
 
+  const isDistTest = file => distTestPaths.some(dist => file === dist || file.startsWith(`${dist}/`));
+  const hasBuildRequiredTests = fullSuite || unitTestFiles.some(file => TYPE_TEST_RE.test(file) || isDistTest(file));
+
   return {
     runFull: fullSuite,
     unitTestFiles,
+    hasBuildRequiredTests,
+    selectedStores,
     // One job per ~300 files, capped at eight, so core-touching PRs (2,000+ files) don't run on one machine.
     unitShards: Array.from(
       { length: Math.min(MAX_UNIT_SHARDS, Math.max(1, Math.ceil(unitTestFiles.length / UNIT_FILES_PER_SHARD))) },
@@ -247,11 +358,15 @@ function main() {
   let graphTests = [];
   if (changedSources.length > 0) {
     console.error(`Changed source files:\n${changedSources.join('\n')}`);
-    const output = execFileSync('node', ['scripts/affected-tests.mjs', '--json', ...changedSources], {
-      encoding: 'utf-8',
-      maxBuffer: 1 << 28,
-      stdio: ['ignore', 'pipe', 'inherit'],
-    });
+    const output = execFileSync(
+      'node',
+      ['scripts/affected-tests.mjs', '--json', '--base-ref', diffBase, ...changedSources],
+      {
+        encoding: 'utf-8',
+        maxBuffer: 1 << 28,
+        stdio: ['ignore', 'pipe', 'inherit'],
+      },
+    );
     graphTests = JSON.parse(output).affectedTests || [];
   } else {
     console.error('No source file changes found; the import graph selects no tests.');
@@ -276,6 +391,7 @@ function main() {
 
   const affectedTests = [...new Set([...graphTests, ...(dependencySelection?.tests || [])])].sort();
   const changedEntryFiles = changedFiles.filter(file => EXPERIMENT_ENTRY_FILES.includes(file));
+  const distTestPaths = readDistTestPaths(git, HEAD_SHA);
   const routing = routeTests({
     changedFiles,
     affectedTests,
@@ -288,10 +404,8 @@ function main() {
       ...(TIERS_PATH ? loadTiers(TIERS_PATH) : { tiers: null, problem: 'TIERS_PATH not set' }),
       fullTestsLabel: FULL_TESTS_LABEL === 'true',
     },
-    storeNames: fs
-      .readdirSync('stores', { withFileTypes: true })
-      .filter(entry => entry.isDirectory() && entry.name !== '_test-utils')
-      .map(entry => entry.name),
+    storePackages: discoverStorePackages(),
+    distTestPaths,
   });
 
   const { workspaceSelection } = routing;
@@ -301,7 +415,9 @@ function main() {
     // The unit list can reach hundreds of KB, so it travels in the artifact; the job
     // output only says whether there is one.
     has_unit_tests: routing.unitTestFiles.length > 0,
+    has_build_required_tests: routing.hasBuildRequiredTests,
     unit_shards: JSON.stringify(routing.unitShards),
+    selected_stores: routing.selectedStores.length > 0 ? JSON.stringify(routing.selectedStores) : '',
     workspace_packages: JSON.stringify(routing.workspaceUnitRun),
     workspace_docker_packages: JSON.stringify(routing.workspaceDockerRun),
     tier_skip_jobs: JSON.stringify(routing.tiers.skippedJobs),
@@ -345,4 +461,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { routeTests, diffLockfiles };
+module.exports = { routeTests, diffLockfiles, discoverStorePackages, readDistTestPaths };

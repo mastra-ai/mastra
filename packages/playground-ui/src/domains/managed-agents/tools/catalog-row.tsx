@@ -28,7 +28,7 @@ export function CatalogRow({
             </Badge>
           ) : null}
         </span>
-        <Txt as="span" variant="caption" tone="muted" className="truncate">
+        <Txt as="span" variant="caption" tone="muted" truncate>
           {tool.description}
         </Txt>
       </span>

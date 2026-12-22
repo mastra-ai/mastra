@@ -995,6 +995,88 @@ describe('DurableAgent.recover(runId)', () => {
     }
   });
 
+  it("reports a recovery that fails during setup to runHooks.onError with the run's context", async () => {
+    const runId = 'run-setup-fails';
+    const setupStore = new InMemoryStore();
+    const setupPubsub = new EventEmitterPubSub();
+    const reports: unknown[] = [];
+    const baseAgent = new Agent({
+      id: 'agent-setup-fails',
+      name: 'agent-setup-fails',
+      instructions: 'x',
+      model: makeMockModel(),
+      runHooks: {
+        onError: ({ threadId, resourceId, requestContext, error }) =>
+          void reports.push({ threadId, resourceId, userId: requestContext.get('userId'), message: error.message }),
+      },
+    });
+    const setupAgent = createDurableAgent({ agent: baseAgent, pubsub: setupPubsub, cache: false });
+    void new Mastra({
+      logger: false,
+      agents: { [baseAgent.id]: setupAgent as any },
+      storage: setupStore,
+      pubsub: setupPubsub,
+    });
+    await seed(setupStore, runId, 'running', baseAgent.id);
+    const workflow = stubWorkflow(setupAgent, 'success');
+    const registerRun = vi
+      .spyOn(agentThreadStreamRuntime, 'registerRun')
+      .mockRejectedValue(new Error('registration failed'));
+
+    try {
+      await expect(setupAgent.recover(runId)).rejects.toThrow('registration failed');
+      expect(workflow.createRun).not.toHaveBeenCalled();
+      expect(reports).toEqual([{ threadId: 't', resourceId: 'r', userId: 'u-1', message: 'registration failed' }]);
+      expect(globalRunRegistry.get(runId)).toBeUndefined();
+    } finally {
+      registerRun.mockRestore();
+    }
+  });
+
+  it("reports a recovery that fails before its run is registered to runHooks.onError with the run's context", async () => {
+    const runId = 'run-rehydration-fails';
+    const setupStore = new InMemoryStore();
+    const setupPubsub = new EventEmitterPubSub();
+    const reports: unknown[] = [];
+    const baseAgent = new Agent({
+      id: 'agent-rehydration-fails',
+      name: 'agent-rehydration-fails',
+      instructions: 'x',
+      model: makeMockModel(),
+      runHooks: {
+        onError: ({ threadId, resourceId, requestContext, error }) =>
+          void reports.push({ threadId, resourceId, userId: requestContext.get('userId'), message: error.message }),
+      },
+    });
+    const setupAgent = createDurableAgent({ agent: baseAgent, pubsub: setupPubsub, cache: false });
+    void new Mastra({
+      logger: false,
+      agents: { [baseAgent.id]: setupAgent as any },
+      storage: setupStore,
+      pubsub: setupPubsub,
+    });
+    await seed(setupStore, runId, 'running', baseAgent.id);
+    const failures = [
+      vi
+        .spyOn((setupAgent as any).executionEngine, 'loadCheckpointScopeGrant')
+        .mockRejectedValueOnce(new Error('rehydration failed')),
+      vi.spyOn(setupAgent, 'getWorkflow').mockImplementation(() => {
+        throw new Error('workflow lookup failed');
+      }),
+    ];
+
+    try {
+      await expect(setupAgent.recover(runId)).rejects.toThrow('rehydration failed');
+      await expect(setupAgent.recover(runId)).rejects.toThrow('workflow lookup failed');
+      expect(reports).toEqual([
+        { threadId: 't', resourceId: 'r', userId: 'u-1', message: 'rehydration failed' },
+        { threadId: 't', resourceId: 'r', userId: 'u-1', message: 'workflow lookup failed' },
+      ]);
+    } finally {
+      for (const failure of failures) failure.mockRestore();
+    }
+  });
+
   it('settles recovery promptly when restart ignores the abort after a takeover, and drops its late output', async () => {
     vi.useFakeTimers();
     const runId = 'run-takeover-race';

@@ -60,20 +60,18 @@ const kpis: Widget = {
       ],
       options: {
         items: [
-          { label: 'Agent runs', icon: 'bot', format: 'count', value: { query: 'runs' }, detail: 'in this range' },
+          { label: 'Agent runs', icon: 'bot', format: 'count', value: { query: 'runs' } },
           {
             label: 'Threads',
             icon: 'threads',
             format: 'count',
             value: { query: 'threads' },
-            detail: 'with agent runs',
           },
           {
             label: 'Tokens',
             icon: 'hash',
             format: 'count',
             value: { sum: [{ query: 'input' }, { query: 'output' }] },
-            detail: 'input and output',
           },
         ],
       },

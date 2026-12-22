@@ -25,9 +25,9 @@ export function BoardLoadingSkeleton({ layout }: { layout: BoardLayout }) {
             <div className="flex items-start gap-2 px-4 lg:gap-3">
               {Array.from({ length: 3 }, (_, index) => (
                 <div key={index} className="flex h-8 w-80 shrink-0 items-center gap-2">
-                  <Skeleton className="size-4 shrink-0 motion-reduce:before:animate-none" />
-                  <Skeleton className="h-3.5 w-24 motion-reduce:before:animate-none" />
-                  <Skeleton className="h-6 w-12 rounded-full motion-reduce:before:animate-none" />
+                  <Skeleton className="size-4 shrink-0" />
+                  <Skeleton className="h-3.5 w-24" />
+                  <Skeleton shape="pill" className="h-6 w-12" />
                 </div>
               ))}
             </div>
@@ -38,11 +38,11 @@ export function BoardLoadingSkeleton({ layout }: { layout: BoardLayout }) {
             <div key={index} className={cn('flex flex-col', layout === 'board' && 'w-80 shrink-0')}>
               {layout === 'list' && (
                 <div className={cn(BOARD_LIST_GROUP_HEADER_LAYOUT_CLASS, BOARD_LIST_GROUP_HEADER_SURFACE_CLASS)}>
-                  <Skeleton className="size-3.5 shrink-0 motion-reduce:before:animate-none" />
-                  <Skeleton className="size-4 shrink-0 motion-reduce:before:animate-none" />
-                  <Skeleton className="h-3.5 w-24 motion-reduce:before:animate-none" />
-                  <Skeleton className="h-4 w-5 motion-reduce:before:animate-none" />
-                  <Skeleton className="ml-auto size-control-sm shrink-0 rounded-full motion-reduce:before:animate-none" />
+                  <Skeleton className="size-3.5 shrink-0" />
+                  <Skeleton className="size-4 shrink-0" />
+                  <Skeleton className="h-3.5 w-24" />
+                  <Skeleton className="h-4 w-5" />
+                  <Skeleton shape="circle" className="ml-auto size-control-sm shrink-0" />
                 </div>
               )}
               <BoardItemsSkeleton label="Loading board items" layout={layout} />
@@ -61,19 +61,17 @@ export function BoardToolbarSkeleton() {
       views={
         <>
           <div className="flex items-center gap-1.5">
-            <Skeleton className="h-control-sm w-20 rounded-full motion-reduce:before:animate-none" />
-            <Skeleton className="size-control-sm rounded-full motion-reduce:before:animate-none" />
+            <Skeleton shape="pill" className="h-control-sm w-20" />
+            <Skeleton shape="circle" className="size-control-sm" />
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <Skeleton className="h-control-sm w-13.5 rounded-full motion-reduce:before:animate-none" />
-            <Skeleton className="size-control-sm rounded-full motion-reduce:before:animate-none" />
+            <Skeleton shape="pill" className="h-control-sm w-13.5" />
+            <Skeleton shape="circle" className="size-control-sm" />
           </div>
         </>
       }
-      search={
-        <Skeleton className="h-control-sm w-48 max-w-full flex-1 rounded-full motion-reduce:before:animate-none max-sm:min-w-0" />
-      }
-      aside={<Skeleton className="size-control-sm rounded-full motion-reduce:before:animate-none" />}
+      search={<Skeleton shape="pill" className="h-control-sm w-48 max-w-full flex-1 max-sm:min-w-0" />}
+      aside={<Skeleton shape="circle" className="size-control-sm" />}
     />
   );
 }

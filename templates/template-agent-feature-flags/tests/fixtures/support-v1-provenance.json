@@ -1,0 +1,10 @@
+{
+  "commit": "c9a13083a6a4338107bafcbd2c3458fb320aa962",
+  "capturedWith": "Native supportWorkflow.createRun().start({ pauseBeforeResponse: true }) and workflows.loadWorkflowSnapshot against F8 LibSQL storage",
+  "snapshots": {
+    "support-v1-beta.json": "legacy-snapshot.json",
+    "support-v1-stable.json": "legacy-stable-snapshot.json"
+  },
+  "normalization": "Filenames only. Snapshot contents are unmodified.",
+  "sourceDatabase": "legacy.db (both runs captured before F9 implementation)"
+}

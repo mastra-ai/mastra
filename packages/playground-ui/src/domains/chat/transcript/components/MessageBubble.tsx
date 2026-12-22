@@ -11,7 +11,7 @@ import type {
 import { channelOrigin, messageAuthor } from '../services/message-author';
 import { replyCredentialLabel } from '../services/reply-credential';
 import type { ThreadOwner } from '../services/reply-credential';
-import { suspensionResumeSchema } from '../services/transcript';
+import { suspensionResumeSchema, suspensionToAnswer } from '../services/transcript';
 import type { MessageEntry, SuspensionPrompt, SuspensionResumeData } from '../services/transcript';
 import { activityPartKey, NO_ACTIVITY } from './activity/activity-plan';
 import type { EntryActivity } from './activity/activity-plan';
@@ -46,7 +46,7 @@ import { useRevealedParts } from '@/ds/components/ai/message-reveal';
 import { TranscriptDivider } from '@/ds/components/ai/transcript-divider';
 import { Arriving } from '@/ds/components/Arrival';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
-import { Message, MessageActions, MessageCopyButton, MessageMetadata, MessageTimestamp } from '@/ds/components/Message';
+import { Message, MessageActions, MessageMetadata, MessageTimestamp } from '@/ds/components/Message';
 import { Metadata } from '@/ds/components/Metadata';
 import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
@@ -144,18 +144,16 @@ export function MessageBubble({
       </Metadata>
     </MessageMetadata>
   );
-  const replyFooter = (text: string) => ({
+  const replyFooter = () => ({
     model: modelLabel,
     actions: (
       <MessageActions>
-        <MessageCopyButton text={text} />
         <MessageTimestamp value={entry.message.createdAt} />
       </MessageActions>
     ),
   });
   const messageActions = meta ? (
     <MessageActions>
-      <MessageCopyButton text={meta} />
       <MessageTimestamp value={entry.message.createdAt} />
     </MessageActions>
   ) : undefined;
@@ -169,13 +167,7 @@ export function MessageBubble({
         footer={
           <>
             {steeringStatus && (
-              <Txt
-                as="span"
-                variant="meta"
-                tone="muted"
-                className={cn(steeringFailed && 'text-destructive-foreground')}
-                aria-live="polite"
-              >
+              <Txt as="span" variant="meta" tone={steeringFailed ? 'destructive' : 'muted'} aria-live="polite">
                 {steeringStatus}
               </Txt>
             )}
@@ -212,11 +204,7 @@ export function MessageBubble({
       if (!hasVisibleText(part.text)) return null;
       if (entry.message.role === 'user') {
         const activation = parseSkillActivation(part.text);
-        return activation ? (
-          <SkillMessage activation={activation} appearance="inline" />
-        ) : (
-          <MarkdownRenderer>{part.text}</MarkdownRenderer>
-        );
+        return activation ? <SkillMessage activation={activation} /> : <MarkdownRenderer>{part.text}</MarkdownRenderer>;
       }
 
       return (
@@ -244,12 +232,15 @@ export function MessageBubble({
       const resumeSchema = suspension && suspensionResumeSchema(suspension);
       // A suspension answered through a resume schema is answered by the host's suspension card, or,
       // without one, by the form under this row. The row itself only asks plain questions.
-      const answeredHere = suspension && !resumeSchema ? suspension : undefined;
+      const answeredHere = suspension && !resumeSchema ? suspensionToAnswer(suspension) : undefined;
       const formHere = suspension && resumeSchema && !slots.Suspension ? suspension : undefined;
+      // A Code Mode program parked on a nested tool with its own card keeps its row, with that card under it.
+      const parkedProgram = answeredHere !== undefined && answeredHere.toolName !== tool.toolName;
       return (
         <Arriving>
+          {parkedProgram && <ToolCard tool={tool} suspendPayload={suspension?.suspendPayload} />}
           <ToolFactory
-            toolName={tool.toolName}
+            toolName={answeredHere?.toolName ?? tool.toolName}
             toolCallId={tool.toolCallId}
             input={answeredHere?.suspendPayload ?? tool.args}
             argsText={tool.argsText}
@@ -258,7 +249,11 @@ export function MessageBubble({
             status={suspension ? 'running' : tool.status}
             isSubmitting={isSubmitting}
             onRespond={answeredHere ? response => onRespond(tool.toolCallId, response, answeredHere.id) : undefined}
-            fallback={() => <ToolCard tool={tool} />}
+            // The parked program's row is already drawn above; a nested tool without its own branch here
+            // (`request_access`) is answered by the host's suspension card.
+            fallback={() =>
+              parkedProgram ? null : <ToolCard tool={tool} suspendPayload={suspension?.suspendPayload} />
+            }
           />
           {formHere && resumeSchema && (
             <SuspensionResumeForm
@@ -278,7 +273,7 @@ export function MessageBubble({
   const view = messageEntryView(entry, parts);
   switch (view.kind) {
     case 'skill':
-      return <SkillMessage activation={view.activation} appearance="inline" />;
+      return <SkillMessage activation={view.activation} />;
     case 'hidden':
       return null;
     case 'notifications':
@@ -300,9 +295,7 @@ export function MessageBubble({
       const { row } = view;
       if (row.kind === 'pinned') return <PinnedKnowledgeActivity pinned={row.pinned} />;
       if (row.kind === 'state') {
-        return (
-          <SignalActivity kind="state" label={row.stateId} mode={row.mode} message={row.text} appearance="inline" />
-        );
+        return <SignalActivity kind="state" label={row.stateId} mode={row.mode} message={row.text} />;
       }
       if (row.kind === 'divider') return <TranscriptDivider label={row.label} />;
       if (row.kind === 'reminder') {
@@ -312,11 +305,10 @@ export function MessageBubble({
             label={row.loadedFile ? 'Project instructions' : 'System reminder'}
             detail={row.loadedFile}
             message={row.text}
-            appearance="inline"
           />
         );
       }
-      return <SignalActivity kind="reactive" label={row.tagName} message={row.text} appearance="inline" />;
+      return <SignalActivity kind="reactive" label={row.tagName} message={row.text} />;
     }
     case 'status':
       return <StatusMetadataCard status={view.status} />;

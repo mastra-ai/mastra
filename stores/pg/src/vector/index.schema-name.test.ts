@@ -49,7 +49,7 @@ vi.mock('@mastra/core/vector/filter', () => ({
 
 import type { PgVectorConfig } from '../shared/config';
 import { namespaceSchemaReadyResult } from './namespace-test-utils';
-import { PgVector } from '.';
+import { PgVector } from './index';
 
 type QueryCall = { text: string; values?: any[] };
 

@@ -174,6 +174,38 @@ describe('SessionRunEngine — subagents delegated through Agent.agents', () => 
     expect(order.indexOf('subagent_end')).toBeLessThan(order.indexOf('tool_end'));
   });
 
+  it('reports tool results that carry isError: true as errors on tool_end and subagent_tool_end', async () => {
+    const { engine, events } = createHarness();
+    const state = engine.createStreamState();
+    const context = new RequestContext();
+
+    const toolCallId = 'delegate-is-error';
+    const chunks: StreamChunk[] = [
+      { type: 'tool-call', payload: { toolCallId, toolName: 'agent-helper', args: { prompt: 'Research streams' } } },
+      agentOutput(toolCallId, 'tool-call', { toolCallId: 'h-1', toolName: 'searchDocs', args: {} }),
+      agentOutput(toolCallId, 'tool-result', {
+        toolCallId: 'h-1',
+        toolName: 'searchDocs',
+        result: { content: 'index offline', isError: true },
+      }),
+      {
+        type: 'tool-result',
+        payload: { toolCallId, toolName: 'agent-helper', result: { content: 'Cannot do that', isError: true } },
+      },
+    ];
+    for (const item of chunks) await engine.processStreamChunk(state, item, context);
+
+    expect(events.find(event => event.type === 'subagent_tool_end')).toMatchObject({
+      subToolName: 'searchDocs',
+      isError: true,
+    });
+    expect(events.find(event => event.type === 'tool_end')).toMatchObject({
+      toolCallId,
+      result: { content: 'Cannot do that', isError: true },
+      isError: true,
+    });
+  });
+
   it('picks the subagent back up after the run pauses for approval and resumes', async () => {
     const { engine, events, session } = createHarness();
     const context = new RequestContext();

@@ -50,27 +50,12 @@ describe('LinearIntegration capability surface', () => {
     expect(url.searchParams.get('prompt')).toBe('consent');
   });
 
-  it('owns isolated immutable rules with defaults and constructor overrides', () => {
-    const handler = vi.fn();
-    const rules = { issueObserved: handler, issueClosed: null };
-    const first = new LinearIntegration({ clientId: 'client', clientSecret: 'secret', rules });
-    rules.issueObserved = vi.fn();
-    expect(first.rules.issueObserved).toBe(handler);
-    expect(first.rules.issueClosed).toBeNull();
-    expect(Object.isFrozen(first.rules)).toBe(true);
-    expect(integration().rules).toEqual(defaultLinearRules);
+  it('rejects the removed rules option', () => {
+    expect(() => new LinearIntegration({ clientId: 'client', clientSecret: 'secret', rules: {} } as never)).toThrow("LinearIntegration: 'rules' was removed.");
   });
 
-  it('validates rules at construction', () => {
-    expect(
-      () =>
-        new LinearIntegration({
-          clientId: 'client',
-          clientSecret: 'secret',
-          // @ts-expect-error Validate JavaScript configuration at the boundary.
-          rules: { issueObserved: false },
-        }),
-    ).toThrow(/must be a function/);
+  it('runs the built-in rules', () => {
+    expect(integration().rules).toBe(defaultLinearRules);
   });
 
   it('normalizes Linear issues through the shared Intake contract', async () => {

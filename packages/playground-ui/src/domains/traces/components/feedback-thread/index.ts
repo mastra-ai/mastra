@@ -2,7 +2,6 @@ import { FeedbackThreadComposer } from './feedback-thread-composer';
 import { FeedbackThreadItems } from './feedback-thread-items';
 import { FeedbackThreadListError } from './feedback-thread-list-error';
 import { FeedbackThreadListSkeleton } from './feedback-thread-list-skeleton';
-import { FeedbackThreadPagination } from './feedback-thread-pagination';
 import { FeedbackThreadRoot } from './feedback-thread-root';
 
 /**
@@ -26,7 +25,7 @@ import { FeedbackThreadRoot } from './feedback-thread-root';
  *   return (
  *     <>
  *       <FeedbackThread.Items items={data.feedback} onDelete={deleteFeedback} onMarkReviewed={markReviewed} />
- *       <FeedbackThread.Pagination page={page} hasMore={data.pagination.hasMore} onPageChange={setPage} />
+ *       <TablePagination page={page} hasMore={data.pagination.hasMore} onPageChange={setPage} />
  *     </>
  *   );
  * }
@@ -34,7 +33,6 @@ import { FeedbackThreadRoot } from './feedback-thread-root';
 export const FeedbackThread = Object.assign(FeedbackThreadRoot, {
   Composer: FeedbackThreadComposer,
   Items: FeedbackThreadItems,
-  Pagination: FeedbackThreadPagination,
   ListSkeleton: FeedbackThreadListSkeleton,
   ListError: FeedbackThreadListError,
 });
@@ -42,5 +40,4 @@ export const FeedbackThread = Object.assign(FeedbackThreadRoot, {
 export type { FeedbackThreadProps } from './feedback-thread-root';
 export type { FeedbackThreadComposerProps } from './feedback-thread-composer';
 export type { FeedbackThreadItemsProps } from './feedback-thread-items';
-export type { FeedbackThreadPaginationProps } from './feedback-thread-pagination';
 export type { FeedbackThreadListErrorProps } from './feedback-thread-list-error';

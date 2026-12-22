@@ -1,7 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { expect } from 'storybook/test';
 
 import { Badge } from '../Badge';
 import { Button } from '../Button';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../Collapsible';
 import {
   Dialog,
   DialogAction,
@@ -14,15 +16,18 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '../Dialog';
+import { DisclosureChevron } from '../DisclosureChevron';
 import { Switch } from '../Switch';
 import {
   Card,
+  CardAction,
   CardContent,
   CardDescription,
   CardFooter,
   CardHeader,
   CardIllustration,
   CardInset,
+  CardLegend,
   CardLink,
   CardTitle,
 } from './Card';
@@ -46,6 +51,8 @@ const meta: Meta<typeof Card> = {
 export default meta;
 type Story = StoryObj<typeof Card>;
 
+const sentenceCase = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
+
 export const Default: Story = {
   render: args => (
     <Card {...args} className="w-[min(24rem,calc(100vw-2rem))]">
@@ -59,7 +66,7 @@ export const Default: Story = {
       <CardContent>
         <p className="text-caption text-muted-foreground">Last run completed 4 minutes ago with 12 sources.</p>
       </CardContent>
-      <CardFooter className="gap-2">
+      <CardFooter>
         <Button variant="primary">Open agent</Button>
         <Button variant="ghost">Configure</Button>
       </CardFooter>
@@ -69,11 +76,11 @@ export const Default: Story = {
 
 export const Elevation: Story = {
   render: () => (
-    <div className="grid w-[min(44rem,calc(100vw-2rem))] grid-cols-1 gap-5 sm:grid-cols-2">
+    <div className="grid w-[min(44rem,calc(100vw-2rem))] grid-cols-1 gap-6 sm:grid-cols-2">
       {(['flat', 'raised'] as const).map(elevation => (
         <Card key={elevation} elevation={elevation}>
           <CardHeader>
-            <CardTitle className="capitalize">{elevation}</CardTitle>
+            <CardTitle>{sentenceCase(elevation)}</CardTitle>
             <CardDescription>
               {elevation === 'raised' ? 'Rim and shadow from shadow-raised' : 'Nested inside another raised surface'}
             </CardDescription>
@@ -158,7 +165,7 @@ export const Illustrated: Story = {
     <ul className="grid w-[min(44rem,calc(100vw-2rem))] gap-3 sm:grid-cols-2">
       <li className="min-w-0">
         <CardLink href="#error-rate" onClick={event => event.preventDefault()} className="block h-full">
-          <CardContent className="flex flex-col gap-3">
+          <CardContent>
             <CardIllustration>
               <ErrorRates />
             </CardIllustration>
@@ -176,7 +183,7 @@ export const Illustrated: Story = {
           onClick={event => event.preventDefault()}
           className="block h-full"
         >
-          <CardContent className="flex flex-col gap-3">
+          <CardContent>
             <CardIllustration>
               <DailySpend />
             </CardIllustration>
@@ -189,7 +196,7 @@ export const Illustrated: Story = {
       </li>
       <li className="min-w-0">
         <Card aria-disabled className="block h-full">
-          <CardContent className="flex flex-col gap-3">
+          <CardContent>
             <CardIllustration>
               <ErrorRates />
             </CardIllustration>
@@ -202,7 +209,7 @@ export const Illustrated: Story = {
       </li>
       <li className="min-w-0">
         <CardLink href="#long" onClick={event => event.preventDefault()} className="block h-full">
-          <CardContent className="flex flex-col gap-3">
+          <CardContent>
             <CardIllustration>
               <DailySpend />
             </CardIllustration>
@@ -231,7 +238,7 @@ export const IllustratedStates: Story = {
           onClick={event => event.preventDefault()}
           className="block h-full"
         >
-          <CardContent className="flex flex-col gap-3">
+          <CardContent>
             <CardIllustration>
               <DailySpend />
             </CardIllustration>
@@ -249,7 +256,7 @@ export const IllustratedStates: Story = {
           onClick={event => event.preventDefault()}
           className="block h-full"
         >
-          <CardContent className="flex flex-col gap-3">
+          <CardContent>
             <CardIllustration>
               <DailySpend />
             </CardIllustration>
@@ -270,12 +277,12 @@ export const IllustrationTones: Story = {
       {(['destructive', 'warning', 'info', 'success'] as const).map(tone => (
         <li key={tone} className="min-w-0">
           <CardLink href={`#${tone}`} onClick={event => event.preventDefault()} className="block h-full">
-            <CardContent className="flex flex-col gap-3">
+            <CardContent>
               <CardIllustration tone={tone}>
                 <DailySpend />
               </CardIllustration>
               <span className="flex flex-col gap-0.5">
-                <CardTitle className="capitalize">{tone}</CardTitle>
+                <CardTitle>{sentenceCase(tone)}</CardTitle>
                 <CardDescription>The tagged part takes the tone's indicator color.</CardDescription>
               </span>
             </CardContent>
@@ -311,12 +318,34 @@ function InsetRows() {
 export const Inset: Story = {
   render: args => (
     <Card {...args} className="w-[min(32rem,calc(100vw-2rem))]">
-      <CardHeader className="pt-3">
+      <CardHeader>
         <CardTitle>Importer</CardTitle>
         <CardDescription>Syncs a connection's documents into Knowledge as pages your agents can read.</CardDescription>
       </CardHeader>
       <CardContent>
         <InsetRows />
+      </CardContent>
+    </Card>
+  ),
+};
+
+/** `flush` keeps the inset's fill, radius and clip but drops its padding and row rules, for a disclosure whose
+ * trigger spans the box and whose content pads itself. */
+export const InsetFlush: Story = {
+  render: args => (
+    <Card {...args} className="w-[min(32rem,calc(100vw-2rem))]">
+      <CardContent>
+        <Collapsible defaultOpen render={<CardInset flush />}>
+          <CollapsibleTrigger variant="caption" inset="sm" className="min-h-11 w-full">
+            <DisclosureChevron direction="right" tone="muted" className="size-3.5" />
+            Item 1: Acme Linear
+          </CollapsibleTrigger>
+          <CollapsibleContent divided>
+            <p className="p-3 text-body-sm text-muted-foreground">
+              Syncs a connection's documents into Knowledge as pages your agents can read.
+            </p>
+          </CollapsibleContent>
+        </Collapsible>
       </CardContent>
     </Card>
   ),
@@ -349,5 +378,147 @@ export const InsetInDialog: Story = {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  ),
+};
+
+const runs = Array.from({ length: 12 }, (_, index) => `Run ${index + 1} completed with 12 sources.`);
+
+/** `fill` on a card given a height: the header stays and the content scrolls under it. `clip` keeps the scroller
+ * inside the rounded corners. */
+export const FillAndClip: Story = {
+  render: () => (
+    <Card fill clip className="h-72 w-[min(24rem,calc(100vw-2rem))]">
+      <CardHeader>
+        <CardTitle>Recent runs</CardTitle>
+        <CardDescription>The last twelve runs of the research agent.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        {runs.map(run => (
+          <p key={run} className="text-caption text-muted-foreground">
+            {run}
+          </p>
+        ))}
+      </CardContent>
+    </Card>
+  ),
+};
+
+/** `bleed` runs the content to the card's sides, for a chart or a table that draws its own margins. */
+export const Bleed: Story = {
+  render: () => (
+    <Card className="w-[min(24rem,calc(100vw-2rem))]">
+      <CardHeader>
+        <CardTitle>Throughput</CardTitle>
+      </CardHeader>
+      <CardContent bleed>
+        <div className="h-24 bg-fill-subtle" />
+      </CardContent>
+    </Card>
+  ),
+};
+
+/** A `CardLegend` names the card on its top edge, as a fieldset's legend does, when a header would take too much
+ * room: it hides the rim behind it with the page's fill above the edge and the card's below. */
+export const Legend: Story = {
+  render: () => (
+    <Card className="w-[min(24rem,calc(100vw-2rem))]">
+      <CardLegend>SIGNALS</CardLegend>
+      <CardContent bleed>
+        <div className="h-24 bg-fill-subtle" />
+      </CardContent>
+    </Card>
+  ),
+  play: async ({ canvasElement }) => {
+    const legend = canvasElement.querySelector<HTMLElement>('[data-slot=card-legend]');
+    const card = legend?.parentElement;
+    if (!legend || !card) throw new Error('The legend should render inside the card');
+    // The card positions the legend, which straddles its top edge.
+    await expect(getComputedStyle(card).position).toBe('relative');
+    const cardTop = card.getBoundingClientRect().top;
+    const { top, bottom } = legend.getBoundingClientRect();
+    await expect(top).toBeLessThan(cardTop);
+    await expect(bottom).toBeGreaterThan(cardTop);
+  },
+};
+
+const headerLine = (header: HTMLElement) => {
+  const title = header.querySelector<HTMLElement>('h3');
+  const button = header.querySelector<HTMLElement>('button');
+  if (!title || !button) throw new Error('The header should hold a title and a button');
+  return { title: title.getBoundingClientRect(), button: button.getBoundingClientRect() };
+};
+
+/** `CardAction` puts a control at the end of the title's line, and the description runs under the title. */
+export const HeaderAction: Story = {
+  render: () => (
+    <Card className="w-[min(24rem,calc(100vw-2rem))]">
+      <CardHeader>
+        <CardTitle>Recent runs</CardTitle>
+        <CardDescription>The last five runs of this agent.</CardDescription>
+        <CardAction>
+          <Button size="sm" variant="ghost">
+            View all
+          </Button>
+        </CardAction>
+      </CardHeader>
+      <CardContent>
+        <div className="h-16 rounded-md bg-fill-subtle" />
+      </CardContent>
+    </Card>
+  ),
+  play: async ({ canvasElement }) => {
+    const header = canvasElement.querySelector<HTMLElement>('[data-slot=card-header]');
+    const description = header?.querySelector<HTMLElement>('p');
+    if (!header || !description) throw new Error('The header should hold a description');
+    const { title, button } = headerLine(header);
+    await expect(button.left).toBeGreaterThan(title.right);
+    await expect(button.top).toBeLessThan(title.bottom);
+    await expect(description.getBoundingClientRect().top).toBeGreaterThanOrEqual(title.bottom);
+  },
+};
+
+/** A header that app code laid out as a row before `CardAction` existed keeps its row. Kept out of the docs: a new
+ * header puts its control in `CardAction`. */
+export const RowHeaderFromClassName: Story = {
+  tags: ['!autodocs'],
+  render: () => (
+    <Card className="w-[min(24rem,calc(100vw-2rem))]">
+      {/* oxlint-disable-next-line playground-ui/no-ds-class-override -- the layout older app code passes */}
+      <CardHeader className="flex-row items-center justify-between">
+        <CardTitle>Recent runs</CardTitle>
+        <Button size="sm" variant="ghost">
+          View all
+        </Button>
+      </CardHeader>
+      <CardContent>
+        <div className="h-16 rounded-md bg-fill-subtle" />
+      </CardContent>
+    </Card>
+  ),
+  play: async ({ canvasElement }) => {
+    const header = canvasElement.querySelector<HTMLElement>('[data-slot=card-header]');
+    if (!header) throw new Error('The card should render its header');
+    await expect(getComputedStyle(header).display).toBe('flex');
+    await expect(getComputedStyle(header).flexDirection).toBe('row');
+    const { title, button } = headerLine(header);
+    await expect(button.left).toBeGreaterThan(title.right);
+    await expect(button.top).toBeLessThan(title.bottom);
+  },
+};
+
+/** A `stretched` link covers a `group/card` box as its hit area, under content that stays interactive. Hovering
+ * the button inside keeps the card's wash. */
+export const StretchedLink: Story = {
+  render: () => (
+    <div className="group/card relative w-[min(24rem,calc(100vw-2rem))]">
+      <CardLink stretched href="#agent" aria-label="Open research agent" onClick={event => event.preventDefault()} />
+      <CardContent density="compact" className="pointer-events-none relative">
+        <CardTitle>Research agent</CardTitle>
+        <CardDescription>Searches trusted sources and returns a cited summary.</CardDescription>
+        <Button size="sm" variant="ghost" className="pointer-events-auto self-start">
+          3 tools
+        </Button>
+      </CardContent>
+    </div>
   ),
 };

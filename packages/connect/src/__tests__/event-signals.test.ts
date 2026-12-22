@@ -186,11 +186,16 @@ describe('ConnectEventSignals', () => {
     const { notifications } = opsAgent(service.url, { target: ops });
 
     await vi.waitFor(async () => expect(await notifications()).toHaveLength(3));
-    expect((await notifications()).map(record => [record.kind, record.payload])).toEqual([
-      ['posthog:$pageview', { distinct_id: 'u1' }],
-      ['github:push', { ref: 'refs/heads/next' }],
-      ['posthog:$pageview', 'not json'],
-    ]);
+    // Events can share a creation timestamp; notification ID order does not encode arrival order.
+    const events = (await notifications()).map(record => [record.kind, record.payload]);
+    expect(events).toHaveLength(3);
+    expect(events).toEqual(
+      expect.arrayContaining([
+        ['posthog:$pageview', { distinct_id: 'u1' }],
+        ['github:push', { ref: 'refs/heads/next' }],
+        ['posthog:$pageview', 'not json'],
+      ]),
+    );
   });
 
   it('routes each event to its own thread, with the notification the app wrote', async () => {

@@ -584,7 +584,8 @@ export function lazyGraph(input: LazyGraphInput): LazyGraph {
     const kids = children.get(id) ?? [];
     if (!input.loadedParents.has(id)) {
       const count = page.childCount ?? 0;
-      const stand = Math.min(count, PLACEHOLDER_CAP);
+      // The graph can already contain cached children before the tree opens their parent.
+      const stand = Math.min(Math.max(0, count - kids.length), PLACEHOLDER_CAP);
       for (let index = 0; index < stand; index++) {
         const placeholder = syntheticPage(`${PLACEHOLDER_PREFIX}${id}:${index}`, page, {
           name: `${page.childCountCapped ? `${count}+` : count} ${count === 1 ? 'page' : 'pages'} under ${page.name}`,

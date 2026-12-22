@@ -12,7 +12,7 @@ export const getPropertyType = (property: JsonSchemaProperty): string => {
 };
 
 /**
- * Checks if a property has nested children (object or array of objects)
+ * Checks if a property has nested children to pick a field from (an object with properties)
  */
 export const hasNestedChildren = (property: JsonSchemaProperty): boolean => {
   const type = getPropertyType(property);
@@ -21,11 +21,7 @@ export const hasNestedChildren = (property: JsonSchemaProperty): boolean => {
     return Object.keys(property.properties).length > 0;
   }
 
-  if (type === 'array' && property.items) {
-    const itemType = getPropertyType(property.items);
-    return itemType === 'object' && !!property.items.properties;
-  }
-
+  // An array's items are reached through `some` and `every`, not a dotted path: `roles.name` never resolves.
   return false;
 };
 
@@ -47,6 +43,7 @@ export const getFieldOptionsFromProperties = (
       path,
       label: property.title || key,
       type,
+      enum: property.enum,
       hasChildren,
       children: type === 'object' ? property.properties : undefined,
       items: type === 'array' ? property.items : undefined,
@@ -67,14 +64,6 @@ export const getFieldOptionsFromSchema = (schema: JsonSchema): FieldOption[] => 
 export const getChildFieldOptions = (fieldOption: FieldOption, currentPath: string): FieldOption[] => {
   if (fieldOption.type === 'object' && fieldOption.children) {
     return getFieldOptionsFromProperties(fieldOption.children, currentPath);
-  }
-
-  if (fieldOption.type === 'array' && fieldOption.items) {
-    const itemType = getPropertyType(fieldOption.items);
-    if (itemType === 'object' && fieldOption.items.properties) {
-      // For arrays, we use the current path directly (user will access via index or iteration)
-      return getFieldOptionsFromProperties(fieldOption.items.properties, currentPath);
-    }
   }
 
   return [];
@@ -115,6 +104,7 @@ export const getFieldOptionAtPath = (schema: JsonSchema, path: string): FieldOpt
       path: currentPath,
       label: property.title || segment,
       type,
+      enum: property.enum,
       hasChildren,
       children: type === 'object' ? property.properties : undefined,
       items: type === 'array' ? property.items : undefined,
@@ -123,8 +113,6 @@ export const getFieldOptionAtPath = (schema: JsonSchema, path: string): FieldOpt
     // Navigate deeper
     if (type === 'object' && property.properties) {
       currentProperties = property.properties;
-    } else if (type === 'array' && property.items?.properties) {
-      currentProperties = property.items.properties;
     } else {
       currentProperties = undefined;
     }

@@ -7,20 +7,7 @@ export type ChatTextareaProps = Omit<TextareaProps, 'size' | 'variant' | 'rows'>
 
 export const ChatTextarea = forwardRef<HTMLTextAreaElement, ChatTextareaProps>(({ className, ...props }, ref) => {
   return (
-    <Textarea
-      ref={ref}
-      size="md"
-      variant="unstyled"
-      rows={1}
-      className={cn(
-        'min-h-[44px] resize-none bg-transparent text-foreground placeholder:text-muted-foreground',
-        'outline-none focus:outline-none focus-visible:outline-none',
-        'disabled:cursor-not-allowed disabled:opacity-50',
-        className,
-        'text-body',
-      )}
-      {...props}
-    />
+    <Textarea ref={ref} size="md" variant="prompt" rows={1} className={cn('min-h-[44px]', className)} {...props} />
   );
 });
 

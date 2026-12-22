@@ -22,6 +22,8 @@ export type BillingIllustrationTone = 'ink' | 'muted' | 'faded';
 export type BillingIllustrationProps = Omit<ComponentProps<'svg'>, 'children' | 'viewBox'> & {
   name: BillingIllustrationName;
   tone?: BillingIllustrationTone;
+  /** Fades the art out toward its bottom and left edges, for art tucked into a card's top-right corner. */
+  fade?: boolean;
 };
 
 export const billingIllustrationHoverGroup = 'group/billing-illustration';
@@ -106,7 +108,7 @@ function ArtPaths({ paths, dashed, firstIdle }: { paths: BillingArtPaths; dashed
   ));
 }
 
-export function BillingIllustration({ name, tone = 'ink', className, ...props }: BillingIllustrationProps) {
+export function BillingIllustration({ name, tone = 'ink', fade, className, ...props }: BillingIllustrationProps) {
   const maskId = `billing-illustration-${useId().replace(/[^\w-]/g, '')}`;
   const { viewBox, paths, lifts = [], enters = [], dashed } = artByName[name];
   const parts = [
@@ -121,7 +123,12 @@ export function BillingIllustration({ name, tone = 'ink', className, ...props }:
       fill="none"
       aria-hidden="true"
       data-illustration={name}
-      className={cn(billingIllustrationHoverGroup, 'block size-30 shrink-0', className)}
+      className={cn(
+        billingIllustrationHoverGroup,
+        'block size-30 shrink-0',
+        fade && 'mask-b-from-50% mask-l-from-50%',
+        className,
+      )}
       {...props}
     >
       <mask id={maskId}>

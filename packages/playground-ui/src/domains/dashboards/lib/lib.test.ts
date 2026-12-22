@@ -7,6 +7,7 @@ import {
   TRACE_AGGREGATE_MAX_ROWS,
 } from '@mastra/core/storage';
 import type { TraceAggregateInterval } from '@mastra/core/storage';
+import { dashboardQuerySchema } from '@mastra/core/storage/dashboards';
 import { sendRequest } from '@mastra/react/hooks/dashboards';
 import { describe, expect, it } from 'vitest';
 import { kpisIssues } from '../kinds/kpis/options';
@@ -197,13 +198,15 @@ describe('buildRequest', () => {
     expect(previous?.args).toMatchObject({ timeRange: { to: window.start.toISOString() } });
   });
 
-  describe('a bucketed trace or span series without a limit of its own', () => {
+  describe('a bucketed trace or span series', () => {
     const week = { start: new Date('2026-10-21T12:00:00Z'), end: window.end };
     const weekPage: DashboardPageContext = { ...page, window: week, filters: { timestamp: week } };
-    const rowsOf = (request: DashboardRequest) => {
+    const twoWeeks = { start: new Date('2026-10-14T12:00:00Z'), end: window.end };
+    const twoWeeksPage: DashboardPageContext = { ...page, window: twoWeeks, filters: { timestamp: twoWeeks } };
+    const rowsOf = (request: DashboardRequest, over: { start: Date; end: Date }) => {
       const { limit, interval } = request.args as { limit?: number; interval?: TraceAggregateInterval };
       if (limit === undefined || interval === undefined) throw new Error('no limit or interval');
-      return limit * countTraceAggregateBuckets(week.start.getTime(), week.end.getTime(), interval);
+      return limit * countTraceAggregateBuckets(over.start.getTime(), over.end.getTime(), interval);
     };
 
     it.each(['traceAggregate', 'spanAggregate'] as const)(
@@ -211,7 +214,25 @@ describe('buildRequest', () => {
       source => {
         const request = buildRequest({ source, measures: ['count'] }, weekPage, { interval: '1h' });
         if (!request) throw new Error('no request');
-        expect(rowsOf(request)).toBeLessThanOrEqual(TRACE_AGGREGATE_MAX_ROWS);
+        expect(rowsOf(request, week)).toBeLessThanOrEqual(TRACE_AGGREGATE_MAX_ROWS);
+      },
+    );
+
+    it.each(['traceAggregate', 'spanAggregate'] as const)(
+      '%s: caps a query whose limit parsing filled in, as MCP tools write them',
+      source => {
+        const parsed = dashboardQuerySchema.parse({ source, groupBy: ['entityName'], measures: ['cost.sum'] });
+        expect(parsed).toMatchObject({ limit: TRACE_AGGREGATE_DEFAULT_LIMIT });
+        for (const [over, at] of [
+          [week, weekPage],
+          [twoWeeks, twoWeeksPage],
+        ] as const) {
+          const request = buildRequest(parsed, at, { interval: '1h' });
+          if (!request) throw new Error('no request');
+          expect(rowsOf(request, over)).toBeLessThanOrEqual(TRACE_AGGREGATE_MAX_ROWS);
+        }
+        expect(buildRequest(parsed, weekPage, { interval: '1h' })?.args).toMatchObject({ limit: 59 });
+        expect(buildRequest(parsed, twoWeeksPage, { interval: '1h' })?.args).toMatchObject({ limit: 29 });
       },
     );
 
@@ -221,13 +242,17 @@ describe('buildRequest', () => {
       expect(built(query, { interval: '1h' }).args).toMatchObject({ limit: TRACE_AGGREGATE_DEFAULT_LIMIT });
     });
 
-    it('caps its own stored interval too, and leaves a set limit or an unbucketed query alone', () => {
+    it('lowers a set limit over the cap, never raises one, and leaves an unbucketed query alone', () => {
       const own: DashboardQuery = { source: 'traceAggregate', measures: ['count'], interval: '1h' };
       expect(buildRequest(own, weekPage, {})?.args).toMatchObject({ limit: 59 });
-      const set: DashboardQuery = { source: 'traceAggregate', measures: ['count'], limit: 500 };
-      expect(buildRequest(set, weekPage, { interval: '1h' })?.args).toMatchObject({ limit: 500 });
+      const over: DashboardQuery = { source: 'traceAggregate', measures: ['count'], limit: 500 };
+      expect(buildRequest(over, weekPage, { interval: '1h' })?.args).toMatchObject({ limit: 59 });
+      expect(built({ ...over, limit: 100 }, { interval: '1h' }).args).toMatchObject({ limit: 100 });
+      const small: DashboardQuery = { source: 'traceAggregate', measures: ['count'], limit: 10 };
+      expect(buildRequest(small, weekPage, { interval: '1h' })?.args).toMatchObject({ limit: 10 });
       const total: DashboardQuery = { source: 'traceAggregate', measures: ['count'] };
       expect(buildRequest(total, weekPage, {})?.args).not.toHaveProperty('limit');
+      expect(buildRequest(over, weekPage, {})?.args).toMatchObject({ limit: 500 });
     });
   });
 });

@@ -503,8 +503,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
       },
       editPhase(work, 'planning', phase => ({
         ...phase,
-        // The exit tool's next phase must be one of nextPhases, so it goes too.
-        exitTool: { id: 'submit_plan', autoApprove: false },
+        // The exit tool's next phase must be one of nextPhases, so its approval reports another outcome.
+        exitTool: { id: 'submit_plan', autoApprove: false, approved: 'rest' },
         nextPhases: phase.nextPhases?.filter(next => next !== 'execute'),
         outcomes: phase.outcomes?.filter(outcome => outcome.to !== 'execute'),
       })),
@@ -539,7 +539,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     const edits: Array<[string, (phase: StoredPhaseInput) => StoredPhaseInput]> = [
       ['triage', phase => ({ ...phase, runner: { ...phase.runner, context: 'work' } })],
       ['planning', phase => ({ ...phase, exitTool: { id: 'finish_plan', autoApprove: false } })],
-      ['execute', phase => ({ ...phase, exitTool: { id: 'finish_build', autoApprove: false } })],
+      ['execute', phase => ({ ...phase, exitTool: { id: 'finish_build', autoApprove: false, approved: 'review' } })],
     ];
     for (const [index, [key, edit]] of edits.entries()) {
       // Each edit starts from the board as the previous one saved it.
@@ -869,7 +869,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
       status: 422,
       body: {
         error: 'invalid_board',
-        message: 'Phase "build" outcome "ship" goes to "backlog", which is not one of its nextPhases (done).',
+        message:
+          'Phase "build" outcome "ship" goes to "backlog", which is neither the phase itself nor one of its nextPhases (done).',
       },
     });
     expect(await catalogBoard(replicaA.send, base, 'shipping')).toBeUndefined();
@@ -881,6 +882,89 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     expect(catalog?.phases.find((phase: { id: string }) => phase.id === 'build')?.outcomes).toEqual([
       { key: 'ship', label: 'Ready to ship', to: 'done' },
     ]);
+  });
+
+  it('stores icons on a board and its phases, a name a newer UI added included, lists them in the catalog, and refuses a malformed one naming the field', async () => {
+    const { base, replicaA } = await setup();
+    const created = await replicaA.send('POST', base, {
+      ...bugsBoard,
+      icon: { name: 'bug', hue: 24 },
+      phases: bugsBoard.phases.map(phase =>
+        phase.key === 'fixing' ? { ...phase, icon: { name: 'icon-from-a-newer-ui', hue: 200 } } : phase,
+      ),
+    });
+    expect(created.status).toBe(201);
+
+    const stored = await getBoard(replicaA.send, base, 'bugs');
+    expect(stored).toMatchObject({ icon: { name: 'bug', hue: 24 } });
+    expect(stored.phases.map(phase => [phase.key, phase.icon])).toEqual([
+      ['reported', null],
+      ['fixing', { name: 'icon-from-a-newer-ui', hue: 200 }],
+      ['fixed', null],
+    ]);
+    const catalog = await catalogBoard(replicaA.send, base, 'bugs');
+    expect(catalog).toMatchObject({ icon: { name: 'bug', hue: 24 } });
+    expect(catalog!.phases.map((phase: Record<string, unknown>) => [phase.id, phase.icon])).toEqual([
+      ['reported', undefined],
+      ['fixing', { name: 'icon-from-a-newer-ui', hue: 200 }],
+      ['fixed', undefined],
+    ]);
+
+    const malformed = await replicaA.send(
+      'PATCH',
+      `${base}/bugs`,
+      editPhase(stored, 'reported', phase => ({ ...phase, icon: { name: 'IconRocket', hue: 400 } })),
+    );
+    expect(malformed.status).toBe(422);
+    expect(malformed.body.error).toBe('invalid_board');
+    expect(malformed.body.message).toContain('phases.0.icon.name');
+    expect(malformed.body.message).toContain('phases.0.icon.hue');
+    expect(await getBoard(replicaA.send, base, 'bugs')).toMatchObject({ revision: stored.revision });
+
+    // A client from before icons sends none: its rename keeps them.
+    const renamed = await replicaA.send('PATCH', `${base}/bugs`, {
+      name: 'Bug reports',
+      phases: stored.phases.map(({ icon: _icon, ...phase }) => phase),
+      expectedRevision: stored.revision,
+    });
+    expect(renamed.status).toBe(200);
+    expect(renamed.body.board).toMatchObject({ name: 'Bug reports', icon: { name: 'bug', hue: 24 } });
+    expect(renamed.body.board.phases.map((phase: StoredPhaseInput) => phase.icon)).toEqual([
+      null,
+      { name: 'icon-from-a-newer-ui', hue: 200 },
+      null,
+    ]);
+
+    const cleared = await replicaA.send('PATCH', `${base}/bugs`, {
+      ...editPhase(renamed.body.board, 'fixing', phase => ({ ...phase, icon: null })),
+      icon: null,
+    });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.board.icon).toBeNull();
+    expect(cleared.body.board.phases.map((phase: StoredPhaseInput) => phase.icon)).toEqual([null, null, null]);
+  });
+
+  it("stores Work's code icons for a new project, and reset restores them after an admin changed one", async () => {
+    const { replicaA } = await setup();
+    const created = await replicaA.send('POST', '/web/factory/projects', { name: 'New' });
+    const base = `/web/factory/projects/${created.body.project.id}/boards`;
+    const codeIcons = boardDefinitionOf(workBoard).phases.map(phase => [phase.key, phase.icon]);
+    const work = await getBoard(replicaA.send, base, 'work');
+    expect(work.phases.map(phase => [phase.key, phase.icon])).toEqual(codeIcons);
+    expect(codeIcons.every(([, icon]) => icon)).toBe(true);
+
+    const edited = await replicaA.send(
+      'PATCH',
+      `${base}/work`,
+      editPhase(work, 'planning', phase => ({ ...phase, icon: { name: 'rocket', hue: 356 } })),
+    );
+    expect(edited.body.board.phases.find((phase: StoredPhaseInput) => phase.key === 'planning').icon).toEqual({
+      name: 'rocket',
+      hue: 356,
+    });
+
+    const reset = await replicaA.send('POST', `${base}/work/reset`, { expectedRevision: edited.body.board.revision });
+    expect(reset.body.board.phases.map((phase: StoredPhaseInput) => [phase.key, phase.icon])).toEqual(codeIcons);
   });
 
   it("lists a project's agents, and stores a board only in a project that has the agent it names", async () => {

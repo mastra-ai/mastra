@@ -1,6 +1,6 @@
 {
   "name": "@mastra/auth",
-  "version": "1.2.2-alpha.0",
+  "version": "1.2.2",
   "description": "",
   "type": "module",
   "files": [
@@ -39,10 +39,10 @@
     "@internal/auth": "workspace:*",
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.10",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

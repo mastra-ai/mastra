@@ -18,24 +18,34 @@ Executes commands in ephemeral, isolated [Railway](https://docs.railway.com/sand
 npm install @mastra/railway
 ```
 
-Set your Railway credentials in one of three ways.
+Set your Railway credentials. Which variable holds the token depends on its type, because the Railway SDK authenticates each type with a different header:
+
+- **Project token:** set `RAILWAY_TOKEN` and `RAILWAY_ENVIRONMENT_ID`. Leave `RAILWAY_API_TOKEN` unset and don't pass `token` to the constructor, because a project token sent through either one fails to authenticate.
+- **Account or workspace token:** set `RAILWAY_API_TOKEN` and `RAILWAY_ENVIRONMENT_ID`, or pass `token` and `environmentId` to the constructor.
 
 <Tabs>
-  <TabItem value="shell-export" label="Shell export">
+  <TabItem value="project-token" label="Project token">
+    ```bash
+    export RAILWAY_TOKEN=your-project-token
+    export RAILWAY_ENVIRONMENT_ID=your-environment-id
+    ```
+  </TabItem>
+
+  <TabItem value="shell-export" label="Account token">
     ```bash
     export RAILWAY_API_TOKEN=your-api-token
     export RAILWAY_ENVIRONMENT_ID=your-environment-id
     ```
   </TabItem>
 
-  <TabItem value="env-file" label=".env file">
+  <TabItem value="env-file" label="Account token (.env)">
     ```bash
     RAILWAY_API_TOKEN=your-api-token
     RAILWAY_ENVIRONMENT_ID=your-environment-id
     ```
   </TabItem>
 
-  <TabItem value="constructor" label="Constructor">
+  <TabItem value="constructor" label="Account token (constructor)">
     ```typescript
     new RailwaySandbox({
       token: 'your-api-token',
@@ -49,27 +59,42 @@ Set your Railway credentials in one of three ways.
 
 Add a `RailwaySandbox` to a workspace and assign it to an agent:
 
-```typescript
+```typescript title="src/mastra/agents/code-agent.ts"
 import { Agent } from '@mastra/core/agent'
 import { Workspace } from '@mastra/core/workspace'
 import { RailwaySandbox } from '@mastra/railway'
 
 const workspace = new Workspace({
   sandbox: new RailwaySandbox({
-    // token + environmentId read from RAILWAY_API_TOKEN / RAILWAY_ENVIRONMENT_ID
+    // credentials read from RAILWAY_TOKEN or RAILWAY_API_TOKEN, plus RAILWAY_ENVIRONMENT_ID
     idleTimeoutMinutes: 30,
   }),
 })
 
-const agent = new Agent({
+export const codeAgent = new Agent({
   id: 'code-agent',
   name: 'Code Agent',
   instructions: 'You are a coding assistant working in this workspace.',
-  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  model: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
   workspace,
 })
+```
 
-const response = await agent.generate(
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { codeAgent } from './agents/code-agent'
+
+export const mastra = new Mastra({
+  agents: { codeAgent },
+})
+```
+
+Call the agent:
+
+```typescript
+const response = await codeAgent.generate(
   'Print "Hello, world!" and show the current working directory.',
 )
 
@@ -157,7 +182,7 @@ A Railway sandbox outlives the process that created it. Reconnect by its Railway
 
 ```typescript
 const sandbox = new RailwaySandbox({ sandboxId: 'existing-railway-sandbox-id' })
-await sandbox._start()
+await sandbox.start()
 
 const result = await sandbox.executeCommand('cat', ['/tmp/state.txt'])
 ```
@@ -173,173 +198,207 @@ const sandbox = new RailwaySandbox({
 
 With `reattach: 'required'`, a missing or stopped sandbox rejects `start()` with a `SandboxError` whose `code` is `SANDBOX_REATTACH_FAILED`, and no new sandbox is created. The error's `details` include `provider`, `sandboxId`, and `logicalId` (the sandbox's logical `id`). Other errors, such as network or authentication failures, propagate unchanged. To start fresh, clear your persisted `sandboxId` and construct the sandbox without it. Clones inherit the `reattach` setting.
 
+## Verify the setup
+
+Run one command in the sandbox through the registered agent's workspace.
+
+Create a script next to the `src/mastra` directory:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('codeAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.destroy()
+}
+```
+
+Run it:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+If you exported the variables in your shell instead of using a `.env` file, run `npx tsx src/verify-sandbox.ts`.
+
+The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `workspace.destroy()` removes it afterward.
+
 ## Constructor parameters
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this sandbox instance.',
-    isOptional: true,
-    defaultValue: 'Auto-generated',
-  },
-  {
-    name: 'token',
-    type: 'string',
-    description: 'Railway API token for authentication. Falls back to the RAILWAY_API_TOKEN environment variable.',
-    isOptional: true,
-  },
-  {
-    name: 'environmentId',
-    type: 'string',
-    description: 'Railway environment ID. Falls back to the RAILWAY_ENVIRONMENT_ID environment variable.',
-    isOptional: true,
-  },
-  {
-    name: 'sandboxId',
-    type: 'string',
-    description:
-      'Reattach to an existing Railway sandbox by its Railway ID instead of creating a new one. When set, start() calls Sandbox.connect().',
-    isOptional: true,
-  },
-  {
-    name: 'reattach',
-    type: "'best-effort' | 'required'",
-    description:
-      "What start() does when sandboxId is set but that sandbox no longer exists or isn't running. 'best-effort' provisions a replacement sandbox. 'required' throws a SandboxError with code SANDBOX_REATTACH_FAILED instead of provisioning.",
-    isOptional: true,
-    defaultValue: "'best-effort'",
-  },
-  {
-    name: 'checkpointName',
-    type: 'string',
-    description:
-      'Named Railway checkpoint used to seed new sandboxes and preserve the filesystem before idle teardown. Use a unique stable name for each independent filesystem.',
-    isOptional: true,
-  },
-  {
-    name: 'seedCheckpointName',
-    type: 'string',
-    description:
-      'Boot-only fallback checkpoint used when checkpointName has no stored state. Later snapshots continue writing to checkpointName.',
-    isOptional: true,
-  },
-  {
-    name: 'idleTimeoutMinutes',
-    type: 'number',
-    description:
-      'How long the sandbox can sit idle (no exec interaction) before Railway destroys it automatically. The valid range and default depend on your Railway plan.',
-    isOptional: true,
-  },
-  {
-    name: 'networkIsolation',
-    type: "'ISOLATED' | 'PRIVATE'",
-    description:
-      "Network access mode. 'ISOLATED' allows outbound internet only; 'PRIVATE' joins the environment's private network.",
-    isOptional: true,
-    defaultValue: "'ISOLATED'",
-  },
-  {
-    name: 'env',
-    type: 'Record<string, string>',
-    description: 'Environment variables baked into the sandbox, available to every command.',
-    isOptional: true,
-    defaultValue: '{}',
-  },
-  {
-    name: 'workingDirectory',
-    type: 'string',
-    description:
-      'Default directory for command execution when no per-command `cwd` is given. A per-command `cwd` always wins. Use an absolute path.',
-    isOptional: true,
-  },
-  {
-    name: 'template',
-    type: 'SandboxTemplate | (base: SandboxTemplate) => SandboxTemplate',
-    description: 'Accepted and passed on by `clone()`, but not currently applied when the sandbox is created.',
-    isOptional: true,
-  },
-  {
-    name: 'timeout',
-    type: 'number',
-    description:
-      'Default execution timeout in milliseconds applied to commands that do not specify their own timeout. Commands run until they exit when omitted.',
-    isOptional: true,
-  },
-  {
-    name: 'instructions',
-    type: 'string | (opts) => string',
-    description:
-      'Override the default agent instructions. A string replaces them entirely; a function receives the default instructions and returns the final text.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this sandbox instance.',
+      isOptional: true,
+      defaultValue: 'Auto-generated',
+    },
+    {
+      name: 'token',
+      type: 'string',
+      description:
+        'Railway account or workspace token, sent as a Bearer token. Falls back to the RAILWAY_API_TOKEN environment variable. Not for project tokens: leave it and RAILWAY_API_TOKEN unset, and set RAILWAY_TOKEN instead.',
+      isOptional: true,
+    },
+    {
+      name: 'environmentId',
+      type: 'string',
+      description: 'Railway environment ID. Falls back to the RAILWAY_ENVIRONMENT_ID environment variable.',
+      isOptional: true,
+    },
+    {
+      name: 'sandboxId',
+      type: 'string',
+      description:
+        'Reattach to an existing Railway sandbox by its Railway ID instead of creating a new one. When set, start() calls Sandbox.connect().',
+      isOptional: true,
+    },
+    {
+      name: 'reattach',
+      type: "'best-effort' | 'required'",
+      description:
+        "What start() does when sandboxId is set but that sandbox no longer exists or isn't running. 'best-effort' provisions a replacement sandbox. 'required' throws a SandboxError with code SANDBOX_REATTACH_FAILED instead of provisioning.",
+      isOptional: true,
+      defaultValue: "'best-effort'",
+    },
+    {
+      name: 'checkpointName',
+      type: 'string',
+      description:
+        'Named Railway checkpoint used to seed new sandboxes and preserve the filesystem before idle teardown. Use a unique stable name for each independent filesystem.',
+      isOptional: true,
+    },
+    {
+      name: 'seedCheckpointName',
+      type: 'string',
+      description:
+        'Boot-only fallback checkpoint used when checkpointName has no stored state. Later snapshots continue writing to checkpointName.',
+      isOptional: true,
+    },
+    {
+      name: 'idleTimeoutMinutes',
+      type: 'number',
+      description:
+        'How long the sandbox can sit idle (no exec interaction) before Railway destroys it automatically. The valid range and default depend on your Railway plan.',
+      isOptional: true,
+    },
+    {
+      name: 'networkIsolation',
+      type: "'ISOLATED' | 'PRIVATE'",
+      description:
+        "Network access mode. 'ISOLATED' allows outbound internet only; 'PRIVATE' joins the environment's private network.",
+      isOptional: true,
+      defaultValue: "'ISOLATED'",
+    },
+    {
+      name: 'env',
+      type: 'Record<string, string>',
+      description: 'Environment variables baked into the sandbox, available to every command.',
+      isOptional: true,
+      defaultValue: '{}',
+    },
+    {
+      name: 'workingDirectory',
+      type: 'string',
+      description:
+        'Default directory for command execution when no per-command `cwd` is given. A per-command `cwd` always wins. Use an absolute path.',
+      isOptional: true,
+    },
+    {
+      name: 'template',
+      type: 'SandboxTemplate | (base: SandboxTemplate) => SandboxTemplate',
+      description: 'Accepted and passed on by `clone()`, but not currently applied when the sandbox is created.',
+      isOptional: true,
+    },
+    {
+      name: 'timeout',
+      type: 'number',
+      description:
+        'Default execution timeout in milliseconds applied to commands that do not specify their own timeout. Commands run until they exit when omitted.',
+      isOptional: true,
+    },
+    {
+      name: 'instructions',
+      type: 'string | (opts) => string',
+      description:
+        'Override the default agent instructions. A string replaces them entirely; a function receives the default instructions and returns the final text.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Sandbox instance identifier.',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: "Provider name ('RailwaySandbox').",
-  },
-  {
-    name: 'provider',
-    type: 'string',
-    description: "Provider identifier ('railway').",
-  },
-  {
-    name: 'status',
-    type: 'ProviderStatus',
-    description:
-      "'pending' | 'initializing' | 'ready' | 'starting' | 'running' | 'stopping' | 'stopped' | 'destroying' | 'destroyed' | 'error'",
-  },
-  {
-    name: 'railway',
-    type: 'Sandbox',
-    description:
-      'The underlying Railway Sandbox instance for direct SDK access. Throws SandboxNotReadyError if the sandbox has not been started.',
-  },
-  {
-    name: 'processes',
-    type: 'RailwayProcessManager',
-    description:
-      'Background process manager. See [SandboxProcessManager reference](/reference/workspace/process-manager).',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Sandbox instance identifier.',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: "Provider name ('RailwaySandbox').",
+    },
+    {
+      name: 'provider',
+      type: 'string',
+      description: "Provider identifier ('railway').",
+    },
+    {
+      name: 'status',
+      type: 'ProviderStatus',
+      description:
+        "'pending' | 'initializing' | 'ready' | 'starting' | 'running' | 'stopping' | 'stopped' | 'destroying' | 'destroyed' | 'error'",
+    },
+    {
+      name: 'railway',
+      type: 'Sandbox',
+      description:
+        'The underlying Railway Sandbox instance for direct SDK access. Throws SandboxNotReadyError if the sandbox has not been started.',
+    },
+    {
+      name: 'processes',
+      type: 'RailwayProcessManager',
+      description:
+        'Background process manager. See [SandboxProcessManager reference](/reference/workspace/process-manager).',
+    },
+  ]}
 />
 
 ## Methods
 
 <PropertiesTable
   content={[
-  {
-    name: 'fork',
-    type: '(options?) => Promise<RailwaySandbox>',
-    description:
-      'Asks Railway to fork this running sandbox, then returns a new, already started RailwaySandbox that reuses the token, environment ID, idle timeout, network isolation, env, and timeout from this sandbox. Other settings, such as the working directory, checkpoint, template, and instructions, are not carried over. The returned sandbox is not attached to the Railway fork and does not contain the copied filesystem. Accepts optional id, idleTimeoutMinutes, networkIsolation, and env overrides. Throws SandboxNotReadyError if this sandbox has not been started.',
-  },
-  {
-    name: 'clone',
-    type: '(options?) => RailwaySandbox',
-    description:
-      'Construct an unstarted sibling sandbox that inherits credentials and defaults. Accepts optional id, sandboxId, env, idleTimeoutMinutes, and checkpointName overrides. The cloned sandbox uses options.checkpointName when set, otherwise it inherits the template checkpointName.',
-  },
-  {
-    name: 'snapshot',
-    type: '() => Promise<void>',
-    description:
-      'Capture the configured recovery checkpoint immediately. Resolves without work when checkpointName is not configured or the sandbox is not running.',
-  },
-]}
+    {
+      name: 'fork',
+      type: '(options?) => Promise<RailwaySandbox>',
+      description:
+        'Asks Railway to fork this running sandbox, then returns a new, already started RailwaySandbox that reuses the token, environment ID, idle timeout, network isolation, env, and timeout from this sandbox. Other settings, such as the working directory, checkpoint, template, and instructions, are not carried over. The returned sandbox is not attached to the Railway fork and does not contain the copied filesystem. Accepts optional id, idleTimeoutMinutes, networkIsolation, and env overrides. Throws SandboxNotReadyError if this sandbox has not been started.',
+    },
+    {
+      name: 'clone',
+      type: '(options?) => RailwaySandbox',
+      description:
+        'Construct an unstarted sibling sandbox that inherits credentials and defaults. Accepts optional id, sandboxId, env, idleTimeoutMinutes, and checkpointName overrides. The cloned sandbox uses options.checkpointName when set, otherwise it inherits the template checkpointName.',
+    },
+    {
+      name: 'snapshot',
+      type: '() => Promise<void>',
+      description:
+        'Capture the configured recovery checkpoint immediately. Resolves without work when checkpointName is not configured or the sandbox is not running.',
+    },
+  ]}
 />
 
 ## Background processes

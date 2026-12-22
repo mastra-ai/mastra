@@ -1,6 +1,5 @@
 import type { DatasetExperiment } from '@mastra/client-js';
 import { DataPanel } from '@mastra/playground-ui/components/DataPanel';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import {
   DeleteExperimentDialog,
   ExperimentHeaderActions,
@@ -20,6 +19,7 @@ import {
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { useObservabilityStorageCapabilities } from '@/domains/configuration/hooks/use-observability-storage-capabilities';
 import { ExperimentItemSidePanel } from '@/domains/experiments/components/experiment-item-side-panel';
 import { ExperimentResults } from '@/domains/experiments/components/experiment-page/experiment-results';
@@ -138,7 +138,7 @@ function ExperimentPageErrorView({ error, experimentId }: { error: unknown; expe
         error={error}
         experimentId={experimentId}
         experimentsHref="/experiments"
-        sessionExpired={<SessionExpired />}
+        sessionExpired={<StudioSessionExpired />}
       />
     </ExperimentPageLayout>
   );

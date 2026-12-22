@@ -304,6 +304,11 @@ function useSearchClears(): number {
 }
 
 type CommandListProps = React.ComponentPropsWithoutRef<typeof CommandPrimitive.List> & {
+  /**
+   * Pads the rows in from the list's edges, for a list that sits straight on a card or a dialog rather than
+   * in a menu that brings its own inset.
+   */
+  inset?: boolean;
   scrollArea?: boolean;
   scrollAreaClassName?: string;
   scrollAreaViewportClassName?: string;
@@ -315,6 +320,7 @@ const CommandList = React.forwardRef<React.ElementRef<typeof CommandPrimitive.Li
     {
       className,
       children,
+      inset = false,
       scrollArea = false,
       scrollAreaClassName,
       scrollAreaViewportClassName,
@@ -330,6 +336,7 @@ const CommandList = React.forwardRef<React.ElementRef<typeof CommandPrimitive.Li
         className={cn(
           'outline-none focus:outline-none focus-visible:outline-none',
           scrollArea ? 'overflow-visible' : 'max-h-dropdown overflow-x-hidden overflow-y-auto',
+          inset && 'p-2',
           animateHeight && cn('h-(--cmdk-list-height)', heightTransition),
           className,
         )}
@@ -393,7 +400,7 @@ const CommandItem = React.forwardRef<
   <CommandPrimitive.Item
     ref={ref}
     className={cn(
-      'relative flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-body-sm text-foreground select-none',
+      'relative flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-body-sm text-foreground select-none',
       'outline-none focus:outline-none focus-visible:outline-none',
       // cmdk's selection follows both the pointer and the arrow keys; the row paints it instantly.
       'data-[selected=true]:bg-fill',

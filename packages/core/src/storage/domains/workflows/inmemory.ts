@@ -277,6 +277,10 @@ export class WorkflowsInMemory extends WorkflowsStorage {
     return true;
   }
 
+  supportsVersionedRunStatus(): boolean {
+    return true;
+  }
+
   supportsAppendHeaderPatch(): boolean {
     return true;
   }
@@ -1079,14 +1083,19 @@ export class WorkflowsInMemory extends WorkflowsStorage {
   async loadWorkflowRunStatus({
     workflowName,
     runId,
+    storageVersion,
   }: {
     workflowName: string;
     runId: string;
+    /** @experimental Limits the lookup to one store, as on `loadWorkflowSnapshot`. */
+    storageVersion?: 1 | 2;
   }): Promise<WorkflowRunStatus | null> {
     const key = this.getWorkflowKey(workflowName, runId);
     // Looks in both stores, storage v2 first, as `loadWorkflowSnapshot` does.
-    const record = this.db.workflowRunHeaders.get(key);
-    if (record) return record.header.status ?? null;
+    if (storageVersion !== 1) {
+      const record = this.db.workflowRunHeaders.get(key);
+      if (record || storageVersion === 2) return record?.header.status ?? null;
+    }
     const run = this.db.workflows.get(key);
     return run?.snapshot ? (this.snapshotStatus(run) ?? null) : null;
   }

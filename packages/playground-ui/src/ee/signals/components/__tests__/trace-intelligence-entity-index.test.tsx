@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
 import { useState } from 'react';
+import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { server } from '../../../../test/msw-server';
@@ -13,6 +14,7 @@ import { TraceIntelligenceProvider } from '../../trace-intelligence-provider';
 import { TraceIntelligenceEntityIndex } from '../trace-intelligence-entity-index';
 import type { TraceIntelligenceEntitySort, TraceIntelligenceEntityView } from '../trace-intelligence-entity-index';
 import { customSignalEntityResponse, entityIndexResponse } from './fixtures/entity-index';
+import { SessionExpired } from '@/domains/auth/components/session-expired';
 
 afterEach(() => cleanup());
 
@@ -20,10 +22,12 @@ function IndexHarness({
   initialSearch = '',
   initialSort = 'default',
   initialView = 'list',
+  sessionExpired,
 }: {
   initialSearch?: string;
   initialSort?: TraceIntelligenceEntitySort;
   initialView?: TraceIntelligenceEntityView;
+  sessionExpired?: ReactNode;
 }) {
   const [search, setSearch] = useState(initialSearch);
   const [sort, setSort] = useState(initialSort);
@@ -38,6 +42,7 @@ function IndexHarness({
       onSortChange={setSort}
       onViewChange={setView}
       getEntityHref={entity => `/intelligence/entities/${entity.entityType}/${entity.entityId}`}
+      sessionExpired={sessionExpired}
     />
   );
 }
@@ -294,8 +299,26 @@ describe('TraceIntelligenceEntityIndex', () => {
     });
   });
 
+  describe('when the session expired and the host can log in again', () => {
+    it("shows the host's way back in", async () => {
+      useEntityFixture({ message: 'request failed' }, 401);
+      renderIndex({ sessionExpired: <SessionExpired onLogIn={() => new Promise<void>(() => {})} /> });
+
+      expect(await screen.findByRole('button', { name: 'Log in' })).toBeTruthy();
+    });
+  });
+
+  describe('when the session expired and the host passes no way back in', () => {
+    it('shows the generic error instead of asking to log in', async () => {
+      useEntityFixture({ message: 'request failed' }, 401);
+      renderIndex();
+
+      expect(await screen.findByText('Failed to load Trace Intelligence')).toBeTruthy();
+      expect(screen.queryByText(/your session has expired/i)).toBeNull();
+    });
+  });
+
   describe.each([
-    [401, 'Your session has expired'],
     [403, 'Permission denied'],
     [500, 'Failed to load Trace Intelligence'],
   ])('when the entity request returns %i', (status, expectedText) => {

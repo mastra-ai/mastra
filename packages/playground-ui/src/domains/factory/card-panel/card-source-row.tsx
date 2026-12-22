@@ -1,4 +1,5 @@
 import type { WorkItem } from '@mastra/client-js';
+import { CARD_SOURCES } from '../board';
 import {
   CardSourceRow as SharedCardSourceRow,
   cardLabels,
@@ -6,9 +7,7 @@ import {
   workItemReference,
   sourceState,
   CardMetadataLabels,
-} from '..';
-
-import { CARD_SOURCES } from '../board';
+} from '../index';
 
 export function CardPanelSourceRow({
   item,

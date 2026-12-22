@@ -88,7 +88,7 @@ const ProgressBar = ({
   return (
     <div className="min-w-0 flex-1">
       <div className="mb-1 flex h-4 items-center gap-1">
-        <Txt as="span" variant="meta" tone="muted" className="uppercase">
+        <Txt as="span" variant="eyebrow" tone="muted">
           {label}
         </Txt>
         <InfoTooltip aria-label={`${settingsOwner} settings`} contentClassName="max-w-xs">
@@ -135,43 +135,51 @@ const ProgressBar = ({
       <div className="flex items-stretch">
         <div className={`relative h-5 flex-1 ${containerBg} overflow-hidden rounded-l`}>
           <div className={`h-full ${fillColor} transition-all`} style={{ width: `${percentage}%` }} />
-          <Txt
-            as="span"
-            variant="meta"
-            className={`absolute inset-0 flex items-center ${isProcessing ? 'justify-start pl-2' : 'justify-center'} ${textColor} pointer-events-none`}
-          >
-            {isProcessing ? (
-              <>
-                {activeText}{' '}
-                <Txt as="span" variant="meta" font="mono">
-                  {formatElapsed(elapsed)}
-                </Txt>
-              </>
-            ) : showAdaptiveLabel ? (
-              'adaptive'
-            ) : (
-              `${Math.round(percentage)}%`
+          <span
+            className={cn(
+              'pointer-events-none absolute inset-0 flex items-center',
+              isProcessing ? 'justify-start pl-2' : 'justify-center',
+              textColor,
             )}
-          </Txt>
-          <Txt
-            as="span"
-            variant="meta"
-            className={`absolute inset-0 flex items-center ${isProcessing ? 'justify-start pl-2' : 'justify-center'} ${textColorFilled} pointer-events-none`}
+          >
+            <Txt as="span" variant="meta">
+              {isProcessing ? (
+                <>
+                  {activeText}{' '}
+                  <Txt as="span" variant="meta" font="mono">
+                    {formatElapsed(elapsed)}
+                  </Txt>
+                </>
+              ) : showAdaptiveLabel ? (
+                'adaptive'
+              ) : (
+                `${Math.round(percentage)}%`
+              )}
+            </Txt>
+          </span>
+          <span
+            className={cn(
+              'pointer-events-none absolute inset-0 flex items-center',
+              isProcessing ? 'justify-start pl-2' : 'justify-center',
+              textColorFilled,
+            )}
             style={{ clipPath: `inset(0 ${100 - percentage}% 0 0)` }}
           >
-            {isProcessing ? (
-              <>
-                {activeText}{' '}
-                <Txt as="span" variant="meta" font="mono">
-                  {formatElapsed(elapsed)}
-                </Txt>
-              </>
-            ) : showAdaptiveLabel ? (
-              'adaptive'
-            ) : (
-              `${Math.round(percentage)}%`
-            )}
-          </Txt>
+            <Txt as="span" variant="meta">
+              {isProcessing ? (
+                <>
+                  {activeText}{' '}
+                  <Txt as="span" variant="meta" font="mono">
+                    {formatElapsed(elapsed)}
+                  </Txt>
+                </>
+              ) : showAdaptiveLabel ? (
+                'adaptive'
+              ) : (
+                `${Math.round(percentage)}%`
+              )}
+            </Txt>
+          </span>
         </div>
 
         <span
@@ -180,12 +188,7 @@ const ProgressBar = ({
           <Txt as="span" variant="meta">
             {formatTokens(value)}
           </Txt>
-          <Txt
-            as="span"
-            variant="meta"
-            tone={isProcessing ? undefined : 'muted'}
-            className={isProcessing ? 'text-info-indicator' : undefined}
-          >
+          <Txt as="span" variant="meta" tone={isProcessing ? 'info' : 'muted'}>
             /{formatTokens(max)}
           </Txt>
           {isAdaptive && totalBudget && (
@@ -216,7 +219,7 @@ const ProgressBar = ({
 
 const ObservationalMemoryHeader = () => (
   <div className="mb-3 flex items-center gap-2">
-    <IconBrain className="size-icon-md text-badge-purple-indicator" />
+    <IconBrain tone="purple" className="size-icon-md" />
     <Txt as="h3" variant="subheading" tone="ink">
       Observational Memory
     </Txt>
@@ -226,7 +229,7 @@ const ObservationalMemoryHeader = () => (
 const ObservationalMemoryDisabled = () => (
   <div className="p-4">
     <div className="mb-3 flex items-center gap-2">
-      <IconBrain className="size-icon-md text-muted-foreground" />
+      <IconBrain tone="muted" className="size-icon-md" />
       <Txt as="h3" variant="subheading" tone="ink">
         Observational Memory
       </Txt>
@@ -512,7 +515,7 @@ export const AgentObservationalMemory = ({
       {detailView && (
         <Button
           size="sm"
-          className="w-full justify-center"
+          className="w-full"
           onClick={() => (detailView.isOpen ? detailView.close() : detailView.open())}
           icon={<IconBrain />}
         >

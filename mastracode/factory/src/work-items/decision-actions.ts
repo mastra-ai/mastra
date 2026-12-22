@@ -3,9 +3,10 @@
  * routes and the Factory tools so both refuse and audit the same way.
  */
 
+import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import type { BoardRegistry } from '../boards/index.js';
 import { factoryDecisionType } from '../routes/attention.js';
-import { decisionRetryable, overtakenDecisionIds } from '../rules/decision-applicability.js';
+import { decisionRetryable, overtakenDecisionIds, skillDecisionRole } from '../rules/decision-applicability.js';
 import type { FactoryDeferredDecisionRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import type { FactoryAuditEmit } from './create-work-item.js';
 
@@ -26,14 +27,21 @@ const notRetryable = (message: string): FactoryDecisionActionResult => ({
   message,
 });
 
-/** Re-queue a failed run, unless its failure can't be fixed by retrying or the card has left the run's phase. */
+/**
+ * Re-queue a failed run, unless its failure can't be fixed by retrying or the card has left the run's
+ * phase. A phase run's board engine hears of it, so the retried run gets the attempts a first run gets.
+ */
 export async function retryFactoryDecision({
   workItems,
   boards,
+  boardEngine,
   orgId,
   factoryProjectId,
   decisionId,
-}: DecisionActionArgs & { boards: BoardRegistry }): Promise<FactoryDecisionActionResult> {
+}: DecisionActionArgs & {
+  boards: BoardRegistry;
+  boardEngine?: Pick<FactoryBoardEngine, 'runRetried'>;
+}): Promise<FactoryDecisionActionResult> {
   await workItems.ensureReady();
   const current = await workItems.getDeferredDecision(orgId, factoryProjectId, decisionId);
   if (!current || !decisionRetryable(current, false)) {
@@ -42,6 +50,19 @@ export async function retryFactoryDecision({
   // A run decided for a phase the card has left would seat the old role on it.
   if ((await overtakenDecisionIds(workItems, boards, { orgId, factoryProjectId }, [current])).size > 0) {
     return notRetryable('The work item has moved on from the phase this run was decided for; it cannot be retried.');
+  }
+  // The board hears first: once the row is claimable, a dispatcher may fail the retried run
+  // straight away, and the board must already count it as a first run. A board that can't hear of
+  // it leaves the run failed.
+  const role = skillDecisionRole(current);
+  if (role && current.workItemId) {
+    await boardEngine?.runRetried?.({
+      orgId,
+      factoryProjectId,
+      workItemId: current.workItemId,
+      role,
+      runKey: String(current.decision.idempotencyKey),
+    });
   }
   const decision = await workItems.retryDeferredDecision(orgId, factoryProjectId, decisionId, new Date());
   if (!decision) {

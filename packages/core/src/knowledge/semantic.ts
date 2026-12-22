@@ -1,15 +1,25 @@
+import { embedMany as embedManyV1 } from '@internal/ai-sdk-v4';
+import { embedMany as embedManyV2 } from '@internal/ai-sdk-v5';
+import { embedMany as embedManyV3 } from '@internal/ai-v6';
+import { embedMany as embedManyV4 } from '@internal/ai-v7';
 import { estimateTokenCount, sliceByTokens } from 'tokenx';
-import type { KnowledgeNote, KnowledgePage } from '../storage/domains/knowledge';
+import { knowledgeSequenceItemSearchText } from '../storage/domains/knowledge';
+import type {
+  KnowledgeNote,
+  KnowledgePage,
+  KnowledgeSequenceItemRecord,
+  KnowledgeStorage,
+} from '../storage/domains/knowledge';
 import type { MastraEmbeddingModel, MastraEmbeddingOptions, MastraVector } from '../vector';
 import { embedV1, embedV2, embedV3, embedV4 } from '../vector/embed';
 import { knowledgeBodyChunks, KNOWLEDGE_EMBED_CHUNK_TOKENS } from './page-body';
+import { SemanticManifest, hash, sourceKey, MIGRATE } from './semantic-manifest';
+import type { Source, Revision } from './semantic-manifest';
 
-/** How many distinct pages and notes one semantic search looks at before it stops refilling. */
+/** How many distinct pages, notes and items one semantic search looks at before it stops refilling. */
 const MAX_CANDIDATES = 1000;
 /** Chunk embeddings one page requests at once, when the embedder supports parallel calls. */
 const EMBED_CONCURRENCY = 4;
-/** Largest vector query one search sends (Pinecone's topK ceiling); chunks share it with whole pages. */
-const MAX_TOP_K = 10_000;
 /** Most of a chunk the page's name and description may take, so a long name can't crowd out the body. */
 const MAX_HEAD_TOKENS = 500;
 const OVERFETCH = 4;
@@ -35,18 +45,42 @@ function notRetryable(error: unknown): boolean {
   return e?.isRetryable === false || e?.lastError?.isRetryable === false;
 }
 
-/**
- * Vector ids for a page's chunks: the first keeps the plain `page:<id>` every page had before
- * chunking, the rest are `page:<id>#<n>`.
- */
-function pageChunkIds(pageId: string, from = 0, to = KNOWLEDGE_MAX_PAGE_CHUNKS): string[] {
-  const ids: string[] = [];
-  for (let n = from; n < to; n++) ids.push(n === 0 ? `page:${pageId}` : `page:${pageId}#${n}`);
-  return ids;
+function inputFailure(error: unknown) {
+  if (error instanceof EmbeddingPaused) return;
+  const e = (error as { lastError?: unknown } | undefined)?.lastError ?? error;
+  const status = (e as { statusCode?: number } | undefined)?.statusCode;
+  const code = (e as { data?: { error?: { code?: unknown } } } | undefined)?.data?.error?.code;
+  if (!notRetryable(e)) return;
+  if ((status === 400 || status === 422) && (code === 'invalid_input' || code === 'context_length_exceeded'))
+    return 'rejected';
+  // A 400 or 422 can identify a bad request rather than a bad input. Isolate it,
+  // but never accept it as a keyword-only source without an explicit code.
+  if (status === 400 || status === 422) return 'isolate';
 }
 
-/** A vector hit, before the caller checks the run can read it. @internal */
-export type KnowledgeSemanticCandidate = { kind: 'page' | 'note'; id: string };
+function pageInput(page: KnowledgePage) {
+  const head = sliceByTokens([page.name, page.description].filter(Boolean).join('\n'), 0, MAX_HEAD_TOKENS);
+  const room = Math.max(KNOWLEDGE_EMBED_CHUNK_TOKENS - estimateTokenCount(head) - 1, KNOWLEDGE_EMBED_CHUNK_TOKENS / 2);
+  const allChunks = page.body ? knowledgeBodyChunks(page.body, room) : [''];
+  return { head, allChunks };
+}
+
+/** Internal checkpoint signal. Only embedding calls can request this pause. */
+export class EmbeddingPaused extends Error {}
+
+export type KnowledgeSemanticCandidate = Source & { digest: string };
+export const pageDigest = (p: KnowledgePage) => hash([p.name, p.description, p.body]);
+export const noteDigest = (n: KnowledgeNote) => hash(n.text);
+export const itemDigest = (i: KnowledgeSequenceItemRecord) => hash(itemText(i));
+
+/**
+ * Whether an item gets a vector: a live item with text. A child page's item (`page:` external id)
+ * is found through its page's own vectors.
+ */
+function itemText(item: KnowledgeSequenceItemRecord): string {
+  if (item.deletedAt || item.externalId.startsWith('page:')) return '';
+  return sliceByTokens(knowledgeSequenceItemSearchText(item), 0, KNOWLEDGE_EMBED_CHUNK_TOKENS);
+}
 
 /**
  * Embeds ordinary pages (name, description, body) and notes into one vector index. A page too long
@@ -67,8 +101,325 @@ export class KnowledgeSemanticIndex {
   constructor(
     private readonly vector: MastraVector,
     private readonly embedder: MastraEmbeddingModel<string>,
+    private readonly storage: () => Promise<KnowledgeStorage>,
     private readonly embedderOptions?: MastraEmbeddingOptions,
-  ) {}
+    private readonly backfill = false,
+    private readonly pauseOnError?: (error: unknown, batch?: { inputCount: number }) => boolean,
+  ) {
+    if (!embedder.provider || !embedder.modelId)
+      throw new Error('Knowledge requires a stable embedding provider and model ID');
+  }
+
+  // Keep permission to open a replacement local to this backfill, never a
+  // mutable flag that concurrent foreground writes could inherit.
+  forBackfill(full = true, pauseOnError?: (error: unknown, batch?: { inputCount: number }) => boolean) {
+    const index = new KnowledgeSemanticIndex(
+      this.vector,
+      this.embedder,
+      this.storage,
+      this.embedderOptions,
+      full,
+      pauseOnError,
+    );
+    index.initiallyEmpty = full ? false : this.initiallyEmpty;
+    return index;
+  }
+  private inspectedGeneration?: string;
+  private currentSource?: () => Promise<boolean>;
+
+  private async sourceInput(source: Source) {
+    const store = await this.storage();
+    const livePage = async (id: string) => {
+      const page = await store.getPage({ id, read: 'all' });
+      return page && !page.deletedAt ? page : undefined;
+    };
+    if (source.kind === 'page') {
+      const page = await livePage(source.id);
+      if (!page || page.isScope) return;
+      const count = pageInput(page).allChunks.length;
+      return { digest: pageDigest(page), count, write: (offset: number) => this.indexPage(page, offset) };
+    }
+    if (source.kind === 'note') {
+      const note = await store.getNote({ id: source.id, read: 'all' });
+      if (!note || note.deletedAt || !(await livePage(note.pageId))) return;
+      return { digest: noteDigest(note), count: 1, write: () => this.indexNote(note) };
+    }
+    if (source.kind !== 'item' || !store.sequences) throw new Error('Expected a supported Knowledge source');
+    const { sequenceId, id } = source;
+    if (!(await livePage(sequenceId)) || !(await store.sequences.getSequence({ pageId: sequenceId }))) return;
+    const item = await store.sequences.getItem({ sequenceId, id, read: 'all' });
+    if (!item || !itemText(item)) return;
+    return { digest: itemDigest(item), count: 1, write: () => this.indexItems(sequenceId, [item]) };
+  }
+
+  async reconcileSource(source: Source, isCurrent: () => Promise<boolean>, inspectOnly: boolean) {
+    const manifest = await this.manifest();
+    const state = await manifest.state();
+    const active = state && (await manifest.active(source, state.state.indexName));
+    const input = await this.sourceInput(source);
+    const digest = input?.digest;
+    const prefix = (batch?: { digest: string; ids: string[] }) =>
+      batch && batch.digest === digest ? batch.ids.length : 0;
+    const count = input?.count ?? 0;
+    const needed = Math.min(count, KNOWLEDGE_MAX_PAGE_CHUNKS);
+    const result = (status: 'retry' | 'removed' | 'indexed' | 'unchanged', storedChunks: number) => ({
+      status,
+      storedChunks,
+      eligible: !!input,
+      digest,
+      overChunkCap: count > needed,
+    });
+    const offset = prefix(active?.batch);
+    this.inspectedGeneration = state?.state.generation;
+    this.currentSource = async () => (await isCurrent()) && (await this.sourceInput(source))?.digest === digest;
+    if (!(await this.currentSource())) return result('retry', 0);
+    if (input && offset === needed) {
+      if ((await manifest.state())?.state.indexName !== state?.state.indexName) return result('retry', 0);
+      return result('unchanged', offset);
+    }
+    if (!input && !active?.row) return result('removed', 0);
+    if (inspectOnly) return result('retry', offset);
+    if (input) await input.write(offset);
+    else if (state && active?.row) {
+      // detach checks ownership through its transaction; currentSource would reopen storage.
+      if (!(await manifest.retire(source, state.state.indexName, { version: active.row.version, isCurrent })))
+        return result('retry', 0);
+    }
+    const end = await manifest.state();
+    if (state && end?.state.generation !== state.state.generation) return result('retry', 0);
+    const batch = end && (await manifest.active(source, end.state.indexName)).batch;
+    const stored = prefix(batch);
+    if (!(await this.currentSource())) return result('retry', 0);
+    if (!input) return result(batch ? 'retry' : 'removed', 0);
+    return result(stored === needed ? 'indexed' : 'retry', stored);
+  }
+  private nextMaintenance = 0;
+  private initiallyEmpty = true;
+  async prepare(storage: KnowledgeStorage) {
+    // Even a scope without pages can hold notes. Check before the first write creates a scope.
+    this.initiallyEmpty = (await storage.listChildScopes({ parentId: null, limit: 1 })).pages.length === 0;
+  }
+
+  private scanManifest?: SemanticManifest;
+  async manifest() {
+    if (this.scanManifest) return this.scanManifest;
+    const manifest = new SemanticManifest(
+      await this.storage(),
+      this.vector,
+      hash([
+        'knowledge-chunks-v1',
+        this.vector.id,
+        this.embedder.provider,
+        this.embedder.modelId,
+        this.embedderOptions?.providerOptions,
+      ]),
+      item => !!itemText(item),
+      this.initiallyEmpty,
+      this.backfill,
+    );
+    if (this.backfill) this.scanManifest = manifest;
+    return manifest;
+  }
+  // Model IDs do not determine dimensions: providers also accept output-size options.
+  // Use a real publication when available, otherwise probe before reusing saved work.
+  private observedDimension?: number;
+  async preflight(manifest: SemanticManifest, restarting = false) {
+    if (manifest.vector.knowledgeIndexOptions || restarting) {
+      const probe = await this.#retryEmbedding(() => this.#embed('dimension'));
+      manifest.vector.knowledgeIndexOptions?.(probe.length);
+      this.observedDimension = probe.length;
+    }
+  }
+  async verifyDimension(manifest: SemanticManifest, dimension: number) {
+    if (this.observedDimension === undefined) await this.preflight(manifest, true);
+    if (this.observedDimension !== dimension) throw new Error(MIGRATE);
+  }
+  async #publish(revision: Revision, embeddings: number[][], offset = 0) {
+    const manifest = await this.manifest();
+    const { source, digest } = revision;
+    const live = async () => {
+      if (this.currentSource && !(await this.currentSource())) return false;
+      const store = manifest.store;
+      if (source.kind === 'page') {
+        const page = await store.getPage({ id: source.id, read: 'all' });
+        return !!page && !page.deletedAt && digest === pageDigest(page);
+      }
+      if (source.kind === 'note') {
+        const note = await store.getNote({ id: source.id, read: 'all' });
+        return !!note && !note.deletedAt && digest === noteDigest(note);
+      }
+      if (source.kind !== 'item') return false;
+      const item = await store.sequences?.getItem({ sequenceId: source.sequenceId, id: source.id, read: 'all' });
+      return !!item && !item.deletedAt && digest === itemDigest(item);
+    };
+    await this.#retry(() => manifest.publish(revision, embeddings, live, offset, this.inspectedGeneration));
+    if (this.backfill) this.observedDimension = embeddings[0]!.length;
+  }
+  async #retire(source: Source) {
+    const manifest = await this.manifest();
+    const current = await manifest.state();
+    if (current) await manifest.retire(source, current.state.indexName);
+  }
+
+  /** Group a single ordered stream; never let SDK splitting hide a completed prefix. */
+  private async batchLimits() {
+    const model = this.embedder;
+    const size = 'maxEmbeddingsPerCall' in model ? await model.maxEmbeddingsPerCall : undefined;
+    const bytes = await Reflect.get(model, Symbol.for('vercel.ai.embeddingModel.maxInputBytesPerCall'));
+    const tokens = await Reflect.get(model, Symbol.for('vercel.ai.embeddingModel.maxInputTokensPerCall'));
+    return {
+      size: size && size > 0 ? Math.min(size, 100) : 1,
+      bytes: Number.isFinite(bytes) ? bytes : Infinity,
+      tokens: Number.isFinite(tokens) ? tokens : Infinity,
+    };
+  }
+
+  /** Publish each completed prefix before sending more inputs, including during bisection. */
+  async documentBatch(acceptRejected = false) {
+    const limits = await this.batchLimits();
+    // A worker can lose its listing cursor after publication. Only reuse an
+    // unfinished full scan, never a deliberate rebuild of an active index.
+    const manifest = this.backfill ? await this.manifest() : undefined;
+    const started = (await manifest?.state())?.state;
+    // A new scan may replace an earlier generation. A resumed scan with
+    // published pages cannot: it would leave the pages before the cursor behind.
+    const mayReplace = manifest?.awaitingFirstPublication;
+    type Document = {
+      revision: Revision;
+      offset: number;
+      remaining: number;
+      failed?: boolean;
+      done: (error?: { cause: unknown; offset: number; rejected: boolean }) => void;
+    };
+    type Entry = { doc: Document; text: string };
+    let pending: Entry[] = [];
+    let bytes = 0,
+      tokens = 0;
+    const fail = async (doc: Document, cause: unknown, rejected: boolean) => {
+      doc.failed = true;
+      if (rejected && acceptRejected) {
+        const { source, digest } = doc.revision;
+        try {
+          const owner = await this.manifest();
+          await owner.discardRejected(doc.revision, async () => (await this.sourceInput(source))?.digest === digest);
+        } catch (error) {
+          if (error instanceof Error && error.name === 'AbortError') throw error;
+          // Cleanup may already have detached the prefix. Resume at the start of this source.
+          doc.done({ cause: error, offset: 0, rejected: false });
+          return;
+        }
+      }
+      doc.done({ cause, offset: doc.offset, rejected });
+    };
+    const send = async (entries: Entry[]): Promise<void> => {
+      const batch = entries.filter(({ doc }) => !doc.failed);
+      if (!batch.length) return;
+      let vectors: number[][];
+      try {
+        vectors = await this.#retryEmbedding(async () =>
+          batch.length === 1
+            ? [await this.#embed(batch[0]!.text, 1)]
+            : this.#embedMany(
+                batch.map(e => e.text),
+                batch.length,
+              ),
+        );
+      } catch (error) {
+        const failure = inputFailure(error);
+        if (failure === 'isolate' && batch.length > 1) {
+          for (const entry of batch) await send([entry]);
+          return;
+        }
+        const rejected = failure === 'rejected';
+        if (rejected && batch.length > 1) {
+          const mid = Math.floor(batch.length / 2);
+          await send(batch.slice(0, mid));
+          await send(batch.slice(mid));
+          return;
+        }
+        for (const { doc } of batch) if (!doc.failed) await fail(doc, error, rejected);
+        return;
+      }
+      for (let i = 0; i < batch.length;) {
+        const { doc } = batch[i]!;
+        let end = i + 1;
+        while (batch[end]?.doc === doc) end++;
+        try {
+          await this.#publish(doc.revision, vectors.slice(i, end), doc.offset);
+          doc.offset += end - i;
+          doc.remaining -= end - i;
+        } catch (error) {
+          doc.failed = true;
+          doc.done({ cause: error, offset: doc.offset, rejected: false });
+        }
+        if (!doc.failed && !doc.remaining) doc.done();
+        i = end;
+      }
+    };
+    const flush = async () => {
+      const batch = pending;
+      pending = [];
+      bytes = 0;
+      tokens = 0;
+      await send(batch);
+    };
+    const add = async (source: KnowledgePage | KnowledgeNote, from: number, done: Document['done']) => {
+      const note = 'text' in source;
+      const input = note ? undefined : pageInput(source);
+      const revision: Revision = note
+        ? { source: { kind: 'note', id: source.id, pageId: source.pageId }, digest: noteDigest(source) }
+        : { source: { kind: 'page', id: source.id }, digest: pageDigest(source) };
+      const texts = note
+        ? [source.text]
+        : input!.allChunks
+            .slice(0, KNOWLEDGE_MAX_PAGE_CHUNKS)
+            .map(chunk => [input!.head, chunk].filter(Boolean).join('\n'));
+      if (manifest && started && !started.ready) {
+        const { batch } = await manifest.active(revision.source, started.indexName);
+        from = 0;
+        if (batch?.digest === revision.digest) {
+          // Publish earlier inputs before a probe can pause at this position.
+          if (this.observedDimension === undefined && pending.length) await flush();
+          if (this.observedDimension === undefined) {
+            try {
+              await this.preflight(manifest, true);
+            } catch (cause) {
+              if (cause instanceof Error && cause.name === 'AbortError') throw cause;
+              done({ cause, offset: 0, rejected: false });
+              return texts.length;
+            }
+          }
+          if (started.dimension === this.observedDimension) {
+            from = batch.ids.length;
+            manifest.beginScan(started.generation, false);
+          } else if (!mayReplace) throw new Error(MIGRATE);
+        }
+      }
+      const doc: Document = { revision, offset: from, remaining: texts.length - from, done };
+      if (doc.remaining <= 0) done();
+      for (const text of texts.slice(from)) {
+        const length = Number.isFinite(limits.bytes) ? new TextEncoder().encode(text).length : 0;
+        const cost = estimateTokenCount(text);
+        if (
+          pending.length &&
+          (pending.length >= limits.size ||
+            bytes + length > limits.bytes ||
+            tokens + cost > Math.min(8192, limits.tokens))
+        )
+          await flush();
+        if (doc.failed) break;
+        if (length > limits.bytes || cost > limits.tokens) {
+          await fail(doc, new Error('Embedding input exceeds the model limit'), true);
+          break;
+        }
+        pending.push({ doc, text });
+        bytes += length;
+        tokens += cost;
+      }
+      return input?.allChunks.length ?? 1;
+    };
+    return { add, flush };
+  }
 
   /**
    * Returns how many chunks the body made before the {@link KNOWLEDGE_MAX_PAGE_CHUNKS} cap (0 when
@@ -81,12 +432,15 @@ export class KnowledgeSemanticIndex {
       await this.removePage(page.id);
       return 0;
     }
-    const head = sliceByTokens([page.name, page.description].filter(Boolean).join('\n'), 0, MAX_HEAD_TOKENS);
-    const room = Math.max(
-      KNOWLEDGE_EMBED_CHUNK_TOKENS - estimateTokenCount(head) - 1,
-      KNOWLEDGE_EMBED_CHUNK_TOKENS / 2,
-    );
-    const allChunks = page.body ? knowledgeBodyChunks(page.body, room) : [''];
+    if (this.currentSource) {
+      const batch = await this.documentBatch();
+      const count = await batch.add(page, fromChunk, failure => {
+        if (failure) throw failure.cause;
+      });
+      await batch.flush();
+      return count;
+    }
+    const { head, allChunks } = pageInput(page);
     const chunks = allChunks.slice(0, KNOWLEDGE_MAX_PAGE_CHUNKS);
     const from = Math.min(fromChunk, chunks.length);
     const pMap = (await import('p-map')).default;
@@ -98,27 +452,18 @@ export class KnowledgeSemanticIndex {
       async (chunk, i) => {
         if (failed.at !== undefined) return undefined;
         try {
-          return await this.#retry(() => this.#embed([head, chunk].filter(Boolean).join('\n')));
+          return await this.#retryEmbedding(() => this.#embed([head, chunk].filter(Boolean).join('\n')));
         } catch (error) {
           if (failed.at === undefined || i < failed.at) Object.assign(failed, { at: i, error });
           return undefined;
         }
       },
-      { concurrency: parallel ? EMBED_CONCURRENCY : 1 },
+      { concurrency: parallel && !this.pauseOnError ? EMBED_CONCURRENCY : 1 },
     );
     const done = failed.at === undefined ? embeddings.length : embeddings.findIndex(e => !e);
     const stored = embeddings.slice(0, done) as number[][];
     if (stored.length) {
-      const ids = pageChunkIds(page.id, from, from + stored.length);
-      await this.#retry(() =>
-        this.#store(
-          ids,
-          stored,
-          ids.map((_, n) => ({ kind: 'page', pageId: page.id, chunk: from + n })),
-          // A shorter rewrite leaves the old tail chunks behind; drop them once the page is complete.
-          failed.at === undefined ? pageChunkIds(page.id, chunks.length) : [],
-        ),
-      );
+      await this.#publish({ source: { kind: 'page', id: page.id }, digest: pageDigest(page) }, stored, from);
     }
     if (failed.at !== undefined) {
       const error = failed.error;
@@ -131,17 +476,126 @@ export class KnowledgeSemanticIndex {
 
   /** Drops every chunk of a page from the index. */
   async removePage(pageId: string): Promise<void> {
-    await this.remove(pageChunkIds(pageId));
+    await this.#retire({ kind: 'page', id: pageId });
   }
 
   async indexNote(note: KnowledgeNote): Promise<void> {
     if (note.deletedAt) return this.remove([`note:${note.id}`]);
-    const embedding = await this.#retry(() => this.#embed(note.text));
-    await this.#retry(() => this.#store([`note:${note.id}`], [embedding], [{ kind: 'note', noteId: note.id }]));
+    const embedding = await this.#retryEmbedding(() => this.#embed(note.text));
+    await this.#publish({ source: { kind: 'note', id: note.id, pageId: note.pageId }, digest: noteDigest(note) }, [
+      embedding,
+    ]);
   }
 
-  async remove(ids: string[]): Promise<void> {
-    for (const indexName of await this.#indexes()) await this.vector.deleteVectors({ indexName, ids });
+  /**
+   * Indexes a sequence's items, one embed call per provider batch, and drops the vectors of deleted
+   * ones, child-page items and items left with no text. Returns how many item vectors it wrote.
+   *
+   * On an embed failure it stores the batches before the failed one and throws, with the number of
+   * leading `items` handled (`knowledgeStoredItems`) and of vectors written (`knowledgeEmbeddedItems`)
+   * on the error, so a caller resuming after a rate limit doesn't embed them again. A failed cleanup
+   * doesn't hold back live items: it throws once they are stored, naming the items it couldn't drop
+   * (`knowledgeCleanupFailed`). When an embed fails too, its error carries those names and the
+   * cleanup error (`knowledgeCleanupError`) as well.
+   */
+  async indexItems(sequenceId: string, items: KnowledgeSequenceItemRecord[]): Promise<number> {
+    const texts = items.map(itemText);
+    const gone = items.filter((_, i) => !texts[i]);
+    const live = items.flatMap((item, i) => (texts[i] ? [{ item, at: i, text: texts[i]! }] : []));
+    let cleanup: unknown;
+    if (gone.length) {
+      try {
+        await this.removeItems(
+          sequenceId,
+          gone.map(item => item.id),
+        );
+      } catch (error) {
+        cleanup = error;
+      }
+    }
+    const perCall = 'maxEmbeddingsPerCall' in this.embedder ? await this.embedder.maxEmbeddingsPerCall : undefined;
+    const size = perCall && Number.isFinite(perCall) ? perCall : live.length || 1;
+    const batches: (typeof live)[] = [];
+    // SDK v6/v7 discard earlier split results if a later call fails. Split here
+    // so the cursor can advance over each completed prefix before an interruption.
+    const byteLimit = this.pauseOnError
+      ? await Reflect.get(this.embedder, Symbol.for('vercel.ai.embeddingModel.maxInputBytesPerCall'))
+      : undefined;
+    const encoder = Number.isFinite(byteLimit) ? new TextEncoder() : undefined;
+    let bytes = 0;
+    for (const entry of live) {
+      const length = encoder?.encode(entry.text).length ?? 0;
+      let batch = batches.at(-1);
+      if (!batch || batch.length >= size || (encoder && bytes + length > byteLimit)) {
+        batch = [];
+        batches.push(batch);
+        bytes = 0;
+      }
+      batch.push(entry);
+      bytes += length;
+    }
+    const pMap = (await import('p-map')).default;
+    const parallel = 'supportsParallelCalls' in this.embedder ? await this.embedder.supportsParallelCalls : true;
+    // The earliest batch whose embed failed; batches not yet started after a failure are skipped.
+    const failed: { at?: number; error?: unknown } = {};
+    const embeddings = await pMap(
+      batches,
+      async (batch, i) => {
+        if (failed.at !== undefined) return undefined;
+        try {
+          return await this.#retryEmbedding(() => this.#embedMany(batch.map(entry => entry.text)));
+        } catch (error) {
+          if (failed.at === undefined || i < failed.at) Object.assign(failed, { at: i, error });
+          return undefined;
+        }
+      },
+      { concurrency: parallel && !this.pauseOnError ? EMBED_CONCURRENCY : 1 },
+    );
+    const done = failed.at === undefined ? batches.length : embeddings.findIndex(e => !e);
+    const stored = batches.slice(0, done).flat();
+    const vectors = embeddings.slice(0, done).flat() as number[][];
+    for (const [i, entry] of stored.entries())
+      await this.#publish({ source: { kind: 'item', sequenceId, id: entry.item.id }, digest: hash(entry.text) }, [
+        vectors[i]!,
+      ]);
+    if (failed.at !== undefined) {
+      const error = failed.error;
+      if (error && typeof error === 'object') {
+        Object.assign(error, {
+          knowledgeStoredItems: live[stored.length]!.at,
+          knowledgeEmbeddedItems: stored.length,
+          ...(cleanup !== undefined && {
+            knowledgeCleanupFailed: gone.map(item => item.id),
+            knowledgeCleanupError: cleanup,
+          }),
+        });
+      }
+      throw error;
+    }
+    if (cleanup !== undefined) {
+      throw Object.assign(new Error(`Knowledge semantic index: dropping item vectors failed: ${String(cleanup)}`), {
+        cause: cleanup,
+        knowledgeStoredItems: items.length,
+        knowledgeEmbeddedItems: stored.length,
+        knowledgeCleanupFailed: gone.map(item => item.id),
+      });
+    }
+    return stored.length;
+  }
+
+  /** Drops item vectors by item id, e.g. after a purge. */
+  async removeItems(sequenceId: string, itemIds: string[]): Promise<void> {
+    for (const id of itemIds) await this.#retire({ kind: 'item', sequenceId, id });
+  }
+  async remove(ids: string[]) {
+    for (const ref of ids) {
+      if (ref.startsWith('note:')) await this.#retire({ kind: 'note', id: ref.slice(5) });
+      else if (ref.startsWith('item:')) {
+        const slash = ref.indexOf('/');
+        if (slash <= 5 || slash === ref.length - 1) throw new Error('Invalid sequence item reference');
+        await this.removeItems(ref.slice(5, slash), [ref.slice(slash + 1)]);
+      } else throw new Error('Unknown Knowledge vector reference');
+    }
   }
 
   /**
@@ -153,30 +607,104 @@ export class KnowledgeSemanticIndex {
     query: string,
     limit: number,
     accept: (candidate: KnowledgeSemanticCandidate) => Promise<T | null>,
+    truncated?: () => void,
   ): Promise<T[]> {
+    const manifest = await this.manifest();
+    const current = await manifest.state();
+    if (!current) {
+      if (
+        (await this.vector.listIndexes()).some(
+          n => /^knowledge[_-]pages[_-]dimension[_-]/.test(n) || n.startsWith('krev'),
+        )
+      )
+        throw new Error(MIGRATE);
+      return [];
+    }
+    const { indexName, ready, dimension } = current.state;
+    if (!ready) throw new Error(MIGRATE);
+    if (Date.now() >= this.nextMaintenance) {
+      this.nextMaintenance = Date.now() + 30_000;
+      await manifest.maintain();
+    }
     const embedding = await this.#embed(query);
-    const indexName = this.#indexName(embedding.length);
-    if (!(await this.#indexes()).includes(indexName)) return [];
-
+    if (embedding.length !== dimension)
+      throw new Error(
+        `the embedder returns ${embedding.length} numbers but the semantic index holds embeddings of ${dimension}; run knowledge.reembed()`,
+      );
     const accepted: T[] = [];
     const seen = new Set<string>();
-    for (let topK = limit * OVERFETCH; ; topK = Math.min(topK * OVERFETCH, MAX_TOP_K)) {
+    const checked = new Set<string>();
+    let remaining = MAX_CANDIDATES;
+    for (let round = 0; round < 8 && remaining > 0; round++) {
+      // A smaller final prefix cannot reach any new ranks. Spend it now.
+      const target = limit * OVERFETCH * 2 ** round;
+      const topK = remaining <= 2 * target ? remaining : target;
       const results = await this.vector.query({ indexName, queryVector: embedding, topK });
-      for (const result of results) {
-        // A page's chunks share one candidate, ranked at the best of them (the first to come back).
-        const candidate = result.id.replace(/#\d+$/, '');
-        if (seen.has(candidate)) continue;
-        if (seen.size >= MAX_CANDIDATES) return accepted;
-        seen.add(candidate);
-        const colon = candidate.indexOf(':');
-        const kind = candidate.slice(0, colon);
-        if (kind !== 'page' && kind !== 'note') continue;
-        const hit = await accept({ kind, id: candidate.slice(colon + 1) });
-        if (hit !== null) accepted.push(hit);
+      remaining -= topK;
+      for (const { source, digest } of await manifest.candidates(
+        indexName,
+        results.slice(0, topK).map(r => r.id),
+      )) {
+        const key = sourceKey(source);
+        const revision = key + digest;
+        if (seen.has(key) || checked.has(revision)) continue;
+        checked.add(revision);
+        const hit = await accept({ ...source, digest });
+        if (hit === null) continue;
+        accepted.push(hit);
+        seen.add(key);
         if (accepted.length >= limit) return accepted;
       }
-      if (results.length < topK || topK >= MAX_TOP_K || seen.size >= MAX_CANDIDATES) return accepted;
+      if (results.length < topK) return accepted;
     }
+    truncated?.();
+    return accepted;
+  }
+
+  // Intercept doEmbed before the SDK can retry a selected error. Keep the
+  // original receiver for providers that use private fields.
+  #sdkModel(documentInputs?: number): MastraEmbeddingModel<string> {
+    const model = this.embedder;
+    const pause = this.pauseOnError;
+    if (!pause) return model;
+    const doEmbed = new Proxy(model.doEmbed, {
+      async apply(target, _receiver, args) {
+        try {
+          return await Reflect.apply(target, model, args);
+        } catch (error) {
+          const e = error as { statusCode?: number; lastError?: { statusCode?: number } } | undefined;
+          if (
+            e?.statusCode !== 429 &&
+            e?.lastError?.statusCode !== 429 &&
+            pause(error, documentInputs ? { inputCount: documentInputs } : undefined) === true
+          )
+            throw new EmbeddingPaused('Embedding paused', { cause: error });
+          throw error;
+        }
+      },
+    });
+    // Forward SDK symbol capabilities and provider getters, including on frozen models.
+    return new Proxy(Object.create(model), {
+      get(_target, key) {
+        if (key === 'doEmbed') return doEmbed;
+        if (key === 'supportsParallelCalls') return false;
+        return Reflect.get(model, key, model);
+      },
+    });
+  }
+
+  async #retryEmbedding<T>(work: () => Promise<T>): Promise<T> {
+    if (!this.pauseOnError) return this.#retry(work);
+    return this.#retry(async () => {
+      try {
+        return await work();
+      } catch (error) {
+        // A prior transient error makes the SDK wrap the final refusal.
+        const last = (error as { lastError?: unknown } | undefined)?.lastError;
+        if (last instanceof EmbeddingPaused) throw last;
+        throw error;
+      }
+    });
   }
 
   /** Tries `work` again after each of `retryDelaysMs` while it fails with an error that may pass. */
@@ -185,7 +713,12 @@ export class KnowledgeSemanticIndex {
       try {
         return await work();
       } catch (error) {
-        if (notRetryable(error)) throw error;
+        if (
+          error instanceof EmbeddingPaused ||
+          notRetryable(error) ||
+          (error instanceof Error && error.message === MIGRATE)
+        )
+          throw error;
         await new Promise(resolve => setTimeout(resolve, delay));
       }
     }
@@ -193,8 +726,8 @@ export class KnowledgeSemanticIndex {
   }
 
   /** Through the SDK's `embed`, so `maxRetries`, `headers`, `providerOptions` and `telemetry` mean what they do elsewhere. */
-  async #embed(value: string): Promise<number[]> {
-    const model = this.embedder;
+  async #embed(value: string, documentInputs?: number): Promise<number[]> {
+    const model = this.#sdkModel(documentInputs);
     const { maxRetries, headers, providerOptions, telemetry } = this.embedderOptions ?? {};
     const options = { value, maxRetries, headers, providerOptions, experimental_telemetry: telemetry } as any;
     let embedding: number[] | undefined;
@@ -206,37 +739,17 @@ export class KnowledgeSemanticIndex {
     return embedding;
   }
 
-  async #store(
-    ids: string[],
-    embeddings: number[][],
-    metadata: Array<Record<string, string | number>>,
-    stale: string[] = [],
-  ): Promise<void> {
-    const indexName = this.#indexName(embeddings[0]!.length);
-    const indexes = await this.#indexes();
-    if (!indexes.includes(indexName)) await this.vector.createIndex({ indexName, dimension: embeddings[0]!.length });
-    // A changed embedder dimension leaves the old copy in another index; drop it there.
-    for (const other of indexes)
-      if (other !== indexName) await this.vector.deleteVectors({ indexName: other, ids: [...ids, ...stale] });
-    await this.vector.upsert({ indexName, ids, vectors: embeddings, metadata });
-    // Best effort, after the new vectors are in: some stores (Astra) can't delete by id, and a stale
-    // tail chunk only points search at the same page, which is re-read before it counts.
-    if (stale.length && indexes.includes(indexName)) {
-      await this.vector.deleteVectors({ indexName, ids: stale }).catch(() => {});
-    }
-  }
-
-  async #indexes(): Promise<string[]> {
-    const prefix = this.#prefix();
-    return (await this.vector.listIndexes()).filter(index => index.startsWith(prefix));
-  }
-
-  #prefix(): string {
-    const separator = this.vector.indexSeparator ?? '_';
-    return `knowledge${separator}pages${separator}dimension${separator}`;
-  }
-
-  #indexName(dimension: number): string {
-    return `${this.#prefix()}${dimension}`;
+  async #embedMany(values: string[], documentInputs?: number): Promise<number[][]> {
+    const model = this.#sdkModel(documentInputs);
+    const { maxRetries, headers, providerOptions, telemetry } = this.embedderOptions ?? {};
+    const options = { values, maxRetries, headers, providerOptions, experimental_telemetry: telemetry } as any;
+    let embeddings: number[][] | undefined;
+    if (model.specificationVersion === 'v4') embeddings = (await embedManyV4({ ...options, model })).embeddings;
+    else if (model.specificationVersion === 'v3') embeddings = (await embedManyV3({ ...options, model })).embeddings;
+    else if (model.specificationVersion === 'v2') embeddings = (await embedManyV2({ ...options, model })).embeddings;
+    else embeddings = (await embedManyV1({ ...options, model })).embeddings;
+    if (embeddings?.length !== values.length || embeddings.some(e => !e?.length))
+      throw new Error('Knowledge embedder returned no vector.');
+    return embeddings;
   }
 }

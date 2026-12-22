@@ -152,6 +152,13 @@ export const AUDIT_EVENTS_SCHEMA: CollectionSchema = {
   indexes: [
     { name: 'audit_events_org_occurred_idx', columns: ['org_id', 'occurred_at'] },
     { name: 'audit_events_org_project_occurred_idx', columns: ['org_id', 'factory_project_id', 'occurred_at'] },
+    // Action and actor filtered reads (project activity, the audit tool, MCP polling) page in
+    // (occurred_at, id) order; without these they walk the whole org or project history.
+    {
+      name: 'audit_events_org_project_action_occurred_idx',
+      columns: ['org_id', 'factory_project_id', 'action', 'occurred_at', 'id'],
+    },
+    { name: 'audit_events_org_actor_occurred_idx', columns: ['org_id', 'actor_id', 'occurred_at', 'id'] },
   ],
 };
 

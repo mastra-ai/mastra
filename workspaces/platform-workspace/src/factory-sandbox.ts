@@ -8,11 +8,13 @@ import type {
   FactorySandboxContext,
 } from '@mastra/core/workspace';
 
+import { PlatformApiError } from './client.js';
+import { experimentalComputerEnabled } from './experimental.js';
 import { createRepoTemplate } from './repo-template.js';
 import type { PlatformRepoTemplateResolver } from './repo-template.js';
 import { PlatformSandbox } from './sandbox.js';
 import type { PlatformSandboxOptions } from './sandbox.js';
-import { getSandboxTemplateBuild } from './template.js';
+import { Template } from './template.js';
 import type { SandboxTemplateBuilder, SandboxTemplateBuildResult } from './template.js';
 
 /** User-tunable settings of a platform factory sandbox. Every field is optional; absent means the provider default. */
@@ -23,6 +25,13 @@ export interface PlatformFactorySandboxSettings extends Record<string, unknown> 
   memoryMb?: number;
   /** Install Docker Engine and Compose, started on first use. Part of the template identity. */
   docker?: boolean;
+  /**
+   * Give the agent a Linux desktop it controls (the `computer: true` tools). The
+   * template boots the desktop. E2B only. Part of the template identity.
+   *
+   * @experimental Ignored unless `MASTRA_EXPERIMENTAL_COMPUTER=true`.
+   */
+  desktop?: boolean;
   /** Minutes idle before the sandbox pauses. Runtime only. */
   idleTimeoutMinutes?: number;
   /** Let anyone with a port's URL open it without signing in. Fixed when a sandbox is created. */
@@ -46,6 +55,7 @@ const DEFAULT_SETTINGS = {
   cpuCount: 2,
   memoryMb: 1024,
   docker: false,
+  desktop: false,
   idleTimeoutMinutes: 5,
   publicPorts: false,
 } as const;
@@ -81,6 +91,13 @@ const SETTINGS_SCHEMA = {
         'Install Docker Engine and Compose; the daemon starts on first use. We recommend at least 2 GB of memory for Docker.',
       default: DEFAULT_SETTINGS.docker,
     },
+    desktop: {
+      type: 'boolean',
+      title: 'Desktop',
+      description:
+        'Give the agent a Linux desktop it controls with screenshots, mouse, keyboard and the accessibility tree. We recommend at least 2 GB of memory for the desktop.',
+      default: DEFAULT_SETTINGS.desktop,
+    },
     idleTimeoutMinutes: {
       type: 'integer',
       title: 'Idle timeout (minutes)',
@@ -113,17 +130,16 @@ function settingsSchema(
   const effective = { ...DEFAULT_SETTINGS, ...defaults };
   effective.cpuCount = offeredCpuCount(effective.cpuCount);
   const properties = Object.fromEntries(
-    Object.entries(SETTINGS_SCHEMA.properties).map(([key, property]) => [
-      key,
-      { ...property, default: effective[key as keyof typeof effective] },
-    ]),
+    Object.entries(SETTINGS_SCHEMA.properties)
+      .filter(([key]) => key !== 'desktop' || experimentalComputerEnabled())
+      .map(([key, property]) => [key, { ...property, default: effective[key as keyof typeof effective] }]),
   );
   return { ...SETTINGS_SCHEMA, properties } as PublicSchema<PlatformFactorySandboxSettings>;
 }
 
 export interface PlatformFactorySandboxOptions extends Omit<
   PlatformSandboxOptions,
-  'id' | 'sandboxId' | 'sessionId' | 'template' | 'env'
+  'id' | 'sandboxId' | 'sessionId' | 'template' | 'env' | 'computer'
 > {
   /**
    * Runtime environment of every session sandbox. A function receives each
@@ -153,7 +169,7 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
 
   readonly builds: FactorySandboxBuilds<PlatformFactorySandboxSettings> = {
     start: (ctx, settings) => this.#startBuild(ctx, settings),
-    get: (_ctx, _settings, buildId) => this.#getBuild(buildId),
+    get: (_ctx, _settings, buildId, options) => this.#getBuild(buildId, options?.logsOffset),
   };
 
   constructor(options: PlatformFactorySandboxOptions = {}) {
@@ -181,6 +197,7 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
       cpuCount: offeredCpuCount(settings.cpuCount, defaults?.cpuCount),
       memoryMB: settings.memoryMb ?? defaults?.memoryMb ?? DEFAULT_SETTINGS.memoryMb,
       docker: settings.docker ?? defaults?.docker ?? DEFAULT_SETTINGS.docker,
+      desktop: this.#desktop(settings),
     });
   }
 
@@ -191,8 +208,11 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
       ...(env ? { env: typeof env === 'function' ? env(ctx) : env } : {}),
       id: ctx.sessionId,
       sessionId: ctx.sessionId,
+      ...(ctx.threadId ? { threadId: ctx.threadId } : {}),
       sandboxId: ctx.sandboxId,
+      reattach: ctx.reattach ?? options.reattach,
       template: this.template(ctx, settings),
+      ...(this.#desktop(settings) && { computer: true }),
       // The template clones under this directory; the session looks for the
       // checkouts there instead of probing the VM's home.
       ...(ctx.workingDirectory ? { workingDirectory: ctx.workingDirectory } : {}),
@@ -205,6 +225,11 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
     });
   }
 
+  #desktop(settings: PlatformFactorySandboxSettings): boolean {
+    if (!experimentalComputerEnabled()) return false;
+    return settings.desktop ?? this.#options.defaults?.desktop ?? DEFAULT_SETTINGS.desktop;
+  }
+
   async #startBuild(
     ctx: FactorySandboxContext,
     settings: PlatformFactorySandboxSettings,
@@ -214,15 +239,33 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
     return { buildId: result.templateId, templateId: result.templateId, status: mapStatus(result.status) };
   }
 
-  /** Reads the build by id; never submits a definition, so a read cannot start a build. */
-  async #getBuild(buildId: string): Promise<FactorySandboxBuild> {
-    const found = await getSandboxTemplateBuild(buildId, this.#buildOptions());
-    if (!found) return { buildId, status: 'unknown', error: `Build ${buildId} was not found.` };
+  /**
+   * Reads the build by id; never submits a definition, so a read cannot start
+   * a build. With an offset, returns one page of the log from there; the
+   * caller reads further pages.
+   */
+  async #getBuild(buildId: string, logsOffset?: number): Promise<FactorySandboxBuild> {
+    const options = this.#buildOptions();
+    let found: Awaited<ReturnType<typeof Template.getBuildStatus>>;
+    try {
+      found = await Template.getBuildStatus(
+        { templateId: buildId },
+        logsOffset === undefined ? options : { ...options, logsOffset },
+      );
+    } catch (error) {
+      if (error instanceof PlatformApiError && error.status === 404) {
+        return { buildId, status: 'unknown', error: `Build ${buildId} was not found.` };
+      }
+      throw error;
+    }
+    const logs = found.logEntries?.map(entry => `[${entry.timestamp}] [${entry.level}] ${entry.message}`) ?? [];
     return {
       buildId,
       templateId: found.templateId,
       status: found.status,
       ...(found.error ? { error: found.error } : {}),
+      ...(found.failedStep ? { failedStep: found.failedStep } : {}),
+      ...(logs.length ? { logs } : {}),
     };
   }
 

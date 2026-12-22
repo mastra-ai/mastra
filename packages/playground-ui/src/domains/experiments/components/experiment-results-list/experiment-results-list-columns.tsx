@@ -2,6 +2,8 @@ import type { ClientScoreRowData } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 import { formatPayload } from '../../utils/format-payload';
 import { getResultErrorMessage, getResultOutputPreview } from '../../utils/result-output';
+import { scorerNamesById } from '../../utils/scorer-names';
+import type { ScorerOfScore } from '../../utils/scorer-names';
 import { ScoreReasonHoverCard } from '../comparison/score-reason-hover-card';
 import type { ExperimentResultsListColumn, ExperimentResultsListItem } from './experiment-results-list-types';
 import { ScorerHeader } from './scorer-header';
@@ -25,7 +27,7 @@ export const itemIdColumn = (width = '7rem'): ExperimentResultsListColumn => ({
   key: 'itemId',
   width,
   header: header('Item ID'),
-  cell: result => <DataList.Cell className="text-muted-foreground">{result.itemId.slice(0, 8)}</DataList.Cell>,
+  cell: result => <DataList.Cell>{result.itemId.slice(0, 8)}</DataList.Cell>,
 });
 
 /** The result's review status. */
@@ -34,7 +36,7 @@ export const statusColumn = (): ExperimentResultsListColumn => ({
   width: 'auto',
   header: header('Status'),
   cell: result => (
-    <DataList.Cell className="flex items-center" data-testid={`result-status-${result.id}`}>
+    <DataList.Cell data-testid={`result-status-${result.id}`}>
       {result.status ? <ReviewStatusBadge status={result.status} /> : <span className="text-subtle-foreground">—</span>}
     </DataList.Cell>
   ),
@@ -54,9 +56,9 @@ export const outputColumn = (): ExperimentResultsListColumn => ({
   width: '20rem',
   header: header('Output'),
   cell: result => (
-    <DataList.Cell className="truncate font-mono" data-testid={`result-output-${result.id}`}>
+    <DataList.TextCell font="mono" data-testid={`result-output-${result.id}`}>
       {getResultOutputPreview(result) ?? ''}
-    </DataList.Cell>
+    </DataList.TextCell>
   ),
 });
 
@@ -66,9 +68,9 @@ export const errorColumn = (): ExperimentResultsListColumn => ({
   width: '20rem',
   header: header('Error'),
   cell: result => (
-    <DataList.Cell className="truncate text-destructive-foreground" data-testid={`result-error-${result.id}`}>
+    <DataList.TextCell tone="destructive" data-testid={`result-error-${result.id}`}>
       {getResultErrorMessage(result) ?? ''}
-    </DataList.Cell>
+    </DataList.TextCell>
   ),
 });
 
@@ -86,10 +88,14 @@ export const tagsColumn = (): ExperimentResultsListColumn => ({
   width: 'auto',
   header: header('Tags'),
   cell: result => (
-    <DataList.Cell className="flex items-center gap-1 overflow-hidden" data-testid={`result-tags-${result.id}`}>
-      {result.tags?.map(tag => (
-        <ComputedTag key={tag} value={tag} className="shrink-0" />
-      ))}
+    <DataList.Cell data-testid={`result-tags-${result.id}`}>
+      {result.tags?.length ? (
+        <span className="flex items-center gap-1 overflow-hidden">
+          {result.tags.map(tag => (
+            <ComputedTag key={tag} value={tag} className="shrink-0" />
+          ))}
+        </span>
+      ) : null}
     </DataList.Cell>
   ),
 });
@@ -112,7 +118,7 @@ export const durationColumn = (): ExperimentResultsListColumn => ({
   width: 'auto',
   header: header('Duration'),
   cell: result => (
-    <DataList.Cell className="text-muted-foreground tabular-nums" data-testid={`result-duration-${result.id}`}>
+    <DataList.Cell numeric data-testid={`result-duration-${result.id}`}>
       {formatDuration(runDurationMs(result)) ?? '-'}
     </DataList.Cell>
   ),
@@ -134,24 +140,24 @@ export const tokensColumn = (cell: (result: ExperimentResultsListItem) => ReactN
   cell,
 });
 
-type ScoresByItemId = Record<string, Array<Pick<ClientScoreRowData, 'scorerId' | 'score' | 'reason'>>>;
+type ScoresByItemId = Record<string, Array<ScorerOfScore & Pick<ClientScoreRowData, 'score' | 'reason'>>>;
 
 /** One column per scorer of the scores, sorted, each with the item's score and the scorer's reason. */
 export function scorerColumns(scoresByItemId: ScoresByItemId): ExperimentResultsListColumn[] {
-  const scorerIds = [
-    ...new Set(Object.values(scoresByItemId).flatMap(scores => scores.map(s => s.scorerId))),
-  ].toSorted();
-  return scorerIds.map(scorerId => ({
+  const scorerNames = scorerNamesById(Object.values(scoresByItemId).flat());
+  return [...scorerNames.keys()].toSorted().map(scorerId => ({
     key: `scorer:${scorerId}`,
     width: 'auto',
-    header: <ScorerHeader scorerId={scorerId} />,
+    header: <ScorerHeader scorerId={scorerId} scorerName={scorerNames.get(scorerId) ?? scorerId} />,
     cell: result => {
       const score = scoresByItemId[result.itemId]?.find(s => s.scorerId === scorerId);
       const reason = score?.reason?.trim();
       return (
-        <DataList.Cell className="flex items-center gap-1.5 text-muted-foreground tabular-nums">
-          {score != null ? score.score.toFixed(3) : '-'}
-          {reason && <ScoreReasonHoverCard scorerId={scorerId} reason={reason} nested />}
+        <DataList.Cell numeric>
+          <span className="flex items-center gap-1.5">
+            {score != null ? score.score.toFixed(3) : '-'}
+            {reason && <ScoreReasonHoverCard scorerId={scorerId} reason={reason} nested />}
+          </span>
         </DataList.Cell>
       );
     },

@@ -54,6 +54,30 @@ describe('fitViewport', () => {
     expect(view.y).toBeCloseTo(top + (HEIGHT - top) / 2, 5);
   });
 
+  it('centres a floored focus above a card docked at the bottom', () => {
+    const top = 80;
+    const bottom = 240;
+    const view = fitViewport({
+      bounds: ring,
+      width: WIDTH,
+      height: HEIGHT,
+      anchor,
+      insets: { left: 0, right: 0, top, bottom },
+    });
+    expect(view.y).toBeCloseTo(top + (HEIGHT - top - bottom) / 2, 5);
+  });
+
+  it('ignores a docked card that would leave no room above it', () => {
+    const view = fitViewport({
+      bounds: ring,
+      width: WIDTH,
+      height: HEIGHT,
+      anchor,
+      insets: { left: 0, right: 0, bottom: HEIGHT },
+    });
+    expect(view).toEqual(fitViewport({ bounds: ring, width: WIDTH, height: HEIGHT, anchor }));
+  });
+
   it('centres in the whole pane when the drawers are wider than it', () => {
     const narrow = 600;
     const insets = { left: 296, right: 392 };
@@ -131,6 +155,19 @@ describe('fitAllViewport', () => {
     expect(fitAllViewport({ bounds: wide, nodes: [], width: WIDTH, height: HEIGHT }).zoom).toBeLessThan(
       READABLE_MIN_ZOOM,
     );
+  });
+
+  it('keeps every node above a card docked at the bottom', () => {
+    const bottom = 240;
+    const tall = { x: 0, y: 0, width: 200, height: 1000 };
+    const view = fitAllViewport({
+      bounds: tall,
+      nodes: [],
+      width: WIDTH,
+      height: HEIGHT,
+      insets: { left: 0, right: 0, bottom },
+    });
+    expect((tall.y + tall.height) * view.zoom + view.y).toBeLessThanOrEqual(HEIGHT - bottom);
   });
 
   it('does not zoom in past the pages own size for a small graph', () => {

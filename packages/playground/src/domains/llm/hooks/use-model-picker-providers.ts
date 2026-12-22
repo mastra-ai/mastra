@@ -2,7 +2,7 @@ import type { Provider } from '@mastra/client-js';
 import { cleanProviderId } from '@mastra/playground-ui/domains/llm';
 import type { ModelPickerProvider } from '@mastra/playground-ui/domains/llm';
 import { useLLMProviders } from '@mastra/react/hooks/llm';
-import { useOnMastraPlatform, withModelSetup } from '../model-setup';
+import { withModelSetup } from '../model-setup';
 import { findProviderById } from '../utils';
 import { useAllModels } from './use-filtered-models';
 import { useFilteredProviders } from './use-filtered-providers';
@@ -10,7 +10,7 @@ import { useBuilderFilteredModels, useBuilderFilteredProviders, useBuilderModelP
 
 /**
  * This Studio's providers for the shared `ModelPicker`, as every model picker in Studio lists them: the admin's model
- * policy applied, the Mastra Gateway first and recommended, and each provider that can't run carrying its notice.
+ * policy applied, the Mastra Gateway named in full, and each provider that can't run carrying its notice.
  */
 export function useModelPickerProviders() {
   const { data, isLoading } = useLLMProviders();
@@ -18,7 +18,6 @@ export function useModelPickerProviders() {
   const registry: Provider[] = data?.providers ?? [];
   const sorted = useFilteredProviders(useBuilderFilteredProviders(registry, policy), '', false);
   const allowedModels = useBuilderFilteredModels(useAllModels(registry), policy);
-  const { onPlatform } = useOnMastraPlatform();
   const listed: ModelPickerProvider[] = sorted.map(provider => ({
     id: provider.id,
     name: provider.name,
@@ -29,7 +28,7 @@ export function useModelPickerProviders() {
   }));
 
   return {
-    providers: withModelSetup(listed, registry, onPlatform),
+    providers: withModelSetup(listed, registry),
     registry,
     isLoading,
     /** The registry's id for a saved provider: `custom` is `acme/custom` when a gateway serves it. */

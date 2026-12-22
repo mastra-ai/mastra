@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { ExperimentsLibSQL } from '.';
+import { ExperimentsLibSQL } from './index';
 
 describe('ExperimentsLibSQL purge barrier', () => {
   it('preserves the transaction error when rollback also fails', async () => {

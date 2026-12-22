@@ -6,7 +6,7 @@ import { commitToolResult } from '../../../loop/shared/steps/tool-result-commit-
 import { TOOL_ABORT_NOTICE } from '../../../loop/shared/tool-abort-grace';
 import type { Mastra } from '../../../mastra';
 import type { MastraMemory } from '../../../memory/memory';
-import { createObservabilityContext } from '../../../observability';
+import { createObservabilityContext, SpanType } from '../../../observability';
 import type { TracingContext } from '../../../observability';
 import type { OutputResult } from '../../../processors';
 import { StructuredOutputProcessor } from '../../../processors/processors/structured-output';
@@ -30,6 +30,7 @@ import type { Agent } from '../../agent';
 import { convertMessages, coreContentToString, MessageList } from '../../message-list';
 import type { SerializedMessageListState } from '../../message-list/state';
 import { isTerminalToolInvocationState } from '../../message-list/utils/tool-invocation-state';
+import { runHookEventId } from '../../run-hooks';
 import { undoSavedResponseMessages } from '../../save-queue/undo-saved-response-messages';
 import { restoreRunAgentScopes } from '../../scopes';
 import { TripWire } from '../../trip-wire';
@@ -38,9 +39,10 @@ import { isDurableAgentLike } from '../../types';
 import { assertExecutionOwned, isExecutionFenceError } from '../execution-fence';
 import { authorizeDurableMemory, getDurableMemoryAuthorizationChecks } from '../memory-fga';
 import { getLiveRunRequestContext, getRunRegistryEntry } from '../run-registry';
-import { toLiveStructuredOutputSchema } from '../structured-output-null-transform';
+import { restoreStructuredOutputSchema, toLiveStructuredOutputSchema } from '../structured-output-null-transform';
 import type { AgentFinishEventData, DurableAgenticWorkflowInput, RunRegistryEntry } from '../types';
 import { leavesOutputProcessorsToCaller } from '../utils/call-output-processors';
+import { fireDurableRunHooks } from '../utils/fire-run-hooks';
 import { installOutputProcessors } from '../utils/output-pipeline';
 import { resolveRuntimeDependencies } from '../utils/resolve-runtime';
 import { foldBackgroundResults } from './shared/background-results';
@@ -106,19 +108,22 @@ function mergeRequestContextForFinalization(
   entries: Record<string, unknown> | undefined,
   fallback: RequestContext | undefined,
   liveRunContext: RequestContext | undefined,
+  scopeGrant: unknown,
 ): RequestContext {
-  if (liveRunContext) return liveRunContext;
-  if (!entries) return fallback ?? new RequestContext();
+  if (liveRunContext) {
+    restoreRunAgentScopes(liveRunContext, scopeGrant, true);
+    return liveRunContext;
+  }
 
   const restored = new RequestContext<unknown>(fallback?.entries());
   // The snapshot's token and signed-in user belong to whoever started the run;
   // the live ones in `fallback` are kept.
   const controller = fallback?.get('controller');
-  for (const [key, value] of Object.entries(withoutLiveRequestKeys(entries))) {
+  for (const [key, value] of Object.entries(withoutLiveRequestKeys(entries ?? {}))) {
     if (key === 'controller' && isRestoredWorkerControllerContext(controller)) continue;
     restored.set(key, value);
   }
-  restoreRunAgentScopes(restored);
+  restoreRunAgentScopes(restored, scopeGrant);
   return restored;
 }
 
@@ -135,6 +140,34 @@ function resolveOutputText(messageList: MessageList): string {
   const converted = messageList.get.response.aiV4.core();
   const lastResponseMessage = converted.at(-1);
   return lastResponseMessage ? coreContentToString(lastResponseMessage.content) : '';
+}
+
+/** A failed MessageHistory save, which the strict queue flush retries. */
+function isMessageHistoryFailure(error: unknown): boolean {
+  const details = (error as { details?: { failedStepId?: unknown } } | undefined)?.details;
+  return details?.failedStepId === 'processor:message-history';
+}
+
+/**
+ * Remove the last step's text from the reply when output processing failed on it, so the
+ * unchecked answer is never saved. Drops the reply entirely if nothing else is left in it.
+ */
+function dropUncheckedFinalText(messageList: MessageList): void {
+  const reply = messageList.get.response
+    .db()
+    .findLast(message => message.role === 'assistant' && !message.content?.metadata?.completionResult);
+  if (!reply) return;
+  if (reply.content.metadata && 'structuredOutput' in reply.content.metadata) {
+    const { structuredOutput: _rejected, ...metadata } = reply.content.metadata;
+    reply.content.metadata = metadata;
+  }
+  const parts = reply.content.parts;
+  const lastStepStart = parts.findLastIndex(part => part.type === 'step-start');
+  reply.content.parts = parts.filter(
+    (part, index) => index <= lastStepStart || (part.type !== 'text' && part.type !== 'reasoning'),
+  );
+  delete reply.content.content;
+  if (!reply.content.parts.some(part => part.type !== 'step-start')) messageList.removeByIds([reply.id]);
 }
 
 /**
@@ -185,6 +218,12 @@ export async function runDurableFinishSideEffects({
         input: { ...initData, messageListState },
         requestContext,
         logger: effectiveLogger,
+        // Both loops pass the run's agent span here when they have its snapshot; anything else is not a parent.
+        restoreTrace: {
+          caller: 'finalize',
+          parent: () =>
+            tracingContext?.currentSpan?.type === SpanType.AGENT_RUN ? tracingContext.currentSpan : undefined,
+        },
       });
       rebuiltSaveQueueManager = resolved.saveQueueManager;
       rebuiltMemory = resolved.memory;
@@ -211,6 +250,7 @@ export async function runDurableFinishSideEffects({
     initData.requestContextEntries,
     requestContext,
     getLiveRunRequestContext(registryEntry, runId, requestContext),
+    durableState?.scopeGrant,
   );
   // Snapshots drop MastraMemory (it holds a live instance), but memory processors read
   // memoryConfig (e.g. readOnly) from it. Restore it from durable state when it's missing.
@@ -248,7 +288,7 @@ export async function runDurableFinishSideEffects({
   // it, a 'strict' failure already failed the step. Prefer the live config (keeps Zod refinements/transforms
   // and non-JSON fallback values). Remote and recovered runs only have the persisted config,
   // which is what cross-process observers use too.
-  const structuredOutput = initData.options?.structuredOutput;
+  const structuredOutput = restoreStructuredOutputSchema(initData.options?.structuredOutput);
   const structuredOutputText = resolveOutputText(messageList);
   const liveStructuredOutput = registryEntry?.structuredOutput;
   const structuredOutputSchema =
@@ -348,6 +388,7 @@ export async function runDurableFinishSideEffects({
   const outputTextBeforeProcessing = resolveOutputText(messageList);
 
   let rewrittenStepTexts: string[] | undefined;
+  let processorFailure: { error: unknown } | undefined;
   // Keep this MessageList for every later phase. ProcessorRunner applies
   // returned message arrays back onto it, including removals and replacements.
   if (!leavesOutputToCaller && registryEntry?.outputProcessors?.length) {
@@ -445,10 +486,18 @@ export async function runDurableFinishSideEffects({
           },
         };
       }
-      effectiveLogger.warn('[DurableAgent] Error running output processors', { runId, error });
-      // Ordinary history can retry through the strict queue flush below. OM owns
-      // its final write and skips that flush, so its failure must propagate here.
+      // Match Agent: a failing output processor (e.g. a guardrail whose backend is down)
+      // fails the turn instead of releasing the unchecked answer (#33470). A failed history
+      // save is retried by the strict queue flush below, unless OM owns the final write.
       if (durableState?.observationalMemory) throw error;
+      if (isMessageHistoryFailure(error)) {
+        effectiveLogger.warn('[DurableAgent] Error saving message history', { runId, error });
+      } else {
+        // Earlier steps (e.g. a completed tool call) were already through processing, so keep them;
+        // only the last step's text went unchecked. Save the rest, then fail the turn.
+        dropUncheckedFinalText(messageList);
+        processorFailure = { error };
+      }
     }
   }
 
@@ -513,6 +562,8 @@ export async function runDurableFinishSideEffects({
     }
   }
 
+  if (processorFailure) throw processorFailure.error;
+
   let titleGeneration: Promise<void> | undefined;
   let titleForStream: Promise<string | undefined> | undefined;
 
@@ -555,11 +606,27 @@ export async function runDurableFinishSideEffects({
 
     if (registryEntry?.streamThreadTitle) titleForStream = savedTitle;
 
-    // The user callback runs after the title is saved but never holds FINISH.
+    // Run hooks and the user callback run after the title is saved but never hold FINISH.
+    const { threadId, resourceId } = durableState;
     const onTitleGenerated = registryEntry?.onTitleGenerated;
     titleGeneration = savedTitle
       .then(async title => {
-        if (title && onTitleGenerated) await onTitleGenerated(title);
+        if (!title) return;
+        await fireDurableRunHooks(
+          'onTitleGenerated',
+          {
+            eventId: runHookEventId(runId, 'title'),
+            mastra: mastra as Mastra | undefined,
+            agentId: initData.agentId,
+            runId,
+            threadId,
+            resourceId,
+            requestContext: effectiveRequestContext,
+            title,
+          },
+          { agentVersionId: initData.agentVersionId, logger: effectiveLogger },
+        );
+        if (onTitleGenerated) await onTitleGenerated(title);
       })
       .catch(error => {
         effectiveLogger.error('[DurableAgent] Error in onTitleGenerated callback', { runId, error });
@@ -677,6 +744,7 @@ export async function runDurableDeadlineOutputPass({
     initData.requestContextEntries,
     undefined,
     getLiveRunRequestContext(entry, runId, undefined, executionId),
+    durableState?.scopeGrant,
   );
   if (!requestContext.has('MastraMemory') && durableState?.threadId) {
     requestContext.set('MastraMemory', {

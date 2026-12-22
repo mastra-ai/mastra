@@ -48,7 +48,7 @@ describe('ExperimentResultDetail', () => {
 
       renderDetail();
 
-      expect(screen.getByRole('button', { name: 'accuracy' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Accuracy' })).toBeTruthy();
       expect(requests).toEqual([]);
     });
   });
@@ -75,7 +75,7 @@ describe('ExperimentResultDetail', () => {
     it('opens that score next to the result', async () => {
       renderDetail();
 
-      fireEvent.click(screen.getByRole('button', { name: 'accuracy' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Accuracy' }));
 
       expect(await screen.findByText('Score accuracy')).toBeTruthy();
     });

@@ -5,13 +5,15 @@ export type {
   CodeModeCallEndEvent,
   CodeModeCallError,
   CodeModeCallStartEvent,
-  CodeModeLogEvent,
   CodeModeProgressEvent,
   CodeModeSuspendPayload,
   CodeModeToolCall,
+  PsychoscriptCheckpointOptions,
   PsychoscriptCodeModeOptions,
   PsychoscriptCodeModeResult,
+  PsychoscriptLimits,
   PsychoscriptToolOptions,
+  PsychoscriptWorkerOptions,
 } from './types';
 export { CheckpointError } from './checkpoint';
 export { PsychoscriptCodeModeProcessor } from './processor';

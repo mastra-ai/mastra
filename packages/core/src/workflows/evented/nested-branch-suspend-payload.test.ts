@@ -13,7 +13,7 @@ import { Mastra } from '../../mastra';
 import { MockStore } from '../../storage/mock';
 import { createWorkflow as createDefaultWorkflow } from '../create';
 import { createStep as createDefaultStep } from '../workflow';
-import { createStep as createEventedStep, createWorkflow as createEventedWorkflow } from '.';
+import { createStep as createEventedStep, createWorkflow as createEventedWorkflow } from './index';
 
 const engines = [
   { engine: 'default', createWorkflow: createDefaultWorkflow, createStep: createDefaultStep, evented: false },

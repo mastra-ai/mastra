@@ -12,8 +12,8 @@ import { vi } from 'vitest';
 import { MemoryStorageD1 } from './domains/memory';
 import { ScoresStorageD1 } from './domains/scores';
 import { WorkflowsStorageD1 } from './domains/workflows';
-import { D1Store } from '.';
-import type { D1Client } from '.';
+import { D1Store } from './index';
+import type { D1Client } from './index';
 
 dotenv.config();
 

@@ -1,0 +1,10 @@
+node_modules/
+.mastra/
+.env
+.env.*
+!.env.example
+!/package-lock.json
+*.db
+*.db-journal
+*.db-shm
+*.db-wal

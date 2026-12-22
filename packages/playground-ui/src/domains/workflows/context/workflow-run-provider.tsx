@@ -56,7 +56,9 @@ export function WorkflowRunProvider({
   } = useWorkflow({
     workflowId: workflowId,
     requestContext: requestContext,
-    queryOptions: { enabled: Boolean(workflowId) },
+    // The page that mounts this scope owns the request: refetching a failed one on mount would put that page
+    // back to loading, unmount this scope, and start over.
+    queryOptions: { enabled: Boolean(workflowId), retryOnMount: false },
   });
   const queryClient = useQueryClient();
   const createWorkflowRun = useCreateWorkflowRun();

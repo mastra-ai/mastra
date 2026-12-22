@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { createBoardRegistry } from '../boards/index.js';
+import { createBoardRegistry, defineBoard } from '../boards/index.js';
 import { triageWorkBoard } from '../boards/test-utils.js';
 import type { Card } from '../storage/domains/work-items/base.js';
 import { testCard } from './test-utils.js';
@@ -272,6 +272,36 @@ describe('workItemStarters', () => {
     });
 
     expect(starters).toMatchObject({ untriaged: 0, undecided: 0, unplannedBugs: 1 });
+  });
+
+  it("reads a custom board's sorting and making phases from its phases, whatever they are called", () => {
+    // Sort runs in `sorter`; Make runs in `dev` and hands to QA; a resting card QA sent nowhere is held.
+    const board = defineBoard({
+      id: 'work',
+      name: 'Pipeline',
+      initialPhase: 'inbox',
+      phases: {
+        inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['sort', 'make'] },
+        sort: { name: 'Sort', kind: 'working', runner: { context: 'sorter' }, nextPhases: ['inbox', 'make'] },
+        make: { name: 'Make', kind: 'working', runner: { context: 'dev' }, nextPhases: ['qa'] },
+        qa: { name: 'QA', kind: 'working', runner: { context: 'review' }, nextPhases: ['make', 'shipped'] },
+        shipped: { name: 'Shipped', kind: 'terminal' },
+      },
+    });
+    const SORTED = { sessions: { sorter: TRIAGE_RUN } };
+    const starters = workItemStarters({
+      board,
+      cards: [
+        card('new', { stages: ['inbox'] }),
+        card('sorted', { stages: ['inbox'], ...SORTED }),
+        card('sorting-bug', { stages: ['sort'], metadata: { labels: ['bug'] } }),
+        card('claimed-bug', { stages: ['inbox'], metadata: { labels: ['bug'] }, sessions: { dev: TRIAGE_RUN } }),
+      ],
+      failedCardIds: new Set(),
+      now: NOW,
+    });
+
+    expect(starters).toMatchObject({ untriaged: 2, undecided: 1, unplannedBugs: 1 });
   });
 });
 

@@ -7,6 +7,7 @@ import { PageHeaderIcon } from './page-header-icon';
 import { PageHeaderMeta } from './page-header-meta';
 import type { PageHeaderMetaProps } from './page-header-meta';
 import { PageHeaderTitle } from './page-header-title';
+import { titleGap } from '@/ds/primitives/stack';
 import { cn } from '@/lib/utils';
 
 export type PageHeaderRootProps = ComponentPropsWithoutRef<'header'> & {
@@ -38,16 +39,19 @@ export function PageHeaderRoot({ children, className, spacing = 'default', ...pr
 
   return (
     <header
-      className={cn('relative flex w-full flex-col', className, spacing === 'breathing' && 'pt-10')}
+      // `breathing` reserves the height of the page bar it stands in for, so the title lands where a bar would put it.
+      className={cn('relative flex w-full flex-col', className, spacing === 'breathing' && 'pt-header-default')}
       data-page-header-spacing={spacing === 'breathing' ? spacing : undefined}
       {...props}
     >
       {eyebrows}
       <div className="flex w-full items-start gap-3">
         {icons}
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex min-w-0 flex-1 flex-col">
+          {/* `py-1` centers the title on an action's height. Its lower 4px is also the gap a title keeps over
+              its description, so the lines below follow it directly. */}
           {headline.length > 0 && <div className="flex min-w-0 items-start gap-3 py-1">{headline}</div>}
-          {below}
+          {below.length > 0 && <div className={cn('flex min-w-0 flex-col', titleGap)}>{below}</div>}
         </div>
         {actions}
       </div>

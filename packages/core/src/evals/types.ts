@@ -247,6 +247,24 @@ export const saveScorePayloadSchema = scoreRowDataSchema
 
 export type SaveScorePayload = z.infer<typeof saveScorePayloadSchema>;
 
+const STORED_STEP_RESULT_FIELDS = ['preprocessStepResult', 'analyzeStepResult'] as const;
+
+/**
+ * Step results are stored as records. A `preprocess`/`analyze` step may return any value,
+ * so wrap a non-object result (string, number, boolean, array, null) as `{ value: result }`
+ * before the payload is validated. `undefined` and objects are left as they are.
+ */
+export function wrapScalarStepResults<T>(payload: T): T {
+  if (!payload || typeof payload !== 'object') return payload;
+  let wrapped: Record<string, unknown> | undefined;
+  for (const field of STORED_STEP_RESULT_FIELDS) {
+    const result = (payload as Record<string, unknown>)[field];
+    if (result === undefined || (typeof result === 'object' && result !== null && !Array.isArray(result))) continue;
+    wrapped = { ...(wrapped ?? (payload as Record<string, unknown>)), [field]: { value: result } };
+  }
+  return (wrapped ?? payload) as T;
+}
+
 // ============================================================================
 // List Scores Response
 // ============================================================================

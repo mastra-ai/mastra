@@ -266,6 +266,24 @@ function decodeHtmlEntities(text: string): string {
  * or ends the scan, so the work stays linear on tags that never close. An
  * unclosed comment, tag or non-text element ends the text there.
  */
+/** Index of the `>` ending the tag at `from`, skipping any `>` inside a quoted attribute value; -1 if none. */
+function tagEnd(html: string, from: number): number {
+  let quote = '';
+  let afterEquals = false;
+  for (let i = from; i < html.length; i++) {
+    const char = html[i]!;
+    if (quote) {
+      if (char === quote) quote = '';
+    } else if (afterEquals && (char === '"' || char === "'")) {
+      quote = char;
+    } else if (char === '>') {
+      return i;
+    }
+    if (!quote && !/\s/.test(char)) afterEquals = char === '=';
+  }
+  return -1;
+}
+
 function htmlDetail(html: string, summaryOnly: boolean, secrets: SentSecrets): string | undefined {
   // Entities can spell out a secret, so decoded text is redacted before `oneLine` changes its spacing.
   const readable = (text: string) => oneLine(redact(decodeHtmlEntities(text), secrets));
@@ -273,7 +291,7 @@ function htmlDetail(html: string, summaryOnly: boolean, secrets: SentSecrets): s
   const lower = html.replace(/[A-Z]/g, letter => letter.toLowerCase());
   let title = '';
   const titleStart = lower.indexOf('<title');
-  const titleOpenEnd = titleStart < 0 ? -1 : lower.indexOf('>', titleStart);
+  const titleOpenEnd = titleStart < 0 ? -1 : tagEnd(lower, titleStart);
   const titleClose = titleOpenEnd < 0 ? -1 : lower.indexOf('</title', titleOpenEnd);
   if (titleClose >= 0) title = readable(html.slice(titleOpenEnd + 1, titleClose));
   if (summaryOnly) return title || undefined;
@@ -287,6 +305,12 @@ function htmlDetail(html: string, summaryOnly: boolean, secrets: SentSecrets): s
       parts.push(html.slice(cursor));
       break;
     }
+    if (!/[a-z/!?]/.test(lower[open + 1] ?? '')) {
+      // A `<` that cannot start a tag, like `a < b`, is page text.
+      parts.push(html.slice(cursor, open + 1));
+      cursor = open + 1;
+      continue;
+    }
     parts.push(html.slice(cursor, open), ' ');
     let resume = -1;
     if (lower.startsWith('<!--', open)) {
@@ -296,7 +320,7 @@ function htmlDetail(html: string, summaryOnly: boolean, secrets: SentSecrets): s
       tagName.lastIndex = open + 1;
       const name = tagName.exec(lower)?.[0];
       const close = name && NON_TEXT_ELEMENTS.has(name) ? lower.indexOf(`</${name}`, open + 1) : open;
-      const end = close < 0 ? -1 : lower.indexOf('>', close);
+      const end = close < 0 ? -1 : tagEnd(lower, close);
       resume = end < 0 ? -1 : end + 1;
     }
     if (resume < 0) break;

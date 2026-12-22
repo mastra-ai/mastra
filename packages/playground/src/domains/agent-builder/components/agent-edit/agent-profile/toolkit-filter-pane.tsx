@@ -47,20 +47,18 @@ const ToolkitFilterRow = memo(
       <li className="flex items-center gap-1">
         <Field disabled={disabled} className="min-w-0 flex-1">
           <FieldLabel
+            variant="option"
+            size="smaller"
             data-testid={`${TEST_ID_PREFIX}-filter-item-${item.id}`}
             data-checked={checked ? 'true' : 'false'}
-            className={cn(
-              'flex shrink items-center gap-2 rounded-md px-2 py-1.5 select-none hover:bg-fill-subtle',
-              disabled && 'opacity-60',
-              'text-caption',
-            )}
+            className="shrink select-none"
           >
             <Checkbox
+              size="sm"
               checked={checked}
               onCheckedChange={() => onToggle(item.id)}
               style={checkboxStyle}
               data-testid={`${TEST_ID_PREFIX}-filter-checkbox-${item.id}`}
-              className="h-3.5 w-3.5 shrink-0 shadow-none data-[state=checked]:shadow-none [&_svg]:h-2.5 [&_svg]:w-2.5"
             />
             {item.icon && (
               <img
@@ -151,10 +149,10 @@ const ProviderToolkitSection = ({
   return (
     <div className="flex flex-col gap-0.5">
       <Txt
-        variant="meta"
+        variant="eyebrow"
         tone="muted"
         data-testid={`tools-provider-section-${provider.providerId}`}
-        className="px-2 pt-1 uppercase"
+        className="mx-2 mt-1"
       >
         {provider.providerName}
       </Txt>
@@ -256,8 +254,8 @@ export const ToolkitFilterPane = ({
       </div>
 
       <ScrollArea className="min-h-0 flex-1">
-        <ScrollAreaViewport className="pr-2">
-          <div className="flex flex-col gap-3">
+        <ScrollAreaViewport>
+          <div className="flex flex-col gap-3 pr-2">
             {filteredBuiltIn.length > 0 && (
               <ul className="flex flex-col gap-0.5">
                 {filteredBuiltIn.map(item => (

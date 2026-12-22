@@ -330,9 +330,28 @@ describe('MastraMemory Embedding Cache (Issue #11455)', () => {
       await expect(memory.getInputProcessors()).rejects.toThrow(`Failed to determine the embedder's output dimension`);
       await expect(memory.getOutputProcessors()).rejects.toThrow(`Failed to determine the embedder's output dimension`);
 
-      expect(embedder.doEmbed).toHaveBeenCalledTimes(1);
+      expect(embedder.doEmbed).toHaveBeenCalledTimes(2);
       expect(mockVector.createIndex).not.toHaveBeenCalled();
       expect(mockVector.upsert).not.toHaveBeenCalled();
+    });
+
+    it('should probe again after a failed probe instead of caching the failure (#33466)', async () => {
+      const embedder = {
+        modelId: 'flaky-embedder',
+        doEmbed: vi
+          .fn()
+          .mockRejectedValueOnce(new Error('503 Service Unavailable'))
+          .mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] }),
+      } as unknown as MastraEmbeddingModel<string>;
+      const memory = createSemanticRecallMemory(embedder);
+
+      await expect((memory as any).getEmbeddingDimension()).rejects.toThrow(
+        `Failed to determine the embedder's output dimension`,
+      );
+      await expect((memory as any).getEmbeddingDimension()).resolves.toBe(3);
+      await expect((memory as any).getEmbeddingDimension()).resolves.toBe(3);
+
+      expect(embedder.doEmbed).toHaveBeenCalledTimes(2);
     });
 
     it('should reject processor creation when the probe returns no usable embedding', async () => {

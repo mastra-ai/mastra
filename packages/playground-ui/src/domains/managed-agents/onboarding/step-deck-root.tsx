@@ -99,25 +99,24 @@ export function StepDeckRoot({ children, current, label = 'Steps', actions }: St
                 bodies.current[index] = node ?? undefined;
               }}
               className={cn(
-                'flex flex-col gap-5 p-6 transition-opacity duration-normal motion-reduce:transition-none',
+                'flex flex-col gap-6 p-6 transition-opacity duration-normal motion-reduce:transition-none',
                 !active && 'opacity-0',
               )}
             >
               <div className="flex flex-col gap-1">
                 <div className="flex items-baseline justify-between gap-3">
-                  <Txt
-                    as="h2"
-                    variant="heading"
-                    tone="ink"
+                  <h2
                     tabIndex={-1}
-                    ref={(node: HTMLHeadingElement | null) => {
+                    ref={node => {
                       headings.current[index] = node ?? undefined;
                     }}
                     className="outline-none"
                   >
-                    {step.props.title}
-                  </Txt>
-                  <Txt as="span" variant="caption" tone="muted" className="shrink-0 tabular-nums @4xl:hidden">
+                    <Txt as="span" variant="heading" tone="ink">
+                      {step.props.title}
+                    </Txt>
+                  </h2>
+                  <Txt as="span" variant="caption" tone="muted" numeric className="shrink-0 @4xl:hidden">
                     Step {index + 1} of {steps.length}
                   </Txt>
                 </div>
@@ -131,14 +130,11 @@ export function StepDeckRoot({ children, current, label = 'Steps', actions }: St
               {actions ? <div className="flex items-center justify-end gap-2">{actions}</div> : null}
             </div>
             {offset === 1 ? (
-              <Txt
-                as="span"
-                variant="body-sm"
-                tone="muted"
-                className="absolute inset-x-6 bottom-0 flex h-10 items-center"
-              >
-                Next: {step.props.title}
-              </Txt>
+              <span className="absolute inset-x-6 bottom-0 flex h-10 items-center">
+                <Txt as="span" variant="body-sm" tone="muted">
+                  Next: {step.props.title}
+                </Txt>
+              </span>
             ) : null}
           </div>
         );

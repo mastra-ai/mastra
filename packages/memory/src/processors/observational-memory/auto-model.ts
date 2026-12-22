@@ -6,10 +6,10 @@ import { OBSERVATIONAL_MEMORY_DEFAULTS } from './constants';
  */
 export const AUTO_MODEL_BY_PROVIDER: Readonly<Record<string, string>> = {
   google: OBSERVATIONAL_MEMORY_DEFAULTS.observation.model,
-  anthropic: 'anthropic/claude-haiku-4-5',
+  anthropic: 'anthropic/claude-haiku-5-5',
   openai: 'openai/gpt-6-luna',
   'openai-codex': 'openai/gpt-6-luna',
-  deepseek: 'deepseek/deepseek-v4-flash',
+  deepseek: 'deepseek/deepseek-flash',
 };
 
 /** Route prefix kept on the pick so it travels the same gateway as the main model. */

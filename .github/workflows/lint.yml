@@ -146,6 +146,18 @@ jobs:
         if: ${{ !cancelled() && steps.tier.outcome == 'success' && steps.tier.outputs.skip != 'true' }}
         run: node --test .github/scripts/check-changeset-packages.test.mjs
 
+      - name: Test release versioning
+        run: node --test .github/scripts/version-prerelease.test.mjs .github/scripts/check-archived-changesets.test.mjs
+
+      # A stable release applies everything archived in .changeset/pre/, but the
+      # checks below only cover .changeset/*.md.
+      - name: Reject changes to archived changesets
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          BASE_SHA: ${{ needs.changes.outputs.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node .github/scripts/check-archived-changesets.mjs "$BASE_SHA" "$HEAD_SHA"
+
       # Check all pending changesets, including on changeset-only PRs.
       - name: Reject unknown or ignored changeset packages
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -155,7 +167,8 @@ jobs:
       # no changeset has nothing for `changeset status` to check: the pending
       # changesets are already on main and were validated on the PRs that added
       # them. This also covers the automated Changesets release PR, which only
-      # deletes changesets.
+      # deletes changesets or, in pre mode, moves them into .changeset/pre/ (the
+      # glob pathspec keeps `*` from matching that subdirectory).
       - name: Check whether this PR adds changesets
         id: pr-changesets
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -163,7 +176,7 @@ jobs:
           BASE_SHA: ${{ needs.changes.outputs.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          if git diff --no-renames --name-only --diff-filter=AM "$BASE_SHA...$HEAD_SHA" -- '.changeset/*.md' | grep -qv '^\.changeset/README\.md$'; then
+          if git diff --no-renames --name-only --diff-filter=AM "$BASE_SHA...$HEAD_SHA" -- ':(glob).changeset/*.md' | grep -qv '^\.changeset/README\.md$'; then
             echo "found=true" >> "$GITHUB_OUTPUT"
           else
             echo "found=false" >> "$GITHUB_OUTPUT"
@@ -172,7 +185,7 @@ jobs:
       # actions/checkout fetches main as origin/main, not a local main branch.
       - name: Validate changeset release plan
         if: ${{ !cancelled() && steps.pr-changesets.outputs.found == 'true' }}
-        run: pnpm changeset-cli status --since origin/main
+        run: pnpm changeset status --since origin/main
 
       # Last: adding globby rewrites the root package.json and node_modules.
       - name: Run examples validator
@@ -206,7 +219,7 @@ jobs:
           install-dependencies: 'false'
 
       - name: Test npm package existence check, publish and placeholder scripts
-        run: node --test .github/scripts/check-npm-packages-exist.test.mjs .github/scripts/publish-packages.test.mjs scripts/npm-placeholder-publish.test.mjs .github/scripts/sync-docs.test.mjs
+        run: node --test .github/scripts/check-npm-packages-exist.test.mjs .github/scripts/publish-packages.test.mjs .github/scripts/resolve-snapshot-tag.test.mjs .github/scripts/version-snapshot.test.mjs scripts/npm-placeholder-publish.test.mjs .github/scripts/sync-docs.test.mjs
 
       - name: Test the test-tier scripts
         run: node --test scripts/test-tiers/*.test.mjs
@@ -269,7 +282,9 @@ jobs:
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
       - name: Test the CI routing scripts
-        run: pnpm vitest run --config .github/scripts/vitest.config.ts
+        run: |
+          pnpm vitest run --config .github/scripts/vitest.config.ts
+          node --test scripts/affected-tests-symbols.test.mjs
 
       - name: Run lint and format checks
         run: pnpm lint
@@ -303,10 +318,11 @@ jobs:
           install-dependencies: true
 
       - name: bump versions
-        # After a stable release main is out of pre mode, and `pre exit` fails there.
+        # After a stable release main is out of pre mode, and `pre exit` fails there. It may also have
+        # no pending changesets, which `changeset version` treats as an error without --allow-no-changes.
         run: |
-          if [ -f .changeset/pre.json ]; then npx changeset pre exit; fi
-          npx changeset version
+          if [ -f .changeset/pre.json ]; then pnpm changeset pre exit; fi
+          pnpm changeset version --allow-no-changes
 
       - name: Configure git
         run: |

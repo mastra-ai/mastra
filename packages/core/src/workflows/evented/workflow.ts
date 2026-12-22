@@ -62,7 +62,7 @@ import { ProcessorStepOutputSchema, ProcessorStepSchema } from '../../processors
 import { withoutLiveRequestKeys } from '../../request-context';
 import { toStandardSchema } from '../../schema';
 import type { InferPublicSchema, InferStandardSchemaOutput, PublicSchema, StandardSchemaWithJSON } from '../../schema';
-
+import type { UpdateWorkflowStateOptions } from '../../storage/types';
 import { WorkflowRunOutput } from '../../stream/RunOutput';
 import type { ChunkType, LanguageModelUsage, ProviderMetadata } from '../../stream/types';
 import { ChunkFrom } from '../../stream/types';
@@ -89,6 +89,7 @@ import type {
   StepMetadata,
   CreateWorkflowParams,
   InferSchemaOutput,
+  InferWorkflowInput,
   NestedWorkflowParent,
   InferWorkflowRequestContext,
 } from '../../workflows/types';
@@ -96,19 +97,23 @@ import { PUBSUB_SYMBOL, STREAM_FORMAT_SYMBOL } from '../constants';
 import { resolveLegacyAgent } from '../entry-executors';
 import type { ClassifierStepOutput } from '../entry-executors';
 import { workflowTermination, completeWorkflowSpan } from '../execution-outcome';
+import { WORKFLOW_RUN_LEASE_RENEW_INTERVAL_MS, WORKFLOW_RUN_LEASE_TTL_MS } from '../run-ownership';
 import { createRunStorage } from '../run-storage';
 import { createStepFromClassifier, createStepFromTool } from '../step-factories';
 import type { ClassifierStepOptions } from '../step-factories';
 import { forwardAgentStreamChunk } from '../stream-utils';
 import type { StreamChunkWriter } from '../stream-utils';
+import { RESUME_SNAPSHOT_POLL_INTERVAL_MS } from '../utils';
 import { Workflow, Run } from '../workflow';
 import type { AgentStepOptions } from '../workflow';
 import { EventedExecutionEngine } from './execution-engine';
 import {
   isTripwireChunk,
   createTripWireFromChunk,
+  endCanceledRunSpan,
   getTextDeltaFromChunk,
   markUndispatched,
+  startWorkflowRunSpan,
   withoutAuthToken,
 } from './helpers';
 import type { TripwireChunk } from './helpers';
@@ -132,11 +137,34 @@ export function cloneWorkflow<
     EventedEngineType
   >[],
   TPrevSchema = TInput,
+  TStartInput = TInput,
 >(
-  workflow: Workflow<EventedEngineType, TSteps, string, TState, TInput, TOutput, TPrevSchema>,
+  workflow: Workflow<
+    EventedEngineType,
+    TSteps,
+    string,
+    TState,
+    TInput,
+    TOutput,
+    TPrevSchema,
+    unknown,
+    any,
+    TStartInput
+  >,
   opts: { id: TWorkflowId },
-): Workflow<EventedEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TPrevSchema> {
-  const wf: Workflow<EventedEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TPrevSchema> = new Workflow({
+): Workflow<EventedEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TPrevSchema, unknown, any, TStartInput> {
+  const wf: Workflow<
+    EventedEngineType,
+    TSteps,
+    TWorkflowId,
+    TState,
+    TInput,
+    TOutput,
+    TPrevSchema,
+    unknown,
+    any,
+    TStartInput
+  > = new Workflow({
     id: opts.id,
     inputSchema: workflow.inputSchema,
     outputSchema: workflow.outputSchema,
@@ -1785,7 +1813,8 @@ export function createWorkflow<
     InferPublicSchema<TInputSchema>,
     InferPublicSchema<TOutputSchema>,
     InferPublicSchema<TInputSchema>,
-    TStorageVersion
+    TStorageVersion,
+    InferWorkflowInput<TInputSchema>
   >({
     ...(params as any),
     executionEngine,
@@ -1801,7 +1830,19 @@ export class EventedWorkflow<
   TOutput = unknown,
   TPrevSchema = TInput,
   TStorageVersion extends 1 | 2 = any,
-> extends Workflow<TEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TPrevSchema, unknown, TStorageVersion> {
+  TStartInput = TInput,
+> extends Workflow<
+  TEngineType,
+  TSteps,
+  TWorkflowId,
+  TState,
+  TInput,
+  TOutput,
+  TPrevSchema,
+  unknown,
+  TStorageVersion,
+  TStartInput
+> {
   constructor(params: WorkflowConfig<TWorkflowId, TState, TInput, TOutput, TSteps, unknown, TStorageVersion>) {
     super(params);
     this.engineType = 'evented';
@@ -1816,7 +1857,7 @@ export class EventedWorkflow<
     runId?: string;
     resourceId?: string;
     disableScorers?: boolean;
-  }): Promise<Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion>> {
+  }): Promise<Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion, TStartInput>> {
     // Taken before the first await: concurrent parent runs share this workflow instance, so a
     // later execute() would otherwise swap in its own input and state.
     const nestedRun = this.takeNestedRun();
@@ -1891,9 +1932,14 @@ export class EventedWorkflow<
 
       // Read again after the storage await: a held instance may have been evicted meanwhile.
       const hooks = this.runCacheHooks(runIdToUse, () => run);
-      const run: Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion> =
-        this.liveRun(runIdToUse) ??
-        new EventedRun({
+      const reused = this.liveRun(runIdToUse);
+      // A cached run takes the resourceId passed here, as a rebuilt one does.
+      if (reused && options?.resourceId !== undefined) {
+        (reused as { resourceId?: string }).resourceId = options.resourceId;
+      }
+      const run: Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion, TStartInput> =
+        reused ??
+        (new EventedRun({
           workflowId: this.id,
           runId: runIdToUse,
           parentWorkflow: stored?.parentWorkflow,
@@ -1913,17 +1959,7 @@ export class EventedWorkflow<
           workflowEngineType: this.engineType,
           tracingPolicy: this.options?.tracingPolicy,
           storageVersion,
-        });
-
-      const wasCached = this.runs.get(runIdToUse) === run;
-      this.cacheRun(run);
-
-      // Sync status from storage to in-memory run (fixes status tracking across workflow instances)
-      if (stored) {
-        run.workflowRunStatus = stored.status;
-      }
-      // A reopen does not execute, so no later settle would evict a run stored as suspended.
-      if (stored?.status === 'suspended' && !wasCached) hooks.registration.evict();
+        }) as unknown as Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion, TStartInput>);
 
       if (!existsInStorage && shouldPersistSnapshot) {
         const initialSnapshot: WorkflowRunState = {
@@ -1948,6 +1984,21 @@ export class EventedWorkflow<
           options?.resourceId,
         );
       }
+
+      // A cancel during the write above already released this handle, so do not cache it again.
+      if (reused && this.liveRun(runIdToUse) !== reused) return reused;
+
+      // Publish the handle only once its initial write succeeds. A failed open must not
+      // leave a pending run or a persistence override behind for the next caller.
+      const wasCached = this.runs.get(runIdToUse) === run;
+      this.cacheRun(run);
+
+      // Sync status from storage to in-memory run (fixes status tracking across workflow instances)
+      if (stored) {
+        run.workflowRunStatus = stored.status;
+      }
+      // A reopen does not execute, so no later settle would evict a run stored as suspended.
+      if (stored?.status === 'suspended' && !wasCached) hooks.registration.evict();
 
       return run;
     };
@@ -2135,15 +2186,11 @@ export class EventedRun<
     // carry the non-serializable AISpan. Create the WORKFLOW_RUN span here and
     // hold it on Mastra keyed by runId; the event processor nests each step's
     // spans under it (see `WorkflowEventProcessor.resolveRunTracingContext`).
-    const workflowSpan = getOrCreateSpan({
-      type: SpanType.WORKFLOW_RUN,
-      outcome: null,
-      name: `workflow run: '${this.workflowId}'`,
-      entityType: EntityType.WORKFLOW_RUN,
-      entityId: this.workflowId,
-      entityName: this.workflowId,
+    const workflowSpan = startWorkflowRunSpan({
+      workflowId: this.workflowId,
+      runId: this.runId,
+      resourceId: this.resourceId,
       input: inputDataToUse,
-      metadata: { resourceId: this.resourceId, runId: this.runId },
       tracingPolicy: this.tracingPolicy,
       tracingContext,
       requestContext,
@@ -2215,9 +2262,9 @@ export class EventedRun<
           dispatched = true;
           dispatch.done = true;
         },
-        settleRejectedStart: error => {
+        settleRejectedStart: async error => {
           settled = true;
-          return this.#failUndispatchedRun(error);
+          return (await this.#failUndispatchedRun(error)) === 'settled';
         },
       });
     } catch (error) {
@@ -2339,6 +2386,7 @@ export class EventedRun<
 
     // Dispatch-only callers do not own execution spans; the worker may run in
     // another process, so no local span or tracing registry entry is created here.
+    // The worker that takes the start opens the run span (see `processWorkflowStart`).
     // execute() still waits for the worker's finish event in the background so the
     // workflow's onFinish/onError callbacks run, as they do for start(). (#29391)
     let markDispatched!: () => void;
@@ -2367,9 +2415,9 @@ export class EventedRun<
         perStep,
         storageVersion: this.storageVersion,
         onDispatched: markDispatched,
-        settleRejectedStart: error => {
+        settleRejectedStart: async error => {
           settled = true;
-          return this.#failUndispatchedRun(error);
+          return (await this.#failUndispatchedRun(error)) === 'settled';
         },
       })
       .catch(async error => {
@@ -2607,30 +2655,106 @@ export class EventedRun<
    * The run was written as `pending` and its start failed before the dispatch, or its dispatch publish
    * rejected. Record the failure, unless a worker took the start meanwhile: a broker can store an
    * event and still reject its publish.
-   * @returns Whether the run is settled as never dispatched; false when a worker took the start
+   *
+   * Decided on what storage answers, retried while it doesn't answer: a run still `pending` gets the compare-and-set
+   * again; a `failed` run without a `startEventId` is this caller's own write, which landed though its reply was lost;
+   * a run a worker took (`running` or later, or ended with a `startEventId`), or whose row a finished run's settle
+   * deleted, is the worker's. When storage answers nothing within {@link WORKFLOW_RUN_LEASE_TTL_MS}, or Mastra shuts
+   * down meanwhile, the run is settled here as failed, as before this guard, also while a storage call is still
+   * pending: a call that doesn't answer in time tells nothing about the row. An abort of the run stops the retries
+   * after the attempt under way (see {@link #beforeSettleGivesUp}).
+   * @returns `settled` when the caller ends the run as never dispatched, `taken` when a worker took the start
    */
-  async #failUndispatchedRun(error: unknown): Promise<boolean> {
+  async #failUndispatchedRun(error: unknown): Promise<'settled' | 'taken'> {
+    // Built before the store is asked, so a throw below is the store's. Serializing can itself throw, for an error that
+    // can't take a `toJSON` (a frozen one); then only its message is kept.
+    let serialized: UpdateWorkflowStateOptions['error'];
     try {
-      // Only a start no worker took is still `pending`: the worker moves it to `running` with the same kind of
-      // compare-and-set (see the evented start handler), so exactly one of the two applies.
-      const failed = await this.runStorage.updateHeader({
-        status: 'failed',
-        expectedStatus: 'pending',
-        error: getErrorFromUnknown(error).toJSON(),
-      });
-      if (failed) return true;
-      // Not written: either nothing is stored to race on, or the run left `pending` without this caller. A worker that
-      // took the start, or one that ran it to its end already, publishes the run's finish. So does a cancel: `cancel()`
-      // writes `canceled` only once its `workflow.cancel` went out, and the worker that handles it ends the run
-      // canceled. Either way the caller gets that finish, as for a dispatched run, and settling here too would end
-      // the run twice.
-      return (await this.runStorage.loadHeader()) === null;
-    } catch (persistError) {
-      // Whether a worker took the start is unknown; the caller reports its error as it did before the guard.
-      this.mastra
-        ?.getLogger()
-        ?.error(`[Workflow ${this.workflowId}] Failed to mark undispatched run ${this.runId} as failed:`, persistError);
-      return true;
+      serialized = getErrorFromUnknown(error).toJSON();
+    } catch {
+      serialized = { name: 'Error', message: error instanceof Error ? error.message : String(error) };
+    }
+    const deadline = Date.now() + WORKFLOW_RUN_LEASE_TTL_MS;
+    // With no store there is nothing to race on: no worker can have taken a start this process stores nowhere.
+    const store = await this.#beforeSettleGivesUp(
+      async () => this.mastra?.getStorage()?.getStore('workflows'),
+      deadline,
+    )
+      .then(answer => (answer === 'expired' ? undefined : answer.value))
+      .catch(() => undefined);
+    if (!store) return 'settled';
+    let delay = RESUME_SNAPSHOT_POLL_INTERVAL_MS;
+    let reported = false;
+    for (;;) {
+      try {
+        // Only a start no worker took is still `pending`: the worker moves it to `running` with the same kind of
+        // compare-and-set (see the evented start handler), so exactly one of the two applies.
+        const write = await this.#beforeSettleGivesUp(
+          () => this.runStorage.updateHeader({ status: 'failed', expectedStatus: 'pending', error: serialized }),
+          deadline,
+        );
+        if (write === 'expired') return 'settled';
+        if (write.value) return 'settled';
+      } catch (persistError) {
+        // The write may still have landed, or a worker may hold the run: the stored row below decides.
+        if (!reported) {
+          reported = true;
+          this.mastra
+            ?.getLogger()
+            ?.error(
+              `[Workflow ${this.workflowId}] Failed to mark undispatched run ${this.runId} as failed:`,
+              persistError,
+            );
+        }
+      }
+      // A read that fails is retried like a `pending` row.
+      const read = await this.#beforeSettleGivesUp(() => this.runStorage.loadHeader(), deadline).catch(() => undefined);
+      if (read === 'expired') return 'settled';
+      if (read) {
+        const header = read.value;
+        // Nothing left `pending` without this caller but its own failed write, or a worker that took the start and
+        // recorded it. A worker that took it publishes the run's finish, and so does a cancel: `cancel()` writes
+        // `canceled` only once its `workflow.cancel` went out. The caller then gets that finish, as for a dispatched
+        // run, and settling here too would end the run twice. A missing row was deleted by the settle of a run that
+        // ended: this caller wrote it before the dispatch.
+        if (!header) return 'taken';
+        if (header.status !== 'pending') {
+          return header.status === 'failed' && !header.startEventId ? 'settled' : 'taken';
+        }
+      }
+      if (Date.now() >= deadline || this.abortController.signal.aborted || this.mastra?.__shuttingDown) {
+        return 'settled';
+      }
+      await new Promise(resolve => setTimeout(resolve, Math.min(delay, Math.max(0, deadline - Date.now()))));
+      delay = Math.min(delay * 2, WORKFLOW_RUN_LEASE_RENEW_INTERVAL_MS);
+    }
+  }
+
+  /**
+   * One storage call of {@link #failUndispatchedRun}, unless the settle gives up first: `deadline` passes or Mastra
+   * starts shutting down. Then `expired`, and the call is left to finish on its own: what it returns or throws later is
+   * dropped. Rejects when `call` rejects in time.
+   *
+   * The run's abort doesn't cut a call short: `cancel()` aborts before it writes the run `canceled`, and the read that
+   * follows is what tells the settle a canceled run. The settle's loop stops on an abort between attempts instead.
+   */
+  async #beforeSettleGivesUp<T>(call: () => Promise<T>, deadline: number): Promise<{ value: T } | 'expired'> {
+    if (Date.now() >= deadline || this.mastra?.__shuttingDown) return 'expired';
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
+    let shutdownCheck: ReturnType<typeof setInterval> | undefined;
+    const expired = new Promise<'expired'>(resolve => {
+      giveUp = setTimeout(() => resolve('expired'), deadline - Date.now());
+      // Mastra's shutdown is a flag with no event, so it is read while the call is pending.
+      shutdownCheck = setInterval(() => {
+        if (this.mastra?.__shuttingDown) resolve('expired');
+      }, RESUME_SNAPSHOT_POLL_INTERVAL_MS);
+    });
+    try {
+      // The race keeps a handler on the call, so a rejection after the bound is not unhandled.
+      return await Promise.race([call().then(value => ({ value })), expired]);
+    } finally {
+      clearTimeout(giveUp);
+      clearInterval(shutdownCheck);
     }
   }
 
@@ -2968,6 +3092,7 @@ export class EventedRun<
           resumePath,
           forEachIndex: params.forEachIndex ?? snapshotResumeLabel?.foreachIndex,
         },
+        runTracingContext: resumeTracingContext,
         pubsub: resumePubsub,
         requestContext,
         actor: params.actor,
@@ -3086,18 +3211,7 @@ export class EventedRun<
     await this.runStorage.updateHeader({ status: 'canceled' });
     this.markCanceled();
 
-    // End the whole span tree now: a step that ignores abortSignal keeps running, so the
-    // execution engine may never unwind and no span in the tree would otherwise be ended.
-    const span = this.workflowRunSpan;
-    // Older observability implementations may only support end({ endTree: true }).
-    const endTree = span?.endTree ?? span?.end;
-    endTree?.call(span, {
-      endTree: true,
-      outcome: 'abort',
-      stopReason: 'caller_cancelled',
-      stopReasonContext: null,
-      attributes: { status: 'canceled' },
-    });
+    endCanceledRunSpan(this.workflowRunSpan);
 
     await this.cancelSuspendedNestedRuns();
   }

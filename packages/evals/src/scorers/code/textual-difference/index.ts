@@ -7,19 +7,23 @@ import { getInputText, getStepOutputText, isAgentRun } from '../step-text';
  * Uses longest common subsequence (LCS) approach
  * Ratio = 2.0 * matches / total
  */
-function calculateRatio(input: string, output: string): number {
+function compareCharacters(input: string, output: string) {
   if (input === output) {
-    return 1.0;
+    return { ratio: 1, lengthDiff: 0 };
   }
   if (input.length === 0 || output.length === 0) {
-    return 0.0;
+    return { ratio: 0, lengthDiff: 1 };
   }
 
-  // Use character-level LCS for more accurate matching (similar to SequenceMatcher)
-  const matches = longestCommonSubsequence(input.split(''), output.split(''));
-  const total = input.length + output.length;
+  // Count Unicode code points for both matches and lengths so half a surrogate pair can't match.
+  const first = [...input];
+  const second = [...output];
+  const matches = longestCommonSubsequence(first, second);
 
-  return total > 0 ? (2.0 * matches) / total : 0.0;
+  return {
+    ratio: (2 * matches) / (first.length + second.length),
+    lengthDiff: Math.abs(first.length - second.length) / Math.max(first.length, second.length),
+  };
 }
 
 /**
@@ -129,15 +133,11 @@ export function createTextualDifferenceScorer() {
         ? run.output.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
         : getStepOutputText(run.output);
 
-      // Calculate similarity ratio using LCS approach (similar to SequenceMatcher.ratio())
-      const ratio = calculateRatio(input, output);
+      const { ratio, lengthDiff } = compareCharacters(input, output);
 
       // Count changes by comparing words
       const changes = countChanges(input, output);
 
-      // Calculate confidence based on text length difference
-      const maxLength = Math.max(input.length, output.length);
-      const lengthDiff = maxLength > 0 ? Math.abs(input.length - output.length) / maxLength : 0;
       const confidence = 1 - lengthDiff;
 
       return {

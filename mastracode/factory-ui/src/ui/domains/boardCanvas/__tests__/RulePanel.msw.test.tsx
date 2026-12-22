@@ -22,7 +22,7 @@ const bugs = () =>
     id: ruleId('bugs'),
     name: 'Bugs go to Triage',
     when: { operator: 'AND', conditions: [{ field: 'item.labels', operator: 'contains', value: 'bug' }] },
-    target: { boardKey: 'work', phaseKey: 'triage', joinClosedIssue: false, moveToBoardKey: null },
+    target: { boardKey: 'work', phaseKey: 'triage', moveToBoardKey: null },
   });
 const everythingElse = () => rule({ id: ruleId('everything'), name: 'Everything else goes to Intake' });
 const closed = (fields: Partial<IntakeRouteInfo> = {}) =>
@@ -30,7 +30,7 @@ const closed = (fields: Partial<IntakeRouteInfo> = {}) =>
     id: ruleId('closed'),
     name: 'Closed issues go to Done',
     on: ['work_item.closed'],
-    target: { boardKey: 'work', phaseKey: 'done', joinClosedIssue: false, moveToBoardKey: null },
+    target: { boardKey: 'work', phaseKey: 'done', moveToBoardKey: null },
     ...fields,
   });
 const pushes = (fields: Partial<IntakeRouteInfo> = {}) =>
@@ -38,7 +38,7 @@ const pushes = (fields: Partial<IntakeRouteInfo> = {}) =>
     id: ruleId('pushes'),
     name: 'Pushes re-review',
     on: ['pull_request.synchronized'],
-    target: { boardKey: 'work', phaseKey: 'pr-review', joinClosedIssue: false, moveToBoardKey: null },
+    target: { boardKey: 'work', phaseKey: 'pr-review', moveToBoardKey: null },
     ...fields,
   });
 
@@ -63,7 +63,6 @@ function serveDryRun(rules: () => IntakeRouteInfo[], stats: Record<string, Parti
             ...stats[entry.id],
           }));
       return HttpResponse.json({
-        evaluator: 'intake-order',
         sampled: 200,
         boards: [
           { boardKey: 'work', name: 'Work', takes: [], lostTo: [], rules: boardRules('work') },
@@ -176,8 +175,8 @@ describe('Rule panel', () => {
     ]);
   });
 
-  it('sends a card-move rule’s cards to another board, keeping the rule on this one and how it joins closed issues', async () => {
-    const { state, sent } = serveRules({ rules: [closed({ target: { ...closed().target, joinClosedIssue: true } })] });
+  it('sends a card-move rule’s cards to another board, keeping the rule on this one', async () => {
+    const { state, sent } = serveRules({ rules: [closed()] });
     serveDryRun(() => state.rules);
     const user = userEvent.setup();
     const { client } = renderPanel({ rule: ruleId('closed') });
@@ -194,7 +193,7 @@ describe('Rule panel', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument());
     await waitForMutationsIdle(client);
     expect(sent.find(request => request.method === 'PATCH')?.body).toMatchObject({
-      target: { boardKey: 'work', phaseKey: 'shipping', moveToBoardKey: 'release', joinClosedIssue: true },
+      target: { boardKey: 'work', phaseKey: 'shipping', moveToBoardKey: 'release' },
       expectedRevision: 1,
     });
     expect(screen.getByRole('combobox', { name: 'Phase' })).toHaveTextContent('Shipping');
@@ -205,7 +204,7 @@ describe('Rule panel', () => {
       id: ruleId('flaky'),
       name: 'Flaky tests go to Triage',
       when: { operator: 'AND', conditions: [{ field: 'item.title', operator: 'contains', value: 'flaky' }] },
-      target: { boardKey: 'work', phaseKey: 'triage', joinClosedIssue: false, moveToBoardKey: null },
+      target: { boardKey: 'work', phaseKey: 'triage', moveToBoardKey: null },
     });
     const { state, sent } = serveRules({ rules: [flaky, everythingElse()] });
     serveDryRun(() => state.rules);
@@ -350,7 +349,6 @@ describe('Rule panel', () => {
           placement: { boardKey: 'work', routeId: ruleId('bugs'), phase: body.boards ? 'planning' : 'triage' },
           reason: null,
           note: null,
-          evaluator: 'intake-order',
           boards: [],
           current: null,
           moves: [],
