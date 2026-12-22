@@ -218,16 +218,18 @@ describe('KnowledgePG importer thread pages on the channel timeline', () => {
       });
       Chat.ops = [
         { op: 'upsert', item: { sourceId: 'channel', title: 'Channel', body: '', sequence: { orderBy: 'timeline' } } },
-        ...['2024-03-01', '2024-01-01', '2024-02-01'].map((day, i): KnowledgeImporterOp => ({
-          op: 'upsert',
-          item: {
-            sourceId: `t${i}`,
-            title: `t${i}`,
-            body: 'thread',
-            parent: 'channel',
-            occurredAt: `${day}T00:00:00.000Z`,
-          },
-        })),
+        ...['2024-03-01', '2024-01-01', '2024-02-01'].map(
+          (day, i): KnowledgeImporterOp => ({
+            op: 'upsert',
+            item: {
+              sourceId: `t${i}`,
+              title: `t${i}`,
+              body: 'thread',
+              parent: 'channel',
+              occurredAt: `${day}T00:00:00.000Z`,
+            },
+          }),
+        ),
       ];
       expect(await knowledge.importers!.run('b1')).toMatchObject({ outcome: 'succeeded' });
       const storage = await knowledge.getStorage();
