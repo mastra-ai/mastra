@@ -1937,6 +1937,34 @@ describe('a thread runs one turn at a time across servers', () => {
       },
       180_000,
     );
+
+    it('stops a turn without a resource, and none of a resource', async () => {
+      const d = await start(engine);
+      d.takesThreadLease = true;
+      const owner = await d.server('owner');
+      const { threadId, resourceId } = d.thread;
+      d.hold('first');
+      owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+      await d.opened('first');
+      const cold = await d.server('cold', { NO_WORKERS: '1' });
+      cold.send({ cmd: 'abort', threadId });
+      expect(await cold.next('abort')).toMatchObject({ aborted: false });
+      expect(d.events('model-close', 'first')).toEqual([]);
+      d.release('first');
+      expect(await owner.next('done')).toMatchObject({ reply: 'noted' });
+
+      d.hold('B');
+      owner.send({ cmd: 'stream', text: 'direct: hello', noResource: true });
+      const done = owner.next('done');
+      await d.opened('B');
+      cold.send({ cmd: 'abort', threadId, resourceId });
+      expect(await cold.next('abort')).toMatchObject({ aborted: false });
+      expect(d.events('model-close', 'B')).toEqual([]);
+      cold.send({ cmd: 'abort', threadId });
+      expect(await cold.next('abort')).toMatchObject({ aborted: true });
+      expect(await d.closed('B')).toMatchObject({ aborted: true });
+      expect((await done).reply).toBe('');
+    }, 180_000);
   });
 
   // With `autoResumeSuspendedTools`, a turn parked on a tool's question waits for the user's next message, which the
