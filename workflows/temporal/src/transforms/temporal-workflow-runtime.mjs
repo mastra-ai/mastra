@@ -262,6 +262,24 @@ export class TemporalExecutionEngine {
     return payload;
   }
 
+  // The run is suspended while a step waits for its resume, also after a parallel step next to it
+  // ended or resumed. A client that waits for the run reads this status.
+  reportStatus(stepResults) {
+    const suspended = [...this.suspendedSteps];
+    this.currentResult = {
+      status: suspended.length > 0 ? 'suspended' : 'running',
+      input: this.initData,
+      state: this.initialState,
+      steps: stepResults,
+      ...(suspended.length > 0 && {
+        suspended: suspended.map(id => [id]),
+        suspendPayload: Object.fromEntries(suspended.map(id => [id, stepResults[id].suspendPayload])),
+        resumeLabels: Object.fromEntries([...this.resumeLabels].map(([label, stepId]) => [label, { stepId }])),
+        ...this.trace,
+      }),
+    };
+  }
+
   // Record steps in the core StepResult shape ({ status, payload, output, startedAt, endedAt }).
   async recordStep(stepResults, id, payload, run, group) {
     const startedAt = Date.now();
@@ -291,18 +309,8 @@ export class TemporalExecutionEngine {
           this.resumeLabels.set(label, id);
         }
       }
-      this.currentResult = {
-        status: 'suspended',
-        input: this.initData,
-        state: this.initialState,
-        steps: stepResults,
-        suspended: [[id]],
-        suspendPayload: { [id]: suspendPayload },
-        resumeLabels: Object.fromEntries([...this.resumeLabels].map(([label, stepId]) => [label, { stepId }])),
-        ...this.trace,
-      };
-
       this.suspendedSteps.add(id);
+      this.reportStatus(stepResults);
       if (group) {
         group.running--;
       }
@@ -334,12 +342,7 @@ export class TemporalExecutionEngine {
           }
         }
       }
-      this.currentResult = {
-        status: 'running',
-        input: this.initData,
-        state: this.initialState,
-        steps: stepResults,
-      };
+      this.reportStatus(stepResults);
       if (this.suspendedSpan) {
         const suspendedSpan = this.suspendedSpan;
         this.suspendedSpan = undefined;
@@ -366,12 +369,7 @@ export class TemporalExecutionEngine {
       startedAt,
       endedAt: Date.now(),
     };
-    this.currentResult = {
-      status: 'running',
-      input: this.initData,
-      state: this.initialState,
-      steps: stepResults,
-    };
+    this.reportStatus(stepResults);
     return output;
   }
 
