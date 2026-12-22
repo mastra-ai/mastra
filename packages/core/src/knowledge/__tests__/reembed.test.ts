@@ -146,7 +146,14 @@ function embedder(state: EmbedderState): MastraEmbeddingModel<string> {
           url: 'https://api.voyageai.com/v1/embeddings',
           requestBodyValues: {},
           statusCode: 400,
-          data: { error: { code: state.rejectionCode === undefined ? 'invalid_input' : state.rejectionCode, type: 'invalid_request_error', param: null, message: state.rejectionCode === null ? 'maximum context length is 8192 tokens' : 'bad request' } },
+          data: {
+            error: {
+              code: state.rejectionCode === undefined ? 'invalid_input' : state.rejectionCode,
+              type: 'invalid_request_error',
+              param: null,
+              message: state.rejectionCode === null ? 'maximum context length is 8192 tokens' : 'bad request',
+            },
+          },
           isRetryable: false,
         });
       }
@@ -314,13 +321,28 @@ describe('Knowledge reembed()', () => {
       await make().reembed(options);
       expect(batches.flat().filter(text => text !== 'dimension')).toEqual(saved);
     });
+    it('does not accept a stale rejection after an edit publishes a new revision', async () => {
+      await seedLongPage();
+      state.reject = 'Section 4.';
+      const onRejectedInput = vi.fn();
+      state.beforeEmbed = async () => {
+        if (!batches.at(-1)?.some(text => text.includes('Section 4.'))) return;
+        state.beforeEmbed = undefined;
+        await make().upsertPage({ scope: 'org:busy', path: 'long', name: 'Edited', body: 'Current' });
+      };
+      await expect(make(2, 100000).reembed({ scope: 'org:busy', onRejectedInput })).rejects.toThrow(/Source changed/);
+      expect(onRejectedInput).not.toHaveBeenCalled();
+      expect(vector.ids()).toHaveLength(1);
+    });
     it('removes already published chunks before accepting a later rejection', async () => {
       await seedLongPage();
       const [page] = await pageIds('org:busy');
       state.reject = 'Section 4.';
       const observed: string[][] = [];
       const result = await make(2, 100000).reembed({
-        onRejectedInput: () => { observed.push(vector.sources()); },
+        onRejectedInput: () => {
+          observed.push(vector.sources());
+        },
       });
       expect(batches.filter(b => b.some(v => v.includes('Long'))).length).toBeGreaterThan(1);
       expect(result.failed).toEqual([]);
