@@ -108,6 +108,29 @@ describe('a tool message added again with the same id, call and state but anothe
     expect(results(list.clear.response.db())).toEqual(['text', 'redacted']);
   });
 
+  it('keeps a background result that finished after a processor copied its message', () => {
+    const copyOf = (status: 'running' | 'completed', text: string) => {
+      const copy = toolMessage(status);
+      copy.content.parts.push({
+        type: 'tool-invocation',
+        toolInvocation: { state: 'result', toolCallId: 'call-2', toolName: 'lookup', args: { q: 'b' }, result: text },
+      });
+      copy.content.parts[1]!.providerMetadata = { mastra: { backgroundTask: { taskId: 'task-1', status } } };
+      return copy;
+    };
+    const list = new MessageList();
+    list.add(copyOf('completed', 'secret'), 'response');
+    list.add(copyOf('running', 'redacted'), 'response', { merge: false });
+
+    expect(results(list.get.all.db())).toEqual(['text', 'completed', 'redacted']);
+    const [saved, ...others] = list.clear.response.db();
+    expect(others).toEqual([]);
+    expect(results([saved!])).toEqual(['text', 'completed', 'redacted']);
+    expect(saved!.content.parts[1]!.providerMetadata).toMatchObject({
+      mastra: { backgroundTask: { status: 'completed' } },
+    });
+  });
+
   it('keeps the stored result when the later copy is input, which a client can edit', () => {
     const list = new MessageList();
     list.add(toolMessage('stored'), 'memory');
