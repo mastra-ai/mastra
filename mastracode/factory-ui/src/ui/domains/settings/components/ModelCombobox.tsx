@@ -1,7 +1,8 @@
 import { MODEL_ID_PATTERN } from '@internal/factory-contract';
+import { compareNewestModels } from '@mastra/core/llm/model-order';
 import { Combobox } from '@mastra/playground-ui/components/Combobox';
 import type { ComboboxOption, ComboboxSingleProps } from '@mastra/playground-ui/components/Combobox';
-import { compareModelReleaseDates, formatModelName } from '@mastra/playground-ui/utils/model';
+import { formatModelName } from '@mastra/playground-ui/utils/model';
 import { useMemo, useState } from 'react';
 
 import type { AvailableModelOption } from '../../../../hooks/useAvailableModels';
@@ -89,12 +90,7 @@ export function ModelCombobox({
   const options = useMemo(() => {
     const catalog = models
       .filter(m => !m.deprecated || m.id === value)
-      .toSorted(
-        (a, b) =>
-          a.provider.localeCompare(b.provider) ||
-          compareModelReleaseDates(a.releaseDate, b.releaseDate) ||
-          a.id.localeCompare(b.id),
-      )
+      .toSorted((a, b) => a.provider.localeCompare(b.provider) || compareNewestModels(a, b))
       .map(m => modelOption(m.id, m.provider));
     const known = new Set(catalog.map(o => o.value));
     const autoChoice = autoEffectiveModelId === undefined ? [] : [autoOption(autoEffectiveModelId)];

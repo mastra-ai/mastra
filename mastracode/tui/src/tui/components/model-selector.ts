@@ -5,6 +5,7 @@
 import { decodeKittyPrintable, fuzzyFilter, getKeybindings, matchesKey } from '@earendil-works/pi-tui';
 import type { Component, Focusable, TUI } from '@earendil-works/pi-tui';
 import { parseCodexModelSelection } from '@mastra/code-sdk/providers/model-ids';
+import { compareNewestModels } from '@mastra/core/llm/model-order';
 import type { MouseAware, MousePoint, MouseTarget } from '../mouse/hit-test.js';
 import { theme } from '../theme.js';
 import type { ListWindow } from './list-window.js';
@@ -29,6 +30,10 @@ export interface ModelItem {
   apiKeyEnvVar?: string;
   /** Number of times this model has been selected (for ranking) */
   useCount?: number;
+  /** ISO release date, when the catalog has one */
+  releaseDate?: string;
+  /** Due to be retired: listed only while it is the current model */
+  deprecated?: boolean;
   /** Optional label shown instead of the model ID */
   displayName?: string;
 }
@@ -75,6 +80,19 @@ export function makeCustomModelItem(id: string, models: ModelItem[]): ModelItem 
     hasApiKey: sibling?.hasApiKey ?? false,
     apiKeyEnvVar: sibling?.apiKeyEnvVar,
   };
+}
+
+/** The lab prefix of a router's model name: `anthropic/` in `anthropic/claude-opus-5`. */
+const labPrefix = (model: ModelItem) => model.modelName.slice(0, model.modelName.lastIndexOf('/') + 1);
+
+/** Typing a model's whole name picks that model: `gpt-5` is not outranked by the newer `gpt-5.5`. */
+function exactMatchFirst(models: ModelItem[], query: string): ModelItem[] {
+  const typed = query.trim().toLowerCase();
+  const isExact = (model: ModelItem) =>
+    [model.id, model.modelName, model.modelName.slice(labPrefix(model).length)].some(
+      name => name.toLowerCase() === typed,
+    );
+  return models.toSorted((a, b) => Number(isExact(b)) - Number(isExact(a)));
 }
 
 const MASTRACODE_GATEWAY_PREFIX = 'mastracode/';
@@ -135,7 +153,10 @@ export class ModelSelectorComponent implements Component, Focusable, Filterable,
       options.currentModelId && !models.some(model => model.id === options.currentModelId)
         ? parseCodexModelSelection(options.currentModelId).modelId
         : options.currentModelId;
-    this.allModels = this.sortModels(models, this.currentModelId);
+    this.allModels = this.sortModels(
+      models.filter(model => !model.deprecated || model.id === this.currentModelId),
+      this.currentModelId,
+    );
     this.onSelectCallback = options.onSelect;
     this.onCancelCallback = options.onCancel;
     this.filteredModels = this.allModels;
@@ -175,7 +196,10 @@ export class ModelSelectorComponent implements Component, Focusable, Filterable,
     // Apply fuzzy filter if there's a query, otherwise show all
     // Sorting already puts models with API keys first
     this.filteredModels = query
-      ? fuzzyFilter(this.allModels, query, m => `${m.displayName ?? ''} ${m.id} ${m.provider} ${m.modelName}`)
+      ? exactMatchFirst(
+          fuzzyFilter(this.allModels, query, m => `${m.displayName ?? ''} ${m.id} ${m.provider} ${m.modelName}`),
+          query,
+        )
       : this.allModels;
 
     // Show "Use: query" only for a complete provider/model-shaped ID.
@@ -194,7 +218,7 @@ export class ModelSelectorComponent implements Component, Focusable, Filterable,
   private sortModels(models: ModelItem[], currentModelId?: string): ModelItem[] {
     const sorted = [...models];
 
-    // Sort: current first, then API key available, then by use count (desc), then alphabetical
+    // Sort: current first, then API key available, then by use count (desc), then newest first within each lab
     sorted.sort((a, b) => {
       // Current model always first
       const aIsCurrent = a.id === currentModelId;
@@ -215,8 +239,11 @@ export class ModelSelectorComponent implements Component, Focusable, Filterable,
       const providerCompare = a.provider.localeCompare(b.provider);
       if (providerCompare !== 0) return providerCompare;
 
-      // Then by model name
-      return a.modelName.localeCompare(b.modelName);
+      // Then by lab, for routers that resell several
+      const labCompare = labPrefix(a).localeCompare(labPrefix(b));
+      if (labCompare !== 0) return labCompare;
+
+      return compareNewestModels(a, b);
     });
 
     return this.keepFastEntriesNextToStandard(sorted, currentModelId);

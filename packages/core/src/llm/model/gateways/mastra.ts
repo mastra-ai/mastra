@@ -9,6 +9,7 @@ import { MastraModelGateway } from './base.js';
 import type { ProviderConfig, GatewayLanguageModel } from './base.js';
 import { GATEWAY_AUTH_HEADER, MASTRA_USER_AGENT } from './constants.js';
 import { CATALOG_REFRESH_MS, CATALOG_RETRY_MS, RefreshingCache } from './refreshing-cache.js';
+import { registryFacts } from './registry-facts.js';
 
 export interface MastraGatewayConfig {
   apiKey?: string;
@@ -62,25 +63,6 @@ function withGatewayProviderTools(
   model.doGenerate = async options => doGenerate(prepareToolsForMastraGateway(options, routerId));
   model.doStream = async options => doStream(prepareToolsForMastraGateway(options, routerId));
   return markMastraGatewayChatModel(model) as unknown as GatewayLanguageModel;
-}
-
-/**
- * What models.dev knows about the models on offer. The gateway decides which models a key can call, but its v2 list says
- * nothing more about them: without release dates pickers can't tell a family's newest model from its oldest. Its ids are
- * OpenRouter's, so that registry entry describes them. A model the registry doesn't know yet has no facts.
- */
-function registryFacts(models: string[]): Pick<ProviderConfig, 'modelReleaseDates' | 'deprecatedModels'> {
-  const { modelReleaseDates = {}, deprecatedModels = [] }: Partial<ProviderConfig> =
-    PROVIDER_REGISTRY['openrouter'] ?? {};
-  const dated = models.flatMap(id =>
-    Object.hasOwn(modelReleaseDates, id) ? [[id, modelReleaseDates[id]!] as const] : [],
-  );
-  const offered = new Set(models);
-  const deprecated = deprecatedModels.filter(id => offered.has(id));
-  return {
-    modelReleaseDates: dated.length > 0 ? Object.fromEntries(dated) : undefined,
-    deprecatedModels: deprecated.length > 0 ? deprecated : undefined,
-  };
 }
 
 /** The Gateway answered `/v1/models` with an error status. */
@@ -180,7 +162,8 @@ export class MastraGateway extends MastraModelGateway {
         name: 'Gateway',
         gateway: 'mastra',
         models: [...models],
-        ...registryFacts(models),
+        // The gateway's ids are OpenRouter's.
+        ...registryFacts(models, modelId => ({ provider: 'openrouter', modelId })),
         docUrl: 'https://mastra.ai/docs/gateway',
       },
     };

@@ -208,11 +208,11 @@ describe('Fast entries next to their standard model', () => {
         .filter(line => line.startsWith('openai/'));
 
     const expected = [
+      'openai/gpt-5.5',
+      'openai/gpt-5.5:fast',
       'openai/gpt-5.4',
       'openai/gpt-5.4:fast',
       'openai/gpt-5.4-mini',
-      'openai/gpt-5.5',
-      'openai/gpt-5.5:fast',
       'openai/gpt-6.2-sol',
       'openai/gpt-6.2-sol:fast',
     ];
@@ -318,5 +318,97 @@ describe('MastraCode gateway catalog models', () => {
     expect(screen()).toContain('Use: acme-local/gemma-5');
     selector.handleInput('\r');
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'acme-local/gemma-5' }));
+  });
+});
+
+describe('model order', () => {
+  const netlify = (modelName: string, releaseDate?: string) => ({
+    id: `netlify/${modelName}`,
+    provider: 'netlify',
+    modelName,
+    hasApiKey: false,
+    apiKeyEnvVar: 'NETLIFY_TOKEN',
+    releaseDate,
+  });
+  const rows = (models: ModelItem[], currentModelId?: string) =>
+    new ModelSelectorComponent({
+      tui: { requestRender: vi.fn() } as unknown as TUI,
+      models,
+      currentModelId,
+      onSelect: vi.fn(),
+      onCancel: vi.fn(),
+    })
+      .render(100)
+      .flatMap(line => stripAnsi(line).match(/[\w-]+\/\S+/) ?? []);
+
+  it("lists each lab's newest models first", () => {
+    expect(
+      rows([
+        netlify('anthropic/claude-fable-5', '2026-06-07'),
+        netlify('anthropic/claude-fable-5-2', '2026-11-09'),
+        netlify('anthropic/claude-opus-4-5-20251101', '2025-11-24'),
+        netlify('anthropic/claude-opus-5-6', '2026-12-21'),
+        netlify('openai/gpt-5.4', '2026-03-05'),
+        netlify('openai/gpt-6-sol', '2026-05-01'),
+      ]),
+    ).toEqual([
+      'netlify/anthropic/claude-opus-5-6',
+      'netlify/anthropic/claude-fable-5-2',
+      'netlify/anthropic/claude-fable-5',
+      'netlify/anthropic/claude-opus-4-5-20251101',
+      'netlify/openai/gpt-6-sol',
+      'netlify/openai/gpt-5.4',
+    ]);
+  });
+
+  it("puts a family's newest version first when there are no dates", () => {
+    expect(
+      rows([
+        netlify('anthropic/claude-fable-5'),
+        netlify('anthropic/claude-fable-5-1'),
+        netlify('anthropic/claude-fable-5-2'),
+      ]),
+    ).toEqual([
+      'netlify/anthropic/claude-fable-5-2',
+      'netlify/anthropic/claude-fable-5-1',
+      'netlify/anthropic/claude-fable-5',
+    ]);
+  });
+
+  it('still puts the models you use most ahead of newer ones', () => {
+    const used = { ...netlify('anthropic/claude-fable-5', '2026-06-07'), useCount: 3 };
+    expect(rows([netlify('anthropic/claude-opus-5-6', '2026-12-21'), used])).toEqual([
+      'netlify/anthropic/claude-fable-5',
+      'netlify/anthropic/claude-opus-5-6',
+    ]);
+  });
+
+  it.each(['claude-fable-5', 'netlify/anthropic/claude-fable-5'])(
+    'given %s typed in full, selects it over a newer model that also matches',
+    typed => {
+      const onSelect = vi.fn();
+      const selector = new ModelSelectorComponent({
+        tui: { requestRender: vi.fn() } as unknown as TUI,
+        models: [
+          netlify('anthropic/claude-fable-5', '2026-06-07'),
+          netlify('anthropic/claude-fable-5-2', '2026-11-09'),
+        ],
+        onSelect,
+        onCancel: vi.fn(),
+      });
+      selector.setFilter(typed);
+      selector.handleInput('\r');
+      // The catalog's own row, which knows which key the provider needs.
+      expect(onSelect).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'netlify/anthropic/claude-fable-5', releaseDate: '2026-06-07' }),
+      );
+    },
+  );
+
+  it('leaves deprecated models out, except the one in use', () => {
+    const retired = { ...netlify('anthropic/claude-opus-4-5', '2025-11-24'), deprecated: true };
+    const current = netlify('anthropic/claude-opus-5-6', '2026-12-21');
+    expect(rows([retired, current])).toEqual([current.id]);
+    expect(rows([retired, current], retired.id)).toEqual([retired.id, current.id]);
   });
 });

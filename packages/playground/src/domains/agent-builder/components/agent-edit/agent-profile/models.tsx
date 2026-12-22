@@ -1,3 +1,4 @@
+import { compareNewestModels } from '@mastra/core/llm/model-order';
 import { SearchInput } from '@mastra/playground-ui/components/SearchInput';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { ProviderLogo, cleanProviderId } from '@mastra/playground-ui/domains/llm';
@@ -5,7 +6,6 @@ import { IconExclamationTriangle } from '@mastra/playground-ui/icons/central/Ico
 import { IconLock } from '@mastra/playground-ui/icons/central/IconLock';
 import { raisedSurfaceStyle } from '@mastra/playground-ui/primitives/raised-surface';
 import { cn } from '@mastra/playground-ui/utils/cn';
-import { compareModelReleaseDates } from '@mastra/playground-ui/utils/model';
 import { useMemo, useState } from 'react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import type { AgentBuilderEditFormValues } from '../../../schemas';
@@ -308,9 +308,7 @@ function groupModelsByProvider(
   }
 
   for (const group of groupsById.values()) {
-    group.models.sort(
-      (a, b) => compareModelReleaseDates(a.releaseDate, b.releaseDate) || a.model.localeCompare(b.model),
-    );
+    group.models.sort((a, b) => compareNewestModels({ ...a, id: a.model }, { ...b, id: b.model }));
   }
 
   return Array.from(groupsById.values()).sort((a, b) => {

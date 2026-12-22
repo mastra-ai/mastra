@@ -1,5 +1,6 @@
+import { compareModelVersions, compareNewestModels, modelFamilyKey } from '@mastra/core/llm/model-order';
 import type { ModelPickerFeatured, ModelPickerModel, ModelPickerProvider } from './model-picker-types';
-import { compareModelReleaseDates, formatProviderName } from '@/utils/model';
+import { formatProviderName } from '@/utils/model';
 
 /**
  * Each lab's headline families, in the order people reach for them; the picker lists the newest version of each, labs
@@ -39,8 +40,6 @@ const LAB_BY_NAME: [RegExp, string][] = [
   [/^(mistral|magistral|codestral|devstral)-/, 'mistral'],
 ];
 
-const DATE_SUFFIX = /(-\d{8}|-\d{4}-\d{2}-\d{2})$/;
-
 /** A `~lab/family-latest` alias: it follows its family's newest version. */
 export const isModelAlias = (modelId: string) => /(^|\/)~/.test(modelId);
 
@@ -61,10 +60,6 @@ export function modelLab(providerId: string, modelId: string) {
 
 export const labName = (lab: string) => formatProviderName(lab);
 
-/** A model's id as its lab's families are matched against: no lab, no `~`, no date, `.` as `-`. */
-const familyKey = (modelId: string) =>
-  (modelId.split('/').pop() ?? modelId).replace(/^~/, '').toLowerCase().replace(DATE_SUFFIX, '').replace(/\./g, '-');
-
 export interface ModelPickerEntry {
   model: ModelPickerModel;
   lab: string;
@@ -76,34 +71,7 @@ export interface ModelPickerLab {
   entries: ModelPickerEntry[];
 }
 
-/**
- * The version in a model's id: `claude-opus-5-6` is [5, 0.6]. Minors read as decimals, as labs number them: Grok 4.20
- * came out before Grok 4.3. Four digits or more are a snapshot's date (`kimi-k2-0905`), not a version.
- */
-function modelVersion(modelId: string): number[] {
-  const [major, ...minors] = (familyKey(modelId).match(/\d+/g) ?? []).filter(digits => digits.length < 4);
-  return major ? [Number(major), ...minors.map(minor => Number(`0.${minor}`))] : [];
-}
-
-/** Compares two ids by the version they name, newest first. Only meaningful within a family. */
-function compareVersions(a: string, b: string): number {
-  const [aVersion, bVersion] = [modelVersion(a), modelVersion(b)];
-  for (let i = 0; i < Math.max(aVersion.length, bVersion.length); i++) {
-    const difference = (bVersion[i] ?? -1) - (aVersion[i] ?? -1);
-    if (difference) return difference;
-  }
-  return 0;
-}
-
-/** An id without its version, so versions of a family sort together: `gpt-5.6-sol` and `gpt-6-sol` are `gpt-sol`. */
-const familyName = (modelId: string) => familyKey(modelId).replace(/[\d-]+/g, '-');
-
-/** Newest first; undated models follow by family, each family's newest version first. */
-export const byNewest = (a: ModelPickerEntry, b: ModelPickerEntry) =>
-  compareModelReleaseDates(a.model.releaseDate, b.model.releaseDate) ||
-  familyName(a.model.id).localeCompare(familyName(b.model.id)) ||
-  compareVersions(a.model.id, b.model.id) ||
-  a.model.id.localeCompare(b.model.id);
+export const byNewest = (a: ModelPickerEntry, b: ModelPickerEntry) => compareNewestModels(a.model, b.model);
 
 const isDated = (entry: ModelPickerEntry) => Number.isFinite(Date.parse(entry.model.releaseDate ?? ''));
 
@@ -113,9 +81,11 @@ const isDated = (entry: ModelPickerEntry) => Number.isFinite(Date.parse(entry.mo
  */
 function newestInFamily(family: ModelPickerEntry[]): ModelPickerEntry | undefined {
   const dated = family.find(isDated);
-  const [undated] = family.filter(entry => !isDated(entry)).sort((a, b) => compareVersions(a.model.id, b.model.id));
+  const [undated] = family
+    .filter(entry => !isDated(entry))
+    .sort((a, b) => compareModelVersions(a.model.id, b.model.id));
   if (!dated || !undated) return dated ?? undated;
-  return compareVersions(undated.model.id, dated.model.id) < 0 ? undated : dated;
+  return compareModelVersions(undated.model.id, dated.model.id) < 0 ? undated : dated;
 }
 
 /** Entries by lab, each newest first: featured labs in their order, then the rest by size and name. */
@@ -150,7 +120,7 @@ export function featuredEntries(lab: ModelPickerLab, featured: ModelPickerFeatur
       models.filter(entry => {
         // A host's `g` or `y` pattern keeps its place between tests: each test starts from the top.
         family.lastIndex = 0;
-        return family.test(familyKey(entry.model.id));
+        return family.test(modelFamilyKey(entry.model.id));
       }),
     );
     if (newest && !picks.includes(newest)) picks.push(newest);
