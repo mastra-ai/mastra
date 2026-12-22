@@ -20,6 +20,7 @@ import type {
 } from '../storage/domains/source-control/base.js';
 import { resolveEnvironmentRepositories } from './environment-repositories.js';
 import { seedSessionOrg } from './org-seed.js';
+import { markModelUnchosen } from './unchosen-model.js';
 
 type FactorySession = Awaited<ReturnType<AgentController<MastraCodeState>['createSession']>>;
 
@@ -376,7 +377,11 @@ export async function hydrateFactorySession(
     selectedModelId = await resolveTenantProviderDefaultModel(tenant, modeModelId);
     if (!selectedModelId && modeModelId) {
       // The built-in default is a model nobody chose, so it only runs on a provider the session can use.
-      if (!(await tenantCanUseModel(tenant, modeModelId))) throw missingModelError(args);
+      if (!(await tenantCanUseModel(tenant, modeModelId))) {
+        // A channel still answers after this error, on the built-in model, so its reply can say why.
+        await markModelUnchosen(session, modeModelId);
+        throw missingModelError(args);
+      }
       selectedModelId = modeModelId;
     }
   }
