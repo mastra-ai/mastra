@@ -1400,25 +1400,44 @@ describe('approvalHold: a message while a run waits on an approval', () => {
   });
 
   it.each([
-    ['the person who asked, on a private card', 'alice', true, true],
-    ['the person who asked, on a card everyone sees', 'alice', false, false],
-    ['anyone else, on a private card', 'bob', true, false],
+    ['the person who asked, on a private card', 'alice', true, true, false],
+    ['the person who asked, on a requester-only card everyone sees', 'alice', false, false, false],
+    ['anyone else, on a private card', 'bob', true, false, true],
+    ['anyone else, on a requester-only card everyone sees', 'bob', false, false, true],
   ])(
-    'without approvalHold, a message from %s declines it only when the requester may have lost it',
-    async (_label, sender, isPrivate, declines) => {
+    'without approvalHold, a message from %s declines it only when the requester may have lost it, and tells anyone else who it waits on',
+    async (_label, sender, isPrivate, declines, told) => {
       vi.useFakeTimers({ toFake: ['Date'] });
       const { channels, notices, write } = await waiting([
         user('ask', 0, 'alice'),
         pendingToolCall('approval', 1, 'call-1', 'run-1'),
       ]);
-      (channels as any).pendingApprovalCards.set('call-1', { private: isPrivate, startedAt: asked });
+      (channels as any).pendingApprovalCards.set('call-1', {
+        private: isPrivate,
+        requesterOnly: true,
+        startedAt: asked,
+      });
 
       await write(sender, asked + 1_000, { hold: false });
 
       expect(channels.decisions).toEqual(declines ? [{ kind: 'deny', toolCallId: 'call-1', runId: 'run-1' }] : []);
-      expect(notices).toEqual([]);
+      expect(notices).toEqual(told ? [{ user: 'bob', text: 'Waiting on <@alice> to answer the refund request.' }] : []);
     },
   );
+
+  it('without approvalHold, says nothing to anyone about a card everyone may answer', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { channels, notices, write } = await waiting([
+      user('ask', 0, 'alice'),
+      pendingToolCall('approval', 1, 'call-1', 'run-1'),
+    ]);
+    (channels as any).pendingApprovalCards.set('call-1', { private: false, requesterOnly: false, startedAt: asked });
+
+    await write('bob', asked + 1_000, { hold: false });
+
+    expect(channels.decisions).toEqual([]);
+    expect(notices).toEqual([]);
+  });
 
   it('does nothing once the approval has been answered', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });

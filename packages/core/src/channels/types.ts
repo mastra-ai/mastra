@@ -179,9 +179,10 @@ export interface ChannelAdapterBaseConfig {
    * card was posted; after that, their message declines the approval too.
    * Checked when a message arrives, so nothing happens in a thread nobody writes in.
    *
-   * Even unset, the person who asked moves on from a `visibility: 'requester'`
-   * card by writing again, since Slack drops ephemeral messages when they reload
-   * and they may no longer see it.
+   * Even unset, a `visibility: 'requester'` card keeps the thread moving: the
+   * person who asked moves on from a private one by writing again (Slack drops
+   * ephemeral messages when they reload), and anyone else who writes or presses
+   * its buttons is told privately who the run waits on.
    */
   approvalHold?: { ms: number };
 

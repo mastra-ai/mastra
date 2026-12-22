@@ -1274,6 +1274,9 @@ describe('AgentChannels', () => {
         const dispatchDecline = vi.fn().mockResolvedValue(undefined);
         (channels as any).dispatchApproval = dispatchApproval;
         (channels as any).dispatchDecline = dispatchDecline;
+        (adapter as any).postEphemeral = vi
+          .fn()
+          .mockResolvedValue({ id: 'e1', threadId: 'channel-1:thread-1', raw: {} });
         const click = (actionId: string, userId: string, value?: string) =>
           (channels.sdk as any).processAction({
             ...makeActionEvent(adapter, actionId),
@@ -1374,6 +1377,13 @@ describe('AgentChannels', () => {
 
         await ctx.click(action, 'bob');
         expect(ctx[dispatch]).not.toHaveBeenCalled();
+        // Bob is told, privately, whose answer the card waits on.
+        expect(ctx.adapter.postEphemeral).toHaveBeenCalledWith(
+          'channel-1:thread-1',
+          'bob',
+          { markdown: expect.stringContaining('Waiting on') },
+          { fallbackToDM: true },
+        );
 
         await ctx.click(action, 'alice');
         expect(ctx[dispatch]).toHaveBeenCalledTimes(1);

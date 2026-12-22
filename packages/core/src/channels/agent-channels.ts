@@ -1039,6 +1039,7 @@ export class AgentChannels {
                   ...actionEventContext,
                   requesterId: cardAnswerer,
                 });
+                await this.tellWaiting(chatThread, actorId, cardAnswerer, [toolName ?? posted?.toolName ?? 'tool']);
                 return;
               }
               if (requesterOnly && requesterId && actorId && requesterId !== actorId) {
@@ -2061,9 +2062,10 @@ export class AgentChannels {
     // Otherwise pass the parts array directly — both shapes match AgentSignalContents.
     const signalContents: AgentSignalContents = parts.length === 1 && parts[0]?.type === 'text' ? parts[0].text : parts;
 
-    // Without `approvalHold` this still lets the requester move on from a private card they may
-    // have lost (Slack drops ephemeral messages on reload), so a thread is never stuck on it.
-    if (adapterConfig?.approvalHold || this.hasPrivateApprovalCards()) {
+    // Without `approvalHold`, a requester-only card still tells others who the run waits on, and
+    // lets the requester move on from a private card they may have lost (Slack drops ephemeral
+    // messages on reload), so a thread is never stuck on it.
+    if (adapterConfig?.approvalHold || this.hasRequesterOnlyApprovalCards()) {
       await this.answerHeldApproval({
         mastra,
         chatThread,
@@ -2108,7 +2110,10 @@ export class AgentChannels {
     chatThread: Thread;
     platform: string;
     sender: string | undefined;
-    /** `approvalHold.ms`; unset, only the requester moving on from a private card declines it. */
+    /**
+     * `approvalHold.ms`. Unset, only the requester moving on from a private card declines it, and
+     * anyone else writing while a requester-only card waits is told who it waits on.
+     */
     holdMs: number | undefined;
     requestContext: RequestContext;
     memory: { thread: string; resource: string };
@@ -2117,20 +2122,18 @@ export class AgentChannels {
       const held = await this.heldApprovals({ mastra, threadId: memory.thread, platform });
       if (!held) return;
       const movedOn = !!sender && sender === held.requesterId;
+      const tools = held.approvals.map(a => a.toolName);
       if (holdMs === undefined) {
-        const privateCard = held.approvals.some(a => this.pendingApprovalCards.get(a.toolCallId)?.private);
-        if (!movedOn || !privateCard) return;
+        const cards = held.approvals.map(a => this.pendingApprovalCards.get(a.toolCallId));
+        if (!movedOn) {
+          if (sender && cards.some(card => card?.requesterOnly)) {
+            await this.tellWaiting(chatThread, sender, held.requesterId, tools);
+          }
+          return;
+        }
+        if (!cards.some(card => card?.private)) return;
       } else if (!movedOn && Date.now() - held.since < holdMs) {
-        if (!sender) return;
-        const who = held.requesterId ? chatThread.mentionUser(held.requesterId) : 'the person who asked';
-        const tools = held.approvals.map(a => stripToolPrefix(a.toolName)).join(', ');
-        await chatThread.postEphemeral(
-          sender,
-          { markdown: `Waiting on ${who} to answer the ${tools} request.` },
-          {
-            fallbackToDM: true,
-          },
-        );
+        if (sender) await this.tellWaiting(chatThread, sender, held.requesterId, tools);
         return;
       }
       for (const { toolCallId, runId } of held.approvals) {
@@ -2147,10 +2150,35 @@ export class AgentChannels {
     }
   }
 
-  /** Whether this instance holds any approval card shown only to its requester. */
-  private hasPrivateApprovalCards(): boolean {
-    for (const card of this.pendingApprovalCards.values()) if (card.private) return true;
+  /** Whether this instance holds any approval card that only its requester may answer. */
+  private hasRequesterOnlyApprovalCards(): boolean {
+    for (const card of this.pendingApprovalCards.values()) if (card.requesterOnly) return true;
     return false;
+  }
+
+  /**
+   * Tells `user`, privately, which person the run waits on. A DM where the platform has no
+   * ephemeral messages is fine here: the note has no buttons to resume anything from.
+   */
+  private async tellWaiting(
+    chatThread: Pick<Thread, 'mentionUser' | 'postEphemeral'>,
+    user: string,
+    requesterId: string | undefined,
+    toolNames: string[],
+  ): Promise<void> {
+    const who = requesterId ? chatThread.mentionUser(requesterId) : 'the person who asked';
+    const tools = toolNames.map(stripToolPrefix).join(', ');
+    try {
+      await chatThread.postEphemeral(
+        user,
+        { markdown: `Waiting on ${who} to answer the ${tools} request.` },
+        {
+          fallbackToDM: true,
+        },
+      );
+    } catch (err) {
+      this.log('debug', 'Could not tell a user who the run waits on', { error: err });
+    }
   }
 
   /**
