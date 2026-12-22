@@ -1,16 +1,19 @@
 import {
   Knowledge,
   KnowledgeImporterHostConflictError,
+  KnowledgeImporterHostError,
   createKnowledgeImporterHost,
   knowledgeImporterFlushDigest,
+  validateKnowledgePageRecord,
 } from '@mastra/core/knowledge';
 import type {
+  KnowledgeImporterHostOptions,
   KnowledgeImporterOp,
   KnowledgeImporterRunBinding,
   KnowledgeImporterServiceHost,
 } from '@mastra/core/knowledge';
-import type { MastraCompositeStore } from '@mastra/core/storage';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { KnowledgePropertySchema, MastraCompositeStore } from '@mastra/core/storage';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { KnowledgeImporterHostFixture } from './importer-host';
 
@@ -88,6 +91,84 @@ export function createKnowledgeHostedImporterHostTests(
   });
 
   const conflict = (code: string) => ({ name: KnowledgeImporterHostConflictError.name, code });
+
+  describe('service importer host: current schemas', () => {
+    it('reads the schemas in force inside each flush of a run that started before they changed', async () => {
+      const define = (properties: Record<string, { type: 'number' | 'string' }>): KnowledgePropertySchema => ({
+        strict: true,
+        revision: 'v1',
+        types: { ticket: { propertiesSchema: { type: 'object', properties, required: ['count'] } } },
+      });
+      const before = define({ count: { type: 'number' } });
+      const after = define({ count: { type: 'number' }, note: { type: 'string' } });
+      const knowledge = new Knowledge({
+        scopes: { 'docs:$orgId': {} },
+        storage: fixture.storage,
+        propertySchemas: { tickets: before },
+      });
+      const store = await knowledge.getStorage();
+      let live: Awaited<ReturnType<NonNullable<KnowledgeImporterHostOptions['currentSchemas']>>> = {
+        propertySchemas: { tickets: before },
+      };
+      const currentSchemas = vi.fn(async () => live);
+      const host = createKnowledgeImporterHost(knowledge, { bindings: [binding], leaseMs: 60_000, currentSchemas });
+      const run = await start(host);
+      let seq = 0;
+      const send = async (properties: Record<string, unknown>) => {
+        const facts = { type: 'ticket', properties };
+        const flushOps: KnowledgeImporterOp[] = [
+          {
+            op: 'upsert',
+            item: { sourceId: 'p1', title: 'P1', body: JSON.stringify(properties), schema: 'tickets', ...facts },
+          },
+          {
+            op: 'declare',
+            item: { sourceId: 'log', title: 'Log', sequence: { orderBy: 'position', itemSchema: 'tickets' } },
+          },
+          { op: 'sequenceItem', sequence: 'log', sequenceItem: { externalId: 'i1', title: 'I1', ...facts } },
+        ];
+        return host.flush({
+          runId: run.runId,
+          generation: run.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops: flushOps }),
+          ops: flushOps,
+        });
+      };
+      const read = async () => {
+        const [scope] = await store.getScopesByAddress(['docs:acme']);
+        const { pages } = await store.listPages({ read: 'all', scopeId: scope!.id });
+        const log = pages.find(page => page.name === 'Log');
+        const items = log && (await store.sequences!.listItems({ sequenceId: log.id, read: 'all', limit: 10 }));
+        return { page: pages.find(page => page.name === 'P1'), item: items?.items.find(item => item.title === 'I1') };
+      };
+
+      expect((await send({ count: 1 })).refused).toEqual([]);
+      const { page } = await read();
+      const fresh = await validateKnowledgePageRecord({
+        storage: store,
+        propertySchemas: { tickets: after },
+        input: { schema: 'tickets', type: 'ticket', properties: { count: 1 } },
+      });
+      live = {
+        propertySchemas: { tickets: after },
+        schemaPredecessors: {
+          tickets: { current: fresh!.schemaBinding!.fingerprint, bindings: [page!.schemaBinding!] },
+        },
+      };
+      const properties = { count: 2, note: 'new field' };
+      expect((await send(properties)).refused).toEqual([]);
+      expect(await read()).toMatchObject({
+        page: { properties, schemaBinding: page!.schemaBinding },
+        item: { properties },
+      });
+
+      currentSchemas.mockRejectedValueOnce(new KnowledgeImporterHostError('Configuration is busy.', 503));
+      await expect(send({ count: 3 })).rejects.toMatchObject({ status: 503 });
+      expect(await read()).toMatchObject({ page: { properties }, item: { properties } });
+      expect(currentSchemas).toHaveBeenCalledTimes(3);
+    });
+  });
 
   describe('service importer host: lease (S1)', () => {
     it('admits heartbeats, flushes and finish while the lease is renewed', async () => {
