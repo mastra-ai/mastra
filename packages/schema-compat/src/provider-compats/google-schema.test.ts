@@ -536,3 +536,26 @@ describe('Gemini schema rules: schema shape', () => {
     expect('issues' in bad && bad.issues?.length).toBe(2);
   });
 });
+
+it('inlines named references for Google v1 without changing current providers', () => {
+  const model = {
+    provider: 'google',
+    modelId: 'gemini-2.5-flash',
+    supportsStructuredOutputs: false,
+    specificationVersion: 'v1',
+  };
+  const ref = { $ref: '#/definitions/Category' };
+  const schema: JSONSchema7 = {
+    type: 'object',
+    properties: { category: ref },
+    definitions: {
+      Category: { type: 'object', properties: { name: { type: 'string' }, children: { type: 'array', items: ref } } },
+    },
+  };
+  expect(sent(schema).properties.category).toEqual(ref);
+  const legacy = new GoogleSchemaCompatLayer(model).processToJSONSchema(toStandardSchema(schema));
+  expect(legacy.properties?.category).toEqual({
+    type: 'object',
+    properties: { name: { type: 'string' }, children: { type: 'array', items: { type: 'object' } } },
+  });
+});
