@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,12 +13,10 @@ const { capture, flush, PostHog } = vi.hoisted(() => {
 });
 
 vi.mock('posthog-node', () => ({ PostHog }));
-vi.mock('node:child_process', { spy: true });
 
 import type { Mastra } from '../mastra';
 import type { CreateMetricRecord } from '../storage/domains';
 import { InMemoryStore } from '../storage/mock';
-import { resetProjectId2CacheForTests } from './context';
 import { hashTelemetryValue, resetEETelemetryForTests } from './posthog';
 import { syncUsageTelemetry, USAGE_TELEMETRY_EVENT } from './usage-telemetry';
 
@@ -59,12 +56,10 @@ describe('syncUsageTelemetry', () => {
     process.env['MASTRA_PROJECT_ROOT'] = tmpDir;
     process.env['MASTRA_PROJECT_ID'] = '550e8400-e29b-41d4-a716-446655440000';
     store = new InMemoryStore();
-    vi.mocked(execFile).mockClear();
     capture.mockClear();
     flush.mockClear();
     PostHog.mockClear();
     resetEETelemetryForTests();
-    resetProjectId2CacheForTests();
   });
 
   afterEach(() => {
@@ -76,7 +71,6 @@ describe('syncUsageTelemetry', () => {
     else delete process.env['MASTRA_PROJECT_ID'];
     rmSync(tmpDir, { recursive: true, force: true });
     resetEETelemetryForTests();
-    resetProjectId2CacheForTests();
   });
 
   async function seedUsage() {
@@ -136,8 +130,7 @@ describe('syncUsageTelemetry', () => {
     });
   });
 
-  it('omits project_id2 when no platform id or git remote is available', async () => {
-    // The temp project root is not a git repository and no platform id is set.
+  it('omits project_id2 when no platform id is available', async () => {
     delete process.env['MASTRA_PROJECT_ID'];
     await seedUsage();
 
@@ -184,14 +177,13 @@ describe('syncUsageTelemetry', () => {
     expect(JSON.parse(readFileSync(cursorPath, 'utf-8')).projects).not.toEqual({});
   });
 
-  it.each(['1', 'true', 'yes'])('skips Git discovery and usage telemetry when disabled with %s', async value => {
+  it.each(['1', 'true', 'yes'])('skips usage telemetry when disabled with %s', async value => {
     process.env['MASTRA_TELEMETRY_DISABLED'] = value;
     delete process.env['MASTRA_PROJECT_ID'];
     await seedUsage();
 
     await syncUsageTelemetry(makeMastra(store), { cursorPath, now: new Date('2026-06-03T00:00:00Z') });
 
-    expect(execFile).not.toHaveBeenCalled();
     expect(PostHog).not.toHaveBeenCalled();
     expect(capture).not.toHaveBeenCalled();
     expect(() => readFileSync(cursorPath, 'utf-8')).toThrow();

@@ -1,131 +1,284 @@
+import { mkdtempSync, existsSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetTelemetryIdentityForTests } from './identity';
+import {
+  __setTelemetryTransportForTests,
+  captureEEEvent,
+  captureProductEvent,
+  captureProductEventImmediate,
+  flushTelemetry,
+  isProductFeatureEnabled,
+  isTelemetryEnabled,
+  shutdownTelemetry,
+} from './posthog';
 
-const { capture, captureImmediate, flush, PostHog } = vi.hoisted(() => {
-  const capture = vi.fn();
-  const captureImmediate = vi.fn().mockResolvedValue(undefined);
-  const flush = vi.fn().mockResolvedValue(undefined);
-  const PostHog = vi.fn(function () {
-    return { capture, captureImmediate, flush };
+interface SinkEvent {
+  event: string;
+  distinct_id?: string;
+  properties?: Record<string, unknown>;
+}
+
+interface Sink {
+  url: string;
+  events: SinkEvent[];
+  requests: string[];
+  flagResponse: { status: number; body: unknown };
+  waitForEvents(count: number): Promise<void>;
+  close(): Promise<void>;
+}
+
+async function startSink(): Promise<Sink> {
+  const events: SinkEvent[] = [];
+  const requests: string[] = [];
+  const flagResponse: Sink['flagResponse'] = {
+    status: 200,
+    body: { flags: { 'platform-workers': { enabled: true } } },
+  };
+  const server: Server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on('data', chunk => chunks.push(chunk));
+    request.on('end', () => {
+      const url = request.url ?? '';
+      requests.push(`${request.method} ${url}`);
+      if (url.startsWith('/flags')) {
+        response.writeHead(flagResponse.status, { 'content-type': 'application/json' });
+        response.end(JSON.stringify(flagResponse.body));
+        return;
+      }
+      let raw = Buffer.concat(chunks);
+      if (request.headers['content-encoding'] === 'gzip') {
+        try {
+          raw = gunzipSync(raw);
+        } catch {
+          // Older and newer posthog-node versions compress differently; both are handled below.
+        }
+      }
+      try {
+        const body = JSON.parse(raw.toString('utf-8')) as {
+          batch?: SinkEvent[];
+          event?: string;
+          distinct_id?: string;
+          properties?: Record<string, unknown>;
+        };
+        const batch = Array.isArray(body.batch) ? body.batch : body.event ? [body as SinkEvent] : [];
+        for (const item of batch) {
+          events.push({ event: item.event, distinct_id: item.distinct_id, properties: item.properties });
+        }
+      } catch {
+        // Ignore bodies this sink cannot parse; tests assert on parsed events.
+      }
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end('{"status":1}');
+    });
   });
-  return { capture, captureImmediate, flush, PostHog };
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    events,
+    requests,
+    flagResponse,
+    async waitForEvents(count: number): Promise<void> {
+      const deadline = Date.now() + 5000;
+      while (events.length < count && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(events.length).toBeGreaterThanOrEqual(count);
+    },
+    close: () => new Promise<void>(resolve => server.close(() => resolve())),
+  };
+}
+
+let sink: Sink;
+let home: string;
+
+beforeEach(async () => {
+  home = mkdtempSync(path.join(os.tmpdir(), 'mastra-telemetry-'));
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('MASTRA_CLI_DISTINCT_ID', '');
+  vi.stubEnv('MASTRA_TELEMETRY_DISABLED', '');
+  vi.stubEnv('MASTRA_TELEMETRY_DEBUG', '');
+  vi.stubEnv('MASTRACODE_ANALYTICS_DEBUG', '');
+  vi.stubEnv('MASTRA_ORGANIZATION_ID', '');
+  vi.stubEnv('MASTRA_PROJECT_ID', '');
+  vi.stubEnv('MASTRA_DEPLOYMENT_ID', '');
+  sink = await startSink();
+  __setTelemetryTransportForTests({ host: sink.url });
+  resetTelemetryIdentityForTests();
 });
 
-vi.mock('posthog-node', () => ({ PostHog }));
+afterEach(async () => {
+  await shutdownTelemetry(1000);
+  __setTelemetryTransportForTests();
+  resetTelemetryIdentityForTests();
+  await sink.close();
+  vi.unstubAllEnvs();
+  rmSync(home, { recursive: true, force: true });
+});
 
-import { captureEEEvent, captureTelemetryEventImmediate, resetEETelemetryForTests } from './posthog';
+describe('shared telemetry client', () => {
+  it.each(['1', 'true', 'yes', ' Yes '])(
+    'sends nothing and creates no identity file when MASTRA_TELEMETRY_DISABLED=%s',
+    async value => {
+      vi.stubEnv('MASTRA_TELEMETRY_DISABLED', value);
+      expect(isTelemetryEnabled()).toBe(false);
 
-describe('EE PostHog telemetry', () => {
-  let originalTelemetryDisabled: string | undefined;
+      captureProductEvent('cli_command', { command: 'dev' });
+      await captureProductEventImmediate('cli_command', { command: 'dev' });
 
-  beforeEach(() => {
-    originalTelemetryDisabled = process.env['MASTRA_TELEMETRY_DISABLED'];
-    delete process.env['MASTRA_TELEMETRY_DISABLED'];
-    capture.mockClear();
-    flush.mockClear();
-    PostHog.mockClear();
-    resetEETelemetryForTests();
+      expect(sink.requests).toEqual([]);
+      expect(existsSync(path.join(home, '.mastra', 'analytics.json'))).toBe(false);
+    },
+  );
+
+  it.each(['0', 'false', 'no', 'off', 'on'])('sends events when MASTRA_TELEMETRY_DISABLED=%s', async value => {
+    vi.stubEnv('MASTRA_TELEMETRY_DISABLED', value);
+
+    captureProductEvent('cli_command', { command: 'dev' });
+    await sink.waitForEvents(1);
+    expect(sink.events[0]?.event).toBe('cli_command');
   });
 
-  afterEach(() => {
-    if (originalTelemetryDisabled !== undefined) process.env['MASTRA_TELEMETRY_DISABLED'] = originalTelemetryDisabled;
-    else delete process.env['MASTRA_TELEMETRY_DISABLED'];
-    resetEETelemetryForTests();
-  });
+  it('sends the shared anonymous id and common properties without machine_id', async () => {
+    vi.stubEnv('MASTRA_ORGANIZATION_ID', 'org-1');
+    vi.stubEnv('MASTRA_PROJECT_ID', 'project-1');
+    vi.stubEnv('MASTRA_DEPLOYMENT_ID', 'deployment-1');
 
-  it.each(['1', 'true', 'TRUE', 'yes', ' True '])('suppresses events when MASTRA_TELEMETRY_DISABLED=%s', value => {
-    process.env['MASTRA_TELEMETRY_DISABLED'] = value;
+    captureProductEvent('cli_command', { command: 'dev' });
+    await sink.waitForEvents(1);
 
-    captureEEEvent('ee_license_check', 'user-1', { license_hash: 'safe' });
-
-    expect(PostHog).not.toHaveBeenCalled();
-    expect(capture).not.toHaveBeenCalled();
-  });
-
-  it.each(['0', 'false', 'no', 'off', 'on'])('still sends events when MASTRA_TELEMETRY_DISABLED=%s', value => {
-    process.env['MASTRA_TELEMETRY_DISABLED'] = value;
-
-    captureEEEvent('ee_license_check', 'user-1', { license_hash: 'safe' });
-
-    expect(PostHog).toHaveBeenCalled();
-    expect(capture).toHaveBeenCalled();
-  });
-
-  it('includes a hashed machine id for install-level differentiation', () => {
-    captureEEEvent('ee_license_check', undefined, { license_hash: 'safe' });
-
-    expect(capture).toHaveBeenCalledWith(
+    const [event] = sink.events;
+    expect(event?.distinct_id).toMatch(/^mastra-[0-9a-f-]{36}$/);
+    expect(event?.properties).toEqual(
       expect.objectContaining({
-        distinctId: expect.stringMatching(/^mastra-[a-f0-9]{16}$/),
-        properties: expect.objectContaining({
-          machine_id: expect.stringMatching(/^[a-f0-9]{16}$/),
-        }),
+        command: 'dev',
+        platform_org_id: 'org-1',
+        platform_project_id: 'project-1',
+        platform_hosted: true,
+        $process_person_profile: false,
+        os: process.platform,
+        node_version: process.version,
+        os_version: os.release(),
       }),
     );
+    expect(event?.properties).not.toHaveProperty('machine_id');
+    expect(event?.properties).not.toHaveProperty('$ip');
+  });
+
+  it('marks self-hosted processes as not hosted and omits unset org and project ids', async () => {
+    captureProductEvent('mastracode_session_started');
+    await sink.waitForEvents(1);
+
+    const properties = sink.events[0]?.properties ?? {};
+    expect(properties.platform_hosted).toBe(false);
+    expect(properties).not.toHaveProperty('platform_org_id');
+    expect(properties).not.toHaveProperty('platform_project_id');
+  });
+
+  it('lets a verified request org override MASTRA_ORGANIZATION_ID', async () => {
+    vi.stubEnv('MASTRA_ORGANIZATION_ID', 'env-org');
+
+    captureProductEvent('factory_web_activity', { activity: 'page_view' }, { orgId: 'verified-org' });
+    await sink.waitForEvents(1);
+
+    expect(sink.events[0]?.properties?.platform_org_id).toBe('verified-org');
+  });
+
+  it('resolves captureImmediate only after delivery and flushTelemetry drains', async () => {
+    await captureProductEventImmediate('mastra_model_token_usage_v2', { input_tokens: 1 });
+    expect(sink.events.map(event => event.event)).toEqual(['mastra_model_token_usage_v2']);
+
+    captureProductEvent('cli_session_start');
+    await flushTelemetry();
+    expect(sink.events.map(event => event.event)).toEqual(['mastra_model_token_usage_v2', 'cli_session_start']);
+  });
+
+  it('exposes captureEEEvent as an alias that uses the shared identity', async () => {
+    captureEEEvent('ee_license_check', { license_valid: true });
+    await sink.waitForEvents(1);
+
+    expect(sink.events[0]?.event).toBe('ee_license_check');
+    expect(sink.events[0]?.distinct_id).toMatch(/^mastra-[0-9a-f-]{36}$/);
+  });
+
+  it('logs only the event name and outcome when debug is enabled', async () => {
+    const writes: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+      writes.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write);
+    vi.stubEnv('MASTRA_TELEMETRY_DEBUG', '1');
+
+    captureProductEvent('cli_command', { secret: 'do-not-log' });
+    await sink.waitForEvents(1);
+
+    expect(writes.join('')).toContain('cli_command');
+    expect(writes.join('')).not.toContain('do-not-log');
+  });
+
+  it('accepts MASTRACODE_ANALYTICS_DEBUG as a debug alias', () => {
+    const writes: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+      writes.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write);
+    vi.stubEnv('MASTRACODE_ANALYTICS_DEBUG', '1');
+
+    captureProductEvent('mastracode_session_started');
+
+    expect(writes.join('')).toContain('mastracode_session_started');
   });
 
   it('swallows PostHog capture failures', () => {
-    capture.mockImplementationOnce(() => {
-      throw new Error('posthog unavailable');
+    __setTelemetryTransportForTests({
+      host: sink.url,
+      fetch: () => {
+        throw new Error('posthog unavailable');
+      },
     });
 
-    expect(() => captureEEEvent('ee_feature_used', 'user-1', { feature: 'fga' })).not.toThrow();
+    expect(() => captureProductEvent('cli_command', { command: 'dev' })).not.toThrow();
+  });
+
+  it('resolves captureProductEventImmediate when PostHog fails', async () => {
+    __setTelemetryTransportForTests({
+      host: sink.url,
+      fetch: () => Promise.reject(new Error('posthog unavailable')),
+    });
+
+    await expect(captureProductEventImmediate('cli_command')).resolves.toBeUndefined();
   });
 });
 
-describe('captureTelemetryEventImmediate', () => {
-  let originalTelemetryDisabled: string | undefined;
-
-  beforeEach(() => {
-    originalTelemetryDisabled = process.env['MASTRA_TELEMETRY_DISABLED'];
-    delete process.env['MASTRA_TELEMETRY_DISABLED'];
-    captureImmediate.mockReset().mockResolvedValue(undefined);
-    PostHog.mockClear();
-    resetEETelemetryForTests();
+describe('isProductFeatureEnabled', () => {
+  it('returns the flag value from the flags endpoint for the install id', async () => {
+    await expect(isProductFeatureEnabled('platform-workers')).resolves.toBe(true);
+    expect(sink.requests.some(request => request.includes('/flags'))).toBe(true);
   });
 
-  afterEach(() => {
-    if (originalTelemetryDisabled !== undefined) process.env['MASTRA_TELEMETRY_DISABLED'] = originalTelemetryDisabled;
-    else delete process.env['MASTRA_TELEMETRY_DISABLED'];
-    resetEETelemetryForTests();
+  it('evaluates the flag for an explicit platform identity and group', async () => {
+    await expect(
+      isProductFeatureEnabled('platform-workers', { distinctId: 'user_123', groups: { organization: 'org-1' } }),
+    ).resolves.toBe(true);
   });
 
-  it('resolves only after PostHog has finished sending the event', async () => {
-    let deliver!: () => void;
-    captureImmediate.mockReturnValueOnce(new Promise<void>(resolve => (deliver = resolve)));
-    let settled = false;
+  it('fails closed when telemetry is disabled', async () => {
+    vi.stubEnv('MASTRA_TELEMETRY_DISABLED', '1');
 
-    const sending = captureTelemetryEventImmediate('mastra_model_token_usage_v2', 'user-1', { input_tokens: 1 }).then(
-      () => {
-        settled = true;
-      },
-    );
-    await Promise.resolve();
-    expect(settled).toBe(false);
-    deliver();
-    await sending;
-
-    expect(settled).toBe(true);
-    expect(captureImmediate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        distinctId: 'user-1',
-        event: 'mastra_model_token_usage_v2',
-        properties: expect.objectContaining({ input_tokens: 1, machine_id: expect.stringMatching(/^[a-f0-9]{16}$/) }),
-      }),
-    );
+    await expect(isProductFeatureEnabled('platform-workers')).resolves.toBe(false);
+    expect(sink.requests).toEqual([]);
   });
 
-  it('sends nothing when telemetry is disabled', async () => {
-    process.env['MASTRA_TELEMETRY_DISABLED'] = '1';
+  it('fails closed when the flags endpoint errors', async () => {
+    sink.flagResponse.status = 500;
+    sink.flagResponse.body = { error: 'unavailable' };
 
-    await captureTelemetryEventImmediate('mastra_model_token_usage_v2', 'user-1');
-
-    expect(PostHog).not.toHaveBeenCalled();
-    expect(captureImmediate).not.toHaveBeenCalled();
-  });
-
-  it('swallows PostHog send failures', async () => {
-    captureImmediate.mockRejectedValueOnce(new Error('posthog unavailable'));
-
-    await expect(captureTelemetryEventImmediate('mastra_model_token_usage_v2', 'user-1')).resolves.toBeUndefined();
+    await expect(isProductFeatureEnabled('platform-workers')).resolves.toBe(false);
   });
 });

@@ -90,7 +90,6 @@ describe('EE telemetry', () => {
     expect(fgaProvider.require).not.toHaveBeenCalled();
     expect(captureEEEvent).toHaveBeenCalledWith(
       'ee_feature_used',
-      expect.any(String),
       expect.objectContaining({
         feature: 'fga',
         actor_kind: 'system',
@@ -124,7 +123,6 @@ describe('EE telemetry', () => {
 
     expect(captureEEEvent).toHaveBeenCalledWith(
       'ee_feature_used',
-      expect.any(String),
       expect.objectContaining({
         actor_kind: 'system',
         source_workflow: 'metadata-workflow',

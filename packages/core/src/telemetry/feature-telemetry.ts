@@ -1,6 +1,6 @@
 import type { Mastra } from '../mastra';
 import { getServerTelemetryContext } from './context';
-import { captureTelemetryEvent, isTelemetryEnabled } from './posthog';
+import { captureProductEvent, isTelemetryEnabled } from './posthog';
 
 export const FEATURE_USAGE_EVENT = 'mastra_feature_usage';
 
@@ -85,20 +85,15 @@ export function trackFeatureUsage(name: string, metadata?: Record<string, unknow
     // caller-supplied value would otherwise leak through in the omitted case.
     const safeMetadata = { ...metadata };
     delete safeMetadata.project_id2;
-    void getServerTelemetryContext()
-      .then(({ projectId, projectId2, distinctId, command, nodeEnv }) => {
-        captureTelemetryEvent(FEATURE_USAGE_EVENT, distinctId, {
-          ...safeMetadata,
-          feature_name: name,
-          project_id: projectId,
-          ...(projectId2 ? { project_id2: projectId2 } : {}),
-          command,
-          node_env: nodeEnv,
-        });
-      })
-      .catch(() => {
-        // Async discovery must not affect server startup or runtime behavior.
-      });
+    const { projectId, projectId2, command, nodeEnv } = getServerTelemetryContext();
+    captureProductEvent(FEATURE_USAGE_EVENT, {
+      ...safeMetadata,
+      feature_name: name,
+      project_id: projectId,
+      ...(projectId2 ? { project_id2: projectId2 } : {}),
+      command,
+      node_env: nodeEnv,
+    });
   } catch {
     // Feature telemetry must never affect server startup or runtime behavior.
   }

@@ -6,6 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
+import {
+  __setTelemetryTransportForTests,
+  resetTelemetryIdentityForTests,
+  shutdownTelemetry,
+} from '@mastra/core/telemetry';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { initProject } from '../../commands/actions/init-project';
@@ -44,7 +49,7 @@ vi.mock('../../commands/utils', async importOriginal => ({
 let received: string[] = [];
 let server: Server;
 let analytics: PosthogAnalytics;
-let configDir: string;
+let home: string;
 
 beforeAll(async () => {
   server = createServer((req, res) => {
@@ -62,28 +67,24 @@ beforeAll(async () => {
 afterAll(() => new Promise(resolve => server.close(resolve)));
 
 beforeEach(() => {
+  home = mkdtempSync(path.join(os.tmpdir(), 'mastra-cli-analytics-home-'));
+  vi.stubEnv('HOME', home);
   vi.stubEnv('MASTRA_TELEMETRY_DISABLED', '');
   received = [];
-  configDir = mkdtempSync(path.join(os.tmpdir(), 'mastra-cli-analytics-'));
-  const prototype = PosthogAnalytics.prototype as unknown as {
-    getOrCreateAnalyticsConfig: (configPath?: string) => unknown;
-  };
-  const getConfig = prototype.getOrCreateAnalyticsConfig;
-  vi.spyOn(prototype, 'getOrCreateAnalyticsConfig').mockImplementation(function (this: unknown) {
-    return getConfig.call(this as typeof prototype, path.join(configDir, 'analytics.json'));
-  });
-  analytics = new PosthogAnalytics({
-    version: 'test-version',
-    apiKey: 'test-project',
-    host: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-  });
+  const { port } = server.address() as AddressInfo;
+  __setTelemetryTransportForTests({ host: `http://127.0.0.1:${port}` });
+  resetTelemetryIdentityForTests();
+  analytics = new PosthogAnalytics({ version: 'test-version' });
   mocks.analytics = analytics;
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await shutdownTelemetry(1000);
+  __setTelemetryTransportForTests();
+  resetTelemetryIdentityForTests();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  rmSync(configDir, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true });
 });
 
 async function commandEvents() {

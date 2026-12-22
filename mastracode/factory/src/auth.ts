@@ -12,6 +12,7 @@ import {
   isSSOProvider,
 } from '@mastra/core/server';
 import type { ApiRoute, IMastraAuthProvider, IOrganizationsProvider, ISessionProvider } from '@mastra/core/server';
+import { isTelemetryEnabled } from '@mastra/core/telemetry';
 import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 
@@ -23,7 +24,6 @@ import {
   isPlatformAuthSupportedHost,
 } from './platform-auth-host.js';
 import type { RouteAuth } from './routes/route.js';
-import { isFactoryTelemetryEnabled } from './telemetry.js';
 import { timedAboveThreshold } from './timing.js';
 
 const ORGANIZATION_ID_HEADER = 'X-Mastra-Organization-Id';
@@ -903,7 +903,7 @@ async function handleAuthMe(
   if (!access) return c.json({ error: 'forbidden' }, 403);
   return c.json({
     authenticated: true,
-    telemetryEnabled: isFactoryTelemetryEnabled(provider.name),
+    telemetryEnabled: isTelemetryEnabled(),
     user: {
       userId: getFactoryAuthUserId(user),
       email: user.email,

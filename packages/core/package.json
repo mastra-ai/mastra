@@ -802,6 +802,16 @@
         "default": "./dist/telemetry/index.cjs"
       }
     },
+    "./telemetry/opt-out": {
+      "import": {
+        "types": "./dist/telemetry/opt-out.d.ts",
+        "default": "./dist/telemetry/opt-out.js"
+      },
+      "require": {
+        "types": "./dist/telemetry/opt-out.d.ts",
+        "default": "./dist/telemetry/opt-out.cjs"
+      }
+    },
     "./test-utils/llm-mock": {
       "import": {
         "types": "./dist/test-utils/llm-mock.d.ts",

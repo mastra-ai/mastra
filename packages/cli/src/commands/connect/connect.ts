@@ -357,7 +357,7 @@ export async function connectProviderAction(
     console.info(`\nOpening your browser to authorize ${pc.bold(integration.displayName)}…`);
     console.info(pc.dim(`If it doesn't open, visit:\n  ${url}\n`));
     try {
-      openBrowser(url);
+      void openBrowser(url);
     } catch {
       // URL is printed above; the user can open it manually.
     }

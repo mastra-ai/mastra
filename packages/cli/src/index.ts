@@ -6,7 +6,7 @@ import type { PackageJson } from 'type-fest';
 
 import pkgJson from '../package.json';
 import type { CLI_ORIGIN } from './analytics/index';
-import { PosthogAnalytics, setAnalytics } from './analytics/index';
+import { applyCliTelemetryFlags, PosthogAnalytics, setAnalytics } from './analytics/index';
 import { registerAgentsCommand } from './commands/agents/agents.js';
 import { collect, registerApiCommand } from './commands/api/index';
 
@@ -31,9 +31,9 @@ import { lazyAction, parseComponents, parseLlmProvider, parseMcp } from './comma
 const mastraPkg = pkgJson as PackageJson;
 export const version = mastraPkg.version;
 
+applyCliTelemetryFlags();
+
 export const analytics = new PosthogAnalytics({
-  apiKey: 'phc_SBLpZVAB6jmHOct9CABq3PF0Yn5FU3G2FgT4xUr2XrT',
-  host: 'https://us.posthog.com',
   version: version!,
 });
 
@@ -46,6 +46,7 @@ export const origin = process.env.MASTRA_ANALYTICS_ORIGIN as CLI_ORIGIN;
 program
   .name('mastra')
   .version(`${version}`, '-v, --version')
+  .option('--no-telemetry', 'Disable anonymous telemetry')
   .addHelpText(
     'before',
     `

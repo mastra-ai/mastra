@@ -1,10 +1,11 @@
 import { registerApiRoute } from '@mastra/core/server';
+import { isTelemetryEnabled } from '@mastra/core/telemetry';
 import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 
 import { FACTORY_WEB_PAGES } from '../telemetry-types.js';
-import { captureFactoryWebActivity, isFactoryTelemetryEnabled } from '../telemetry.js';
+import { captureFactoryWebActivity } from '../telemetry.js';
 import { Route } from './route.js';
 import type { RouteDependencies } from './route.js';
 
@@ -22,7 +23,6 @@ function localContext(context: unknown): Context {
 }
 
 interface TelemetryRoutesDeps extends RouteDependencies {
-  providerName?: string;
   publicOrigin: string;
   allowedOrigins: string[];
 }
@@ -50,7 +50,7 @@ export class TelemetryRoutes extends Route<TelemetryRoutesDeps> {
           }
           const parsed = activitySchema.safeParse(await c.req.json().catch(() => undefined));
           if (!parsed.success) return c.body(null, 400);
-          if (!isFactoryTelemetryEnabled(this.deps.providerName)) return c.body(null, 204);
+          if (!isTelemetryEnabled()) return c.body(null, 204);
 
           // Bound capture rate and memory per process; this is not a distributed
           // quota or a promise of exactly-once delivery.

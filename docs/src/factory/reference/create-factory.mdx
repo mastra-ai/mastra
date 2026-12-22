@@ -125,6 +125,12 @@ If provisioning fails, the command warns and preserves the local project. Values
       isOptional: true,
     },
     {
+      name: '--no-telemetry',
+      type: 'boolean',
+      description: 'Disable anonymous telemetry for this command.',
+      isOptional: true,
+    },
+    {
       name: '-v, --version',
       type: 'boolean',
       description: 'Print the create-factory version.',
@@ -160,7 +166,7 @@ These variables configure the CLI process, rather than the generated Factory Ser
     {
       name: 'MASTRA_TELEMETRY_DISABLED',
       type: 'string',
-      description: 'Set to 1, true, or yes to disable CLI telemetry. Values are case-insensitive.',
+      description: 'Set to 1, true, or yes to disable telemetry. Values are case-insensitive.',
       isOptional: true,
     },
   ]}
@@ -168,10 +174,11 @@ These variables configure the CLI process, rather than the generated Factory Ser
 
 ## Telemetry
 
-The CLI collects usage information, including the package manager and whether platform provisioning succeeds. Command telemetry records the template choice, `--no-platform`, region, version tag, and whether you supplied an organization. Sensitive argument values are redacted from failure telemetry.
+The CLI collects anonymous usage information through Mastra's shared telemetry module and anonymous install ID, including the package manager and whether platform provisioning succeeds. Command telemetry records the template choice, `--no-platform`, region, version tag, and whether you supplied an organization. Sensitive argument values are redacted from failure telemetry.
 
-To opt out:
+To opt out, set `MASTRA_TELEMETRY_DISABLED` to `1`, `true`, or `yes`, or pass `--no-telemetry`:
 
 ```bash npm2yarn
 MASTRA_TELEMETRY_DISABLED=1 npx create-factory@latest my-mastra-factory --no-platform
+npx create-factory@latest my-mastra-factory --no-platform --no-telemetry
 ```

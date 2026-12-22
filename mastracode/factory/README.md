@@ -128,21 +128,21 @@ Every record has a `service` label read from `MASTRA_WORKERS`: `api` when it's `
 
 ### Product telemetry
 
-Factory records `factory_web_activity` in Mastra's existing PostHog project for users signed in through the default `mastra-studio` auth provider. The browser sends only a known page category and an activity type to the authenticated `/web/telemetry/activity` endpoint. The server adds the verified account and deployment context.
+Factory records `factory_web_activity` through Mastra's shared `@mastra/core` telemetry module and anonymous install ID for authenticated users of any configured auth provider. The browser sends only a known page category and an activity type to the authenticated `/web/telemetry/activity` endpoint. The server adds the verified organization, deployment, and project context.
 
-| Property                              | Meaning                                                                          |
-| ------------------------------------- | -------------------------------------------------------------------------------- |
-| `activity`                            | `page_view` for a visible screen, or `interaction` for pointer/keyboard activity |
-| `page`                                | A bounded category such as `work`, `review`, or `settings`; never a URL          |
-| `platform_user_id`, `platform_org_id` | Opaque IDs from the authenticated platform account                               |
-| `platform_project_id`                 | `MASTRA_PROJECT_ID`, when configured                                             |
-| `platform_hosted`                     | Whether a nonempty `MASTRA_DEPLOYMENT_ID` is present                             |
-| `deployment_id`, `platform_region`    | `MASTRA_DEPLOYMENT_ID` and `MASTRA_PLATFORM_REGION`, when configured             |
-| `schema_version`                      | `1`                                                                              |
+| Property                           | Meaning                                                                          |
+| ---------------------------------- | -------------------------------------------------------------------------------- |
+| `activity`                         | `page_view` for a visible screen, or `interaction` for pointer/keyboard activity |
+| `page`                             | A bounded category such as `work`, `review`, or `settings`; never a URL          |
+| `platform_org_id`                  | Opaque organization ID from the authenticated account, when present              |
+| `platform_project_id`              | `MASTRA_PROJECT_ID`, when configured                                             |
+| `platform_hosted`                  | Whether a nonempty `MASTRA_DEPLOYMENT_ID` is present                             |
+| `deployment_id`, `platform_region` | `MASTRA_DEPLOYMENT_ID` and `MASTRA_PLATFORM_REGION`, when configured             |
+| `schema_version`                   | `1`                                                                              |
 
-The person ID is `factory:platform:<user ID>`, consistent across local and hosted servers. This does not merge existing CLI or platform analytics profiles. A local server can have a platform project ID and use platform services while `platform_hosted` remains `false`. Non-platform hosting includes both local and other self-hosted servers; this event does not distinguish them.
+The distinct ID is Mastra's shared anonymous install ID (`mastra-<uuid>`, stored in `~/.mastra/analytics.json`), not an account ID. A local server can have a platform project ID and use platform services while `platform_hosted` remains `false`. Non-platform hosting includes both local and other self-hosted servers; this event does not distinguish them.
 
-Count unique people per day for visitors, and filter to `activity = interaction` for engaged users. Group by `platform_project_id` for project adoption. Interaction events are limited to once per minute per mounted browser app, and the server caps captures at 60 per minute per account/organization per process. Hidden tabs do not capture activity, and there is no background heartbeat. These are best-effort usage signals, not a record of successful product actions.
+Count unique installs per day for visitors, and filter to `activity = interaction` for engaged users. Group by `platform_project_id` for project adoption. Interaction events are limited to once per minute per mounted browser app, and the server caps captures at 60 per minute per account/organization per process. Hidden tabs do not capture activity, and there is no background heartbeat. These are best-effort usage signals, not a record of successful product actions.
 
 To disable collection, set this on the Factory Server:
 
@@ -150,7 +150,7 @@ To disable collection, set this on the Factory Server:
 MASTRA_TELEMETRY_DISABLED=true
 ```
 
-`1`, `true`, and `yes` are accepted, ignoring case and surrounding whitespace. Older servers without the explicit capability do not receive browser telemetry requests. Custom auth providers are outside this initial measurement scope until they have a stable identity namespace. No names, emails, tokens, prompts, input values, raw URLs, session replay, or anonymous browser identity are collected by this event. Account IDs are identifiable account data, not anonymous data.
+`1`, `true`, and `yes` are accepted, ignoring case and surrounding whitespace. This is the same opt-out used by every Mastra product. Older servers without the explicit capability do not receive browser telemetry requests. No names, emails, tokens, prompts, input values, raw URLs, or session replay are collected by this event. Organization and project IDs are workspace identifiers, not anonymous data.
 
 ### Work items, sources and board placements
 

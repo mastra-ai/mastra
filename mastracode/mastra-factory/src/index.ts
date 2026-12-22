@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Command } from 'commander';
 
-import { PosthogAnalytics, setAnalytics } from 'mastra/dist/analytics/index.js';
+import { applyCliTelemetryFlags, PosthogAnalytics, setAnalytics } from 'mastra/dist/analytics/index.js';
 
 import { create } from './create.js';
 import { redactError } from './utils/redact.js';
@@ -14,11 +14,9 @@ const pkg = JSON.parse(
   readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'),
 ) as { version: string };
 
-const analytics = new PosthogAnalytics({
-  apiKey: 'phc_SBLpZVAB6jmHOct9CABq3PF0Yn5FU3G2FgT4xUr2XrT',
-  host: 'https://us.posthog.com',
-  version: pkg.version,
-});
+applyCliTelemetryFlags();
+
+const analytics = new PosthogAnalytics({ version: pkg.version });
 setAnalytics(analytics);
 
 const program = new Command();
@@ -40,6 +38,7 @@ program
     'Create a project from a template (public GitHub URL). Defaults to the platform template, or the self-hosted template with --no-platform',
   )
   .option('--no-platform', 'Skip Mastra platform provisioning and scaffold the self-hosted template')
+  .option('--no-telemetry', 'Disable anonymous telemetry')
   .option('--org <org>', 'Mastra organization id or name — skips the interactive org picker')
   .option('--region <region>', 'Platform project region (eu or us); defaults to us')
   .option(

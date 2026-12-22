@@ -1009,9 +1009,9 @@ To isolate an instance or a test from the default directory, set `MASTRACODE_SIG
 
 ## Telemetry
 
-By default, Mastra Code collects anonymous product analytics about how the TUI is used. Each event includes your OS, Mastra Code version, Node.js version, CPU architecture, and a hostname-derived distinct ID. Tracked events cover session start, prompt submission, thread and model changes, slash command usage, and interactive prompts. Prompt text, message content, file paths, and tool inputs aren't collected. You can read the [source code](https://github.com/mastra-ai/mastra/blob/main/mastracode/sdk/src/analytics.ts) to check what's collected.
+By default, Mastra Code collects anonymous product analytics about how the TUI is used through Mastra's shared telemetry module. Each event includes your OS, OS version, Mastra Code version, Node.js version, CPU architecture, and the shared anonymous install ID stored in `~/.mastra/analytics.json`. Tracked events cover session start, prompt submission, thread and model changes, slash command usage, and interactive prompts. Prompt text, message content, file paths, and tool inputs aren't collected. You can read the [source code](https://github.com/mastra-ai/mastra/blob/main/mastracode/sdk/src/analytics.ts) to check what's collected.
 
-You can opt out of analytics by setting an environment variable:
+You can opt out of analytics by setting an environment variable. Values `1`, `true`, and `yes` disable telemetry, ignoring case and surrounding whitespace (`on` is not accepted):
 
 ```bash
 MASTRA_TELEMETRY_DISABLED=1
@@ -1022,3 +1022,5 @@ You can also set this when launching Mastra Code:
 ```sh npm2yarn
 MASTRA_TELEMETRY_DISABLED=1 npx mastracode
 ```
+
+Set `MASTRA_TELEMETRY_DEBUG=1` (or the older `MASTRACODE_ANALYTICS_DEBUG=1`) to log telemetry event names and outcomes to stderr without payloads.

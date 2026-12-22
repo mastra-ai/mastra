@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,18 +13,15 @@ const { capture, flush, PostHog } = vi.hoisted(() => {
 });
 
 vi.mock('posthog-node', () => ({ PostHog }));
-vi.mock('node:child_process', { spy: true });
 
 import { Agent } from '../agent';
 import { Mastra } from '../mastra';
 import { InMemoryStore } from '../storage/mock';
-import { getServerTelemetryContext, resetProjectId2CacheForTests } from './context';
 import { FEATURE_USAGE_EVENT, syncFeatureUsageTelemetry, trackFeatureUsage } from './feature-telemetry';
 import { hashTelemetryValue, resetEETelemetryForTests } from './posthog';
 
-// Unique and intentionally never created: a nonexistent project root makes the
-// git-remote fallback fail deterministically, no matter what repositories exist
-// on the machine running the tests.
+const forwardedDistinctId = 'mastra-11111111-2222-4333-8444-555555555555';
+
 const projectRoot = path.join(os.tmpdir(), `feature-telemetry-project-${randomUUID()}`);
 
 class UnknownStore {
@@ -94,16 +90,14 @@ describe('feature usage telemetry', () => {
     delete process.env.MASTRA_TELEMETRY_DISABLED;
     process.env.MASTRA_PROJECT_ROOT = projectRoot;
     process.env.MASTRA_PROJECT_ID = '550e8400-e29b-41d4-a716-446655440000';
-    process.env.MASTRA_CLI_DISTINCT_ID = 'cli-distinct-id';
+    process.env.MASTRA_CLI_DISTINCT_ID = forwardedDistinctId;
     process.env.MASTRA_TELEMETRY_COMMAND = 'dev';
     process.env.NODE_ENV = 'test';
 
-    vi.mocked(execFile).mockClear();
     capture.mockClear();
     flush.mockClear();
     PostHog.mockClear();
     resetEETelemetryForTests();
-    resetProjectId2CacheForTests();
   });
 
   afterEach(() => {
@@ -120,7 +114,6 @@ describe('feature usage telemetry', () => {
     if (originalNodeEnv !== undefined) process.env.NODE_ENV = originalNodeEnv;
     else delete process.env.NODE_ENV;
     resetEETelemetryForTests();
-    resetProjectId2CacheForTests();
   });
 
   it('tracks a named feature with server telemetry context and metadata', async () => {
@@ -128,7 +121,7 @@ describe('feature usage telemetry', () => {
 
     await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1));
     expect(capture.mock.calls[0]![0]).toMatchObject({
-      distinctId: 'cli-distinct-id',
+      distinctId: forwardedDistinctId,
       event: FEATURE_USAGE_EVENT,
       properties: {
         feature_name: 'agent_builder',
@@ -142,8 +135,7 @@ describe('feature usage telemetry', () => {
     });
   });
 
-  it('omits project_id2 when no platform id or git remote is available', async () => {
-    // MASTRA_PROJECT_ROOT points at a nonexistent directory, so the git fallback fails.
+  it('omits project_id2 when no platform id is available', async () => {
     delete process.env.MASTRA_PROJECT_ID;
 
     trackFeatureUsage('agent_builder');
@@ -164,7 +156,7 @@ describe('feature usage telemetry', () => {
     expect(properties.action).toBe('open');
   });
 
-  it.each(['1', 'true', 'yes'])('skips Git discovery and feature telemetry when disabled with %s', async value => {
+  it.each(['1', 'true', 'yes'])('skips identity, PostHog, and feature telemetry when disabled with %s', async value => {
     process.env.MASTRA_TELEMETRY_DISABLED = value;
     delete process.env.MASTRA_PROJECT_ID;
 
@@ -172,20 +164,6 @@ describe('feature usage telemetry', () => {
     syncFeatureUsageTelemetry(makeMastra());
     await new Promise(resolve => setImmediate(resolve));
 
-    expect(execFile).not.toHaveBeenCalled();
-    expect(PostHog).not.toHaveBeenCalled();
-    expect(capture).not.toHaveBeenCalled();
-  });
-
-  it('does not capture if telemetry is disabled while Git discovery is pending', async () => {
-    delete process.env.MASTRA_PROJECT_ID;
-    trackFeatureUsage('agent_builder');
-    process.env.MASTRA_TELEMETRY_DISABLED = '1';
-
-    await getServerTelemetryContext();
-    await new Promise(resolve => setImmediate(resolve));
-
-    expect(execFile).toHaveBeenCalledTimes(1);
     expect(PostHog).not.toHaveBeenCalled();
     expect(capture).not.toHaveBeenCalled();
   });
@@ -207,7 +185,6 @@ describe('feature usage telemetry', () => {
       command: 'dev',
       node_env: 'test',
     });
-    expect(execFile).not.toHaveBeenCalled();
   });
 
   it('tracks file-based agent usage when an agent is registered', async () => {
@@ -217,7 +194,7 @@ describe('feature usage telemetry', () => {
 
     await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1));
     expect(capture.mock.calls[0]![0]).toMatchObject({
-      distinctId: 'cli-distinct-id',
+      distinctId: forwardedDistinctId,
       event: FEATURE_USAGE_EVENT,
       properties: {
         feature_name: 'file_based_agents',
@@ -268,22 +245,19 @@ describe('feature usage telemetry', () => {
     mastra.__registerFsAgents({ weather: makeAgent('weather') });
     await new Promise(resolve => setImmediate(resolve));
 
-    expect(execFile).not.toHaveBeenCalled();
     expect(PostHog).not.toHaveBeenCalled();
     expect(capture).not.toHaveBeenCalled();
   });
 
-  it('registers file-based agents without waiting for Git discovery', async () => {
+  it('registers file-based agents without a Git remote fallback', async () => {
     delete process.env.MASTRA_PROJECT_ID;
     const mastra = new Mastra({});
 
     expect(mastra.__registerFsAgents({ weather: makeAgent('weather') })).toBeUndefined();
     expect(mastra.listAgents()).toHaveProperty('weather');
-    expect(capture).not.toHaveBeenCalled();
 
     await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1));
     expect(capture.mock.calls[0]![0].properties).not.toHaveProperty('project_id2');
-    expect(execFile).toHaveBeenCalledTimes(1);
   });
 
   it('never throws when metadata is malformed', async () => {
@@ -329,7 +303,7 @@ describe('feature usage telemetry', () => {
     await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1));
     const event = capture.mock.calls[0]![0];
     expect(event).toMatchObject({
-      distinctId: 'cli-distinct-id',
+      distinctId: forwardedDistinctId,
       event: FEATURE_USAGE_EVENT,
       properties: {
         feature_name: 'mastra_instance_summary',

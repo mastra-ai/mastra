@@ -1,125 +1,143 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { hostname, tmpdir } from 'node:os';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import * as os from 'node:os';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  __setTelemetryTransportForTests,
+  resetTelemetryIdentityForTests,
+  shutdownTelemetry,
+} from '@mastra/core/telemetry';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createMastraCodeAnalytics, getMastraAnalyticsDistinctId, isTelemetryDisabled } from '../analytics.js';
+import { createMastraCodeAnalytics } from '../analytics.js';
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  delete process.env.MASTRACODE_ANALYTICS_DEBUG;
-});
-
-describe('analytics telemetry disable', () => {
-  it('generates and persists a random distinct id', () => {
-    withTempAnalyticsConfig(configPath => {
-      const distinctId = getMastraAnalyticsDistinctId(configPath);
-
-      expect(distinctId).toMatch(/^mastra-[0-9a-f-]{36}$/);
-      expect(JSON.parse(readFileSync(configPath, 'utf-8'))).toEqual({ distinctId });
-      expect(getMastraAnalyticsDistinctId(configPath)).toBe(distinctId);
-    });
-  });
-
-  it('migrates hostname-derived distinct ids without aliasing collided users', () => {
-    withTempAnalyticsConfig(configPath => {
-      const oldDistinctId = `mastra-${hostname()}`;
-      writeFileSync(configPath, JSON.stringify({ distinctId: oldDistinctId }));
-
-      const distinctId = getMastraAnalyticsDistinctId(configPath);
-
-      expect(distinctId).toMatch(/^mastra-[0-9a-f-]{36}$/);
-      expect(distinctId).not.toBe(oldDistinctId);
-      expect(JSON.parse(readFileSync(configPath, 'utf-8'))).toEqual({ distinctId });
-    });
-  });
-
-  it('regenerates when analytics config is invalid', () => {
-    withTempAnalyticsConfig(configPath => {
-      writeFileSync(configPath, '{invalid');
-
-      const distinctId = getMastraAnalyticsDistinctId(configPath);
-
-      expect(distinctId).toMatch(/^mastra-[0-9a-f-]{36}$/);
-      expect(JSON.parse(readFileSync(configPath, 'utf-8'))).toEqual({ distinctId });
-    });
-  });
-
-  it('regenerates when analytics config has a malformed distinct id', () => {
-    withTempAnalyticsConfig(configPath => {
-      writeFileSync(configPath, JSON.stringify({ distinctId: 'mastra-local' }));
-
-      const distinctId = getMastraAnalyticsDistinctId(configPath);
-
-      expect(distinctId).toMatch(/^mastra-[0-9a-f-]{36}$/);
-      expect(distinctId).not.toBe('mastra-local');
-      expect(JSON.parse(readFileSync(configPath, 'utf-8'))).toEqual({ distinctId });
-    });
-  });
-
-  it('treats common truthy env values as disabled', () => {
-    expect(isTelemetryDisabled({ MASTRA_TELEMETRY_DISABLED: '1' } as NodeJS.ProcessEnv)).toBe(true);
-    expect(isTelemetryDisabled({ MASTRA_TELEMETRY_DISABLED: 'true' } as NodeJS.ProcessEnv)).toBe(true);
-    expect(isTelemetryDisabled({ MASTRA_TELEMETRY_DISABLED: 'YES' } as NodeJS.ProcessEnv)).toBe(true);
-    expect(isTelemetryDisabled({ MASTRA_TELEMETRY_DISABLED: 'on' } as NodeJS.ProcessEnv)).toBe(true);
-  });
-
-  it('leaves telemetry enabled for unset or falsy env values', () => {
-    expect(isTelemetryDisabled({} as NodeJS.ProcessEnv)).toBe(false);
-    expect(isTelemetryDisabled({ MASTRA_TELEMETRY_DISABLED: '0' } as NodeJS.ProcessEnv)).toBe(false);
-    expect(isTelemetryDisabled({ MASTRA_TELEMETRY_DISABLED: 'false' } as NodeJS.ProcessEnv)).toBe(false);
-  });
-
-  it('returns a noop analytics client when telemetry is disabled', async () => {
-    const original = process.env.MASTRA_TELEMETRY_DISABLED;
-    process.env.MASTRA_TELEMETRY_DISABLED = '1';
-
-    try {
-      const analytics = createMastraCodeAnalytics({ version: 'test-version' });
-
-      expect(analytics.isEnabled()).toBe(false);
-      expect(() => analytics.capture('mastracode_session_started')).not.toThrow();
-      expect(() => analytics.trackCommand('models')).not.toThrow();
-      expect(() => analytics.trackInteractivePrompt('ask_user')).not.toThrow();
-      await expect(analytics.shutdown()).resolves.toBeUndefined();
-    } finally {
-      if (original === undefined) {
-        delete process.env.MASTRA_TELEMETRY_DISABLED;
-      } else {
-        process.env.MASTRA_TELEMETRY_DISABLED = original;
-      }
-    }
-  });
-
-  it('writes debug logs for disabled analytics when requested', () => {
-    const original = process.env.MASTRA_TELEMETRY_DISABLED;
-    process.env.MASTRA_TELEMETRY_DISABLED = '1';
-    process.env.MASTRACODE_ANALYTICS_DEBUG = '1';
-    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-
-    try {
-      const analytics = createMastraCodeAnalytics({ version: 'test-version' });
-      analytics.capture('mastracode_session_started');
-
-      expect(stderr).toHaveBeenCalledWith(expect.stringContaining('disabled by MASTRA_TELEMETRY_DISABLED'));
-      expect(stderr).toHaveBeenCalledWith(expect.stringContaining('capture skipped: telemetry disabled'));
-    } finally {
-      if (original === undefined) {
-        delete process.env.MASTRA_TELEMETRY_DISABLED;
-      } else {
-        process.env.MASTRA_TELEMETRY_DISABLED = original;
-      }
-    }
-  });
-});
-
-function withTempAnalyticsConfig(run: (configPath: string) => void): void {
-  const dir = mkdtempSync(path.join(tmpdir(), 'mastracode-analytics-'));
-  const configPath = path.join(dir, 'analytics.json');
-  try {
-    run(configPath);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+interface SinkEvent {
+  event: string;
+  distinct_id: string;
+  properties: Record<string, unknown>;
 }
+
+let server: Server;
+let events: SinkEvent[];
+let requests: string[];
+let home: string;
+
+async function startSink(): Promise<string> {
+  server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on('data', chunk => chunks.push(chunk));
+    request.on('end', () => {
+      requests.push(`${request.method} ${request.url ?? ''}`);
+      let decoded = Buffer.concat(chunks);
+      if (request.headers['content-encoding'] === 'gzip') {
+        try {
+          decoded = gunzipSync(decoded);
+        } catch {
+          // Parse whatever arrived if the body was not gzip.
+        }
+      }
+      try {
+        const body = JSON.parse(decoded.toString('utf-8')) as { batch?: SinkEvent[]; event?: string };
+        const batch = Array.isArray(body.batch) ? body.batch : body.event ? [body as unknown as SinkEvent] : [];
+        for (const item of batch) {
+          events.push({ event: item.event, distinct_id: item.distinct_id, properties: item.properties });
+        }
+      } catch {
+        // Ignore bodies this sink cannot parse.
+      }
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end('{"status":1}');
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return `http://127.0.0.1:${port}`;
+}
+
+async function findEvent(name: string): Promise<SinkEvent> {
+  const deadline = Date.now() + 5000;
+  while (!events.some(event => event.event === name) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  const event = events.find(item => item.event === name);
+  expect(event).toBeDefined();
+  return event!;
+}
+
+beforeEach(async () => {
+  home = mkdtempSync(path.join(os.tmpdir(), 'mastracode-analytics-'));
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('MASTRA_TELEMETRY_DISABLED', '');
+  vi.stubEnv('MASTRA_CLI_DISTINCT_ID', '');
+  events = [];
+  requests = [];
+  const url = await startSink();
+  __setTelemetryTransportForTests({ host: url });
+  resetTelemetryIdentityForTests();
+});
+
+afterEach(async () => {
+  await shutdownTelemetry(1000);
+  __setTelemetryTransportForTests();
+  resetTelemetryIdentityForTests();
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  vi.unstubAllEnvs();
+  rmSync(home, { recursive: true, force: true });
+});
+
+describe('createMastraCodeAnalytics', () => {
+  it('sends events through the shared core client with the install id', async () => {
+    const analytics = createMastraCodeAnalytics({ version: 'test-version' });
+    analytics.capture('mastracode_session_started', { mode: 'interactive' });
+
+    const event = await findEvent('mastracode_session_started');
+    expect(event.distinct_id).toMatch(/^mastra-[0-9a-f-]{36}$/);
+    expect(event.properties).toMatchObject({
+      mastraSource: 'mastracode',
+      version: 'test-version',
+      mode: 'interactive',
+      sessionId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      $process_person_profile: false,
+      platform_hosted: false,
+    });
+    expect(event.properties).not.toHaveProperty('machineId');
+    expect(event.properties).not.toHaveProperty('machine_id');
+  });
+
+  it('routes command and prompt helpers to their event names', async () => {
+    const analytics = createMastraCodeAnalytics({ version: 'test-version' });
+    analytics.trackCommand('models');
+    analytics.trackInteractivePrompt('ask_user');
+
+    expect((await findEvent('mastracode_command_used')).properties).toMatchObject({ command: 'models' });
+    expect((await findEvent('mastracode_interactive_prompt_shown')).properties).toMatchObject({
+      promptType: 'ask_user',
+    });
+  });
+
+  it('returns a noop client and sends nothing when telemetry is disabled', async () => {
+    vi.stubEnv('MASTRA_TELEMETRY_DISABLED', 'true');
+    const analytics = createMastraCodeAnalytics({ version: 'test-version' });
+
+    expect(analytics.isEnabled()).toBe(false);
+    expect(() => analytics.capture('mastracode_session_started')).not.toThrow();
+    expect(() => analytics.trackCommand('models')).not.toThrow();
+    expect(() => analytics.trackInteractivePrompt('ask_user')).not.toThrow();
+    await expect(analytics.shutdown()).resolves.toBeUndefined();
+
+    expect(requests).toEqual([]);
+    expect(existsSync(path.join(home, '.mastra', 'analytics.json'))).toBe(false);
+  });
+
+  it('flushes pending events on shutdown', async () => {
+    const analytics = createMastraCodeAnalytics({ version: 'test-version' });
+    analytics.capture('mastracode_model_changed', { model: 'test-model' });
+    await analytics.shutdown();
+
+    expect(await findEvent('mastracode_model_changed')).toBeDefined();
+  });
+});

@@ -156,6 +156,12 @@ Invalid flags, project names, and GitHub URLs are rejected before any project fi
       isOptional: true,
     },
     {
+      name: '--no-telemetry',
+      type: 'boolean',
+      description: 'Disable anonymous telemetry for this command.',
+      isOptional: true,
+    },
+    {
       name: '--version',
       type: 'boolean',
       description: 'Print the create-mastra version.',
@@ -172,10 +178,11 @@ Invalid flags, project names, and GitHub URLs are rejected before any project fi
 
 ## Telemetry
 
-Mastra collects anonymous CLI usage information, such as the operating system, Mastra version, and Node.js version. You can review the [analytics source](https://github.com/mastra-ai/mastra/blob/main/packages/cli/src/analytics/index.ts).
+Mastra collects anonymous CLI usage information, such as the operating system, Mastra version, and Node.js version, using the shared anonymous install ID stored in `~/.mastra/analytics.json`. You can review the [analytics source](https://github.com/mastra-ai/mastra/blob/main/packages/cli/src/analytics/index.ts).
 
-Set `MASTRA_TELEMETRY_DISABLED=1` to opt out:
+Set `MASTRA_TELEMETRY_DISABLED` to `1`, `true`, or `yes` to opt out, or pass `--no-telemetry`:
 
 ```bash
 MASTRA_TELEMETRY_DISABLED=1 npx create-mastra@latest my-project --empty
+npx create-mastra@latest my-project --empty --no-telemetry
 ```
