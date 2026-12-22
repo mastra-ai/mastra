@@ -391,7 +391,10 @@ export function sanitizeV5UIMessages(
  * Adds step-start parts between tool parts and non-tool parts for proper AIV5 message conversion.
  * This ensures AIV5.convertToModelMessages produces the correct message order.
  */
-export function addStartStepPartsForAIV5(messages: AIV5Type.UIMessage[]): AIV5Type.UIMessage[] {
+export function addStartStepPartsForAIV5(
+  messages: AIV5Type.UIMessage[],
+  deferredProviderResultIds: ReadonlySet<string> = new Set(),
+): AIV5Type.UIMessage[] {
   for (const message of messages) {
     if (message.role !== `assistant`) continue;
     for (const [index, part] of message.parts.entries()) {
@@ -416,7 +419,10 @@ export function addStartStepPartsForAIV5(messages: AIV5Type.UIMessage[]): AIV5Ty
         AIV5.isToolUIPart(nextPart) &&
         !part.providerExecuted &&
         nextPart.providerExecuted &&
-        (nextPart.state === 'output-available' || nextPart.state === 'output-error')
+        (nextPart.state === 'output-available' || nextPart.state === 'output-error') &&
+        // A deferred result is moved into the next response (see moveDeferredProviderResults),
+        // so the call stays an unresolved server_tool_use here, as it was originally sent.
+        !deferredProviderResultIds.has(nextPart.toolCallId)
       ) {
         message.parts.splice(index + 1, 0, { type: 'step-start' });
       }
@@ -793,6 +799,53 @@ function convertUIMessageWithProviderCustomParts(uiMsg: AIV5Type.UIMessage): AIV
   return produced;
 }
 
+function collectDeferredProviderResultIds(dbMessages: MastraDBMessage[]): Set<string> {
+  const ids = new Set<string>();
+  for (const message of dbMessages) {
+    for (const part of message.content?.parts ?? []) {
+      if (part.type === 'tool-invocation' && part.providerMetadata?.mastra?.deferredProviderResult === true) {
+        ids.add(part.toolInvocation.toolCallId);
+      }
+    }
+  }
+  return ids;
+}
+
+/**
+ * Replays a deferred provider-executed result (e.g. Anthropic web_search resumed after a
+ * client tool) at the start of the response that actually returned it, after the client
+ * tool results. The stored call is merged with its result, but rendering both in the
+ * original assistant message would rewrite an already-sent prompt prefix and break
+ * prompt caching (#33189).
+ */
+function moveDeferredProviderResults(
+  messages: AIV5Type.ModelMessage[],
+  deferredIds: ReadonlySet<string>,
+): AIV5Type.ModelMessage[] {
+  if (deferredIds.size === 0) return messages;
+  const result = [...messages];
+  for (let i = 0; i < result.length; i++) {
+    const message = result[i]!;
+    if (message.role !== 'assistant' || typeof message.content === 'string') continue;
+    const callIds = new Set(message.content.flatMap(p => (p.type === 'tool-call' ? [p.toolCallId] : [])));
+    const moved = message.content.filter(
+      p => p.type === 'tool-result' && deferredIds.has(p.toolCallId) && callIds.has(p.toolCallId),
+    );
+    if (moved.length === 0) continue;
+    result[i] = { ...message, content: message.content.filter(p => !moved.includes(p)) };
+
+    let target = i + 1;
+    while (result[target]?.role === 'tool') target++;
+    const next = result[target];
+    if (next?.role === 'assistant' && typeof next.content !== 'string') {
+      result[target] = { ...next, content: [...moved, ...next.content] };
+    } else {
+      result.splice(target, 0, { role: 'assistant', content: moved });
+    }
+  }
+  return result;
+}
+
 /**
  * Converts AIV5 UI messages to AIV5 Model messages.
  * Handles sanitization, step-start insertion, provider options restoration, and Anthropic compatibility.
@@ -807,7 +860,8 @@ export function aiV5UIMessagesToAIV5ModelMessages(
   mode: ToolCallConversionMode = 'response',
 ): AIV5Type.ModelMessage[] {
   const sanitized = sanitizeV5UIMessages(messages, mode);
-  const preprocessed = addStartStepPartsForAIV5(sanitized);
+  const deferredProviderResultIds = collectDeferredProviderResultIds(dbMessages);
+  const preprocessed = addStartStepPartsForAIV5(sanitized, deferredProviderResultIds);
 
   // Convert per UI message: an assistant turn with a tool call splits into
   // [assistant, tool] model messages, so a batch convert + index-based attach
@@ -845,7 +899,9 @@ export function aiV5UIMessagesToAIV5ModelMessages(
     }
   }
 
-  const withSplitItemReferences = splitResponsesToolItemReferences(converted);
+  const withSplitItemReferences = splitResponsesToolItemReferences(
+    moveDeferredProviderResults(converted, deferredProviderResultIds),
+  );
   const withFileMetadata = restoreAssistantFileProviderMetadata(withSplitItemReferences, preprocessed);
   const withMcpContentOutputs = applyMcpContentToolResultOutputs(withFileMetadata, dbMessages);
 

@@ -86,6 +86,33 @@ function isStableAnthropicHostedToolCallId(toolCallId: string | undefined): bool
   return typeof toolCallId === 'string' && toolCallId.startsWith('srvtoolu_');
 }
 
+/**
+ * An Anthropic hosted call that is already in the list when its result arrives was
+ * deferred by the provider into a later response. Mark the merged result so prompt
+ * conversion replays it in that later response instead of rewriting the sent prefix.
+ */
+function markDeferredAnthropicHostedResult(
+  existing: Extract<MastraMessagePart, { type: 'tool-invocation' }>,
+  incoming: Extract<MastraMessagePart, { type: 'tool-invocation' }>,
+): Extract<MastraMessagePart, { type: 'tool-invocation' }> {
+  const state = incoming.toolInvocation.state as string;
+  if (
+    existing.toolInvocation.state !== 'call' ||
+    (state !== 'result' && state !== 'output-error') ||
+    !isStableAnthropicHostedToolCallId(incoming.toolInvocation.toolCallId) ||
+    (incoming.providerExecuted ?? existing.providerExecuted) !== true
+  ) {
+    return incoming;
+  }
+  return {
+    ...incoming,
+    providerMetadata: {
+      ...incoming.providerMetadata,
+      mastra: { ...incoming.providerMetadata?.mastra, deferredProviderResult: true },
+    },
+  };
+}
+
 function isSignalDataMessage<T extends { role: string; parts: Array<{ type: string }> }>(message: T): boolean {
   return message.role === 'system' && message.parts.length > 0 && message.parts.every(p => p.type.startsWith('data-'));
 }
@@ -2181,7 +2208,7 @@ export class MessageList {
       for (let i = 0; i < msg.content.parts.length; i++) {
         const part = msg.content.parts[i];
         if (part?.type === 'tool-invocation' && part.toolInvocation?.toolCallId === toolCallId) {
-          this.mergeToolResultIntoPart(msg, i, inputPart, metadata);
+          this.mergeToolResultIntoPart(msg, i, markDeferredAnthropicHostedResult(part, inputPart), metadata);
           return true;
         }
       }
