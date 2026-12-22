@@ -53,6 +53,9 @@ const runIdleLoopWithDeps = (deps: {
   listTasks: (filter: any) => Promise<{ tasks: Array<{ id: string }>; total: number }>;
   bgStream: ReadableStream<any>;
   subscribeGate?: Promise<void>;
+  activeStreams?: Map<string, any>;
+  getTask?: (taskId: string) => Promise<Record<string, unknown> | null>;
+  maxIdleMs?: number;
   firstTurn?: () => Promise<{ fullStream: ReadableStream<any>; runId?: string }>;
   streamForContinuation: (opts: Record<string, any>) => Promise<{ fullStream: ReadableStream<any>; runId?: string }>;
 }) =>
@@ -60,10 +63,11 @@ const runIdleLoopWithDeps = (deps: {
     makeAgent(),
     { memory: { thread: 'thread-1', resource: 'user-1' } },
     {
-      activeStreams: new Map(),
+      activeStreams: deps.activeStreams ?? new Map(),
       bgManager: {
-        config: {},
+        config: { untilIdleMaxIdleMs: deps.maxIdleMs },
         listTasks: deps.listTasks,
+        getTask: deps.getTask ?? (async () => null),
         stream: (opts?: { onSubscribed?: () => void }) => {
           if (deps.subscribeGate) void deps.subscribeGate.then(() => opts?.onSubscribed?.());
           else opts?.onSubscribed?.();
@@ -416,6 +420,109 @@ describe('runIdleLoop adopts tasks started by a prior wrapper (#26841)', () => {
       resolveLookup({ tasks: [{ id: 'task-late' }], total: 1 });
       await vi.advanceTimersByTimeAsync(0);
       expect(continuation).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('runIdleLoop settles tracked tasks that finished before its subscription', () => {
+  const startedChunk = (taskId: string) => ({
+    type: 'background-task-started',
+    payload: { taskId, toolCallId: `call-${taskId}`, toolName: 'long-job' },
+  });
+  const completedTask = (id: string) => ({
+    id,
+    status: 'completed',
+    toolName: 'long-job',
+    toolCallId: `call-${id}`,
+    agentId: 'idle-agent',
+    runId: 'run-1',
+    result: { done: true },
+    completedAt: new Date(),
+  });
+
+  it('reports a task inherited from a replaced wrapper that finished before the new subscription', async () => {
+    const activeStreams = new Map();
+    const continuation = vi.fn(async () => ({
+      fullStream: streamOf(textChunks('continuation answer')),
+      runId: 'run-3',
+    }));
+
+    // The first wrapper starts a task and is then replaced while it runs.
+    const firstBg = makeBgStream();
+    const first = await runIdleLoopWithDeps({
+      activeStreams,
+      listTasks: async () => ({ tasks: [], total: 0 }),
+      bgStream: firstBg.stream,
+      firstTurn: async () => ({
+        fullStream: streamOf([startedChunk('task-inherited'), ...textChunks('dispatched')]),
+        runId: 'run-1',
+      }),
+      streamForContinuation: continuation,
+    });
+    const firstDrain = drain(first.combinedStream);
+    await vi.waitFor(() => expect(activeStreams.size).toBeGreaterThan(0));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    // The task finished before the new wrapper subscribed: no live event will
+    // ever reach it, and it is no longer running, so adoption cannot find it.
+    const getTask = vi.fn(async (id: string) => completedTask(id));
+    const second = await runIdleLoopWithDeps({
+      activeStreams,
+      listTasks: async () => ({ tasks: [], total: 0 }),
+      getTask,
+      maxIdleMs: 60_000,
+      bgStream: makeBgStream().stream,
+      firstTurn: async () => ({ fullStream: streamOf(textChunks('second answer')), runId: 'run-2' }),
+      streamForContinuation: continuation,
+    });
+    const chunks = await drain(second.combinedStream);
+    await firstDrain;
+
+    expect(getTask).toHaveBeenCalledWith('task-inherited');
+    expect(chunks.filter(c => c.type === 'background-task-completed')).toHaveLength(1);
+    expect(continuation).toHaveBeenCalledTimes(1);
+    const texts = chunks.filter(c => c.type === 'text-delta').map(c => c.payload.text);
+    expect(texts).toEqual(['second answer', 'continuation answer']);
+  });
+
+  it('rechecks tracked tasks when the subscription arrives after the readiness bound', async () => {
+    vi.useFakeTimers();
+    try {
+      const gate = Promise.withResolvers<void>();
+      const continuation = vi.fn(async () => ({
+        fullStream: streamOf(textChunks('continuation answer')),
+        runId: 'run-2',
+      }));
+      const getTask = vi.fn(async (id: string) => completedTask(id));
+
+      const ctxPromise = runIdleLoopWithDeps({
+        listTasks: async () => ({ tasks: [], total: 0 }),
+        getTask,
+        maxIdleMs: 60_000,
+        subscribeGate: gate.promise,
+        bgStream: makeBgStream().stream,
+        firstTurn: async () => ({
+          fullStream: streamOf([startedChunk('task-late'), ...textChunks('dispatched')]),
+          runId: 'run-1',
+        }),
+        streamForContinuation: continuation,
+      });
+
+      // The first turn starts past the bound and dispatches a task, which
+      // finishes before the subscription is finally in place.
+      await vi.advanceTimersByTimeAsync(5_001);
+      const ctx = await ctxPromise;
+      const drainPromise = drain(ctx.combinedStream);
+      expect(continuation).not.toHaveBeenCalled();
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const chunks = await drainPromise;
+      expect(getTask).toHaveBeenCalledWith('task-late');
+      expect(continuation).toHaveBeenCalledTimes(1);
+      expect(chunks.filter(c => c.type === 'background-task-completed')).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
