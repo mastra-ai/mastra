@@ -750,6 +750,36 @@ describe.each(['default', 'evented'] as const)('DurableAgent.recoverActiveRuns (
     expect(globalRunRegistry.get('run-done')).toBeUndefined();
   });
 
+  it('defers cleanup of a failed recovered run until terminal error delivery when cleanupTimeoutMs is 0', async () => {
+    const baseAgent = new Agent({ id: 'agent-Z-fail', name: 'agent-Z-fail', instructions: 'x', model: makeMockModel() });
+    const zeroStore = new InMemoryStore();
+    const zeroAgent =
+      engine === 'evented'
+        ? new EventedAgent({ agent: baseAgent, cleanupTimeoutMs: 0 })
+        : createDurableAgent({ agent: baseAgent, cleanupTimeoutMs: 0 });
+    void new Mastra({ agents: { 'agent-Z-fail': zeroAgent as any }, storage: zeroStore });
+    await seed(
+      zeroStore,
+      makeSnapshot('run-fail-deferred', 'running', { agentId: 'agent-Z-fail', threadId: 't', resourceId: 'r' }),
+      'r',
+    );
+    stubWorkflow(zeroAgent, { failFor: new Set(['run-fail-deferred']) });
+    const recover = zeroAgent.recover.bind(zeroAgent);
+    let onError: ((arg: { error: unknown }) => void) | undefined;
+    vi.spyOn(zeroAgent, 'recover').mockImplementation(async (runId, options) => {
+      onError = options?.onError as (arg: { error: unknown }) => void;
+      return recover(runId, options);
+    });
+
+    const { failed } = await zeroAgent.recoverActiveRuns();
+    expect(failed).toBe(1);
+    // Stays registered after workflowExecution rejects until the terminal error event is delivered.
+    expect(globalRunRegistry.get('run-fail-deferred')).toBeDefined();
+    onError?.({ error: new Error('boom-run-fail-deferred') });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(globalRunRegistry.get('run-fail-deferred')).toBeUndefined();
+  });
+
   it('honors discovery filters (threadId)', async () => {
     await seed(
       store,
