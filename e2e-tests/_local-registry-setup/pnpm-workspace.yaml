@@ -42,5 +42,9 @@ overrides:
   'http-cache-semantics@<4.3.0': 4.3.0
   # Vanta 2026-10-09: GHSA-8r5x-fm3f-whwj, GHSA-p8wg-vrv2-v86f (critical), GHSA-xw65-4hp5-5hc7 / AIKIDO-2026-258160, -970464, -869467; @verdaccio/hooks pins handlebars 4.7.9
   'handlebars@<4.7.10': 4.7.10
+  # Uncovered Aikido findings on verdaccio 6 transitive deps
+  '@verdaccio/logger>pino': 10.4.0
+  'tough-cookie@5.1.2>tldts': 7.4.24
+  '@verdaccio/hooks>got': 16.0.0
 patchedDependencies:
   'body-parser@1.20.9': patches/body-parser@1.20.9.patch

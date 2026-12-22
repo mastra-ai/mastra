@@ -69,7 +69,9 @@
     "@whatwg-node/fetch": "0.12.1",
     "dompurify@<3.4.17": "3.4.17",
     "graphql-scalars": "2.0.1",
+    "hono@<4.13.27": "4.13.27",
     "katex": "0.18.2",
+    "qs@<6.16.2": "6.16.2",
     "raw-body": "4.0.0",
     "readdir-glob": {
       "minimatch": "11.0.14"
