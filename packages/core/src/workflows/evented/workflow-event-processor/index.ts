@@ -3764,9 +3764,10 @@ export class WorkflowEventProcessor extends EventProcessor {
                         loopCondition: undefined,
                       }
                     : {}),
-                  // Carry only authorization occurrences, not stale routing metadata.
+                  // Carry only authorization occurrences and a loop body's own count, not stale routing metadata.
                   ...(authorizedEventId
                     ? {
+                        iterationCount: stepResults[leafId]?.metadata?.iterationCount,
                         authorizedEventIds: [
                           ...new Set([
                             ...(snapshot?.context[leafId]?.metadata?.authorizedEventIds ?? []),

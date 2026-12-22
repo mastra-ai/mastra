@@ -5,7 +5,8 @@
  * the outer loop must not pick up the inner loop's count (#29762).
  *
  * Each case also runs with an FGA provider, which sends nested dispatch through
- * the authorization path that rewrites the body's running-record metadata.
+ * the authorization path that rewrites the body's running-record metadata, and
+ * on both storage versions, which read the count back from different records.
  */
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -19,6 +20,7 @@ import { createStep } from '../workflow';
 const Value = z.object({ x: z.number() });
 const ENGINES = ['default', 'evented'] as const;
 type Engine = (typeof ENGINES)[number];
+const STORAGE_VERSIONS = [1, 2] as const;
 const MAX_RESUMES = 10;
 
 async function runToCompletion(engine: Engine, withFga: boolean, workflows: Record<string, any>, workflowId: string) {
@@ -61,63 +63,55 @@ function makeAsk() {
 }
 
 describe('loop over a suspending nested workflow keeps its iterationCount', () => {
-  describe.each(ENGINES.flatMap(engine => [false, true].map(withFga => ({ engine, withFga }))))(
-    '$engine engine (fga: $withFga)',
-    ({ engine, withFga }) => {
-      const factory = engine === 'evented' ? createEventedWorkflow : createWorkflow;
+  describe.each(
+    ENGINES.flatMap(engine =>
+      [false, true].flatMap(withFga => STORAGE_VERSIONS.map(storageVersion => ({ engine, withFga, storageVersion }))),
+    ),
+  )('$engine engine (fga: $withFga, storage v$storageVersion)', ({ engine, withFga, storageVersion }) => {
+    const options = { storageVersion };
+    const factory = engine === 'evented' ? createEventedWorkflow : createWorkflow;
 
-      it.each(['dountil', 'dowhile'] as const)('%s terminates on iterationCount', async loopType => {
-        const counts: number[] = [];
-        const body = factory({ id: `body-${loopType}`, inputSchema: Value, outputSchema: Value })
-          .then(makeAsk())
-          .commit();
-        const condition = async ({ iterationCount }: { iterationCount: number }) => {
-          counts.push(iterationCount);
-          return loopType === 'dountil' ? iterationCount >= 2 : iterationCount < 2;
-        };
-        const loop = factory({ id: `loop-${loopType}`, inputSchema: Value, outputSchema: Value });
-        (loopType === 'dountil' ? loop.dountil(body, condition) : loop.dowhile(body, condition)).commit();
+    it.each(['dountil', 'dowhile'] as const)('%s terminates on iterationCount', async loopType => {
+      const counts: number[] = [];
+      const body = factory({ id: `body-${loopType}`, inputSchema: Value, outputSchema: Value, options })
+        .then(makeAsk())
+        .commit();
+      const condition = async ({ iterationCount }: { iterationCount: number }) => {
+        counts.push(iterationCount);
+        return loopType === 'dountil' ? iterationCount >= 2 : iterationCount < 2;
+      };
+      const loop = factory({ id: `loop-${loopType}`, inputSchema: Value, outputSchema: Value, options });
+      (loopType === 'dountil' ? loop.dountil(body, condition) : loop.dowhile(body, condition)).commit();
 
-        const { result, resumes } = await runToCompletion(
-          engine,
-          withFga,
-          { [body.id]: body, [loop.id]: loop },
-          loop.id,
-        );
+      const { result, resumes } = await runToCompletion(engine, withFga, { [body.id]: body, [loop.id]: loop }, loop.id);
 
-        expect(result.status).toBe('success');
-        expect(resumes).toBe(2);
-        expect(counts).toEqual([1, 2]);
-        expect(result.result).toEqual({ x: 2 });
-      });
+      expect(result.status).toBe('success');
+      expect(resumes).toBe(2);
+      expect(counts).toEqual([1, 2]);
+      expect(result.result).toEqual({ x: 2 });
+    });
 
-      it.each([
-        [2, 2],
-        [2, 3],
-      ])('outer loop uses its own count when the body loops %i times (outer %i)', async (inner, outer) => {
-        const outerCounts: number[] = [];
-        const body = factory({ id: `inner-${inner}-${outer}`, inputSchema: Value, outputSchema: Value })
-          .dountil(makeAsk(), async ({ iterationCount }) => iterationCount >= inner)
-          .commit();
-        const loop = factory({ id: `outer-${inner}-${outer}`, inputSchema: Value, outputSchema: Value })
-          .dountil(body, async ({ iterationCount }) => {
-            outerCounts.push(iterationCount);
-            return iterationCount >= outer;
-          })
-          .commit();
+    it.each([
+      [2, 2],
+      [2, 3],
+    ])('outer loop uses its own count when the body loops %i times (outer %i)', async (inner, outer) => {
+      const outerCounts: number[] = [];
+      const body = factory({ id: `inner-${inner}-${outer}`, inputSchema: Value, outputSchema: Value, options })
+        .dountil(makeAsk(), async ({ iterationCount }) => iterationCount >= inner)
+        .commit();
+      const loop = factory({ id: `outer-${inner}-${outer}`, inputSchema: Value, outputSchema: Value, options })
+        .dountil(body, async ({ iterationCount }) => {
+          outerCounts.push(iterationCount);
+          return iterationCount >= outer;
+        })
+        .commit();
 
-        const { result, resumes } = await runToCompletion(
-          engine,
-          withFga,
-          { [body.id]: body, [loop.id]: loop },
-          loop.id,
-        );
+      const { result, resumes } = await runToCompletion(engine, withFga, { [body.id]: body, [loop.id]: loop }, loop.id);
 
-        expect(result.status).toBe('success');
-        expect(resumes).toBe(inner * outer);
-        expect(outerCounts).toEqual(Array.from({ length: outer }, (_, i) => i + 1));
-        expect(result.result).toEqual({ x: inner * outer });
-      });
-    },
-  );
+      expect(result.status).toBe('success');
+      expect(resumes).toBe(inner * outer);
+      expect(outerCounts).toEqual(Array.from({ length: outer }, (_, i) => i + 1));
+      expect(result.result).toEqual({ x: inner * outer });
+    });
+  });
 });
