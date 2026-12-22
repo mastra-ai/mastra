@@ -7606,6 +7606,9 @@ export class AgentThreadStreamRuntime {
         } else {
           record.leaseNotAcquired = true;
         }
+      } else if (state.leaseOwners.has(output.runId)) {
+        // Its wake took the lease because the lookup that says the run is admitted failed there.
+        this.#releaseThreadLease(resolvedPubSub, key, output.runId);
       }
       await this.#publishAndWait(pubsub, key, {
         type: 'run-registered',
@@ -8683,9 +8686,16 @@ export class AgentThreadStreamRuntime {
     // run, so it always carries a `fromRunId` to hand the held lease to. If the
     // old owner already lost the lease, re-queue the continuation and let the
     // new lease owner take over rather than starting a competing run here.
+    // A continuation its engine admits takes no lease; one `fromRunId` still renews here is given back.
+    let leased = false;
     if (fromRunId) {
       state.activeThreadRunIds.set(key, pending.runId);
       state.threadKeysByRunId.set(pending.runId, key);
+      const admits = this.#startsAdmittedRun(pending.agent, key, pending.streamOptions);
+      leased = !(typeof admits === 'boolean' ? admits : await admits);
+      if (!leased && state.leaseOwners.has(fromRunId)) this.#releaseThreadLease(pubsub, key, fromRunId);
+    }
+    if (fromRunId && leased) {
       const ownership = this.#acquireOrTransferThreadLease(pubsub, key, pending.runId, fromRunId);
       this.#trackPendingThreadAdmission(
         state,
@@ -8750,6 +8760,12 @@ export class AgentThreadStreamRuntime {
         void this.#drainPendingContinuations(state, pubsub, key, pending.runId).then(async started => {
           if (started) return;
           if (await this.#drainPendingIdleSignals(state, pubsub, key, pending.runId)) return;
+          const admits =
+            !state.leaseOwners.has(pending.runId) && this.#startsAdmittedRun(pending.agent, key, pending.streamOptions);
+          if (typeof admits === 'boolean' ? admits : await admits) {
+            this.#releaseUnusedThreadControlSubscription(state, key);
+            return;
+          }
           this.#releaseThreadLease(pubsub, key, pending.runId);
         });
       });

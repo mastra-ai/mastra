@@ -15,6 +15,7 @@ import { InMemoryStore } from '../../../storage/mock';
 import { MastraLanguageModelV2Mock, simulateReadableStream } from '../../../test-utils/llm-mock';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
+import { agentThreadStreamKey } from '../../thread-stream-topic';
 import { DurableStepIds } from '../constants';
 import { globalRunRegistry } from '../run-registry';
 import type { SignalRunAdmissionStore } from '../thread-admission';
@@ -74,13 +75,15 @@ function startMastra(
   pubsub: PubSub = new EventEmitterPubSub(),
   /** The agent's run stream bus (`durable.pubsub`), when it has its own. */
   streamsBus?: PubSub,
+  /** The agent's memory, when it is a function. */
+  agentMemory?: () => MockMemory,
 ) {
   const agent = new Agent({
     id: 'support',
     name: 'support',
     instructions: 'Help the customer.',
     model: makeModel(prompts, holds),
-    memory: new MockMemory({ storage, options: { lastMessages: 20 } }),
+    memory: agentMemory ?? new MockMemory({ storage, options: { lastMessages: 20 } }),
     durable: { executionEngine: executionEngineOf(engine), ...(streamsBus ? { pubsub: streamsBus } : {}) },
   });
   const mastra = new Mastra({ logger: false, agents: { support: agent }, storage, pubsub, ...recoveryOf(engine) });
@@ -274,6 +277,71 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     },
     30_000,
   );
+
+  // Two approvals with a message, answered while a turn runs, each start a turn after it. The first one fails to start.
+  it('queued continuations never touch the thread lease, also after one failed to start', async () => {
+    const storage = new InMemoryStore();
+    const prompts: Prompt[] = [];
+    let release!: () => void;
+    const holds = new Map([['first question', new Promise<void>(resolve => (release = resolve))]]);
+    const bus = new EventEmitterPubSub();
+    const leaseCalls = (['acquireLease', 'transferLease', 'renewLease', 'releaseLease'] as const).map(method =>
+      vi.spyOn(bus, method),
+    );
+    const agent = startMastra(engine, storage, prompts, holds, bus);
+    const { store, admit } = await watchAdmissions(storage);
+    const target = { resourceId: memory.resource, threadId: memory.thread };
+    const firstText = textOf(await agent.stream('first question', { memory }));
+    await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(1);
+    await agent.sendToolApproval({ ...target, approved: true, messages: 'second question' });
+    await agent.sendToolApproval({ ...target, approved: true, messages: 'third question' });
+    const list = store.listMessages.bind(store);
+    let failed = false;
+    vi.spyOn(store, 'listMessages').mockImplementation(async args => {
+      if (failed || admit.mock.calls.length < 2) return list(args);
+      failed = true;
+      throw new Error('could not read the history');
+    });
+    release();
+    await firstText;
+
+    await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(2);
+    expect(failed).toBe(true);
+    expect(JSON.stringify(prompts[1]!.at(-1))).toContain('third question');
+    await expect.poll(() => store.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+    const key = agentThreadStreamKey(memory.resource, memory.thread);
+    expect(leaseCalls.flatMap(spy => spy.mock.calls.filter(([leaseKey]) => leaseKey === key))).toEqual([]);
+  }, 30_000);
+
+  // The wake asks the agent's memory function whether its run is admitted; when that one call fails, it takes the
+  // thread lease, but the run it starts asks again and is admitted.
+  it('a woken run that is admitted after its wake took the thread lease gives the lease back', async () => {
+    const storage = new InMemoryStore();
+    const prompts: Prompt[] = [];
+    let release!: () => void;
+    const holds = new Map([['first question', new Promise<void>(resolve => (release = resolve))]]);
+    const bus = new EventEmitterPubSub();
+    const acquire = vi.spyOn(bus, 'acquireLease');
+    const own = new MockMemory({ storage, options: { lastMessages: 20 } });
+    let failed = false;
+    const agent = startMastra(engine, storage, prompts, holds, bus, undefined, () => {
+      if (failed) return own;
+      failed = true;
+      throw new Error('could not reach the tenant database');
+    });
+    const { store } = await watchAdmissions(storage);
+    const key = agentThreadStreamKey(memory.resource, memory.thread);
+
+    const sent = agent.sendMessage('first question', { resourceId: memory.resource, threadId: memory.thread });
+    const accepted = await sent.accepted;
+    await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(1);
+    expect(acquire.mock.calls.filter(([leaseKey]) => leaseKey === key)).toHaveLength(1);
+    expect(await store.getSignalRun({ threadId: memory.thread })).toBe((accepted as { runId: string }).runId);
+    expect(await bus.getLeaseOwner(key)).toBeUndefined();
+    release();
+    await expect.poll(() => store.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+    expect(await bus.getLeaseOwner(key)).toBeUndefined();
+  }, 30_000);
 
   it('a message sent through another Mastra on the same store waits for the turn the thread is answering', async () => {
     const storage = new InMemoryStore();
