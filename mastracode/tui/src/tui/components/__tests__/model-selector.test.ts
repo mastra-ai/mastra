@@ -411,4 +411,22 @@ describe('model order', () => {
     expect(rows([retired, current])).toEqual([current.id]);
     expect(rows([retired, current], retired.id)).toEqual([retired.id, current.id]);
   });
+
+  it.each(['claude-opus-4-5', 'netlify/anthropic/claude-opus-4-5'])(
+    'given the deprecated %s typed in full, selects it rather than another match',
+    typed => {
+      const onSelect = vi.fn();
+      const retired = { ...netlify('anthropic/claude-opus-4-5', '2025-11-24'), deprecated: true };
+      const selector = new ModelSelectorComponent({
+        tui: { requestRender: vi.fn() } as unknown as TUI,
+        models: [retired, netlify('anthropic/claude-opus-4-5-turbo', '2026-01-10')],
+        onSelect,
+        onCancel: vi.fn(),
+      });
+      selector.setFilter(typed);
+      expect(selector.render(100).join('\n')).not.toContain('Use: ');
+      selector.handleInput('\r');
+      expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: retired.id, deprecated: true }));
+    },
+  );
 });

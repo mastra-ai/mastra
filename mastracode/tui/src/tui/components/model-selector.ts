@@ -32,7 +32,7 @@ export interface ModelItem {
   useCount?: number;
   /** ISO release date, when the catalog has one */
   releaseDate?: string;
-  /** Due to be retired: listed only while it is the current model */
+  /** Due to be retired: listed only while it is the current model, or once its whole name is typed */
   deprecated?: boolean;
   /** Optional label shown instead of the model ID */
   displayName?: string;
@@ -85,14 +85,12 @@ export function makeCustomModelItem(id: string, models: ModelItem[]): ModelItem 
 /** The lab prefix of a router's model name: `anthropic/` in `anthropic/claude-opus-5`. */
 const labPrefix = (model: ModelItem) => model.modelName.slice(0, model.modelName.lastIndexOf('/') + 1);
 
-/** Typing a model's whole name picks that model: `gpt-5` is not outranked by the newer `gpt-5.5`. */
-function exactMatchFirst(models: ModelItem[], query: string): ModelItem[] {
-  const typed = query.trim().toLowerCase();
-  const isExact = (model: ModelItem) =>
-    [model.id, model.modelName, model.modelName.slice(labPrefix(model).length)].some(
-      name => name.toLowerCase() === typed,
-    );
-  return models.toSorted((a, b) => Number(isExact(b)) - Number(isExact(a)));
+/** Whether `typed` is a model's whole name: `k3`, `kimi/k3`, or with a router's lab prefix. */
+function isNamed(model: ModelItem, typed: string): boolean {
+  const name = typed.trim().toLowerCase();
+  return [model.id, model.modelName, model.modelName.slice(labPrefix(model).length)].some(
+    candidate => candidate.toLowerCase() === name,
+  );
 }
 
 const MASTRACODE_GATEWAY_PREFIX = 'mastracode/';
@@ -130,6 +128,9 @@ const MAX_VISIBLE = 12;
 
 export class ModelSelectorComponent implements Component, Focusable, Filterable, MenuChrome, MouseAware {
   focused = false;
+  /** Every model, deprecated ones included: typing a whole name finds any of them. */
+  private readonly catalog: ModelItem[];
+  /** The models on offer. */
   private readonly allModels: ModelItem[];
   private filteredModels: ModelItem[];
   private selectedIndex = 0;
@@ -153,10 +154,8 @@ export class ModelSelectorComponent implements Component, Focusable, Filterable,
       options.currentModelId && !models.some(model => model.id === options.currentModelId)
         ? parseCodexModelSelection(options.currentModelId).modelId
         : options.currentModelId;
-    this.allModels = this.sortModels(
-      models.filter(model => !model.deprecated || model.id === this.currentModelId),
-      this.currentModelId,
-    );
+    this.catalog = this.sortModels(models, this.currentModelId);
+    this.allModels = this.catalog.filter(model => !model.deprecated || model.id === this.currentModelId);
     this.onSelectCallback = options.onSelect;
     this.onCancelCallback = options.onCancel;
     this.filteredModels = this.allModels;
@@ -195,12 +194,12 @@ export class ModelSelectorComponent implements Component, Focusable, Filterable,
     this.query = query;
     // Apply fuzzy filter if there's a query, otherwise show all
     // Sorting already puts models with API keys first
-    this.filteredModels = query
-      ? exactMatchFirst(
-          fuzzyFilter(this.allModels, query, m => `${m.displayName ?? ''} ${m.id} ${m.provider} ${m.modelName}`),
-          query,
-        )
+    // A whole name comes first, so Enter never picks a newer model that merely contains it.
+    const named = this.catalog.filter(model => isNamed(model, query));
+    const matching = query
+      ? fuzzyFilter(this.allModels, query, m => `${m.displayName ?? ''} ${m.id} ${m.provider} ${m.modelName}`)
       : this.allModels;
+    this.filteredModels = named.length ? [...named, ...matching.filter(model => !named.includes(model))] : matching;
 
     // Show "Use: query" only for a complete provider/model-shaped ID.
     // Plain search terms should select the best catalog match on Enter.
@@ -320,7 +319,7 @@ export class ModelSelectorComponent implements Component, Focusable, Filterable,
     } else if (kb.matches(keyData, 'tui.select.confirm')) {
       if (this.hasCustomItem && this.selectedIndex === 0) {
         const query = this.query.trim();
-        if (query) this.onSelectCallback(makeCustomModelItem(query, this.allModels));
+        if (query) this.onSelectCallback(makeCustomModelItem(query, this.catalog));
       } else {
         const selected = this.filteredModels[this.hasCustomItem ? this.selectedIndex - 1 : this.selectedIndex];
         if (selected) this.onSelectCallback(selected);
