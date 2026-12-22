@@ -154,7 +154,9 @@ function startSpan(mastra: Mastra | undefined, params: StartSpanParams): Durable
   };
   let span: AnySpan | undefined;
 
-  if (stepId !== undefined) {
+  if (tracing.span) {
+    span = startSpanUnder(observability, tracing, { ...tracing.span, outcome: null, input, requestContext });
+  } else if (stepId !== undefined) {
     span = startSpanUnder(observability, tracing, { ...stepSpanOptions(stepId, input), requestContext });
   } else if (tracing.parent && !resumeFrom) {
     const metadata = { ...runSpanOptions.metadata, ...tracingOptions?.metadata };

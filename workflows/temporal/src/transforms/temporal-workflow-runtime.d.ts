@@ -36,6 +36,8 @@ export interface TracingParams {
   /** That span without its input, output and attributes, so the Worker can rebuild it as the parent. */
   parentSnapshot?: Omit<SpanSnapshot<SpanType>, 'input' | 'output' | 'attributes'>;
   tracingPolicy?: TracingPolicy;
+  /** The span to start when it is not a step span: a parallel, a branch, a loop, a sleep or a condition. */
+  span?: { type: SpanType; name: string; attributes?: Record<string, unknown> };
 }
 
 export interface WorkflowExecutionResult {

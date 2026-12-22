@@ -864,6 +864,36 @@ describe('temporal workflow runtime helper module', () => {
     expect(sleep).toHaveBeenCalledWith(0);
   });
 
+  // A run that recorded a trace before control-flow spans existed has none of their span Activities
+  // in its history. `patched` returning false for their patch id stands in for that history.
+  it('replays a traced run from before control-flow spans without their span Activities', async () => {
+    patched.mockImplementation(patchId => patchId === 'mastra.tracing');
+    const startSpan = vi.fn(async () => ({
+      snapshot: { id: 'span-1', traceId: 'trace-1' },
+      context: { traceId: 'trace-1', spanId: 'span-1' },
+    }));
+    const endSpan = vi.fn(async () => {});
+    proxyActivities.mockReturnValue({
+      pack: async () => ({}),
+      ship: async () => ({}),
+      'mastra.span.start': startSpan,
+      'mastra.span.end': endSpan,
+    });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('parent')
+      .parallel([
+        { type: 'step', step: { id: 'pack' } },
+        { type: 'step', step: { id: 'ship' } },
+      ])
+      .sleep(10)
+      .commit();
+
+    await expect(workflow({ inputData: {}, tracing: {} })).resolves.toMatchObject({ status: 'success' });
+    expect(startSpan).toHaveBeenCalledTimes(1);
+    expect(endSpan).toHaveBeenCalledTimes(1);
+  });
+
   it('invokes a non-date-like activity id without asking for a version marker', async () => {
     const lookupDeadline = vi.fn(async () => new Date(Date.now() + 5_000).toISOString());
     proxyActivities.mockReturnValue({ lookupDeadline });

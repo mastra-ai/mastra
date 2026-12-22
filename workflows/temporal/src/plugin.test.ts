@@ -511,6 +511,16 @@ describe('Temporal prebuild integration', () => {
           }),
         });
         export const currentSpanWorkflow = createWorkflow({ id: 'current-span-workflow' }).then(currentSpanStep).commit();
+        const small = createStep({ id: 'small', execute: async () => ({}) });
+        const count = createStep({ id: 'count', execute: async ({ inputData }) => ({ count: (inputData.count ?? 0) + 1 }) });
+        const done = createStep({ id: 'done', execute: async ({ inputData }) => inputData });
+        const counted = async ({ inputData }) => inputData.count === 2;
+        export const controlFlowWorkflow = createWorkflow({ id: 'control-flow-workflow' })
+          .parallel([pack, small])
+          .sleep(10)
+          .dountil(count, counted)
+          .branch([[counted, done]])
+          .commit();
       `,
         {
           'mastra.mjs': "export { mastra } from './app.mjs';",
@@ -611,6 +621,33 @@ describe('Temporal prebuild integration', () => {
       ]);
     });
 
+    it('records a parallel, a sleep, a loop and a branch as spans with their steps under them', async () => {
+      const { workflows, activities, exporter } = await buildWorker();
+      // An app registers its condition functions as Activities itself.
+      activities.counted = async params => (params as { inputData: { count: number } }).inputData.count === 2;
+
+      await expect(workflows.controlFlowWorkflow!({ inputData: {}, tracing: {} })).resolves.toMatchObject({
+        status: 'success',
+      });
+      expect(exporter.getIncompleteSpans()).toEqual([]);
+      expect(exporter.generateStructureGraph()).toEqual([
+        `workflow_run: "workflow run: 'control-flow-workflow'"`,
+        `├── workflow_parallel: "parallel: '2 branches'"`,
+        `│   ├── workflow_step: "workflow step: 'pack'"`,
+        `│   │   └── generic: "inside pack"`,
+        `│   └── workflow_step: "workflow step: 'small'"`,
+        `├── workflow_sleep: "sleep: 10ms"`,
+        `├── workflow_loop: "loop: 'dountil'"`,
+        `│   ├── workflow_step: "workflow step: 'count'"`,
+        `│   ├── workflow_conditional_eval: "condition: 'dountil'"`,
+        `│   ├── workflow_step: "workflow step: 'count'"`,
+        `│   └── workflow_conditional_eval: "condition: 'dountil'"`,
+        `└── workflow_conditional: "conditional: '1 conditions'"`,
+        `    ├── workflow_conditional_eval: "condition '0'"`,
+        `    └── workflow_step: "workflow step: 'done'"`,
+      ]);
+    });
+
     it('runs a step inside its span', async () => {
       const { workflows } = await buildWorker();
       // A Mastra instance turns on the storage that core reads the current span from.
@@ -695,10 +732,13 @@ describe('Temporal prebuild integration', () => {
 
       await expect(run).resolves.toMatchObject({ status: 'success' });
       const resumed = exporter.getAllSpans().find(span => span.name.endsWith('(resumed)'))!;
+      const parallel = exporter.getAllSpans().find(span => span.parentSpanId === resumed.id)!;
+      expect(parallel).toMatchObject({ name: "parallel: '2 branches'", attributes: { status: 'success' } });
+      expect(exporter.getIncompleteSpans()).toEqual([]);
       expect(
         exporter
           .getAllSpans()
-          .filter(span => span.parentSpanId === resumed.id)
+          .filter(span => span.parentSpanId === parallel.id)
           .map(span => span.name)
           .sort(),
       ).toEqual(["workflow step: 'approve'", "workflow step: 'approve-b'"]);
@@ -765,9 +805,9 @@ describe('Temporal prebuild integration', () => {
       expect(
         exporter
           .getAllSpans()
-          .filter(span => span.type === 'workflow_run')
+          .filter(span => span.type === 'workflow_run' || span.type === 'workflow_parallel')
           .map(span => span.attributes?.status),
-      ).toEqual(['failed']);
+      ).toEqual(['failed', 'failed']);
     });
 
     it('runs a step when observability throws in its Activity', async () => {
