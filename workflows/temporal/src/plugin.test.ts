@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Mastra } from '@mastra/core/mastra';
-import { resolveCurrentSpan } from '@mastra/core/observability';
+import { InternalSpans, resolveCurrentSpan } from '@mastra/core/observability';
 import { Observability, TestExporter } from '@mastra/observability';
 import { CancelledFailure } from '@temporalio/activity';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -595,6 +595,26 @@ describe('Temporal prebuild integration', () => {
       expect(exporter.getAllSpans().filter(span => span.name.includes('approve'))).toMatchObject([
         { output: { question: 'ok?' }, attributes: { status: 'suspended' } },
         { output: { city: 'Delhi' }, attributes: { status: 'success' } },
+      ]);
+    });
+
+    it('gives a nested workflow its own tracing policy, not the policy of the run', async () => {
+      const { workflows, exporter, handlers } = await buildWorker();
+      const hidden = { internal: InternalSpans.WORKFLOW };
+
+      const run = workflows.tripWorkflow!({
+        inputData: {},
+        runId: 'run-1',
+        tracing: { tracingPolicy: hidden, tracingPolicies: { 'trip-workflow': hidden } },
+      });
+      await vi.waitFor(() => expect(handlers['mastra.status']![0]!()).toMatchObject({ status: 'suspended' }));
+      handlers['mastra.resume']![0]!({ step: 'approve', resumeData: { ok: true } });
+
+      await expect(run).resolves.toMatchObject({ status: 'success' });
+      expect(exporter.generateStructureGraph()).toEqual([
+        `workflow_run: "workflow run: 'packing-workflow'"`,
+        `└── workflow_step: "workflow step: 'pack'"`,
+        `    └── generic: "inside pack"`,
       ]);
     });
 

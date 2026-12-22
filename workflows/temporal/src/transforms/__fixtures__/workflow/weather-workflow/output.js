@@ -661,6 +661,7 @@ function createWorkflow(workflowId, options) {
     const engine = new TemporalExecutionEngine({
       options
     });
+    const tracing = startArgs?.tracing && patched(TRACING_PATCH) ? startArgs.tracing : undefined;
     return engine.execute({
       workflowId,
       runId: startArgs?.runId,
@@ -668,7 +669,12 @@ function createWorkflow(workflowId, options) {
       requestContext: startArgs?.requestContext,
       // A child Workflow gets its parent's setting in startArgs, as nested workflows do in Mastra.
       validateInputs: startArgs?.validateInputs ?? options?.validateInputs ?? true,
-      tracing: startArgs?.tracing && patched(TRACING_PATCH) ? startArgs.tracing : undefined,
+      // Each workflow of the run uses its own tracing policy, as in Mastra. A client that sends no
+      // policies predates them, and every workflow keeps the policy of the one that started the run.
+      tracing: tracing?.tracingPolicies ? {
+        ...tracing,
+        tracingPolicy: tracing.tracingPolicies[workflowId]
+      } : tracing,
       tracingOptions: startArgs?.tracingOptions,
       graph: {
         id: workflowId,

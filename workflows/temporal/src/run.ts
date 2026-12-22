@@ -2,8 +2,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { RequestContext } from '@mastra/core/di';
 import { getErrorFromUnknown } from '@mastra/core/error';
 import { getWorkflowResumeTracingContext } from '@mastra/core/observability';
-import type { SpanSnapshot, SpanType } from '@mastra/core/observability';
-import { Run } from '@mastra/core/workflows';
+import type { SpanSnapshot, SpanType, TracingPolicy } from '@mastra/core/observability';
+import { Run, Workflow } from '@mastra/core/workflows';
 import type { Step, WorkflowResult, WorkflowRunStartOptions } from '@mastra/core/workflows';
 import {
   ApplicationFailure,
@@ -35,6 +35,19 @@ type TemporalRunStartArgs<TState, TInput, TRequestContext> = {
   initialState?: TState;
   requestContext?: RequestContext<TRequestContext>;
 } & WorkflowRunStartOptions;
+
+/** The tracing policy of each nested workflow that has one, by workflow id. */
+function nestedTracingPolicies(steps: Record<string, unknown>, policies: Record<string, TracingPolicy> = {}) {
+  for (const step of Object.values(steps)) {
+    if (step instanceof Workflow) {
+      if (step.options.tracingPolicy) {
+        policies[step.id] = step.options.tracingPolicy;
+      }
+      nestedTracingPolicies(step.steps, policies);
+    }
+  }
+  return policies;
+}
 
 /** The caller's span without its data, which the run span needs only as its parent. */
 function withoutData({ input, output, attributes, ...snapshot }: SpanSnapshot<SpanType>) {
@@ -144,6 +157,10 @@ export class TemporalRun<
       const callerSnapshot = caller?.isValid ? caller.snapshot() : undefined;
       return {
         tracingPolicy: this.tracingPolicy,
+        tracingPolicies: {
+          ...nestedTracingPolicies(this.workflowSteps),
+          ...(this.tracingPolicy && { [this.workflowId]: this.tracingPolicy }),
+        },
         parent: getWorkflowResumeTracingContext(caller),
         ...(callerSnapshot && { parentSnapshot: withoutData(callerSnapshot) }),
       };

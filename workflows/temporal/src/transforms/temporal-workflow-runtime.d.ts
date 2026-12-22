@@ -36,6 +36,8 @@ export interface TracingParams {
   /** That span without its input, output and attributes, so the Worker can rebuild it as the parent. */
   parentSnapshot?: Omit<SpanSnapshot<SpanType>, 'input' | 'output' | 'attributes'>;
   tracingPolicy?: TracingPolicy;
+  /** The policy of each workflow in the run that has one, by workflow id. A nested workflow uses its own. */
+  tracingPolicies?: Record<string, TracingPolicy>;
 }
 
 export interface WorkflowExecutionResult {

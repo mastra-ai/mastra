@@ -338,7 +338,7 @@ The worker creates and exports the spans, so configure observability in the Mast
 - A step that Temporal retries records one step span for each attempt.
 - `.parallel()`, `.branch()`, `.foreach()`, loops, and sleeps don't record spans of their own. Their steps are recorded under the run span.
 - The result of a canceled run has no `traceId`. The run span still ends as canceled, unless the run was suspended and the span had already ended.
-- A nested workflow uses the `tracingPolicy` of the workflow that started the run, not its own.
+- A nested workflow uses its own `tracingPolicy`. When a process with an older version of `@mastra/temporal` starts the run, every nested workflow uses the policy of the workflow that started it.
 
 ### Bundling and worker operation
 
