@@ -263,6 +263,8 @@ export type LoopOptions<TOOLS extends ToolSet = ToolSet, OUTPUT = undefined> = {
     text: string,
   ) => void;
   mastra?: Mastra;
+  /** @internal Holds the loop's suspended-run snapshots when `mastra` is unset. */
+  snapshotMastra?: Mastra;
   resumeContext?: {
     resumeData: any;
     snapshot: any;
