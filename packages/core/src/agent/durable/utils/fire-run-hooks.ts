@@ -3,7 +3,14 @@ import type { Mastra } from '../../../mastra';
 import type { RequestContext } from '../../../request-context';
 import type { Agent } from '../../agent';
 import { restoreRequestContext } from '../../request-context-snapshot';
-import { fireRunHooks, runHookLevels, runHookToolArgs, runHookUsage } from '../../run-hooks';
+import {
+  fireRunHooks,
+  runHookError,
+  runHookEventId,
+  runHookLevels,
+  runHookToolArgs,
+  runHookUsage,
+} from '../../run-hooks';
 import type {
   RunHookEvent,
   RunHookEventFor,
@@ -12,10 +19,12 @@ import type {
   RunHookToolCall,
   RunHookToolResult,
   RunHookUsage,
+  RunStepFinishEvent,
 } from '../../run-hooks';
 import { getLiveRunRequestContext, getRunRegistryEntry } from '../run-registry';
 import type { DurableToolCallOutput } from '../types';
 import type { StepRecord } from '../workflows/shared/iteration-state';
+import type { AccumulatedUsage } from '../workflows/shared/schemas';
 import { resolveRunAgent } from './resolve-runtime';
 
 /**
@@ -87,6 +96,103 @@ export function runUsageOf(error: unknown): RunHookUsage | undefined {
 }
 
 /**
+ * Reports the last of `steps`, the step the run just finished. A failed step is reported by onError.
+ * The event id counts the run's steps, so every engine names a step the same way.
+ */
+export async function fireDurableStepFinishHooks(
+  event: Omit<RunHookEvent, 'eventId'>,
+  lookup: AgentLookup,
+  {
+    finishReason,
+    steps,
+    accumulatedUsage,
+    servedBy,
+  }: {
+    finishReason: string;
+    steps: readonly StepRecord[];
+    accumulatedUsage: AccumulatedUsage | undefined;
+    servedBy: RunStepFinishEvent['model'];
+  },
+): Promise<void> {
+  if (finishReason === 'error') return;
+  const step = steps.at(-1);
+  await fireDurableRunHooks(
+    'onStepFinish',
+    {
+      eventId: runHookEventId(event.runId, 'step', steps.length),
+      ...event,
+      finishReason,
+      text: step?.tripwire || finishReason === 'retry' ? '' : (step?.text ?? ''),
+      toolCalls: runHookToolCallsFromStep(step),
+      toolResults: runHookToolResultsFromStep(step),
+      usage: runHookUsage(step?.usage),
+      totalUsage: runHookUsage(accumulatedUsage),
+      ...(servedBy ? { model: servedBy } : {}),
+    },
+    lookup,
+  );
+}
+
+/** Reports a run that finished. A failed run is reported by onError, where it failed. */
+export async function fireDurableFinishHooks(
+  event: Omit<RunHookEvent, 'eventId'>,
+  lookup: AgentLookup,
+  {
+    finishReason,
+    text,
+    accumulatedUsage,
+  }: { finishReason: string; text: string; accumulatedUsage: AccumulatedUsage | undefined },
+): Promise<void> {
+  if (finishReason === 'error' || finishReason === 'abort') return;
+  await fireDurableRunHooks(
+    'onFinish',
+    {
+      eventId: runHookEventId(event.runId, 'finish'),
+      ...event,
+      finishReason,
+      text,
+      totalUsage: runHookUsage(accumulatedUsage),
+    },
+    lookup,
+  );
+}
+
+/**
+ * Keeps the usage of the run's completed steps on this process's run record. This process reports it in `onError` when
+ * it ends the run outside a model step: at the run's deadline, or when its workflow fails.
+ */
+export function recordCompletedStepsUsage(
+  runId: string,
+  mastra: Mastra | undefined,
+  accumulatedUsage: AccumulatedUsage | undefined,
+): void {
+  const entry = getRunRegistryEntry(runId, mastra);
+  if (entry) entry.completedStepsUsage = runHookUsage(accumulatedUsage);
+}
+
+/**
+ * Reports a run that failed. Every process that reports the failure sends the same event id. The usage the failure
+ * carries (see `withRunUsage`) wins over `totalUsage`.
+ */
+export async function fireDurableErrorHooks(
+  event: Omit<RunHookEvent, 'eventId'>,
+  lookup: AgentLookup,
+  error: unknown,
+  totalUsage?: AccumulatedUsage | RunHookUsage,
+): Promise<void> {
+  await fireDurableRunHooks(
+    'onError',
+    {
+      eventId: runHookEventId(event.runId, 'error'),
+      ...event,
+      error: runHookError(error),
+      totalUsage: runUsageOf(error) ?? runHookUsage(totalUsage),
+    },
+    lookup,
+  );
+}
+
+/**
  * The `onSuspend` event a tool step captures when its suspension is saved after the step returns, maybe in another
  * process (see `ON_SUSPEND_HOOKS_TOPIC`). It holds what that process needs to restore the step's request context.
  */
@@ -142,7 +248,7 @@ export function runHookToolCallsFromStep(step: StepRecord | undefined): RunHookT
  * plain reports. A call that failed, was declined, blocked, cut off or dropped by an output processor emitted none,
  * and a client tool's call that waits for its result has none yet.
  */
-export function runHookToolResultsFromStep(step: StepRecord | undefined): RunHookToolResult[] {
+function runHookToolResultsFromStep(step: StepRecord | undefined): RunHookToolResult[] {
   return ((step?.toolResults ?? []) as StepToolResult[]).flatMap(record => {
     const emitted =
       !record.error &&
