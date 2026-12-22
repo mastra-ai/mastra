@@ -218,6 +218,6 @@ describe('InlineSkillSource', () => {
     const start = performance.now();
     expect(await source.exists('inline/' + '/'.repeat(100_000) + 'x')).toBe(false);
     expect(performance.now() - start).toBeLessThan(1000);
-    expect(await source.exists('inline/review-skill///')).toBe(await source.exists('inline/review-skill'));
+    expect(await source.exists('inline/code-review///')).toBe(true);
   });
 });
