@@ -198,6 +198,7 @@ describe('delegation result references across suspend/resume (#32315)', () => {
   const engines = [
     ['DurableAgent', (agent: Agent<any, any, any>) => createDurableAgent({ agent, pubsub })],
     ['EventedAgent', (agent: Agent<any, any, any>) => createEventedAgent({ agent })],
+    ['Agent', (agent: Agent<any, any, any>) => agent],
   ] as const;
 
   it.each(engines)(
