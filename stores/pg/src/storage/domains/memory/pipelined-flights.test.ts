@@ -586,12 +586,14 @@ describe.each([
     it('an admitted run: the fence and the lock go together in its admission, claim, close and takeover', async () => {
       const thread = await storedThread();
       const { id: threadId, resourceId } = thread;
-      const fenceOf = async () => {
+      const raiseFence = async () => {
         const fence: RunFence = { runId: `run-${randomUUID()}`, ownerId: 'owner', generation: 1 };
         await memory.raiseRunFence(fence);
         return fence;
       };
-      const [first, second, third] = [await fenceOf(), await fenceOf(), await fenceOf()];
+      const first = await raiseFence();
+      const second = await raiseFence();
+      const third = await raiseFence();
 
       const admitted = await tripsOf(() => memory.tryAdmitSignalRun!({ threadId, resourceId, fence: first }));
       expect(admitted.trips).toEqual(

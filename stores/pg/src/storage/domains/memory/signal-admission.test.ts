@@ -5,9 +5,8 @@ import { afterAll, describe } from 'vitest';
 import { PostgresStore } from '../../index';
 import { connectionString } from '../../test-utils';
 
-// Signal run admission on Postgres: the shared conformance suite. Two stores with their own pools on one database
-// stand in for two processes; every case runs on plain and on pipelined pools, since the admission sends its writes
-// as one flight.
+// Two stores with their own pools on one database stand in for two processes. Plain and pipelined pools send a
+// flight's statements differently, so both run.
 describe.each([
   { mode: 'plain', pipeline: false },
   { mode: 'pipelined', pipeline: true },
