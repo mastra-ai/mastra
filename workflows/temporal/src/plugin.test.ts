@@ -511,10 +511,8 @@ describe('Temporal prebuild integration', () => {
           }),
         });
         export const currentSpanWorkflow = createWorkflow({ id: 'current-span-workflow' }).then(currentSpanStep).commit();
-        async function tracingContext({ inputData }) {
-          return inputData;
-        }
-        export const namedMapWorkflow = createWorkflow({ id: 'named-map-workflow' }).map(tracingContext).commit();
+        export const tracingContext = async ({ inputData }) => inputData,
+          namedMapWorkflow = createWorkflow({ id: 'named-map-workflow' }).map(tracingContext).commit();
         export const mapWorkflow = createWorkflow({ id: 'map-workflow' })
           .map(async ({ inputData, tracingContext }) => {
             tracingContext.currentSpan.createChildSpan({ type: 'generic', name: 'inside map' }).end();

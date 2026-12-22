@@ -273,10 +273,15 @@ function createMappingActivityStatements(
     }
     usedExportNames.add(callbackName);
     const body = t.callExpression(t.identifier(callbackName), [callbackContext]);
+    // A callback given by name is read when the activity runs: its declaration can come later in the module.
+    const hoistedCallback = t.isIdentifier(callback)
+      ? t.arrowFunctionExpression(
+          [t.identifier(callbackName)],
+          t.callExpression(t.cloneNode(callback), [t.identifier(callbackName)]),
+        )
+      : (t.cloneNode(callback, true) as t.Expression);
     statements.push(
-      t.variableDeclaration('const', [
-        t.variableDeclarator(t.identifier(callbackName), t.cloneNode(callback, true) as t.Expression),
-      ]),
+      t.variableDeclaration('const', [t.variableDeclarator(t.identifier(callbackName), hoistedCallback)]),
       t.exportNamedDeclaration(
         t.variableDeclaration('const', [
           t.variableDeclarator(t.identifier(exportName), t.arrowFunctionExpression([params], body, true)),
