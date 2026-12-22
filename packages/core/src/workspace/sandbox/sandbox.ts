@@ -7,19 +7,20 @@
  * Sandboxes provide isolated environments for code and command execution.
  * They may have their own filesystem that's separate from the workspace FS.
  *
- * Built-in providers (via ComputeSDK):
- * - E2B: Cloud sandboxes
- * - Modal: GPU-enabled sandboxes
- * - Docker: Container-based execution
- * - Local: Development-only local execution
+ * `LocalSandbox` ships with `@mastra/core` for local development. Other providers
+ * have their own packages, for example:
+ * - `@mastra/e2b`: `E2BSandbox`
+ * - `@mastra/modal`: `ModalSandbox`
+ * - `@mastra/daytona`: `DaytonaSandbox`
+ * - `@mastra/docker`: `DockerSandbox`
  *
  * @example
  * ```typescript
- * import { Workspace } from '@mastra/core';
- * import { ComputeSDKSandbox } from '@mastra/workspace-sandbox-computesdk';
+ * import { Workspace } from '@mastra/core/workspace';
+ * import { E2BSandbox } from '@mastra/e2b';
  *
  * const workspace = new Workspace({
- *   sandbox: new ComputeSDKSandbox({ provider: 'e2b' }),
+ *   sandbox: new E2BSandbox(),
  * });
  * ```
  */
