@@ -33,6 +33,7 @@ import type {
   UserMessageCancelledChunk,
 } from '../stream/types';
 import { readPositiveIntEnv } from '../utils';
+import { TERMINAL_WORKFLOW_RUN_STATUSES } from '../workflows/constants';
 import type { WorkflowRunStatus } from '../workflows/types';
 import { createActiveRunSignalQueues } from './active-run-signal-queues';
 import type { ActiveRunSignalQueues } from './active-run-signal-queues';
@@ -114,14 +115,6 @@ function userMessageSignalId(part: unknown): string | undefined {
   if (!('data' in part) || !part.data || typeof part.data !== 'object') return;
   return 'id' in part.data && typeof part.data.id === 'string' ? part.data.id : undefined;
 }
-
-const TERMINAL_STORED_RUN_STATUSES = new Set<WorkflowRunStatus>([
-  'success',
-  'failed',
-  'canceled',
-  'bailed',
-  'tripwire',
-]);
 
 /** Keys {@link AgentThreadRuntimeState.claimedQueuedMessages} by thread and signal id. */
 function claimedQueuedMessageKey(key: string, signalId: string): string {
@@ -6441,12 +6434,11 @@ export class AgentThreadStreamRuntime {
     try {
       const runId = await store.getSignalRun({ threadId: thread.threadId });
       if (!runId) return undefined;
-      const live = (await this.#readRunClaimInTime({ agent, runId })) === 'live';
+      if ((await this.#readRunClaimInTime({ agent, runId })) === 'live') return runId;
+      // Read after the claim, not with it: a run saves that it parked before it releases its claim.
       const status = await this.#readStoredRunStatus(agent, runId);
-      if (!live && forInput && status === 'suspended' && (await this.#waitsForNextMessage(agent, runId))) {
-        return undefined;
-      }
-      return live || status === 'suspended' || status === 'waiting' ? runId : undefined;
+      if (forInput && status === 'suspended' && (await this.#waitsForNextMessage(agent, runId))) return undefined;
+      return status === 'suspended' || status === 'waiting' ? runId : undefined;
     } catch {
       return undefined;
     }
@@ -10505,7 +10497,7 @@ export class AgentThreadStreamRuntime {
           deferredRecord !== undefined || (suspendedAt !== undefined && suspendedAt < subscribedAt);
         const suspendedRunEnded =
           (storedStatus === 'missing' && historicalSuspension) ||
-          (storedStatus !== undefined && storedStatus !== 'missing' && TERMINAL_STORED_RUN_STATUSES.has(storedStatus));
+          (storedStatus !== undefined && storedStatus !== 'missing' && TERMINAL_WORKFLOW_RUN_STATUSES.has(storedStatus));
         // Its prompt was answered; keep the history but drop the stale prompt.
         if (suspendedRunEnded) {
           answeredStreamIds.add(eventStreamId);
