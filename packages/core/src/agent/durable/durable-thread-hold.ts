@@ -27,9 +27,10 @@ export interface DurableThreadHoldOptions extends ThreadHoldOptions {
 
 /** Durable agents hold a thread through its row in memory storage, or with the lease when their store can't do that. */
 export class DurableThreadHold implements ThreadHold {
-  settling: Promise<void> | undefined;
-  #usesLease?: boolean;
-  #store?: Promise<SignalRunAdmissionStore | undefined>;
+  /** What storage said last. Without a store, runs take the lease. */
+  #answer?: { store: SignalRunAdmissionStore | undefined } | 'failed';
+  /** Set while storage is asked. */
+  #asking?: Promise<SignalRunAdmissionStore | undefined>;
   readonly #leased: LeaseThreadHold;
 
   constructor(
@@ -39,43 +40,51 @@ export class DurableThreadHold implements ThreadHold {
     this.#leased = new LeaseThreadHold(options);
 
     if (answer instanceof Promise) {
-      this.#store = this.#settle(answer);
-      this.settling = this.#store.then(
-        () => {},
-        () => {},
-      );
+      this.#asking = this.#ask(answer);
+      // A caller that needs the answer asks for it.
+      this.#asking.catch(() => {});
     } else {
-      this.#store = Promise.resolve(answer);
-      this.#usesLease = false;
+      this.#answer = { store: answer };
     }
   }
 
   get usesLease(): boolean {
-    if (this.#usesLease === undefined) {
-      throw new Error('Storage has not answered yet how this thread is held. Await `hold.settling` first.');
+    if (!this.#answer) {
+      throw new Error('Storage has not said yet how this thread is held. Await `hold.settle()` first.');
     }
-    return this.#usesLease;
+    return this.#answer === 'failed' || this.#answer.store === undefined;
   }
 
-  async #settle(answer: AdmissionAnswer): Promise<SignalRunAdmissionStore | undefined> {
+  settle(): Promise<void> | undefined {
+    const isKnown = !this.#asking && this.#answer !== 'failed';
+    if (isKnown) return undefined;
+
+    return this.#findStore().then(
+      () => {},
+      () => {},
+    );
+  }
+
+  /** Resolves `undefined` when the lease holds the thread. Rejects when storage fails, and asks it again next time. */
+  async #findStore(): Promise<SignalRunAdmissionStore | undefined> {
+    if (this.#answer && this.#answer !== 'failed') return this.#answer.store;
+
+    this.#asking ??= this.#ask(this.options.findStore());
+    return this.#asking;
+  }
+
+  async #ask(answer: AdmissionAnswer): Promise<SignalRunAdmissionStore | undefined> {
     try {
       const store = await answer;
-      this.#usesLease = store === undefined;
+      this.#answer = { store };
       return store;
     } catch (error) {
-      // Starts go on with the lease. The next question asks storage again.
-      this.#usesLease = true;
-      this.#store = undefined;
+      // Starts go on with the lease.
+      this.#answer = 'failed';
       throw error;
     } finally {
-      this.settling = undefined;
+      this.#asking = undefined;
     }
-  }
-
-  /** `undefined` when the lease holds the thread. Rejects when storage fails. */
-  #findStore(): Promise<SignalRunAdmissionStore | undefined> {
-    this.#store ??= this.#settle(this.options.findStore());
-    return this.#store;
   }
 
   async activeRun(): Promise<string | undefined> {
@@ -238,10 +247,15 @@ export class DurableThreadHold implements ThreadHold {
       },
     });
 
+    let hasEntered = false;
     return {
       hold: this,
-      enter: () => turn.take(),
+      enter: async () => {
+        await turn.take();
+        hasEntered = true;
+      },
       leave: async () => {
+        if (!hasEntered) return;
         // Nothing was consumed, so a stored message this run took waits again.
         await store.closeSignalRun({ threadId, runId, consumedIds: [], fence });
         await runtime.announceUnstartedRun(thread, runId);
@@ -250,8 +264,8 @@ export class DurableThreadHold implements ThreadHold {
   }
 
   giveBack(runId: string, owner?: string): void {
-    if (this.settling) {
-      void this.settling.then(() => this.giveBack(runId, owner));
+    if (!this.#answer) {
+      void this.settle()?.then(() => this.giveBack(runId, owner));
     } else if (this.usesLease) {
       this.#leased.giveBack(runId, owner);
     } else {
