@@ -854,6 +854,7 @@ async function prepareInScope<OUTPUT>(
   if (execOptions?.structuredOutput) {
     const so = execOptions.structuredOutput as any;
     if (structuredOutputSchema) {
+      const jsonSchema = asJsonSchema(structuredOutputSchema);
       serializedStructuredOutput = {
         jsonPromptInjection: so.jsonPromptInjection,
         // With `model` set these are structuring-agent instructions for the finish-time
@@ -876,7 +877,8 @@ async function prepareInScope<OUTPUT>(
         fallbackValue: isJsonSafe(so.fallbackValue) ? so.fallbackValue : undefined,
         // Always convert to plain JSON Schema: this crosses step boundaries as JSON, and a
         // live Zod/standard-schema instance does not survive that round trip.
-        schema: asJsonSchema(structuredOutputSchema),
+        schema: jsonSchema,
+        schemaText: JSON.stringify(jsonSchema),
       };
     }
   }
