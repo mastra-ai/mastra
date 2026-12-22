@@ -511,7 +511,7 @@ export async function runIdleLoop<
   };
 
   // --- Close / idle timer ---
-  const forceClose = (opts?: { keepInnerRuns?: boolean }) => {
+  const forceClose = (opts?: { keepInnerRuns?: boolean; settled?: boolean }) => {
     if (closed) return;
     detached = opts?.keepInnerRuns === true;
     closed = true;
@@ -530,7 +530,7 @@ export async function runIdleLoop<
       // Cancelling the inner reader only unsubscribes this wrapper; the
       // parked run and its registry entry stay in place for the resume.
       void innerReader?.cancel().catch(() => {});
-    } else {
+    } else if (!opts?.settled) {
       hooks?.onForceClose?.();
     }
   };
@@ -569,8 +569,9 @@ export async function runIdleLoop<
     if (isProcessing) return;
     if (runningTaskIds.size > 0) return;
     if (pendingCompletions.length > 0) return;
-    // Detached observers may reattach after completion; retain the inner run's replay cache.
-    forceClose(observerDetached ? { keepInnerRuns: true } : undefined);
+    // Every inner run has finished and scheduled its own delayed cleanup, so leave their replay
+    // history in place for observers that reattach after completion.
+    forceClose(observerDetached ? { keepInnerRuns: true } : { settled: true });
   };
 
   const clearIdleTimer = () => {
