@@ -156,6 +156,50 @@ describe('non-strict Groq arguments', () => {
       }
     },
   );
+  it.each([1, 2, 3])('visits each shared settings object once across %i levels', async depth => {
+    let visits = 0;
+    const date = '2026-01-02T00:00:00Z';
+    const settings = { $ref: '#/definitions/Settings' };
+    const properties = { settings, note: { type: 'string' } };
+    const section = {
+      type: 'object',
+      properties,
+      oneOf: [{ type: 'object', properties: { settings, label: { type: 'string' } } }],
+    };
+    let node: Record<string, unknown> = { type: 'object', properties: {} };
+    let input: Record<string, unknown> = {};
+    let expected: Record<string, unknown> = {};
+    for (let i = 0; i < depth; i++) {
+      node = { type: 'object', properties: { section, next: node } };
+      const value = new Proxy(
+        { when: date },
+        {
+          set(target, key, v) {
+            if (key === 'when') visits++;
+            return Reflect.set(target, key, v);
+          },
+        },
+      );
+      input = { section: { settings: value, note: null, label: null }, next: input };
+      expected = { section: { settings: { when: new Date(date) }, note: undefined, label: undefined }, next: expected };
+    }
+    const json = () => ({
+      ...node,
+      definitions: { Settings: { type: 'object', properties: { when: { type: 'string', 'x-date': true } } } },
+    });
+    const schema = layer.processToCompatSchema({
+      '~standard': {
+        version: 1,
+        vendor: 'fixture',
+        jsonSchema: { input: json, output: json },
+        validate: (value: unknown) => ({ value }),
+      },
+    });
+    const result = await schema['~standard'].validate(input);
+    expect(result).toStrictEqual({ value: expected });
+    expect(visits).toBe(depth);
+  });
+
   it('decodes both sides of a shared oneOf property', async () => {
     const config = (key: string): JSONSchema7 => ({ type: 'object', properties: { [key]: { type: 'string' } } });
     const schema = layer.processToCompatSchema({
