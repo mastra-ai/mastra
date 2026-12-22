@@ -377,9 +377,26 @@ describe('Knowledge reembed()', () => {
         state.beforeEmbed = undefined;
         await make().upsertPage({ scope: 'org:busy', path: 'long', name: 'Edited', body: 'Current' });
       };
-      await expect(make(2, 100000).reembed({ scope: 'org:busy', onRejectedInput })).rejects.toThrow(/Source changed/);
+      const result = await make(2, 100000).reembed({ scope: 'org:busy', onRejectedInput });
+      expect(result.failed).toMatchObject([{ kind: 'page', error: expect.stringMatching(/Source changed/) }]);
       expect(onRejectedInput).not.toHaveBeenCalled();
       expect(vector.ids()).toHaveLength(1);
+    });
+    it('continues after rejected prefix deletion fails and drains the debt on retry', async () => {
+      await seedLongPage();
+      const [page] = await pageIds('org:busy');
+      await plain.upsertPage({ scope: 'org:busy', path: 'next', name: 'Next', body: 'Later' });
+      state.reject = 'Section 4.';
+      const onRejectedInput = vi.fn();
+      const remove = vi.spyOn(vector, 'deleteVectors').mockRejectedValueOnce(new Error('Deletion unavailable'));
+      const result = await make(2, 100000).reembed({ onRejectedInput });
+      expect(result.failed).toEqual([{ kind: 'page', id: page!.id, error: 'Deletion unavailable' }]);
+      expect(result.embedded.pages).toBe(7);
+      expect(onRejectedInput).not.toHaveBeenCalled();
+      expect(remove).toHaveBeenCalled();
+      expect((await make(2, 100000).reembed({ onRejectedInput })).failed).toEqual([]);
+      expect(onRejectedInput).toHaveBeenCalledOnce();
+      expect(vector.sources().some(id => id.startsWith(`page:${page!.id}`))).toBe(false);
     });
     it('removes already published chunks before accepting a later rejection', async () => {
       await seedLongPage();
