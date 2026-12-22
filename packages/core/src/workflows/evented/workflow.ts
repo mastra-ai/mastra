@@ -1932,8 +1932,13 @@ export class EventedWorkflow<
 
       // Read again after the storage await: a held instance may have been evicted meanwhile.
       const hooks = this.runCacheHooks(runIdToUse, () => run);
+      const reused = this.liveRun(runIdToUse);
+      // A cached run takes the resourceId passed here, as a rebuilt one does.
+      if (reused && options?.resourceId !== undefined) {
+        (reused as { resourceId?: string }).resourceId = options.resourceId;
+      }
       const run: Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion, TStartInput> =
-        this.liveRun(runIdToUse) ??
+        reused ??
         (new EventedRun({
           workflowId: this.id,
           runId: runIdToUse,
