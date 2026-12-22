@@ -938,6 +938,24 @@ describe('KnowledgePageGraph', () => {
       });
     });
   });
+  it('draws a function page as its own kind, with a legend entry only when one is drawn', async () => {
+    const { unmount } = renderGraph({
+      pages: [
+        page('org', null, { name: 'Acme' }),
+        page('run', 'org', { name: 'Run tests', function: { definition: 'shell/run' } }),
+      ],
+    });
+    await screen.findAllByTestId('knowledge-page-node');
+    const node = document.querySelector('[data-testid="knowledge-page-node"][data-page-id="run"]') as HTMLElement;
+    expect(node.dataset.pageType).toBe('function');
+    expect(within(node).getByTestId('knowledge-page-caption').textContent).toBe('Function');
+    expect(node.querySelector('.knowledge-circle')?.classList.contains('rounded-full')).toBe(false);
+    expect(screen.getByTestId('knowledge-legend-function').textContent).toBe('Function: agents can run it from here');
+    unmount();
+    renderGraph();
+    await screen.findAllByTestId('knowledge-page-node');
+    expect(screen.queryByTestId('knowledge-legend-function')).toBeNull();
+  });
   describe('a sequence page', () => {
     const sequences = [
       page('org', null, { name: 'Acme' }),

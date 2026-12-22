@@ -19,6 +19,8 @@ import {
   parseKnowledgePageRef,
 } from '../storage';
 import { scopePublished } from '../storage/domains/knowledge/pages';
+import { pageFunction } from './bindings';
+import type { KnowledgePageFunction } from './bindings';
 import type { KnowledgeRole } from './declarations';
 
 /**
@@ -99,8 +101,11 @@ export interface KnowledgeExplorerSequence {
   itemCount: number;
 }
 
-/** A tree or graph page; `sequence` is set when the page is a sequence. */
-export type KnowledgeExplorerPage = KnowledgePage & { sequence?: KnowledgeExplorerSequence };
+/** A tree or graph page; `sequence` is set when the page is a sequence, `function` when it is a function. */
+export type KnowledgeExplorerPage = KnowledgePage & {
+  sequence?: KnowledgeExplorerSequence;
+  function?: KnowledgePageFunction;
+};
 
 /**
  * Adds `sequence` to the sequences among `pages`, one summary read per list-limit batch. Scope pages
@@ -220,7 +225,12 @@ async function withChildCounts(
   return { pages: counted, truncated };
 }
 
-export function scopedPage<T extends KnowledgePage>(page: T, read: KnowledgeReadScope): T {
+export function scopedPage<T extends KnowledgePage>(
+  page: T,
+  read: KnowledgeReadScope,
+): T & { function?: KnowledgePageFunction } {
+  const fn = pageFunction(page);
+  if (fn) page = { ...page, function: fn };
   if (read === 'all') return page;
   if (page.actionBindings) {
     page = { ...page };

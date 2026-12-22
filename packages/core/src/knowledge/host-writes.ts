@@ -22,6 +22,7 @@ import {
 } from '../storage/domains/knowledge/schemas';
 import type { KnowledgePropertySchema } from '../storage/domains/knowledge/schemas';
 import { checkKnowledgeSequencePagePosition } from '../storage/domains/knowledge/sequences';
+import type { KnowledgeRole } from './declarations';
 import { bindKnowledgePattern } from './declarations';
 import {
   knowledgeSubtree,
@@ -74,6 +75,24 @@ export interface KnowledgeUpsertPageInput extends PageFactsInput {
    * still lands on that same page.
    */
   expected?: { id: string; version: number };
+  /**
+   * Makes this a function page: an instance of an action one of this Knowledge's importers declares.
+   * Agents that can read the page and hold `minimumRole` call it with `knowledge_call`. Writing it again
+   * replaces the reference only when something in it changed. Left as it is when omitted.
+   */
+  function?: KnowledgePageFunctionInput;
+}
+
+/** @experimental */
+export interface KnowledgePageFunctionInput {
+  /** The id of the importer instance that declares the action. */
+  importer: string;
+  /** The action's name in that importer's `actions`. */
+  name: string;
+  /** Settings for this instance, given to the action as `config`. Never shown to page readers. */
+  config?: Record<string, unknown>;
+  /** The role a caller needs on the page. Default `editor`. */
+  minimumRole?: KnowledgeRole;
 }
 
 /** @experimental */

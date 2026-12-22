@@ -441,6 +441,7 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
   const placeholder = isPlaceholder(page);
   const rest = isRestCircle(page);
   const sequence = !placeholder && !rest && !group && !page.isScope && !!page.sequence;
+  const fn = !placeholder && !rest && !group && !page.isScope && !!page.function;
   const itemCount = sequence && !data.far ? sequenceItemCountLabel(page) : null;
   // A smaller circle gets smaller type and fewer lines, and the text keeps to the width of the circle's middle.
   const compact = size < COMPACT_CIRCLE_SIZE;
@@ -463,7 +464,9 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
                 ? 'scope'
                 : sequence
                   ? 'sequence'
-                  : 'page'
+                  : fn
+                    ? 'function'
+                    : 'page'
       }
       className={`relative isolate transition-opacity ${placeholder ? 'cursor-default' : 'cursor-pointer'}`}
       style={{ width: size, height: size }}
@@ -483,7 +486,8 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
       <CircleTooltip label={circleHoverLabel(data, kind, fit, compact)} name={scopeTitle(page)}>
         <div
           className={cn(
-            'knowledge-circle flex size-full flex-col items-center justify-center gap-0.5 overflow-hidden rounded-full text-center [overflow-wrap:normal]',
+            'knowledge-circle flex size-full flex-col items-center justify-center gap-0.5 overflow-hidden text-center [overflow-wrap:normal]',
+            fn ? 'rounded-2xl' : 'rounded-full',
             CIRCLE_SURFACE,
             rest && 'hover:border-foreground',
           )}
@@ -1023,6 +1027,7 @@ function GraphLegend({
   branchColors,
   sequences,
   pins,
+  functions,
   collapsible,
 }: {
   collapsible?: boolean;
@@ -1030,6 +1035,8 @@ function GraphLegend({
   pins: boolean;
   /** A timeline or ordered page is drawn, with its stack. */
   sequences: boolean;
+  /** A page agents can run as a function is drawn. */
+  functions: boolean;
   /** The line styles on screen right now. */
   drawn: ReadonlySet<EdgeStyleKey>;
   /** Some circle carries an in/out link badge. */
@@ -1094,6 +1101,13 @@ function GraphLegend({
               </span>
             }
             label="Timeline or ordered list"
+          />
+        ) : null}
+        {functions ? (
+          <LegendRow
+            testId="knowledge-legend-function"
+            mark={<span className={cn(LEGEND_SWATCH, 'rounded-xs')} />}
+            label="Function: agents can run it from here"
           />
         ) : null}
         {farther ? (
@@ -2409,6 +2423,9 @@ function KnowledgePageGraphInner({
         collapsible={collapsibleLegend}
         branchColors={dotColors}
         pins={drawnNodes.some(node => node.data.pinned)}
+        functions={drawnNodes.some(
+          node => node.data.form === 'full' && !node.data.page.isScope && !!node.data.page.function,
+        )}
         sequences={drawnNodes.some(
           node => node.data.form === 'full' && !node.data.page.isScope && !!node.data.page.sequence,
         )}

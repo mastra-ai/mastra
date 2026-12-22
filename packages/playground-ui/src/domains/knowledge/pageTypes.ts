@@ -43,6 +43,8 @@ export interface KnowledgePagePayload {
   childCountCapped?: boolean;
   /** Set when the page is a sequence; absent from older servers. */
   sequence?: KnowledgeExplorerSequenceInfo;
+  /** Set when the page is a function: an instance of an action an importer declares, e.g. `shell/run`. */
+  function?: { definition: string };
 }
 
 export interface KnowledgeNotePayload {

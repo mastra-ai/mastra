@@ -45,6 +45,7 @@ import { parseKnowledgePageRef, scopePublished } from '../storage/domains/knowle
 import type { ToolAction } from '../tools';
 import { createTool } from '../tools';
 import { knowledgeRoleOn } from './access';
+import { pageFunction } from './bindings';
 import type { KnowledgeActions } from './bindings';
 import { knowledgeRoleAtLeast } from './declarations';
 import type { KnowledgeRole } from './declarations';
@@ -215,6 +216,7 @@ function pageSummary(page: KnowledgePage, { refs, scopes }: KnowledgePageRefs) {
     ...(page.description ? { description: page.description } : {}),
     ...(page.schema !== undefined && { schema: page.schema }),
     ...(page.type !== undefined && { type: page.type }),
+    ...(pageFunction(page) && { function: pageFunction(page) }),
     ...(page.properties !== undefined && { properties: page.properties }),
     ...(page.occurredAt ? { occurredAt: page.occurredAt.toISOString() } : {}),
   };
@@ -1806,6 +1808,8 @@ export interface ListEntry {
   depth: number;
   /** Readable child pages, plus readable child scopes for a scope. */
   children: number;
+  /** Function pages only: the declared action it is an instance of. */
+  function?: string;
   scope?: true;
   /** Held scopes only (a listing without `from`): the run's role there, if any. */
   role?: KnowledgeRole;
@@ -2022,6 +2026,7 @@ export async function listKnowledgeTree(
         ...(descriptions && page?.description ? { description: page.description } : {}),
         depth: node.depth,
         children: node.children,
+        ...(page && pageFunction(page) ? { function: pageFunction(page)!.definition } : {}),
         ...(!page || page.isScope ? { scope: true as const } : {}),
         ...(held?.role ? { role: held.role } : {}),
         ...(held ? { can: held.can } : {}),
