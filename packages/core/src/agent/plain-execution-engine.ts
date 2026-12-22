@@ -14,6 +14,13 @@ import type { WorkflowRunState, WorkflowRunStatus } from '../workflows/types';
 import { waitForSuspendedSnapshot } from '../workflows/utils';
 import { AgentExecutionEngine } from './execution-engine';
 import type { AgentRunLog, AgentRunOwner, SuspendedRequestContextLookup } from './execution-engine';
+import type { ExpectedSuspension } from './resume-expectation';
+import {
+  expectedSuspensionUnsupportedError,
+  pausedAsExpected,
+  suspensionChangedError,
+  suspensionIdentityOf,
+} from './resume-expectation';
 import type { AgentStreamBus } from './streams/bus';
 import type { AgentStreamPublisher } from './streams/publisher';
 import { createAgentStreamPublisher } from './streams/publisher';
@@ -398,6 +405,7 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
       resumeData,
       recoverClaimedAt,
       method,
+      expectedSuspension,
     }: {
       agentName: string;
       logger: IMastraLogger;
@@ -407,6 +415,8 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
       resumeData: unknown;
       recoverClaimedAt?: number;
       method: string;
+      /** What the resume expects the tool call to be paused on; see `EXPECTED_SUSPENSION`. */
+      expectedSuspension?: ExpectedSuspension;
     },
   ): Promise<AgentLoopResumeClaim> {
     const throwAlreadyClaimed = (): never => {
@@ -414,6 +424,9 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
     };
 
     if (!workflowsStore?.supportsConcurrentUpdates()) {
+      // Process-local exclusion can't stop another process from moving the pause on after this
+      // resume checked it, so a resume that expects a particular pause is refused outright.
+      if (expectedSuspension) throw expectedSuspensionUnsupportedError({ agentName, runId, toolCallId });
       if (workflowsStore) {
         logger.warn(
           `[Agent:${agentName}] - The configured workflow storage does not support concurrent updates, so concurrent ${method}() calls for run ${runId} are only de-duplicated within this process. Resumes arriving at other processes may execute the suspended tool more than once.`,
@@ -428,6 +441,7 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
       };
     }
 
+    const suspension = expectedSuspension ? suspensionIdentityOf(snapshot, toolCallId) : undefined;
     const claimFrom = (expectedStatus: WorkflowRunStatus | undefined) => {
       const claimedAt = Date.now();
       return workflowsStore.updateWorkflowState({
@@ -437,7 +451,7 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
           status: 'pending',
           expectedStatus,
           resumeClaimedAt: claimedAt,
-          resumeClaimIntent: { claimedAt, toolCallId, resumeData },
+          resumeClaimIntent: { claimedAt, toolCallId, resumeData, suspendedAt: snapshot.timestamp, suspension },
         },
       });
     };
@@ -605,9 +619,18 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
 
     // Another resume can claim, run, and re-suspend the run between the validation read and this
     // claim. Every suspend persist rewrites the snapshot timestamp, so a different timestamp means
-    // this caller claimed a newer suspension than the one it validated.
-    if (claimed!.timestamp !== snapshot.timestamp) {
+    // this caller claimed a newer suspension than the one it validated. Two suspensions can share a
+    // millisecond, so a resume that expects a pause also checks the claimed suspension's identity.
+    if (
+      claimed!.timestamp !== snapshot.timestamp ||
+      (suspension !== undefined && suspensionIdentityOf(claimed!, toolCallId) !== suspension)
+    ) {
       await release();
+      // The tool call itself moved on to a pause the caller doesn't expect, rather than the run
+      // briefly being busy with a resume that left it paused as expected.
+      if (expectedSuspension && !pausedAsExpected(claimed!, toolCallId, expectedSuspension)) {
+        throw suspensionChangedError({ agentName, runId, toolCallId });
+      }
       throwAlreadyClaimed();
     }
 

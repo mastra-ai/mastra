@@ -31,6 +31,8 @@ export interface ChatChannelRenderContext {
   toolDisplay: ToolDisplay;
   toolDisplayFn?: ToolDisplayFn;
   channelToolNames: Set<string>;
+  /** Whether a click on a paused tool's card can resume it here. Absent means `true`. */
+  resumesTools?: boolean;
   logger?: IMastraLogger;
   onApprovalPosted: (toolCallId: string, record: PendingApprovalRecord) => void;
   getPendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
@@ -48,6 +50,14 @@ export interface ChatChannelRenderContext {
   onAbort?: 'flush' | 'discard';
   /** Set on the run an Approve click resumes: the card, and who pressed Approve. */
   approvalContext?: { toolCallId: string; messageId: string; byUser?: string };
+}
+
+/** The render context channels stash, with who caused the run. Read through `getChannelRun()`. */
+export interface ChannelRunRenderContext extends ChatChannelRenderContext {
+  /** Who caused this run: the inbound message's author, or the clicker of a resume button. */
+  actor?: { userId: string; userName?: string; fullName?: string };
+  /** `actor`'s resource ID, when it could be resolved. */
+  actorResourceId?: string;
 }
 
 /** Chunks that carry reply text, kept out of the channel by `textDisplay: 'hidden'`. */
@@ -291,7 +301,8 @@ export class ChatChannelOutputProcessor {
       render.onApprovalPosted(render.approvalContext.toolCallId, {
         ...existing,
         messageId: render.approvalContext.messageId,
-        approval: { byUser: render.approvalContext.byUser },
+        // A paused tool's card resumed by a button isn't an approval, so it doesn't settle as one.
+        ...(existing?.card ? {} : { approval: { byUser: render.approvalContext.byUser } }),
         displayName: existing?.displayName ?? '',
         argsSummary: existing?.argsSummary ?? '',
         startedAt: existing?.startedAt ?? Date.now(),
@@ -310,6 +321,7 @@ export class ChatChannelOutputProcessor {
             toolDisplayFn: render.toolDisplayFn,
             streamingOptions: render.streaming.options,
             channelToolNames: render.channelToolNames,
+            resumesTools: render.resumesTools,
             logger: render.logger,
             onApprovalPosted: render.onApprovalPosted,
             getPendingApproval: render.getPendingApproval,
@@ -325,6 +337,7 @@ export class ChatChannelOutputProcessor {
             toolDisplay: render.toolDisplay as 'cards' | 'text' | 'hidden',
             toolDisplayFn: render.toolDisplayFn,
             channelToolNames: render.channelToolNames,
+            resumesTools: render.resumesTools,
             logger: render.logger,
             onApprovalPosted: render.onApprovalPosted,
             getPendingApproval: render.getPendingApproval,

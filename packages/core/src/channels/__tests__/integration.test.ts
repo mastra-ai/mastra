@@ -5,13 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createOpenAI } from '@ai-sdk/openai-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
-import type { Message } from 'chat';
+import type { CardElement, Message } from 'chat';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-import { Agent } from '../../agent';
+import { Agent, AGENT_RESUME_CLAIM_STALE_MS } from '../../agent';
 import { createDurableAgent, createEventedAgent, EventedAgent } from '../../agent/durable';
 import { DurableStepIds } from '../../agent/durable/constants';
+import { globalRunRegistry } from '../../agent/durable/run-registry';
+import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { ConsoleLogger } from '../../logger';
 import { useLoopScenarioAimock } from '../../loop/test-utils/aimock/aimock-scenario';
@@ -19,9 +21,13 @@ import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
 import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage/mock';
+import type { UpdateWorkflowStateOptions } from '../../storage/types';
 import { createTool } from '../../tools';
 import { LocalFilesystem, Workspace } from '../../workspace';
 import { AgentChannels } from '../agent-channels';
+import { getChannelRun } from '../channel-run';
+import { ChannelSessionRejectedError } from '../errors';
+import { toolResumeButton } from '../formatting';
 import { ChatChannelGenerativeUIProcessor } from '../generative-ui';
 import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from '../output-processor';
 import type { ChannelConfig } from '../types';
@@ -581,6 +587,1139 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s inbound channel exec
   );
 });
 
+describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', engine => {
+  const getLLM = useLoopScenarioAimock();
+
+  const alice = { userId: 'U1', userName: 'alice', fullName: 'Alice', isBot: false, isMe: false };
+  const bob = { userId: 'U2', userName: 'bob', fullName: 'Bob', isBot: false, isMe: false };
+
+  /** A card of buttons that resume `toolCallId` with each action. */
+  const card = (toolCallId: string, actions: string[]): CardElement => ({
+    type: 'card',
+    title: actions.join('/'),
+    children: [
+      {
+        type: 'actions',
+        children: actions.map(action => toolResumeButton({ toolCallId, action, label: action })),
+      },
+    ],
+  });
+
+  /**
+   * A channel agent whose `stepper` tool shows a next/stop card, then a done/stop
+   * card on `next`, and returns `'finished'` on `done` or `'stopped'` on `stop`.
+   */
+  async function setup(
+    options: {
+      toolApprovers?: 'requester' | 'anyone';
+      resolveResourceId?: boolean | 'throws-for-bob' | 'refuses-bob';
+      twin?: boolean;
+      toolDisplay?: 'hidden';
+      holdNext?: boolean;
+      /** Show the same next/stop card at every pause, rather than done/stop after `next`. */
+      sameCard?: boolean;
+      /** Resolve alice's resource ID only once `releaseResolve()` runs, for her clicks after `holdResolve()`. */
+      heldResolve?: boolean;
+      /** Messages already in the platform thread when the agent is first mentioned. */
+      history?: Message[];
+    } = {},
+  ) {
+    // Durable run IDs bypass Mastra.generateId; see the inbound execution cases above.
+    const realCrypto = await vi.importActual<typeof import('node:crypto')>('node:crypto');
+    vi.spyOn(globalThis.crypto, 'randomUUID').mockImplementation(realCrypto.randomUUID);
+    const toolCallId = `call-${randomUUID().slice(0, 8)}`;
+    let resolveHold: Promise<void> | undefined;
+    let releaseResolve = () => {};
+    let resolveEntered = () => {};
+    /** Hold alice's next resource ID resolution; resolves once a click is waiting on it. */
+    const holdResolve = () => {
+      resolveHold = new Promise<void>(resolve => {
+        releaseResolve = () => {
+          resolveHold = undefined;
+          resolve();
+        };
+      });
+      return new Promise<void>(resolve => (resolveEntered = resolve));
+    };
+    const llm = getLLM();
+    const toolCalls = [{ id: toolCallId, name: 'stepper', arguments: {} }];
+    // A second paused call keeps the run waiting once the first is answered.
+    if (options.twin) toolCalls.push({ id: `${toolCallId}-b`, name: 'stepper', arguments: {} });
+    llm.on({ endpoint: 'chat', hasToolResult: false }, { toolCalls });
+    llm.on({ endpoint: 'chat', hasToolResult: true }, { content: 'All done' });
+
+    const storage = new InMemoryStore();
+    const adapter = createMockAdapter('slack');
+    adapter.userName = 'TestBot';
+    adapter.isDM = () => false;
+    adapter.fetchMessages = async () => ({ messages: options.history ?? [] });
+    let posted = 0;
+    adapter.postMessage = vi.fn(async () => ({ id: `post-${++posted}`, text: '' }));
+    adapter.editMessage = vi.fn(async () => {});
+    const threadId = `thread-${engine}-${randomUUID()}`;
+    const config = {
+      adapters: {
+        slack: { adapter, streaming: false, toolApprovers: options.toolApprovers, toolDisplay: options.toolDisplay },
+      },
+      resolveThreadId: () => threadId,
+      ...(options.resolveResourceId || options.heldResolve
+        ? {
+            resolveResourceId: ({ message }: { message: Message }) => {
+              if (resolveHold && message.author.userId === alice.userId) {
+                resolveEntered();
+                return resolveHold.then(() => `team:${message.author.userId}`);
+              }
+              if (options.resolveResourceId === 'throws-for-bob' && message.author.userId === bob.userId) {
+                throw new Error('directory is down');
+              }
+              if (options.resolveResourceId === 'refuses-bob' && message.author.userId === bob.userId) {
+                throw new ChannelSessionRejectedError('bob may not act here');
+              }
+              return `team:${message.author.userId}`;
+            },
+          }
+        : {}),
+    };
+
+    const seen: Array<{ action?: string; actor?: string; actorResourceId?: string }> = [];
+    /** What a resumed call reads back: the step its last suspend saved, and the conversation's resource. */
+    const resumes: Array<{ step?: string; resourceId?: string }> = [];
+    let releaseNext = () => {};
+    /** Hold the tool after a `next` click, until `releaseNext()`, before it shows the next step. */
+    const holdNext = new Promise<void>(resolve => (releaseNext = resolve));
+    const stepper = createTool({
+      id: 'stepper',
+      description: 'Walk the user through two steps',
+      inputSchema: z.object({}),
+      resumeSchema: z.object({ action: z.string() }),
+      execute: async (_input, context) => {
+        const run = getChannelRun(context.requestContext);
+        const action = (context.agent?.resumeData as { action?: string } | undefined)?.action;
+        seen.push({ action, actor: run?.actor?.userId, actorResourceId: run?.actorResourceId });
+        if (action) {
+          const step = (context.agent?.suspendPayload as { step?: string } | undefined)?.step;
+          resumes.push({ step, resourceId: context.agent?.resourceId });
+        }
+        const id = context.agent!.toolCallId;
+        if (action === 'done') return 'finished';
+        if (action === 'stop') return 'stopped';
+        if (action === 'next' && options.holdNext) await holdNext;
+        await context.agent!.suspend({
+          channelCard: card(id, action === 'next' && !options.sameCard ? ['done', 'stop'] : ['next', 'stop']),
+          step: action ?? 'start',
+        });
+      },
+    });
+    const inner = new Agent({
+      id: `cards-${randomUUID()}`,
+      name: 'TestBot',
+      instructions: 'Use the stepper.',
+      model: createOpenAI({ baseURL: `${llm.url}/v1`, apiKey: 'test' }).chat('gpt-4o'),
+      memory: new MockMemory({ storage }),
+      tools: { stepper },
+    });
+    const agent =
+      engine === 'plain'
+        ? inner
+        : engine === 'durable'
+          ? createDurableAgent({ agent: inner })
+          : createEventedAgent({ agent: inner });
+    let channels = new AgentChannels(config);
+    agent.setChannels(channels);
+    const mastra = new Mastra({ logger: false, storage, agents: { agent } });
+    await mastra.startWorkers();
+    await channels.initialize(mastra);
+    let beforeResume: (() => Promise<void>) | undefined;
+    const realResumeStream = agent.resumeStream.bind(agent) as (...args: unknown[]) => unknown;
+    const resumeStream = vi.spyOn(agent, 'resumeStream').mockImplementation((async (...args: unknown[]) => {
+      const hook = beforeResume;
+      beforeResume = undefined;
+      await hook?.();
+      return realResumeStream(...args);
+    }) as never);
+    /** Run `hook` when the next resume reaches the agent, before the agent takes it. */
+    const onNextResume = (hook: () => Promise<void>) => {
+      beforeResume = hook;
+    };
+    const workflowsStore = (await storage.getStore('workflows'))!;
+    const realUpdateWorkflowState = workflowsStore.updateWorkflowState.bind(workflowsStore);
+    let beforeClaim: ((opts: UpdateWorkflowStateOptions) => Promise<void>) | undefined;
+    let failHandBack = false;
+    vi.spyOn(workflowsStore, 'updateWorkflowState').mockImplementation(async args => {
+      if (beforeClaim && args.opts.resumeClaimIntent) {
+        const hook = beforeClaim;
+        beforeClaim = undefined;
+        await hook(args.opts);
+      }
+      if (failHandBack && args.opts.status === 'suspended' && args.opts.expectedStatus === 'pending') {
+        failHandBack = false;
+        throw new Error('The worker stopped');
+      }
+      return realUpdateWorkflowState(args);
+    });
+    /** Run `hook` with the next plain-agent resume claim's write, after the agent's checks and before it lands. */
+    const onNextClaim = (hook: (opts: UpdateWorkflowStateOptions) => Promise<void>) => {
+      beforeClaim = hook;
+    };
+    /** Make the next claim hand-back fail, as when the worker that holds the claim stops. */
+    const failNextHandBack = () => {
+      failHandBack = true;
+    };
+    const approveToolCall = vi.spyOn(agent, 'approveToolCall');
+
+    const inbound: Message = {
+      id: 'inbound-1',
+      threadId: 'C1:thread',
+      text: '@TestBot walk me through it',
+      formatted: { type: 'root', children: [] },
+      raw: {},
+      attachments: [],
+      author: alice,
+      metadata: { dateSent: new Date(), edited: false },
+    };
+    const sdk = () =>
+      channels.sdk as unknown as {
+        processMessage(adapter: unknown, threadId: string, message: Message): Promise<void>;
+        processAction(event: unknown): Promise<void>;
+      };
+    const delivery = sdk().processMessage(adapter, inbound.threadId, inbound);
+    const cards = () =>
+      [...adapter.postMessage.mock.calls, ...adapter.editMessage.mock.calls].map(call => JSON.stringify(call));
+    /** Every id `action`'s button for call `id` was posted with, oldest first: one per pause. */
+    const buttonIds = (action: string, id = toolCallId) => [
+      ...new Set(
+        cards().flatMap(call =>
+          [...call.matchAll(new RegExp(`(resume:${id}:${action}\\.[A-Za-z0-9_-]{4})`, 'g'))].map(m => m[1]!),
+        ),
+      ),
+    ];
+    /** The id `action`'s button for call `id` was last posted with. */
+    const buttonId = (action: string, id = toolCallId) => buttonIds(action, id).at(-1)!;
+    /** The message that shows the card with `action`'s button. */
+    const cardMessage = async (action: string, id = toolCallId) => {
+      const posted = `resume:${id}:${action}.`;
+      await vi.waitFor(() => expect(cards().join()).toContain(posted), { timeout: 5000 });
+      const edit = adapter.editMessage.mock.calls.find((call: unknown[]) => JSON.stringify(call).includes(posted));
+      if (edit) return edit[1] as string;
+      const postIndex = adapter.postMessage.mock.calls.findIndex((call: unknown[]) =>
+        JSON.stringify(call).includes(posted),
+      );
+      return `post-${postIndex + 1}`;
+    };
+    const click = (action: string, messageId: string, user = alice, actionId = buttonId(action)) =>
+      sdk().processAction({
+        actionId,
+        adapter,
+        messageId,
+        threadId: inbound.threadId,
+        thread: { id: inbound.threadId, channelId: 'C1', isDM: false },
+        user,
+        raw: {},
+      });
+    const restart = async () => {
+      await channels.close();
+      channels = new AgentChannels(config);
+      agent.setChannels(channels);
+      await channels.initialize(mastra);
+    };
+    const instances = new Set<AgentChannels>();
+    /**
+     * Start a second instance, as another replica would run, and send clicks to it.
+     * Returns a function that sends clicks back to the first one, which keeps the
+     * cards it showed.
+     */
+    const otherInstance = async () => {
+      const first = channels;
+      instances.add(first);
+      channels = new AgentChannels(config);
+      agent.setChannels(channels);
+      await channels.initialize(mastra);
+      instances.add(channels);
+      return () => {
+        channels = first;
+      };
+    };
+    const cleanup = async () => {
+      // A durable or evented run still parked on its card keeps the inbound stream open.
+      await Promise.race([delivery.catch(() => {}), settle()]);
+      instances.add(channels);
+      for (const instance of instances) await instance.close();
+      await mastra.stopWorkers();
+    };
+    /** The button actions on each version of message `messageId`, oldest first. */
+    const versions = (messageId: string) =>
+      adapter.editMessage.mock.calls
+        .filter((call: unknown[]) => call[1] === messageId)
+        .map((call: unknown[]) =>
+          [...JSON.stringify(call[2]).matchAll(/resume:[^"]*:([a-z]+)\.[A-Za-z0-9_-]{4}"/g)].map(m => m[1]),
+        );
+    /** The run's stored snapshot, as the click's resume would claim it. */
+    const storedRun = async () => {
+      const runId = (resumeStream.mock.calls[0]?.[1] as { runId: string } | undefined)?.runId;
+      const workflows = await storage.getStore('workflows');
+      return workflows!.loadWorkflowSnapshot({
+        workflowName: engine === 'plain' ? 'agentic-loop' : DurableStepIds.AGENTIC_LOOP,
+        runId: runId!,
+      });
+    };
+    /** Give the stored run's current suspension `timestamp`, as when two pauses land in one millisecond. */
+    const stampStoredRun = async (timestamp: number) => {
+      const workflows = (await storage.getStore('workflows'))!;
+      const runId = (resumeStream.mock.calls[0]?.[1] as { runId: string }).runId;
+      const workflowName = engine === 'plain' ? 'agentic-loop' : DurableStepIds.AGENTIC_LOOP;
+      const snapshot = (await workflows.loadWorkflowSnapshot({ workflowName, runId }))!;
+      await workflows.persistWorkflowSnapshot({ workflowName, runId, snapshot: { ...snapshot, timestamp } });
+    };
+    return {
+      agent,
+      storedRun,
+      stampStoredRun,
+      workflowsStore,
+      channels: () => channels,
+      approveToolCall,
+      llm,
+      adapter,
+      seen,
+      resumes,
+      resumeStream,
+      onNextResume,
+      onNextClaim,
+      failNextHandBack,
+      cardMessage,
+      buttonId,
+      buttonIds,
+      click,
+      restart,
+      otherInstance,
+      cleanup,
+      versions,
+      releaseNext,
+      holdResolve,
+      releaseResolve: () => releaseResolve(),
+      toolCallId,
+      threadId,
+    };
+  }
+
+  /** Lets an ignored click's resume, if one slipped through, reach the agent. */
+  const settle = () => new Promise(resolve => setTimeout(resolve, 100));
+
+  it('moves the card along on each click by the user who asked, then finishes with the tool result', async () => {
+    const t = await setup();
+    try {
+      const first = await t.cardMessage('next');
+      expect(t.seen).toEqual([{ action: undefined, actor: 'U1', actorResourceId: 'slack:U1' }]);
+
+      await t.click('next', first);
+      // The resumed call suspends again; its new card replaces the clicked one.
+      expect(await t.cardMessage('done')).toBe(first);
+      expect(t.seen[1]).toEqual({ action: 'next', actor: 'U1', actorResourceId: 'slack:U1' });
+
+      await t.click('done', first);
+      await vi.waitFor(() => expect(JSON.stringify(t.adapter.postMessage.mock.calls)).toContain('All done'), {
+        timeout: 5000,
+      });
+      expect(t.seen[2]).toMatchObject({ action: 'done', actor: 'U1' });
+      // A tool keeps its own state across steps in its suspend payload.
+      expect(t.resumes).toEqual([
+        { step: 'start', resourceId: 'slack:U1' },
+        { step: 'next', resourceId: 'slack:U1' },
+      ]);
+      expect(JSON.stringify(t.llm.getRequests().at(-1)?.body)).toContain('finished');
+      expect(t.resumeStream).toHaveBeenCalledTimes(2);
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it("ignores a click from another user when toolApprovers is 'requester'", async () => {
+    const t = await setup({ toolApprovers: 'requester' });
+    try {
+      const first = await t.cardMessage('next');
+      await t.click('stop', first, bob);
+      await settle();
+      expect(t.resumeStream).not.toHaveBeenCalled();
+      expect(t.seen).toHaveLength(1);
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it.each([
+    ['by default', undefined],
+    ["with toolApprovers 'anyone'", 'anyone' as const],
+  ])(
+    "takes another user's click %s",
+    async (_, toolApprovers) => {
+      const t = await setup({ toolApprovers });
+      try {
+        const first = await t.cardMessage('next');
+        await t.click('stop', first, bob);
+        await vi.waitFor(() => expect(JSON.stringify(t.adapter.postMessage.mock.calls)).toContain('All done'), {
+          timeout: 5000,
+        });
+        expect(t.seen[1]).toEqual({ action: 'stop', actor: 'U2', actorResourceId: 'slack:U2' });
+        expect(JSON.stringify(t.llm.getRequests().at(-1)?.body)).toContain('stopped');
+      } finally {
+        await t.cleanup();
+      }
+    },
+    20_000,
+  );
+
+  it('ignores a second click on the card while the first is being answered', async () => {
+    const t = await setup();
+    try {
+      const first = await t.cardMessage('next');
+      await Promise.all([t.click('next', first), t.click('stop', first)]);
+      await t.cardMessage('done');
+      await settle();
+      expect(t.resumeStream).toHaveBeenCalledTimes(1);
+      expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('ignores a click on the card once the call finished', async () => {
+    const t = await setup();
+    try {
+      const first = await t.cardMessage('next');
+      await t.click('stop', first);
+      await vi.waitFor(() => expect(JSON.stringify(t.adapter.postMessage.mock.calls)).toContain('All done'), {
+        timeout: 5000,
+      });
+      await t.click('next', first);
+      await settle();
+      expect(t.resumeStream).toHaveBeenCalledTimes(1);
+      expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'stop']);
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('ignores a click on a card whose call was answered elsewhere while the run waits on another', async () => {
+    const t = await setup({ twin: true });
+    try {
+      const first = await t.cardMessage('next');
+      await vi.waitFor(async () => {
+        const { runs } = await t.agent.listSuspendedRuns({ threadId: t.threadId });
+        expect(runs[0]?.toolCalls).toHaveLength(2);
+      });
+      // Answer the first call outside this channels instance, so its record of the card stays.
+      const { runs } = await t.agent.listSuspendedRuns({ threadId: t.threadId });
+      const memory = { thread: t.threadId, resource: 'slack:U1' };
+      const answered = await t.agent.resumeStream(
+        { action: 'stop' },
+        { runId: runs[0]!.runId, toolCallId: t.toolCallId, memory },
+      );
+      await answered.consumeStream();
+      t.resumeStream.mockClear();
+
+      await t.click('next', first);
+      await settle();
+      expect(t.resumeStream).not.toHaveBeenCalled();
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it("applies resolveResourceId to the clicker's resource ID", async () => {
+    const t = await setup({ resolveResourceId: true, toolApprovers: 'anyone' });
+    try {
+      const first = await t.cardMessage('next');
+      // The inbound message created the thread, so the hook ran for its author.
+      expect(t.seen[0]).toMatchObject({ actor: 'U1', actorResourceId: 'team:U1' });
+      await t.click('next', first, bob);
+      await t.cardMessage('done');
+      expect(t.seen[1]).toEqual({ action: 'next', actor: 'U2', actorResourceId: 'team:U2' });
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('ignores a late click on the previous step once the next step shows', async () => {
+    const t = await setup();
+    try {
+      const first = await t.cardMessage('next');
+      await t.click('next', first);
+      await t.cardMessage('done');
+      // A double click landing after the card moved on, or a forged action.
+      await t.click('next', first);
+      // A current action, but on another (older) message for this call.
+      await t.click('done', 'post-older');
+      await settle();
+      expect(t.resumeStream).toHaveBeenCalledTimes(1);
+      expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it("ignores a late click on the previous pause's card when the next pause's card looks the same", async () => {
+    const t = await setup({ sameCard: true });
+    try {
+      const first = await t.cardMessage('next');
+      const [firstNext, firstStop] = [t.buttonId('next'), t.buttonId('stop')];
+      await t.click('next', first);
+      await vi.waitFor(() => expect(t.buttonIds('next')).toHaveLength(2), { timeout: 5000 });
+      // Same card, same message: only the buttons' tags tell the pauses apart.
+      await t.click('next', first, alice, firstNext);
+      await t.click('stop', first, alice, firstStop);
+      await settle();
+      expect(t.resumeStream).toHaveBeenCalledTimes(1);
+      await t.restart();
+      await t.click('stop', first, alice, firstStop);
+      await settle();
+      expect(t.resumeStream).toHaveBeenCalledTimes(1);
+      await t.click('stop', first);
+      await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next', 'stop']));
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('ignores a late click on an instance that still shows the previous pause, once another instance moved the tool on', async () => {
+    const t = await setup({ sameCard: true });
+    try {
+      const first = await t.cardMessage('next');
+      const firstStop = t.buttonId('stop');
+      // Another replica takes the click; this one still has the first pause's card.
+      const backToFirst = await t.otherInstance();
+      await t.click('next', first);
+      await vi.waitFor(() => expect(t.buttonIds('next')).toHaveLength(2), { timeout: 5000 });
+      backToFirst();
+      await t.click('stop', first, alice, firstStop);
+      await settle();
+      expect(t.resumeStream).toHaveBeenCalledTimes(1);
+      expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('takes a click on the current pause on an instance that still shows the previous one', async () => {
+    const t = await setup({ sameCard: true });
+    try {
+      const first = await t.cardMessage('next');
+      const backToFirst = await t.otherInstance();
+      await t.click('next', first);
+      await vi.waitFor(() => expect(t.buttonIds('stop')).toHaveLength(2), { timeout: 5000 });
+      // The click on the second pause's card reaches the replica that showed the first.
+      backToFirst();
+      await t.click('stop', first);
+      await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next', 'stop']), {
+        timeout: 5000,
+      });
+      expect(t.resumeStream).toHaveBeenCalledTimes(2);
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('ignores a click whose pause another instance answered, and the tool paused again, while the click was checked', async () => {
+    const t = await setup({ sameCard: true, heldResolve: true, toolApprovers: 'anyone' });
+    try {
+      const first = await t.cardMessage('next');
+      const firstStop = t.buttonId('stop');
+      // This click passes the stored-pause check, then waits on resolving the clicker.
+      const waiting = t.holdResolve();
+      const late = t.click('stop', first, alice, firstStop);
+      await waiting;
+      // Meanwhile another replica answers the same pause and the tool pauses again.
+      const backToFirst = await t.otherInstance();
+      await t.click('next', first, bob);
+      await vi.waitFor(() => expect(t.buttonIds('stop')).toHaveLength(2), { timeout: 5000 });
+      backToFirst();
+      t.releaseResolve();
+      await late;
+      await settle();
+      expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
+      // Alice's click either stops at the channel, or reaches the agent and is refused there.
+      for (const { value } of t.resumeStream.mock.results.slice(1)) {
+        await expect(value).rejects.toMatchObject({ id: 'AGENT_RESUME_SUSPENSION_CHANGED' });
+      }
+      // The card shows the second pause's buttons, even if alice's click took them off after bob's showed them.
+      const lastEdit = t.adapter.editMessage.mock.calls.filter((call: unknown[]) => call[1] === first).at(-1);
+      expect(JSON.stringify(lastEdit)).toContain(t.buttonId('stop'));
+    } finally {
+      t.releaseResolve();
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it.each(['warm', 'cold'] as const)(
+    'ignores a click whose pause another instance answered, and the tool paused again, after the click was checked and before the resume took the pause (%s worker)',
+    async worker => {
+      const t = await setup({ sameCard: true, toolApprovers: 'anyone' });
+      try {
+        const first = await t.cardMessage('next');
+        const firstStop = t.buttonId('stop');
+        let pausedAgain: string | undefined;
+        // Alice's click passes every check; just before the agent takes the pause,
+        // another replica answers it and the tool pauses again with a lookalike card.
+        t.onNextResume(async () => {
+          const backToFirst = await t.otherInstance();
+          await t.click('next', first, bob);
+          await vi.waitFor(() => expect(t.buttonIds('stop')).toHaveLength(2), { timeout: 5000 });
+          backToFirst();
+          // A worker that holds nothing of the run in memory takes alice's resume.
+          if (worker === 'cold') globalRunRegistry.clear();
+          await vi.waitFor(async () => expect((await t.storedRun())?.status).toBe('suspended'), { timeout: 5000 });
+          pausedAgain = JSON.stringify(await t.storedRun());
+        });
+        await t.click('stop', first, alice, firstStop);
+        await settle();
+        expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
+        // Refused before taking the run: the second pause is stored exactly as the tool left it.
+        expect(JSON.stringify(await t.storedRun())).toBe(pausedAgain);
+        // The card shows the second pause's buttons again, and they still work.
+        const secondStop = t.buttonId('stop');
+        expect(secondStop).not.toBe(firstStop);
+        await vi.waitFor(() => expect(JSON.stringify(t.adapter.editMessage.mock.calls.at(-1))).toContain(secondStop), {
+          timeout: 5000,
+        });
+        await t.click('stop', first, alice, secondStop);
+        await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next', 'stop']), {
+          timeout: 5000,
+        });
+      } finally {
+        await t.cleanup();
+      }
+    },
+    20_000,
+  );
+
+  it('lets an ordinary resume answer a call that a click paused again', async () => {
+    const t = await setup();
+    try {
+      const first = await t.cardMessage('next');
+      await t.click('next', first);
+      await t.cardMessage('done');
+      const { runId, memory } = t.resumeStream.mock.calls[0]![1] as { runId: string; memory: unknown };
+      const resumed = await t.agent.resumeStream({ action: 'done' }, {
+        runId,
+        toolCallId: t.toolCallId,
+        memory,
+      } as never);
+      await resumed.consumeStream();
+      await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next', 'done']), {
+        timeout: 5000,
+      });
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it("keeps a sibling call's buttons when the run starts resuming its other call while the click is checked", async () => {
+    const t = await setup({ twin: true, holdNext: true, heldResolve: true, toolApprovers: 'anyone' });
+    const other = `${t.toolCallId}-b`;
+    const stopOther = () => t.click('stop', second, alice, t.buttonId('stop', other));
+    let second = '';
+    try {
+      const first = await t.cardMessage('next');
+      second = await t.cardMessage('next', other);
+      // Alice's click on the second call finds it paused, then waits on resolving her.
+      const waiting = t.holdResolve();
+      const raced = stopOther();
+      await waiting;
+      // Meanwhile bob's click on the first call starts resuming the run.
+      const clicked = t.click('next', first, bob);
+      await vi.waitFor(() => expect(t.seen).toHaveLength(3));
+      t.releaseResolve();
+      if (engine === 'plain') {
+        // The plain agent refuses a resume while another runs: the second call stays paused, with its buttons.
+        await raced;
+        expect(t.versions(second).at(-1)).toEqual(['next', 'stop']);
+        t.releaseNext();
+        await clicked;
+        await stopOther();
+      } else {
+        // Durable agents run it once the running resume pauses again.
+        t.releaseNext();
+        await raced;
+        await clicked;
+      }
+      await vi.waitFor(() => expect(t.seen.filter(entry => entry.action === 'stop')).toHaveLength(1), {
+        timeout: 5000,
+      });
+    } finally {
+      t.releaseResolve();
+      t.releaseNext();
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  /** Bob answers the first pause on another instance; returns once the tool paused again. */
+  const answerOnOtherInstance = async (t: Awaited<ReturnType<typeof setup>>, first: string) => {
+    const backToFirst = await t.otherInstance();
+    await t.click('next', first, bob);
+    await vi.waitFor(() => expect(t.buttonIds('stop')).toHaveLength(2), { timeout: 5000 });
+    backToFirst();
+    await vi.waitFor(async () => expect((await t.storedRun())?.status).toBe('suspended'), { timeout: 5000 });
+  };
+
+  (engine === 'plain' ? it : it.skip).each(['a later', 'the same'])(
+    "shows the current card when another instance moves the pause on, stamped %s millisecond, after the agent checked the click and before the agent's claim lands",
+    async when => {
+      const t = await setup({ sameCard: true, toolApprovers: 'anyone' });
+      try {
+        const first = await t.cardMessage('next');
+        const firstStop = t.buttonId('stop');
+        t.onNextClaim(async () => {
+          const firstPausedAt = (await t.storedRun())!.timestamp;
+          await answerOnOtherInstance(t, first);
+          if (when === 'the same') await t.stampStoredRun(firstPausedAt);
+        });
+        await t.click('stop', first, alice, firstStop);
+        await settle();
+        expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
+        // The card shows the second pause's buttons, not the clicked card's.
+        const secondStop = t.buttonId('stop');
+        expect(secondStop).not.toBe(firstStop);
+        const lastEdit = JSON.stringify(t.adapter.editMessage.mock.calls.filter(call => call[1] === first).at(-1));
+        expect(lastEdit).toContain(secondStop);
+        expect(lastEdit).not.toContain(firstStop);
+        await t.click('stop', first, alice, secondStop);
+        await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next', 'stop']), {
+          timeout: 5000,
+        });
+      } finally {
+        await t.cleanup();
+      }
+    },
+    20_000,
+  );
+
+  (engine === 'plain' ? it : it.skip).each(['a later', 'the same'])(
+    "doesn't recover a click whose claim landed on a later pause, stamped %s millisecond, after the worker holding it stopped",
+    async when => {
+      const t = await setup({ sameCard: true, toolApprovers: 'anyone' });
+      try {
+        const first = await t.cardMessage('next');
+        const firstStop = t.buttonId('stop');
+        t.onNextClaim(async opts => {
+          const firstPausedAt = (await t.storedRun())!.timestamp;
+          await answerOnOtherInstance(t, first);
+          if (when === 'the same') await t.stampStoredRun(firstPausedAt);
+          // Alice's claim lands on the second pause, and her worker stops before handing it back.
+          const claimedAt = Date.now() - AGENT_RESUME_CLAIM_STALE_MS - 1_000;
+          opts.resumeClaimedAt = claimedAt;
+          opts.resumeClaimIntent!.claimedAt = claimedAt;
+          t.failNextHandBack();
+        });
+        await t.click('stop', first, alice, firstStop);
+        await settle();
+        expect((await t.storedRun())?.status).toBe('pending');
+        // Another worker finds the abandoned claim, but it answers a pause alice never clicked.
+        const { runId, memory } = t.resumeStream.mock.calls[0]![1] as { runId: string; memory: unknown };
+        await expect(t.agent.recoverResume({ runId, memory } as never)).rejects.toMatchObject({
+          id: 'AGENT_RESUME_NOTHING_TO_RECOVER',
+        });
+        await settle();
+        expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
+      } finally {
+        await t.cleanup();
+      }
+    },
+    20_000,
+  );
+
+  (engine === 'plain' ? it : it.skip)(
+    "refuses a click on storage that can't update runs atomically, and still lets an ordinary resume answer the call",
+    async () => {
+      const t = await setup({ toolApprovers: 'anyone' });
+      try {
+        vi.spyOn(t.workflowsStore, 'supportsConcurrentUpdates').mockReturnValue(false);
+        const first = await t.cardMessage('next');
+        await t.click('next', first, alice);
+        await settle();
+        // The tool didn't run, the card keeps its buttons, and the thread hears why.
+        expect(t.seen.map(entry => entry.action)).toEqual([undefined]);
+        expect(t.versions(first).at(-1)).toEqual(['next', 'stop']);
+        expect(JSON.stringify(t.adapter.postMessage.mock.calls.at(-1))).toContain(
+          'does not support concurrent updates',
+        );
+        const { runId, memory } = t.resumeStream.mock.calls[0]![1] as { runId: string; memory: unknown };
+        const resumed = await t.agent.resumeStream({ action: 'next' }, {
+          runId,
+          toolCallId: t.toolCallId,
+          memory,
+        } as never);
+        await resumed.consumeStream();
+        await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']), {
+          timeout: 5000,
+        });
+      } finally {
+        await t.cleanup();
+      }
+    },
+    20_000,
+  );
+
+  it('takes a click on a card another instance posted again after editing it failed', async () => {
+    const t = await setup();
+    try {
+      const first = await t.cardMessage('next');
+      const backToFirst = await t.otherInstance();
+      // The replica can't edit the card into the next step, so it posts the next step as a new message.
+      const edit = t.adapter.editMessage.getMockImplementation();
+      t.adapter.editMessage.mockImplementation(async (...args: unknown[]) => {
+        if (JSON.stringify(args[2]).includes(`resume:${t.toolCallId}:done.`)) throw new Error('message too old');
+        return edit?.(...(args as []));
+      });
+      await t.click('next', first);
+      const reposted = await vi.waitFor(
+        () => {
+          const index = t.adapter.postMessage.mock.calls.findIndex((call: unknown[]) =>
+            JSON.stringify(call).includes(`resume:${t.toolCallId}:done.`),
+          );
+          expect(index).toBeGreaterThanOrEqual(0);
+          return `post-${index + 1}`;
+        },
+        { timeout: 5000 },
+      );
+      expect(reposted).not.toBe(first);
+      // The click on the new message reaches the instance whose record still names the first message.
+      backToFirst();
+      await t.click('done', reposted);
+      await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next', 'done']), {
+        timeout: 5000,
+      });
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('after a restart, takes the buttons off a card while its click is answered', async () => {
+    const t = await setup({ holdNext: true });
+    try {
+      const first = await t.cardMessage('next');
+      await t.restart();
+      const clicking = t.click('next', first);
+      await vi.waitFor(() => expect(t.versions(first).at(-1)).toEqual([]), { timeout: 5000 });
+      t.releaseNext();
+      await clicking;
+      expect(await t.cardMessage('done')).toBe(first);
+      expect(t.versions(first).at(-1)).toEqual(['done', 'stop']);
+    } finally {
+      t.releaseNext();
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('ignores a click that lands after the first was taken, while the tool is still answering it', async () => {
+    const t = await setup({ holdNext: true });
+    try {
+      const first = await t.cardMessage('next');
+      // The click lasts until the tool pauses again, so serverless runtimes keep the resumed run alive.
+      let clickSettled = false;
+      const clicked = t.click('next', first).finally(() => (clickSettled = true));
+      await vi.waitFor(() => expect(t.seen).toHaveLength(2));
+      await t.click('stop', first);
+      await settle();
+      expect(clickSettled).toBe(false);
+      t.releaseNext();
+      await clicked;
+      await t.cardMessage('done');
+      expect(t.resumeStream).toHaveBeenCalledTimes(1);
+      expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
+    } finally {
+      t.releaseNext();
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('takes the buttons off a clicked card, and leaves none once the call finished', async () => {
+    const t = await setup({ toolDisplay: 'hidden' });
+    try {
+      const first = await t.cardMessage('next');
+      await t.click('next', first);
+      await t.cardMessage('done');
+      await t.click('done', first);
+      await vi.waitFor(() => expect(JSON.stringify(t.adapter.postMessage.mock.calls)).toContain('All done'), {
+        timeout: 5000,
+      });
+      // Clicked: no buttons; the next step: done/stop; clicked again: no buttons. Nothing reopens it.
+      expect(t.versions(first)).toEqual([[], ['done', 'stop'], []]);
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('never leaves a call stuck when its card is clicked while the run resumes its other call', async () => {
+    const t = await setup({ twin: true, holdNext: true, toolApprovers: 'anyone' });
+    const other = `${t.toolCallId}-b`;
+    const stopOther = (messageId: string) => t.click('stop', messageId, alice, t.buttonId('stop', other));
+    try {
+      const first = await t.cardMessage('next');
+      const second = await t.cardMessage('next', other);
+      const clicked = t.click('next', first);
+      await vi.waitFor(() => expect(t.seen).toHaveLength(3));
+      // The second resume waits for the running one on every engine. A refused
+      // resume is covered by the busy-resume test below.
+      const raced = stopOther(second);
+      await settle();
+      t.releaseNext();
+      await raced;
+      await clicked;
+      await t.cardMessage('done');
+      await settle();
+      expect(t.seen.filter(entry => entry.action === 'stop')).toHaveLength(1);
+    } finally {
+      t.releaseNext();
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('ignores an approve click forged onto a paused tool card, and a resume click on an approval card', async () => {
+    const t = await setup();
+    try {
+      const first = await t.cardMessage('next');
+      await t.click('next', first, alice, `tool_approve:${t.toolCallId}`);
+      const records = (t.channels() as any).pendingApprovalCards as Map<string, { card?: unknown }>;
+      const { card: _card, ...approvalRecord } = records.get(t.toolCallId)!;
+      records.set(t.toolCallId, approvalRecord);
+      await t.click('next', first);
+      await settle();
+      expect(t.approveToolCall).not.toHaveBeenCalled();
+      expect(t.resumeStream).not.toHaveBeenCalled();
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  const resumeError = (id: string) =>
+    new MastraError({ id, domain: ErrorDomain.AGENT, category: ErrorCategory.USER, text: id });
+  /** Versions of the card message after the paused card replaced the running tool card. */
+  const afterShown = (t: { versions: (id: string) => string[][] }, messageId: string) => t.versions(messageId).slice(1);
+
+  it('gives the card its buttons back when the run is busy resuming another call', async () => {
+    const t = await setup();
+    try {
+      const first = await t.cardMessage('next');
+      t.resumeStream.mockRejectedValueOnce(resumeError('AGENT_RESUME_ALREADY_CLAIMED'));
+      await t.click('next', first);
+      expect(afterShown(t, first)).toEqual([[], ['next', 'stop']]);
+
+      await t.click('next', first);
+      await t.cardMessage('done');
+      expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('leaves a newer card alone when the click it took fails', async () => {
+    const t = await setup();
+    try {
+      const first = await t.cardMessage('next');
+      const records = (t.channels() as any).pendingApprovalCards as Map<string, { card?: CardElement }>;
+      const newer = card(t.toolCallId, ['done', 'stop']);
+      t.resumeStream.mockImplementationOnce(async () => {
+        // The tool showed its next card before this resume reported being refused.
+        records.set(t.toolCallId, { ...records.get(t.toolCallId)!, card: newer });
+        throw resumeError('AGENT_RESUME_ALREADY_CLAIMED');
+      });
+      await t.click('next', first);
+      expect(records.get(t.toolCallId)?.card).toBe(newer);
+      expect(afterShown(t, first)).toEqual([[]]);
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('keeps a newer card when the click it took turns out to be stale', async () => {
+    const t = await setup();
+    try {
+      const first = await t.cardMessage('next');
+      const records = (t.channels() as any).pendingApprovalCards as Map<string, { card?: CardElement }>;
+      const newer = card(t.toolCallId, ['done', 'stop']);
+      t.resumeStream.mockImplementationOnce(async () => {
+        records.set(t.toolCallId, { ...records.get(t.toolCallId)!, card: newer });
+        throw resumeError('AGENT_RESUME_RUN_FINISHED');
+      });
+      await t.click('next', first);
+      expect(records.get(t.toolCallId)?.card).toBe(newer);
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('forgets a card whose call turns out to be answered', async () => {
+    const t = await setup();
+    try {
+      const first = await t.cardMessage('next');
+      t.resumeStream.mockRejectedValueOnce(resumeError('AGENT_RESUME_RUN_FINISHED'));
+      await t.click('next', first);
+      expect(((t.channels() as any).pendingApprovalCards as Map<string, unknown>).has(t.toolCallId)).toBe(false);
+      expect(afterShown(t, first)).toEqual([[]]);
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('ignores a click whose card changed while the click was being checked', async () => {
+    const t = await setup();
+    try {
+      const first = await t.cardMessage('next');
+      const records = (t.channels() as any).pendingApprovalCards as Map<string, { card?: CardElement }>;
+      const listSuspendedRuns = t.agent.listSuspendedRuns.bind(t.agent);
+      vi.spyOn(t.agent, 'listSuspendedRuns').mockImplementationOnce(async args => {
+        records.set(t.toolCallId, { ...records.get(t.toolCallId)!, card: card(t.toolCallId, ['next', 'stop']) });
+        return listSuspendedRuns(args);
+      });
+      await t.click('next', first);
+      await settle();
+      expect(t.resumeStream).not.toHaveBeenCalled();
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('gives the card its buttons back when resuming fails, so the user can click again', async () => {
+    const t = await setup();
+    try {
+      const first = await t.cardMessage('next');
+      t.resumeStream.mockRejectedValueOnce(new Error('storage hiccup'));
+      await t.click('next', first);
+      expect(t.versions(first).at(-1)).toEqual(['next', 'stop']);
+      expect(JSON.stringify(t.adapter.postMessage.mock.calls)).toContain('storage hiccup');
+
+      await t.click('next', first);
+      await t.cardMessage('done');
+      expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next']);
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('still resumes when resolveResourceId fails for the clicker, without a resource ID', async () => {
+    const t = await setup({ resolveResourceId: 'throws-for-bob', toolApprovers: 'anyone' });
+    try {
+      const first = await t.cardMessage('next');
+      await t.click('next', first, bob);
+      await t.cardMessage('done');
+      expect(t.seen[1]).toEqual({ action: 'next', actor: 'U2', actorResourceId: undefined });
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('finds a re-suspended call in history after a restart, and still checks who clicks', async () => {
+    const t = await setup({ toolApprovers: 'requester' });
+    try {
+      const first = await t.cardMessage('next');
+      await t.click('next', first);
+      await t.cardMessage('done');
+      await t.restart();
+      await t.click('done', first, bob);
+      await settle();
+      expect(t.resumeStream).toHaveBeenCalledTimes(1);
+
+      await t.click('done', first);
+      await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next', 'done']), {
+        timeout: 5000,
+      });
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('ignores a click on a button the previous step also offered, once the next step shows', async () => {
+    const t = await setup();
+    try {
+      const first = await t.cardMessage('next');
+      const stepOneStop = t.buttonId('stop');
+      await t.click('next', first);
+      await t.cardMessage('done');
+      // Both steps offer `stop`; this click was on step one's card.
+      await t.click('stop', first, alice, stepOneStop);
+      await settle();
+      expect(t.resumeStream).toHaveBeenCalledTimes(1);
+
+      await t.restart();
+      await t.click('stop', first, alice, stepOneStop);
+      await settle();
+      expect(t.resumeStream).toHaveBeenCalledTimes(1);
+
+      await t.click('stop', first);
+      await vi.waitFor(() => expect(t.seen.map(entry => entry.action)).toEqual([undefined, 'next', 'stop']), {
+        timeout: 5000,
+      });
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it("ignores a click resolveResourceId refuses, even when toolApprovers is 'anyone'", async () => {
+    const t = await setup({ resolveResourceId: 'refuses-bob', toolApprovers: 'anyone' });
+    try {
+      const first = await t.cardMessage('next');
+      await t.click('next', first, bob);
+      await settle();
+      expect(t.resumeStream).not.toHaveBeenCalled();
+
+      await t.click('next', first);
+      await t.cardMessage('done');
+      expect(t.seen[1]).toMatchObject({ action: 'next', actor: 'U1' });
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it("after a restart, doesn't take someone in the imported thread history for the requester", async () => {
+    const earlier: Message = {
+      id: 'earlier-1',
+      threadId: 'C1:thread',
+      text: 'which colour should we paint it?',
+      formatted: { type: 'root', children: [] },
+      raw: {},
+      attachments: [],
+      author: bob,
+      metadata: { dateSent: new Date(Date.now() - 60_000), edited: false },
+    };
+    const t = await setup({ history: [earlier], toolApprovers: 'requester' });
+    try {
+      const first = await t.cardMessage('next');
+      await t.restart();
+      await t.click('next', first, bob);
+      await settle();
+      expect(t.resumeStream).not.toHaveBeenCalled();
+
+      await t.click('next', first);
+      expect(await t.cardMessage('done')).toBe(first);
+      expect(t.seen[1]).toMatchObject({ action: 'next', actor: 'U1' });
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+
+  it('finds the paused call in history after a restart, and still checks who clicks', async () => {
+    const t = await setup({ toolApprovers: 'requester' });
+    try {
+      const first = await t.cardMessage('next');
+      await t.restart();
+      await t.click('next', first, bob);
+      await settle();
+      expect(t.resumeStream).not.toHaveBeenCalled();
+
+      await t.click('next', first);
+      expect(await t.cardMessage('done')).toBe(first);
+      expect(t.seen[1]).toEqual({ action: 'next', actor: 'U1', actorResourceId: 'slack:U1' });
+    } finally {
+      await t.cleanup();
+    }
+  }, 20_000);
+});
+
+describe('getChannelRun', () => {
+  it('is undefined off channels', () => {
+    expect(getChannelRun(undefined)).toBeUndefined();
+    expect(getChannelRun(new RequestContext())).toBeUndefined();
+  });
+});
+
 // One bot, two engines: the host pins each Mastra thread to the default
 // durable agent or the evented one, and channel traffic must follow the pin.
 describe('per-thread dispatchAgent', () => {
@@ -588,6 +1727,8 @@ describe('per-thread dispatchAgent', () => {
 
   async function setup(options: {
     decision?: 'approve' | 'deny';
+    /** Pause on a `stepper` tool card whose `done` button finishes the call. */
+    stepper?: boolean;
     dispatchAgent?: ChannelConfig['dispatchAgent'] | 'evented-thread';
   }) {
     const realCrypto = await vi.importActual<typeof import('node:crypto')>('node:crypto');
@@ -597,6 +1738,12 @@ describe('per-thread dispatchAgent', () => {
       llm.on(
         { endpoint: 'chat', hasToolResult: false },
         { toolCalls: [{ id: 'approval-1', name: 'sendEmail', arguments: { to: 'alice@example.com' } }] },
+      );
+      llm.on({ endpoint: 'chat', hasToolResult: true }, { content: 'Channel answer' });
+    } else if (options.stepper) {
+      llm.on(
+        { endpoint: 'chat', hasToolResult: false },
+        { toolCalls: [{ id: 'step-1', name: 'stepper', arguments: {} }] },
       );
       llm.on({ endpoint: 'chat', hasToolResult: true }, { content: 'Channel answer' });
     } else {
@@ -632,7 +1779,29 @@ describe('per-thread dispatchAgent', () => {
               execute,
             }),
           }
-        : undefined,
+        : options.stepper
+          ? {
+              stepper: createTool({
+                id: 'stepper',
+                description: 'Wait for the user to finish',
+                inputSchema: z.object({}),
+                resumeSchema: z.object({ action: z.string() }),
+                execute: async (_input, context) => {
+                  const action = (context.agent?.resumeData as { action?: string } | undefined)?.action;
+                  if (action === 'done') return 'finished';
+                  const toolCallId = context.agent!.toolCallId;
+                  const doneCard: CardElement = {
+                    type: 'card',
+                    title: 'Finish',
+                    children: [
+                      { type: 'actions', children: [toolResumeButton({ toolCallId, action: 'done', label: 'Done' })] },
+                    ],
+                  };
+                  await context.agent!.suspend({ channelCard: doneCard });
+                },
+              }),
+            }
+          : undefined,
       channels: {
         adapters: { slack: { adapter, streaming: false } },
         resolveResourceId: () => resourceId,
@@ -658,6 +1827,10 @@ describe('per-thread dispatchAgent', () => {
     const sendToolApproval = {
       durable: vi.spyOn(durable, 'sendToolApproval'),
       evented: vi.spyOn(evented, 'sendToolApproval'),
+    };
+    const resumeStream = {
+      durable: vi.spyOn(durable, 'resumeStream'),
+      evented: vi.spyOn(evented, 'resumeStream'),
     };
     const mastra = new Mastra({ logger: false, storage, agents: { durable, evented } });
     await mastra.startWorkers();
@@ -695,6 +1868,7 @@ describe('per-thread dispatchAgent', () => {
       durable,
       sendMessage,
       sendToolApproval,
+      resumeStream,
       close,
     };
   }
@@ -1060,6 +2234,34 @@ describe('per-thread dispatchAgent', () => {
       }
     }, 20_000);
   });
+
+  it('resumes a paused tool card on the agent pinned for its thread', async () => {
+    const ctx = await setup({ stepper: true, dispatchAgent: 'evented-thread' });
+    try {
+      const chatThreadId = 'C2:thread';
+      // Delivery holds until the run finishes, which takes the click.
+      const delivery = ctx.sdk.processMessage(ctx.adapter, chatThreadId, ctx.messageOn(chatThreadId));
+      const cards = () =>
+        JSON.stringify([...ctx.adapter.postMessage.mock.calls, ...ctx.adapter.editMessage.mock.calls]);
+      await vi.waitFor(() => expect(cards()).toMatch(/resume:step-1:done\./), { timeout: 10_000 });
+      const actionId = cards().match(/resume:step-1:done\.[A-Za-z0-9_-]{4}/)![0];
+      await ctx.sdk.processAction({
+        actionId,
+        adapter: ctx.adapter,
+        messageId: 'reply',
+        threadId: chatThreadId,
+        thread: { id: chatThreadId, channelId: 'C2', isDM: false },
+        user: { userId: 'U1', userName: 'alice', fullName: 'Alice', isBot: false, isMe: false },
+        raw: {},
+      });
+      await delivery;
+      await vi.waitFor(() => expect(answers(ctx.adapter)).toBe(1), { timeout: 10_000 });
+      expect(ctx.resumeStream.evented).toHaveBeenCalledTimes(1);
+      expect(ctx.resumeStream.durable).not.toHaveBeenCalled();
+    } finally {
+      await ctx.close();
+    }
+  }, 30_000);
 
   it('surfaces hook errors without falling back to the default agent', async () => {
     const error = new Error('engine pin lookup failed');

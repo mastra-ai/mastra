@@ -462,6 +462,17 @@ export interface WorkflowRunState {
     toolCallId?: string;
     /** The approval decision or `resumeSchema` data the resume passes to the suspended tool call. */
     resumeData?: unknown;
+    /**
+     * The `timestamp` of the suspension the resume checked before claiming. A claim can land on a
+     * later suspension, which the resume never checked, so it is only replayed while they match.
+     */
+    suspendedAt?: number;
+    /**
+     * For a resume that expected a particular pause (a channel button click), the identity of the
+     * suspension it checked: see `suspensionIdentityOf`. Replayed only while the run still holds it,
+     * since two suspensions can share a `timestamp`.
+     */
+    suspension?: string;
   };
   /**
    * @internal Snapshot stored only because evented step guards or storage v2 need it while the run
