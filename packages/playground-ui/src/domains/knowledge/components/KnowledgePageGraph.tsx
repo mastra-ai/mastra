@@ -10,7 +10,7 @@ import {
   useStore,
 } from '@xyflow/react';
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties, ReactElement, ReactNode } from 'react';
 
 import { fitWords } from '../lib/circleText';
 import {
@@ -480,23 +480,7 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
             />
           ))
         : null}
-      <KnowledgeTooltip
-        label={
-          placeholder || rest || group ? (
-            tip
-          ) : (
-            <KnowledgePageCard
-              name={scopeTitle(page)}
-              kind={kind}
-              pageRef={data.ref}
-              path={data.path}
-              childCount={page.childCount ? childCountLabel(page) : undefined}
-              links={data.links}
-              notShown={data.notShown}
-            />
-          )
-        }
-      >
+      <CircleTooltip label={circleHoverLabel(data, kind, fit, compact)}>
         <div
           className={cn(
             'knowledge-circle flex size-full flex-col items-center justify-center gap-0.5 overflow-hidden rounded-full text-center [overflow-wrap:normal]',
@@ -557,7 +541,7 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
             </Txt>
           ) : null}
         </div>
-      </KnowledgeTooltip>
+      </CircleTooltip>
       {pinned ? <PinBadge size={size} /> : null}
       {data.hiddenLinks && (data.hiddenLinks.in > 0 || data.hiddenLinks.out > 0) ? (
         <KnowledgeTooltip label={linkCountsText(data.hiddenLinks)}>
@@ -617,14 +601,52 @@ function circleTooltip(data: PageNodeData, kind: string): string {
     return `Show ${Math.min(REST_BATCH, page.childCount ?? REST_BATCH)} more of ${page.childCount ?? 'the rest'}`;
   }
   if (isScopeGroup(page)) return `${page.name}: click to show them`;
+  const named = circleName(page, kind);
+  // What the circle's badges show, so a screen reader hears them too.
+  const counts = [
+    data.badge ? `${data.badge} children, not all drawn` : undefined,
+    links && links.in + links.out > 0 ? linkCountsText(links, notShown) : undefined,
+  ].filter(Boolean);
+  return counts.length ? `${named}: ${counts.join(', ')}` : named;
+}
+
+/** The hovered page's data and name, once it knows how many of its links lead to pages not drawn. */
+function withNotShown(node: { data: PageNodeData }, notShown: number) {
+  const data = { ...node.data, notShown };
+  return { data, ariaLabel: nodeLabel(data) };
+}
+
+/** A circle's name as a screen reader hears it: a scope with its kind and address, a sequence with its items. */
+function circleName(page: KnowledgePagePayload, kind: string): string {
   if (page.isScope && page.address) {
     const title = scopeTitle(page);
     return title === page.address ? `${kind}: ${title}` : `${kind}: ${title} (${page.address})`;
   }
-  const items = page.isScope ? null : sequenceItemCountLabel(page);
-  const named = items ? `${kind}: ${page.name}, ${items}` : page.name;
-  if (links && links.in + links.out > 0) return `${named}: ${linkCountsText(links, notShown)}`;
-  return named;
+  const items = page.isScope ? undefined : sequenceItemCountLabel(page);
+  return items ? `${kind}: ${page.name}, ${items}` : page.name;
+}
+
+/**
+ * What hovering a circle adds. A placeholder, "More" or group circle says what a click does; a page's circle
+ * already shows its kind, name and counts, so it only adds the full name when the circle cuts it short.
+ */
+function circleHoverLabel(data: PageNodeData, kind: string, fit: number, compact: boolean): string | undefined {
+  const { page } = data;
+  if (isPlaceholder(page) || isRestCircle(page) || isScopeGroup(page)) return circleTooltip(data, kind);
+  const name = scopeTitle(page);
+  const lines = compact ? 2 : 3;
+  const cut = fitWords(name, fit) !== name || name.length > fit * lines;
+  return cut ? name : undefined;
+}
+
+function CircleTooltip({ label, children }: { label: string | undefined; children: ReactElement }) {
+  if (!label) return children;
+  return <KnowledgeTooltip label={label}>{children}</KnowledgeTooltip>;
+}
+
+/** What a page node is called for keyboard and screen readers: what its hover card says. */
+function nodeLabel(data: PageNodeData): string {
+  return data.form === 'dot' ? dotLabel(data) : circleTooltip(data, pageKindLabel(data.page));
 }
 
 function isPlaceholder(page: KnowledgePagePayload): boolean {
@@ -1234,7 +1256,7 @@ function GraphLegend({
 
 // React Flow's default tells a screen reader that Delete removes the node and arrows move it; this graph
 // does neither.
-const NODE_KEYBOARD_HINT = 'Press Enter to focus this page in the graph, then Enter again to open it.';
+const NODE_KEYBOARD_HINT = 'Press Enter or Space to activate it.';
 const GRAPH_ARIA_LABELS = {
   'node.a11yDescription.default': NODE_KEYBOARD_HINT,
   'node.a11yDescription.keyboardDisabled': NODE_KEYBOARD_HINT,
@@ -1756,7 +1778,7 @@ function KnowledgePageGraphInner({
           position: { x: center.x - node.data.size / 2, y: center.y - node.data.size / 2 },
           data,
           // The hover card is pointer-only; the node itself carries what it says for keyboard and screen readers.
-          ariaLabel: data.form === 'dot' ? dotLabel(data) : circleTooltip(data, pageKindLabel(data.page)),
+          ariaLabel: nodeLabel(data),
           ariaRole: 'button' as const,
         };
       }),
@@ -1860,6 +1882,8 @@ function KnowledgePageGraphInner({
       return {
         ...node,
         type: 'timeline',
+        // The card holds its own item and paging buttons, which a button role would hide.
+        ariaRole: 'group' as const,
         width,
         height,
         handles: [
@@ -1891,6 +1915,7 @@ function KnowledgePageGraphInner({
           ...owner,
           id,
           type: 'itemTag',
+          ariaLabel: tag.title,
           width: ITEM_TAG_WIDTH,
           height: ITEM_TAG_HEIGHT,
           handles: [
@@ -2051,7 +2076,7 @@ function KnowledgePageGraphInner({
         return {
           ...node,
           ...(near ? { className: NEIGHBOUR_CLASS } : {}),
-          ...(hovered ? { data: { ...node.data, notShown: hoveredNotShown } } : {}),
+          ...(hovered ? withNotShown(node, hoveredNotShown) : {}),
         };
       }),
     [cardNodes, neighbours, hoveredId, hoveredNotShown],
