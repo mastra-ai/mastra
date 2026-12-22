@@ -303,6 +303,7 @@ const processedInputSchemaCache = new WeakMap<
   object,
   Map<string, { schemaToUse: StandardSchemaWithJSON; json: ReturnType<typeof standardSchemaToJSONSchema> }>
 >();
+const compatValidationSchemaCache = new WeakMap<object, Map<string, StandardSchemaWithJSON | undefined>>();
 
 export class CoreToolBuilder extends MastraBase {
   private originalTool: ToolToConvert;
@@ -1287,7 +1288,25 @@ export class CoreToolBuilder extends MastraBase {
             ),
           ]
         : schemaCompatLayers;
-    const inputValidationSchema = this.buildCompatValidationSchema(originalSchema, validationLayers);
+    // Validation layers differ from schemaCompatLayers only for a strict: false tool on a model.
+    const validationKey =
+      validationLayers === schemaCompatLayers ? compatKey : JSON.stringify(['non-strict', model?.provider, model?.modelId]);
+    let inputValidationSchema: StandardSchemaWithJSON | undefined;
+    if (originalSchema && typeof originalSchema === 'object') {
+      let cacheForSchema = compatValidationSchemaCache.get(originalSchema);
+      if (!cacheForSchema) {
+        cacheForSchema = new Map();
+        compatValidationSchemaCache.set(originalSchema, cacheForSchema);
+      }
+      if (cacheForSchema.has(validationKey)) {
+        inputValidationSchema = cacheForSchema.get(validationKey);
+      } else {
+        inputValidationSchema = this.buildCompatValidationSchema(originalSchema, validationLayers);
+        cacheForSchema.set(validationKey, inputValidationSchema);
+      }
+    } else {
+      inputValidationSchema = this.buildCompatValidationSchema(originalSchema, validationLayers);
+    }
     let processedInputSchema: Schema | undefined;
 
     if (originalSchema) {

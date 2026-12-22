@@ -1,5 +1,6 @@
 import { openai } from '@ai-sdk/openai-v6';
-import { describe, expect, it } from 'vitest';
+import { OpenAISchemaCompatLayer } from '@mastra/schema-compat';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { createTool } from '../../tools';
 import { CoreToolBuilder } from './builder';
@@ -64,5 +65,22 @@ describe('CoreToolBuilder input schema reuse (#32864)', () => {
     const plainJson = (build(tool).parameters as any).jsonSchema;
     expect(plainJson).not.toEqual(openaiJson);
     expect((build(tool, openai('gpt-4o-mini')).parameters as any).jsonSchema).toEqual(openaiJson);
+  });
+
+  it('reuses the compat validation schema, keyed separately for strict: false tools', () => {
+    const spy = vi.spyOn(OpenAISchemaCompatLayer.prototype, 'processToCompatSchema');
+    const inputSchema = z.object({ query: z.string() });
+    const strictTool = createTool({ id: 'v1', description: 'v1', inputSchema, execute: async () => ({}) });
+    const looseTool = createTool({ id: 'v2', description: 'v2', inputSchema, strict: false, execute: async () => ({}) });
+    const model = openai('gpt-4o-mini');
+    build(strictTool, model);
+    const afterFirst = spy.mock.calls.length;
+    for (let i = 0; i < 5; i++) build(strictTool, model);
+    expect(spy.mock.calls.length).toBe(afterFirst);
+    // A strict: false tool has no input compat layers, like a build without a model, but still validates with one.
+    build(looseTool);
+    build(looseTool, model);
+    expect(spy.mock.calls.length).toBeGreaterThan(afterFirst);
+    spy.mockRestore();
   });
 });
