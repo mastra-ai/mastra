@@ -18,6 +18,7 @@
  *   {"cmd":"recover","runId":...}          -> recovered {reply, types, error?}
  *   {"cmd":"subscribe"}                    -> sub {part, runId, ...} per part a thread subscriber reads
  *   {"cmd":"history"}                      -> history {activeRunId}     (what a client opening the thread is shown)
+ *   {"cmd":"shutdown"}                     -> shut                      (the server stops as in a deploy, and stays up)
  * and reports model-open/model-close {who, ...}, pay-executed, thread-lease {method} (any PubSub lease call on the
  * thread's key), and admission-refused (each time the store answers this process that another run holds the thread;
  * the test uses it only to know a turn reached the gate). It exits when stdin closes.
@@ -43,7 +44,9 @@
  * While `hold-admit` exists, the next turn that asks for the thread on a server with HOLD_ADMIT is reported as admitting
  * {runId} and waits for `release-admit`; `hold-claim` and `hold-close` hold the next claim and the next close of the
  * thread's signals on any server, reported as claim-held and close-held. A follow-up refused because its stored message
- * no longer waits is reported as input-gone {runId}.
+ * no longer waits is reported as input-gone {runId}. With HOLD_PREPARE, while `hold-prepare` exists, the next
+ * turn whose input processor runs, after it got the thread, is reported as preparing and waits for `release-prepare`,
+ * then fails.
  */
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -366,6 +369,19 @@ const agentOf = (id: string) =>
     model: model as any,
     tools: { pay, lookup, nest },
     memory: memoryOf(id),
+    ...(env.HOLD_PREPARE
+      ? {
+          inputProcessors: [
+            {
+              id: 'fail-preparation',
+              async processInput({ messages }: { messages: any[] }) {
+                if (await heldOnce('prepare', 'preparing', '')) throw new Error('could not prepare the turn');
+                return messages;
+              },
+            },
+          ],
+        }
+      : {}),
     // With FAIL_LOOKUP_RESULT, an output processor fails on the `lookup` result, which fails the iteration that called it.
     ...(env.FAIL_LOOKUP_RESULT
       ? {
@@ -451,10 +467,11 @@ if (env.FAIL_REPLY_SAVE) {
 }
 /** Holds the call that finds `hold-<name>` until `release-<name>` exists, as a slow database does. */
 const heldOnce = async (name: string, reported: string, runId: string) => {
-  if (!existsSync(file(`hold-${name}`))) return;
+  if (!existsSync(file(`hold-${name}`))) return false;
   rmSync(file(`hold-${name}`), { force: true });
   emit(reported, { runId });
   while (!existsSync(file(`release-${name}`))) await sleep(20);
+  return true;
 };
 for (const [method, name] of [
   ['claimPendingSignals', 'claim'],
@@ -543,6 +560,10 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
   async park(cmd) {
     const out = await agent.stream(cmd.text, { ...options, ...caller() });
     emit('parked', { runId: out.runId, ...(await drain(out, true)) });
+  },
+  async shutdown() {
+    await mastra.shutdown();
+    emit('shut');
   },
   async transient(cmd) {
     const sent = agent.sendSignal({ type: 'user', contents: cmd.text, transient: true }, target);

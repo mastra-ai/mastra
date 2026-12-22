@@ -15079,6 +15079,7 @@ export class Agent<
 
     // 1a. Prepare for durable execution (non-durable phase)
     let preparation: PreparationResult<TOutput>;
+    let leaveThread: (() => Promise<void>) | undefined;
     try {
       preparation = await prepareForDurableExecution<TOutput>({
         agent: this.agentForExecution as Agent<string, any, TOutput>,
@@ -15102,21 +15103,44 @@ export class Agent<
         // A run that holds no thread runs beside the thread's run and leaves its signals to it.
         signalsStored: holdsThread && this.__usesSharedRunLog(),
         durableAgentName: this.name,
-        threadAdmission: memory =>
-          this.executionEngine.beforeHistoryRead(
-            this.#threadAdmissionRun(
-              executionFence,
-              { requestContext, memory },
-              {
-                abortSignal: options?.abortSignal,
-                storedInput: agentThreadStreamRuntime.storedStartInput(runId, this.getPubSub()),
-              },
-            ),
-          ),
+        threadAdmission: async memory => {
+          const run = this.#threadAdmissionRun(
+            executionFence,
+            { requestContext, memory },
+            {
+              abortSignal: options?.abortSignal,
+              storedInput: agentThreadStreamRuntime.storedStartInput(runId, this.getPubSub()),
+            },
+          );
+          const admit = await this.executionEngine.beforeHistoryRead(run);
+          return (
+            admit &&
+            (async thread => {
+              await admit(thread);
+              leaveThread = async () => {
+                const store = await run.admissionStore();
+                await store?.closeSignalRun({
+                  threadId: thread.threadId,
+                  runId,
+                  consumedIds: [],
+                  fence: { runId, generation: executionFence.generation!, ownerId: executionFence.executionId },
+                });
+                await agentThreadStreamRuntime.announceUnstartedRun(runId, thread, this.getPubSub());
+              };
+            })
+          );
+        },
       });
     } catch (error) {
-      // The run never started: drop its owner record rather than leave it behind.
-      await executionFence.settle(async () => {});
+      // The run never started: give back its thread and drop its owner record rather than leave them behind.
+      await executionFence.settle(async () => {
+        await leaveThread?.().catch(leaveError => {
+          this.logger.warn('Could not give back the thread of a run that failed to start', {
+            runId,
+            error: leaveError,
+          });
+        });
+      });
       throw error;
     }
 

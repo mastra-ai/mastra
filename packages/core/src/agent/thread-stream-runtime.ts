@@ -8564,8 +8564,9 @@ export class AgentThreadStreamRuntime {
           );
           owns = await ownership;
         }
-        if (owns?.acquired !== false) {
-          if (owns) leaseRunId = nextRunId;
+        // An admitted follow-up drops the ended run when it registers: if it fails before, its input is still cancellable.
+        if (owns?.acquired) {
+          leaseRunId = nextRunId;
           state.storedSignals.forgetEndedRunIfCurrent(key, ended);
         }
         if (draining.cancelled || owns?.acquired === false) {
@@ -9284,6 +9285,22 @@ export class AgentThreadStreamRuntime {
       threadId: thread.threadId,
       admitting: true,
       lookup,
+    });
+  }
+
+  /**
+   * Tells the runs waiting for `thread` in any process that `runId`, admitted to it, failed before it registered and
+   * gave the thread back. No stream of it was ever announced, so subscribers have nothing to discard and yield nothing.
+   */
+  async announceUnstartedRun(
+    runId: string,
+    thread: { threadId: string; resourceId?: string },
+    pubsub?: PubSub,
+  ): Promise<void> {
+    await this.#publishAndWait(pubsub, this.#threadKey(thread.resourceId, thread.threadId), {
+      type: 'run-discarded',
+      runId,
+      streamId: runId,
     });
   }
 

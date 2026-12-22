@@ -1611,6 +1611,67 @@ describe('a thread runs one turn at a time across servers', () => {
     }, 240_000);
   });
 
+  // A turn can fail between getting its thread and starting: its history can't be read, an input processor throws.
+  describe.each(ENGINES)('%s, a turn that fails before it starts', engine => {
+    // At the default lease TTL, whose recheck of the holder's claim comes 15 s after the wait began.
+    const defaultTtl = { MASTRA_AGENT_THREAD_LEASE_TTL_MS: undefined };
+
+    it('gives the thread to a turn waiting on another server at once, and clients never hear of it', async () => {
+      const d = await start(engine, { HOLD_PREPARE: '1' });
+      const [failing, waiter] = await Promise.all([d.server('failing', defaultTtl), d.server('waiter', defaultTtl)]);
+      waiter.send({ cmd: 'subscribe' });
+      await until(() => waiter.all('sub')[0], 'the client to follow the thread');
+      d.hold('prepare');
+      failing.send({ cmd: 'stream', text: 'direct: hello' });
+      await until(() => failing.all('preparing')[0], 'the turn to get the thread');
+      waiter.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      const failed = failing.next('done');
+      const done = waiter.next('done');
+      await until(() => waiter.all('admission-refused')[0], 'the other turn to wait');
+      d.release('prepare');
+
+      expect((await failed).error?.message).toMatch(/processor error/i);
+      const failedAt = failing.all('done')[0]!.at;
+      expect(await done).toMatchObject({ reply: 'name-known:false' });
+      expect(d.events('model-open').map(call => call.who)).toEqual(['second']);
+      expect(d.events('model-open', 'second')[0]!.at - failedAt).toBeLessThan(5_000);
+      const { runId } = waiter.all('done')[0]!;
+      await until(() => waiter.all('sub').some(event => event.status === 'success'), 'the client to see the end');
+      const runs = waiter.all('sub').flatMap(event => (event.runId ? [event.runId] : []));
+      expect([...new Set(runs)]).toEqual([runId]);
+    }, 180_000);
+
+    it.each(['answered by the next turn', 'cancelled'])(
+      'leaves the stored message it was for waiting, to be %s once',
+      async then => {
+        const d = await start(engine, { HOLD_PREPARE: '1' });
+        const [one, two] = await Promise.all([d.server('one'), d.server('two')]);
+        d.hold('first');
+        one.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+        await d.opened('first');
+        two.send({ cmd: 'queue', text: 'queued: and then?' });
+        const { id } = await two.next('queued');
+        d.hold('prepare');
+        d.release('first');
+        await until(() => d.events('preparing')[0], 'the follow-up to get the thread');
+        d.release('prepare');
+
+        await until(async () => (await d.pendingSignals()).length === 1, 'the message to wait again', 20_000);
+        expect(await (await d.store.getStore('memory'))!.getSignalRun({ threadId: d.thread.threadId })).toBeNull();
+        if (then === 'cancelled') {
+          one.send({ cmd: 'cancel', ids: [id] });
+          expect(await one.next('cancelled')).toMatchObject({ ids: [id] });
+        }
+        two.send({ cmd: 'stream', text: 'ask: what is my name?' });
+        expect((await two.next('done')).error).toBeUndefined();
+        const asked = d.events('model-open').filter(call => call.asked.includes('queued: and then?'));
+        expect(asked).toHaveLength(then === 'cancelled' ? 0 : 1);
+        expect(await d.pendingSignals()).toEqual([]);
+      },
+      180_000,
+    );
+  });
+
   // A turn that finds its thread taken waits and runs when it can, whichever agent holds the thread and whatever became
   // of the holder: it never fails because the thread is taken.
   describe.each(ENGINES)('%s', engine => {
