@@ -3613,6 +3613,7 @@ export const SUBSCRIBE_AGENT_THREAD_ROUTE = createRoute({
         threadId: effectiveThreadId,
         ...(withInitialHistory ? { withInitialHistory, requestContext: serverRequestContext } : {}),
         ...(withRunStatus ? { withRunStatus } : {}),
+        abortSignal,
       });
 
       let cleanedUp = false;
@@ -3680,6 +3681,8 @@ export const SUBSCRIBE_AGENT_THREAD_ROUTE = createRoute({
         },
       });
     } catch (error) {
+      // The client disconnected during setup, so there is nobody to report an error to.
+      if (abortSignal?.aborted) return new ReadableStream({ start: controller => controller.close() });
       return handleError(error, 'error subscribing to agent thread');
     }
   },

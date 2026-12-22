@@ -1253,6 +1253,22 @@ type AgentThreadPeerDiscoveryEvent =
   | { type: 'thread-peer-request'; requestId: string; replyTopic: string; sourceId: string; expiresAt?: number }
   | { type: 'thread-peer-response'; requestId: string; peer: AgentThreadPeerInfo; sourceId: string };
 
+/** Settles with `promise`, or rejects with the abort reason as soon as `signal` aborts. */
+async function raceAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise;
+  let onAbort!: () => void;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
 function toPublicThreadPeer(peer: AdvertisedThreadPeer): Omit<AdvertisedThreadPeer, 'unsubscribe'> {
   const { unsubscribe: _unsubscribe, ...publicPeer } = peer;
   return publicPeer;
@@ -9096,6 +9112,8 @@ export class AgentThreadStreamRuntime {
     options: AgentSubscribeToThreadOptions,
     pubsub?: PubSub,
   ): Promise<AgentThreadSubscription<OUTPUT, boolean, boolean>> {
+    const { abortSignal } = options;
+    abortSignal?.throwIfAborted();
     const resolvedPubSub = this.#getPubSub(pubsub);
     const { provider: leaseProvider, isFallback: hasFallbackLeaseProvider } =
       this.#resolveLeaseProvider(resolvedPubSub);
@@ -10149,6 +10167,38 @@ export class AgentThreadStreamRuntime {
       throw error;
     }
 
+    const unsubscribe = () => {
+      if (done) return;
+      done = true;
+      abortSignal?.removeEventListener('abort', unsubscribe);
+      for (const timer of remoteRunLeaseTimers.values()) clearTimeout(timer);
+      remoteRunLeaseTimers.clear();
+      remoteRunLeaseWatchTokens.clear();
+      remoteRunSuspensionPrompts.clear();
+      control.references--;
+      control.observers--;
+      // With no observer left, remote terminal events go unseen: stop trusting
+      // these runs as signal targets until a live registration confirms them.
+      if (!control.observers) {
+        for (const [runId, runKey] of state.remoteThreadKeysByRunId) {
+          if (runKey === key) state.unobservedRemoteRunIds.add(runId);
+        }
+      }
+      this.#releaseUnusedThreadControlSubscription(state, key);
+      void resolvedPubSub.unsubscribe(topic, onEvent).catch(() => {});
+      // Cancel current reader so the generator's inner loop breaks.
+      if (currentReader) {
+        try {
+          void currentReader.cancel();
+        } catch {}
+      }
+      wake();
+    };
+
+    // From here the listeners are attached, so an abort must detach them even while setup waits on storage.
+    abortSignal?.addEventListener('abort', unsubscribe, { once: true });
+    if (abortSignal?.aborted) unsubscribe();
+
     // Subscribe first, then load: parts published while history loads are held
     // by the subscription and filtered against it, so nothing falls in the gap.
     let historyChunk: ThreadHistoryChunk | undefined;
@@ -10156,10 +10206,10 @@ export class AgentThreadStreamRuntime {
     if (options.withInitialHistory) {
       // Events already processed were published before this read, so any run
       // they completed is in storage.
-      await eventTail;
+      await raceAbort(eventTail, abortSignal);
       historyReadAt = Date.now();
       try {
-        const history = await this.#loadThreadHistory(agent, options);
+        const history = await raceAbort(this.#loadThreadHistory(agent, options), abortSignal);
         // Only activeRunId depends on the lease backend, so it must not decide whether the subscription opens.
         // All reads share one renewal interval; a stalled or failing backend falls back to this process's view.
         const unreachable = Symbol('unreachable');
@@ -10241,6 +10291,9 @@ export class AgentThreadStreamRuntime {
         historyFilter = createThreadHistoryFilter(history.messages);
         for (const message of history.messages) settledSignalIds.add(message.id);
       } catch (error) {
+        if (done) throw error;
+        done = true;
+        abortSignal?.removeEventListener('abort', unsubscribe);
         control.references--;
         control.observers--;
         this.#releaseUnusedThreadControlSubscription(state, key);
@@ -10250,11 +10303,15 @@ export class AgentThreadStreamRuntime {
     }
 
     const resolvingStore = this.#threadSignalsStore(state, key, agent);
-    const signalsStore = resolvingStore instanceof Promise ? await resolvingStore : resolvingStore;
+    const signalsStore =
+      resolvingStore instanceof Promise ? await raceAbort(resolvingStore, abortSignal) : resolvingStore;
     let storedPending: CreatedAgentSignal[] = [];
     if (signalsStore) {
       try {
-        const rows = await signalsStore.store.listPendingSignals({ threadId: signalsStore.threadId });
+        const rows = await raceAbort(
+          signalsStore.store.listPendingSignals({ threadId: signalsStore.threadId }),
+          abortSignal,
+        );
         storedPending = storedRowsToSignals(rows, (id, error) =>
           agent.__getLogger?.()?.warn('Skipped a stored agent signal this version cannot read', {
             threadId: options.threadId,
@@ -10271,6 +10328,7 @@ export class AgentThreadStreamRuntime {
         });
       }
     }
+    abortSignal?.throwIfAborted();
     const currentRunId = activeRunId();
     // Pending input is not in saved history or a finished-step stream buffer.
     // A storage-backed thread's pending input is its stored rows, plus what was sent while its run was only reserved.
@@ -10293,33 +10351,6 @@ export class AgentThreadStreamRuntime {
       localStreamIds.add(currentRecord.streamId);
       enqueueRun(currentRecord);
     }
-
-    const unsubscribe = () => {
-      if (done) return;
-      done = true;
-      for (const timer of remoteRunLeaseTimers.values()) clearTimeout(timer);
-      remoteRunLeaseTimers.clear();
-      remoteRunLeaseWatchTokens.clear();
-      remoteRunSuspensionPrompts.clear();
-      control.references--;
-      control.observers--;
-      // With no observer left, remote terminal events go unseen: stop trusting
-      // these runs as signal targets until a live registration confirms them.
-      if (!control.observers) {
-        for (const [runId, runKey] of state.remoteThreadKeysByRunId) {
-          if (runKey === key) state.unobservedRemoteRunIds.add(runId);
-        }
-      }
-      this.#releaseUnusedThreadControlSubscription(state, key);
-      void resolvedPubSub.unsubscribe(topic, onEvent).catch(() => {});
-      // Cancel current reader so the generator's inner loop breaks.
-      if (currentReader) {
-        try {
-          void currentReader.cancel();
-        } catch {}
-      }
-      wake();
-    };
 
     function* takePresentations() {
       while (presentations.length) {
