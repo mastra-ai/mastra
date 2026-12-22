@@ -276,16 +276,17 @@ function LevelIcon({ level }: { level: GraphLevel }) {
 }
 
 /** A group's count is already in its name; what it needs to say is how to see its members. */
-function dotHint(page: KnowledgePagePayload): string | null {
+function dotHint(page: KnowledgePagePayload): string | undefined {
   if (isChildPlaceholder(page)) return 'Hover or click to load them';
-  return isScopeGroup(page) ? 'Click to show them' : null;
+  if (isScopeGroup(page)) return 'Click to show them';
+  return undefined;
 }
 
 function dotLabel({ page, path, links, notShown }: PageNodeData): string {
   const hint = dotHint(page);
   const children =
-    !hint && page.childCount ? `${childCountLabel(page)} ${page.childCount === 1 ? 'child' : 'children'}` : null;
-  const linkText = links && (links.in > 0 || links.out > 0) ? linkCountsText(links, notShown) : null;
+    !hint && page.childCount ? `${childCountLabel(page)} ${page.childCount === 1 ? 'child' : 'children'}` : undefined;
+  const linkText = links && (links.in > 0 || links.out > 0) ? linkCountsText(links, notShown) : undefined;
   return [page.name, hint ?? path, children, linkText].filter(Boolean).join(', ');
 }
 
