@@ -131,7 +131,43 @@ function buildWorkflows(inngest: Inngest) {
     .foreach(foreachInnerWorkflow, { concurrency: 1 })
     .commit();
 
-  return { outerIdWorkflow, labelWorkflow, foreachWorkflow, innerStepAction, labelStepAction };
+  // Scenario 4: a parallel foreach whose nested workflows are all suspended at once.
+  const moveSchema = z.object({ id: z.string() });
+  const movedSchema = z.object({ id: z.string(), outcome: z.string() });
+  const moveStep = createStep({
+    id: 'move-step',
+    inputSchema: moveSchema,
+    outputSchema: movedSchema,
+    suspendSchema: moveSchema,
+    resumeSchema: z.object({ outcomes: z.record(z.string(), z.string()) }),
+    execute: async ({ inputData, resumeData, suspend }) => {
+      if (!resumeData) return await suspend({ id: inputData.id });
+      return { id: inputData.id, outcome: resumeData.outcomes[inputData.id]! };
+    },
+  });
+  const parallelInnerWorkflow = createWorkflow({
+    id: 'parallel-inner-wf',
+    inputSchema: moveSchema,
+    outputSchema: movedSchema,
+  })
+    .then(moveStep)
+    .commit();
+  const parallelForeachWorkflow = createWorkflow({
+    id: 'parallel-main-wf',
+    inputSchema: z.array(moveSchema),
+    outputSchema: z.array(movedSchema),
+  })
+    .foreach(parallelInnerWorkflow, { concurrency: 3 })
+    .commit();
+
+  return {
+    outerIdWorkflow,
+    labelWorkflow,
+    foreachWorkflow,
+    parallelForeachWorkflow,
+    innerStepAction,
+    labelStepAction,
+  };
 }
 
 async function waitForFunctionRegistration(expectedFnIds: string[], maxAttempts = 30): Promise<void> {
@@ -176,6 +212,7 @@ beforeAll(async () => {
       outerIdWorkflow: workflows.outerIdWorkflow,
       labelWorkflow: workflows.labelWorkflow,
       foreachWorkflow: workflows.foreachWorkflow,
+      parallelForeachWorkflow: workflows.parallelForeachWorkflow,
     } as any,
   });
 
@@ -230,6 +267,7 @@ beforeAll(async () => {
     'workflow.outer-id-main-wf',
     'workflow.label-main-wf',
     'workflow.foreach-main-wf',
+    'workflow.parallel-main-wf',
   ]);
 }, 120_000);
 
@@ -301,6 +339,26 @@ describe('nested workflow suspend/resume (#23182)', () => {
         { id: 1, note: 'note 1' },
         { id: 2, note: 'note 2' },
         { id: 3, note: 'note 3' },
+      ],
+    });
+  }, 60_000);
+
+  it('gives each parallel foreach item its own result after one resume (#32790)', async () => {
+    const run = await workflows.parallelForeachWorkflow.createRun();
+    const initialResult = await run.start({ inputData: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] });
+    expect(initialResult.status).toBe('suspended');
+
+    const resumeResult = await run.resume({
+      step: ['parallel-inner-wf'],
+      resumeData: { outcomes: { a: 'moved a', b: 'moved b', c: 'moved c' } },
+    });
+
+    expect(resumeResult).toMatchObject({
+      status: 'success',
+      result: [
+        { id: 'a', outcome: 'moved a' },
+        { id: 'b', outcome: 'moved b' },
+        { id: 'c', outcome: 'moved c' },
       ],
     });
   }, 60_000);
